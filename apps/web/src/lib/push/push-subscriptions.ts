@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   PushSubscriptionClient,
   type PushClientTimers,
@@ -94,6 +94,9 @@ function attach(scope: NodeScope, slot: PushSlot): PushSubscriptionClient {
       ? {}
       : {
           nodeId: route.nodeId,
+          // This node's changes come on the command node's stream, so its own
+          // transport has not heard of them: end its joined reads here.
+          beforeChange: () => scope.client.endReadJoining?.(),
           nextSetRevision: (previous: number) => {
             owner.relayedRevision = Math.max(previous, owner.relayedRevision) + 1;
             return owner.relayedRevision;
@@ -220,25 +223,29 @@ export function usePushFirstRead(
   key: string,
   enabled: boolean,
 ): boolean {
-  const id = `${topic}\u0000${key}`;
-  const [readyFor, setReadyFor] = useState<string | null>(null);
+  // One subscription's wait: another scope, key or enable starts a new one.
+  const wait = useMemo(
+    () => (enabled ? { scope, topic, key } : null),
+    [enabled, key, scope, topic],
+  );
+  const [readyFor, setReadyFor] = useState<object | null>(null);
   useEffect(() => {
-    if (!enabled) return;
-    const client = pushClientFor(scope);
+    if (!wait) return;
+    const client = pushClientFor(wait.scope);
     const check = () => {
-      if (!client.isAnswerPending(topic, key)) setReadyFor(id);
+      if (!client.isAnswerPending(wait.topic, wait.key)) setReadyFor(wait);
     };
     // Told of the stream before the client has taken it up: not an answer yet.
     const stop = client.onHealthChange(() => {
       if (client.state() !== "connecting") check();
     });
-    const timer = setTimeout(() => setReadyFor(id), PUSH_FIRST_READ_WAIT_MS);
+    const timer = setTimeout(() => setReadyFor(wait), PUSH_FIRST_READ_WAIT_MS);
     const first = setTimeout(check, PUSH_STREAM_KNOWN_WAIT_MS);
     return () => {
       stop();
       clearTimeout(first);
       clearTimeout(timer);
     };
-  }, [enabled, id, key, scope, topic]);
-  return readyFor === id;
+  }, [wait]);
+  return wait !== null && readyFor === wait;
 }

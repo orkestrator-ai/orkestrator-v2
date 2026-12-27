@@ -749,3 +749,108 @@ describe("inline transcripts from a node", () => {
     }
   });
 });
+
+describe("a frame that overtakes the node's answer", () => {
+  const request = { topic: TOPIC, key: "k1", inline: true, inlineState: true };
+  /**
+   * The first window's set is out; the node's frame arrives; then its answer,
+   * made before that frame. Answers what a second window is told.
+   */
+  async function secondWindowAfter(
+    frame: Partial<PushChange> & { parts: string[] },
+    answered: { seqBase?: number; revision?: number; tokens?: Record<string, string> } = {},
+  ) {
+    const h = harness();
+    h.openUpstream([1, 2, 3]);
+    const [first, second] = [h.open(), h.open()];
+    const reply = Promise.withResolvers<unknown>();
+    h.leaf.nextAnswer = () => reply.promise;
+    const subscribe = (streamId: string) =>
+      h.hub.setSubscriptions(OWNER, {
+        streamId,
+        setRevision: 1,
+        nodeId: NODE,
+        subscriptions: [request],
+      });
+    const opened = subscribe(first.streamId);
+    await flushMicrotasks();
+    h.controller.upstreamFrame(NODE, PUSH_CHANGED_EVENT, {
+      seq: 1,
+      changes: [{ topic: TOPIC, key: "k1", generation: "g", revision: 4, ...frame }],
+    });
+    reply.resolve({
+      status: "applied",
+      setRevision: 1,
+      seqBase: answered.seqBase ?? 0,
+      subscriptions: [
+        {
+          topic: TOPIC,
+          key: "k1",
+          status: "ok",
+          generation: "g",
+          revision: answered.revision ?? 3,
+          tokens: answered.tokens ?? {},
+        },
+      ],
+    });
+    await flushMicrotasks();
+    await opened;
+    const calls = h.leafCalls.length;
+    const result = await subscribe(second.streamId);
+    expect(h.leafCalls).toHaveLength(calls);
+    h.controller.stop();
+    if (result.status !== "applied") throw new Error("the second window was not answered");
+    return result.subscriptions[0]!;
+  }
+
+  test("a second window starts from the frame's view, not the older answer's", async () => {
+    expect(
+      await secondWindowAfter(
+        { parts: ["state"], tokens: { state: "s2" } },
+        { tokens: { transcript: "t1", state: "s1" } },
+      ),
+    ).toEqual({
+      topic: TOPIC,
+      key: "k1",
+      status: "ok",
+      generation: "g",
+      revision: 4,
+      tokens: { transcript: "t1", state: "s2" },
+    });
+    // The answer could not name the state yet; the frame did.
+    expect(await secondWindowAfter({ parts: ["state"], tokens: { state: "s2" } })).toMatchObject({
+      revision: 4,
+      tokens: { state: "s2" },
+    });
+  });
+
+  test("a view the frame moved without naming leaves no tokens, so the window reads", async () => {
+    const answer = await secondWindowAfter(
+      { parts: ["state"] },
+      { tokens: { transcript: "t1", state: "s1" } },
+    );
+    expect(answer).toMatchObject({ status: "ok", revision: 4 });
+    expect(answer).not.toHaveProperty("tokens");
+  });
+
+  test("so does a frame of another generation", async () => {
+    const answer = await secondWindowAfter(
+      { generation: "h", revision: 1, parts: ["state"], tokens: { state: "s2" } },
+      { tokens: { state: "s1" } },
+    );
+    expect(answer).toMatchObject({ generation: "h", revision: 1 });
+    expect(answer).not.toHaveProperty("tokens");
+  });
+
+  test("an answer that already covers the frame stands", async () => {
+    const tokens = { state: "s3" };
+    for (const answered of [
+      { seqBase: 0, revision: 5, tokens },
+      { seqBase: 1, revision: 3, tokens },
+    ]) {
+      expect(
+        await secondWindowAfter({ parts: ["state"], tokens: { state: "s2" } }, answered),
+      ).toMatchObject({ revision: answered.revision, tokens });
+    }
+  });
+});

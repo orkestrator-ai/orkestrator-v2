@@ -87,8 +87,9 @@ The best measurement is used for "slow" because a busy backend only ever adds
 time. Overlapping downloads count as one. The first judgement is made at once,
 so it is there before idle preloads start; a later change needs every
 measurement to agree for 5 s and 15 s to have passed since the last change, so a
-brief spell around a threshold changes nothing. A new network
-(`online`, or the browser's `change`) is judged by its own requests.
+brief spell around a threshold changes nothing. A new network (`online`, or a
+browser `change` that names another `type`) is judged by its own requests. A
+`change` with the same type is only a new estimate and keeps the measurements.
 
 On a slow link the window:
 
@@ -148,6 +149,10 @@ first answer), a second list of published items (asked once before and once
 after the node's identity was known), a second "To pipeline" offer, and the
 deletion of a draft that never existed. The rest of the saving is small reads
 sharing a request, so the backend's work falls less than the request count.
+
+These runs still sent `list_human_prompts` in a batch. It has gone alone since
+the review of the change, so an opening that asks for it sends about one request
+more than the table shows; that was not measured again.
 
 On one link of each kind, in the same run: an idle window had fetched 58 script
 files on the fast link and 21 on the slowed one (400 ms, 1.6 Mbit/s), the

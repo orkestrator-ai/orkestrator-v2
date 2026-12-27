@@ -127,13 +127,17 @@ describe("NativeInlineTranscript", () => {
 
 describe("state data and view tokens", () => {
   let held: { transcript: string; shown?: string; state: string | undefined };
+  /** Whether the state part of the read in flight is still out; follows `busy` when unset. */
+  let stateBusy: boolean | undefined;
 
   beforeEach(() => {
     held = { transcript: "a", state: "s1" };
+    stateBusy = undefined;
     controller.attach({
       heldToken: () => (held.shown ? undefined : held.transcript),
       shownToken: () => held.shown ?? held.transcript,
       busy: () => view.busy,
+      stateBusy: () => stateBusy ?? view.busy,
       apply: (_base, link) => {
         held.transcript = link.token;
         log.push(link.token);
@@ -184,6 +188,38 @@ describe("state data and view tokens", () => {
     controller.readSettled();
     expect(log).toEqual(["discarded", "read"]);
     expect(clock.pendingCount()).toBe(0);
+  });
+
+  test("state waits for its own part of a read, never for the transcript beside it", () => {
+    controller.readStarted();
+    view.busy = true;
+    // Both parts are out: the delta could race the read's own answer.
+    expect(controller.accept({ ...change(null), ...state("s2", "s3") })).toBe(true);
+    expect(controller.accept(change(["transcript"], "a", "b"))).toBe(true);
+    expect(log).toEqual([]);
+    // The state part answers; the transcript is still loading.
+    held.state = "s2";
+    stateBusy = false;
+    controller.stateReadSettled();
+    expect(log).toEqual(["s3"]);
+    // An approval that comes now shows now, and the text goes on waiting.
+    expect(controller.accept({ ...change(null), ...state("s3", "s4") })).toBe(true);
+    expect(log).toEqual(["s3", "s4"]);
+    // One for another view is handed back to be read.
+    expect(controller.accept({ ...change(null), ...state("s8", "s9") })).toBe(false);
+    view.busy = false;
+    controller.readSettled();
+    expect(log).toEqual(["s3", "s4", "discarded", "b", "applied"]);
+  });
+
+  test("state a settled part of a read does not lead to is read", () => {
+    controller.readStarted();
+    view.busy = true;
+    controller.accept({ ...change(null), ...state("s1", "s2") });
+    held.state = "s9";
+    stateBusy = false;
+    controller.stateReadSettled();
+    expect(log).toEqual(["discarded", "read"]);
   });
 
   test("a view named by its token alone is read only when it is not the shown one", () => {

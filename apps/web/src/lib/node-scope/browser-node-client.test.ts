@@ -33,6 +33,7 @@ function fakeTransport(options: NodeTransportOptions) {
         if (set.size === 0) listeners.delete(event);
       };
     },
+    endReadJoining: mock(() => {}),
     eventStreamReady: mock((_event: string) => Promise.resolve()),
     eventStreamConnection: {
       state: () => stream,
@@ -122,6 +123,8 @@ describe("createBrowserNodeClient", () => {
       args: { a: 1 },
     });
     expect(fake.raw.invoke).toHaveBeenCalledTimes(1);
+    client.endReadJoining!();
+    expect(fake.raw.endReadJoining).toHaveBeenCalledTimes(1);
   });
 
   test("shares one transport subscription per event and delivers to every handler", () => {

@@ -153,6 +153,17 @@ interface HeldKey {
   inline: Map<string, PushInlineLevel>;
   /** The node's newest answer for it, stamps and tokens advanced by its frames. */
   answer: PushSubscriptionAnswer | null;
+  /** What the key's frames said since its last answer; they may overtake the next. */
+  lastFrame: OvertakingFrame | null;
+}
+
+/** The newest of those frames, with the view tokens all of them moved. */
+interface OvertakingFrame {
+  streamId: string;
+  seq: number;
+  stamp: PushStamp;
+  /** The newest token of each view the frames moved; `undefined` once one is unknown. */
+  tokens: PushViewTokens | undefined;
 }
 
 interface Upstream {
@@ -220,6 +231,28 @@ function advanceTokens(
     next[view] = token;
   }
   return next;
+}
+
+/**
+ * The node's answer as a later subscriber may use it. A frame sent after the
+ * answer was made can arrive first: then its stamp and tokens stand, and where
+ * the two cannot be lined up the tokens go, so that subscriber reads.
+ */
+function answerAfterFrames(
+  entry: PushSubscriptionAnswer,
+  frame: OvertakingFrame | null,
+  streamId: string,
+  seqBase: number,
+): PushSubscriptionAnswer {
+  if (entry.status !== "ok" || !frame) return entry;
+  if (frame.streamId !== streamId || frame.seq <= seqBase) return entry;
+  const sameGeneration = frame.stamp.generation === entry.generation;
+  if (sameGeneration && frame.stamp.revision <= entry.revision) return entry;
+  const { tokens, ...stamp } = entry;
+  // Revisions of two generations cannot be ordered: the frame was sent later.
+  const next =
+    sameGeneration && tokens && frame.tokens ? { ...tokens, ...frame.tokens } : undefined;
+  return { ...stamp, ...frame.stamp, ...(next ? { tokens: next } : {}) };
 }
 
 export class NodePushSubscriptionController implements PushNodeSubscriptions, RelayPushSink {
@@ -318,6 +351,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
         streams: new Set([streamId]),
         inline: new Map(),
         answer: null,
+        lastFrame: null,
       });
       node.topics.set(request.topic, (node.topics.get(request.topic) ?? 0) + 1);
       previous.add(id);
@@ -502,6 +536,14 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
         const parts = change.parts.length > 0 ? change.parts : null;
         // A view with data names its token too, in case the data is dropped here.
         const tokens = advanceTokens({}, change);
+        // An answer still on its way may be older than this frame.
+        const earlier = held.lastFrame?.streamId === upstream.streamId ? held.lastFrame : null;
+        held.lastFrame = {
+          streamId: upstream.streamId,
+          seq: frame.seq,
+          stamp,
+          tokens: advanceTokens(earlier ? earlier.tokens : {}, change),
+        };
         const data: PushChangeData = {
           ...(change.transcript ? { transcript: change.transcript } : {}),
           ...(change.state ? { state: change.state } : {}),
@@ -747,7 +789,11 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
       // added since the call started.
       if (generation !== node.generation) continue;
       for (const [id, held] of node.keys) {
-        const entry = answered.get(id);
+        const reply = answered.get(id);
+        const entry =
+          reply && answerAfterFrames(reply, held.lastFrame, upstream.streamId, result.seqBase);
+        // Settled here: only frames after this answer can overtake the next.
+        held.lastFrame = null;
         if (!entry) {
           held.answer ??= { topic: held.topic, key: held.key, status: "missing" };
           continue;

@@ -342,6 +342,8 @@ export interface NodeTransport {
    * as a pre-contract node.
    */
   hello(): Promise<BackendHello | null>;
+  /** Later reads no longer join one already sent (`NodeClient.endReadJoining`). */
+  endReadJoining(): void;
   listen<T = unknown>(event: string, callback: EventCallback<T>): () => void;
   eventStreamReady(event: string): Promise<void>;
   /**
@@ -1827,6 +1829,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       }
       return invokeImmediately<T>(command, args, options?.signal, options?.envelope);
     },
+
+    endReadJoining: () => invokeBatcher.fence(),
 
     listen<T = unknown>(event: string, callback: EventCallback<T>): () => void {
       if (options.unavailableReason || disposed) return () => undefined;

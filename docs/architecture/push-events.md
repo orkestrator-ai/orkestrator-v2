@@ -690,7 +690,10 @@ window:
 - **Answers.** The node's answer stamps are copied into each downstream
   answer. A set that adds no key to the union, while the node's last answer
   is current, is answered from the held stamps without a node call, so a
-  second viewer adds no node traffic. A key the node answers `missing` or
+  second viewer adds no node traffic. A frame can overtake the answer it
+  follows (`seq > seqBase`): its stamp and tokens then replace the answer's,
+  or the tokens are dropped where the two cannot be lined up, so the second
+  viewer reads. A key the node answers `missing` or
   `denied` is not held for that connection.
 - **Changes.** A node `push.changed` is checked against the node's `seq` and
   each change is published to every downstream connection holding its key,
@@ -752,7 +755,8 @@ another part of that key. An answer for an older
 covers a change between the view's mount read and the registration; an answer
 that names its views' tokens reads only a view that differs. A view that reads
 once either way can wait for that answer instead of also reading on mount
-(`usePushFirstRead`: only over a connected stream, 1.5 s at most).
+(`usePushFirstRead`: only over a connected stream, 1.5 s at most, and again
+for each new subscription: another scope, key or enable).
 Nothing in the client infers that work completed from a stream closing: a
 closed stream makes its keys unhealthy and cancels its set request. Each set
 request has a 10 s deadline. Missing keys are retried while subscribed, with
@@ -760,8 +764,8 @@ backoff from 1 s to 30 s, so establishment can complete after the first set.
 
 **Inline transcripts** (`NativeInlineTranscript`). The live view subscribes
 with `inline`. Reads and frames travel on different connections, so either can
-overtake the other, and one rule keeps them apart: nothing is applied while a
-read is in flight. Deltas queue (64 links, 128 Ki characters) and are lined up
+overtake the other, and one rule keeps them apart: nothing is applied to a
+view while its read is in flight. Deltas queue (64 links, 128 Ki characters) and are lined up
 with the view the read leaves:
 
 | The held view is | The view |
@@ -777,7 +781,9 @@ for as long as text streams. A change that also names another part applies its
 text at once and still reads that part, unless the part travelled too.
 
 State deltas follow the same rule in a queue of their own and apply before the
-text beside them, so a question or an approval never waits for text. A state
+text beside them, so a question or an approval never waits for text. That holds
+during a read too: once its state part has answered, state deltas apply while
+its transcript is still loading (`stateReadSettled`). A state
 delta is applied through the same code as a read's answer.
 
 Another node's scope (`role: "leaf"`) is routed through the window's command
@@ -787,7 +793,10 @@ changes and resyncs naming its node (or resyncs naming none). It is
 `unavailable` on a stream whose offer lacks `nodes`, and treats a
 `refused` / `unavailable` answer as recovering, retried with backoff; a
 `node-reset` resync for its node retries at once. So its keys are healthy only
-while the command node answers them.
+while the command node answers them. Its reads use the leaf's own transport,
+which hears none of these frames, so each change first ends
+[joined reads](remote-gateway.md#batched-invokes) there
+(`NodeClient.endReadJoining`).
 
 The live view (`useNativeAgentSession`) subscribes while it is enabled and
 active. A change that its inline transcript does not cover invalidates its

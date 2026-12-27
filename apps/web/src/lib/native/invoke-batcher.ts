@@ -9,8 +9,9 @@
  * Identical calls share one entry. A call also joins an identical read already
  * on its way, but only while nothing has happened that could make that answer
  * older than the caller expects: `fence` ends joining for every read already
- * sent, and the transport calls it when a command of this client completes and
- * when an event arrives. An aborted caller is rejected at once without failing
+ * sent, and the transport calls it when a command of this client completes,
+ * when an event arrives, and when a push frame relayed on another node's
+ * stream names this one (`endReadJoining`). An aborted caller is rejected at once without failing
  * the others; a read sent alone is cancelled once every caller has gone.
  */
 import { GatewayHttpError } from "@/lib/native/gateway-http-error";

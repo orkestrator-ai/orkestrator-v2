@@ -50,7 +50,11 @@ async function postBatch(
 }
 
 function batchBackend(
-  invoke: (command: string, args: Record<string, unknown>) => unknown = (command, args) => ({
+  invoke: (
+    command: string,
+    args: Record<string, unknown>,
+    options?: { signal?: AbortSignal },
+  ) => unknown = (command, args) => ({
     command,
     args,
   }),
@@ -59,10 +63,16 @@ function batchBackend(
   return {
     calls,
     backend: {
-      invoke: mock(async (command: string, args: Record<string, unknown>) => {
-        calls.push(command);
-        return invoke(command, args);
-      }),
+      invoke: mock(
+        async (
+          command: string,
+          args: Record<string, unknown>,
+          options?: { signal?: AbortSignal },
+        ) => {
+          calls.push(command);
+          return invoke(command, args, options);
+        },
+      ),
       hasCommand: () => true,
       commandAccess: registryCommandAccess,
       commandBatchable: registryCommandBatchable,
@@ -136,6 +146,42 @@ describe("invoke batches", () => {
     ]);
     expect(calls).toEqual(["get_compose_draft", "changes_get_view", "get_config"]);
     release(null);
+  });
+
+  test("a read handed back as slow is told to stop, and its resend still answers", async () => {
+    const signals = new Map<string, AbortSignal>();
+    let views = 0;
+    const { backend } = batchBackend((command, _args, options) => {
+      if (command !== "changes_get_view") {
+        signals.set(command, options!.signal!);
+        return command;
+      }
+      views += 1;
+      if (views > 1) return "view";
+      const signal = options!.signal!;
+      signals.set(command, signal);
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+      });
+    });
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "changes_get_view", args: {} },
+      { command: "get_compose_draft", args: { draftKey: "k" } },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 2)).toEqual([
+      { single: true },
+      { result: "get_compose_draft" },
+    ]);
+    expect(signals.get("changes_get_view")!.aborted).toBe(true);
+    // Only the abandoned read: its neighbour ran under its own signal.
+    expect(signals.get("get_compose_draft")!.aborted).toBe(false);
+    const resent = await requestUrl(`${info.url}__orkestrator/invoke`, {
+      method: "POST",
+      headers: headers(info.token),
+      body: JSON.stringify({ command: "changes_get_view", args: {} }),
+    });
+    expect(resent.json()).toEqual({ result: "view" });
   });
 
   test("after two slow reads the rest is handed back without running", async () => {

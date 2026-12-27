@@ -38,6 +38,11 @@ export interface NativeInlineTranscriptHost extends NativeInlineViewHost {
   state?: NativeInlineViewHost;
   /** A read is in flight, or the session is still being established. */
   busy(): boolean;
+  /**
+   * The same for the state alone, which one read can settle long before its
+   * transcript. Absent: `busy`.
+   */
+  stateBusy?(): boolean;
   /** Read the session as an ordinary change signal would. */
   read(): void;
   /** Frame text reached the view, `elapsedMs` after its frame arrived. */
@@ -52,9 +57,10 @@ export interface NativeInlineTranscriptHost extends NativeInlineViewHost {
  * a streaming turn sends no read. A change that names only a view's token is
  * settled without a read when the view already has that token.
  *
- * While a read is in flight nothing is applied: the deltas wait, and are lined
- * up with whatever view the read leaves behind. So a read's answer and a
- * frame's delta never race over the same view.
+ * While a view's read is in flight nothing is applied to it: the deltas wait,
+ * and are lined up with whatever view the read leaves behind. So a read's
+ * answer and a frame's delta never race over the same view. State can hold an
+ * approval, so it waits for its own part of a read only, never for the text.
  */
 export class NativeInlineTranscript {
   private readonly queues: Record<PushInlineView, InlineTranscriptQueue>;
@@ -105,14 +111,24 @@ export class NativeInlineTranscript {
     if (parts.some((part) => !(PUSH_INLINE_VIEWS as readonly string[]).includes(part))) {
       settled = false;
     }
-    if (this.host.busy()) return settled;
-    return this.drain() && settled;
+    if (!this.host.busy()) return this.drain() && settled;
+    return this.stateBusy() ? settled : this.drainView("state") && settled;
   }
 
   /** A read of the session goes out. */
   readStarted(): void {
     this.cancelWait();
     for (const view of PUSH_INLINE_VIEWS) this.queues[view].readStarted();
+  }
+
+  /**
+   * The state part of the read in flight has landed, with the transcript still
+   * on its way: what frames said about the state since applies now.
+   */
+  stateReadSettled(): void {
+    if (!this.host || this.stateBusy()) return;
+    this.queues.state.readSettled(this.token("state"));
+    if (!this.drainView("state")) this.host.read();
   }
 
   /** No read is in flight any more; the view holds whatever they left. */
@@ -130,6 +146,10 @@ export class NativeInlineTranscript {
     this.cancelWait();
     for (const view of PUSH_INLINE_VIEWS) this.queues[view].clear();
     this.receivedAt = null;
+  }
+
+  private stateBusy(): boolean {
+    return this.host?.stateBusy?.() ?? this.host?.busy() ?? true;
   }
 
   private view(view: PushInlineView): NativeInlineViewHost | undefined {

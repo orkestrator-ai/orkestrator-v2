@@ -1078,6 +1078,8 @@ export function useNativeAgentSession<TMessage = unknown>({
   const historyPageSequenceRef = useRef(0);
   const projectionOperationEpochRef = useRef(0);
   const refreshesInFlightRef = useRef(0);
+  /** Those of them whose session state has not been answered yet. */
+  const stateReadsInFlightRef = useRef(0);
   /**
    * Ends the wait of each refresh still in flight. A newer refresh supersedes
    * them all: their answers are already fenced off by the sequence, so they
@@ -2196,6 +2198,7 @@ export function useNativeAgentSession<TMessage = unknown>({
           : undefined,
       shownToken: () => progressiveTranscriptTokenRef.current,
       busy: () => refreshesInFlightRef.current > 0 || establishingSessionRef.current > 0,
+      stateBusy: () => stateReadsInFlightRef.current > 0 || establishingSessionRef.current > 0,
       apply: applyPushedTranscript,
       state: {
         heldToken: () =>
@@ -2442,11 +2445,20 @@ export function useNativeAgentSession<TMessage = unknown>({
       }
       for (const supersede of Array.from(supersedeRefreshesRef.current)) supersede();
       refreshesInFlightRef.current += 1;
+      stateReadsInFlightRef.current += 1;
       inlineTranscript.readStarted();
       let holdsGate = true;
+      let holdsState = true;
+      const releaseState = () => {
+        if (!holdsState) return false;
+        holdsState = false;
+        stateReadsInFlightRef.current = Math.max(0, stateReadsInFlightRef.current - 1);
+        return true;
+      };
       const releaseGate = () => {
         if (!holdsGate) return;
         holdsGate = false;
+        releaseState();
         supersedeRefreshesRef.current.delete(supersede);
         refreshesInFlightRef.current = Math.max(0, refreshesInFlightRef.current - 1);
       };
@@ -3096,6 +3108,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           })();
         }
 
+        // A transcript can take far longer than the state beside it: what frames
+        // said about the state meanwhile (an approval, an error) shows now.
+        const stateSettled = () => {
+          if (releaseState() && backgroundRefreshEnabledRef.current)
+            inlineTranscript.stateReadSettled();
+        };
+        void stateRead.then(stateSettled, stateSettled);
         if (options?.onStateSettled)
           void stateRead.then(options.onStateSettled, options.onStateSettled);
         // A newer refresh ends this wait; both parts' answers are fenced by

@@ -386,11 +386,18 @@ describe("small reads (ork-1175)", () => {
 
 describe("joined reads (ork-1175)", () => {
   /** A gateway whose reads answer only when told to. */
-  function heldGateway() {
+  function heldGateway(onStream?: (push: (frame: string) => void) => void) {
     const held: Array<{ body: Body; answer: (value: unknown) => void; signal?: AbortSignal }> = [];
     globalThis.fetch = mock((input: RequestInfo | URL, init?: RequestInit) => {
       if (String(input).endsWith("/__orkestrator/hello")) {
         return Promise.resolve(Response.json(HELLO));
+      }
+      if (onStream && new URL(String(input)).pathname.endsWith("/__orkestrator/events")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start: (controller) =>
+            onStream((frame) => controller.enqueue(new TextEncoder().encode(frame))),
+        });
+        return Promise.resolve(new Response(stream));
       }
       const body = JSON.parse(String(init?.body)) as Body;
       return new Promise<Response>((resolve, reject) => {
@@ -457,6 +464,42 @@ describe("joined reads (ork-1175)", () => {
     await sent(held, 3);
     held[0]!.answer("before");
     held[2]!.answer("after");
+    expect(await Promise.all([older, newer])).toEqual(["before", "after"]);
+  });
+
+  test("a read made because of an event is sent again, not joined to an older one", async () => {
+    const streams: Array<(frame: string) => void> = [];
+    const held = heldGateway((push) => void streams.push(push));
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    let newer: Promise<unknown> | undefined;
+    node.listen("resource-changed", () => {
+      newer = node.invoke("get_config", {}, read);
+    });
+    for (let turn = 0; turn < 200 && streams.length === 0; turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const older = node.invoke("get_config", {}, read);
+    await sent(held, 1);
+    // The listener itself reads, so the fence has to come before it runs.
+    streams[0]!(`id: 1\ndata: ${JSON.stringify({ event: "resource-changed", payload: {} })}\n\n`);
+    await sent(held, 2);
+    held[0]!.answer("before");
+    held[1]!.answer("after");
+    expect(await Promise.all([older, newer])).toEqual(["before", "after"]);
+  });
+
+  test("a change heard on another node's stream ends joining too", async () => {
+    const held = heldGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const older = node.invoke("get_config", {}, read);
+    await sent(held, 1);
+    node.endReadJoining();
+    const newer = node.invoke("get_config", {}, read);
+    await sent(held, 2);
+    held[0]!.answer("before");
+    held[1]!.answer("after");
     expect(await Promise.all([older, newer])).toEqual(["before", "after"]);
   });
 

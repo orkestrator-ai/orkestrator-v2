@@ -51,6 +51,22 @@ test("says that it is adapting to a slow connection, and why", () => {
   expect(status.textContent).toBe("");
 });
 
+test("an open panel follows the device onto a limited connection and off it again", () => {
+  measured(20);
+  render(<DataSavingSetting />);
+  const status = screen.getByRole("status");
+  expect(status.textContent).toBe("");
+  // As the iOS app reports it: an assignment, with no event and no request.
+  act(() => {
+    window.__orkestratorReducedDataUse = true;
+  });
+  expect(status.textContent).toContain("mobile, hotspot or Low Data Mode");
+  act(() => {
+    window.__orkestratorReducedDataUse = false;
+  });
+  expect(status.textContent).toBe("");
+});
+
 test("names the device's own report of a limited connection", () => {
   window.__orkestratorReducedDataUse = true;
   render(<DataSavingSetting />);

@@ -32,6 +32,16 @@ describe("invoke batches (network-bytes 2037)", () => {
     expect(isBatchableInvocation(workflow, { requestId: "r" }, undefined)).toBe(false);
   });
 
+  test("a read that brings a question to the user waits for no other read", () => {
+    for (const name of [
+      "list_human_prompts",
+      "list_node_ssh_prompts",
+      "list_node_action_requests",
+    ]) {
+      expect(isBatchableCommandDef({ ...READ, name })).toBe(false);
+    }
+  });
+
   test("only the named reads may batch without the contract calling them reads", () => {
     const unclassified = { ...READ, read: false };
     expect(

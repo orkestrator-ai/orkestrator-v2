@@ -81,6 +81,9 @@ const BATCHABLE_LOCAL_READS: ReadonlySet<string> = new Set([
  * The small reads an opening environment and a starting window also send
  * (ork-1175). Each answers from storage or memory; one that has to compute
  * first (`changes_get_view`) is handed back as `single` when it is slow.
+ * A read that brings a question to the user (`list_human_prompts`,
+ * `list_node_ssh_prompts`, `list_node_action_requests`) is never one of them:
+ * it goes at once, and waits for no other read.
  * A gateway serves these from {@link INVOKE_BATCH_SMALL_READS_VERSION}.
  */
 const BATCHABLE_SMALL_READS: ReadonlySet<string> = new Set([
@@ -107,11 +110,9 @@ const BATCHABLE_SMALL_READS: ReadonlySet<string> = new Set([
   "list_coordinator_activity",
   "list_coordinator_launch_overrides",
   "list_environment_hydration",
-  "list_human_prompts",
   "list_multi_review_workflows",
   "list_native_agent_session_activity",
   "list_node_action_requests",
-  "list_node_ssh_prompts",
   "list_notice_dismissals",
   "list_permission_rules",
   "list_prompt_queues",

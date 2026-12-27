@@ -884,6 +884,37 @@ describe("state changes carried by the push", () => {
     }
   });
 
+  test("a decision shows while the transcript of the same read is still stalled", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    namesViews({ transcript: "transcript-1", state: "state-running" });
+    await connectPush([1, 2, 3]);
+    await act(() => clock.advance(10));
+    const before = totalReads();
+    const gate = Promise.withResolvers<void>();
+    transcriptGate = gate.promise;
+    await act(async () => {
+      void view.result.current.refresh();
+    });
+    await waitFor(() => expect(totalReads().state).toBe(before.state + 1));
+    await waitFor(() => expect(transcriptReads).toBe(before.transcript + 1));
+    await act(async () => {});
+    const pending = [{ id: "approval-1", kind: "approval", title: "Run the command?" }];
+    await stateFrame(1, "state-running", "state-2", {
+      interactions: pending,
+      notices: [{ id: "n1", kind: "error", message: "A tool failed" }],
+    });
+    // The transcript has not answered: nothing but the frame can have shown it.
+    expect(view.result.current.projection?.interactions).toMatchObject([{ id: "approval-1" }]);
+    expect(view.result.current.projection?.notices).toHaveLength(1);
+    transcriptGate = null;
+    await act(async () => gate.resolve());
+    await act(() => clock.advance(PUSH_INLINE_ALIGN_MS * 2));
+    // The transcript's late answer does not take it back, and nothing was read again.
+    expect(view.result.current.projection?.interactions).toMatchObject([{ id: "approval-1" }]);
+    expect(totalReads().state).toBe(before.state + 1);
+  });
+
   test("a state change for another view is read", async () => {
     const { clock } = installFakeReadCoordinator();
     await settledSession();

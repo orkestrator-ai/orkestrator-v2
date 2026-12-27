@@ -148,6 +148,8 @@ export class LinkEstimator {
 interface NetworkInformationLike extends Partial<EventTarget> {
   saveData?: boolean;
   effectiveType?: string;
+  /** The kind of network (Wi-Fi, cellular), where the browser says. */
+  type?: string;
 }
 
 function browserConnection(): NetworkInformationLike | undefined {
@@ -188,9 +190,38 @@ export function isSlowLink(): boolean {
   return slowLinkReason() !== null;
 }
 
+/**
+ * Lets each subscribed component compare what it shows with the reason now.
+ * `shown` cannot tell: any `isSlowLink()` call since may have moved it.
+ */
 function announce(): void {
-  const before = shown;
-  if (slowLinkReason() !== before) for (const listener of listeners) listener();
+  for (const listener of listeners) listener();
+}
+
+/**
+ * Hears the iOS app set `window.__orkestratorReducedDataUse`. It assigns the
+ * flag and sends no event, so the flag becomes a property that announces a new
+ * value. The returned stop makes it a plain one again.
+ */
+function watchDeviceReport(): () => void {
+  let reported = window.__orkestratorReducedDataUse;
+  Object.defineProperty(window, "__orkestratorReducedDataUse", {
+    configurable: true,
+    enumerable: true,
+    get: () => reported,
+    set: (value: boolean | undefined) => {
+      reported = value;
+      announce();
+    },
+  });
+  return () => {
+    Object.defineProperty(window, "__orkestratorReducedDataUse", {
+      configurable: true,
+      enumerable: true,
+      writable: true,
+      value: reported,
+    });
+  };
 }
 
 /** The user's own data saving setting (`startDataSavingReadPolicy`). */
@@ -227,7 +258,16 @@ export function startLinkQuality(): () => void {
     announce();
   };
   const connection = browserConnection();
-  connection?.addEventListener?.("change", networkChanged);
+  let networkType = connection?.type;
+  // Chromium fires this for each new estimate of the same network too, most
+  // often while the link is changing: only another network starts over.
+  const connectionChanged = () => {
+    if (connection?.type === networkType) return announce();
+    networkType = connection?.type;
+    networkChanged();
+  };
+  const stopWatchingDevice = watchDeviceReport();
+  connection?.addEventListener?.("change", connectionChanged);
   window.addEventListener("online", networkChanged);
   let observer: PerformanceObserver | null = null;
   if (typeof PerformanceObserver === "function") {
@@ -238,7 +278,8 @@ export function startLinkQuality(): () => void {
   }
   return () => {
     observer?.disconnect();
-    connection?.removeEventListener?.("change", networkChanged);
+    connection?.removeEventListener?.("change", connectionChanged);
+    stopWatchingDevice();
     window.removeEventListener("online", networkChanged);
     estimator = new LinkEstimator();
     announce();

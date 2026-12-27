@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import {
   FAST_ROUND_TRIP_MS,
   LINK_CHANGE_DWELL_MS,
@@ -9,6 +10,7 @@ import {
   setDataSavingChosen,
   slowLinkReason,
   startLinkQuality,
+  useSlowLinkReason,
   type LinkTiming,
 } from "./link-quality";
 
@@ -154,8 +156,18 @@ describe("the window's link", () => {
     }
     globalThis.PerformanceObserver = FakeObserver as unknown as typeof PerformanceObserver;
   });
+  const originalConnection = Object.getOwnPropertyDescriptor(navigator, "connection");
+  /** A browser that has the connection API (Chromium), on Wi-Fi. */
+  function fakeConnection() {
+    const connection = Object.assign(new EventTarget(), { type: "wifi", saveData: false });
+    Object.defineProperty(navigator, "connection", { configurable: true, value: connection });
+    return connection;
+  }
   afterEach(() => {
+    cleanup();
     stop();
+    if (originalConnection) Object.defineProperty(navigator, "connection", originalConnection);
+    else delete (navigator as { connection?: unknown }).connection;
     setDataSavingChosen(false);
     delete window.__orkestratorReducedDataUse;
     performance.getEntriesByType = originalEntries;
@@ -209,6 +221,69 @@ describe("the window's link", () => {
     setDataSavingChosen(false);
     window.__orkestratorReducedDataUse = false;
     expect(slowLinkReason()?.kind).toBe("round-trip");
+  });
+
+  test("a shown reason follows the device's flag, which comes with no event", () => {
+    startWith([]);
+    const { result } = renderHook(() => useSlowLinkReason());
+    expect(result.current).toBeNull();
+    act(() => {
+      window.__orkestratorReducedDataUse = true;
+    });
+    expect(result.current).toEqual({ kind: "device" });
+    act(() => {
+      window.__orkestratorReducedDataUse = false;
+    });
+    expect(result.current).toBeNull();
+    // Once stopped, the flag is a plain property that keeps its value.
+    window.__orkestratorReducedDataUse = true;
+    stop();
+    expect(Object.getOwnPropertyDescriptor(window, "__orkestratorReducedDataUse")).toMatchObject({
+      value: true,
+      writable: true,
+    });
+  });
+
+  test("a change another caller noticed first still reaches a shown reason", () => {
+    const connection = fakeConnection();
+    startWith([]);
+    const { result } = renderHook(() => useSlowLinkReason());
+    for (const saveData of [true, false]) {
+      connection.saveData = saveData;
+      // The transport asks for each batch, before anything announced the change.
+      expect(isSlowLink()).toBe(saveData);
+      act(() => report([small(1, 20)]));
+      expect(result.current).toEqual(saveData ? { kind: "browser" } : null);
+    }
+  });
+
+  test("new estimates of the same network keep the measurements; another network drops them", () => {
+    let now = 1_000;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    try {
+      const connection = fakeConnection();
+      startWith([]);
+      report(Array.from({ length: 8 }, (_, index) => small(now + index, 40)));
+      expect(isSlowLink()).toBe(false);
+      now += LINK_CHANGE_DWELL_MS;
+      for (let round = 0; round < 12; round += 1) {
+        now += 2_000;
+        report([small(now, 700)]);
+        connection.dispatchEvent(new Event("change"));
+      }
+      expect(slowLinkReason()?.kind).toBe("round-trip");
+
+      now += LINK_CHANGE_DWELL_MS;
+      connection.type = "cellular";
+      connection.dispatchEvent(new Event("change"));
+      // Four answers are enough to judge a network with none of its own yet.
+      report(Array.from({ length: 4 }, (_, index) => small(now + index, 40)));
+      now += LINK_CHANGE_HOLD_MS;
+      report([small(now, 40)]);
+      expect(isSlowLink()).toBe(false);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("stopping ends the measurement and forgets it", () => {

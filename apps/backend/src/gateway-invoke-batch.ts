@@ -204,7 +204,10 @@ export async function runInvokeBatch(
     return { status: 400, body: Buffer.from(JSON.stringify({ error: parsed.refused })) };
   }
   const { ctx } = deps;
-  const runEntry = async (entry: Record<string, unknown>): Promise<Buffer | null> => {
+  const runEntry = async (
+    entry: Record<string, unknown>,
+    entrySignal: AbortSignal,
+  ): Promise<Buffer | null> => {
     const command = entry.command as string;
     const args =
       entry.args && typeof entry.args === "object" && !Array.isArray(entry.args)
@@ -236,7 +239,7 @@ export async function runInvokeBatch(
       envelope.invocation,
       requestBytes,
       Date.now(),
-      signal,
+      entrySignal,
       deps.isRegistered,
       undefined,
       entry.openId,
@@ -263,15 +266,18 @@ export async function runInvokeBatch(
   for (const [index, entry] of parsed.entries.entries()) {
     let part: Buffer = SINGLE_ENTRY;
     if (!signal.aborted && remaining >= minimumHeadroom && slow < MAX_INVOKE_BATCH_SLOW_ENTRIES) {
-      const work = runEntry(entry);
       // Only the reads version 2 added may compute first; the others keep
       // the batch waiting as they always have.
-      const answer =
-        invokeBatchVersionOf(String(entry.command)) > 1
-          ? await withinTime(work, options.entryMs ?? MAX_INVOKE_BATCH_ENTRY_MS)
-          : await work;
+      const timed = invokeBatchVersionOf(String(entry.command)) > 1;
+      const abandoned = new AbortController();
+      const work = runEntry(entry, timed ? AbortSignal.any([signal, abandoned.signal]) : signal);
+      const answer = timed
+        ? await withinTime(work, options.entryMs ?? MAX_INVOKE_BATCH_ENTRY_MS)
+        : await work;
       if (answer === SLOW) {
-        // The client sends it alone; the others do not wait for it.
+        // The client sends it alone; the others do not wait for it, and this
+        // run stops where its handler can.
+        abandoned.abort();
         slow += 1;
       } else if (answer) {
         const extraBytes = answer.byteLength - SINGLE_ENTRY.byteLength;

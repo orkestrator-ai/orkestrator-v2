@@ -123,6 +123,8 @@ export interface PushSubscriptionClientOptions {
   /** First retry after a failed set call; doubles to `maxRetryMs`. */
   retryMs?: number;
   maxRetryMs?: number;
+  /** Runs before a key's listeners hear of a change, so what they read is new. */
+  beforeChange?: () => void;
   /** Reports listener failures; the controller never throws into a transport. */
   onListenerError?: (error: unknown) => void;
   /**
@@ -718,6 +720,7 @@ export class PushSubscriptionClient {
   /** Tells the key's listeners; only those that asked for inline data are handed it. */
   private emit(entry: Entry, signal: PushKeyChange, data?: PushChangeData): void {
     const change = data ? { ...signal, ...data } : signal;
+    this.options.beforeChange?.();
     for (const listener of Array.from(entry.listeners)) {
       try {
         listener(entry.inline.has(listener) ? change : signal);

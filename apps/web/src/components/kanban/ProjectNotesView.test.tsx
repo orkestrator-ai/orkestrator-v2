@@ -591,12 +591,19 @@ describe("ProjectNotesView", () => {
       await open();
       await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
       getProjectNotesMock.mockResolvedValue(notes({ content: "newer", revision: 6 }));
+      listVersionsMock.mockImplementationOnce(async (projectId) => ({
+        projectId,
+        current: { ...versions[0]!, revision: 6 },
+        versions: [{ ...versions[0]!, id: "v-3", revision: 5 }, ...versions],
+      }));
       fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
       await waitFor(() => expect(listVersionsMock).toHaveBeenCalledTimes(2));
       await act(async () => {
         await listVersionsMock.mock.results[1]!.value;
       });
       expect(screen.getByRole("alert").textContent).toContain("nothing was restored");
+      // The version that was added on top does not take the place of the one chosen.
+      expect((await shown()).textContent).toBe("text of v-2");
       // Looking at a version is the review it asks for.
       fireEvent.click(screen.getByRole("button", { name: /Current notes/ }));
       expect(screen.queryByRole("alert") === null).toBe(true);

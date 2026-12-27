@@ -139,6 +139,10 @@ export function ProjectNotesHistoryDialog({
         const next = await api.listProjectNotesVersions(projectId);
         if (!live) return;
         setHistory(next);
+        // Hold on to what the dialog opened on: a version added later must not
+        // take its place under the restore button.
+        const first = next.versions.find((version) => version.conflict) ?? next.versions[0];
+        setPicked((id) => id ?? first?.id ?? CURRENT);
         setListError(null);
       } catch (cause) {
         if (!live) return;
@@ -162,9 +166,9 @@ export function ProjectNotesHistoryDialog({
     ...all.filter((version) => version.conflict),
     ...all.filter((version) => !version.conflict),
   ];
+  // A picked version that is no longer kept leaves the current notes on show.
   const selected =
-    versions.find((version) => version.id === picked) ??
-    (picked === CURRENT ? undefined : versions[0]);
+    picked === null ? versions[0] : versions.find((version) => version.id === picked);
   const selectedId = selected?.id;
 
   useEffect(() => {

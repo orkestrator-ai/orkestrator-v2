@@ -98,6 +98,7 @@ import {
   registerMachineTool,
   type MachineToolHost,
 } from "./agent-tools-machine.js";
+import { registerGetProjectNotesTool } from "./project-notes-tool.js";
 import type { WebAnnotationToolHost } from "./web-annotations/index.js";
 import { registerWebAnnotationTools, WebAnnotationToolLimiter } from "./web-annotations/tools.js";
 import {
@@ -1201,6 +1202,8 @@ async function createAgentToolServer(
   }
 
   registerKanbanTicketTools(server, storage, scope, { read: true, write: true });
+
+  registerGetProjectNotesTool(server, () => storage.kanban.getProjectNotes(scope.projectId));
 
   if (artifactTools) registerTranscriptArtifactTools(server, artifactTools, scope);
 

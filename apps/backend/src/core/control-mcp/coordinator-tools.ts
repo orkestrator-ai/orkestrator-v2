@@ -20,6 +20,7 @@ import { registerCoordinatorGoalTools } from "./coordinator-goals.js";
 import { registerCoordinatorSuborkTool } from "./coordinator-suborks.js";
 import { registerCoordinatorGraphTools } from "./graph-tools.js";
 import { registerWorkHistoryTool } from "./work-history.js";
+import { registerProjectNotesTools } from "./project-notes.js";
 import { registerNodeFileTools } from "./node-files.js";
 import { registerNodeTools, type NodeTarget } from "./nodes.js";
 import {
@@ -116,6 +117,7 @@ export function registerCoordinatorWorkflowTools(
   registerCoordinatorGoalTools(server, invoke, coordinatorScope);
   registerCoordinatorSuborkTool(server, invoke, coordinatorScope);
   registerCoordinatorGraphTools(server, invoke, coordinatorScope);
+  registerProjectNotesTools(server, invoke, coordinatorScope);
   registerWorkHistoryTool(server, {
     invoke,
     projectId: coordinatorScope.projectId,

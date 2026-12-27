@@ -28,8 +28,11 @@ import { StorageService } from "./storage/service.js";
 // (docs/architecture/automations.md); its other texts were trimmed to pay.
 // 2026-12-23: 42 tools and 34,963 bytes with get_machine as well
 // (docs/architecture/agent-messaging.md, "Which machine an agent is on").
-const MAX_TOOLS = 42;
-const MAX_SCHEMA_BYTES = 35_010;
+// 2026-12-27: 43 tools and 35,259 bytes with get_project_notes
+// (docs/architecture/backend-operations.md, "Project notes"), which reads what
+// a first prompt had to cut from long notes.
+const MAX_TOOLS = 43;
+const MAX_SCHEMA_BYTES = 35_300;
 /** Keywords the published lists leave to the backend's own validation. */
 const STRIPPED = ["$schema", "minLength", "maxLength", "minItems", "maxItems"];
 

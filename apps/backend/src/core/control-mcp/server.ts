@@ -170,6 +170,12 @@ export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
   // and only the command node's own service speaks to a target.
   "manage_remote_access",
   "remote_shell_exchange",
+  // A coordinator saves its project's notes only through
+  // `save_coordinator_project_notes`, which checks who asked.
+  "commit_project_notes",
+  "save_project_notes",
+  "restore_project_notes_version",
+  "dismiss_project_notes_conflict",
   // The pull request viewer's writes name any owner/repo. A
   // coordinator changes GitHub only through the project-bound
   // commands behind github_write (coordinator.md, "GitHub").

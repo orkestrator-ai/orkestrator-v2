@@ -21,9 +21,10 @@ export * from "@playwright/test";
  * Playwright did not launch (it still fetches modules through this file), and
  * `environment-open-requests-live.spec.ts`, which slows Chromium's network path
  * and measures how the app adapts (its other contexts are routed through this
- * file). `browser-gateway.spec.ts` has one
- * case that sets `modulesThroughChromium`, so a gateway fault that only a
- * browser sees still shows there.
+ * file), and `slow-link-live.spec.ts`, whose link the app's own files must
+ * cross. `browser-gateway.spec.ts` has one case that sets
+ * `modulesThroughChromium`, so a gateway fault that only a browser sees still
+ * shows there.
  */
 export const test = base.extend<{ modulesThroughChromium: boolean }>({
   /**

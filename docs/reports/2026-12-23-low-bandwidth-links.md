@@ -182,6 +182,10 @@ it first between nodes, where both ends are ours. Memory per stream and flush
 behaviour in real browsers were not measured, and the current pool is sized
 tightly for memory.
 
+**Measured 2026-12-27** (ork-1176):
+[A longer compression memory](../development/remote-bandwidth.md#a-longer-compression-memory).
+On text that does not repeat it saves at most 13 %, not half. Recommended: drop.
+
 ## Suggested order
 
 1. **Pipeline A:** 1 for transcripts, with 2 for push frames. Acceptance: on the
@@ -191,7 +195,9 @@ tightly for memory.
 3. **Pipeline C:** repeated opening reads, link detection, and 1 extended to
    state and discovery.
 4. **Then measure again** before deciding on 6, the transcript cache and a
-   single connection per node.
+   single connection per node. Done 2026-12-27 (ork-1176):
+   [figures](../development/remote-bandwidth.md#slow-links-measured-again-2026-12-27) and
+   [recommendations](../development/remote-bandwidth.md#the-three-larger-ideas).
 
 ## Decisions
 

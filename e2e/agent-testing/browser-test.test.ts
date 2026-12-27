@@ -47,6 +47,10 @@ const DIRECT_SPECS = new Map([
     "environment-open-requests-live.spec.ts",
     "a slowed link the app judges by how long its own modules took; it routes its other contexts",
   ],
+  [
+    "slow-link-live.spec.ts",
+    "a slowed link the app's own modules must cross, counted and shaped in the spec's relay",
+  ],
 ]);
 
 /** Specs with cases that load modules through Chromium themselves, and how many. */

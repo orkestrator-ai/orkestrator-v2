@@ -33,6 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { _electron, chromium, firefox, webkit, type Page } from "@playwright/test";
+import { electronSpecEnvironment } from "./electron-spec-environment";
 import { loopbackCertificate } from "./gateway-front";
 import { CHECKED_CODINGS, lockstep, streamCheckHandler } from "./stream-window-check";
 
@@ -68,6 +69,7 @@ app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL("about:bla
         `--user-data-dir=${path.join(directory, "electron")}`,
         main,
       ],
+      env: electronSpecEnvironment(process.env),
     });
     const version = await app.evaluate(
       () => `Electron ${process.versions.electron}, Chromium ${process.versions.chrome}`,

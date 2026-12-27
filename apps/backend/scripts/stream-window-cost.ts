@@ -4,12 +4,13 @@
  * compression memory"):
  *
  *   mise exec -- bun apps/backend/scripts/stream-window-cost.ts \
- *     [--seconds 240] [--streams 96] [--out result.json]
+ *     --guides docs/architecture [--seconds 240] [--streams 96] [--out result.json]
  *
  * The event-stream blocks are the real ones: text streamed through the push
  * acceptance fixture to a viewer that takes each change in its push frame. What
- * a long memory finds depends on the text, so there are three: `docs` is this
- * repository's own architecture guides, never repeated; `pseudo` is the
+ * a long memory finds depends on the text, so there are three: `docs` is the
+ * Markdown files in `--guides` (the recorded figures used this repository's
+ * architecture guides), never repeated; `pseudo` is the
  * fixture's random words, which repeat no phrase; and `looped` is the first
  * 48 KiB of `docs` over and over, the most a long memory could ever find.
  * Each setting compresses the same blocks, flushed one by one as the gateway
@@ -109,6 +110,9 @@ const TEXTS = ["docs", "pseudo", "looped"] as const;
 
 const { values: args } = parseArgs({
   options: {
+    // Given by the caller, not fixed here: no test runs this script, so a changed
+    // guide is no reason for CI to run the backend's tests (`SHARD_IGNORED_PATHS`).
+    guides: { type: "string" },
     seconds: { type: "string", default: "240" },
     streams: { type: "string", default: "96" },
     out: { type: "string" },
@@ -199,10 +203,10 @@ async function measureMemory(setting: Setting, side: string, blocks: readonly st
   return Math.round((after - before) / count / 1024);
 }
 
-/** This repository's architecture guides as one text; ASCII, so a character is a byte. */
-async function guides(): Promise<string> {
-  const directory = path.resolve(import.meta.dirname, "../../../docs/architecture");
+/** The Markdown files of a directory as one text; ASCII, so a character is a byte. */
+async function guides(directory: string): Promise<string> {
   const names = (await readdir(directory)).filter((name) => name.endsWith(".md")).sort();
+  if (names.length === 0) throw new Error(`No Markdown files in ${directory}`);
   const texts = await Promise.all(
     names.map((name) => readFile(path.join(directory, name), "utf8")),
   );
@@ -251,7 +255,8 @@ if (args.memory && args.side && args.blocks) {
   const kib = await measureMemory(SETTINGS[args.memory]!, args.side, blocks);
   process.stdout.write(`${kib}\n`);
 } else {
-  const text = await guides();
+  if (!args.guides) throw new Error("Pass --guides <directory of Markdown files>");
+  const text = await guides(args.guides);
   const sources = {
     docs: reading(text),
     pseudo: true as const,

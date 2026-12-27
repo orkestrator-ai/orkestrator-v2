@@ -159,7 +159,7 @@ link. It is kept on the device afterwards.
 | `e2e/agent-testing/environment-open-requests-live.spec.ts` | Requests and bytes of a cold visit to an environment with one agent tab, with the same question asked twice shown as such, and a fast and a slowed link side by side. How to run it: [agent-testing.md](agent-testing.md#requests-to-open-an-environment-loopback-model). Results: [below](#opening-an-environment-2026-12-27). |
 | `e2e/agent-testing/slow-link-live.spec.ts` | One session step by step over a slow link: starting, idling, opening an environment, a streamed turn, opening sessions again and coming back to the app. Fixed or lossy link, HTTP/1.1 or HTTP/2, the app's own files included; requests, bytes each way and time to visible text per step, all read at one moment once the step's commands are answered (`slow-link-support.ts`). How to run it: [agent-testing.md](agent-testing.md#a-session-over-a-slow-link-loopback-model). Results: [below](#slow-links-measured-again-2026-12-27). |
 | `e2e/agent-testing/gateway-front.ts` | What that spec puts between its link and a profile's gateway: the built files served as the installed app's gateway serves them, and optionally HTTP/2 with TLS as Tailscale Serve gives a phone. |
-| `apps/backend/scripts/stream-window-cost.ts` | Bytes per streamed update, and resident memory per stream on each side, for gzip, zstd and brotli memories from 8 to 256 KiB, on three kinds of text. In process, with a fake bridge. |
+| `apps/backend/scripts/stream-window-cost.ts` | Bytes per streamed update, and resident memory per stream on each side, for gzip, zstd and brotli memories from 8 to 256 KiB, on three kinds of text. In process, with a fake bridge. `--guides docs/architecture` names the documentation text. |
 | `e2e/agent-testing/stream-window-browsers.ts` | Whether Chromium, Firefox, WebKit and Electron show each frame of a stream with a 256 KiB memory as it is sent, and which codings each offers per origin. `--serve` gives a phone the same check. The server and the check itself are `stream-window-check.ts`. |
 | `apps/backend/scripts/sse-route-probe.ts` | Whether a route holds or re-encodes a gzip event stream (timestamped ticks, client against gateway bytes). |
 | `e2e/SseGzipStreaming.spec.ts`, `apps/backend/tests/gateway-sse-gzip-routes.test.ts` | Incremental gzip SSE directly, through HTTP/1.1 and HTTP/2 test proxies, and in Chromium, Firefox and WebKit. |
@@ -364,7 +364,7 @@ network or second machine was used; those are on the
 The shipped event stream is gzip with an 8 KiB memory. On 2026-12-23 an
 in-process model said a 256 KiB zstd or brotli memory would halve an update
 (202 to about 105 B). Measured again on `4db8bb8c3` with
-`apps/backend/scripts/stream-window-cost.ts`: one answer of 1,601 updates (739 B
+`apps/backend/scripts/stream-window-cost.ts --guides docs/architecture`: one answer of 1,601 updates (739 B
 each before compression) as the backend sends them since #3045, compressed
 again with each setting, flushed after every update. The averages leave out the
 first 450 updates or so (320 KiB), until a 256 KiB memory is full and the looped

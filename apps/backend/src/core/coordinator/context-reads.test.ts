@@ -172,6 +172,8 @@ describe("readCoordinatorWaitingOn", () => {
       coordinatorId: "coordinator-1",
       repository: { contextRevision: 1, branch: "main", headCommit: "abc" },
       researchLine: "",
+      nodeLine: "",
+      checkoutUpdate: "",
       delegation: { kind: "main", baseBranch: "main", schedulingEnabled: true, waitingOn },
     });
     expect(block).toContain("Nothing pending is sure to wake this conversation.");

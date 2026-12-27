@@ -59,7 +59,7 @@ describe("pull request status", () => {
 
   test("an open pull request is held while only a person or a new commit moves it", () => {
     const pending = { passed: 1, total: 2, pending: 1 };
-    const cases: Array<[Partial<CoordinatorPrReading>, string | null | undefined]> = [
+    const cases: Array<[Partial<CoordinatorPrReading>, ReturnType<typeof prHeldReason>]> = [
       [{ mergeability: "blocked" }, "blocked"],
       [{ mergeability: "blocked", requireChecks: false }, "blocked"],
       [{ mergeability: "unavailable", checkSummary: pending }, "draft"],

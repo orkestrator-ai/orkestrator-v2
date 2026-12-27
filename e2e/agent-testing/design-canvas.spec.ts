@@ -750,7 +750,6 @@ test("an image brief launched from an environment the user left reaches its agen
   const submitted = Promise.withResolvers<string>();
   const left = Promise.withResolvers<void>();
   const delivered = Promise.withResolvers<void>();
-  const answered = Promise.withResolvers<void>();
   const rendererSends: string[] = [];
   await page.route("**/__orkestrator/invoke", async (route) => {
     const request = invokeRequestBody(route.request());
@@ -760,7 +759,6 @@ test("an image brief launched from an environment the user left reaches its agen
       const response = await route.fetch();
       await delivered.promise;
       await route.fulfill({ response });
-      answered.resolve();
       return;
     }
     if (
@@ -834,18 +832,36 @@ test("an image brief launched from an environment the user left reaches its agen
     expect(row!.parts.filter((part) => part.type === "file").map((part) => part.content)).toEqual([
       expect.stringMatching(/\/\.orkestrator\/clipboard\/[^/]+\.png$/),
     ]);
-    // Delivered, not merely queued, while its environment was off screen.
-    const queue = await invoke<{ messages: unknown[]; inFlight?: unknown } | null>(
-      "get_prompt_queue",
-      { queueKey: `codex\u0000${logicalSessionKey}` },
-    );
-    expect(queue?.messages ?? []).toEqual([]);
-    expect(queue?.inFlight ?? null).toBeNull();
+    // Delivered, not merely queued, while its environment was off screen. The
+    // agent can show the brief before the backend has recorded its acceptance,
+    // so wait for that record; a reservation that never clears still fails.
+    await expect
+      .poll(async () => {
+        const queue = await invoke<{ messages: unknown[]; inFlight?: unknown } | null>(
+          "get_prompt_queue",
+          { queueKey: `codex\u0000${logicalSessionKey}` },
+        );
+        return { messages: queue?.messages ?? [], inFlight: queue?.inFlight ?? null };
+      })
+      .toEqual({ messages: [], inFlight: null });
 
     // The late answer belongs to a dialog the user closed in an environment
     // they left: it must not open anything over the one on screen.
+    const answer = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/__orkestrator/invoke") &&
+        invokeRequestBody(response.request())?.command === "design_launch",
+    );
     delivered.resolve();
-    await answered.promise;
+    await (await answer).finished();
+    // The page has the whole answer. Let it act on it and paint the result, or
+    // the checks below could pass before a wrongly opened tab appears.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))),
+        ),
+    );
     await expect(sidebarEnvironmentRow(page, other.name)).toHaveAttribute("aria-current", "true");
     await expect(page.getByRole("tab", { name: /^Inactive brief/ })).toHaveCount(0);
 
@@ -869,6 +885,11 @@ test("an image brief launched from an environment the user left reaches its agen
     );
     expect(draft?.value.text ?? "").toBe("");
     expect(draft?.value.attachments ?? []).toEqual([]);
+
+    // Nothing opened in the other environment since, either.
+    await select(other.name);
+    await expect(sidebarEnvironmentRow(page, other.name)).toHaveAttribute("aria-current", "true");
+    await expect(page.getByRole("tab", { name: /^Inactive brief/ })).toHaveCount(0);
   } finally {
     left.resolve();
     delivered.resolve();

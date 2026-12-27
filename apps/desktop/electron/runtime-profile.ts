@@ -409,6 +409,13 @@ export function hiddenWindowsForRuntime(
   );
 }
 
+/**
+ * Set by `dev:test` to the support tools (comma-separated) it could not
+ * download before Electron, so startup leaves them out instead of downloading
+ * them inside its readiness limit (`withoutOmittedSupportTools`).
+ */
+export const AGENT_TEST_OMITTED_TOOLS_ENV = "ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS";
+
 /** `env` without the variables that would put a window on the signed-in desktop. */
 export function withoutDisplay(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result = { ...env };

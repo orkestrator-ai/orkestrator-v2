@@ -79,7 +79,7 @@ if (task === "dev:test") {
     if (!fs.existsSync(readyFile(companion))) process.exit(44);
   fs.writeFileSync(path.join(root, "tests-started"), String(process.pid));
   if (mode === "suite-restarts") setTimeout(() => process.exit(fs.existsSync(path.join(root, "launcher")) ? 0 : 45), 500);
-  else if (mode === "test-hang" || mode === "launcher-dies" || process.env.ORK_ISOLATED_TEST_FAIL_PROFILE) setInterval(() => {}, 1000);
+  else if (mode === "test-hang" || mode === "launcher-dies" || (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && process.env.ORK_ISOLATED_TEST_MODE !== "test-fail")) setInterval(() => {}, 1000);
   else process.exit(mode === "test-fail" ? 7 : 0);
 } else if (task === "dev:stop") {
   fs.writeFileSync(path.join(root, "stopped"), "yes");
@@ -547,6 +547,9 @@ test("a companion profile must not repeat the main one", async () => {
 
 test("the full task splits the whole configured suite between profiles and preserves Playwright failure", async () => {
   const f = await fixture("test-fail");
+  // Inherited, this would drop the design specs from the part that runs them,
+  // while the last part leaves them to it.
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "design-canvas.spec.ts";
   expect(await runIsolatedBrowser({ ...f, profile: "qa-full" })).toBe(7);
   const events = await f.events();
   const profiles = ["qa-full", "qa-full-2", "qa-full-3"];
@@ -577,8 +580,30 @@ test("the full task splits the whole configured suite between profiles and prese
   );
 });
 
+test("a failure in only the last part of the full suite fails the run", async () => {
+  const f = await fixture("test-fail");
+  f.env.ORK_ISOLATED_TEST_FAIL_PROFILE = "qa-last-3";
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-last" })).toBe(7);
+  const events = await f.events();
+  expect(events.filter((event) => event.task === "playwright")).toHaveLength(3);
+  expect(cleanupByProfile(events)).toEqual({
+    "qa-last": ["dev:stop", "dev:reset"],
+    "qa-last-2": ["dev:stop", "dev:reset"],
+    "qa-last-3": ["dev:stop", "dev:reset"],
+  });
+});
+
+test("the design suite ignores an inherited list of specs that run elsewhere", async () => {
+  const f = await fixture();
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "design-canvas.spec.ts";
+  expect(await runIsolatedBrowser({ ...f, design: true })).toBe(0);
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs.map((run) => run.elsewhere)).toEqual([null]);
+});
+
 test("a fixed agent tools port keeps the full suite in the one profile that can bind it", async () => {
   const f = await fixture();
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "design-canvas.spec.ts";
   expect(await runIsolatedBrowser({ ...f, profileArgs: ["--agent-tools-port", "31500"] })).toBe(0);
   const runs = (await f.events()).filter((event) => event.task === "playwright");
   expect(runs).toHaveLength(1);

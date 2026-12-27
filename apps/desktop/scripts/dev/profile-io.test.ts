@@ -13,6 +13,7 @@ import {
   truncate,
   writeFile,
 } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import * as fs from "node:fs/promises";
@@ -1506,7 +1507,8 @@ describe("development profile lifecycle primitives", () => {
       },
       seedAgentToolchains: async () => ({ seeded: ["pi@0.84.3"], failed: ["grok@1.0.3"] }),
       prefetchAgentToolchains: async (_profile, platforms) => {
-        expect(platforms).toEqual(["grok"]);
+        // The seeded tool is checked along with the missing one.
+        expect(platforms).toEqual(["pi", "grok"]);
         return { downloaded: [], error: "grok download failed with HTTP 503" };
       },
       log: (message) => logs.push(message),
@@ -1666,7 +1668,7 @@ describe("development profile lifecycle primitives", () => {
       seedProviderCredentials: async () => [],
       seedAgentToolchains: async () => ({ seeded: ["pi@0.84.3"], failed: [] }),
       prefetchAgentToolchains: async (_profile, platforms) => {
-        expect(platforms).toEqual(["grok", "cursor"]);
+        expect(platforms).toEqual(["pi", "grok", "cursor"]);
         return { downloaded: ["grok@1.0.3", "cursor@2.0.0"] };
       },
       log: (message) => logs.push(message),
@@ -1681,28 +1683,88 @@ describe("development profile lifecycle primitives", () => {
     ]);
   });
 
-  test("keeps OpenCode pending until both of its binaries are installed", async () => {
-    const { profile } = await toolchainFixture(["pi"]);
-    const logs: string[] = [];
+  /** What the manager reports and returns when it had to install every artifact. */
+  function installsEverything(options: toolchainManager.EnsurePinnedToolchainsOptions) {
+    for (const artifact of options.artifacts ?? [])
+      options.onProgress?.({
+        phase: "installing",
+        tool: artifact.name,
+        completedTools: 1,
+        totalTools: 1,
+        overallFraction: 1,
+        message: "",
+      });
+    return { rootDir: "", binDir: "", executables: {} as never };
+  }
 
-    // The host has the 1.x binary but not yet the 2.x one.
-    await seedAgentTestProfileState({ ...profile, agentPlatforms: ["opencode"] }, "agent-test", {
-      seedModelCatalogCaches: async () => [],
-      seedProviderCredentials: async () => [],
-      seedAgentToolchains: async () => ({ seeded: ["opencode@1.19.5"], failed: [] }),
-      prefetchAgentToolchains: async (_profile, platforms) => {
-        expect(platforms).toEqual(["opencode"]);
-        return { downloaded: ["opencode@1.19.5", "opencode2@2.2.6"] };
-      },
-      log: (message) => logs.push(message),
-      warn: (message) => logs.push(`warn: ${message}`),
-    });
+  test.each(["damaged", "intact"] as const)(
+    "a tool seeded %s from the host is verified before Electron starts",
+    async (copy) => {
+      const { roots: profileRoots, profile, hostDirectory } = await toolchainFixture(["grok"]);
+      const body = Buffer.from("grok-bytes");
+      const digest = createHash("sha256").update(body).digest("hex");
+      const base = toolchainArtifact("grok", "1.0.3");
+      const artifact: ToolchainArtifact = {
+        ...base,
+        archive: { ...base.archive, size: body.byteLength, sha256: digest },
+        executable: { ...base.executable, size: body.byteLength, sha256: digest },
+      };
+      const target = { artifacts: [artifact], platform: "darwin", architecture: "arm64" } as const;
+      await mkdir(hostDirectory("grok", "1.0.3"), { recursive: true });
+      // The damaged host copy lost its executable.
+      await writeFile(
+        path.join(hostDirectory("grok", "1.0.3"), copy === "intact" ? "grok" : "LICENSE"),
+        body,
+      );
+      const fetchImpl = mock(async () => new Response(body, { status: 200 }));
+      const downloads: Array<{ tools: string[]; bytesTotal: number }> = [];
+      const logs: string[] = [];
 
-    expect(logs).toEqual([
-      "Seeded toolchains from the host install: opencode@1.19.5",
-      "Downloaded managed toolchains before Electron: opencode@1.19.5, opencode2@2.2.6",
-    ]);
-  });
+      const { omittedTools } = await seedAgentTestProfileState(profile, "agent-test", {
+        seedModelCatalogCaches: async () => [],
+        seedProviderCredentials: async () => [],
+        seedAgentToolchains: (seeded) =>
+          seedInstalledAgentToolchains(seeded, { ...target, roots: profileRoots }),
+        // The real helper and manager; only the network and the probe are fake.
+        prefetchAgentToolchains: (prefetched, platforms, options) =>
+          prefetchAgentToolchains(prefetched, platforms, {
+            ...options,
+            ...target,
+            ensure: (ensured) =>
+              toolchainManager.ensurePinnedToolchains({
+                ...ensured,
+                fetchImpl,
+                skipExecutableProbeForTests: true,
+                skipVersionLeaseForTests: true,
+              }),
+          }),
+        onToolDownload: (download) => downloads.push(download),
+        log: (message) => logs.push(message),
+        warn: (message) => logs.push(`warn: ${message}`),
+      });
+
+      expect(omittedTools).toEqual([]);
+      expect(logs).toEqual([
+        "Seeded toolchains from the host install: grok@1.0.3",
+        ...(copy === "damaged"
+          ? ["Downloaded managed toolchains before Electron: grok@1.0.3"]
+          : []),
+      ]);
+      expect(fetchImpl).toHaveBeenCalledTimes(copy === "damaged" ? 1 : 0);
+      if (copy === "damaged")
+        expect(downloads[0]).toMatchObject({ tools: ["grok"], bytesTotal: body.byteLength });
+      else expect(downloads).toEqual([]);
+      const installed = path.join(
+        profile.dataDir,
+        "toolchains",
+        "grok",
+        "1.0.3",
+        "darwin-arm64",
+        "grok",
+      );
+      expect(await readFile(installed)).toEqual(body);
+    },
+  );
 
   test("prefetches and seeds the OpenCode binary for the opencode platform", async () => {
     const { profile, roots: profileRoots } = await toolchainFixture(["pi"]);
@@ -1731,7 +1793,7 @@ describe("development profile lifecycle primitives", () => {
         architecture: "arm64",
         ensure: async (options) => {
           received.push((options.artifacts ?? []).map((artifact) => artifact.name));
-          return { rootDir: "", binDir: "", executables: {} as never };
+          return installsEverything(options);
         },
       }),
     ).resolves.toEqual({ downloaded: ["opencode2@2.2.6"] });
@@ -1769,6 +1831,7 @@ describe("development profile lifecycle primitives", () => {
           expect(options.artifacts?.map((artifact) => artifact.name)).toEqual(["grok", "gh"]);
           expect(options.optionalArtifacts).toEqual(["gh"]);
           if (outcome === "failed") throw new Error(`download failed in ${profile.dataDir}`);
+          if (outcome === "downloaded") return installsEverything(options);
           return { rootDir: "", binDir: "", executables: {} as never };
         },
       );
@@ -1791,20 +1854,17 @@ describe("development profile lifecycle primitives", () => {
             "Could not download the profile's tools: download failed in <profile>",
           );
         else await started;
-        expect(ensure).toHaveBeenCalledTimes(outcome === "seeded" ? 0 : 1);
+        // Seeded copies are verified before Electron too.
+        expect(ensure).toHaveBeenCalledTimes(1);
         expect(network).not.toHaveBeenCalled();
         expect(warnings).toEqual([]);
         if (outcome !== "failed") {
-          expect(
-            logs.some((message) =>
-              message.startsWith(
-                outcome === "seeded"
-                  ? "Seeded toolchains"
-                  : "Downloaded managed toolchains before Electron",
-              ),
-            ),
-          ).toBe(true);
-          expect(logs.some((message) => message.startsWith("Electron will download"))).toBe(false);
+          expect(logs).toHaveLength(1);
+          expect(logs[0]).toStartWith(
+            outcome === "seeded"
+              ? "Seeded toolchains"
+              : "Downloaded managed toolchains before Electron",
+          );
         }
       } finally {
         ensure.mockRestore();
@@ -1825,7 +1885,7 @@ describe("development profile lifecycle primitives", () => {
         ensure: async (options) => {
           expect(options.dataDir).toBe(profile.dataDir);
           received.push((options.artifacts ?? []).map((artifact) => artifact.name));
-          return { rootDir: "", binDir: "", executables: {} as never };
+          return installsEverything(options);
         },
       }),
     ).resolves.toEqual({ downloaded: ["grok@1.0.3"] });
@@ -1844,7 +1904,7 @@ describe("development profile lifecycle primitives", () => {
   });
 
   test.each([
-    ["is unreachable", "gh request failed", { warning: "gh request failed" }],
+    ["is unreachable", "gh request failed", { warning: "gh request failed", omitted: ["gh"] }],
     [
       "stalls",
       "gh download stalled: nothing received for 60s",
@@ -1852,8 +1912,8 @@ describe("development profile lifecycle primitives", () => {
     ],
   ] as const)("a support tool that %s", async (_case, message, outcome) => {
     const { profile } = await toolchainFixture(["grok"]);
-    // The app starts without gh, but a stall would only repeat inside Electron's
-    // readiness limit and be reported as that.
+    // The app starts without gh and is told to leave it out; a stall fails the
+    // start with the tool's name.
     await expect(
       prefetchAgentToolchains(profile, [], {
         platform: "linux",
@@ -2084,6 +2144,24 @@ describe("development profile lifecycle primitives", () => {
     expect(() => parseRuntimeStatusManifest({ ...base, token: "secret" })).toThrow(
       "unsupported field",
     );
+    const progress = { tools: ["codex"], bytesReceived: 5, bytesTotal: 20 };
+    expect(parseRuntimeStatusManifest({ ...base, toolDownload: progress })).toEqual({
+      ...base,
+      toolDownload: progress,
+    } as never);
+    // Malformed progress is left out; the rest of the status still reads.
+    for (const toolDownload of [
+      null,
+      "codex",
+      {},
+      { ...progress, tools: undefined },
+      { ...progress, tools: [1] },
+      { ...progress, bytesReceived: "5" },
+      { ...progress, bytesReceived: -1 },
+      { ...progress, bytesTotal: Number.NaN },
+      { ...progress, bytesReceived: 21 },
+    ])
+      expect(parseRuntimeStatusManifest({ ...base, toolDownload })).toEqual(base as never);
 
     const root = await mkdtemp(path.join(os.tmpdir(), "ork-profile-status-"));
     directories.push(root);

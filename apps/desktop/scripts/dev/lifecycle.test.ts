@@ -372,6 +372,7 @@ describe("Electron readiness", () => {
       };
       const args = parseDevArguments(["--profile", "ready-race"]);
       args.headless = requested;
+      if (flavor === "agent-test") args.agentPlatforms = ["codex"];
       const profile = resolveRuntimeProfile({
         repositoryRoot: path.resolve(import.meta.dir, "../../../.."),
         requestedId: args.profile,
@@ -406,6 +407,8 @@ describe("Electron readiness", () => {
         ELECTRON_RUN_AS_NODE: "1",
         // Inherited from a shell, it must not hide a profile that keeps its window.
         ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS: "1",
+        // Nor may it leave out a tool this start did not fail to download.
+        ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS: "inherited",
         ...(debug ? { [AGENT_TEST_ELECTRON_DEBUG_ENV]: "1" } : {}),
         // What an agent launched by the production app inherits: an agent-test
         // profile must not pass these on; a documented knob still reaches it.
@@ -448,6 +451,12 @@ describe("Electron readiness", () => {
       const credentials = spyOn(profileIo, "seedAgentTestProviderCredentials").mockResolvedValue(
         [],
       );
+      const prefetch = spyOn(profileIo, "prefetchAgentToolchains").mockResolvedValue({
+        downloaded: [],
+        warning: "gh request failed",
+        omitted: ["gh"],
+      });
+      const warnings = spyOn(console, "warn").mockImplementation(() => {});
       // The bridge build reads the checkout's real `dist`, which a clean CI
       // checkout does not have yet; this test is about the Electron launch.
       const bridges = spyOn(bridgeBuilds, "prepareProfileBridgeBuilds").mockResolvedValue({
@@ -559,6 +568,10 @@ describe("Electron readiness", () => {
         expect(electronOptions?.env?.ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS).toBe(
           mode === "hidden" ? "1" : undefined,
         );
+        // Electron must not retry the download inside its readiness limit.
+        expect(electronOptions?.env?.ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS).toBe(
+          flavor === "agent-test" ? "gh" : undefined,
+        );
         expect(electronOptions?.env?.ELECTRON_DEV).toBe("1");
         for (const name of productionValues) {
           const expected = flavor === "agent-test" ? undefined : launchEnv[name];
@@ -599,6 +612,8 @@ describe("Electron readiness", () => {
         notice.mockRestore();
         cache.mockRestore();
         toolchains.mockRestore();
+        prefetch.mockRestore();
+        warnings.mockRestore();
         credentials.mockRestore();
         bridges.mockRestore();
         for (const [key, value] of Object.entries(previousEnv)) {

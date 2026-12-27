@@ -47,11 +47,14 @@ describe("reading a gateway command's request body", () => {
       expect(await invokeResultOf(other, "get_config")).toBeUndefined();
   });
 
-  test("no spec reads a command with postDataJSON, which a compressed body breaks", () => {
-    const specs = readdirSync(import.meta.dirname).filter((name) => name.endsWith(".spec.ts"));
-    expect(specs.length).toBeGreaterThan(0);
+  test("no spec or helper reads a command with postDataJSON, which a compressed body breaks", () => {
+    // This helper names the call in its comments, and this test looks for it.
+    const sources = readdirSync(import.meta.dirname).filter(
+      (name) => name.endsWith(".ts") && !/^invoke-request(\.test)?\.ts$/.test(name),
+    );
+    expect(sources).toContain("agent-tab-requests-support.ts");
     expect(
-      specs.filter((name) =>
+      sources.filter((name) =>
         readFileSync(path.join(import.meta.dirname, name), "utf8").includes("postDataJSON("),
       ),
     ).toEqual([]);

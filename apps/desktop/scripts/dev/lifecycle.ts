@@ -4,13 +4,10 @@ import path from "node:path";
 import process from "node:process";
 
 import { parseWorktreeLocationSettings } from "@orkestrator/protocol/disk-usage";
-import {
-  PINNED_SUPPORT_TOOL_VERSIONS,
-  agentToolchainsForPlatform,
-} from "@orkestrator/toolchain/manifest";
 
 import {
   AGENT_TEST_HIDDEN_WINDOWS_ENV,
+  AGENT_TEST_OMITTED_TOOLS_ENV,
   defaultRuntimeProfileRoots,
   HEADLESS_ELECTRON_SWITCHES,
   resolveRuntimeProfile,
@@ -541,18 +538,20 @@ export function resolveHostSeedDisabled(
  * Pre-populate an isolated profile from the host installation, before Electron.
  *
  * Only `agent-test` seeds anything: an ordinary `dev` run uses the durable
- * per-installation state and has nothing to copy into. Whatever the host lacks
- * is downloaded here, before Electron and its readiness limit — Cursor and Grok
- * have no PATH fallback. An agent tool that cannot be downloaded, or any
- * download that stalls, fails the start with that reason: Electron would only
- * repeat the attempt inside the time it has to become ready.
+ * per-installation state and has nothing to copy into. The copies are checked
+ * and whatever the host lacks is downloaded here, before Electron and its
+ * readiness limit — Cursor and Grok have no PATH fallback. An agent tool that
+ * cannot be downloaded, or any download that stalls, fails the start with that
+ * reason. A support tool that could not be fetched is returned in
+ * `omittedTools`: Electron leaves it out, because it would otherwise repeat the
+ * download inside the time it has to become ready.
  */
 export async function seedAgentTestProfileState(
   profile: RuntimeProfile,
   flavor: "development" | "agent-test",
   dependencies: ProfileSeedDependencies = {},
-): Promise<void> {
-  if (flavor !== "agent-test") return;
+): Promise<{ omittedTools: readonly string[] }> {
+  if (flavor !== "agent-test") return { omittedTools: [] };
   const log = dependencies.log ?? ((message: string) => console.log(message));
   const warn = dependencies.warn ?? ((message: string) => console.warn(message));
   const hostSeed = dependencies.hostSeed !== false;
@@ -584,42 +583,26 @@ export async function seedAgentTestProfileState(
   if (toolchains.failed.length > 0) {
     warn(`Could not seed from the host install: ${toolchains.failed.join(", ")}`);
   }
-  // Entries are `tool@version`, and a platform's tools need not share its name
-  // (OpenCode installs `opencode2`), so it is covered only once every one of
-  // them is. A platform with no pinned tool is matched by its own name.
-  const covers = (entries: readonly string[], platform: string) => {
-    const tools = agentToolchainsForPlatform(platform);
-    return (tools.length > 0 ? tools : [platform]).every((tool) =>
-      entries.some((entry) => entry.startsWith(`${tool}@`)),
-    );
-  };
-  let pending = profile.agentPlatforms.filter((platform) => !covers(toolchains.seeded, platform));
-  const supportToolsSeeded = Object.keys(PINNED_SUPPORT_TOOL_VERSIONS).every((tool) =>
-    toolchains.seeded.some((entry) => entry.startsWith(`${tool}@`)),
+  // A profile with no platforms gets no tools at all, `gh` included.
+  if (profile.agentPlatforms.length === 0) return { omittedTools: [] };
+  // Every selected tool, seeded ones too: the copy was not checked, and the
+  // manager downloads only what is missing or damaged.
+  const { onToolDownload } = dependencies;
+  const prefetched = await (dependencies.prefetchAgentToolchains ?? prefetchAgentToolchains)(
+    profile,
+    profile.agentPlatforms,
+    onToolDownload ? { onProgress: toolDownloadPublisher(onToolDownload) } : {},
   );
-  if (pending.length > 0 || (profile.agentPlatforms.length > 0 && !supportToolsSeeded)) {
-    const { onToolDownload } = dependencies;
-    const prefetched = await (dependencies.prefetchAgentToolchains ?? prefetchAgentToolchains)(
-      profile,
-      pending,
-      onToolDownload ? { onProgress: toolDownloadPublisher(onToolDownload) } : {},
-    );
-    if (prefetched.downloaded.length > 0) {
-      log(`Downloaded managed toolchains before Electron: ${prefetched.downloaded.join(", ")}`);
-    }
-    if (prefetched.error) {
-      throw new Error(`Could not download the profile's tools: ${prefetched.error}`);
-    }
-    if (prefetched.warning) {
-      warn(`Starting without a support tool: ${prefetched.warning}`);
-    }
-    const installed = [...toolchains.seeded, ...prefetched.downloaded];
-    pending = pending.filter((platform) => !covers(installed, platform));
+  if (prefetched.downloaded.length > 0) {
+    log(`Downloaded managed toolchains before Electron: ${prefetched.downloaded.join(", ")}`);
   }
-  if (pending.length > 0) {
-    // Attributes a long or hung startup before Electron is even launched.
-    log(`Electron will download managed toolchains for: ${pending.join(", ")}`);
+  if (prefetched.error) {
+    throw new Error(`Could not download the profile's tools: ${prefetched.error}`);
   }
+  if (prefetched.warning) {
+    warn(`Starting without a support tool: ${prefetched.warning}`);
+  }
+  return { omittedTools: prefetched.omitted ?? [] };
 }
 
 const ELECTRON_READINESS_TIMEOUT_MS = 60_000;
@@ -1048,13 +1031,14 @@ export async function startDevelopment(
     return pendingStatusWrite;
   };
 
+  let omittedTools: readonly string[] = [];
   try {
-    await seedAgentTestProfileState(profile, flavor, {
+    ({ omittedTools } = await seedAgentTestProfileState(profile, flavor, {
       hostSeed: !hostSeedDisabled,
       ...(scrub ? { env: scrub.env } : {}),
       // Progress only: a write that fails is superseded by the next one.
       onToolDownload: (toolDownload) => void writeStatus({ toolDownload }).catch(() => undefined),
-    });
+    }));
     if (status.toolDownload) await writeStatus({ toolDownload: undefined });
     await compileElectronForDevelopment(profile.logDir, dependencies);
     if (flavor === "agent-test") {
@@ -1244,6 +1228,9 @@ export async function startDevelopment(
     if (notice) console.log(notice);
     const launch = electronLaunch(headless, platform, launchEnv);
     const electronEnv = launch.env;
+    // Only this start's own download decides it, never a value from the shell.
+    delete electronEnv[AGENT_TEST_OMITTED_TOOLS_ENV];
+    if (omittedTools.length > 0) electronEnv[AGENT_TEST_OMITTED_TOOLS_ENV] = omittedTools.join(",");
     const electronSpawn = electronCommand(
       electronExecutable,
       [

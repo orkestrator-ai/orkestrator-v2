@@ -1141,16 +1141,18 @@ agent picker.
 
 Startup seeds each toolchain from your host installation when it has the same
 pinned version, so the default normally costs a local copy rather than a
-download. The launcher downloads whatever the host lacks before it starts
-Electron, through the same manager and hash checks
-(`prefetchAgentToolchains`), and Electron only verifies and activates the
-result. The launcher uses Bun's `fetch`. Electron's download goes through
+download. Before it starts Electron, the launcher verifies every selected tool,
+copies included, and downloads what is missing or damaged, through the same
+manager and hash checks (`prefetchAgentToolchains`). Electron only verifies and
+activates the result. The launcher uses Bun's `fetch`. Electron's download goes through
 Chromium, which aborts it with `net::ERR_NETWORK_CHANGED` whenever Docker adds
 or removes an interface, and an unattended profile quits on that failure.
 The support tools (`gh`) are downloaded with them. An agent tool that cannot be
 downloaded, or any stalled download, fails the start with its reason; without
-`gh` for another reason (a host that is offline) the profile starts and Electron
-tries once more. A toolchain the profile already has is left alone. Narrow the set when a run does not need all
+`gh` for another reason (a host that is offline) the profile starts without it:
+the launcher names it in `ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS`, which it sets or
+clears itself, and Electron leaves it out rather than downloading inside its
+readiness limit. The next start tries again. A toolchain the profile already has is left alone. Narrow the set when a run does not need all
 seven:
 
 ```bash

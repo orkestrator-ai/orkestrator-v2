@@ -417,12 +417,14 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     throw new Error("Companion profiles must be distinct from each other and the main profile");
   if (options.docker && companions.length > 0)
     throw new Error("Docker qualification runs its own shard profiles, not companion profiles");
-  // One Playwright run per entry, each in its own profile: the arguments that
-  // files it selects. A fixed agent tools port can be bound by one backend only.
+  // One Playwright run per entry, each in its own profile: the spec files it
+  // selects. An entry with no files runs everything the config selects, less
+  // what the other entries name.
+  // A fixed agent tools port can be bound by one backend only, so it keeps the
+  // whole suite in one profile.
   const wholeSuite = !options.docker && !options.design && !options.suite;
   const port = agentToolsPortArgument(profileArgs);
   const split = wholeSuite && companions.length === 0 && (port === undefined || port === "auto");
-  // No files is everything the config selects, less what other parts run.
   const shards: ReadonlyArray<readonly string[]> = options.docker
     ? dockerFixtureShards(profileArgs)
     : split
@@ -435,8 +437,11 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   const scrub = scrubProfileEnvironment(options.env ?? process.env);
   const scrubNotice = formatProfileEnvironmentScrub(scrub);
   if (scrubNotice) console.log(scrubNotice);
+  // Which specs run elsewhere is this run's own decision: an inherited list
+  // would drop them from every part and still pass.
+  const { [BROWSER_SUITE_ELSEWHERE_ENV]: _inherited, ...inheritedEnv } = scrub.env;
   const baseEnv: NodeJS.ProcessEnv = {
-    ...scrub.env,
+    ...inheritedEnv,
     // These are ordinary local smoke tasks. Live-provider and Docker coverage
     // remain separate opt-in tasks with their own fixture/credential setup.
     ORKESTRATOR_AGENT_TEST_REVIEW: "0",

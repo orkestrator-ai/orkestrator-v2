@@ -623,16 +623,18 @@ export type ToolchainPrefetchOptions = {
 };
 
 export type ToolchainPrefetchResult = {
-  /** `name@version` for each toolchain now installed in the profile. */
+  /** `name@version` for each tool this call downloaded or repaired. */
   downloaded: string[];
   /** Path-free reason when the profile cannot start without what failed. */
   error?: string;
   /** Path-free reason a support tool is missing; the app starts without it. */
   warning?: string;
+  /** Names of the support tools `warning` is about, for Electron to leave out. */
+  omitted?: readonly string[];
 };
 
 /**
- * Download the agent toolchains the host could not seed, before Electron.
+ * Verify the profile's toolchains and download what is missing, before Electron.
  *
  * Electron fetches through Chromium's network stack, which aborts every
  * in-flight request with `net::ERR_NETWORK_CHANGED` whenever a host interface
@@ -641,13 +643,15 @@ export type ToolchainPrefetchResult = {
  * qualifications just before the profile starts) an unattended profile lost
  * its Grok or Cursor download and quit before readiness. Bun's `fetch` is not
  * affected. Installing here goes through the same manager and hash checks, so
- * Electron then finds a verified install and only activates it.
+ * Electron then finds a verified install and only activates it. Tools copied
+ * from the host are checked too: a damaged copy is repaired here, and not in
+ * the time Electron has to become ready.
  *
  * The support tools (`gh`) come too, so no download is left for the time
  * Electron has to become ready. They stay optional, as they are in the app: a
- * host with no network still starts from seeded agents. Only a stalled one is
- * an error, because Electron would wait on the same stall and report nothing
- * but its own timeout.
+ * host with no network still starts from seeded agents, and Electron is told to
+ * leave the missing one out (`omitted`) instead of trying it again. Only a
+ * stalled one is an error.
  */
 export async function prefetchAgentToolchains(
   profile: RuntimeProfile,
@@ -671,6 +675,7 @@ export async function prefetchAgentToolchains(
       .split(profile.dataDir)
       .join("<profile>");
   const missing = new Map<string, string>();
+  const installed = new Set<string>();
   try {
     await (options.ensure ?? ensurePinnedToolchains)({
       dataDir: profile.dataDir,
@@ -681,7 +686,11 @@ export async function prefetchAgentToolchains(
         .filter((artifact) => isSupportToolName(artifact.name))
         .map((artifact) => artifact.name),
       onOptionalFailure: (name, error) => missing.set(name, reason(error)),
-      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      onProgress: (progress) => {
+        // Reported once per tool that was not already valid, when it is in place.
+        if (progress.phase === "installing" && progress.tool) installed.add(progress.tool);
+        options.onProgress?.(progress);
+      },
     });
   } catch (error) {
     return { downloaded: [], error: reason(error) };
@@ -690,10 +699,12 @@ export async function prefetchAgentToolchains(
   const stalled = reasons.find((message) => message.includes(DOWNLOAD_STALLED));
   return {
     downloaded: artifacts
-      .filter((artifact) => !missing.has(artifact.name))
+      .filter((artifact) => installed.has(artifact.name) && !missing.has(artifact.name))
       .map((artifact) => `${artifact.name}@${artifact.version}`),
     ...(stalled ? { error: stalled } : {}),
-    ...(!stalled && reasons.length > 0 ? { warning: reasons.join("; ") } : {}),
+    ...(!stalled && reasons.length > 0
+      ? { warning: reasons.join("; "), omitted: [...missing.keys()] }
+      : {}),
   };
 }
 

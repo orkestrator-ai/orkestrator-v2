@@ -297,6 +297,47 @@ describe("native agent display-tail checkpoints", () => {
     },
   );
 
+  test("a forced first window reads the provider, not the conversation held in memory", async () => {
+    const row = (id: string) => ({
+      id,
+      role: "assistant" as const,
+      content: `row ${id}`,
+      parts: [],
+      createdAt: "2026-09-09T00:00:00.000Z",
+    });
+    let messages = [row("held")];
+    const transcriptSnapshot = mock(async () => ({
+      messages,
+      complete: true,
+      revision: messages.length,
+      freshness: "current" as const,
+    }));
+    const stub = createProviderStub("cursor", { transcriptSnapshot });
+    await withService(
+      { prefix: "ork-first-forced-", provider: async () => stub.provider },
+      async ({ service }) => {
+        await service.ensureSession(identity);
+        const input = { ...identity, viewVersion: 1 as const, liveWindow };
+        await service.getTranscriptUpdate(input);
+        messages = [...messages, row("new")];
+        const reads = transcriptSnapshot.mock.calls.length;
+        const firstWindow = async (forceSnapshot: boolean) => {
+          const read = await service.getTranscriptUpdate({
+            ...input,
+            firstWindow: true,
+            forceSnapshot,
+          });
+          if (read.status !== "snapshot") throw new Error(read.status);
+          return read.value.messages.map((message) => (message as { id?: string }).id);
+        };
+        expect(await firstWindow(false)).toEqual(["held"]);
+        expect(transcriptSnapshot).toHaveBeenCalledTimes(reads);
+        expect(await firstWindow(true)).toEqual(["held", "new"]);
+        expect(transcriptSnapshot.mock.calls.length).toBeGreaterThan(reads);
+      },
+    );
+  });
+
   test.each([false, true])(
     "a first read cannot checkpoint an empty or oversized answer (empty=%s)",
     async (empty) => {

@@ -1,5 +1,6 @@
 import type { BrowserWindow } from "electron";
 import { PRODUCT_NAME } from "./app-constants.js";
+import { AGENT_TEST_OMITTED_TOOLS_ENV, type RuntimeFlavor } from "./runtime-profile.js";
 import type {
   EnsurePinnedToolchainsOptions,
   PinnedToolchainResult,
@@ -85,6 +86,23 @@ function supportToolNames(artifacts: readonly ToolchainArtifact[]): ToolchainArt
   return artifacts
     .filter((artifact) => isSupportToolName(artifact.name))
     .map((artifact) => artifact.name);
+}
+
+/**
+ * The artifacts startup prepares, less the support tools an agent-test
+ * profile's launcher already failed to download. Only an agent-test profile
+ * honours the variable, and an agent tool can never be left out this way.
+ */
+export function withoutOmittedSupportTools(
+  artifacts: readonly ToolchainArtifact[],
+  flavor: RuntimeFlavor,
+  env: NodeJS.ProcessEnv = process.env,
+): readonly ToolchainArtifact[] {
+  if (flavor !== "agent-test") return artifacts;
+  const omitted = new Set((env[AGENT_TEST_OMITTED_TOOLS_ENV] ?? "").split(","));
+  return artifacts.filter(
+    (artifact) => !(isSupportToolName(artifact.name) && omitted.has(artifact.name)),
+  );
 }
 
 /** Verify the live activation and leave failed versions for startup repair. */

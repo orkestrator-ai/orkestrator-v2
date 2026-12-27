@@ -117,7 +117,7 @@ Recommended on the figures of 2026-12-27
 | --- | --- | --- |
 | A longer compression memory for event streams | **Drop** | At most 13 % smaller updates on text that does not repeat, for over three times the sender's memory |
 | One two-way connection per node | **Defer**, and drop it if phones turn out to use HTTP/2 | Headers are about 40 to 50 % of a turn over HTTP/1.1 and about a tenth over HTTP/2 |
-| Recent transcripts stored on the device | **Defer** | Switching needs nothing; coming back to the app is slow, but mostly for reasons stored text does not fix |
+| Recent transcripts stored on the device | **Defer** | Switching needs nothing. Coming back to the app is slow; stored text would help, but sending the opening request first should too, with no content on the device |
 
 ### A longer compression memory: drop
 
@@ -140,7 +140,7 @@ Recommended on the figures of 2026-12-27
 | Option | For | Against |
 | --- | --- | --- |
 | **Defer (recommended)**: first do [to-do 8400](../todo/transcripts-and-observation/8400-slow-link-follow-ups.md), then judge by the phone item on the checklist | Switching back shows text in 0.1 to 0.4 s, from memory. After loading the page again the text took 0.6 to 1.7 s from the tap over HTTP/2 and 4.7 to 4.9 s over HTTP/1.1, where the opening request itself left only 3.5 s after the tap | Coming back stays slow until then: up to 5.6 s over HTTP/2 with loss, and over 13 s in two of three visits over HTTP/1.1 with loss |
-| Store them, sealed as the lists are | Text would not wait for the opening request. The key was there 1.2 to 3.0 s after the page loaded, about when a person taps | Conversation content on the device. Text would still wait for the code that shows it, and a restarted backend makes the store unreadable |
+| Store them, sealed as the lists are | Text would not wait for the opening request, the largest wait over HTTP/1.1. The key was there 1.2 to 3.0 s after the page loaded, about when a person taps | Conversation content on the device. Text would still wait for the code that shows it, and a restarted backend makes the store unreadable |
 | Drop it | Settles it | The ticket's condition, reopening shown to be slow, is met for coming back to the app, if not for switching |
 
 **The app's own code is the largest cost left**: about 790 KB at the start and

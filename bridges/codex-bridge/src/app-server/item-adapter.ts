@@ -507,8 +507,9 @@ export function adaptAppServerItem(raw: unknown): ItemAdaptationResult {
     /**
      * Structurally understood but intentionally not rendered.
      *
-     * `userMessage` is the prompt itself — it is used for dispatch reconciliation
-     * via `clientId`, never drawn as part of the assistant's reply.
+     * `userMessage` is the prompt or a steer — it is used for dispatch
+     * reconciliation and for placing a steer (`user.message`) via `clientId`,
+     * never drawn as part of the assistant's reply.
      * `enteredReviewMode`/`exitedReviewMode` belong to Codex's own review flow,
      * which Orkestrator deliberately does not surface (code review here is an
      * Orkestrator-owned pipeline). `functionCallOutput` is the raw half of a
@@ -549,7 +550,7 @@ export function planUpdateToTodoList(turnId: string, plan: unknown): EngineItem 
   return { id: `plan-${turnId}`, type: "todo_list", items } as EngineItem;
 }
 
-/** Extracts `clientId` from a persisted `userMessage`, for dispatch recovery. */
+/** Extracts `clientId` from a live or persisted `userMessage`. */
 export function userMessageClientId(raw: unknown): string | null {
   if (!isRecord(raw) || raw.type !== "userMessage") return null;
   return typeof raw.clientId === "string" ? raw.clientId : null;

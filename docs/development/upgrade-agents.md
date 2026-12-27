@@ -2046,6 +2046,20 @@ the pinned binary's parser over the production argument shape.
    `SANDBOX_REFUSALS` in `apps/desktop/scripts/dev/coordinator-live.ts`, or
    the live coordinator suite fails Codex on create, edit and shell.
 
+   Then check where a message sent into a running turn is reported, on the
+   same kind of loopback endpoint and without credits:
+
+   ```bash
+   CODEX_PROTOCOL_BINARY=/absolute/path/to/new/codex \
+     RUN_LIVE_CODEX_APP_SERVER=1 \
+     bun test bridges/codex-bridge/src/app-server/live-steer-order.test.ts
+   ```
+
+   It expects 0.179.0's behaviour: history does not hold the message when
+   `turn/steer` is accepted, and the live `userMessage` item carries its
+   client id and arrives between the running response and the reply. If the
+   item moves or loses the id, the reply can show above the message again.
+
    Then check that a watched session's question still reaches the card, on
    the same kind of loopback endpoint and without credits:
 

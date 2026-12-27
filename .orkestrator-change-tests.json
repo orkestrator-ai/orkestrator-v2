@@ -86,6 +86,7 @@
         "bridges/codex-bridge/src/app-server/live-read-only-reviewer-turn.test.ts",
         "bridges/codex-bridge/src/app-server/live-refused-calls.test.ts",
         "bridges/codex-bridge/src/app-server/live-request-user-input.test.ts",
+        "bridges/codex-bridge/src/app-server/live-steer-order.test.ts",
         "bridges/codex-bridge/src/app-server/mcp-startup.live.test.ts",
         "bridges/pi-bridge/src/agent-session-chatgpt-live.test.ts"
       ],

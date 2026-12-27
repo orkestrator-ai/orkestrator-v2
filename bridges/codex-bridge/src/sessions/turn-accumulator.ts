@@ -32,6 +32,7 @@ import {
   turnFailureText,
   turnInterruptionItemId,
 } from "../messages/turn-failure.js";
+import type { NormalizedMessage } from "../messages/types.js";
 import { interruptionNoticeText } from "@orkestrator/protocol/native-agent";
 
 export type TurnPhase =
@@ -115,6 +116,25 @@ export interface AssistantSegment {
   /** Bumped whenever an item in this row mutates; see `assistantSegmentVersion`. */
   version: number;
 }
+
+/** A message sent into this turn, from just before it is sent. */
+export interface TurnSteer {
+  /** The client id app-server echoes on the message's live `userMessage` item. */
+  requestId: string;
+  input: string;
+  /** Its transcript row, once it has one. */
+  message?: NormalizedMessage;
+  /** Where that row stands in `itemOrder`: every item before it is displayed above. */
+  place?: number;
+  /**
+   * Its place is proven, by the live stream or by an item history ordered
+   * after it, so the row never moves again. Proves delivery too.
+   */
+  positioned: boolean;
+}
+
+/** Steers remembered per turn; past it the oldest keep the place they have. */
+const MAX_TURN_STEERS = 500;
 
 /**
  * Items that are the model calling a tool the client runs. A response that
@@ -233,11 +253,10 @@ export class TurnAccumulator {
    */
   private readonly changedFrozenRows = new Set<string>();
 
-  /**
-   * Where the latest steer sits in `itemOrder`: every item before it is
-   * displayed above that steer, so a later steer can never land there.
-   */
-  private steerFloor = 0;
+  /** The furthest place of a steer no longer in `steers`. */
+  private forgottenSteerPlace = 0;
+  /** Steers of this turn in the order they were sent, which app-server keeps. */
+  private readonly steers: TurnSteer[] = [];
   private modelToolCalled = false;
   /**
    * Model responses app-server reported finished that no row boundary has
@@ -388,8 +407,8 @@ export class TurnAccumulator {
    * The row an item position falls in. Rows are contiguous and ordered by
    * `startIndex`; an empty row shares its start with the next one, so the last
    * row starting at or before the position is the one that can hold it. A
-   * position past a frozen row's end belongs to the row a steer has not opened
-   * yet, which renders in full when it does.
+   * position past a frozen row's end belongs to the row about to open, which
+   * renders in full when it does.
    */
   private segmentAtIndex(index: number): AssistantSegment | undefined {
     let low = 0;
@@ -807,8 +826,53 @@ export class TurnAccumulator {
       .filter((entry): entry is ItemAccumulator => entry !== undefined);
   }
 
+  /** Registers a steer before it is sent; a retry finds the one it repeats. */
+  expectSteer(requestId: string, input: string): TurnSteer {
+    const known = this.steers.find((steer) => steer.requestId === requestId);
+    if (known) return known;
+    const steer: TurnSteer = { requestId, input, positioned: false };
+    this.steers.push(steer);
+    if (this.steers.length > MAX_TURN_STEERS) {
+      this.forgottenSteerPlace = this.furthestPlace([this.steers.shift()!]);
+    }
+    return steer;
+  }
+
+  /** app-server refused the steer, so nothing in the stream will name it. */
+  forgetSteer(requestId: string): void {
+    const index = this.steers.findIndex((steer) => steer.requestId === requestId);
+    if (index >= 0) this.steers.splice(index, 1);
+  }
+
+  /** The steer with this id, and every steer sent after it, oldest first. */
+  steersFrom(requestId: string): TurnSteer[] {
+    const index = this.steers.findIndex((steer) => steer.requestId === requestId);
+    return index < 0 ? [] : this.steers.slice(index);
+  }
+
+  /** Where the last of `steers` stands: a steer sent after them can never land above it. */
+  private furthestPlace(steers: readonly TurnSteer[]): number {
+    return steers.reduce(
+      (furthest, steer) => Math.max(furthest, steer.place ?? 0),
+      this.forgottenSteerPlace,
+    );
+  }
+
   /**
-   * Maps authoritative turn ordering onto the live accumulator.
+   * The model picked a steer up here: every item so far is above it, and the
+   * next one opens the reply. `steers` is that steer and the later ones that
+   * move with it. The caller has opened a row at this point, so nothing an
+   * earlier response did may open another.
+   */
+  steerReached(steers: readonly TurnSteer[]): void {
+    for (const steer of steers) steer.place = this.itemOrder.length;
+    this.pendingResponseBoundaries = 0;
+    this.modelToolCalled = false;
+  }
+
+  /**
+   * Maps authoritative turn ordering onto the live accumulator, for a steer
+   * whose place the live stream has not named (`steerReached`).
    *
    * The boundary is driven by `followingItemIds` — the items app-server placed
    * *after* the steering user message — and never by the absence of an id from
@@ -823,7 +887,8 @@ export class TurnAccumulator {
    * the projection does not mention keeps the position it already has.
    *
    * The boundary can fall before the live row: the next response may have
-   * opened its row while the steer was in flight (see `placeSteer`).
+   * opened its row while the steer was in flight (see `placeSteer`). It stays
+   * within `[from, to]`, the places of the steers sent before and after.
    */
   boundaryAfterItems(
     ordering:
@@ -832,20 +897,20 @@ export class TurnAccumulator {
           followingItemIds?: readonly string[];
         }
       | undefined,
+    from: number = this.furthestPlace(this.steers),
+    to: number = this.itemOrder.length,
   ): number {
-    const liveBoundary = this.itemOrder.length;
-    if (!ordering?.followingItemIds?.length) return liveBoundary;
+    if (!ordering?.followingItemIds?.length) return to;
     const following = new Set(ordering.followingItemIds);
-    // A later steer can never reach back above an earlier one.
-    for (let index = this.steerFloor; index < liveBoundary; index += 1) {
+    for (let index = from; index < to; index += 1) {
       if (following.has(this.itemOrder[index]!)) return index;
     }
-    return liveBoundary;
+    return to;
   }
 
   /**
-   * Where a steer goes among the turn's rows, recording it as the floor for
-   * the next one.
+   * Where a steer goes among the turn's rows, recorded as its `place`. An item
+   * history ordered after it proves that place (`positioned`).
    *
    * Usually it splits the live row (`split`): the caller freezes the row at
    * `boundary` and opens the next one there. But a steer cuts the in-flight
@@ -858,22 +923,41 @@ export class TurnAccumulator {
    *
    * A boundary inside an earlier, frozen row cannot split it any more; the
    * steer goes below that row.
+   *
+   * A steer sent later may have its row already, when this one was accepted
+   * after it. That row is the lowest this one can stand; history can still
+   * name an item above it that this steer precedes.
    */
-  placeSteer(ordering: {
-    precedingItemIds?: readonly string[];
-    followingItemIds?: readonly string[];
-  }): { kind: "split"; boundary: number } | { kind: "before"; assistantMessageId: string } {
-    const boundary = this.boundaryAfterItems(ordering);
+  placeSteer(
+    steer: TurnSteer,
+    ordering: {
+      precedingItemIds?: readonly string[];
+      followingItemIds?: readonly string[];
+    },
+  ): { kind: "split"; boundary: number } | { kind: "before"; messageId: string } {
+    const sent = this.steers.indexOf(steer);
+    const later = this.steers.slice(sent + 1).find((other) => other.message);
+    const lowest = later?.place ?? this.itemOrder.length;
+    const boundary = this.boundaryAfterItems(
+      ordering,
+      this.furthestPlace(this.steers.slice(0, sent)),
+      lowest,
+    );
+    if (boundary < lowest) steer.positioned = true;
     const live = this.assistantSegment();
     if (boundary > live.startIndex) {
-      this.steerFloor = boundary;
+      steer.place = boundary;
       return { kind: "split", boundary };
     }
     let first = this.assistantSegments.length - 1;
     while (first > 0 && this.assistantSegments[first - 1]!.startIndex >= boundary) first -= 1;
     const row = this.assistantSegments[first]!;
-    this.steerFloor = row.startIndex;
-    return { kind: "before", assistantMessageId: row.assistantMessageId };
+    if (later && row.startIndex >= lowest) {
+      steer.place = lowest;
+      return { kind: "before", messageId: later.message!.id };
+    }
+    steer.place = row.startIndex;
+    return { kind: "before", messageId: row.assistantMessageId };
   }
 
   /**
@@ -885,6 +969,8 @@ export class TurnAccumulator {
     const segment = this.assistantSegment();
     segment.endIndex = boundary;
     if (endedAt) segment.endedAt = endedAt;
+    // The row lost items, which a render already in flight may still hold.
+    if (boundary < this.itemOrder.length) segment.version += 1;
     return boundary;
   }
 
@@ -919,6 +1005,7 @@ export class TurnAccumulator {
    * or a message. A new reasoning or agent message item after a tool call in
    * the live row is therefore the next response. Parallel calls in one
    * response stay together, and a turn that never calls a tool stays one row.
+   * A steer the model picks up opens a row by itself (`steerReached`).
    *
    * A response that only calls a tool opens with neither, so app-server's
    * per-response usage report (`noteModelResponseCompleted`) is the second
@@ -929,8 +1016,8 @@ export class TurnAccumulator {
    * making several calls can split once inside itself; each report still
    * opens at most one row, so rows stay bounded by responses.
    *
-   * Never while a steer is splitting the live row: items arriving then belong
-   * to the row the steer is about to open.
+   * Never while the live row is frozen: items arriving then belong to the row
+   * about to open.
    */
   opensModelStep(event: EngineEvent): boolean {
     let itemId: string;

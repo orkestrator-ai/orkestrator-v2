@@ -11,7 +11,7 @@
  * environment for something purely additive.
  */
 import { isCodexReasoningEffort } from "@orkestrator/protocol/codex-model-catalog";
-import { adaptAppServerItem, planUpdateToTodoList } from "./item-adapter.js";
+import { adaptAppServerItem, planUpdateToTodoList, userMessageClientId } from "./item-adapter.js";
 import { codexErrorInfoHttpStatus, codexErrorInfoToCode } from "./errors.js";
 import { rateLimitReachedType, spendControlFromSnapshot } from "./spend-control.js";
 import type { InboundNotification } from "./envelope-validation.js";
@@ -485,9 +485,28 @@ export function reduceNotification(
     case "item/completed": {
       if (!isRecord(params) || !turnId) return { events: [] };
       const { item, unsupportedType } = adaptAppServerItem(params.item);
-      if (!item) return { events: [], unsupportedItemType: unsupportedType };
       const completed = notification.method === "item/completed";
       const startedAtMs = completed ? undefined : nonNegativeDateMs(params.startedAtMs);
+      if (!item) {
+        // Never an item of the reply, but where it arrives says where a steer
+        // belongs. An older app-server may leave the client id out.
+        const clientId = userMessageClientId(params.item);
+        return {
+          events: clientId
+            ? [
+                {
+                  kind: "user.message",
+                  threadId,
+                  turnId,
+                  clientId,
+                  ...(startedAtMs === undefined ? {} : { startedAtMs }),
+                  ...base,
+                },
+              ]
+            : [],
+          unsupportedItemType: unsupportedType,
+        };
+      }
       const completedAtMs = completed ? nonNegativeDateMs(params.completedAtMs) : undefined;
       return {
         events: [

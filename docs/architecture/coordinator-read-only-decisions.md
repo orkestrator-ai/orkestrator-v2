@@ -227,8 +227,9 @@ failed `exec` row. The choices:
   need `experimentalApi` for the whole connection.
 - **Poll, and order the turn's events behind a read.** `fs.watch` fired nothing
   on macOS for Codex's appends (same inode, growing size), so the tail polls
-  every 200 ms while a turn runs. An event that opens a new model response, and
-  `turn.completed`, wait for a rollout read so earlier cells are placed first.
+  every 200 ms while a turn runs. An event that opens a new model response, a
+  mid-turn message the model picks up, and `turn.completed` wait for a rollout
+  read so earlier cells are placed first.
   Only that thread waits; app-server's notification stream keeps being
   consumed. The queue is bounded; on overflow the bridge stops reading the
   rollout, applies the queued events and tells readers to reconcile.

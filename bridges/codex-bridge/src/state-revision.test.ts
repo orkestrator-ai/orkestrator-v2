@@ -9,18 +9,20 @@ import {
   expectStateRevisionMoves,
 } from "@orkestrator/protocol/node/bridge-state-revision";
 import { harness, threadPayload } from "./app-server-runtime-test-harness.js";
+import { codexCoordinatorPolicy } from "./codex-config.js";
 import { codexStateRevisionContent, noteEmittedEvent } from "./state-revision.js";
 
-async function revisionHarness() {
+async function revisionHarness(session: Record<string, unknown> = {}) {
   const revisions = new BridgeStateRevisions({ generation: "test" });
   const h = await harness(
     {
       "thread/start": () => ({ thread: threadPayload("thread-1") }),
       "turn/start": () => ({ turn: { id: "turn-1" } }),
+      "turn/steer": () => ({ turnId: "turn-1" }),
     },
     { onEmit: (event) => noteEmittedEvent(event, revisions) },
   );
-  const { sessionId } = h.runtime.createSession({ mode: "build" });
+  const { sessionId } = h.runtime.createSession({ mode: "build", ...session });
   /** What the backend's state read gets, as the status route digests it (no touch). */
   const read = () => {
     const status = h.runtime.getStatus(sessionId, false);
@@ -104,5 +106,39 @@ describe("Codex state revision", () => {
         "mode changed",
       ]),
     );
+  });
+
+  test("a message picked up below a coordinator question moves the revision", async () => {
+    const { h, sessionId, check } = await revisionHarness({ policy: codexCoordinatorPolicy() });
+    const questions = () => h.runtime.getActivitySnapshot(sessionId).asyncQuestionItemIds ?? [];
+    await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
+    // Placed from history first, then a question lands in the row below it.
+    expect(await h.runtime.steerSession(sessionId, "New subject", "turn-1", "steer")).toBe(
+      "accepted",
+    );
+    h.child().notify("item/completed", {
+      threadId: "thread-1",
+      turnId: "turn-1",
+      item: {
+        type: "agentMessage",
+        id: "late",
+        text: "Choose",
+        delivery: "async",
+        questions: [{ title: "Choose", options: ["One", "Two"] }],
+      },
+    });
+    await h.drain();
+    expect(questions()).toEqual(["late"]);
+
+    // Every other event of the move is transcript-only.
+    const pickedUp = await check("message picked up", () =>
+      h.child().notify("item/started", {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        item: { type: "userMessage", id: "steer-item", clientId: "steer", content: [] },
+      }),
+    );
+    expect(questions()).toEqual([]);
+    expect(pickedUp.moved).toBe(true);
   });
 });

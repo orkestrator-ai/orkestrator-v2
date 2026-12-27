@@ -98,6 +98,7 @@ async function startTurn(fast = false): Promise<{
         }
         return { turn: { id: "turn-1" } };
       },
+      "turn/steer": () => ({ turnId: "turn-1" }),
     },
     {
       watchRolloutFile: (_path, listener) => {
@@ -331,6 +332,75 @@ describe("refused code-mode cells", () => {
       }
     } finally {
       gate.resolve();
+      await cleanup();
+    }
+  });
+
+  test("a cell stays on its side of a message sent mid-turn, live and reloaded", async () => {
+    const { h, sessionId, rollout, cleanup } = await startTurn();
+    try {
+      reasoning(h, "r1", 1_000);
+      await h.drain();
+      const summary = (id: string) => ({
+        type: "reasoning",
+        summary: [{ type: "summary_text", text: id }],
+      });
+      const message = (role: string, type: string, text: string) => ({
+        type: "message",
+        role,
+        content: [{ type, text }],
+      });
+      await appendFile(
+        rollout,
+        rolloutRecord(1_000, summary("r1")) +
+          refusedCell("call-before", 2_000) +
+          rolloutRecord(3_000, message("user", "input_text", "write notes")) +
+          rolloutRecord(4_000, summary("r2")) +
+          refusedCell("call-after", 4_200) +
+          rolloutRecord(
+            5_000,
+            message("assistant", "output_text", "create, edit and shell were denied"),
+          ),
+      );
+      expect(await h.runtime.steerSession(sessionId, "write notes", "turn-1", "req-steer")).toBe(
+        "accepted",
+      );
+      // The model picks the message up before anything has read the rollout.
+      const item = { id: "steer-item", type: "userMessage", clientId: "req-steer", content: [] };
+      notifyItem(h, "item/started", item, { startedAtMs: TURN_STARTED_MS + 3_000 });
+      notifyItem(h, "item/completed", item);
+      reasoning(h, "r2", 4_000);
+      finish(h, 5_000);
+      await h.drain();
+
+      const flat = (rows: readonly NormalizedMessage[]) =>
+        rows.flatMap((row) =>
+          row.role === "user"
+            ? [`user: ${row.content}`]
+            : row.parts.map((part) => part.toolUseId ?? part.type),
+        );
+      const live = flat(h.runtime.getCachedMessages(sessionId)!.messages);
+      expect(live).toEqual([
+        "user: go",
+        "thinking",
+        "call-before",
+        "user: write notes",
+        "thinking",
+        "call-after",
+        "text",
+      ]);
+      const previousHome = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = join(rollout, "..", "..");
+      try {
+        const reloaded = flat((await hydrateMessagesFromPersistedSession("thread-1")).messages);
+        // The fixture's rollout holds no opening prompt, and a reload shows no reasoning.
+        expect(reloaded.slice(reloaded.indexOf("call-before"))).toEqual(
+          live.slice(live.indexOf("call-before")).filter((part) => part !== "thinking"),
+        );
+      } finally {
+        process.env.CODEX_HOME = previousHome;
+      }
+    } finally {
       await cleanup();
     }
   });

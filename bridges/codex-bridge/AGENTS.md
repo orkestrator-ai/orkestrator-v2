@@ -92,9 +92,9 @@ it while in progress, so its row is tracked again however far back it is.
 Never render a terminal turn's command as `pending`: the card would contradict
 an idle thread for good. Covered by `app-server-runtime-left-running.test.ts`.
 
-A steer goes above every row whose items all followed it — the next response
-can open its row while `turn/steer` is in flight — and never freezes an empty
-row. A row that changes while a newer row follows it is noted in the
+A steer's row stands where its live `userMessage` item arrives, else on what
+history puts after it, never on an absence (`app-server-runtime-steers.ts`).
+A row that changes while a newer row follows it is noted in the
 session's `revisedRows`, which the transcript routes pass as
 `revisedMessageIds` so a late change to a row outside the live window still
 reaches readers; clear it whenever the history is replaced. Note through
@@ -293,8 +293,8 @@ replay shows it as the card, never as a message the user typed. See
   reads the active turn's rollout records (path from `thread.path`) from the
   file size captured before `turn/start`, so a fast turn's cells are not
   skipped. It polls every 200 ms, and the turn's events are applied in order
-  behind a read before each new model response and before `turn.completed`,
-  so a cell lands in the row of the response that ran it. It shows a cell as
+  behind a read before each new model response, picked-up steer and
+  `turn.completed`, so a cell lands in the response that ran it. It shows a cell as
   a failed `exec` row when no item of the turn started while it ran, or its
   output reports a refusal, but never for a cell an interrupt stopped
   (`code_mode_interrupt`, output "aborted by user after …"). `fs.watch` cannot replace the poll: on macOS it

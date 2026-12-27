@@ -33,7 +33,7 @@ import {
 import type { CodexRuntimeContext, SteerRequestRecord } from "./app-server-runtime-context.js";
 import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
-import { openAssistantRow } from "./app-server-runtime-rows.js";
+import { placeSteer } from "./app-server-runtime-steers.js";
 import { rememberCompactionTurn, type CompactionAttempt } from "./app-server-runtime-compaction.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -629,6 +629,7 @@ export class CodexRuntimeSessions {
         return "unknown";
       }
       if (previous.state === "accepted") return "accepted";
+      if (this.acceptPositionedSteer(turn, input, requestId, previous)) return "accepted";
 
       try {
         const reconciled = await this.ctx.options.engine.reconcileRequest(
@@ -658,8 +659,10 @@ export class CodexRuntimeSessions {
           );
           return "accepted";
         }
-        // A successful authoritative read found no matching client id, proving
-        // the ambiguous write did not land. It is now safe to try the same id.
+        if (this.acceptPositionedSteer(turn, input, requestId, previous)) return "accepted";
+        // A successful authoritative read found no matching client id, and the
+        // live stream has not shown it: the ambiguous write did not land. It is
+        // now safe to try the same id.
         this.ctx.steerRequests.delete(requestId);
       } catch {
         return "unknown";
@@ -714,6 +717,18 @@ export class CodexRuntimeSessions {
       return "unavailable";
     }
     const attemptedAt = new Date(this.ctx.now()).toISOString();
+    // The last look before the write, after everything above that waits.
+    if (
+      this.acceptPositionedSteer(turn, input, requestId, {
+        threadId: session.threadId,
+        turnId: expectedTurnId,
+        inputDigest,
+        state: "accepted",
+        requestedAt: previous?.requestedAt ?? attemptedAt,
+      })
+    ) {
+      return "accepted";
+    }
     // Taken before the write: every question rendered by now is above the
     // steer, wherever app-server places it. Undefined for a steer that
     // supersedes no coordinator question.
@@ -722,6 +737,8 @@ export class CodexRuntimeSessions {
       input,
       requestId,
     );
+    // Before the write: the reply can stream ahead of the response to it.
+    turn.expectSteer(requestId, input);
     try {
       await this.ctx.options.engine.steerTurn(
         session.threadId,
@@ -743,7 +760,7 @@ export class CodexRuntimeSessions {
         }
       } catch {
         // The steer response itself is authoritative. A failed ordering read
-        // falls back to the live boundary rather than changing acceptance.
+        // falls back to the live stream rather than changing acceptance.
       }
       await this.ctx.options.engine.drainNotifications(session.threadId);
       // Stamped only once app-server has acknowledged the steer, and once the
@@ -779,6 +796,7 @@ export class CodexRuntimeSessions {
           /expected\s+turn(?:\s+id)?.*(?:match|stale)/i.test(error.message) ||
           /no longer accepting input/i.test(error.message))
       ) {
+        turn.forgetSteer(requestId);
         return "mismatch";
       }
       this.rememberSteerRequest(requestId, {
@@ -871,15 +889,26 @@ export class CodexRuntimeSessions {
     if (
       this.ctx.registry.supersedeCoordinatorQuestionsBeforeSteer(context, questionsBefore, ordering)
     ) {
-      this.persistThreadSessions(context);
+      this.lifecycle.persistThreadSessions(context);
     }
   }
 
-  private persistThreadSessions(context: ThreadContext): void {
-    for (const sessionId of context.bridgeSessionIds) {
-      const session = this.ctx.registry.getSession(sessionId);
-      if (session) void this.ctx.callbacks.persistSession(session);
-    }
+  /**
+   * Accepts a steer whose place in `turn` is proven, which proves delivery
+   * sooner than a history read that may lag behind it. A retry asks again
+   * after its reads, because the live item can arrive during them.
+   */
+  private acceptPositionedSteer(
+    turn: TurnAccumulator | null | undefined,
+    input: string,
+    requestId: string,
+    record: SteerRequestRecord,
+  ): boolean {
+    if (turn?.turnId !== record.turnId) return false;
+    const steer = turn.steersFrom(requestId)[0];
+    if (!steer?.positioned || steer.input !== input) return false;
+    this.rememberSteerRequest(requestId, { ...record, state: "accepted" });
+    return true;
   }
 
   rememberSteerRequest(requestId: string, record: SteerRequestRecord): void {
@@ -902,10 +931,10 @@ export class CodexRuntimeSessions {
     questionsBefore?: readonly string[],
   ): Promise<void> {
     // app-server persists a successful steer as another user message inside the
-    // active turn. Its live userMessage item is intentionally not rendered by
-    // the engine reducer, so split the current assistant stream at the accepted
-    // item boundary and append the text between the two assistant rows. A
-    // detach/re-attach reconstructs this same shape from rollout record order.
+    // active turn, and streams it where the model picks it up. That item places
+    // the row exactly (`positionSteer`); this places it when the item has not
+    // arrived yet, or never does. A detach/re-attach reconstructs the same
+    // order from rollout record order.
     const turn = context.activeTurn;
     if (!turn || turn.turnId !== turnId) {
       // The turn finished first, so the live transcript gets no row for this
@@ -919,94 +948,14 @@ export class CodexRuntimeSessions {
           ordering,
         )
       ) {
-        this.persistThreadSessions(context);
+        this.lifecycle.persistThreadSessions(context);
       }
       return;
     }
     const state = this.lifecycle.stateFor(context.threadId);
-    const placement = turn.placeSteer(ordering);
-    if (placement.kind === "before") {
-      this.insertSteerBefore(context, input, turnId, placement.assistantMessageId, requestId);
-      await state.coalescer.flushNow();
-      this.lifecycle.emitStatus(context);
-      return;
-    }
-    const boundary = turn.freezeAssistantSegment(placement.boundary, ordering.requestedAt);
-
-    // Finish the pre-steer row before announcing the user message. The
-    // coalescer serializes this against a render already in flight, while the
-    // frozen boundary prevents items arriving during the await from leaking
-    // above the steer.
-    await state.coalescer.flushNow();
-
-    const userMessage = this.ctx.callbacks.appendUserMessage(context, input, []);
-    userMessage.turnId = turnId;
-    this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
-    const assistantMessage = openAssistantRow(context, state, turn, {
-      boundary,
-      startedAt: ordering.requestedAt,
-      createdAt: new Date(this.ctx.now()).toISOString(),
-      keepsRenderedItems: false,
-    });
-    // Announced below together with the user message, which must precede it.
-    state.publishedMessageId = assistantMessage.id;
-    this.ctx.callbacks.bumpMessageRevision(context);
-    for (const id of context.bridgeSessionIds) {
-      this.ctx.options.emit({
-        type: "message.updated",
-        sessionId: id,
-        data: { message: userMessage },
-      });
-      this.ctx.options.emit({
-        type: "message.updated",
-        sessionId: id,
-        data: { message: assistantMessage },
-      });
-    }
-
-    // Items can arrive after the boundary while the old row is flushing. Make
-    // their suffix visible immediately instead of waiting for another engine
-    // event to happen to schedule the new row.
+    placeSteer(this.ctx, context, state, turn, turn.expectSteer(requestId, input), ordering);
     await state.coalescer.flushNow();
     this.lifecycle.emitStatus(context);
-  }
-
-  /**
-   * Puts a steer's user row directly above `rowId`, the first assistant row
-   * whose items all followed it (`TurnAccumulator.placeSteer`). No row opens:
-   * the live one already holds what came after the steer.
-   *
-   * Synchronous, so no item can land between choosing the row and placing the
-   * user row above it. Readers re-read the transcript window by revision, and
-   * the rows involved opened during the steer itself, so they are at its tail.
-   */
-  private insertSteerBefore(
-    context: ThreadContext,
-    input: string,
-    turnId: string,
-    rowId: string,
-    requestId: string,
-  ): void {
-    const userMessage = this.ctx.callbacks.appendUserMessage(context, input, []);
-    userMessage.turnId = turnId;
-    let index = context.messages.length - 2;
-    while (index >= 0 && context.messages[index]!.id !== rowId) index -= 1;
-    if (index >= 0) {
-      context.messages.pop();
-      // Local command rows merge by timestamp. Match the response's clock so
-      // their stable sort preserves the steer's position above that response.
-      userMessage.createdAt = context.messages[index]!.createdAt;
-      context.messages.splice(index, 0, userMessage);
-    }
-    this.ctx.registry.noteCoordinatorPrompt(context, userMessage, requestId);
-    this.ctx.callbacks.bumpMessageRevision(context);
-    for (const id of context.bridgeSessionIds) {
-      this.ctx.options.emit({
-        type: "message.updated",
-        sessionId: id,
-        data: { message: userMessage },
-      });
-    }
   }
 
   async startNativeReview(
@@ -1273,7 +1222,7 @@ export class CodexRuntimeSessions {
     removed: readonly NormalizedMessage[],
   ): void {
     if (!this.ctx.registry.forgetAsyncQuestionMessages(context, removed)) return;
-    this.persistThreadSessions(context);
+    this.lifecycle.persistThreadSessions(context);
   }
 
   /**

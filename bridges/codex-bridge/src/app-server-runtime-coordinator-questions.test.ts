@@ -333,6 +333,40 @@ test("a steer placed above a response already rendered keeps that response's que
   expect(steer).toBeLessThan(rows.indexOf(questionRow(rows, "later")));
 });
 
+test("a steer placed by the live stream supersedes what is above it and keeps its reply's question", async () => {
+  // History never catches up, so only the stream says which question follows.
+  const { h, sessionId, ask, ids } = await conversation();
+  expect(await h.runtime.steerSession(sessionId, "New subject", "turn-1", "steer")).toBe(
+    "accepted",
+  );
+  expect(ids()).toEqual([]);
+  // Asked by the response still running, before the model read the message.
+  await ask("late");
+  h.child().notify("item/started", {
+    threadId: "thread-1",
+    turnId: "turn-1",
+    item: { ...user("steer"), id: "steer-item", content: [] },
+  });
+  await h.drain();
+  expect(ids()).toEqual([]);
+  await ask("reply");
+  expect(ids()).toEqual(["reply"]);
+});
+
+test("a targeted answer placed by the live stream leaves the other cards open", async () => {
+  const { h, sessionId, ask, ids } = await conversation();
+  const answer = nativeAsyncQuestionRequestId("first-question");
+  await h.runtime.steerSession(sessionId, "One", "turn-1", answer);
+  await ask("late");
+  h.child().notify("item/started", {
+    threadId: "thread-1",
+    turnId: "turn-1",
+    item: { ...user(answer), id: "answer-item", content: [] },
+  });
+  await h.drain();
+  expect(ids()).toEqual(["first-question", "late"]);
+});
+
 test("rows inserted above a follow-up never expose the questions it superseded", async () => {
   const { h, sessionId, send, ask, finish, ids } = await conversation();
   await finish();

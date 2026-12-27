@@ -67,13 +67,13 @@ polls `dev:status --json` until all runtime processes are ready, runs Playwright
 and stops/resets the profile in `finally`. Startup is bounded to two minutes,
 each Playwright run to twenty-five minutes, and each cleanup command to 45 seconds.
 
-The full browser suite is split into `BROWSER_SUITE_SHARDS` parts
-(`apps/desktop/scripts/dev/isolated-browser.ts`) that run side by side, each in
+The full browser suite is split into parts that run side by side, each in
 its own profile with the whole twenty-five minutes. The profiles start one after
-another, because each startup compiles into the same checkout. Playwright's
-`--shard` divides the configured specs, so each test runs in exactly one part and
-a new spec needs no list. Specs must therefore not rely on what an earlier file
-left in the profile. A fixed `--agent-tools-port <n>` can be bound by only one
+another, because each startup compiles into the same checkout.
+`BROWSER_SUITE_PARTS` (`apps/desktop/scripts/dev/isolated-browser.ts`) lists the
+heavy specs per part, balanced by measured run time; one more part runs every
+other spec in the config, so a new spec needs no list. Specs must therefore not
+rely on what an earlier file left in the profile. A fixed `--agent-tools-port <n>` can be bound by only one
 backend, so that run keeps every spec in one profile. The design task runs one
 profile.
 

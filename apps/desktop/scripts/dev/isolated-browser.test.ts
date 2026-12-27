@@ -8,7 +8,7 @@ import { resolveElectronHeadless } from "./lifecycle.js";
 import { parseAgentTestArguments } from "./arguments.js";
 import { TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 import {
-  BROWSER_SUITE_SHARDS,
+  BROWSER_SUITE_PARTS,
   DOCKER_FIXTURE_SHARDS,
   IMAGE_QUALIFICATION_TESTS,
   dockerFixtureShards,
@@ -48,7 +48,7 @@ if (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && profile !== process.env.ORK_IS
 const readyFile = (name) => path.join(root, "ready-" + name);
 const browser = path.basename(process.argv[1]) === "bunx";
 const task = browser ? "playwright" : args[1];
-fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, path: process.env.PATH, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
+fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, elsewhere: process.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE ?? null, path: process.env.PATH, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
 if (task === "dev:test") {
   if (mode === "startup-fail") process.exit(3);
   fs.writeFileSync(path.join(root, "launcher"), String(process.pid));
@@ -125,6 +125,7 @@ if (task === "dev:test") {
             claudeCli?: string | null;
             claudeHome?: string | null;
             codexHome?: string | null;
+            elsewhere?: string | null;
             path?: string;
             reachability?: string | null;
           },
@@ -549,20 +550,26 @@ test("the full task splits the whole configured suite between profiles and prese
   expect(await runIsolatedBrowser({ ...f, profile: "qa-full" })).toBe(7);
   const events = await f.events();
   const profiles = ["qa-full", "qa-full-2", "qa-full-3"];
-  expect(profiles).toHaveLength(BROWSER_SUITE_SHARDS);
   const runs = events.filter((event) => event.task === "playwright");
   expect(
     Object.fromEntries(
-      runs.map((run) => [run.profile, run.args.filter((arg) => arg.startsWith("--shard"))]),
+      runs.map((run) => [run.profile, run.args.filter((arg) => arg.endsWith(".spec.ts"))]),
     ),
   ).toEqual({
-    "qa-full": ["--shard=1/3"],
-    "qa-full-2": ["--shard=2/3"],
-    "qa-full-3": ["--shard=3/3"],
+    "qa-full": [...BROWSER_SUITE_PARTS[0]!],
+    "qa-full-2": [...BROWSER_SUITE_PARTS[1]!],
+    // No file named: the whole configured suite, less what the others run.
+    "qa-full-3": [],
   });
-  // Nothing else narrows a part, so together they are the whole selection.
+  expect(Object.fromEntries(runs.map((run) => [run.profile, run.elsewhere]))).toEqual({
+    "qa-full": null,
+    "qa-full-2": null,
+    "qa-full-3": BROWSER_SUITE_PARTS.flat()
+      .map((file) => path.basename(file))
+      .join(","),
+  });
   for (const run of runs) {
-    expect(run.args.filter((arg) => arg.endsWith(".spec.ts") || arg === "--grep")).toEqual([]);
+    expect(run.args).not.toContain("--grep");
     expect(run.scheduler).toContain(run.profile);
   }
   expect(cleanupByProfile(events)).toEqual(
@@ -575,7 +582,52 @@ test("a fixed agent tools port keeps the full suite in the one profile that can 
   expect(await runIsolatedBrowser({ ...f, profileArgs: ["--agent-tools-port", "31500"] })).toBe(0);
   const runs = (await f.events()).filter((event) => event.task === "playwright");
   expect(runs).toHaveLength(1);
-  expect(runs[0]!.args.some((arg) => arg.startsWith("--shard"))).toBe(false);
+  expect(runs[0]!.args.some((arg) => arg.endsWith(".spec.ts"))).toBe(false);
+  expect(runs[0]!.elsewhere).toBeNull();
+});
+
+test("the parts of the full suite together run every configured spec once", async () => {
+  // What Playwright itself selects, so the config's own filter is what is tested.
+  const select = async (files: readonly string[], elsewhere?: string) => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE;
+    // Set by the test runner for its workers; Playwright refuses to run under it.
+    delete env.JEST_WORKER_ID;
+    if (elsewhere) env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = elsewhere;
+    const listed = Bun.spawn(
+      [
+        "bunx",
+        "playwright",
+        "test",
+        "--config",
+        "e2e/agent-testing/playwright.browser.config.ts",
+        "--list",
+        ...files,
+      ],
+      { cwd: repositoryRoot, env, stdout: "pipe", stderr: "pipe" },
+    );
+    const lines = (await new Response(listed.stdout).text()).split("\n");
+    expect(await listed.exited, await new Response(listed.stderr).text()).toBe(0);
+    // By file and title: a line number can differ between listings that compile
+    // the same file at the same time.
+    return lines.flatMap((line) => {
+      const listing = /^\s+([\w.-]+\.spec\.ts):\d+:\d+ (.*)$/.exec(line);
+      return listing ? [`${listing[1]} ${listing[2]}`] : [];
+    });
+  };
+  const [whole, ...parts] = await Promise.all([
+    select([]),
+    ...BROWSER_SUITE_PARTS.map((files) => select(files)),
+    select(
+      [],
+      BROWSER_SUITE_PARTS.flat()
+        .map((file) => path.basename(file))
+        .join(","),
+    ),
+  ]);
+  expect(whole!.length).toBeGreaterThan(200);
+  for (const part of parts) expect(part.length).toBeGreaterThan(0);
+  expect(parts.flat().sort()).toEqual([...whole!].sort());
 });
 
 test("a tool download does not use up the time a profile has to become ready", async () => {
@@ -647,7 +699,7 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
         path.resolve(import.meta.dir, "../test-agent-browser-isolated.ts"),
         "--design",
       ],
-      { env: f.env, stdout: "ignore", stderr: "ignore" },
+      { env: f.env, stdout: "ignore", stderr: "pipe" },
     );
     try {
       await waitForFile(path.join(f.root, "tests-started"));

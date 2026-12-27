@@ -220,16 +220,36 @@ export const DOCKER_FIXTURE_SHARDS: readonly (readonly string[])[] = [
 ];
 
 /**
- * How many disposable profiles share the full browser suite, side by side.
+ * The full browser suite, split across disposable profiles that run side by
+ * side. One profile ran it file after file and reached the test limit after
+ * 157 of 255 cases on a busy Mac, so the rest reported nothing. Each part is a
+ * whole backend with its own fixture project, as for
+ * {@link DOCKER_FIXTURE_SHARDS}, and has the whole test limit to itself.
  *
- * One profile ran it file after file and reached the test limit after 157 of
- * 255 cases on a busy Mac, so the rest reported nothing. Playwright's own
- * `--shard` divides the configured selection, so every case is in exactly one
- * part and a new spec needs no list here. Each part is a whole backend with its
- * own fixture project, as for {@link DOCKER_FIXTURE_SHARDS}, and has the whole
- * test limit to itself.
+ * Only the heavy specs are listed; one more part runs every spec that is not,
+ * so a new spec is always in exactly one. The split balances measured run time
+ * (2026-12-27, three profiles at once on a Mac: 421 s, 375 s and 356 s for the
+ * rest). Playwright's own `--shard` divides by case count, and most cases are
+ * opt-in ones that skip: it gave 554 s, 533 s and 128 s. Rebalance when a part
+ * nears half of the limit.
  */
-export const BROWSER_SUITE_SHARDS = 3;
+export const BROWSER_SUITE_PARTS: readonly (readonly string[])[] = [
+  [
+    "e2e/agent-testing/browser-gateway.spec.ts",
+    "e2e/agent-testing/lazy-startup-dialogs.spec.ts",
+    "e2e/agent-testing/design-canvas.spec.ts",
+  ],
+  [
+    "e2e/agent-testing/native-draft-attachments.spec.ts",
+    "e2e/agent-testing/renderer-error-ring-browser.spec.ts",
+    "e2e/agent-testing/graph-designer.spec.ts",
+    "e2e/agent-testing/graph-designer-editing.spec.ts",
+    "e2e/agent-testing/graph-designer-mock.spec.ts",
+    "e2e/agent-testing/graph-run-view.spec.ts",
+  ],
+];
+/** Read by `playwright.browser.config.ts`: comma-separated spec names another part runs. */
+export const BROWSER_SUITE_ELSEWHERE_ENV = "ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE";
 
 /** The value of the last `--agent-tools-port` in `profileArgs`, if any. */
 function agentToolsPortArgument(profileArgs: readonly string[]): string | undefined {
@@ -398,15 +418,15 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   if (options.docker && companions.length > 0)
     throw new Error("Docker qualification runs its own shard profiles, not companion profiles");
   // One Playwright run per entry, each in its own profile: the arguments that
-  // select its tests. A fixed agent tools port can be bound by one backend only.
+  // files it selects. A fixed agent tools port can be bound by one backend only.
   const wholeSuite = !options.docker && !options.design && !options.suite;
   const port = agentToolsPortArgument(profileArgs);
+  const split = wholeSuite && companions.length === 0 && (port === undefined || port === "auto");
+  // No files is everything the config selects, less what other parts run.
   const shards: ReadonlyArray<readonly string[]> = options.docker
     ? dockerFixtureShards(profileArgs)
-    : wholeSuite && companions.length === 0 && (port === undefined || port === "auto")
-      ? Array.from({ length: BROWSER_SUITE_SHARDS }, (_, index) => [
-          `--shard=${index + 1}/${BROWSER_SUITE_SHARDS}`,
-        ])
+    : split
+      ? [...BROWSER_SUITE_PARTS, []]
       : [[]];
   const runProfiles = shards.map((_, index) => (index === 0 ? profile : `${profile}-${index + 1}`));
   // The runner is usually started by an agent inside the production app; its
@@ -468,7 +488,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   }).dockerImage;
   const startupTimeout = options.startupTimeoutMs ?? (options.docker ? 300_000 : 120_000);
   // For each shard. A run cut off here reports no result for the cases it never
-  // reached, so split a suite that nears it (`BROWSER_SUITE_SHARDS`).
+  // reached, so split a suite that nears it (`BROWSER_SUITE_PARTS`).
   const testTimeout = options.testTimeoutMs ?? 1_500_000;
   const cleanupTimeout = options.cleanupTimeoutMs ?? 45_000;
   const launcherTimeout = isolatedLauncherTimeoutMs({
@@ -636,7 +656,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       options.suite?.label ??
       (options.docker ? "Docker fixture" : options.design ? "design canvas" : "browser agent");
     const runs = runProfiles.map((name, index) => {
-      const selection = shards[index]!;
+      const files = shards[index]!;
       console.log(
         `Profile ${name} ready; running ${label} tests${
           shards.length > 1 ? ` (shard ${index + 1}/${shards.length})` : ""
@@ -650,11 +670,25 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
           "--config",
           options.suite?.config ?? "e2e/agent-testing/playwright.browser.config.ts",
           ...(options.design && !options.suite ? ["e2e/agent-testing/design-canvas.spec.ts"] : []),
-          ...selection,
+          ...files,
           ...(options.docker ? ["--grep", "Docker fixture"] : []),
           "--workers=1",
         ],
-        { root, env: envFor(name), timeoutMs: testTimeout, signal: options.signal },
+        {
+          root,
+          env: {
+            ...envFor(name),
+            ...(split && files.length === 0
+              ? {
+                  [BROWSER_SUITE_ELSEWHERE_ENV]: BROWSER_SUITE_PARTS.flat()
+                    .map((file) => path.basename(file))
+                    .join(","),
+                }
+              : {}),
+          },
+          timeoutMs: testTimeout,
+          signal: options.signal,
+        },
       );
       tests.push(handle);
       return { name, handle };

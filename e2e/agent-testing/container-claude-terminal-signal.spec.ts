@@ -12,6 +12,7 @@ import {
 } from "./container-terminal-processes";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * The Claude terminal state signal (`claude-state-signal=2`) with a real
@@ -338,7 +339,7 @@ test("Docker fixture live terminal Claude turn rings the state signal within bud
         (response) => {
           if (!response.url().endsWith("/__orkestrator/invoke")) return false;
           try {
-            const body = response.request().postDataJSON() as {
+            const body = invokeRequestBody(response.request()) as {
               command?: string;
               args?: { user?: string; trackEnvironmentActivity?: boolean };
             };
@@ -375,7 +376,10 @@ test("Docker fixture live terminal Claude turn rings the state signal within bud
     page.on("request", (request) => {
       if (!request.url().endsWith("/__orkestrator/invoke")) return;
       try {
-        const body = request.postDataJSON() as { command?: string; args?: { sessionId?: string } };
+        const body = invokeRequestBody(request) as {
+          command?: string;
+          args?: { sessionId?: string };
+        };
         if (body.command === "terminal_write" && body.args?.sessionId) {
           writtenSessions.push(body.args.sessionId);
         }

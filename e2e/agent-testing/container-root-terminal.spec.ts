@@ -4,6 +4,7 @@ import path from "node:path";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * A root terminal in the fixture container, opened from the real renderer
@@ -99,7 +100,7 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
       (response) => {
         if (!response.url().endsWith("/__orkestrator/invoke")) return false;
         try {
-          const body = response.request().postDataJSON() as {
+          const body = invokeRequestBody(response.request()) as {
             command?: string;
             args?: { user?: string };
           };
@@ -131,7 +132,7 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
     page.on("request", (request) => {
       if (!request.url().endsWith("/__orkestrator/invoke")) return;
       try {
-        const body = request.postDataJSON() as {
+        const body = invokeRequestBody(request) as {
           command?: string;
           args?: { sessionId?: string };
         };

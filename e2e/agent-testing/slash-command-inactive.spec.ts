@@ -73,6 +73,7 @@ import {
   type Environment,
   type Project,
 } from "./slash-command-live-support";
+import { invokeRequestBody } from "./invoke-request";
 
 type Message = { role?: unknown; content?: unknown };
 type Projection = {
@@ -552,14 +553,14 @@ for (const provider of LIVE_OPT_IN ? selectedProviders() : (["codex"] as Provide
           const submitted = page.waitForRequest((request) => {
             if (request.method() !== "POST" || !request.url().endsWith("/__orkestrator/invoke"))
               return false;
-            const body = request.postDataJSON() as {
+            const body = invokeRequestBody(request) as {
               command?: string;
               args?: Record<string, unknown>;
             };
             return body.command === "dispatch_native_agent_intent" && body.args?.prompt === typed;
           });
           await sendDraft();
-          const body = (await submitted).postDataJSON() as { args: Record<string, unknown> };
+          const body = invokeRequestBody(await submitted) as { args: Record<string, unknown> };
           expect(typeof body.args.requestId).toBe("string");
           return body.args;
         };

@@ -45,6 +45,7 @@ import {
 } from "./claude-revision-token-reader.js";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -158,7 +159,7 @@ function recordBrowserReads(page: Page, logicalSessionKey: string): BrowserRead[
         };
       };
       try {
-        body = request.postDataJSON() as typeof body;
+        body = invokeRequestBody(request) as typeof body;
       } catch {
         return;
       }

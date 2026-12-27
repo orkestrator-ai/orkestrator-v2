@@ -115,6 +115,7 @@ import {
   type RecordedNativeCapture,
 } from "./web-annotations-native-captures";
 import { electronSpecEnvironment } from "./electron-spec-environment";
+import { invokeRequestBody } from "./invoke-request";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const packageRoot = path.join(repositoryRoot, "apps", "desktop");
@@ -2261,7 +2262,7 @@ test("two native Vite captures form one shared-component request through the gat
             url.origin === new URL(gatewayOrigin!).origin &&
             url.pathname === "/__orkestrator/invoke" &&
             candidate.method() === "POST" &&
-            candidate.postDataJSON()?.command === command
+            invokeRequestBody(candidate)?.command === command
           );
         }),
         invoke<T>(command, args),

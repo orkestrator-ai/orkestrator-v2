@@ -66,6 +66,7 @@ import {
 } from "./conditional-reads-fake-model";
 import { snapshotFixtureFiles } from "./codex-fixture-files";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -257,7 +258,7 @@ function recordAnswers(page: Page, viewer: string, answers: Answer[]): void {
       if (!request.url().endsWith("/__orkestrator/invoke")) return;
       let command: string | undefined;
       try {
-        command = (request.postDataJSON() as { command?: string }).command;
+        command = (invokeRequestBody(request) as { command?: string }).command;
       } catch {
         return;
       }

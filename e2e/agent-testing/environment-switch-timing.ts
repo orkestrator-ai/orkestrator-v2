@@ -53,6 +53,7 @@ import {
   type WaterfallEntry,
 } from "./request-waterfall";
 import type { FocusedVisitEvent } from "../../apps/web/src/lib/focused-visit-trace";
+import { invokeRequestBody } from "./invoke-request";
 
 type TimedFocusedVisitEvent = FocusedVisitEvent & { at: number };
 
@@ -1081,7 +1082,7 @@ export async function followInactivePath(options: {
   const invokeRoute = "**/__orkestrator/invoke";
   let refusedSeed = false;
   const refuseSeed = async (route: Route) => {
-    const body = route.request().postDataJSON() as { command?: string };
+    const body = invokeRequestBody(route.request()) as { command?: string };
     if (body.command !== "open_environment") return route.fallback();
     refusedSeed = true;
     return route.fulfill({

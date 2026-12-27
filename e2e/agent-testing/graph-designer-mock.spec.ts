@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { graphTemplateExample } from "@orkestrator/protocol/graphs/examples";
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
 import { enableExperimentalGraphs } from "./experimental-graphs";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * Mock runs from the Graphs designer against the real backend (item 213):
@@ -69,7 +70,7 @@ test("Graphs designer starts a mock run: no provider, no pull request, would-hav
   expect(status.status).toBe("ready");
   const login = devJson("dev:login", profile);
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else await route.continue();
   });
@@ -122,7 +123,7 @@ test("Graphs designer starts a mock run: no provider, no pull request, would-hav
     const launched = page.waitForResponse(
       (response) =>
         response.url().endsWith("/__orkestrator/invoke") &&
-        response.request().postDataJSON()?.command === "graph_run_mock",
+        invokeRequestBody(response.request())?.command === "graph_run_mock",
     );
     await designer.getByRole("button", { name: /Mock run/ }).click();
     const response = await launched;

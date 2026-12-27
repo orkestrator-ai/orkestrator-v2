@@ -58,6 +58,7 @@ import {
   type SteerPlatform,
 } from "./steer-inactive-live-support";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -314,7 +315,7 @@ for (const platform of ["codex", "claude", "cursor"] as const) {
       await expect(dialog.getByRole("button", { name: "Steer", exact: true })).toHaveCount(2);
       let dropped = false;
       await page.route("**/__orkestrator/invoke", async (route) => {
-        if (route.request().postDataJSON()?.command !== "steer_native_agent_queued_prompt")
+        if (invokeRequestBody(route.request())?.command !== "steer_native_agent_queued_prompt")
           return route.continue();
         const response = await route.fetch();
         expect(response.ok()).toBe(true);

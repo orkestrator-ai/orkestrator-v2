@@ -6,6 +6,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { enableExperimentalGraphs } from "./experimental-graphs";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * The read-only Graphs designer against the real backend (item 110): open
@@ -44,7 +45,7 @@ test("Graphs designer shows built-ins, imports JSON and pins diagnostics", async
   expect(status.status).toBe("ready");
   const login = devJson("dev:login", profile);
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else await route.continue();
   });
@@ -386,7 +387,7 @@ test("switching graphs off persists across reload and keeps an open designer usa
     const loaded = page.waitForResponse(
       (response) =>
         response.url().endsWith("/__orkestrator/invoke") &&
-        response.request().postDataJSON()?.command === "get_config",
+        invokeRequestBody(response.request())?.command === "get_config",
     );
     await page.reload();
     const configResponse = await loaded;

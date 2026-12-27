@@ -36,6 +36,7 @@ import type {
 
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { terminalVisibleText } from "./terminal-visible-text";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -449,7 +450,7 @@ test("project Home retains background work and unread attention beneath the boar
 }) => {
   // The credential-free fixture exercises navigation and terminals, not login.
   await page.route("**/__orkestrator/invoke", async (route) => {
-    if (route.request().postDataJSON()?.command === "check_claude_cli") {
+    if (invokeRequestBody(route.request())?.command === "check_claude_cli") {
       await route.fulfill({ json: { result: false } });
     } else await route.continue();
   });
@@ -739,7 +740,7 @@ test("file rename preserves selection, survives reload and cancels on workspace 
   expect(status.status).toBe("ready");
   // This file-browser scenario uses no agents or host credentials.
   await page.route("**/__orkestrator/invoke", async (route) => {
-    if (route.request().postDataJSON()?.command === "check_claude_cli") {
+    if (invokeRequestBody(route.request())?.command === "check_claude_cli") {
       await route.fulfill({ json: { result: false } });
     } else {
       await route.continue();
@@ -858,7 +859,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
     releaseFailure = resolve;
   });
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (
       request?.command === "get_local_file_subtree" &&
       request.args?.directory === "build/.turbo"
@@ -2749,7 +2750,7 @@ test("persisted diff baselines keep Files, the badge and diff tabs aligned after
   const status = await profileStatus();
   expect(status.status).toBe("ready");
   await page.route("**/__orkestrator/invoke", async (route) => {
-    if (route.request().postDataJSON()?.command === "check_claude_cli") {
+    if (invokeRequestBody(route.request())?.command === "check_claude_cli") {
       await route.fulfill({ json: { result: false } });
     } else await route.continue();
   });

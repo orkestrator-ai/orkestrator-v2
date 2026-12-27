@@ -91,6 +91,7 @@ import {
   type BellCase,
   type BellPlatform,
 } from "./failed-turn-bell-support";
+import { invokeRequestBody } from "./invoke-request";
 
 const LIVE = process.env.ORKESTRATOR_AGENT_TEST_LIVE_FAILED_TURN_BELL === "1";
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "ork-bell";
@@ -355,7 +356,7 @@ async function viewUnreadCodexResult(
   };
   await capture("desktop-unseen");
   const delayResult = async (route: Route) => {
-    const body = route.request().postDataJSON();
+    const body = invokeRequestBody(route.request());
     if (
       body?.command !== "get_native_agent_transcript_update" ||
       body.args?.logicalSessionKey !== identity.logicalSessionKey ||

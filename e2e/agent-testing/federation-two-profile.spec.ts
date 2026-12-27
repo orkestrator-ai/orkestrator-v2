@@ -103,6 +103,7 @@ import {
 } from "./scope-proof-support";
 import { sidebarEnvironmentRow } from "./sidebar-project";
 import { profileStatus } from "./slash-command-live-support";
+import { invokeRequestBody } from "./invoke-request";
 
 const LIVE = process.env.ORKESTRATOR_AGENT_TEST_FEDERATION_TWO_PROFILE === "1";
 const commandProfile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "";
@@ -941,7 +942,7 @@ async function openPushClient(
       if (request.method() !== "POST") return;
       const requestedAt = request.timing().startTime;
       if (leafInvokes.has(request.url()) && response.ok()) {
-        const { command, args } = request.postDataJSON() as {
+        const { command, args } = invokeRequestBody(request) as {
           command?: string;
           args?: Partial<Identity>;
         };

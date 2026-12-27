@@ -39,6 +39,7 @@ import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profi
 import { fetchModulesOutsideChromium } from "./browser-test";
 import { fakeModelClaudeSettings, startFakeAnthropicModel } from "./fake-anthropic-model";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = { status: string; profile?: string; browserUrl?: string; testProject?: string };
 type Project = { id: string; name: string; localPath: string | null };
@@ -88,7 +89,7 @@ function commandsOf(request: Request): Sent["commands"] {
     batch?: Array<{ command: string; args?: unknown }>;
   };
   try {
-    body = request.postDataJSON() as typeof body;
+    body = invokeRequestBody(request) as typeof body;
   } catch {
     return [{ command: "(coded body)", args: "" }];
   }

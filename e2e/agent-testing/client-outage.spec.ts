@@ -30,6 +30,7 @@ import {
 } from "./client-outage-support";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * Client reconnect and freshness under a real outage, against a real backend:
@@ -409,7 +410,7 @@ async function openTab(
     const request = response.request();
     let command: string | undefined;
     try {
-      command = (request.postDataJSON() as { command?: string }).command;
+      command = (invokeRequestBody(request) as { command?: string }).command;
     } catch {
       return;
     }
@@ -425,7 +426,7 @@ async function openTab(
     // The credential-free fixture exercises terminals, not login.
     let command: string | undefined;
     try {
-      command = (route.request().postDataJSON() as { command?: string }).command;
+      command = (invokeRequestBody(route.request()) as { command?: string }).command;
     } catch {
       // Not a command.
     }

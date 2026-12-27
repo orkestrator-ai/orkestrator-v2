@@ -69,6 +69,7 @@ import {
 import { fetchModulesOutsideChromium } from "./browser-test";
 import { startOutageLink, type LinkRequestKind, type OutageLink } from "./client-outage-support";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -418,7 +419,7 @@ test("a background tab reconnects while hidden and retries at once when shown", 
       // The credential-free fixture exercises terminals, not login.
       let command: string | undefined;
       try {
-        command = (route.request().postDataJSON() as { command?: string }).command;
+        command = (invokeRequestBody(route.request()) as { command?: string }).command;
       } catch {
         // Not a command.
       }

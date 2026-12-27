@@ -65,6 +65,7 @@ import { FIXTURE_SERVER } from "./mcp-apply-inactive-support";
 import { startMcpFakeModel, type McpFakeModelHandle } from "./mcp-fake-model-wiring";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -421,7 +422,7 @@ test.describe("live MCP apply in an inactive environment (claude)", () => {
         const submitted = page.waitForRequest((request) => {
           if (request.method() !== "POST" || !request.url().endsWith("/__orkestrator/invoke"))
             return false;
-          const body = request.postDataJSON() as {
+          const body = invokeRequestBody(request) as {
             command?: string;
             args?: Record<string, unknown>;
           };
@@ -431,7 +432,7 @@ test.describe("live MCP apply in an inactive environment (claude)", () => {
           timeout: 30_000,
         });
         await input.press("Enter");
-        return ((await submitted).postDataJSON() as { args: Record<string, unknown> }).args;
+        return (invokeRequestBody(await submitted) as { args: Record<string, unknown> }).args;
       };
       let dispatchTemplate: Record<string, unknown> | undefined;
       /**

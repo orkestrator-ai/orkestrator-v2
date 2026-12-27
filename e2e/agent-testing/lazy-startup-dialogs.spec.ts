@@ -2,6 +2,7 @@ import { expect, test, type Page } from "./browser-test";
 import type { NodeSummariesResult, NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { invoke, login, profileStatus, type Environment } from "./container-wiring-support";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 async function fixtureProject() {
   const { testProject } = profileStatus();
@@ -33,7 +34,7 @@ test("a real startup alert hides Expand until sidebar navigation dismisses it", 
   try {
     await invoke("start_environment", { environmentId: environment.id });
     await page.route("**/__orkestrator/invoke", async (route) => {
-      const { command } = route.request().postDataJSON();
+      const { command } = invokeRequestBody(route.request());
       switch (command) {
         case "check_docker":
           return route.fulfill({ json: { result: { available: true, reason: null } } });
@@ -300,13 +301,20 @@ test("the merge options can be cancelled while their dialog loads", async ({ pag
   }
 });
 
-for (const [name, viewport, shortcut] of [
-  ["desktop", { width: 1440, height: 900 }, "Meta+k"],
-  ["narrow", { width: 390, height: 844 }, "Control+k"],
+// Each platform's own chord. On macOS, Ctrl+K belongs to the text field that has
+// focus (it deletes to the end of the line), and the loading palette's field
+// has it, so Ctrl+K is only the search shortcut everywhere on other platforms.
+for (const [name, viewport, platform, shortcut] of [
+  ["desktop", { width: 1440, height: 900 }, "MacIntel", "Meta+k"],
+  ["narrow", { width: 390, height: 844 }, "Linux x86_64", "Control+k"],
 ] as const) {
   test(`the cold palette on a ${name} viewport can be dismissed from the keyboard`, async ({
     page,
   }, testInfo) => {
+    // The case must not depend on the machine that runs the suite.
+    await page.addInitScript((value) => {
+      Object.defineProperty(navigator, "platform", { value });
+    }, platform);
     await page.setViewportSize(viewport);
     await skipIdlePreloads(page);
     const chunk = await holdChunk(page, "ProjectSearchBar");
@@ -671,7 +679,8 @@ test("a cold project copy can cancel from the sidebar menu", async ({ page }, te
     environments: [],
   };
   await page.route("**/__orkestrator/invoke", async (route) => {
-    if (route.request().postDataJSON()?.command !== "get_node_summaries") return route.fallback();
+    if (invokeRequestBody(route.request())?.command !== "get_node_summaries")
+      return route.fallback();
     const response = await route.fetch();
     const { result } = (await response.json()) as { result: NodeSummariesResult };
     await route.fulfill({ response, json: { result: { ...result, nodes: [peer] } } });
@@ -762,7 +771,7 @@ test("the cold GitHub reminder reserves room for its load error and dismissal", 
   await skipIdlePreloads(page);
   let offerReminder = false;
   await page.route("**/__orkestrator/invoke", (route) => {
-    const command = route.request().postDataJSON()?.command;
+    const command = invokeRequestBody(route.request())?.command;
     if (command === "get_github_cli_status") {
       return route.fulfill({
         json: {

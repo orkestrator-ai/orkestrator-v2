@@ -22,6 +22,13 @@
  * `ORKESTRATOR_AGENT_TEST_SLOW_LINK_FROM=turn` leaves starting and opening
  * unshaped, which is how the baseline of 2026-12-23 was taken.
  *
+ * A step ends once every command it sent is answered; then all counters are read at
+ * one moment, so its requests and its bytes are the same ones (`measureStep` in
+ * `slow-link-support.ts`). `wireDown` and `wireUp` are what arrived; what the link
+ * lost and carried again is apart, in `repeatedDown` and `repeatedUp`.
+ *
+ * The profile's Claude settings are replaced for the run and put back afterwards.
+ *
  * The window is a desktop's (1440 x 1000), as in the other harnesses; a phone's
  * narrow layout loads fewer files.
  *
@@ -33,19 +40,11 @@
  * app file names, counts, bytes and times only, never arguments, answers, tokens or URLs.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 // Not `test` from `./browser-test`: the link is part of what is measured, so the
 // app's own files must cross it on Chromium's network path (`DIRECT_SPECS`).
-import {
-  expect,
-  test,
-  type Browser,
-  type Locator,
-  type Page,
-  type Request,
-} from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { fakeModelClaudeSettings, startFakeAnthropicModel } from "./fake-anthropic-model";
@@ -64,19 +63,25 @@ import {
   type LinkShape,
 } from "./remote-bandwidth-meter";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import {
+  measureStep,
+  parseSelection,
+  replaceFile,
+  streamTimes,
+  withCleanup,
+} from "./slow-link-support";
 
 type Status = { status: string; profile?: string; browserUrl?: string; testProject?: string };
 type Project = { id: string; name: string; localPath: string | null };
 type Environment = { id: string; name: string; status?: string };
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Model = Awaited<ReturnType<typeof startFakeAnthropicModel>>;
-type Sent = { at: number; request: Request; commands: string[] };
+type Sent = { at: number; request: Request; commands: string[]; answered: boolean };
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
 const runId = process.env.ORKESTRATOR_AGENT_TEST_RUN_ID ?? profile;
 const LIVE = process.env.ORKESTRATOR_AGENT_TEST_LIVE_SLOW_LINK === "1";
-const RUNS = Math.max(1, Number(process.env.ORKESTRATOR_AGENT_TEST_SLOW_LINK_RUNS ?? "3"));
 const FIXED: LinkShape = { kbps: 400, latencyMs: 150 };
 const LOSSY: LinkShape = { ...FIXED, jitterMs: 100, lossRate: 0.02 };
 const LINKS: Record<string, LinkShape & { http2?: true }> = {
@@ -86,9 +91,6 @@ const LINKS: Record<string, LinkShape & { http2?: true }> = {
   "fixed-h2": { ...FIXED, http2: true },
   "lossy-h2": { ...LOSSY, http2: true },
 };
-const CELLS = (process.env.ORKESTRATOR_AGENT_TEST_SLOW_LINK_CELLS ?? "fixed,lossy")
-  .split(",")
-  .filter((name) => name in LINKS);
 const SHAPED_FROM_START = process.env.ORKESTRATOR_AGENT_TEST_SLOW_LINK_FROM !== "turn";
 const INVOKE_PATH = "/__orkestrator/invoke";
 /** A step has ended once no request was sent for this long, as in the opening spec. */
@@ -223,13 +225,16 @@ async function click(page: Page, row: Locator): Promise<number> {
 const composerOf = (page: Page) =>
   page.getByTestId("shared-native-compose-bar").getByRole("textbox", { name: /^Message Claude/ });
 
-async function sendPrompt(page: Page, prompt: string, timeout = STEP_MS) {
+/** Returns when the prompt was sent. */
+async function sendPrompt(page: Page, prompt: string, timeout = STEP_MS): Promise<number> {
   await expect(async () => {
     await dismissStartupDialog(page);
     await expect(composerOf(page)).toBeEditable({ timeout: 500 });
   }).toPass({ timeout });
   await composerOf(page).fill(prompt);
+  const sentAt = Date.now();
   await composerOf(page).press("Enter");
+  return sentAt;
 }
 
 const turnEnded = (page: Page) =>
@@ -247,8 +252,15 @@ class Meter {
   ) {
     page.on("request", (request) => {
       if (new URL(request.url()).pathname !== INVOKE_PATH) return;
-      this.sent.push({ at: Date.now(), request, commands: commandsOf(request) });
+      const commands = commandsOf(request);
+      this.sent.push({ at: Date.now(), request, commands, answered: false });
     });
+    const answered = (request: Request) => {
+      const entry = this.sent.findLast((candidate) => candidate.request === request);
+      if (entry) entry.answered = true;
+    };
+    page.on("requestfinished", answered);
+    page.on("requestfailed", answered);
   }
 
   async quiet() {
@@ -261,16 +273,11 @@ class Meter {
   }
 
   async step(name: string, run: () => Promise<Record<string, unknown>>) {
-    this.link.resetPeak();
-    const before = this.link.snapshot();
-    const answered = this.front.requests();
-    const filesBefore = this.front.files().length;
-    const first = this.sent.length;
-    const startedAt = Date.now();
-    const times = await run();
-    const after = this.link.snapshot();
-    const delta = linkDelta(before, after);
-    const invokes = this.sent.slice(first);
+    const { link, front, sent } = this;
+    const step = await measureStep({ link, front, sent }, run);
+    const { times, startedAt, elapsedMs, after, requests, unanswered } = step;
+    const delta = linkDelta(step.before, after);
+    const invokes = step.sent;
     const http = { headersUp: 0, bodyUp: 0, headersDown: 0, bodyDown: 0 };
     const queuedMs: number[] = [];
     // When each command request was asked for, left the browser and was answered.
@@ -295,20 +302,15 @@ class Meter {
     for (const command of invokes.flatMap((entry) => entry.commands)) {
       commands[command] = (commands[command] ?? 0) + 1;
     }
-    // Counted behind the link, where an HTTP/2 connection's requests can be told apart.
-    const now = this.front.requests();
-    const requests = {
-      invoke: now.invoke - answered.invoke,
-      events: now.events - answered.events,
-      other: now.other - answered.other,
-    };
-    const { events, invoke, other } = requests;
     this.steps[name] = {
       times,
-      elapsedMs: Date.now() - startedAt,
-      requests: { invoke, events, files: other },
+      elapsedMs,
+      // Counted behind the link, where an HTTP/2 connection's requests can be told apart.
+      requests,
+      // Still unanswered when the counters were read: their bytes are missing here.
+      unanswered,
       commands: invokes.flatMap((entry) => entry.commands).length,
-      // Everything that crossed the link, the app's files included.
+      // Everything the link delivered, the app's files included.
       wireDown: delta.downBytes,
       wireUp: delta.upBytes,
       connections: delta.connections,
@@ -318,46 +320,54 @@ class Meter {
       eventsDown: delta.down.events,
       filesDown: delta.down.other,
       filesUp: delta.up.other,
-      files: this.front.files().slice(filesBefore),
+      files: step.files,
       http,
       queuedMs: { p50: percentile(queuedMs, 0.5), max: percentile(queuedMs, 1) },
       peakQueuedBytes: after.peakQueuedBytes,
       lostPackets: delta.lostPackets,
+      // What the link carried a second time, on top of `wireDown` and `wireUp`.
+      repeatedDown: delta.repeatedDown,
+      repeatedUp: delta.repeatedUp,
       byCommand: commands,
       downByFirstCommand: delta.commands,
       timeline,
     };
     progress(
-      `  ${name}: ${invoke} requests, ${other} files, ${delta.upBytes} B up, ` +
+      `  ${name}: ${requests.invoke} requests, ${requests.files} files, ${delta.upBytes} B up, ` +
         `${delta.downBytes} B down, ${JSON.stringify(times)}`,
     );
   }
 }
 
-/** How old the text on screen was at each change, against when the model wrote it. */
-async function streamTimes(page: Page, model: Model, word: string) {
+/** What the page saw of the answer to `word`, against when the model wrote it. */
+async function shownAnswer(page: Page, model: Model, word: string, sentAt: number) {
   const call = model.callsWith(word).find((entry) => entry.streamedAt)!;
   const steps = await page.evaluate(
-    () => (window as unknown as { slowLink: { steps: number[][] } }).slowLink.steps,
+    () => (window as unknown as { slowLink: { steps: Array<[number, number]> } }).slowLink.steps,
   );
-  const [from, to] = [call.answeredAt!, call.streamedAt!];
-  const writtenAt = (step: number) => from + ((to - from) * step) / STREAM_LINES;
-  const ages = steps.filter(([, step]) => step! > 0).map(([at, step]) => at! - writtenAt(step!));
-  const gaps = steps.slice(1).map(([at], index) => at! - steps[index]![0]!);
-  const last = steps.find(([, step]) => step === STREAM_LINES);
-  return {
-    streamedForMs: to - from,
-    firstTextMs: steps[0] ? steps[0][0]! - from : null,
-    lastTextAfterModelMs: last ? last[0]! - to : null,
-    changesShown: steps.length,
-    textAgeMs: { p50: percentile(ages, 0.5), p95: percentile(ages, 0.95) },
-    longestPauseMs: percentile(gaps, 1),
-  };
+  return streamTimes({
+    steps,
+    lines: STREAM_LINES,
+    sentAt,
+    receivedAt: call.receivedAt,
+    answeredAt: call.answeredAt!,
+    streamedAt: call.streamedAt!,
+  });
 }
 
 test("one session over a slow link", async ({ playwright, context }) => {
   test.skip(!LIVE, "set ORKESTRATOR_AGENT_TEST_LIVE_SLOW_LINK=1");
-  test.setTimeout(10 * 60_000 + CELLS.length * RUNS * 8 * 60_000);
+  // Before anything is changed, so a mistyped link fails instead of measuring nothing.
+  const { cells, runs } = parseSelection(
+    process.env.ORKESTRATOR_AGENT_TEST_SLOW_LINK_CELLS ?? "fixed,lossy",
+    process.env.ORKESTRATOR_AGENT_TEST_SLOW_LINK_RUNS ?? "3",
+    Object.keys(LINKS),
+  );
+  test.setTimeout(10 * 60_000 + cells.length * runs * 8 * 60_000);
+  const directory = path.join(repositoryRoot, "output", "agent-testing", runId);
+  const report = path.join(directory, "slow-link.json");
+  // An earlier run's figures must not pass for this one's.
+  rmSync(report, { force: true });
   const setup = await context.newPage();
   setup.setDefaultTimeout(STEP_MS);
   const status = mise<Status>("dev:status");
@@ -372,18 +382,17 @@ test("one session over a slow link", async ({ playwright, context }) => {
   if (SHAPED_FROM_START) {
     expect(existsSync(renderer), "the profile needs --production-renderer").toBe(true);
   }
-  const model = await startFakeAnthropicModel();
-  const created: string[] = [];
-  let invoke: Invoke | undefined;
-  let browser: Browser | undefined;
-  try {
+  await withCleanup(async (defer) => {
+    const model = await startFakeAnthropicModel();
+    defer(() => model.stop());
     const claudeDir = path.join(runtime.dataDir, "agent-credentials", "claude");
     // The profile's own isolated Claude home, never a real one.
     expect(claudeDir.startsWith(runtime.profileRoot)).toBe(true);
-    await mkdir(claudeDir, { recursive: true });
-    await writeFile(
-      path.join(claudeDir, "settings.json"),
-      JSON.stringify(fakeModelClaudeSettings(model.origin)),
+    defer(
+      await replaceFile(
+        path.join(claudeDir, "settings.json"),
+        JSON.stringify(fakeModelClaudeSettings(model.origin)),
+      ),
     );
     await setup.goto(mise<{ loginUrl: string }>("dev:login").loginUrl);
     // Straight to the gateway, so never counted or shaped.
@@ -394,7 +403,14 @@ test("one session over a slow link", async ({ playwright, context }) => {
       expect(answer.ok(), `${command}: HTTP ${answer.status()}`).toBe(true);
       return ((await answer.json()) as { result: T }).result;
     };
-    invoke = direct;
+    const created = new Set<string>();
+    const remove = async (environmentId: string) => {
+      await direct("delete_environment", { environmentId });
+      created.delete(environmentId);
+    };
+    defer(async () => {
+      for (const environmentId of created) await remove(environmentId).catch(() => undefined);
+    });
     const project = (await direct<Project[]>("get_projects")).find(
       ({ localPath }) => localPath === status.testProject,
     )!;
@@ -407,7 +423,7 @@ test("one session over a slow link", async ({ playwright, context }) => {
         environmentType: "local",
         networkAccessMode: "restricted",
       });
-      created.push(environment.id);
+      created.add(environment.id);
       const environmentId = environment.id;
       await direct("start_environment", { environmentId });
       await expect
@@ -472,148 +488,140 @@ test("one session over a slow link", async ({ playwright, context }) => {
     progress("long chat ready");
 
     const certificate = loopbackCertificate();
-    browser = await playwright.chromium.launch({
+    const browser = await playwright.chromium.launch({
       args: [`--ignore-certificate-errors-spki-list=${trustedKeyHash(certificate)}`],
     });
 
-    const visit = async (cell: string, run: number) => {
-      const marker = cell.replace("-", "").toUpperCase();
-      const tag = `SHORT${marker}${run}`;
-      const short = await environmentWith("short", [`${tag} [stream:40] hello`]);
-      // The setup page leaves, so it neither watches the turn nor shares its reads.
-      await setup.goto("about:blank");
-      const shape = LINKS[cell]!;
-      const front = await startGatewayFront(status.browserUrl!, {
-        http2: shape.http2,
-        certificate,
-        filesFrom: SHAPED_FROM_START ? renderer : undefined,
-      });
-      const link = await startCountingLink(front.url, SHAPED_FROM_START ? shape : {}, run * 100);
-      const origin = shape.http2 ? link.url.replace("http:", "https:") : link.url;
-      const phone = await browser!.newContext({
-        viewport: { width: 1440, height: 1000 },
-      });
-      try {
-        const page = await phone.newPage();
-        page.setDefaultTimeout(STEP_MS);
-        await page.addInitScript(installWatcher);
-        const meter = new Meter(page, link, front);
-        const row = (environment: Environment) =>
-          page.getByText(environment.name, { exact: true }).first();
-        const login = new URL(mise<{ loginUrl: string }>("dev:login").loginUrl);
+    defer(() => browser.close());
 
-        await meter.step("start", async () => {
-          const at = Date.now();
-          await page
-            .goto(new URL(`${login.pathname}${login.search}`, origin).href, {
-              waitUntil: "domcontentloaded",
-            })
-            // Playwright's own message quotes the one-shot login link.
-            .catch(() => Promise.reject(new Error("the sign-in page did not load")));
-          await watchFor(page, "project", project.name);
-          const projectMs = (await seenAt(page, "project")) - at;
-          await expandProjectUntilVisible(
-            page.getByRole("button", { name: `Expand project ${project.name}` }),
-            row(short),
-            { timeout: STEP_MS, extraStartupDialogButtons: ["Continue without Claude"] },
-          );
-          await meter.quiet();
-          return { projectMs };
+    const visit = (cell: string, run: number) =>
+      withCleanup(async (defer) => {
+        const marker = cell.replace("-", "").toUpperCase();
+        const tag = `SHORT${marker}${run}`;
+        const short = await environmentWith("short", [`${tag} [stream:40] hello`]);
+        defer(() => remove(short.id));
+        // The setup page leaves, so it neither watches the turn nor shares its reads.
+        await setup.goto("about:blank");
+        defer(() => setup.goto(new URL("/", status.browserUrl!).href));
+        const shape = LINKS[cell]!;
+        const front = await startGatewayFront(status.browserUrl!, {
+          http2: shape.http2,
+          certificate,
+          filesFrom: SHAPED_FROM_START ? renderer : undefined,
         });
-        // Idling costs the same every time; once per link is enough.
-        const idle = async (name: string) => {
-          if (run > 1) return;
-          await meter.step(name, async () => {
-            await page.waitForTimeout(IDLE_MS);
-            return {};
+        defer(() => front.close());
+        const link = await startCountingLink(front.url, SHAPED_FROM_START ? shape : {}, run * 100);
+        defer(() => link.close());
+        const origin = shape.http2 ? link.url.replace("http:", "https:") : link.url;
+        const phone = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+        defer(() => phone.close());
+        try {
+          const page = await phone.newPage();
+          page.setDefaultTimeout(STEP_MS);
+          await page.addInitScript(installWatcher);
+          const meter = new Meter(page, link, front);
+          const row = (environment: Environment) =>
+            page.getByText(environment.name, { exact: true }).first();
+          const login = new URL(mise<{ loginUrl: string }>("dev:login").loginUrl);
+
+          await meter.step("start", async () => {
+            const at = Date.now();
+            await page
+              .goto(new URL(`${login.pathname}${login.search}`, origin).href, {
+                waitUntil: "domcontentloaded",
+              })
+              // Playwright's own message quotes the one-shot login link.
+              .catch(() => Promise.reject(new Error("the sign-in page did not load")));
+            await watchFor(page, "project", project.name);
+            const projectMs = (await seenAt(page, "project")) - at;
+            await expandProjectUntilVisible(
+              page.getByRole("button", { name: `Expand project ${project.name}` }),
+              row(short),
+              { timeout: STEP_MS, extraStartupDialogButtons: ["Continue without Claude"] },
+            );
+            await meter.quiet();
+            return { projectMs };
           });
-        };
-        await idle("project-idle");
+          // Idling costs the same every time; once per link is enough.
+          const idle = async (name: string) => {
+            if (run > 1) return;
+            await meter.step(name, async () => {
+              await page.waitForTimeout(IDLE_MS);
+              return {};
+            });
+          };
+          await idle("project-idle");
 
-        /** Opens an environment and notes when its last answer and its composer show. */
-        const open = async (environment: Environment, text: string) => {
-          await watchFor(page, "text", text);
-          const at = await click(page, row(environment));
-          const textMs = (await seenAt(page, "text")) - at;
-          await expect(composerOf(page)).toBeEditable({ timeout: STEP_MS });
-          await meter.quiet();
-          return { textMs };
-        };
-        await meter.step("open", () => open(short, `Answer to: ${tag}`));
-        link.shape(shape);
+          /** Opens an environment and notes when its last answer and its composer show. */
+          const open = async (environment: Environment, text: string) => {
+            await watchFor(page, "text", text);
+            const at = await click(page, row(environment));
+            const textMs = (await seenAt(page, "text")) - at;
+            await expect(composerOf(page)).toBeEditable({ timeout: STEP_MS });
+            await meter.quiet();
+            return { textMs };
+          };
+          await meter.step("open", () => open(short, `Answer to: ${tag}`));
+          link.shape(shape);
 
-        const word = `TURN${marker}${run}`;
-        await meter.step("turn", async () => {
-          await page.evaluate((answer) => {
-            const state = (window as unknown as { slowLink: { answer: string; steps: unknown[] } })
-              .slowLink;
-            state.answer = answer;
-            state.steps = [];
-          }, `Answer to: ${word}`);
-          const at = Date.now();
-          await sendPrompt(page, `${word} [stream:${STREAM_LINES}]`);
-          const call = () => model.callsWith(word).find((entry) => entry.streamedAt);
-          await expect.poll(call, { timeout: STEP_MS, intervals: [50] }).toBeTruthy();
-          await turnEnded(page);
-          const idleShownMs = Date.now() - call()!.streamedAt!;
-          await expect
-            .poll(async () => (await streamTimes(page, model, word)).lastTextAfterModelMs, {
-              timeout: STEP_MS,
-            })
-            .not.toBeNull();
-          const reachedModelMs = call()!.receivedAt - at;
-          return { reachedModelMs, idleShownMs, ...(await streamTimes(page, model, word)) };
-        });
-        await page.evaluate(() => {
-          (window as unknown as { slowLink: { answer: string } }).slowLink.answer = "";
-        });
-        await meter.quiet();
-        await idle("open-idle");
-        await meter.step("open-long", () => open(long, longEnd));
-        await meter.step("reopen-short", () => open(short, `Answer to: ${word}`));
-        await meter.step("reopen-long", () => open(long, longEnd));
-        // A new start of the page with the app's files kept, as a phone that comes back.
-        await meter.step("relaunch-long", async () => {
-          const at = Date.now();
-          await page.goto(origin, { waitUntil: "domcontentloaded" });
-          await watchFor(page, "text", longEnd);
-          await watchFor(page, "name", long.name);
-          const nameMs = (await seenAt(page, "name")) - at;
-          // The app may or may not come back to the environment it showed.
-          let opened: number | null = null;
-          if (!(await composerOf(page).isVisible())) {
-            await page.waitForTimeout(1_500);
-            if (!(await composerOf(page).isVisible())) opened = await click(page, row(long));
-          }
-          const text = await seenAt(page, "text");
-          await meter.quiet();
-          return { nameMs, textMs: text - at, textAfterClickMs: opened && text - opened };
-        });
-        return { cell, run, steps: meter.steps };
-      } catch (error) {
-        const at = path.join(
-          repositoryRoot,
-          "output",
-          "agent-testing",
-          runId,
-          `${cell}-${run}.png`,
-        );
-        await phone
-          .pages()[0]
-          ?.screenshot({ path: at })
-          .catch(() => undefined);
-        throw error;
-      } finally {
-        await phone.close();
-        await link.close();
-        await front.close();
-        await setup.goto(new URL("/", status.browserUrl!).href);
-        await direct("delete_environment", { environmentId: short.id });
-        created.splice(created.indexOf(short.id), 1);
-      }
-    };
+          const word = `TURN${marker}${run}`;
+          await meter.step("turn", async () => {
+            await page.evaluate((answer) => {
+              const state = (
+                window as unknown as { slowLink: { answer: string; steps: unknown[] } }
+              ).slowLink;
+              state.answer = answer;
+              state.steps = [];
+            }, `Answer to: ${word}`);
+            const sentAt = await sendPrompt(page, `${word} [stream:${STREAM_LINES}]`);
+            const call = () => model.callsWith(word).find((entry) => entry.streamedAt);
+            await expect.poll(call, { timeout: STEP_MS, intervals: [50] }).toBeTruthy();
+            await turnEnded(page);
+            const idleShownMs = Date.now() - call()!.streamedAt!;
+            const shown = () => shownAnswer(page, model, word, sentAt);
+            await expect
+              .poll(async () => (await shown()).lastTextAfterModelMs, { timeout: STEP_MS })
+              .not.toBeNull();
+            const times = { idleShownMs, ...(await shown()) };
+            // What the end of a turn still sends belongs to the turn.
+            await meter.quiet();
+            return times;
+          });
+          await page.evaluate(() => {
+            (window as unknown as { slowLink: { answer: string } }).slowLink.answer = "";
+          });
+          await idle("open-idle");
+          await meter.step("open-long", () => open(long, longEnd));
+          await meter.step("reopen-short", () => open(short, `Answer to: ${word}`));
+          await meter.step("reopen-long", () => open(long, longEnd));
+          // A new start of the page with the app's files kept, as a phone that comes back.
+          await meter.step("relaunch-long", async () => {
+            const at = Date.now();
+            await page.goto(origin, { waitUntil: "domcontentloaded" });
+            await watchFor(page, "text", longEnd);
+            await watchFor(page, "name", long.name);
+            const nameMs = (await seenAt(page, "name")) - at;
+            // The app may or may not come back to the environment it showed.
+            let opened: number | null = null;
+            if (!(await composerOf(page).isVisible())) {
+              await page.waitForTimeout(1_500);
+              if (!(await composerOf(page).isVisible())) opened = await click(page, row(long));
+            }
+            const text = await seenAt(page, "text");
+            await meter.quiet();
+            return { nameMs, textMs: text - at, textAfterClickMs: opened && text - opened };
+          });
+          return { cell, run, steps: meter.steps };
+        } catch (error) {
+          const at = path.join(directory, `${cell}-${run}.png`);
+          await phone
+            .pages()[0]
+            ?.screenshot({ path: at })
+            .catch(() => undefined);
+          throw error;
+        }
+      });
 
-    const directory = path.join(repositoryRoot, "output", "agent-testing", runId);
     mkdirSync(directory, { recursive: true });
     const commit = spawnSync("git", ["rev-parse", "--short=9", "HEAD"], {
       cwd: repositoryRoot,
@@ -621,21 +629,15 @@ test("one session over a slow link", async ({ playwright, context }) => {
     }).stdout.trim();
     const visits: unknown[] = [];
     // Alternate the links, so a busier spell of the host does not fall on one of them.
-    for (let run = 1; run <= RUNS; run += 1) {
-      for (const cell of CELLS) {
-        progress(`${cell} link, run ${run} of ${RUNS}`);
+    for (let run = 1; run <= runs; run += 1) {
+      for (const cell of cells) {
+        progress(`${cell} link, run ${run} of ${runs}`);
         visits.push(await visit(cell, run));
         writeFileSync(
-          path.join(directory, "slow-link.json"),
+          report,
           `${JSON.stringify({ commit, links: LINKS, SHAPED_FROM_START, STREAM_LINES, visits }, null, 2)}\n`,
         );
       }
     }
-  } finally {
-    for (const environmentId of created) {
-      await invoke?.("delete_environment", { environmentId }).catch(() => undefined);
-    }
-    await browser?.close();
-    await model.stop();
-  }
+  });
 });

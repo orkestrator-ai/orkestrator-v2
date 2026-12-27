@@ -11,14 +11,16 @@ import {
   bytesPerMs,
   categorize,
   commandOf,
+  drawLosses,
+  heldBack,
   linkDelta,
-  lossDelay,
   numericDelta,
   percentile,
   seededRandom,
   startCountingLink,
   type CountingLink,
   type LinkCategory,
+  type LinkShape,
   type Segment,
 } from "./remote-bandwidth-meter";
 
@@ -599,13 +601,130 @@ describe("a link that varies and loses packets", () => {
     }
   });
 
+  /** A destination that notes when each chunk reached it, on a clock the test sets. */
+  const clocked = (shape: LinkShape, random: () => number) => {
+    const clock = { now: 0 };
+    const arrived: Array<{ at: number; id: string }> = [];
+    const pipe = new ShapedPipe(shape, () => clock.now, random);
+    const socket = (name = "") =>
+      Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writable: true,
+        write: (chunk: Buffer) =>
+          arrived.push({ at: clock.now, id: name + chunk.toString().trimEnd() }) > 0,
+        end: () => arrived.push({ at: clock.now, id: `${name}end` }),
+        pause: () => undefined,
+        resume: () => undefined,
+      }) as unknown as Socket;
+    return {
+      arrived,
+      pipe,
+      socket,
+      send: (to: Socket, id: string, bytes = 1) =>
+        pipe.push(to, to, Buffer.from(id.padEnd(bytes)), () => undefined),
+      /** Moves the clock in steps of 1 ms; reshaping pumps the queue at each. */
+      runTo(end: number) {
+        for (; clock.now < end; clock.now += 1) pipe.reshape(shape);
+        pipe.reshape(shape);
+      },
+    };
+  };
+
   test("a lost packet costs a round trip when enough follows it, a timeout when not", () => {
-    expect(lossDelay(10 * PACKET_BYTES, lossy, draws(0))).toEqual({ delayMs: 300, lost: 1 });
+    const lose = (bytes: number, shape: LinkShape, ...drawn: number[]) => {
+      const { losses, lost, repeatedBytes } = drawLosses(bytes, shape, draws(...drawn));
+      return { heldMs: heldBack(losses), lost, repeatedBytes };
+    };
+    expect(lose(10 * PACKET_BYTES, lossy, 0)).toEqual({
+      heldMs: 300,
+      lost: 1,
+      repeatedBytes: PACKET_BYTES,
+    });
     // A lone packet: only the timeout (300 + 4 x 100) shows it was lost, then twice that.
-    expect(lossDelay(200, lossy, draws(0))).toEqual({ delayMs: 700, lost: 1 });
-    expect(lossDelay(200, lossy, draws(0, 0))).toEqual({ delayMs: 2_100, lost: 2 });
-    expect(lossDelay(200, { lossRate: 0.02 }, draws(0))).toEqual({ delayMs: 200, lost: 1 });
-    expect(lossDelay(200, { latencyMs: 150 }, draws(0))).toEqual({ delayMs: 0, lost: 0 });
+    expect(lose(200, lossy, 0)).toEqual({ heldMs: 700, lost: 1, repeatedBytes: 200 });
+    expect(lose(200, lossy, 0, 0)).toEqual({ heldMs: 2_100, lost: 2, repeatedBytes: 400 });
+    // The slowest of a chunk's packets decides, and the last one is only what is left.
+    expect(lose(4 * PACKET_BYTES + 200, lossy, 0, 0.99, 0.99, 0.99, 0.99, 0)).toEqual({
+      heldMs: 700,
+      lost: 2,
+      repeatedBytes: PACKET_BYTES + 200,
+    });
+    expect(lose(200, { lossRate: 0.02 }, 0)).toEqual({ heldMs: 200, lost: 1, repeatedBytes: 200 });
+    expect(lose(200, { latencyMs: 150 }, 0)).toEqual({ heldMs: 0, lost: 0, repeatedBytes: 0 });
+  });
+
+  test("a lost packet takes the link's time again for its own bytes only", () => {
+    // 400 kbit/s is 50 bytes per ms. A 200-byte packet, lost: 200 ms, then twice 4 ms.
+    const short = clocked({ kbps: 400, lossRate: 0.5 }, draws(0));
+    short.send(short.socket(), "short", 200);
+    short.runTo(300);
+    expect(short.arrived).toEqual([{ at: 208, id: "short" }]);
+    expect(short.pipe.repeatedBytes).toBe(200);
+    // The tail of a larger chunk: 1,600 bytes, of which the last 200 go twice.
+    const tail = clocked({ kbps: 400, lossRate: 0.5 }, draws(0.99, 0));
+    tail.send(tail.socket(), "tail", PACKET_BYTES + 200);
+    tail.runTo(300);
+    expect(tail.arrived).toEqual([{ at: 236, id: "tail" }]);
+    expect(tail.pipe.repeatedBytes).toBe(200);
+    short.pipe.stop();
+    tail.pipe.stop();
+  });
+
+  test.each([
+    // The third packet leaves at 7 ms: one round trip later the lost one is there.
+    { followers: 3, sameConnection: true, expected: 37 },
+    { followers: 2, sameConnection: true, expected: 210 },
+    { followers: 3, sameConnection: false, expected: 210 },
+  ])(
+    "later chunks show a lost packet to its sender: %o",
+    ({ followers, sameConnection, expected }) => {
+      const link = clocked({ latencyMs: 10, lossRate: 0.5 }, draws(0));
+      const held = link.socket();
+      const other = sameConnection ? held : link.socket("other-");
+      link.send(held, "lost", 200);
+      for (let index = 0; index < followers; index += 1) {
+        link.runTo(5 + index);
+        link.send(other, String(index), 200);
+      }
+      link.runTo(250);
+      expect(link.arrived.find(({ id }) => id === "lost")!.at).toBe(expected);
+      if (sameConnection) {
+        // In order, and released together with the chunk that held them back.
+        const ids = ["lost", ...Array.from({ length: followers }, (_, index) => String(index))];
+        expect(link.arrived).toEqual(ids.map((id) => ({ at: expected, id })));
+      }
+      link.pipe.stop();
+    },
+  );
+
+  test("the relay reports what each direction lost, apart from what it delivered", async () => {
+    const lossRate = 0.5;
+    // Both directions lose the first packet of each exchange once and keep its repeat.
+    const loses = (seed: number) => {
+      const random = seededRandom(seed);
+      return [true, false, true, false].every((lost) => random() < lossRate === lost);
+    };
+    let seed = 1;
+    while (!loses(seed) || !loses(seed + 1)) seed += 1;
+    const answer = response("a".repeat(500));
+    link = await startCountingLink(await startRawGateway(() => answer), { lossRate }, seed);
+    const client = await rawClient(link.url);
+    const ask = "GET /src/main.tsx HTTP/1.1\r\nhost: x\r\n\r\n";
+    await client.writeParts([ask]);
+    await client.receivedAtLeast(answer.length);
+    const before = link.snapshot();
+    expect(before.lostPackets).toBe(2);
+    expect(before.repeatedBytes).toEqual({ down: answer.length, up: ask.length });
+    await client.writeParts([ask]);
+    await client.receivedAtLeast(2 * answer.length);
+    // The second exchange alone: the same bytes delivered as without loss, and as many again.
+    expect(linkDelta(before, link.snapshot())).toMatchObject({
+      lostPackets: 2,
+      downBytes: answer.length,
+      upBytes: ask.length,
+      repeatedDown: answer.length,
+      repeatedUp: ask.length,
+    });
   });
 
   test("loss holds back its own connection, in order, and not the others", async () => {
@@ -637,21 +756,29 @@ describe("a link that varies and loses packets", () => {
     pipe.stop();
   });
 
+  test("each chunk's delay varies by the whole jitter, either way", () => {
+    const link = clocked({ latencyMs: 50, jitterMs: 40 }, draws(0, 0.5, 1));
+    for (const name of ["early", "middle", "late"]) link.send(link.socket(), name);
+    link.runTo(100);
+    expect(link.arrived).toEqual([
+      { at: 10, id: "early" },
+      { at: 50, id: "middle" },
+      { at: 90, id: "late" },
+    ]);
+    link.pipe.stop();
+  });
+
   test("a varying delay stays inside its bounds and never reorders a connection", () => {
-    let now = 0;
-    const pipe = new ShapedPipe({ latencyMs: 50, jitterMs: 40 }, () => now, seededRandom(3));
-    const arrived: Array<{ at: number; id: number }> = [];
-    const to = Object.assign(new EventEmitter(), {
-      destroyed: false,
-      writable: true,
-      write: (chunk: Buffer) => arrived.push({ at: now, id: Number(chunk.toString()) }) > 0,
-    }) as unknown as Socket;
-    for (let id = 0; id < 20; id += 1) pipe.push(to, to, Buffer.from(String(id)), () => undefined);
-    for (now = 0; now <= 90; now += 1) pipe.reshape({ latencyMs: 50, jitterMs: 40 });
-    expect(arrived.map(({ id }) => id)).toEqual(Array.from({ length: 20 }, (_, id) => id));
-    expect(arrived[0]!.at).toBeGreaterThanOrEqual(10);
-    expect(arrived.at(-1)!.at).toBeLessThanOrEqual(90);
-    pipe.stop();
+    const link = clocked({ latencyMs: 50, jitterMs: 40 }, seededRandom(3));
+    const to = link.socket();
+    for (let id = 0; id < 20; id += 1) link.send(to, String(id));
+    link.runTo(90);
+    expect(link.arrived.map(({ id }) => id)).toEqual(
+      Array.from({ length: 20 }, (_, id) => `${id}`),
+    );
+    expect(link.arrived[0]!.at).toBeGreaterThanOrEqual(10);
+    expect(link.arrived.at(-1)!.at).toBeLessThanOrEqual(90);
+    link.pipe.stop();
   });
 });
 

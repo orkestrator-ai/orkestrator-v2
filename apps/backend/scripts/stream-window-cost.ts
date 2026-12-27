@@ -14,8 +14,8 @@
  * 48 KiB of `docs` over and over, the most a long memory could ever find.
  * Each setting compresses the same blocks, flushed one by one as the gateway
  * does, and a decoder checks that every block can be read whole as soon as its
- * bytes arrive. Bytes per update leave out the first `WARM_BLOCKS`, while a long
- * memory is still filling.
+ * bytes arrive. Bytes per update leave out the blocks before `WARM_BYTES` have
+ * passed, while a long memory is still filling.
  *
  * Memory is measured in one process per setting and side (this script starts
  * itself), as growth of resident memory per stream after each stream carried
@@ -96,7 +96,11 @@ const SETTINGS: Record<string, Setting> = {
   "brotli 256 KiB, quality 4": brotli(4),
   "brotli 256 KiB, quality 5": brotli(5),
 };
-const WARM_BLOCKS = 200;
+/**
+ * Past the 256 KiB memory, and past the first round of `looped`: at 739 bytes a
+ * block for some 165 characters, 48 KiB of text are about 220 KB of blocks.
+ */
+const WARM_BYTES = 320 * 1024;
 /** Enough blocks to fill a 256 KiB memory more than once. */
 const MEMORY_BLOCKS = 800;
 /** Child processes measured at once: resident memory is each one's own. */
@@ -132,6 +136,16 @@ function collecting(stream: Duplex): { stream: Duplex; output: Buffer[] } {
   return { stream, output };
 }
 
+/** How many of `blocks` pass before every memory measured here is full. */
+function warmBlocks(blocks: readonly string[]): number {
+  let bytes = 0;
+  const warm = blocks.findIndex((block) => (bytes += Buffer.byteLength(block)) >= WARM_BYTES) + 1;
+  if (warm === 0 || warm === blocks.length) {
+    throw new Error("The stream ends before its memory is full; raise --seconds");
+  }
+  return warm;
+}
+
 async function measureBytes(setting: Setting, blocks: readonly string[]) {
   const encoder = collecting(setting.encode());
   const decoder = collecting(setting.decode());
@@ -148,7 +162,7 @@ async function measureBytes(setting: Setting, blocks: readonly string[]) {
   }
   encoder.stream.destroy();
   decoder.stream.destroy();
-  const steady = sizes.slice(WARM_BLOCKS);
+  const steady = sizes.slice(warmBlocks(blocks));
   return {
     bytesPerUpdate: Math.round(steady.reduce((sum, size) => sum + size, 0) / steady.length),
     // Includes the event loop turns around each write, so compare, do not quote.
@@ -250,7 +264,11 @@ if (args.memory && args.side && args.blocks) {
     for (const name of TEXTS) {
       const blocks = await streamed(sources[name]);
       const source = blocks.reduce((sum, block) => sum + Buffer.byteLength(block), 0);
-      updates[name] = { count: blocks.length, bytes: Math.round(source / blocks.length) };
+      updates[name] = {
+        count: blocks.length,
+        bytes: Math.round(source / blocks.length),
+        leftOut: warmBlocks(blocks),
+      };
       for (const [setting, codec] of Object.entries(SETTINGS)) {
         (results[setting] ??= {})[name] = await measureBytes(codec, blocks);
       }

@@ -33,9 +33,11 @@
  * seeded generator so a run can be repeated. The relay carries TCP streams, so
  * a lost packet is never missing: it arrives late, and holds back what follows
  * on its own connection while the others carry on, which is what a browser sees
- * of real loss. Each lost 1,400-byte packet costs one round trip when enough
- * follows it to show the gap, otherwise a retransmission timeout (at least
- * 200 ms), doubled for each repeat, and its bytes take link time again. Not
+ * of real loss. Each lost packet (1,400 bytes, or what is left of its chunk)
+ * costs one round trip once three more packets of its connection, in its own
+ * chunk or a later one, have shown the gap; otherwise a retransmission timeout
+ * (at least 200 ms), doubled for each repeat. Its own bytes take link time
+ * again; they are counted apart (`repeatedBytes`), never as delivered. Not
  * modelled: a sender slowing down after loss, handshakes, or spells without
  * any signal.
  *
@@ -66,8 +68,10 @@ export interface LinkTotals {
   peakQueuedBytes: number;
   /** Queued bytes never delivered because their connection was reset or closed first. */
   droppedBytes: number;
-  /** Packets the link lost and sent again; their second trip is not in `down` or `up`. */
+  /** Packets the link lost and sent again. */
   lostPackets: number;
+  /** Bytes of those packets per direction: link traffic that is not in `down` or `up`. */
+  repeatedBytes: { down: number; up: number };
 }
 
 export interface LinkShape {
@@ -355,32 +359,55 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
+const roundTripOf = (shape: LinkShape) => 2 * (shape.latencyMs ?? 0);
+const retransmitTimeoutOf = (shape: LinkShape) =>
+  Math.max(MIN_RETRANSMIT_TIMEOUT_MS, roundTripOf(shape) + 4 * (shape.jitterMs ?? 0));
+
+/** One lost packet of a chunk, and how long it holds the chunk back. */
+export interface PacketLoss {
+  /** How much later than without the loss it arrives. */
+  heldMs: number;
+  /** The part of `heldMs` that comes from losing it again. */
+  repeatsMs: number;
+  /** Packets that must still follow on the connection before the sender sees the gap. */
+  unseenFor: number;
+}
+
 /**
- * How long losses hold back a chunk of `bytes`, and how many packets were sent
- * again: the packets travel together, so the slowest one decides.
+ * The packets of a chunk of `bytes` that are lost, and the bytes sent again for
+ * them. The chunk is held back as long as its slowest packet ({@link heldBack}).
  */
-export function lossDelay(
+export function drawLosses(
   bytes: number,
   shape: LinkShape,
   random: () => number,
-): { delayMs: number; lost: number } {
+): { losses: PacketLoss[]; lost: number; repeatedBytes: number } {
+  const drawn = { losses: [] as PacketLoss[], lost: 0, repeatedBytes: 0 };
   const rate = shape.lossRate ?? 0;
-  if (rate <= 0) return { delayMs: 0, lost: 0 };
-  const roundTripMs = 2 * (shape.latencyMs ?? 0);
-  const timeoutMs = Math.max(MIN_RETRANSMIT_TIMEOUT_MS, roundTripMs + 4 * (shape.jitterMs ?? 0));
-  const packets = Math.max(1, Math.ceil(bytes / PACKET_BYTES));
-  let delayMs = 0;
-  let lost = 0;
+  if (rate <= 0) return drawn;
+  const packets = packetsOf(bytes);
   for (let packet = 0; packet < packets; packet += 1) {
-    let held = 0;
-    for (let repeat = 0; repeat < MAX_REPEATED_LOSSES && random() < rate; repeat += 1) {
-      lost += 1;
-      const noticed = repeat === 0 && packets - 1 - packet >= FAST_RETRANSMIT_PACKETS;
-      held += noticed ? roundTripMs : timeoutMs * 2 ** repeat;
+    let repeats = 0;
+    while (repeats < MAX_REPEATED_LOSSES && random() < rate) repeats += 1;
+    if (repeats === 0) continue;
+    drawn.lost += repeats;
+    drawn.repeatedBytes += repeats * Math.min(PACKET_BYTES, bytes - packet * PACKET_BYTES);
+    let repeatsMs = 0;
+    for (let repeat = 1; repeat < repeats; repeat += 1) {
+      repeatsMs += retransmitTimeoutOf(shape) * 2 ** repeat;
     }
-    delayMs = Math.max(delayMs, held);
+    const unseenFor = Math.max(0, FAST_RETRANSMIT_PACKETS - (packets - 1 - packet));
+    const firstMs = unseenFor === 0 ? roundTripOf(shape) : retransmitTimeoutOf(shape);
+    drawn.losses.push({ heldMs: firstMs + repeatsMs, repeatsMs, unseenFor });
   }
-  return { delayMs, lost };
+  return drawn;
+}
+
+const packetsOf = (bytes: number) => Math.max(1, Math.ceil(bytes / PACKET_BYTES));
+
+/** How long `losses` hold their chunk back: its packets travel together. */
+export function heldBack(losses: readonly PacketLoss[]): number {
+  return losses.reduce((longest, { heldMs }) => Math.max(longest, heldMs), 0);
 }
 
 /** A queued chunk, or (`chunk` null) the end of stream for `to`. */
@@ -388,9 +415,14 @@ type Pending = {
   from: Socket | null;
   to: Socket;
   chunk: Buffer | null;
+  /** When it can leave the link: never before an earlier chunk of its destination. */
   readyAt: number;
+  sentAt: number;
+  /** When it would be ready without losses and with nothing queued before it. */
+  arrivesAt: number;
+  losses: PacketLoss[];
   /** Bytes of lost packets, which take the link's time a second time. */
-  repeatedBytes?: number;
+  repeatedBytes: number;
   account?: () => void;
 };
 
@@ -408,12 +440,12 @@ export class ShapedPipe {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly paused = new Set<Socket>();
   private readonly blocked = new Set<Socket>();
-  /** When each destination's latest chunk is ready, so a later one never overtakes it. */
-  private readonly readyFor = new WeakMap<Socket, number>();
   peakQueuedBytes = 0;
   /** Bytes dropped because their destination closed or was discarded first. */
   droppedBytes = 0;
   lostPackets = 0;
+  /** Bytes of the lost packets, which crossed the link again. */
+  repeatedBytes = 0;
 
   constructor(
     private shape: LinkShape,
@@ -431,31 +463,59 @@ export class ShapedPipe {
     return !kbps && !latencyMs && !jitterMs && !lossRate;
   }
 
-  /** When a chunk for `to` that is sent now, `heldMs` late, can leave the link. */
-  private readyAt(to: Socket, heldMs = 0): number {
+  /** Queues `chunk`, or the end of stream, for `to` as sent now. */
+  private enqueue(
+    from: Socket | null,
+    to: Socket,
+    chunk: Buffer | null,
+    drawn: Pick<Pending, "losses" | "repeatedBytes">,
+    account?: () => void,
+  ): void {
     const { latencyMs = 0, jitterMs = 0 } = this.shape;
     const jitter = jitterMs ? (this.random() * 2 - 1) * jitterMs : 0;
-    const at = this.now() + Math.max(0, latencyMs + jitter) + heldMs;
-    const ready = Math.max(at, this.readyFor.get(to) ?? 0);
-    this.readyFor.set(to, ready);
-    return ready;
+    const sentAt = this.now();
+    const arrivesAt = sentAt + Math.max(0, latencyMs + jitter);
+    this.queue.push({ from, to, chunk, readyAt: 0, sentAt, arrivesAt, ...drawn, account });
+    this.settleReady(to);
+  }
+
+  /** `packets` more were sent to `to`: a sender still waiting for a timeout may see its gap. */
+  private showGaps(to: Socket, packets: number): void {
+    for (const item of this.queue) {
+      if (item.to !== to) continue;
+      for (const loss of item.losses) {
+        if (loss.unseenFor === 0) continue;
+        loss.unseenFor = Math.max(0, loss.unseenFor - packets);
+        if (loss.unseenFor > 0) continue;
+        const noticedMs = this.now() - item.sentAt + roundTripOf(this.shape) + loss.repeatsMs;
+        loss.heldMs = Math.min(loss.heldMs, noticedMs);
+      }
+    }
+  }
+
+  /**
+   * Sets when each chunk queued for `to` is ready, so that none overtakes an
+   * earlier one. Chunks already delivered were ready before now.
+   */
+  private settleReady(to: Socket): void {
+    let earliest = 0;
+    for (const item of this.queue) {
+      if (item.to !== to) continue;
+      earliest = Math.max(earliest, item.arrivesAt + heldBack(item.losses));
+      item.readyAt = earliest;
+    }
   }
 
   push(from: Socket, to: Socket, chunk: Buffer, account: () => void): void {
     if (this.unshaped && this.queue.length === 0 && !this.blocked.has(to)) {
-      this.deliver({ from, to, chunk, readyAt: 0, account });
+      this.deliver({ to, chunk, account });
       return;
     }
-    const { delayMs, lost } = lossDelay(chunk.byteLength, this.shape, this.random);
+    const { losses, lost, repeatedBytes } = drawLosses(chunk.byteLength, this.shape, this.random);
     this.lostPackets += lost;
-    this.queue.push({
-      from,
-      to,
-      chunk,
-      readyAt: this.readyAt(to, delayMs),
-      repeatedBytes: lost * PACKET_BYTES,
-      account,
-    });
+    this.repeatedBytes += repeatedBytes;
+    this.showGaps(to, packetsOf(chunk.byteLength));
+    this.enqueue(from, to, chunk, { losses, repeatedBytes }, account);
     this.queuedBytes += chunk.byteLength;
     this.notePeak();
     if (this.bytesQueued > MAX_QUEUED_BYTES && !this.paused.has(from)) {
@@ -472,12 +532,7 @@ export class ShapedPipe {
       if (!to.destroyed) to.end();
       return;
     }
-    this.queue.push({
-      from: null,
-      to,
-      chunk: null,
-      readyAt: this.readyAt(to),
-    });
+    this.enqueue(null, to, null, { losses: [], repeatedBytes: 0 });
     this.kick();
   }
 
@@ -507,7 +562,7 @@ export class ShapedPipe {
     this.peakQueuedBytes = Math.max(this.peakQueuedBytes, this.bytesQueued);
   }
 
-  private deliver(item: Pending): void {
+  private deliver(item: Pick<Pending, "to" | "chunk" | "account">): void {
     if (item.chunk === null) {
       if (!item.to.destroyed) item.to.end();
       return;
@@ -557,7 +612,7 @@ export class ShapedPipe {
       // the rate.
       const rate = bytesPerMs(this.shape.kbps);
       const size = head.chunk?.byteLength ?? 0;
-      const carried = size + (head.repeatedBytes ?? 0);
+      const carried = size + head.repeatedBytes;
       const deliverAt = Math.max(head.readyAt, this.nextFree) + (rate ? carried / rate : 0);
       const wait = deliverAt - this.now();
       if (wait > 0) {
@@ -596,7 +651,10 @@ export async function startCountingLink(
   seed = 1,
 ): Promise<CountingLink> {
   const gateway = new URL(gatewayUrl);
-  const totals: Omit<LinkTotals, "peakQueuedBytes" | "droppedBytes" | "lostPackets"> = {
+  const totals: Omit<
+    LinkTotals,
+    "peakQueuedBytes" | "droppedBytes" | "lostPackets" | "repeatedBytes"
+  > = {
     down: emptyRecord(),
     up: emptyRecord(),
     requests: emptyRecord(),
@@ -693,6 +751,7 @@ export async function startCountingLink(
       peakQueuedBytes: Math.max(downstream.peakQueuedBytes, upstream.peakQueuedBytes),
       droppedBytes: downstream.droppedBytes + upstream.droppedBytes,
       lostPackets: downstream.lostPackets + upstream.lostPackets,
+      repeatedBytes: { down: downstream.repeatedBytes, up: upstream.repeatedBytes },
     }),
     shape(next) {
       downstream.reshape(next);
@@ -737,6 +796,8 @@ export function linkDelta(before: LinkTotals, after: LinkTotals) {
     requests,
     connections: after.connections - before.connections,
     lostPackets: after.lostPackets - before.lostPackets,
+    repeatedDown: after.repeatedBytes.down - before.repeatedBytes.down,
+    repeatedUp: after.repeatedBytes.up - before.repeatedBytes.up,
   };
 }
 

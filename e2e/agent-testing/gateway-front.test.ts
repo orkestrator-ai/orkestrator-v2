@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import http2 from "node:http2";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
@@ -71,6 +71,14 @@ function ask(
   });
 }
 
+/** An HTTP/1.1 answer, head included, to a path sent as it is: a client resolves its `..`. */
+async function askRaw(front: GatewayFront, target: string): Promise<string> {
+  const socket = net.connect({ port: Number(new URL(front.url).port), host: "127.0.0.1" });
+  cleanups.push(() => socket.destroy());
+  socket.write(`GET ${target} HTTP/1.0\r\nhost: x\r\nconnection: close\r\n\r\n`);
+  return text(socket);
+}
+
 async function text(stream: AsyncIterable<Buffer>): Promise<string> {
   let all = "";
   for await (const chunk of stream) all += chunk.toString();
@@ -126,6 +134,9 @@ describe.each([{ http2: false }, { http2: true }])("the front, %o", (options) =>
     mkdirSync(path.join(root, "assets"));
     writeFileSync(path.join(root, "assets", "app-AbCd_123.js"), "plain");
     writeFileSync(path.join(root, "assets", "app-AbCd_123.js.br"), "coded");
+    writeFileSync(path.join(root, "assets", "app-AbCd_123.js.gz"), "zipped");
+    // Named as a hashed file is, so only the pattern keeps the front from serving it.
+    writeFileSync(path.join(root, "secret-AbCd_123.js"), "secret");
     const front = await start((_request, response) => response.end("gateway"), {
       ...options,
       filesFrom: root,
@@ -135,13 +146,21 @@ describe.each([{ http2: false }, { http2: true }])("the front, %o", (options) =>
     expect(coded.headers["content-encoding"]).toBe("br");
     expect(coded.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
     expect(await text(coded.stream)).toBe("coded");
-    const plain = await ask(front, file, { headers: { "accept-encoding": "gzip" } });
+    const zipped = await ask(front, file, { headers: { "accept-encoding": "gzip" } });
+    expect(zipped.headers["content-encoding"]).toBe("gzip");
+    expect(await text(zipped.stream)).toBe("zipped");
+    const plain = await ask(front, file, { headers: { "accept-encoding": "identity" } });
     expect(plain.headers["content-encoding"]).toBeUndefined();
     expect(await text(plain.stream)).toBe("plain");
-    expect(front.files()).toEqual(["app-AbCd_123.js", "app-AbCd_123.js"]);
-    for (const other of ["/", "/assets/app-Missing_1.js", "/assets/../secret-AbCd_123.js"]) {
+    expect(front.files()).toEqual(["app-AbCd_123.js", "app-AbCd_123.js", "app-AbCd_123.js"]);
+    for (const other of ["/", "/assets/app-Missing_1.js"]) {
       expect(await text((await ask(front, other)).stream)).toBe("gateway");
     }
+    const outside = "/assets/../secret-AbCd_123.js";
+    const answered = options.http2
+      ? await text((await ask(front, outside)).stream)
+      : await askRaw(front, outside);
+    expect(answered).toEndWith("gateway");
   });
 });
 

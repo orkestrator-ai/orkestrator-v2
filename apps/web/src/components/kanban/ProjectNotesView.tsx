@@ -35,6 +35,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   const revision = useKanbanStore((s) => s.notesRevision);
   const undecided = useKanbanStore((s) => s.notesUndecided);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const historyButton = useRef<HTMLButtonElement>(null);
   const [failure, setFailure] = useState<string | null>(null);
   type Draft = { text: string; base: number } | string | null;
   const [local, setDraft, clear, discard] = useDurableComposeDraft<Draft>({
@@ -148,6 +149,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
         {isDirty && <span className="text-xs text-muted-foreground italic">Unsaved changes</span>}
         <div className="ml-auto flex items-center gap-2">
           <Button
+            ref={historyButton}
             size="sm"
             variant="outline"
             onClick={() => setHistoryOpen(true)}
@@ -274,6 +276,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
           open={historyOpen}
           onOpenChange={setHistoryOpen}
           hasDraft={isDirty}
+          returnFocus={() => historyButton.current?.focus()}
         />
       </LazyDialogSlot>
     </div>

@@ -604,6 +604,13 @@ describe("ProjectNotesView", () => {
       await waitFor(async () => expect((await shown()).textContent).toBe("saved notes"));
       expect(screen.queryByText(/was saved elsewhere and set aside/) === null).toBe(true);
       expect(restoreMock).not.toHaveBeenCalled();
+
+      // Closed and opened again, it starts on the versions, not on the last choice.
+      fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+      const history = await screen.findByRole("button", { name: "History" });
+      await waitFor(() => expect(document.activeElement === history).toBe(true));
+      fireEvent.click(history);
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-0"));
     });
 
     test("an older node keeps its notes page and says that it has no history", async () => {

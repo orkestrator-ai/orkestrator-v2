@@ -66,11 +66,14 @@ export function ProjectNotesHistoryDialog({
   open,
   onOpenChange,
   hasDraft,
+  returnFocus,
 }: {
   projectId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   hasDraft: boolean;
+  /** Takes the focus on close: the button that opened this may be gone by then. */
+  returnFocus: () => void;
 }) {
   const scope = useNodeScope();
   const api = useMemo(
@@ -92,6 +95,15 @@ export function ProjectNotesHistoryDialog({
   const [text, setText] = useState<{ id: string; content: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // It stays mounted while closed; each opening starts on what waits for a choice.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setPicked(null);
+      setError(null);
+    }
+  }
 
   const fail = useCallback(
     (action: string, message: string, cause: unknown) => {
@@ -126,13 +138,15 @@ export function ProjectNotesHistoryDialog({
     };
   }, [api, fail, open, projectId, revision, undecided]);
 
-  const versions = history?.versions ?? [];
-  // Open on what waits for a choice, if anything does.
+  // What waits for a choice comes first, and is what the dialog opens on.
+  const all = history?.versions ?? [];
+  const versions = [
+    ...all.filter((version) => version.conflict),
+    ...all.filter((version) => !version.conflict),
+  ];
   const selected =
     versions.find((version) => version.id === picked) ??
-    (picked === CURRENT
-      ? undefined
-      : (versions.find((version) => version.conflict) ?? versions[0]));
+    (picked === CURRENT ? undefined : versions[0]);
   const selectedId = selected?.id;
 
   useEffect(() => {
@@ -181,7 +195,13 @@ export function ProjectNotesHistoryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size="4xl">
+      <DialogContent
+        size="4xl"
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          returnFocus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Notes history</DialogTitle>
           <DialogDescription>

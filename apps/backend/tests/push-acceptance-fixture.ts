@@ -34,6 +34,7 @@ import { request as httpRequest, type ClientRequest } from "node:http";
 import { connect as connectSocket, type Socket } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { createGunzip, gunzipSync } from "node:zlib";
 import type {
   NativeAgentToolOutputRead,
   ToolOutputReadMode,
@@ -76,6 +77,7 @@ import { registryCommandAccess } from "../src/core/nodes/workspace-grant-test-su
 import { BackendPush } from "../src/core/push/index.js";
 import { StorageService } from "../src/core/storage/service.js";
 import { OrkestratorGateway } from "../src/gateway.js";
+import { InlineTranscriptHolder, loadInlineController } from "./push-inline-viewer.js";
 
 configureLogger({ level: "error" });
 
@@ -131,6 +133,48 @@ const fill = (bytes: number, seed: number) =>
     .repeat(Math.ceil(bytes / 37) + 1)
     .slice(seed % 37, (seed % 37) + bytes);
 
+/**
+ * Seeded pseudo-prose: words drawn from a fixed vocabulary, the common ones
+ * more often. `fill` repeats a 37-byte alphabet, which a compressed stream
+ * reduces to nothing; this keeps about the entropy of written English, so the
+ * compressed byte figures mean something. Every call continues the text.
+ */
+const PROSE_WORDS = (
+  "the of and to a in is that it for as with was on are by this be at from or have an not which " +
+  "but can its when one were there so if out up into than then only some other time new after more " +
+  "session reads change stream client backend window transcript update answer request state view " +
+  "holds sends message server connection measure buffer queue token frame delta before while each " +
+  "same first between because should would could where every another without against through during " +
+  "network slow link phone kernel drains bytes second minute limit bound record keeps moves writes " +
+  "returns checks applies discards repairs explain question approval finished waiting running tests " +
+  "failing passes branch review merge commit release version older newer protocol negotiated offer " +
+  "careful simple direct explicit measured correct missing repeated ordered bounded shared separate " +
+  "however therefore although instead perhaps rather usually probably already together something"
+).split(" ");
+export class ProseSource {
+  private state = 0x2f6e2b1;
+  private pending = "";
+
+  private next(): number {
+    // mulberry32: deterministic, so two runs stream the same text.
+    this.state = (this.state + 0x6d2b79f5) | 0;
+    let value = Math.imul(this.state ^ (this.state >>> 15), 1 | this.state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
+  }
+
+  take(length: number): string {
+    while (this.pending.length < length) {
+      const word = PROSE_WORDS[Math.floor(this.next() ** 1.6 * PROSE_WORDS.length)]!;
+      const roll = this.next();
+      this.pending += roll < 0.07 ? `${word}. ` : roll < 0.13 ? `${word}, ` : `${word} `;
+    }
+    const text = this.pending.slice(0, length);
+    this.pending = this.pending.slice(length);
+    return text;
+  }
+}
+
 /** A change marker carried in the tail's text, so a reader can tell which change it has seen. */
 const MARKER = /~r(\d+)~/g;
 export function newestMarker(text: string): number {
@@ -177,6 +221,8 @@ export class FakeClaudeBridge {
   constructor(
     private readonly now: () => number,
     readonly mode: BridgeSignalMode = "cadence",
+    /** Streamed text comes from here instead of the repeating filler. */
+    private readonly prose: ProseSource | null = null,
   ) {
     this.messages = Array.from({ length: 40 }, (_, index) => {
       const assistant = index % 2 === 1;
@@ -250,8 +296,8 @@ export class FakeClaudeBridge {
     this.observeStreams.clear();
   }
 
-  /** One streamed event: the tail grows by about 120 bytes; a new response every 50. */
-  stream(): number {
+  /** One streamed event: the tail grows by about 120 bytes (or `size`); a new response every 50. */
+  stream(size = 110): number {
     this.tick += 1;
     if (this.tick % 50 === 0) this.newResponse();
     const tail = this.messages[this.tailIndex]!;
@@ -259,7 +305,7 @@ export class FakeClaudeBridge {
     const revision = this.revision + 1;
     const grown = {
       ...text,
-      content: `${String(text.content)}${fill(110, this.tick)} ~r${revision}~`,
+      content: `${String(text.content)}${this.prose?.take(size) ?? fill(size, this.tick)} ~r${revision}~`,
     };
     this.messages[this.tailIndex] = {
       ...tail,
@@ -457,7 +503,7 @@ interface HttpAnswer {
 function httpCall(
   base: string,
   pathAndQuery: string,
-  options: { method: string; token: string; body?: string; signal?: AbortSignal },
+  options: { method: string; token: string; body?: string; signal?: AbortSignal; gzip?: boolean },
 ): Promise<HttpAnswer> {
   const url = new URL(pathAndQuery, base);
   return new Promise((resolve, reject) => {
@@ -471,6 +517,7 @@ function httpCall(
         headers: {
           authorization: `Bearer ${options.token}`,
           ...(options.body ? { "content-type": "application/json" } : {}),
+          ...(options.gzip ? { "accept-encoding": "gzip" } : {}),
         },
         agent: false,
       },
@@ -480,9 +527,11 @@ function httpCall(
         response.on("error", reject);
         response.on("end", () => {
           const socket = request!.socket;
+          const raw = Buffer.concat(chunks);
+          const body = response.headers["content-encoding"] === "gzip" ? gunzipSync(raw) : raw;
           resolve({
             status: response.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString("utf8"),
+            body: body.toString("utf8"),
             wireOut: socket?.bytesWritten ?? 0,
             wireIn: socket?.bytesRead ?? 0,
           });
@@ -571,6 +620,14 @@ export interface ViewerFaults {
    * token, so the viewer keeps the one it sent.
    */
   lean?: boolean;
+  /**
+   * Not a fault: accept gzip on the event stream and on reads, as a browser
+   * does. `sseBytes` then counts compressed bytes. Needs a gateway whose
+   * compression is on ({@link AcceptanceStackOptions.compression}).
+   */
+  gzip?: boolean;
+  /** Not a fault: take transcript deltas in push frames, as the renderer does (design D4). */
+  inline?: boolean;
 }
 
 export interface ViewerCounters {
@@ -636,6 +693,13 @@ export class Viewer {
   private stopSubscription: (() => void) | null = null;
   private closed = false;
   inFlight = 0;
+  /** The held view of an inline viewer ({@link ViewerFaults.inline}). */
+  inline: InlineTranscriptHolder | null = null;
+  /** Why reads failed: a dropped connection, or an answer this viewer could not apply. */
+  readonly readFailures: unknown[] = [];
+  /** While set, a read's answer waits (in flight) until {@link releaseReads}. */
+  holdReads = false;
+  private heldRead: (() => void) | null = null;
 
   constructor(
     readonly name: string,
@@ -692,11 +756,29 @@ export class Viewer {
 
   /** Open the event stream, subscribe, and take the mount read. */
   async mount(): Promise<void> {
+    if (this.faults.inline) {
+      this.inline = new InlineTranscriptHolder(await loadInlineController(), this.stack.clock, {
+        busy: () => this.reading,
+        read: () => this.invalidate("inline-mismatch"),
+        applied: () => {
+          this.client.noteInlineTranscript("applied");
+          this.transcriptToken = this.inline!.token;
+          this.quietIndex = 0;
+          this.noteSeen(JSON.stringify(this.inline!.view!.messages.slice(-2)), performance.now());
+          this.schedulePoll();
+        },
+        discarded: () => this.client.noteInlineTranscript("discarded"),
+      });
+    }
     await this.connect();
     this.stopSubscription = this.client.subscribe(
       NATIVE_SESSION_PUSH_TOPIC,
       PUSH_KEY,
-      (change: PushKeyChange) => this.invalidate(`push-${change.reason}`),
+      (change: PushKeyChange) => {
+        if (this.inline?.controller.accept(change)) return;
+        this.invalidate(`push-${change.reason}`);
+      },
+      { inline: this.faults.inline },
     );
     await this.read("mount");
   }
@@ -724,12 +806,9 @@ export class Viewer {
         socket.resume();
       },
     };
-    socket.on("data", (chunk: Buffer) => {
-      this.counters.sseBytes += chunk.byteLength;
-      for (const payload of body.push(chunk)) {
-        this.streamReceived += payload.byteLength;
-        text += payload.toString("utf8");
-      }
+    const onText = (payload: Buffer) => {
+      this.streamReceived += payload.byteLength;
+      text += payload.toString("utf8");
       let end = text.indexOf("\n\n");
       while (end >= 0) {
         const block = text.slice(0, end);
@@ -738,15 +817,30 @@ export class Viewer {
         this.onBlock(block);
         end = text.indexOf("\n\n");
       }
+    };
+    const gunzip = this.faults.gzip ? createGunzip() : null;
+    gunzip?.on("data", onText);
+    // A stream cut mid-block (a dropped connection) is the fault under test.
+    gunzip?.on("error", () => undefined);
+    socket.on("data", (chunk: Buffer) => {
+      this.counters.sseBytes += chunk.byteLength;
+      for (const payload of body.push(chunk)) {
+        if (gunzip) gunzip.write(payload);
+        else onText(payload);
+      }
     });
-    socket.on("close", () => this.onStreamEnded(socket));
+    socket.on("close", () => {
+      gunzip?.destroy();
+      this.onStreamEnded(socket);
+    });
     socket.on("error", () => this.onStreamEnded(socket));
     this.stream = handle;
     this.streamWritten = 0;
     this.streamReceived = 0;
     socket.write(
       `GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${url.host}\r\n` +
-        `Authorization: Bearer ${gateway.info.token}\r\nAccept: text/event-stream\r\n\r\n`,
+        `Authorization: Bearer ${gateway.info.token}\r\nAccept: text/event-stream\r\n` +
+        `${this.faults.gzip ? "Accept-Encoding: gzip\r\n" : ""}\r\n`,
     );
     await waitReal(() => opened, "event stream never connected");
     const writer = [...gateway.eventWriters().keys()].find((candidate) => !known.has(candidate));
@@ -759,6 +853,17 @@ export class Viewer {
       return write(chunk, byteLength);
     };
     this.stack.writers.set(this, writer);
+  }
+
+  /** Whether a read is waiting on {@link holdReads}. */
+  readHeld(): boolean {
+    return this.heldRead !== null;
+  }
+
+  releaseReads(): void {
+    this.holdReads = false;
+    this.heldRead?.();
+    this.heldRead = null;
   }
 
   pauseStream(): void {
@@ -786,6 +891,8 @@ export class Viewer {
 
   close(): void {
     this.closed = true;
+    this.releaseReads();
+    this.inline?.controller.reset();
     this.stopSubscription?.();
     this.stopSubscription = null;
     if (this.pollTimer !== null) this.stack.clock.clearTimeout(this.pollTimer);
@@ -889,6 +996,8 @@ export class Viewer {
     const startedWall = this.invalidatedAtWall ?? performance.now();
     this.invalidatedAtWall = null;
     const background = reason !== "mount";
+    this.inline?.controller.readStarted();
+    const requested = this.transcriptToken;
     try {
       const args = {
         ...SESSION,
@@ -905,6 +1014,7 @@ export class Viewer {
         method: "POST",
         token: this.stack.info.token,
         body: JSON.stringify({ command: "get_native_agent_live_update", args }),
+        gzip: this.faults.gzip,
       });
       if (background) {
         this.counters.reads += 1;
@@ -912,14 +1022,24 @@ export class Viewer {
         this.counters.readWireOut += answer.wireOut;
         this.counters.readWireIn += answer.wireIn;
       }
-      if (answer.status === 200) this.apply(answer.body, reason, startedWall);
-    } catch {
+      if (this.holdReads) {
+        // Held on purpose: virtual time goes on, as over a slow link.
+        this.inFlight -= 1;
+        await new Promise<void>((resolve) => (this.heldRead = resolve));
+        this.inFlight += 1;
+      }
+      if (answer.status === 200) this.apply(answer.body, reason, startedWall, requested);
+    } catch (error) {
       // A read lost to a restart; the next round covers it.
+      this.readFailures.push(error);
     } finally {
       this.inFlight -= 1;
       this.reading = false;
     }
     if (this.closed) return;
+    this.inline?.controller.readSettled();
+    // A read the settled view asked for: it covers whatever else was waiting.
+    if (this.reading) return;
     const again = this.readAgain;
     this.readAgain = null;
     if (again !== null) {
@@ -929,7 +1049,12 @@ export class Viewer {
     this.schedulePoll();
   }
 
-  private apply(body: string, reason: string, startedWall: number): void {
+  private apply(
+    body: string,
+    reason: string,
+    startedWall: number,
+    requested: string | undefined,
+  ): void {
     const result = (
       JSON.parse(body) as {
         result: {
@@ -953,7 +1078,10 @@ export class Viewer {
     const { transcript, state } = result;
     this.counters.transcript[transcript.status] =
       (this.counters.transcript[transcript.status] ?? 0) + 1;
-    if (transcript.token) this.transcriptToken = transcript.token;
+    if (this.inline) {
+      this.inline.applyRead(transcript as never, requested);
+      this.transcriptToken = this.inline.token;
+    } else if (transcript.token) this.transcriptToken = transcript.token;
     if (state.token) this.stateToken = state.token;
     const recovery = reason === "recovery-poll";
     const moved = transcript.status !== "unchanged" || state.status !== "unchanged";
@@ -971,7 +1099,12 @@ export class Viewer {
     }
     this.quietIndex = moved ? 0 : this.quietIndex + 1;
     if (recovery && moved) this.client.noteRecoveryReadFoundChange(NATIVE_SESSION_PUSH_TOPIC);
-    const newest = newestMarker(body);
+    this.noteSeen(body, startedWall);
+  }
+
+  /** Record every bridge change `text` shows for the first time. */
+  private noteSeen(text: string, startedWall: number): void {
+    const newest = newestMarker(text);
     if (newest > this.seenRevision) {
       const wallMs = performance.now() - startedWall;
       for (const [revision, changedAt] of this.stack.bridge.changedAt) {
@@ -1004,6 +1137,12 @@ export interface AcceptanceStackOptions {
   /** How the bridge signals changes (default `cadence`). */
   bridge?: BridgeSignalMode;
   clock?: ManualClock;
+  /** Gateway compression (default `body`: event streams go out uncompressed). */
+  compression?: "body" | "on";
+  /** Stream pseudo-prose instead of the repeating filler (see {@link ProseSource}). */
+  prose?: boolean;
+  /** The operator's switch for transcript deltas in frames (default on). */
+  inlineChanges?: boolean;
 }
 
 type EventWriter = {
@@ -1033,7 +1172,11 @@ export class AcceptanceStack {
 
   private constructor(private readonly options: AcceptanceStackOptions) {
     this.clock = options.clock ?? new ManualClock();
-    this.bridge = new FakeClaudeBridge(() => this.clock.now(), options.bridge ?? "cadence");
+    this.bridge = new FakeClaudeBridge(
+      () => this.clock.now(),
+      options.bridge ?? "cadence",
+      options.prose ? new ProseSource() : null,
+    );
   }
 
   static async start(options: AcceptanceStackOptions): Promise<AcceptanceStack> {
@@ -1094,6 +1237,9 @@ export class AcceptanceStack {
     if (this.options.push) {
       this.push = new BackendPush({
         hub: { timers: this.clock, now: () => this.clock.now() },
+        ...(this.options.inlineChanges === undefined
+          ? {}
+          : { inlineChanges: this.options.inlineChanges }),
         sessionExists: async () => true,
         nativeAgents: () => ({
           getLiveUpdate: async (input) => {
@@ -1139,6 +1285,7 @@ export class AcceptanceStack {
       port: 0,
       env: { ORKESTRATOR_GATEWAY_TOKEN: "acceptance-token-123456" },
       allowNonTailscaleBind: true,
+      ...(this.options.compression ? { compression: this.options.compression } : {}),
     });
     const info = await this.gateway.start();
     if (!info) throw new Error("gateway did not start");
@@ -1572,4 +1719,87 @@ export function formatTable(results: readonly ScenarioResult[]): string {
     }
   }
   return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Bytes on the wire per streamed update.
+
+export interface StreamingWireResult {
+  seconds: number;
+  /** Push frames the viewer received while the text streamed. */
+  updates: number;
+  /** Reads the viewer sent in the same time, by what started them. */
+  reads: number;
+  readsByReason: Record<string, number>;
+  /** New text characters streamed (all ASCII), per update. */
+  textPerUpdate: number;
+  /** Compressed event-stream bytes at the socket, HTTP chunk framing included. */
+  streamPerUpdate: number;
+  /** Read requests, and their answers, at the socket; this client's minimal headers. */
+  requestPerUpdate: number;
+  answerPerUpdate: number;
+  totalPerUpdate: number;
+  /** Frames whose delta the viewer applied without a read. */
+  inlineApplied: number;
+}
+
+export interface StreamingWireInput {
+  seconds: number;
+  viewer?: ViewerFaults;
+  stack?: Partial<AcceptanceStackOptions>;
+}
+
+/**
+ * What one streamed update of prose costs a viewer that is up to date: the
+ * figures recorded in docs/architecture/push-events.md ("Bytes per streamed
+ * update"). A revisions bridge, compression on, one lean viewer.
+ */
+export async function runStreamingWire(input: StreamingWireInput): Promise<StreamingWireResult> {
+  const stack = await AcceptanceStack.start({
+    push: true,
+    bridge: "revisions",
+    compression: "on",
+    prose: true,
+    ...input.stack,
+  });
+  try {
+    stack.bridge.startTurn();
+    const viewer = await stack.addViewer("wire", { lean: true, gzip: true, ...input.viewer });
+    await stack.advance(5_000);
+    const before = structuredClone(viewer.counters);
+    const appliedBefore = viewer.diagnostics().inlineApplied;
+    const startedAt = stack.clock.now();
+    const ticks = Math.round(input.seconds * 10);
+    for (let tick = 0; tick < ticks; tick += 1) {
+      stack.bridge.stream();
+      await stack.advance(100);
+    }
+    const seconds = (stack.clock.now() - startedAt) / 1_000;
+    await stack.advance(500);
+    if (viewer.seenRevision !== stack.bridge.revision) throw new Error("the viewer fell behind");
+    const now = viewer.counters;
+    const updates = now.pushFrames - before.pushFrames;
+    const per = (bytes: number) => Math.round(bytes / updates);
+    const stream = now.sseBytes - before.sseBytes;
+    const request = now.readWireOut - before.readWireOut;
+    const answer = now.readWireIn - before.readWireIn;
+    return {
+      seconds,
+      updates,
+      reads: now.reads - before.reads,
+      readsByReason: Object.fromEntries(
+        Object.entries(now.readsByReason)
+          .map(([reason, count]) => [reason, count - (before.readsByReason[reason] ?? 0)] as const)
+          .filter(([, count]) => count > 0),
+      ),
+      textPerUpdate: per(ticks * 110),
+      streamPerUpdate: per(stream),
+      requestPerUpdate: per(request),
+      answerPerUpdate: per(answer),
+      totalPerUpdate: per(stream + request + answer),
+      inlineApplied: viewer.diagnostics().inlineApplied - appliedBefore,
+    };
+  } finally {
+    await stack.stop();
+  }
 }

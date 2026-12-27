@@ -24,6 +24,9 @@ import { systemDomain } from "./domain.js";
 const PushSubscriptionRequestSchema = Schema.Struct({
   topic: Schema.String,
   key: Schema.String,
+  // Take the key's transcript deltas inside its frames (design D4). A client
+  // sends it only to a stream that offers push version 2.
+  inline: Schema.optionalKey(Schema.Boolean),
 });
 
 export const pushSetSubscriptionsCommand = defineCommand({

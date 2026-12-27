@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import type { PushStamp } from "@orkestrator/protocol/push-events";
 import {
   formatReviewTranscriptPushKey,
-  type PushStamp,
   type ReviewTranscriptPushKey,
-} from "@orkestrator/protocol/push-events";
+} from "@orkestrator/protocol/push-review-transcript-topic";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import {
   REVIEW_TRANSCRIPT_ERROR_MS,

@@ -140,6 +140,9 @@ const ON_DEMAND_MODULES = [
   // the native tab, or with the first resume command.
   "../../../packages/protocol/src/usage-limit-resume.ts",
   "../../../packages/protocol/src/agent-account-auto-switch.ts",
+  // Push topics only the Multi Review views and an expanded tool row subscribe to.
+  "../../../packages/protocol/src/push-review-transcript-topic.ts",
+  "../../../packages/protocol/src/push-tool-output-topic.ts",
   // Only the backend writes a mail carrier; the renderer reads one back.
   "../../../packages/protocol/src/agent-mail-carrier.ts",
   // The log vocabulary: renderer code logs through `lib/logger.ts`, which
@@ -289,12 +292,19 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * measures 885 modules and 7,600,838 bytes, under the unchanged budget.
  * The steer recovery branch merged with main at e38669f24 (both repairs)
  * measures 885 modules and 7,601,025 bytes, under the unchanged budget.
+ * The inline transcript branch on main at d3980183a measured 887 modules and
+ * 7,651,964 bytes, over the bytes. Moving the `review-transcript` and
+ * `tool-output` push topics' key formats out of `push-events.ts`, which the
+ * transport loads at startup, left 887 modules and 7,646,843 bytes, under the
+ * unchanged budget.
  * Main at d3980183a measured 887 modules and 7,645,944 bytes. The merge check
  * policy branch on it measured 887 modules and 7,653,394 bytes, over the byte
  * budget. Loading the backend version reminder and the approval dialogs (node
  * action requests and remote shells, about 40 KB together) just after first
  * paint left 881 modules and 7,613,971 bytes, under the unchanged budget: each
  * reads its state when it mounts and shows nothing until that read answers.
+ * The inline transcript branch merged with main at 0a2ffb764 (both changes)
+ * measures 881 modules and 7,616,526 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 888, sourceBytes: 7_650_000 };
 

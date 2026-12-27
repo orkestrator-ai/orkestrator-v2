@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  PUSH_INLINE_VERSION,
   PUSH_LIMITS,
+  PUSH_PROTOCOL_VERSIONS,
+  PUSH_SIGNAL_ONLY_VERSIONS,
   formatAutoPipelinePushId,
-  formatReviewTranscriptPushKey,
   formatWorkflowPushKey,
   parseAutoPipelinePushId,
-  parseReviewTranscriptPushKey,
   parseWorkflowPushKey,
   formatNativeSessionPushKey,
   parseNativeSessionPushKey,
@@ -15,6 +16,10 @@ import {
   parsePushStreamState,
   pushUtf8Bytes,
 } from "./push-events";
+import {
+  formatReviewTranscriptPushKey,
+  parseReviewTranscriptPushKey,
+} from "./push-review-transcript-topic";
 
 const STREAM = "abcdefghijklmnopqrstuvwx";
 
@@ -176,5 +181,68 @@ describe("review-transcript keys", () => {
     expect(parseReviewTranscriptPushKey("wf-1/reviewer/r-1/extra")).toBeNull();
     expect(parseReviewTranscriptPushKey("/reviewer/r-1")).toBeNull();
     expect(parseReviewTranscriptPushKey(`wf-1/reviewer/${"r".repeat(257)}`)).toBeNull();
+  });
+});
+
+describe("inline transcripts", () => {
+  const change = (transcript: unknown) =>
+    parsePushChangedPayload({
+      seq: 1,
+      changes: [
+        {
+          topic: "native-session",
+          key: "e/claude/k",
+          generation: "g",
+          revision: 2,
+          parts: ["transcript"],
+          transcript,
+        },
+      ],
+    })!.changes[0]!;
+  const link = (token: string) => ({ token, delta: { freshness: "current" } });
+
+  test("version 2 is offered beside version 1, so an older client still subscribes", () => {
+    expect(PUSH_PROTOCOL_VERSIONS).toEqual([1, PUSH_INLINE_VERSION]);
+    expect(PUSH_SIGNAL_ONLY_VERSIONS).toEqual([1]);
+  });
+
+  test("a well-formed chain is kept", () => {
+    const transcript = { base: "t1", links: [link("t2"), link("t3")] };
+    expect(change(transcript).transcript).toEqual(transcript);
+  });
+
+  test("one over the byte bound, counted in UTF-8, leaves the plain signal", () => {
+    const sized = (title: string) => ({
+      base: "t1",
+      links: [{ token: "t2", delta: { title } }],
+    });
+    const room = PUSH_LIMITS.maxInlineBytes - pushUtf8Bytes(JSON.stringify(sized("")));
+    const title = "é".repeat(Math.floor(room / 2)) + "x".repeat(room % 2);
+    expect(change(sized(title)).transcript).toEqual(sized(title));
+    const over = change(sized(`${title}x`));
+    expect(over).not.toHaveProperty("transcript");
+    expect(over).toMatchObject({ revision: 2, parts: ["transcript"] });
+  });
+
+  test("anything else leaves the plain signal, never a dropped change", () => {
+    const tooMany = Array.from({ length: PUSH_LIMITS.maxInlineLinks + 1 }, (_, i) => link(`t${i}`));
+    for (const transcript of [
+      undefined,
+      "text",
+      { base: "", links: [link("t2")] },
+      { base: "t1", links: [] },
+      { base: "t1", links: [{ token: "t2" }] },
+      { base: "t1", links: [{ token: "t2", delta: [] }] },
+      { base: "t1", links: [link("x".repeat(2_000))] },
+      { base: "t1", links: tooMany },
+    ]) {
+      expect(change(transcript)).toEqual({
+        topic: "native-session",
+        key: "e/claude/k",
+        generation: "g",
+        revision: 2,
+        parts: ["transcript"],
+      });
+    }
   });
 });

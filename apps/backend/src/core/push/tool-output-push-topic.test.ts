@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import type { NativeAgentLiveUpdate } from "@orkestrator/protocol/native-agent";
 import {
   formatNativeSessionPushKey,
-  formatToolOutputPushKey,
   type PushStamp,
   formatPushFrame,
 } from "@orkestrator/protocol/push-events";
+import { formatToolOutputPushKey } from "@orkestrator/protocol/push-tool-output-topic";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import {
   NATIVE_SESSION_OBSERVE_RESPONSIVE_MS,

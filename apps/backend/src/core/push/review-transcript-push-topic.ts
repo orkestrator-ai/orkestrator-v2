@@ -1,13 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { RESOURCE_CHANGED_EVENT, type ResourceChange } from "@orkestrator/protocol/resource-events";
+import type { PushStamp } from "@orkestrator/protocol/push-events";
 import {
   REVIEW_TRANSCRIPT_PUSH_PARTS,
   REVIEW_TRANSCRIPT_PUSH_TOPIC,
   parseReviewTranscriptPushKey,
-  type PushStamp,
   type ReviewTranscriptPushKey,
   type ReviewTranscriptPushPart,
-} from "@orkestrator/protocol/push-events";
+} from "@orkestrator/protocol/push-review-transcript-topic";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { PushHubTimers, PushResolveAnswer, PushTopicProvider } from "./push-hub.js";
 

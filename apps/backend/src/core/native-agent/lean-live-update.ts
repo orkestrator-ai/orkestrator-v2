@@ -1,6 +1,8 @@
 import {
   leanNativeAgentLiveUpdate,
+  leanNativeAgentTranscriptDelta,
   type NativeAgentLeanLiveUpdate,
+  type NativeAgentLeanTranscriptDelta,
 } from "@orkestrator/protocol/native-agent-lean-update";
 import type {
   NativeAgentLiveUpdate,
@@ -23,6 +25,14 @@ export function recordTranscriptDeltaBase(
   base: NativeAgentTranscriptView,
 ): void {
   transcriptDeltaBases.set(delta, base);
+}
+
+/** A delta without what its base already says, for a push frame (push-events.md, D4). */
+export function leanTranscriptDelta(
+  delta: NativeAgentTranscriptDelta,
+): NativeAgentLeanTranscriptDelta | undefined {
+  const base = transcriptDeltaBases.get(delta);
+  return base ? leanNativeAgentTranscriptDelta(base, delta) : undefined;
 }
 
 /**

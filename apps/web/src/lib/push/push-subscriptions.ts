@@ -166,6 +166,9 @@ const polling = (): SubscriptionState => "polling";
  * subscription is healthy: while it is, the view may slow its own polling to
  * the recovery cadence; while it is not, it keeps its old cadence.
  *
+ * With `inline` the view takes transcript deltas inside its frames
+ * (`change.transcript`, design D4) where the node offers them.
+ *
  * Unmounting or disabling releases the subscription and nothing else: the
  * work the view was showing goes on (invariant 2).
  */
@@ -175,6 +178,7 @@ export function usePushSubscription(
   key: string,
   enabled: boolean,
   onChange: (change: PushKeyChange) => void,
+  { inline = false }: { inline?: boolean } = {},
 ): SubscriptionState {
   const onChangeRef = useRef(onChange);
   useEffect(() => {
@@ -182,8 +186,10 @@ export function usePushSubscription(
   }, [onChange]);
   useEffect(() => {
     if (!enabled) return;
-    return pushClientFor(scope).subscribe(topic, key, (change) => onChangeRef.current(change));
-  }, [enabled, key, scope, topic]);
+    return pushClientFor(scope).subscribe(topic, key, (change) => onChangeRef.current(change), {
+      inline,
+    });
+  }, [enabled, inline, key, scope, topic]);
   const subscribe = useCallback(
     (listener: () => void) => (enabled ? pushClientFor(scope).onHealthChange(listener) : noop),
     [enabled, scope],

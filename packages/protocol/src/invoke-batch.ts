@@ -112,7 +112,6 @@ const BATCHABLE_SMALL_READS: ReadonlySet<string> = new Set([
   "list_environment_hydration",
   "list_multi_review_workflows",
   "list_native_agent_session_activity",
-  "list_node_action_requests",
   "list_notice_dismissals",
   "list_permission_rules",
   "list_prompt_queues",

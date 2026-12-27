@@ -18,6 +18,7 @@ import { WindowScope } from "@/lib/node-scope/window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import {
+  PUSH_STREAM_KNOWN_WAIT_MS,
   pushClientFor,
   pushRouteFor,
   setPushClientTimersForTests,
@@ -238,7 +239,7 @@ describe("waiting for a subscription before the first read", () => {
       await settle();
     });
   /** Longer than a view waits for a stream it was not told of. */
-  const pastKnownWait = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 80)));
+  const pastKnownWait = () => act(() => clock.advanceAsync(PUSH_STREAM_KNOWN_WAIT_MS));
 
   function mountReady() {
     return renderHook(
@@ -263,7 +264,8 @@ describe("waiting for a subscription before the first read", () => {
   test("disabling and enabling again waits for the new subscription's answer", async () => {
     const view = mountReady();
     await connect();
-    await waitFor(() => expect(view.result.current).toBe(true));
+    await pastKnownWait();
+    expect(view.result.current).toBe(true);
     const release = holdAnswers();
     view.rerender({ scope: command, enabled: false });
     expect(view.result.current).toBe(false);
@@ -283,7 +285,8 @@ describe("waiting for a subscription before the first read", () => {
   test("another node's scope waits for its own answer", async () => {
     const view = mountReady();
     await connect();
-    await waitFor(() => expect(view.result.current).toBe(true));
+    await pastKnownWait();
+    expect(view.result.current).toBe(true);
     const release = holdAnswers();
     view.rerender({ scope: leaf, enabled: true });
     expect(view.result.current).toBe(false);

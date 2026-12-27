@@ -73,10 +73,15 @@ export function pushRouteFor(scope: NodeScope): { stream: NodeScope; nodeId?: st
   return { stream: command, nodeId: scope.nodeId };
 }
 
-/** Test seam: the timers clients attached from now on use (a `ManualClock`). */
+const runtimeTimers: PushClientTimers = {
+  setTimeout: (callback, ms) => setTimeout(callback, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** Test seam: the timers later clients and first-read waits use (a `ManualClock`). */
 let clientTimers: PushClientTimers | undefined;
 
-/** Tests: drive every client attached afterwards on `timers`; `undefined` restores the runtime's. */
+/** Tests: drive later clients and first-read waits on `timers`; `undefined` restores the runtime's. */
 export function setPushClientTimersForTests(timers: PushClientTimers | undefined): void {
   clientTimers = timers;
 }
@@ -163,7 +168,7 @@ const noop = () => undefined;
 type SubscriptionState = "healthy" | "recovering" | "polling";
 
 /** A client attached on first use learns of a stream already open within this. */
-const PUSH_STREAM_KNOWN_WAIT_MS = 50;
+export const PUSH_STREAM_KNOWN_WAIT_MS = 50;
 /** The longest a view waits for its subscription before it reads anyway. */
 export const PUSH_FIRST_READ_WAIT_MS = 1_500;
 
@@ -239,12 +244,13 @@ export function usePushFirstRead(
     const stop = client.onHealthChange(() => {
       if (client.state() !== "connecting") check();
     });
-    const timer = setTimeout(() => setReadyFor(wait), PUSH_FIRST_READ_WAIT_MS);
-    const first = setTimeout(check, PUSH_STREAM_KNOWN_WAIT_MS);
+    const timers = clientTimers ?? runtimeTimers;
+    const timer = timers.setTimeout(() => setReadyFor(wait), PUSH_FIRST_READ_WAIT_MS);
+    const first = timers.setTimeout(check, PUSH_STREAM_KNOWN_WAIT_MS);
     return () => {
       stop();
-      clearTimeout(first);
-      clearTimeout(timer);
+      timers.clearTimeout(first);
+      timers.clearTimeout(timer);
     };
   }, [wait]);
   return wait !== null && readyFor === wait;

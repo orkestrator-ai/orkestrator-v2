@@ -7,7 +7,8 @@
  * reload rebuilds from the rollout. But it can arrive long after `turn/steer`
  * is accepted, or never on a version that does not stream it, and the user
  * must see the message at once. So a row placed first stands on what thread
- * history says, and moves once if the live stream then names another place.
+ * history says. Where history names an item after the message, that is its
+ * place; otherwise the row moves once if the live stream names another.
  */
 import type { SteerOrdering, ThreadRuntimeState } from "./app-server-runtime-base.js";
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
@@ -21,7 +22,7 @@ import type { TurnAccumulator, TurnSteer } from "./sessions/turn-accumulator.js"
  * The live stream named a steer's place: everything the turn holds so far is
  * above it and the reply goes below. Creates its row there, or moves the one
  * shown already. Returns false for a message this turn did not send as a
- * steer (its own prompt, another client's) or has positioned already.
+ * steer (its own prompt, another client's) or whose place is proven already.
  *
  * Runs on the notification path, so nothing here awaits.
  */
@@ -38,11 +39,11 @@ export function positionSteer(
   if (turn.itemOrder.length > turn.assistantSegment().startIndex) {
     openRowForNextItem(context, state, turn, event, ctx.now());
   }
-  turn.steerReached();
   // A message sent after this one cannot have been picked up before it, so it
   // comes along rather than being left above.
-  const shownLater = later.filter((other) => other.message && !other.positioned);
-  putAbove(ctx, context, turn, [steer, ...shownLater], turn.assistantMessageId);
+  const moving = [steer, ...later.filter((other) => other.message && !other.positioned)];
+  turn.steerReached(moving);
+  putAbove(ctx, context, turn, moving, turn.assistantMessageId);
   return true;
 }
 
@@ -62,15 +63,9 @@ export function placeSteer(
   ordering: SteerOrdering & { requestedAt: string },
 ): void {
   if (steer.message) return;
-  // Accepted after a message sent later: that one's row marks the place.
-  const later = turn.steersFrom(steer.requestId).find((other) => other.message);
-  if (later) {
-    putAbove(ctx, context, turn, [steer], later.message!.id);
-    return;
-  }
-  const placement = turn.placeSteer(ordering);
+  const placement = turn.placeSteer(steer, ordering);
   if (placement.kind === "before") {
-    putAbove(ctx, context, turn, [steer], placement.assistantMessageId);
+    putAbove(ctx, context, turn, [steer], placement.messageId);
     return;
   }
   const row = openAssistantRow(context, state, turn, {

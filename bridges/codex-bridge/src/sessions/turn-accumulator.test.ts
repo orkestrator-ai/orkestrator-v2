@@ -159,7 +159,9 @@ describe("delta accumulation", () => {
       const turn = accumulator();
       turn.onItemCompleted(agentMessage("first", "first"));
       turn.onItemCompleted(agentMessage("second", "second"));
-      const placement = turn.placeSteer({ followingItemIds: ["second"] });
+      const placement = turn.placeSteer(turn.expectSteer("s1", "one"), {
+        followingItemIds: ["second"],
+      });
       expect(placement).toEqual({ kind: "split", boundary: 1 });
       turn.freezeAssistantSegment(1);
       turn.startAssistantSegment("assistant-2", 1);
@@ -193,10 +195,13 @@ describe("delta accumulation", () => {
 
       // Splitting the live row here would freeze it empty and leave
       // `assistant-2` above the steer it followed.
-      expect(turn.placeSteer({ followingItemIds: ["r2", "c2", "r3"] })).toEqual({
+      const steer = turn.expectSteer("s1", "one");
+      expect(turn.placeSteer(steer, { followingItemIds: ["r2", "c2", "r3"] })).toEqual({
         kind: "before",
-        assistantMessageId: "assistant-2",
+        messageId: "assistant-2",
       });
+      // History named what follows it, so a late live item cannot move it.
+      expect(steer).toMatchObject({ place: 2, positioned: true });
       expect(turn.assistantMessageId).toBe("assistant-3");
       expect(turn.assistantSegment().endIndex).toBeUndefined();
       // A later steer cannot land above this one.
@@ -205,7 +210,9 @@ describe("delta accumulation", () => {
 
     test("goes above an empty live row rather than freezing it", () => {
       const turn = accumulator();
-      expect(turn.placeSteer({})).toEqual({ kind: "before", assistantMessageId: "assistant-1" });
+      const steer = turn.expectSteer("s1", "one");
+      expect(turn.placeSteer(steer, {})).toEqual({ kind: "before", messageId: "assistant-1" });
+      expect(steer).toMatchObject({ place: 0, positioned: false });
     });
 
     test("splits the live row when items in it came before the steer", () => {
@@ -213,11 +220,55 @@ describe("delta accumulation", () => {
       turn.onItemCompleted(reasoning("r1"));
       turn.onItemCompleted(agentMessage("m1", "before"));
       turn.onItemCompleted(agentMessage("m2", "after"));
-      expect(turn.placeSteer({ followingItemIds: ["m2"] })).toEqual({
+      const first = turn.expectSteer("s1", "one");
+      expect(turn.placeSteer(first, { followingItemIds: ["m2"] })).toEqual({
         kind: "split",
         boundary: 2,
       });
-      expect(turn.placeSteer({})).toEqual({ kind: "split", boundary: 3 });
+      const second = turn.expectSteer("s2", "two");
+      expect(turn.placeSteer(second, {})).toEqual({ kind: "split", boundary: 3 });
+    });
+
+    test("a steer accepted after a later one stands above it, or higher where history says", () => {
+      const placed = (followingItemIds: string[]) => {
+        const turn = accumulator();
+        const [zero, first, second] = ["s0", "s1", "s2"].map((id) => turn.expectSteer(id, id));
+        turn.onItemCompleted(command("c1"));
+        turn.steerReached([zero!]);
+        turn.startModelStep("assistant-2", "2026-10-14T10:00:01.000Z");
+        turn.onItemCompleted(command("c2"));
+        turn.startModelStep("assistant-3", "2026-10-14T10:00:02.000Z");
+        turn.onItemCompleted(agentMessage("m1", "first answer"));
+        // The later steer was recorded at the live end.
+        turn.startAssistantSegment("assistant-4", turn.freezeAssistantSegment());
+        turn.steerReached([second!]);
+        second!.message = {
+          id: "user-2",
+          role: "user",
+          content: "s2",
+          parts: [],
+          createdAt: "2026-10-14T10:00:03.000Z",
+        };
+        turn.onItemCompleted(agentMessage("m2", "second answer"));
+        return { placement: turn.placeSteer(first!, { followingItemIds }), steer: first! };
+      };
+
+      expect(placed(["m1", "m2"])).toMatchObject({
+        placement: { kind: "before", messageId: "assistant-3" },
+        steer: { place: 2, positioned: true },
+      });
+      // Nothing known, or only what follows both: directly above the later one.
+      for (const following of [[], ["m2"]]) {
+        expect(placed(following)).toMatchObject({
+          placement: { kind: "before", messageId: "user-2" },
+          steer: { place: 3, positioned: false },
+        });
+      }
+      // Never above the steer sent before it.
+      expect(placed(["c1", "c2"])).toMatchObject({
+        placement: { kind: "before", messageId: "assistant-2" },
+        steer: { place: 1 },
+      });
     });
 
     test("moves a row's items below it even past a render already in flight", () => {
@@ -237,7 +288,7 @@ describe("delta accumulation", () => {
       // Both belong to the response before the steer.
       turn.noteModelToolCall();
       turn.noteModelResponseCompleted();
-      turn.steerReached();
+      turn.steerReached([turn.expectSteer("s1", "one")]);
 
       const starts = (item: EngineItem) =>
         turn.opensModelStep({ kind: "item.started", threadId: "t", turnId: "turn-1", item });
@@ -260,15 +311,24 @@ describe("delta accumulation", () => {
       expect(turn.steersFrom("s498").map((steer) => steer.requestId)).toEqual(["s498", "s500"]);
     });
 
+    test("a steer past the bound still keeps later ones below it", () => {
+      const turn = accumulator();
+      turn.onItemCompleted(agentMessage("m1", "before"));
+      turn.steerReached([turn.expectSteer("s0", "zero")]);
+      for (let index = 1; index <= 500; index += 1) turn.expectSteer(`s${index}`, "more");
+      expect(turn.boundaryAfterItems({ followingItemIds: ["m1"] })).toBe(1);
+    });
+
     test("goes below a frozen row it would have to split", () => {
       const turn = accumulator();
       turn.onItemCompleted(reasoning("r1"));
       turn.onItemCompleted(command("c1"));
       turn.startModelStep("assistant-2", "2026-10-14T10:00:01.000Z");
       turn.onItemStarted(reasoning("r2"));
-      expect(turn.placeSteer({ followingItemIds: ["c1", "r2"] })).toEqual({
+      const steer = turn.expectSteer("s1", "one");
+      expect(turn.placeSteer(steer, { followingItemIds: ["c1", "r2"] })).toEqual({
         kind: "before",
-        assistantMessageId: "assistant-2",
+        messageId: "assistant-2",
       });
     });
   });

@@ -293,8 +293,8 @@ replay shows it as the card, never as a message the user typed. See
   reads the active turn's rollout records (path from `thread.path`) from the
   file size captured before `turn/start`, so a fast turn's cells are not
   skipped. It polls every 200 ms, and the turn's events are applied in order
-  behind a read before each new model response and before `turn.completed`,
-  so a cell lands in the row of the response that ran it. It shows a cell as
+  behind a read before each new model response, picked-up steer and
+  `turn.completed`, so a cell lands in the response that ran it. It shows a cell as
   a failed `exec` row when no item of the turn started while it ran, or its
   output reports a refusal, but never for a cell an interrupt stopped
   (`code_mode_interrupt`, output "aborted by user after …"). `fs.watch` cannot replace the poll: on macOS it

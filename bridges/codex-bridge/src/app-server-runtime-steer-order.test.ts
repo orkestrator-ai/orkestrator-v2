@@ -16,6 +16,7 @@ import {
   deferredSignal,
   harness,
   threadPayload,
+  waitUntil,
   type Harness,
 } from "./app-server-runtime-test-harness.js";
 import { AppServerTimeoutError } from "./app-server/errors.js";
@@ -100,6 +101,67 @@ function finish(h: Harness): void {
     threadId: "thread-1",
     turn: { id: "turn-1", status: "completed" },
   });
+}
+
+/**
+ * Holds the history read that follows `requestId`'s acceptance until released;
+ * it then names `followingItemIds` after the message. Every other read finds
+ * nothing.
+ */
+function holdOrderingRead(h: Harness, requestId: string, followingItemIds: string[]) {
+  const reading = deferredSignal();
+  const release = deferredSignal();
+  let reads = 0;
+  h.engine.reconcileRequest = async (_threadId, id) => {
+    if (id !== requestId) return { result: "absent" };
+    reads += 1;
+    // The first read is the one before the send.
+    if (reads === 1) return { result: "absent" };
+    reading.resolve();
+    await release.promise;
+    return { result: "attach", turnId: "turn-1", precedingItemIds: [], followingItemIds };
+  };
+  return { reading: reading.promise, release: release.resolve };
+}
+
+const record = {
+  message: (role: "user" | "assistant", text: string) => ({
+    type: "response_item",
+    payload: {
+      type: "message",
+      role,
+      content: [{ type: role === "user" ? "input_text" : "output_text", text }],
+    },
+  }),
+  command: (id: string) => [
+    {
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        name: "exec_command",
+        call_id: id,
+        arguments: JSON.stringify({ cmd: id }),
+      },
+    },
+    { type: "response_item", payload: { type: "function_call_output", call_id: id, output: "" } },
+  ],
+};
+
+/** The rows of the conversation reopened from the rollout Codex wrote for the turn. */
+async function reopened(records: readonly object[]): Promise<string[]> {
+  mkdirSync(join(codexHome, "sessions"), { recursive: true });
+  const lines = [
+    { type: "session_meta", payload: { id: "thread-1", cwd: "/tmp/ws" } },
+    { type: "turn_context", payload: { turn_id: "turn-1", cwd: "/tmp/ws" } },
+    ...records,
+  ];
+  writeFileSync(
+    join(codexHome, "sessions", "thread-1.jsonl"),
+    `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`,
+  );
+  const again = await harness();
+  const resumed = await again.runtime.resumeSession({ threadId: "thread-1" });
+  return shape((await again.runtime.getMessages(resumed.sessionId!))!);
 }
 
 /** One entry per row: a user's text, or an assistant row's text and tool calls. */
@@ -303,6 +365,60 @@ describe("a message sent while Codex is working", () => {
     expect(live(h, sessionId)).toEqual(["user: investigate", "looking", "user: one", "user: two"]);
   });
 
+  test("a message recorded after a later one still stands above its own answer", async () => {
+    const { h, sessionId } = await working(laggingHistory());
+    command(h, "before");
+    await h.drain();
+    const ordering = holdOrderingRead(h, "req-one", ["answer-one"]);
+    const first = h.runtime.steerSession(sessionId, "one", "turn-1", "req-one");
+    await ordering.reading;
+    // Its answer opens a row, then the second message is recorded below that.
+    // Neither is reported in the live stream.
+    say(h, "answer-one", "first answer");
+    await h.drain();
+    expect(await h.runtime.steerSession(sessionId, "two", "turn-1", "req-two")).toBe("accepted");
+    ordering.release();
+    expect(await first).toBe("accepted");
+    say(h, "answer-two", "second answer");
+    await h.drain();
+    expect(live(h, sessionId)).toEqual([
+      "user: investigate",
+      "[before]",
+      "user: one",
+      "first answer",
+      "user: two",
+      "second answer",
+    ]);
+  });
+
+  for (const [name, before, above] of [
+    ["splits the row holding both", (h: Harness) => say(h, "before", "looking"), "looking"],
+    ["goes above the reply's own row", (h: Harness) => command(h, "before"), "[before]"],
+  ] as const) {
+    test(`a late live item leaves it where history put it: ${name}`, async () => {
+      const { h, sessionId } = await working(laggingHistory());
+      before(h);
+      await h.drain();
+      const ordering = holdOrderingRead(h, "req-steer", ["reply"]);
+      const steering = h.runtime.steerSession(sessionId, "write notes", "turn-1", "req-steer");
+      await ordering.reading;
+      say(h, "reply", "I'll write");
+      await h.drain();
+      ordering.release();
+      expect(await steering).toBe("accepted");
+      await h.drain();
+      const rows = ["user: investigate", above, "user: write notes", "I'll write"];
+      expect(live(h, sessionId)).toEqual(rows);
+
+      pickUp(h, "req-steer", "write notes");
+      await h.drain();
+      expect(live(h, sessionId)).toEqual(rows);
+      say(h, "more", "the notes");
+      await h.drain();
+      expect(live(h, sessionId)).toEqual([...rows.slice(0, -1), "I'll write the notes"]);
+    });
+  }
+
   test("is shown once when Codex never reports it in the live stream", async () => {
     const { h, sessionId } = await working(laggingHistory());
     delta(h, "before", "looking");
@@ -349,6 +465,38 @@ describe("a message sent while Codex is working", () => {
     ]);
   });
 
+  test("a turn that ends first, with no live item, leaves the message to a reopen", async () => {
+    const { h, sessionId } = await working(laggingHistory());
+    say(h, "before", "looking");
+    await h.drain();
+    const ordering = holdOrderingRead(h, "req-steer", ["reply"]);
+    const steer = () => h.runtime.steerSession(sessionId, "write notes", "turn-1", "req-steer");
+    const steering = steer();
+    await ordering.reading;
+    pickUp(h, null, "write notes");
+    say(h, "reply", "done");
+    finish(h);
+    const thread = h.runtime.getRegistry().getThreadForSession(sessionId)!;
+    await waitUntil(() => thread.activeTurn === null, "the turn never finished");
+    ordering.release();
+    // Delivered, so never reported as unsent and never sent again. Its place is
+    // inside a finished row, so no row is shown rather than one below the reply.
+    expect(await steering).toBe("accepted");
+    expect(await steer()).toBe("accepted");
+    await h.drain();
+    expect(h.child().requests.filter(({ method }) => method === "turn/steer")).toHaveLength(1);
+    expect(live(h, sessionId)).toEqual(["user: investigate", "looking done"]);
+    expect(h.runtime.getStatus(sessionId)?.status).toBe("idle");
+
+    const reloaded = await reopened([
+      record.message("user", "investigate"),
+      record.message("assistant", "looking"),
+      record.message("user", "write notes"),
+      record.message("assistant", "done"),
+    ]);
+    expect(reloaded).toEqual(["user: investigate", "looking", "user: write notes", "done"]);
+  });
+
   test("a retry after a lost answer neither sends nor shows it again", async () => {
     const { h, sessionId } = await working(laggingHistory());
     delta(h, "before", "looking");
@@ -374,6 +522,52 @@ describe("a message sent while Codex is working", () => {
       "I'll write",
     ]);
   });
+
+  for (const [name, held] of [
+    ["first", 1],
+    ["second", 2],
+  ] as const) {
+    test(`a live item that arrives during a retry's ${name} history read stops a second send`, async () => {
+      const { h, sessionId } = await working(laggingHistory());
+      delta(h, "before", "looking");
+      await h.drain();
+      let sends = 0;
+      h.engine.steerTurn = async () => {
+        sends += 1;
+        throw new AppServerTimeoutError("turn/steer", 100);
+      };
+      const steer = () => h.runtime.steerSession(sessionId, "write notes", "turn-1", "req-steer");
+      expect(await steer()).toBe("unknown");
+
+      const reading = deferredSignal();
+      const release = deferredSignal();
+      let reads = 0;
+      h.engine.reconcileRequest = async () => {
+        reads += 1;
+        if (reads === held) {
+          reading.resolve();
+          await release.promise;
+        }
+        return { result: "absent" };
+      };
+      const retry = steer();
+      await reading.promise;
+      pickUp(h, "req-steer", "write notes");
+      delta(h, "reply", "I'll write");
+      await h.drain();
+      release.resolve();
+      expect(await retry).toBe("accepted");
+      expect(await steer()).toBe("accepted");
+      await h.drain();
+      expect(sends).toBe(1);
+      expect(live(h, sessionId)).toEqual([
+        "user: investigate",
+        "looking",
+        "user: write notes",
+        "I'll write",
+      ]);
+    });
+  }
 
   test("a message app-server refused leaves nothing behind", async () => {
     const { h, sessionId } = await working({
@@ -405,40 +599,14 @@ describe("a message sent while Codex is working", () => {
     finish(h);
     await h.drain();
 
-    // The rollout Codex writes for that turn, in the order it recorded it.
-    const message = (role: string, type: string, text: string) => ({
-      type: "response_item",
-      payload: { type: "message", role, content: [{ type, text }] },
-    });
-    const records = [
-      { type: "session_meta", payload: { id: "thread-1", cwd: "/tmp/ws" } },
-      { type: "turn_context", payload: { turn_id: "turn-1", cwd: "/tmp/ws" } },
-      message("user", "input_text", "investigate"),
-      message("assistant", "output_text", "looking"),
-      {
-        type: "response_item",
-        payload: {
-          type: "function_call",
-          name: "exec_command",
-          call_id: "late-call",
-          arguments: JSON.stringify({ cmd: "late-call" }),
-        },
-      },
-      {
-        type: "response_item",
-        payload: { type: "function_call_output", call_id: "late-call", output: "" },
-      },
-      message("user", "input_text", "write notes"),
-      message("assistant", "output_text", "I'll write"),
-    ];
-    mkdirSync(join(codexHome, "sessions"), { recursive: true });
-    writeFileSync(
-      join(codexHome, "sessions", "thread-1.jsonl"),
-      `${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
-    );
-    const reopened = await harness();
-    const resumed = await reopened.runtime.resumeSession({ threadId: "thread-1" });
-    const reloaded = shape((await reopened.runtime.getMessages(resumed.sessionId!))!);
+    // In the order Codex records the turn.
+    const reloaded = await reopened([
+      record.message("user", "investigate"),
+      record.message("assistant", "looking"),
+      ...record.command("late-call"),
+      record.message("user", "write notes"),
+      record.message("assistant", "I'll write"),
+    ]);
     // A reload folds one response into one row; the order of what is said and
     // done is what must agree.
     expect(reloaded.join(" ")).toBe(live(h, sessionId).join(" "));

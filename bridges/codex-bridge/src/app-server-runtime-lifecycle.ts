@@ -1163,7 +1163,15 @@ export class CodexRuntimeLifecycle {
         const turn = context.activeTurn;
         if (!turn || !turn.accepts(event)) return;
         const state = this.stateFor(threadId);
-        if (positionSteer(this.ctx, context, state, turn, event)) void state.coalescer.flushNow();
+        const questions = context.asyncQuestionItemIds;
+        if (!positionSteer(this.ctx, context, state, turn, event)) return;
+        // The registry replaces the list when a question now above the message
+        // is superseded.
+        if (context.asyncQuestionItemIds !== questions) this.persistThreadSessions(context);
+        void state.coalescer.flushNow();
+        // The rows' own events are transcript-only. This one moves the state
+        // revision, as placing an accepted steer does (`appendAcceptedSteer`).
+        this.emitStatus(context);
         return;
       }
       case "item.started":
@@ -1462,8 +1470,13 @@ export class CodexRuntimeLifecycle {
               !turn.items.has(next.item.id)) ||
             ((next.kind === "item.text.delta" || next.kind === "item.reasoning.delta") &&
               !turn.items.has(next.itemId));
+          // Everything held when a steer is picked up stays above it, so the
+          // cells that ran before it must be held by then.
+          const steerPickedUp =
+            next.kind === "user.message" && turn.steersFrom(next.clientId)[0]?.positioned === false;
+          const placesCells = newResponse || steerPickedUp;
           if (next.kind === "turn.completed") await entry.tail.finish();
-          else if (newResponse) await entry.tail.poll().catch(() => undefined);
+          else if (placesCells) await entry.tail.poll().catch(() => undefined);
           if (
             this.ctx.stopping ||
             this.ctx.threadState.get(context.threadId) !== state ||
@@ -1473,9 +1486,9 @@ export class CodexRuntimeLifecycle {
             context.engineGeneration !== turn.engineGeneration
           )
             return;
-          if (newResponse || next.kind === "turn.completed") {
+          if (placesCells || next.kind === "turn.completed") {
             const before =
-              next.kind === "item.started"
+              next.kind === "item.started" || next.kind === "user.message"
                 ? (next.startedAtMs ?? this.ctx.now())
                 : next.kind === "item.completed"
                   ? (next.completedAtMs ?? this.ctx.now())
@@ -2391,6 +2404,13 @@ export class CodexRuntimeLifecycle {
     })();
   }
 
+  persistThreadSessions(context: ThreadContext): void {
+    for (const sessionId of context.bridgeSessionIds) {
+      const session = this.ctx.registry.getSession(sessionId);
+      if (session) void this.ctx.callbacks.persistSession(session);
+    }
+  }
+
   /** Re-renders the active turn's assistant rows and publishes sparse updates. */
   async publishAssistantMessage(threadId: string): Promise<void> {
     const context = this.ctx.registry.getThread(threadId);
@@ -2408,10 +2428,7 @@ export class CodexRuntimeLifecycle {
         this.ctx.callbacks.bumpMessageRevision(target, revised),
       onRendered: (message) => {
         if (!this.ctx.registry.recordAsyncQuestionMessages(context, message)) return;
-        for (const sessionId of context.bridgeSessionIds) {
-          const session = this.ctx.registry.getSession(sessionId);
-          if (session) void this.ctx.callbacks.persistSession(session);
-        }
+        this.persistThreadSessions(context);
       },
     });
     scheduleSubagentProbe(state, turn, probeIntervalMs, () => {

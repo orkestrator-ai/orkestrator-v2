@@ -124,7 +124,12 @@ export interface TurnSteer {
   input: string;
   /** Its transcript row, once it has one. */
   message?: NormalizedMessage;
-  /** The live stream named its place, so the row never moves again. */
+  /** Where that row stands in `itemOrder`: every item before it is displayed above. */
+  place?: number;
+  /**
+   * Its place is proven, by the live stream or by an item history ordered
+   * after it, so the row never moves again. Proves delivery too.
+   */
   positioned: boolean;
 }
 
@@ -248,11 +253,8 @@ export class TurnAccumulator {
    */
   private readonly changedFrozenRows = new Set<string>();
 
-  /**
-   * Where the latest steer sits in `itemOrder`: every item before it is
-   * displayed above that steer, so a later steer can never land there.
-   */
-  private steerFloor = 0;
+  /** The furthest place of a steer no longer in `steers`. */
+  private forgottenSteerPlace = 0;
   /** Steers of this turn in the order they were sent, which app-server keeps. */
   private readonly steers: TurnSteer[] = [];
   private modelToolCalled = false;
@@ -830,7 +832,9 @@ export class TurnAccumulator {
     if (known) return known;
     const steer: TurnSteer = { requestId, input, positioned: false };
     this.steers.push(steer);
-    if (this.steers.length > MAX_TURN_STEERS) this.steers.shift();
+    if (this.steers.length > MAX_TURN_STEERS) {
+      this.forgottenSteerPlace = this.furthestPlace([this.steers.shift()!]);
+    }
     return steer;
   }
 
@@ -846,13 +850,22 @@ export class TurnAccumulator {
     return index < 0 ? [] : this.steers.slice(index);
   }
 
+  /** Where the last of `steers` stands: a steer sent after them can never land above it. */
+  private furthestPlace(steers: readonly TurnSteer[]): number {
+    return steers.reduce(
+      (furthest, steer) => Math.max(furthest, steer.place ?? 0),
+      this.forgottenSteerPlace,
+    );
+  }
+
   /**
    * The model picked a steer up here: every item so far is above it, and the
-   * next one opens the reply. The caller has opened a row at this point, so
-   * nothing an earlier response did may open another.
+   * next one opens the reply. `steers` is that steer and the later ones that
+   * move with it. The caller has opened a row at this point, so nothing an
+   * earlier response did may open another.
    */
-  steerReached(): void {
-    this.steerFloor = this.itemOrder.length;
+  steerReached(steers: readonly TurnSteer[]): void {
+    for (const steer of steers) steer.place = this.itemOrder.length;
     this.pendingResponseBoundaries = 0;
     this.modelToolCalled = false;
   }
@@ -874,7 +887,8 @@ export class TurnAccumulator {
    * the projection does not mention keeps the position it already has.
    *
    * The boundary can fall before the live row: the next response may have
-   * opened its row while the steer was in flight (see `placeSteer`).
+   * opened its row while the steer was in flight (see `placeSteer`). It stays
+   * within `[from, to]`, the places of the steers sent before and after.
    */
   boundaryAfterItems(
     ordering:
@@ -883,20 +897,20 @@ export class TurnAccumulator {
           followingItemIds?: readonly string[];
         }
       | undefined,
+    from: number = this.furthestPlace(this.steers),
+    to: number = this.itemOrder.length,
   ): number {
-    const liveBoundary = this.itemOrder.length;
-    if (!ordering?.followingItemIds?.length) return liveBoundary;
+    if (!ordering?.followingItemIds?.length) return to;
     const following = new Set(ordering.followingItemIds);
-    // A later steer can never reach back above an earlier one.
-    for (let index = this.steerFloor; index < liveBoundary; index += 1) {
+    for (let index = from; index < to; index += 1) {
       if (following.has(this.itemOrder[index]!)) return index;
     }
-    return liveBoundary;
+    return to;
   }
 
   /**
-   * Where a steer goes among the turn's rows, recording it as the floor for
-   * the next one.
+   * Where a steer goes among the turn's rows, recorded as its `place`. An item
+   * history ordered after it proves that place (`positioned`).
    *
    * Usually it splits the live row (`split`): the caller freezes the row at
    * `boundary` and opens the next one there. But a steer cuts the in-flight
@@ -909,22 +923,41 @@ export class TurnAccumulator {
    *
    * A boundary inside an earlier, frozen row cannot split it any more; the
    * steer goes below that row.
+   *
+   * A steer sent later may have its row already, when this one was accepted
+   * after it. That row is the lowest this one can stand; history can still
+   * name an item above it that this steer precedes.
    */
-  placeSteer(ordering: {
-    precedingItemIds?: readonly string[];
-    followingItemIds?: readonly string[];
-  }): { kind: "split"; boundary: number } | { kind: "before"; assistantMessageId: string } {
-    const boundary = this.boundaryAfterItems(ordering);
+  placeSteer(
+    steer: TurnSteer,
+    ordering: {
+      precedingItemIds?: readonly string[];
+      followingItemIds?: readonly string[];
+    },
+  ): { kind: "split"; boundary: number } | { kind: "before"; messageId: string } {
+    const sent = this.steers.indexOf(steer);
+    const later = this.steers.slice(sent + 1).find((other) => other.message);
+    const lowest = later?.place ?? this.itemOrder.length;
+    const boundary = this.boundaryAfterItems(
+      ordering,
+      this.furthestPlace(this.steers.slice(0, sent)),
+      lowest,
+    );
+    if (boundary < lowest) steer.positioned = true;
     const live = this.assistantSegment();
     if (boundary > live.startIndex) {
-      this.steerFloor = boundary;
+      steer.place = boundary;
       return { kind: "split", boundary };
     }
     let first = this.assistantSegments.length - 1;
     while (first > 0 && this.assistantSegments[first - 1]!.startIndex >= boundary) first -= 1;
     const row = this.assistantSegments[first]!;
-    this.steerFloor = row.startIndex;
-    return { kind: "before", assistantMessageId: row.assistantMessageId };
+    if (later && row.startIndex >= lowest) {
+      steer.place = lowest;
+      return { kind: "before", messageId: later.message!.id };
+    }
+    steer.place = row.startIndex;
+    return { kind: "before", messageId: row.assistantMessageId };
   }
 
   /**

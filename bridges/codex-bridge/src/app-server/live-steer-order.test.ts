@@ -129,6 +129,19 @@ async function until(predicate: () => boolean, what: string, timeoutMs = 30_000)
   }
 }
 
+/** Runs every step, newest first, even after one throws. */
+async function tearDown(steps: ReadonlyArray<() => unknown>): Promise<void> {
+  const failures: unknown[] = [];
+  for (const step of steps.toReversed()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw new AggregateError(failures, "Teardown failed");
+}
+
 const shape = (messages: readonly NormalizedMessage[]) =>
   messages
     .map((message) =>
@@ -144,6 +157,8 @@ describeLive("live steer order", () => {
     ["command", "[command]"],
   ] as const) {
     test(`a message sent during a running ${first} stands above its reply, live and reloaded`, async () => {
+      // First: a missing or mismatched binary fails here, with nothing to undo.
+      const codexPath = await realpath(await resolveCodexBinary());
       const codexHome = await mkdtemp(join(tmpdir(), "ork-steer-order-home-"));
       const workspace = await realpath(await mkdtemp(join(tmpdir(), "ork-steer-order-ws-")));
       // Never a real key: the only server it can reach is the loopback fake.
@@ -153,37 +168,49 @@ describeLive("live steer order", () => {
         { mode: 0o600 },
       );
       const previousCodexHome = process.env.CODEX_HOME;
-      process.env.CODEX_HOME = codexHome;
-      const model = startModel(first);
-      const engine = new AppServerEngine({
-        codexPath: await realpath(await resolveCodexBinary()),
-        cwd: workspace,
-        codexHome,
-        clientInfo: { name: "orkestrator", title: "Orkestrator", version: "2.4.9" },
-        configOverrides: {
-          ...codexAppServerConfigOverrides({}),
-          openai_base_url: JSON.stringify(model.baseUrl),
-        },
-        supervisorOverrides: { pidFileEnabled: false },
-      });
-      /** Item events in the order they arrived: a steer's id, or the item's type. */
-      const stream: string[] = [];
-      engine.subscribe((event) => {
-        if (event.kind === "user.message") stream.push(event.clientId);
-        else if (event.kind === "item.started") stream.push(event.item.type);
-      });
-      let idle = false;
-      const runtime = new AppServerRuntime({
-        engine,
-        codexHome,
-        cwd: workspace,
-        emit: (event) => {
-          if (event.type === "session.idle") idle = true;
-        },
-        loadCachedModels: async () => ({ models: [], source: "fallback" }),
-        sweepIntervalMs: 0,
-      });
+      const teardown: Array<() => unknown> = [];
       try {
+        process.env.CODEX_HOME = codexHome;
+        teardown.push(() => {
+          if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+          else process.env.CODEX_HOME = previousCodexHome;
+        });
+        const model = startModel(first);
+        teardown.push(() => model.stop());
+        const engine = new AppServerEngine({
+          codexPath,
+          cwd: workspace,
+          codexHome,
+          clientInfo: { name: "orkestrator", title: "Orkestrator", version: "2.4.9" },
+          configOverrides: {
+            ...codexAppServerConfigOverrides({}),
+            openai_base_url: JSON.stringify(model.baseUrl),
+          },
+          supervisorOverrides: { pidFileEnabled: false },
+        });
+        teardown.push(() => engine.stop());
+        /** Item events in the order they arrived: a steer's id, or the item's type. */
+        const stream: string[] = [];
+        engine.subscribe((event) => {
+          if (event.kind === "user.message") stream.push(event.clientId);
+          else if (event.kind === "item.started") stream.push(event.item.type);
+        });
+        let idle = false;
+        const runtime = new AppServerRuntime({
+          engine,
+          codexHome,
+          cwd: workspace,
+          emit: (event) => {
+            if (event.type === "session.idle") idle = true;
+          },
+          loadCachedModels: async () => ({ models: [], source: "fallback" }),
+          sweepIntervalMs: 0,
+        });
+        // The model may still be holding its first response open.
+        teardown.push(
+          () => runtime.stop(),
+          () => model.finishFirst(),
+        );
         await runtime.start();
         const { sessionId } = runtime.createSession({ mode: "build" });
         await runtime.prompt(sessionId, { prompt: "go", requestId: "prompt", attachments: [] });
@@ -213,12 +240,7 @@ describeLive("live steer order", () => {
         const reloaded = await hydrateMessagesFromPersistedSession(context.threadId, {});
         expect(shape(reloaded.messages)).toEqual(rows);
       } finally {
-        model.finishFirst();
-        await runtime.stop();
-        await engine.stop();
-        await model.stop();
-        if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
-        else process.env.CODEX_HOME = previousCodexHome;
+        await tearDown(teardown);
       }
     }, 90_000);
   }

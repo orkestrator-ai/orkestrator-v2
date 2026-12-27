@@ -629,12 +629,7 @@ export class CodexRuntimeSessions {
         return "unknown";
       }
       if (previous.state === "accepted") return "accepted";
-      // The live stream already showed the message in this turn, which proves
-      // delivery sooner than history does.
-      if (turn?.turnId === expectedTurnId && turn.steersFrom(requestId)[0]?.positioned) {
-        this.rememberSteerRequest(requestId, { ...previous, state: "accepted" });
-        return "accepted";
-      }
+      if (this.acceptPositionedSteer(turn, input, requestId, previous)) return "accepted";
 
       try {
         const reconciled = await this.ctx.options.engine.reconcileRequest(
@@ -664,8 +659,10 @@ export class CodexRuntimeSessions {
           );
           return "accepted";
         }
-        // A successful authoritative read found no matching client id, proving
-        // the ambiguous write did not land. It is now safe to try the same id.
+        if (this.acceptPositionedSteer(turn, input, requestId, previous)) return "accepted";
+        // A successful authoritative read found no matching client id, and the
+        // live stream has not shown it: the ambiguous write did not land. It is
+        // now safe to try the same id.
         this.ctx.steerRequests.delete(requestId);
       } catch {
         return "unknown";
@@ -720,6 +717,18 @@ export class CodexRuntimeSessions {
       return "unavailable";
     }
     const attemptedAt = new Date(this.ctx.now()).toISOString();
+    // The last look before the write, after everything above that waits.
+    if (
+      this.acceptPositionedSteer(turn, input, requestId, {
+        threadId: session.threadId,
+        turnId: expectedTurnId,
+        inputDigest,
+        state: "accepted",
+        requestedAt: previous?.requestedAt ?? attemptedAt,
+      })
+    ) {
+      return "accepted";
+    }
     // Taken before the write: every question rendered by now is above the
     // steer, wherever app-server places it. Undefined for a steer that
     // supersedes no coordinator question.
@@ -880,15 +889,26 @@ export class CodexRuntimeSessions {
     if (
       this.ctx.registry.supersedeCoordinatorQuestionsBeforeSteer(context, questionsBefore, ordering)
     ) {
-      this.persistThreadSessions(context);
+      this.lifecycle.persistThreadSessions(context);
     }
   }
 
-  private persistThreadSessions(context: ThreadContext): void {
-    for (const sessionId of context.bridgeSessionIds) {
-      const session = this.ctx.registry.getSession(sessionId);
-      if (session) void this.ctx.callbacks.persistSession(session);
-    }
+  /**
+   * Accepts a steer whose place in `turn` is proven, which proves delivery
+   * sooner than a history read that may lag behind it. A retry asks again
+   * after its reads, because the live item can arrive during them.
+   */
+  private acceptPositionedSteer(
+    turn: TurnAccumulator | null | undefined,
+    input: string,
+    requestId: string,
+    record: SteerRequestRecord,
+  ): boolean {
+    if (turn?.turnId !== record.turnId) return false;
+    const steer = turn.steersFrom(requestId)[0];
+    if (!steer?.positioned || steer.input !== input) return false;
+    this.rememberSteerRequest(requestId, { ...record, state: "accepted" });
+    return true;
   }
 
   rememberSteerRequest(requestId: string, record: SteerRequestRecord): void {
@@ -928,7 +948,7 @@ export class CodexRuntimeSessions {
           ordering,
         )
       ) {
-        this.persistThreadSessions(context);
+        this.lifecycle.persistThreadSessions(context);
       }
       return;
     }
@@ -1202,7 +1222,7 @@ export class CodexRuntimeSessions {
     removed: readonly NormalizedMessage[],
   ): void {
     if (!this.ctx.registry.forgetAsyncQuestionMessages(context, removed)) return;
-    this.persistThreadSessions(context);
+    this.lifecycle.persistThreadSessions(context);
   }
 
   /**

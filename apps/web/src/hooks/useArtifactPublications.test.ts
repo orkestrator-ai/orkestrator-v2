@@ -14,6 +14,10 @@ import {
 import { installControlledTimeout } from "../../../../tests/helpers/controlled-timeout";
 import type { RichTranscriptScope } from "@/lib/chat/rich-identity";
 import {
+  resetTranscriptArtifactCapabilities,
+  useRichTranscriptScopeValue,
+} from "./useTranscriptArtifactCapabilities";
+import {
   clearArtifactPublicationCache,
   clearArtifactPublicationsForEnvironment,
   MAX_LEDGER_PAGES,
@@ -149,6 +153,44 @@ describe("readArtifactLedger", () => {
     expect(calls).toHaveLength(MAX_LEDGER_PAGES);
     expect(ledger.incomplete).toBe(true);
     expect(ledger).toHaveLength(MAX_RETAINED_PUBLICATIONS);
+  });
+});
+
+describe("useArtifactPublications before the node's identity is known", () => {
+  function openConversation(answerCapabilities: () => Promise<unknown>) {
+    resetTranscriptArtifactCapabilities();
+    const lists: unknown[] = [];
+    invokeMock.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === TRANSCRIPT_ARTIFACT_COMMANDS.capabilities) return answerCapabilities();
+      if (command !== TRANSCRIPT_ARTIFACT_COMMANDS.listPublications) return undefined;
+      lists.push(args);
+      return { publications: [publication(1)], nextSequence: null };
+    });
+    const view = renderHook(() =>
+      useArtifactPublications(
+        useRichTranscriptScopeValue(SCOPE.environmentId, SCOPE.logicalSessionKey, "gen-1"),
+        [],
+      ),
+    );
+    return { lists, view };
+  }
+
+  afterEach(() => resetTranscriptArtifactCapabilities());
+
+  test("the ledger is read once, under that identity", async () => {
+    const identity = Promise.withResolvers<unknown>();
+    const { lists, view } = openConversation(() => identity.promise);
+    await flushMicrotasks();
+    expect(lists).toHaveLength(0);
+    identity.resolve({ backendId: "backend-1" });
+    await waitFor(() => expect(view.result.current).toHaveLength(1));
+    expect(lists).toHaveLength(1);
+  });
+
+  test("a node that cannot name itself still has its ledger read", async () => {
+    const { lists, view } = openConversation(() => Promise.reject(new Error("unknown command")));
+    await waitFor(() => expect(view.result.current).toHaveLength(1));
+    expect(lists).toHaveLength(1);
   });
 });
 

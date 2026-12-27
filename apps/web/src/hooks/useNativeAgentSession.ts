@@ -43,6 +43,7 @@ import { NATIVE_AGENT_TRANSCRIPT_PATCH_VERSION } from "@orkestrator/protocol/nat
 import {
   expandNativeAgentLeanStatePart,
   expandNativeAgentLeanTranscriptPart,
+  expandPushedStateDelta,
   expandPushedTranscriptDelta,
   NATIVE_AGENT_LEAN_UPDATE_VERSION,
   type NativeAgentLeanBase,
@@ -82,6 +83,7 @@ import {
   sameHistoryPageSession,
   type HistoryPageFence,
 } from "@/lib/native-history-page-fence";
+import { isSlowLink } from "@/lib/link-quality";
 import { NativeDiscoveryReads } from "@/lib/native-discovery-reads";
 import {
   NativeDiscoveryReadSchedule,
@@ -1076,6 +1078,8 @@ export function useNativeAgentSession<TMessage = unknown>({
   const historyPageSequenceRef = useRef(0);
   const projectionOperationEpochRef = useRef(0);
   const refreshesInFlightRef = useRef(0);
+  /** Those of them whose session state has not been answered yet. */
+  const stateReadsInFlightRef = useRef(0);
   /**
    * Ends the wait of each refresh still in flight. A newer refresh supersedes
    * them all: their answers are already fenced off by the sequence, so they
@@ -2051,26 +2055,6 @@ export function useNativeAgentSession<TMessage = unknown>({
     [applyHeldTranscriptDelta],
   );
   const [inlineTranscript] = useState(() => new NativeInlineTranscript());
-  useLayoutEffect(() => {
-    inlineTranscript.attach({
-      // A restored view can carry more rows than the backend's, as for lean reads.
-      heldToken: () =>
-        lastTranscriptViewRef.current && !transcriptViewRestoredRef.current
-          ? progressiveTranscriptTokenRef.current
-          : undefined,
-      busy: () => refreshesInFlightRef.current > 0 || establishingSessionRef.current > 0,
-      apply: applyPushedTranscript,
-      read: () => coordinatedInvalidateRef.current(),
-      applied: (elapsedMs) => {
-        const push = pushClientFor(scope);
-        push.noteInlineTranscript("applied");
-        push.noteTranscriptChange("push");
-        push.noteObservationApplied(elapsedMs);
-        changes.current?.change("push");
-      },
-      discarded: () => pushClientFor(scope).noteInlineTranscript("discarded"),
-    });
-  }, [applyPushedTranscript, inlineTranscript, scope]);
 
   /** Install action-critical state while preserving the transcript array. */
   const applyProgressiveState = useCallback(
@@ -2194,6 +2178,46 @@ export function useNativeAgentSession<TMessage = unknown>({
       setSessionStateError,
     ],
   );
+
+  /** One state delta from a push frame; its base is the held state view. */
+  const applyPushedState = useCallback(
+    (baseToken: string, link: PushInlineLink): boolean => {
+      const held = heldStateViewRef.current;
+      const value =
+        held?.token === baseToken && expandPushedStateDelta(held.value, baseToken, link);
+      return !!value && applyProgressiveState(value, link.token) !== null;
+    },
+    [applyProgressiveState],
+  );
+  useLayoutEffect(() => {
+    inlineTranscript.attach({
+      // A restored view can carry more rows than the backend's, as for lean reads.
+      heldToken: () =>
+        lastTranscriptViewRef.current && !transcriptViewRestoredRef.current
+          ? progressiveTranscriptTokenRef.current
+          : undefined,
+      shownToken: () => progressiveTranscriptTokenRef.current,
+      busy: () => refreshesInFlightRef.current > 0 || establishingSessionRef.current > 0,
+      stateBusy: () => stateReadsInFlightRef.current > 0 || establishingSessionRef.current > 0,
+      apply: applyPushedTranscript,
+      state: {
+        heldToken: () =>
+          heldStateViewRef.current?.token === progressiveStateTokenRef.current
+            ? progressiveStateTokenRef.current
+            : undefined,
+        apply: applyPushedState,
+      },
+      read: () => coordinatedInvalidateRef.current(),
+      applied: (elapsedMs) => {
+        const push = pushClientFor(scope);
+        push.noteInlineTranscript("applied");
+        push.noteTranscriptChange("push");
+        push.noteObservationApplied(elapsedMs);
+        changes.current?.change("push");
+      },
+      discarded: () => pushClientFor(scope).noteInlineTranscript("discarded"),
+    });
+  }, [applyPushedState, applyPushedTranscript, inlineTranscript, scope]);
 
   const applyProgressiveDiscovery = useCallback(
     (
@@ -2421,11 +2445,20 @@ export function useNativeAgentSession<TMessage = unknown>({
       }
       for (const supersede of Array.from(supersedeRefreshesRef.current)) supersede();
       refreshesInFlightRef.current += 1;
+      stateReadsInFlightRef.current += 1;
       inlineTranscript.readStarted();
       let holdsGate = true;
+      let holdsState = true;
+      const releaseState = () => {
+        if (!holdsState) return false;
+        holdsState = false;
+        stateReadsInFlightRef.current = Math.max(0, stateReadsInFlightRef.current - 1);
+        return true;
+      };
       const releaseGate = () => {
         if (!holdsGate) return;
         holdsGate = false;
+        releaseState();
         supersedeRefreshesRef.current.delete(supersede);
         refreshesInFlightRef.current = Math.max(0, refreshesInFlightRef.current - 1);
       };
@@ -3012,6 +3045,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           const discoveryCurrent = () => operationEpoch === projectionOperationEpochRef.current;
           void (async () => {
             let update: NativeAgentDiscoveryUpdate | null = null;
+            if (!forcedDiscovery && isSlowLink()) {
+              // The conversation and its pending decisions get the link first.
+              await Promise.race([
+                Promise.allSettled([transcriptRead, stateRead]),
+                superseded.promise,
+              ]);
+            }
             try {
               update = await send("discovery", discoveryInput, () =>
                 backendForScope(scope).getNativeAgentDiscoveryUpdate(discoveryInput),
@@ -3068,6 +3108,13 @@ export function useNativeAgentSession<TMessage = unknown>({
           })();
         }
 
+        // A transcript can take far longer than the state beside it: what frames
+        // said about the state meanwhile (an approval, an error) shows now.
+        const stateSettled = () => {
+          if (releaseState() && backgroundRefreshEnabledRef.current)
+            inlineTranscript.stateReadSettled();
+        };
+        void stateRead.then(stateSettled, stateSettled);
         if (options?.onStateSettled)
           void stateRead.then(options.onStateSettled, options.onStateSettled);
         // A newer refresh ends this wait; both parts' answers are fenced by
@@ -3797,9 +3844,11 @@ export function useNativeAgentSession<TMessage = unknown>({
     (change: PushKeyChange) => {
       if (inlineTranscript.accept(change)) return;
       if (change.reason === "frame") pushFrameReceivedAt.current ??= performance.now();
-      if (change.parts === null || change.parts.includes("discovery")) {
-        discoverySchedule.markDue();
-      }
+      // A new subscription that names its views covers the mount read's race;
+      // discovery changes come as invalidations, which the mount already hears.
+      const everything =
+        change.parts === null && !(change.reason === "subscribed" && change.tokens);
+      if (everything || change.parts?.includes("discovery")) discoverySchedule.markDue();
       coordinatedInvalidateRef.current();
     },
     [discoverySchedule, inlineTranscript],

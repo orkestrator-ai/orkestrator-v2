@@ -390,6 +390,9 @@ function createLease(
     },
     invoke: typedInvoke(invokeRaw),
     invokeRaw,
+    endReadJoining() {
+      if (!disposed) shared.current().endReadJoining?.();
+    },
     listenRaw,
     listen: typedListen(listenRaw),
     eventStreamReady(event) {

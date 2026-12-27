@@ -88,6 +88,7 @@ import {
   type BackendHello,
 } from "@orkestrator/protocol/backend-profile";
 import { parseBackendId } from "@orkestrator/protocol/federation";
+import { INVOKE_BATCH_SMALL_READS_VERSION } from "@orkestrator/protocol/invoke-batch";
 
 /** A host updater report is a handful of bounded fields. */
 const HOST_UPDATER_REPORT_MAX_BYTES = 16 * 1024;
@@ -686,7 +687,7 @@ export class GatewayAuth {
     };
     // Batched same-tick reads (network-bytes 2037); `off` is the rollback.
     if (this.ctx.env.ORKESTRATOR_INVOKE_BATCH !== "off") {
-      capabilities[BACKEND_CAPABILITIES.invokeBatches] = 1;
+      capabilities[BACKEND_CAPABILITIES.invokeBatches] = INVOKE_BATCH_SMALL_READS_VERSION;
     }
     if (this.ctx.loopbackClientUrl) capabilities[BACKEND_CAPABILITIES.loopbackClientGateway] = 1;
     if (identity.nodeMode) {

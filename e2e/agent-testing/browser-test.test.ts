@@ -43,6 +43,10 @@ const DIRECT_SPECS = new Map([
     "background-tab-reconnect-live.spec.ts",
     "a hidden tab needs a browser Playwright did not launch",
   ],
+  [
+    "environment-open-requests-live.spec.ts",
+    "a slowed link the app judges by how long its own modules took; it routes its other contexts",
+  ],
 ]);
 
 /** Specs with cases that load modules through Chromium themselves, and how many. */

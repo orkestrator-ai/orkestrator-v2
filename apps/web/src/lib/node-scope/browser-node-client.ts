@@ -213,6 +213,7 @@ export function createBrowserNodeClient(options: BrowserNodeClientOptions): Brow
     },
     invoke: typedInvoke(invokeRaw),
     invokeRaw,
+    endReadJoining: () => created.endReadJoining?.(),
     listenRaw,
     listen: typedListen(listenRaw),
     eventStreamReady,

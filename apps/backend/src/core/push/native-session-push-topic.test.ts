@@ -4,7 +4,7 @@ import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-
 import {
   formatNativeSessionPushKey,
   PUSH_LIMITS,
-  type PushInlineTranscript,
+  type PushChangeData,
   type PushStamp,
   formatPushFrame,
 } from "@orkestrator/protocol/push-events";
@@ -766,18 +766,23 @@ describe("BackendPush end to end", () => {
 describe("inline transcript deltas", () => {
   function inlineHarness(text = "new text") {
     const clock = new ManualClock();
-    const state = { wants: true, token: 1, text, base: null as string | null };
+    const state = { wants: true, token: 1, state: 1, text, base: null as string | null };
     const reads: NativeSessionLiveRead[] = [];
-    const published: Array<PushInlineTranscript | undefined> = [];
+    const published: Array<PushChangeData | undefined> = [];
     const topic = new NativeSessionPushTopic({
       timers: clock,
       sessionExists: async () => true,
       wantsInline: () => state.wants,
       leanDelta: (delta) => ({ messageUpserts: delta.messageUpserts }),
-      publish: (_key, _stamp, _parts, transcript) => published.push(transcript),
+      leanState: (snapshot) =>
+        snapshot.status === "snapshot" ? { set: { title: state.text } } : undefined,
+      publish: (_key, _stamp, _parts, data) => published.push(data),
       readLiveUpdate: async (input) => {
         reads.push(input);
-        const update = liveUpdate({ transcript: state.token, state: 1, phase: "idle" }, input);
+        const update = liveUpdate(
+          { transcript: state.token, state: state.state, phase: "idle" },
+          input,
+        );
         if (!input.delta || !input.transcriptToken || update.transcript.status !== "snapshot")
           return update;
         return {
@@ -804,14 +809,17 @@ describe("inline transcript deltas", () => {
     const h = inlineHarness();
     h.topic.retain(PUSH_KEY);
     await h.clock.advanceAsync(0);
-    // The first answer has no base: a signal.
-    expect(h.published).toEqual([undefined]);
+    // The first answer has no base: only the views it names.
+    expect(h.published).toEqual([{ tokens: { transcript: "t1", state: "s1:idle" } }]);
     await h.move();
     expect(h.published[1]).toEqual({
-      base: "t1",
-      links: [
-        { token: "t2", delta: { messageUpserts: [{ text: "new text" }], freshness: "current" } },
-      ],
+      transcript: {
+        base: "t1",
+        links: [
+          { token: "t2", delta: { messageUpserts: [{ text: "new text" }], freshness: "current" } },
+        ],
+      },
+      tokens: { transcript: "t2" },
     });
     expect(h.topic.metrics()).toMatchObject({ inlineDeltas: 1, inlineOversize: 0 });
     h.topic.dispose();
@@ -837,8 +845,59 @@ describe("inline transcript deltas", () => {
     h.state.text = "small";
     h.state.base = "another-view";
     await h.move();
-    expect(h.published).toEqual([undefined, undefined, undefined]);
+    expect(h.published.slice(1)).toEqual([
+      { tokens: { transcript: "t2" } },
+      { tokens: { transcript: "t3" } },
+    ]);
     h.topic.dispose();
+  });
+
+  test("a state change is published with the fields that changed", async () => {
+    const h = inlineHarness();
+    h.topic.retain(PUSH_KEY);
+    await h.clock.advanceAsync(0);
+    h.state.state = 2;
+    await h.clock.advanceAsync(NATIVE_SESSION_OBSERVE_IDLE_MS);
+    expect(h.published[1]).toEqual({
+      state: {
+        base: "s1:idle",
+        links: [{ token: "s2:idle", delta: { set: { title: "new text" } } }],
+      },
+      tokens: { state: "s2:idle" },
+    });
+    // One over the bound is named, not carried.
+    h.state.text = "x".repeat(PUSH_LIMITS.maxInlineBytes);
+    h.state.state = 3;
+    await h.clock.advanceAsync(NATIVE_SESSION_OBSERVE_IDLE_MS);
+    expect(h.published[2]).toEqual({ tokens: { state: "s3:idle" } });
+    h.topic.dispose();
+  });
+
+  test("a new subscriber is told the views read so far, and nothing about ones it must read", async () => {
+    const h = inlineHarness();
+    h.topic.retain(PUSH_KEY);
+    // Nothing read yet: the first answer will be announced.
+    expect(await h.topic.resolve(PUSH_KEY)).toMatchObject({ status: "ok", tokens: {} });
+    await h.clock.advanceAsync(0);
+    expect(await h.topic.resolve(PUSH_KEY)).toMatchObject({
+      tokens: { transcript: "t1", state: "s1:idle" },
+    });
+    h.topic.dispose();
+
+    const clock = new ManualClock();
+    const gone = new NativeSessionPushTopic({
+      timers: clock,
+      sessionExists: async () => true,
+      publish: () => undefined,
+      readLiveUpdate: async (input) => ({
+        ...liveUpdate({ transcript: 1, state: 1, phase: "idle" }, input),
+        state: { viewVersion: 1, status: "unavailable", retryable: true },
+      }),
+    });
+    gone.retain(PUSH_KEY);
+    await clock.advanceAsync(0);
+    expect(await gone.resolve(PUSH_KEY)).not.toHaveProperty("tokens");
+    gone.dispose();
   });
 
   test("the operator's switch withdraws the offer and ignores a request for it", async () => {
@@ -853,7 +912,7 @@ describe("inline transcript deltas", () => {
         sessionExists: async () => true,
         nativeAgents: () => undefined,
       });
-      expect(push.versions).toEqual(inlineChanges ? [1, 2] : [1]);
+      expect(push.versions).toEqual(inlineChanges ? [1, 2, 3] : [1]);
       const streamId = push.openConnection("o", { write: () => 1, backpressured: () => false });
       await push.setSubscriptions("o", {
         streamId,

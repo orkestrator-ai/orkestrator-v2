@@ -7,7 +7,7 @@ import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { readCoordinatorFor } from "@/lib/read-coordinator";
-import { usePushSubscription } from "@/lib/push/push-subscriptions";
+import { usePushFirstRead, usePushSubscription } from "@/lib/push/push-subscriptions";
 import {
   PUSH_RECOVERY_POLL_MS,
   WORKFLOW_PUSH_TOPIC,
@@ -57,16 +57,15 @@ function useAutoPipelineSource(environmentId: string, tabId: string | null) {
    * recovery cadence; otherwise it keeps its old one.
    */
   const invalidateRef = useRef<() => void>(() => undefined);
-  const pushState = usePushSubscription(
-    scope,
-    WORKFLOW_PUSH_TOPIC,
-    formatWorkflowPushKey({
-      kind: "auto-pipeline",
-      id: formatAutoPipelinePushId({ environmentId }),
-    }),
-    tabId !== null,
-    () => invalidateRef.current(),
+  const pushKey = formatWorkflowPushKey({
+    kind: "auto-pipeline",
+    id: formatAutoPipelinePushId({ environmentId }),
+  });
+  const pushState = usePushSubscription(scope, WORKFLOW_PUSH_TOPIC, pushKey, tabId !== null, () =>
+    invalidateRef.current(),
   );
+  // One read covers the mount and the subscription's first answer.
+  const mayRead = usePushFirstRead(scope, WORKFLOW_PUSH_TOPIC, pushKey, tabId !== null);
   const pushHealthy = pushState === "healthy";
   // Keyed by tab so a read for the previous tab is never shown for this one.
   const [found, setFound] = useState<{
@@ -75,7 +74,7 @@ function useAutoPipelineSource(environmentId: string, tabId: string | null) {
   } | null>(null);
   const { invalidate } = useCoordinatedRead({
     key: { resource: "auto-pipeline-sources", target: environmentId, view: tabId ?? "" },
-    enabled: tabId !== null,
+    enabled: tabId !== null && mayRead,
     retainOnDispose: false,
     coordinator,
     demand: { intervalMs: pushHealthy ? PUSH_RECOVERY_POLL_MS : POLL_MS, priority: "auxiliary" },

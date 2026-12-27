@@ -177,6 +177,8 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     let readSucceeded = false;
     let locallyChanged = false;
     let transferred = false;
+    /** The backend answered that it holds no draft, and none was saved since. */
+    let absent = false;
     let applyingHydration = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const key = composeDraftKey(namespace, environmentId, sessionKey);
@@ -297,6 +299,9 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     const persist = (state: NativeComposeDraftState<TMention, TAttachment>): Promise<void> => {
       if (closeOwnsDraft() || (transferred && !locallyChanged)) return Promise.resolve();
       const draft = readDraft(state, sessionKey);
+      // Opening a tab with no draft has nothing to delete.
+      if (absent && isEmptyDraft(draft)) return Promise.resolve();
+      absent = false;
       // While the composer still holds the transferred text, the save keeps
       // the transfer's identity: another client resumes and adopts by it.
       const adopted = adoptedDraftTransfer(key, node);
@@ -445,6 +450,7 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
     const empty = () => isEmptyDraft(readDraft(store.getState(), sessionKey));
     const restore = (value: PersistedNativeComposeDraft) => {
       if (disposed || !empty()) return false;
+      absent = false;
       const state = store.getState();
       if (
         !value ||
@@ -576,6 +582,8 @@ export function useNativeComposeDraftPersistence<TMention, TAttachment>(
           );
         }
         readSucceeded = true;
+        // A transferred draft this composer may not adopt also reads as none.
+        absent = !primary && !disposed && !locallyChanged && empty();
         if (disposed || locallyChanged || !persisted) return;
         restore(persisted.value);
       })

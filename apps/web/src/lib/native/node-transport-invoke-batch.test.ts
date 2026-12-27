@@ -1,18 +1,21 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   MAX_INVOKE_BATCH_BODY_BYTES,
   MAX_INVOKE_BATCH_ENTRIES,
   MAX_INVOKE_BATCH_ENTRY_BYTES,
 } from "@orkestrator/protocol/invoke-batch";
+import { setDataSavingChosen } from "@/lib/link-quality";
 import { GatewayHttpError } from "./gateway-http-error";
 import {
+  BATCH_WINDOW_MS,
+  SLOW_LINK_BATCH_WINDOW_MS,
   createNodeTransport,
   type NodeTransport,
   type NodeTransportOptions,
 } from "./node-transport";
 
-// Network-bytes ticket 2037: reads issued in the same tick share one invoke
-// request once the hello advertises `invoke-batches`.
+// Network-bytes ticket 2037: reads issued together share one invoke request
+// once the hello advertises `invoke-batches`.
 
 const originalFetch = globalThis.fetch;
 const transports: NodeTransport[] = [];
@@ -90,7 +93,7 @@ function fakeGateway(
 
 const read = { batchable: true } as const;
 
-describe("same-tick read batches", () => {
+describe("read batches", () => {
   test("three reads issued together become one request with three answers", async () => {
     const bodies = fakeGateway();
     const node = transport({ baseUrl: A, credential: "token" });
@@ -110,6 +113,32 @@ describe("same-tick read batches", () => {
         ],
       },
     ]);
+  });
+
+  test("a slow link collects reads for longer, and never holds anything else", async () => {
+    const bodies = fakeGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const timers = spyOn(globalThis, "setTimeout");
+    const windowOf = async (slow: boolean) => {
+      setDataSavingChosen(slow);
+      timers.mockClear();
+      const answer = node.invoke("get_projects", {}, read);
+      const delays = timers.mock.calls.map(([, delay]) => delay);
+      const decided = node.invoke("respond_to_question", { slow });
+      // The answer to a question goes out while the read is still collecting.
+      await decided;
+      expect(bodies.at(-1)).toEqual({ command: "respond_to_question", args: { slow } });
+      await answer;
+      return delays;
+    };
+    try {
+      expect(await windowOf(false)).toEqual([BATCH_WINDOW_MS]);
+      expect(await windowOf(true)).toEqual([SLOW_LINK_BATCH_WINDOW_MS]);
+    } finally {
+      setDataSavingChosen(false);
+      timers.mockRestore();
+    }
   });
 
   test("the envelope travels with each entry", async () => {
@@ -331,5 +360,166 @@ describe("same-tick read batches", () => {
       expect(((outcome as PromiseRejectedResult).reason as GatewayHttpError).status).toBe(401);
     }
     expect(rejected).toHaveBeenCalled();
+  });
+});
+
+describe("small reads (ork-1175)", () => {
+  test("a version 1 backend gets them alone, a version 2 backend in the batch", async () => {
+    for (const [version, batched] of [
+      [1, ["get_projects", "get_config"]],
+      [2, ["get_projects", "get_config", "get_compose_draft"]],
+    ] as const) {
+      const bodies = fakeGateway({ capabilities: { "invoke-batches": version } });
+      const node = transport({ baseUrl: A, credential: "token" });
+      await node.hello();
+      await Promise.all([
+        node.invoke("get_projects", {}, read),
+        node.invoke("get_config", {}, read),
+        node.invoke("get_compose_draft", { draftKey: "k" }, read),
+      ]);
+      const batch = bodies.find((body) => body.batch)?.batch;
+      expect(batch?.map((entry) => entry.command)).toEqual([...batched]);
+      expect(bodies).toHaveLength(version === 1 ? 2 : 1);
+    }
+  });
+});
+
+describe("joined reads (ork-1175)", () => {
+  /** A gateway whose reads answer only when told to. */
+  function heldGateway(onStream?: (push: (frame: string) => void) => void) {
+    const held: Array<{ body: Body; answer: (value: unknown) => void; signal?: AbortSignal }> = [];
+    globalThis.fetch = mock((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/__orkestrator/hello")) {
+        return Promise.resolve(Response.json(HELLO));
+      }
+      if (onStream && new URL(String(input)).pathname.endsWith("/__orkestrator/events")) {
+        const stream = new ReadableStream<Uint8Array>({
+          start: (controller) =>
+            onStream((frame) => controller.enqueue(new TextEncoder().encode(frame))),
+        });
+        return Promise.resolve(new Response(stream));
+      }
+      const body = JSON.parse(String(init?.body)) as Body;
+      return new Promise<Response>((resolve, reject) => {
+        const signal = init?.signal ?? undefined;
+        signal?.addEventListener("abort", () => reject(signal.reason as Error));
+        held.push({ body, answer: (result) => resolve(Response.json({ result })), signal });
+      });
+    }) as unknown as typeof fetch;
+    return held;
+  }
+
+  /** Lets the batch window end and the request reach the fake gateway. */
+  async function sent(held: unknown[], count: number): Promise<void> {
+    for (let turn = 0; turn < 200 && held.length < count; turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    expect(held).toHaveLength(count);
+  }
+
+  test("identical reads issued together are one entry, and each caller owns its answer", async () => {
+    const bodies = fakeGateway({
+      answer: (entry) => ({ result: { command: entry.command } }),
+    });
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const [first, second] = await Promise.all([
+      node.invoke<{ command: string }>("get_config", {}, read),
+      node.invoke<{ command: string }>("get_config", {}, read),
+      node.invoke("get_projects", {}, read),
+    ]);
+    expect(bodies.map((body) => body.batch?.map((entry) => entry.command))).toEqual([
+      ["get_config", "get_projects"],
+    ]);
+    expect(first).toEqual({ command: "get_config" });
+    expect(second).toEqual(first);
+    expect(second).not.toBe(first);
+  });
+
+  test("a read joins an identical one already on its way", async () => {
+    const held = heldGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const first = node.invoke("get_config", {}, read);
+    await sent(held, 1);
+    const second = node.invoke("get_config", {}, read);
+    held[0]!.answer("shared");
+    expect(await Promise.all([first, second])).toEqual(["shared", "shared"]);
+    // Once answered, the next read is a new one.
+    void node.invoke("get_config", {}, read).catch(() => undefined);
+    await sent(held, 2);
+  });
+
+  test("a read after a finished command is sent again, not joined to an older one", async () => {
+    const held = heldGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const older = node.invoke("get_config", {}, read);
+    await sent(held, 1);
+    const write = node.invoke("update_config", { value: 2 });
+    await sent(held, 2);
+    held[1]!.answer("written");
+    await write;
+    const newer = node.invoke("get_config", {}, read);
+    await sent(held, 3);
+    held[0]!.answer("before");
+    held[2]!.answer("after");
+    expect(await Promise.all([older, newer])).toEqual(["before", "after"]);
+  });
+
+  test("a read made because of an event is sent again, not joined to an older one", async () => {
+    const streams: Array<(frame: string) => void> = [];
+    const held = heldGateway((push) => void streams.push(push));
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    let newer: Promise<unknown> | undefined;
+    node.listen("resource-changed", () => {
+      newer = node.invoke("get_config", {}, read);
+    });
+    for (let turn = 0; turn < 200 && streams.length === 0; turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+    const older = node.invoke("get_config", {}, read);
+    await sent(held, 1);
+    // The listener itself reads, so the fence has to come before it runs.
+    streams[0]!(`id: 1\ndata: ${JSON.stringify({ event: "resource-changed", payload: {} })}\n\n`);
+    await sent(held, 2);
+    held[0]!.answer("before");
+    held[1]!.answer("after");
+    expect(await Promise.all([older, newer])).toEqual(["before", "after"]);
+  });
+
+  test("a change heard on another node's stream ends joining too", async () => {
+    const held = heldGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const older = node.invoke("get_config", {}, read);
+    await sent(held, 1);
+    node.endReadJoining();
+    const newer = node.invoke("get_config", {}, read);
+    await sent(held, 2);
+    held[0]!.answer("before");
+    held[1]!.answer("after");
+    expect(await Promise.all([older, newer])).toEqual(["before", "after"]);
+  });
+
+  test("one caller leaving keeps the read; the last one leaving cancels it", async () => {
+    const held = heldGateway();
+    const node = transport({ baseUrl: A, credential: "token" });
+    await node.hello();
+    const leaving = new AbortController();
+    const staying = new AbortController();
+    const first = node.invoke("get_config", {}, { ...read, signal: leaving.signal });
+    const second = node.invoke("get_config", {}, { ...read, signal: staying.signal });
+    await sent(held, 1);
+    leaving.abort();
+    await expect(first).rejects.toBeDefined();
+    expect(held[0]!.signal?.aborted).toBe(false);
+    staying.abort();
+    await expect(second).rejects.toBeDefined();
+    expect(held[0]!.signal?.aborted).toBe(true);
+    // An abandoned read is not joined.
+    void node.invoke("get_config", {}, read).catch(() => undefined);
+    await sent(held, 2);
   });
 });

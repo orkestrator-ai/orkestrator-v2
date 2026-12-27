@@ -49,8 +49,13 @@ cadences in [recurring-work.md](../architecture/recurring-work.md).
   reconnect are never slowed, so approvals and completions keep
   recurring-work's 2 s and 3 s budgets. Measured live on 2026-11-11: 40 % fewer
   bytes on a running turn and 75 % fewer Files panel reads, with approvals and
-  completions as fast as without it. It is kept as it is; widening it waits on
-  a remote measurement that shows a need.
+  completions as fast as without it. Since 2026-12-27 it also turns on
+  everything the app does by itself on a slow link
+  ([below](#slow-link-behaviour)). It does not slow streaming text: with the
+  changes in the event stream there is no read left to slow (network-bytes
+  3004, dropped).
+- **A slow link is noticed and adapted to** (2026-12-27, ork-1175): see
+  [Slow-link behaviour](#slow-link-behaviour).
 - Benefit is always shown in encoded or framed bytes, never inferred from
   serialised size, and one client's preference never changes a shared
   backend's cadence for other clients.
@@ -61,6 +66,44 @@ a second machine with a real browser, exact terminal recovery after
 backpressure and a reconnect over that real link, and a real device's screen
 lock and resume with data saving on.
 
+## Slow-link behaviour
+
+`apps/web/src/lib/link-quality.ts` decides whether this window's own
+connection is slow, and why. In order: the data saving setting is on; the iOS
+app reports a cellular, hotspot or Low Data Mode path
+(`window.__orkestratorReducedDataUse`); the browser reports a slow or
+data-saving connection (`navigator.connection`, which Safari does not have);
+or it was measured.
+
+**Measured** means from the browser's own timings of requests the app makes
+anyway (invokes and static files; never the event stream). It sends nothing.
+
+| | Slow at | Fast again at |
+| --- | --- | --- |
+| Round trip | the best of the last 8 requests is 300 ms or more | the middle one is 150 ms or less |
+| Throughput | the best of the last 4 downloads over 48 KiB is 700 kbit/s or less | the middle one is 1.5 Mbit/s or more |
+
+The best measurement is used for "slow" because a busy backend only ever adds
+time. Overlapping downloads count as one. The first judgement is made at once,
+so it is there before idle preloads start; a later change needs every
+measurement to agree for 5 s and 15 s to have passed since the last change, so a
+brief spell around a threshold changes nothing. A new network (`online`, or a
+browser `change` that names another `type`) is judged by its own requests. A
+`change` with the same type is only a new estimate and keeps the measurements.
+
+On a slow link the window:
+
+- fetches no code ahead of use, and no pane layouts of other environments;
+- shows a reduced copy of a Markdown image in a message until it is opened
+  (attached and viewed images already did);
+- reads discovery after the conversation and its state instead of beside them;
+- collects small reads for 25 ms instead of 8 ms before sending them.
+
+It never delays an approval, a question, a completion, an error or streaming
+text, and nothing is sent to a backend, so another client's cadence cannot
+change. Settings > General > Data saving says while it adapts, and why; the
+switch wins over the measurement. Nothing about it is logged.
+
 ## Harnesses
 
 | Harness | What it measures |
@@ -70,6 +113,7 @@ lock and resume with data saving on.
 | `e2e/agent-testing/remote-bandwidth-qualification.ts` | The spec's arithmetic (completion from the model's last delta, last stream byte) and its pass rule: expected sample counts, finished and settled terminal bursts, p95 budgets. |
 | `apps/backend/scripts/remote-bandwidth-baseline.ts` | The real gateway in process against synthetic workloads (temporary data directory, ephemeral port, random token never printed): aggregate bytes, latency, CPU, heap and gauges, with one slow client that never reads. `--rate-kbps`/`--latency-ms` put each client behind a userspace limiter. |
 | `apps/backend/scripts/push-wire.ts` | Bytes at the client's sockets per streamed transcript update, for a viewer that is told to read and for one that takes the change in its push frame. In process, with a fake bridge. Results: [push-events.md](../architecture/push-events.md#bytes-per-streamed-update). |
+| `e2e/agent-testing/environment-open-requests-live.spec.ts` | Requests and bytes of a cold visit to an environment with one agent tab, with the same question asked twice shown as such, and a fast and a slowed link side by side. How to run it: [agent-testing.md](agent-testing.md#requests-to-open-an-environment-loopback-model). Results: [below](#opening-an-environment-2026-12-27). |
 | `apps/backend/scripts/sse-route-probe.ts` | Whether a route holds or re-encodes a gzip event stream (timestamped ticks, client against gateway bytes). |
 | `e2e/SseGzipStreaming.spec.ts`, `apps/backend/tests/gateway-sse-gzip-routes.test.ts` | Incremental gzip SSE directly, through HTTP/1.1 and HTTP/2 test proxies, and in Chromium, Firefox and WebKit. |
 | `e2e/DataSavingGateway.spec.ts` | Two isolated browser clients with different data-saving preferences against a disposable gateway: reload, hidden and resume, a dropped stream, response bytes and approval and completion latency. |
@@ -78,6 +122,44 @@ lock and resume with data saving on.
 
 All figures below were taken on hosts busy with other builds; CPU and latency
 are noisy, bytes are not.
+
+### Opening an environment, 2026-12-27
+
+A new browser signs in on the project screen, waits for quiet, opens an
+environment with one finished Claude tab and waits for quiet again. Both
+columns are commit `c3840a06e`, without and with ork-1175, on beelink, with a
+production renderer, a loopback model and three environments in the profile
+(`environment-open-requests-live.spec.ts`, three visits each; bytes include
+HTTP headers).
+
+| Phase | | Before | After |
+| --- | --- | --- | --- |
+| Opening the environment | Requests | 33, 33, 33 | 14, 13, 13 |
+| | Commands inside them | 33 | 28 |
+| | Bytes up | 24,130 | 12,284–12,789 |
+| | Bytes down | 26,249 | 19,338–20,925 |
+| Starting the app | Requests | 68, 68, 68 | 48, 46, 46 |
+| | Commands inside them | 68 | 68–70 |
+| | Bytes up | 41,214 | 30,176–31,528 |
+| | Bytes down | 37,308–37,309 | 29,128–31,209 |
+
+Five commands of an opening were true repeats: a second transcript and state
+read and a second discovery read (both caused by the push subscription's own
+first answer), a second list of published items (asked once before and once
+after the node's identity was known), a second "To pipeline" offer, and the
+deletion of a draft that never existed. The rest of the saving is small reads
+sharing a request, so the backend's work falls less than the request count.
+
+These runs still sent `list_human_prompts` in a batch. It has gone alone since
+the review of the change, so an opening that asks for it sends about one request
+more than the table shows; that was not measured again.
+
+On one link of each kind, in the same run: an idle window had fetched 58 script
+files on the fast link and 21 on the slowed one (400 ms, 1.6 Mbit/s), the
+slowed one said it was adapting because of the round trip, and a finished turn
+showed 186 ms after the model's last byte on the fast link and 812 ms on the
+slow one, which is the link's own delay (about one and a half of its round trips)
+on top. One sample each.
 
 ### Live single-host matrix, 2026-11-11
 

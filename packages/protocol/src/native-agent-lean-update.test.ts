@@ -12,6 +12,7 @@ import {
   expandNativeAgentLeanStatePart,
   expandNativeAgentLeanTranscriptDelta,
   expandNativeAgentLeanTranscriptPart,
+  expandPushedStateDelta,
   expandPushedTranscriptDelta,
   isNativeAgentLeanLiveUpdate,
   leanNativeAgentLiveUpdate,
@@ -424,6 +425,24 @@ describe("lean state deltas (2010)", () => {
     expect(live({ ...delta, set: { identity } })).toBe(false);
     expect(live({ ...delta, unset: ["identity"] })).toBe(false);
     expect(live({ ...delta, set: [] })).toBe(false);
+  });
+
+  test("a state delta from a push frame rebuilds the view, or is refused", () => {
+    const base = stateView();
+    const next = stateView({ contextUsage: { usedTokens: 1 }, title: undefined });
+    const delta = leanNativeAgentStateDelta(base, next)!;
+    expect(expandPushedStateDelta(base, "s1", { token: "s2", delta })).toEqual(
+      JSON.parse(JSON.stringify(next)),
+    );
+    for (const bad of [
+      null,
+      {},
+      { set: [] },
+      { set: { identity: next.identity } },
+      { set: { turn: "running" } },
+      { set: {}, unset: ["identity"] },
+    ])
+      expect(expandPushedStateDelta(base, "s1", { token: "s2", delta: bad })).toBeNull();
   });
 });
 

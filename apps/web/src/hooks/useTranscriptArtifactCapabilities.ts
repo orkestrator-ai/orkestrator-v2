@@ -48,6 +48,11 @@ class TranscriptCapabilities {
 
   constructor(readonly scope: NodeScope) {}
 
+  /** Neither known nor failed yet: the first answer is still to come. */
+  get pending(): boolean {
+    return !this.disposed && this.snapshot === null && this.failedAt === 0;
+  }
+
   /** The scope ended: stop the retry and answer nothing more. */
   dispose(): void {
     this.disposed = true;
@@ -259,6 +264,33 @@ export function useTranscriptArtifactCapabilities(): TranscriptArtifactCapabilit
     capabilities.load();
   }, [capabilities]);
   return value;
+}
+
+/**
+ * Whether this node's identity is still being read, so a scope with no
+ * `backendId` is about to get one. False once the read answered or failed (a
+ * node without artifact support never answers with an identity), and while
+ * `needed` is false, which starts no read.
+ */
+export function useTranscriptIdentityPending(needed: boolean): boolean {
+  const { scope } = useScopesWithCommandFallback();
+  const capabilities = scopeCapabilities(scope);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      capabilities.listeners.add(listener);
+      return () => {
+        capabilities.listeners.delete(listener);
+        if (capabilities.listeners.size === 0) capabilities.cancelRetry();
+      };
+    },
+    [capabilities],
+  );
+  const read = useCallback(() => needed && capabilities.pending, [capabilities, needed]);
+  const pending = useSyncExternalStore(subscribe, read, read);
+  useEffect(() => {
+    if (needed) capabilities.load();
+  }, [capabilities, needed]);
+  return pending;
 }
 
 export function useRichTranscriptScopeValue(

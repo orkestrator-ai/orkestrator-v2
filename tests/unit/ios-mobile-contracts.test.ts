@@ -261,7 +261,7 @@ describe("iOS UI and WebKit security contracts", () => {
     const flag = "window.__orkestratorReducedDataUse";
     const view = read("apps/ios/OrkestratorMobile/Views/RemoteWebView.swift");
     expect(view).toContain(`"${flag} = \\(isLimited);"`);
-    expect(read("apps/web/src/lib/idle-preload.ts")).toContain(`${flag} === true`);
+    expect(read("apps/web/src/lib/link-quality.ts")).toContain(`${flag} === true`);
   });
 
   test("WebKit bridge is origin-scoped and torn down authoritatively", () => {

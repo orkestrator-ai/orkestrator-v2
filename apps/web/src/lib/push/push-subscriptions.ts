@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   PushSubscriptionClient,
   type PushClientTimers,
@@ -73,10 +73,15 @@ export function pushRouteFor(scope: NodeScope): { stream: NodeScope; nodeId?: st
   return { stream: command, nodeId: scope.nodeId };
 }
 
-/** Test seam: the timers clients attached from now on use (a `ManualClock`). */
+const runtimeTimers: PushClientTimers = {
+  setTimeout: (callback, ms) => setTimeout(callback, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+/** Test seam: the timers later clients and first-read waits use (a `ManualClock`). */
 let clientTimers: PushClientTimers | undefined;
 
-/** Tests: drive every client attached afterwards on `timers`; `undefined` restores the runtime's. */
+/** Tests: drive later clients and first-read waits on `timers`; `undefined` restores the runtime's. */
 export function setPushClientTimersForTests(timers: PushClientTimers | undefined): void {
   clientTimers = timers;
 }
@@ -94,6 +99,9 @@ function attach(scope: NodeScope, slot: PushSlot): PushSubscriptionClient {
       ? {}
       : {
           nodeId: route.nodeId,
+          // This node's changes come on the command node's stream, so its own
+          // transport has not heard of them: end its joined reads here.
+          beforeChange: () => scope.client.endReadJoining?.(),
           nextSetRevision: (previous: number) => {
             owner.relayedRevision = Math.max(previous, owner.relayedRevision) + 1;
             return owner.relayedRevision;
@@ -158,6 +166,12 @@ export function resetPushSubscriptionsForTests(scope: NodeScope = appCommandScop
 
 const noop = () => undefined;
 type SubscriptionState = "healthy" | "recovering" | "polling";
+
+/** A client attached on first use learns of a stream already open within this. */
+export const PUSH_STREAM_KNOWN_WAIT_MS = 50;
+/** The longest a view waits for its subscription before it reads anyway. */
+export const PUSH_FIRST_READ_WAIT_MS = 1_500;
+
 const polling = (): SubscriptionState => "polling";
 
 /**
@@ -200,4 +214,44 @@ export function usePushSubscription(
     return client?.state() === "recovering" ? "recovering" : "polling";
   }, [enabled, key, scope, topic]);
   return useSyncExternalStore(subscribe, state, polling);
+}
+
+/**
+ * Whether a view that reads once its subscription is answered may read now.
+ * The first answer is itself a reason to read, so a view that also reads on
+ * mount reads twice. True after a moment when no stream that offers push is
+ * up, and after {@link PUSH_FIRST_READ_WAIT_MS} whatever happened.
+ */
+export function usePushFirstRead(
+  scope: NodeScope,
+  topic: string,
+  key: string,
+  enabled: boolean,
+): boolean {
+  // One subscription's wait: another scope, key or enable starts a new one.
+  const wait = useMemo(
+    () => (enabled ? { scope, topic, key } : null),
+    [enabled, key, scope, topic],
+  );
+  const [readyFor, setReadyFor] = useState<object | null>(null);
+  useEffect(() => {
+    if (!wait) return;
+    const client = pushClientFor(wait.scope);
+    const check = () => {
+      if (!client.isAnswerPending(wait.topic, wait.key)) setReadyFor(wait);
+    };
+    // Told of the stream before the client has taken it up: not an answer yet.
+    const stop = client.onHealthChange(() => {
+      if (client.state() !== "connecting") check();
+    });
+    const timers = clientTimers ?? runtimeTimers;
+    const timer = timers.setTimeout(() => setReadyFor(wait), PUSH_FIRST_READ_WAIT_MS);
+    const first = timers.setTimeout(check, PUSH_STREAM_KNOWN_WAIT_MS);
+    return () => {
+      stop();
+      timers.clearTimeout(first);
+      timers.clearTimeout(timer);
+    };
+  }, [wait]);
+  return wait !== null && readyFor === wait;
 }

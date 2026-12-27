@@ -634,4 +634,62 @@ describe("inline transcripts", () => {
     stopPlain();
     h.client.dispose();
   });
+
+  test("a newer backend is asked for state too, and its data and tokens reach the view", async () => {
+    const h = harness();
+    h.client.subscribe(TOPIC, "k1", (change) => h.changes.push(change), { inline: true });
+    h.client.streamConnected({ versions: [1, 2, 3], streamId: STREAM_A });
+    await h.tick();
+    const call = h.calls.at(-1)!;
+    const key = { topic: TOPIC, key: "k1" };
+    expect(call.args.subscriptions).toEqual([{ ...key, inline: true, inlineState: true }]);
+    const tokens = { transcript: "t1", state: "s1" };
+    call.resolve({
+      status: "applied",
+      setRevision: call.args.setRevision,
+      seqBase: 0,
+      subscriptions: [{ ...key, status: "ok", generation: "g1", revision: 1, tokens }],
+    });
+    await flushMicrotasks();
+    const state = { base: "s1", links: [{ token: "s2", delta: { set: { title: "x" } } }] };
+    h.client.accept(PUSH_CHANGED_EVENT, {
+      seq: 1,
+      changes: [
+        {
+          ...key,
+          generation: "g1",
+          revision: 2,
+          parts: ["transcript", "state"],
+          state,
+          tokens: { transcript: "t2" },
+        },
+      ],
+    });
+    expect(h.changes).toEqual([
+      { ...key, parts: null, reason: "subscribed", tokens },
+      {
+        ...key,
+        parts: ["transcript", "state"],
+        reason: "frame",
+        state,
+        tokens: { transcript: "t2" },
+      },
+    ]);
+  });
+});
+
+test("a key's first answer is pending only over a connected stream", async () => {
+  const h = harness();
+  h.listen("k1");
+  expect(h.client.isAnswerPending(TOPIC, "k1")).toBe(false);
+  h.client.streamConnected(OFFER);
+  expect(h.client.isAnswerPending(TOPIC, "k1")).toBe(true);
+  await h.tick();
+  await h.applyLast({ k1: { generation: "g1", revision: 1 } });
+  expect(h.client.isAnswerPending(TOPIC, "k1")).toBe(false);
+  // A key added to a live stream waits for the set that carries it.
+  h.listen("k2");
+  expect(h.client.isAnswerPending(TOPIC, "k2")).toBe(true);
+  h.client.setPaused(true);
+  expect(h.client.isAnswerPending(TOPIC, "k2")).toBe(false);
 });

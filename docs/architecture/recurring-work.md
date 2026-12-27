@@ -225,6 +225,9 @@ Variants today: C01 running/blocked/cancelling/recovering 1 s; C02 quiet
 backoff through 10, 15 and 30 s on a watched worktree, 10 s otherwise; C05
 quiet backoff through 8, 15 and 30 s. These are trial values, measured live in
 [remote-bandwidth.md](../development/remote-bandwidth.md#data-saving-in-real-browsers-2026-11-11).
+A slow link that the app notices by itself changes none of these cadences; what
+it does change is in
+[Slow-link behaviour](../development/remote-bandwidth.md#slow-link-behaviour).
 
 ### Rollback switches
 

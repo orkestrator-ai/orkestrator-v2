@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   PUSH_CHANGED_EVENT,
+  PUSH_COALESCE_MS,
   PUSH_KEY_THROTTLE_MS,
   formatPushFrame,
   PUSH_RESYNC_EVENT,
@@ -578,9 +579,12 @@ describe("PushHub budgets", () => {
 
 describe("PushHub inline transcripts", () => {
   const stamp = (revision: number) => ({ generation: "g", revision });
-  const inline = (base: string, token: string, size = 10) => ({
+  const chain = (base: string, token: string, size = 10) => ({
     base,
     links: [{ token, delta: { title: "x".repeat(size) } }],
+  });
+  const inline = (base: string, token: string, size = 10) => ({
+    transcript: chain(base, token, size),
   });
   async function subscribed(limits?: PushHubOptions["limits"]) {
     const h = harness({ limits });
@@ -734,5 +738,98 @@ describe("PushHub inline transcripts", () => {
     h.clock.advance(1_000);
     expect(h.hub.metrics()).toMatchObject({ backpressureHolds: 2, inlineDropped: 1 });
     expect(h.tokens(h.viewer.written)).toEqual([null]);
+  });
+
+  /** A viewer of `k1` that also takes state deltas and view tokens (push version 3). */
+  async function stateViewer(limits?: PushHubOptions["limits"]) {
+    const h = await subscribed(limits);
+    const full = h.open();
+    await h.hub.setSubscriptions("owner", {
+      streamId: full.streamId,
+      setRevision: 1,
+      subscriptions: [{ topic: TOPIC, key: "k1", inline: true, inlineState: true }],
+    });
+    return { ...h, full };
+  }
+
+  test("state deltas and view tokens go only to a subscription that asked for them", async () => {
+    const h = await stateViewer();
+    h.hub.publish(TOPIC, "k1", stamp(1), ["transcript", "state"], {
+      ...inline("a", "b"),
+      state: chain("s", "t"),
+      tokens: { transcript: "b", state: "t" },
+    });
+    await h.clock.advance(PUSH_COALESCE_MS);
+    const [change] = h.changes(h.full.written);
+    expect(change).toMatchObject({ transcript: chain("a", "b"), state: chain("s", "t") });
+    // A view that came with its data needs no token beside it.
+    expect(change!.tokens).toBeUndefined();
+    const [older] = h.changes(h.viewer.written);
+    expect(older!.transcript).toEqual(chain("a", "b"));
+    expect(older).not.toHaveProperty("state");
+    expect(older).not.toHaveProperty("tokens");
+    expect(h.hub.metrics().pendingBytes).toBe(0);
+  });
+
+  test("a view whose chain broke goes out with its newest token alone", async () => {
+    const h = await stateViewer();
+    h.hub.publish(TOPIC, "k1", stamp(1), ["state"], {
+      state: chain("s", "t"),
+      tokens: { state: "t" },
+    });
+    h.hub.publish(TOPIC, "k1", stamp(2), ["state"], { tokens: { state: "u" } });
+    h.hub.publish(TOPIC, "k1", stamp(3), ["transcript"], {
+      ...inline("a", "b"),
+      tokens: { transcript: "b" },
+    });
+    await h.clock.advance(PUSH_COALESCE_MS);
+    const [change] = h.changes(h.full.written);
+    expect(change).toMatchObject({ revision: 3, transcript: chain("a", "b") });
+    expect(change).not.toHaveProperty("state");
+    expect(change!.tokens).toEqual({ state: "u" });
+    // A move the owner cannot name leaves no token to compare.
+    h.hub.publish(TOPIC, "k1", stamp(4), ["state"], { tokens: { state: "v" } });
+    h.hub.publish(TOPIC, "k1", stamp(5), ["state"]);
+    await h.clock.advance(PUSH_KEY_THROTTLE_MS);
+    expect(h.changes(h.full.written).at(-1)).not.toHaveProperty("tokens");
+    expect(h.hub.metrics().pendingBytes).toBe(0);
+  });
+
+  test("a frame that cannot hold both views' data drops the transcript's first", async () => {
+    const h = await stateViewer({ maxFrameBytes: 700 });
+    h.hub.publish(TOPIC, "k1", stamp(1), ["transcript", "state"], {
+      ...inline("a", "b", 400),
+      state: chain("s", "t", 200),
+      tokens: { transcript: "b", state: "t" },
+    });
+    await h.clock.advance(PUSH_COALESCE_MS);
+    const [change] = h.changes(h.full.written);
+    expect(change!.state).toEqual(chain("s", "t", 200));
+    expect(change).not.toHaveProperty("transcript");
+    expect(change!.tokens).toEqual({ transcript: "b" });
+    expect(h.hub.metrics()).toMatchObject({ pendingBytes: 0, pendingEntries: 0 });
+  });
+
+  test("a new subscription is told which views it starts from, only when it takes them", async () => {
+    const h = harness();
+    const answer = { status: "ok", generation: "g", revision: 2 } as const;
+    h.topic.answers.set("k1", { ...answer, tokens: { transcript: "t", state: "s" } });
+    for (const [inlineState, tokens] of [
+      [true, { transcript: "t", state: "s" }],
+      [false, undefined],
+    ] as const) {
+      const result = await h.hub.setSubscriptions("owner", {
+        streamId: h.open().streamId,
+        setRevision: 1,
+        subscriptions: [{ topic: TOPIC, key: "k1", inline: true, inlineState }],
+      });
+      if (result.status !== "applied") throw new Error(result.status);
+      expect(result.subscriptions[0]).toEqual({
+        topic: TOPIC,
+        key: "k1",
+        ...answer,
+        ...(tokens ? { tokens } : {}),
+      });
+    }
   });
 });

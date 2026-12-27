@@ -70,8 +70,9 @@ bar with drag and drop, and the setup log overlays.
 
 - **A narrow window** fetches it when an environment or project is selected,
   when the tools open, or while idle. It skips the idle fetch on a limited
-  connection (`prefersReducedDataUse`; the iOS app reports cellular, hotspot
-  and Low Data Mode). Until it arrives the tools show placeholders; a failed
+  connection (`prefersReducedDataUse`: a measured slow link, or the iOS app
+  reporting cellular, hotspot or Low Data Mode;
+  [Slow-link behaviour](../development/remote-bandwidth.md#slow-link-behaviour)). Until it arrives the tools show placeholders; a failed
   download shows the usual reload notice (`LazyWorkspaceShell.ts`).
 - **A wide window** preloads it with the renderer. Its `modulepreload` links
   carry the media query `not all and (max-width: 767px)`, and

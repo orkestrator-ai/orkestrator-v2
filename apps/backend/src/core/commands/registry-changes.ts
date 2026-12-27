@@ -98,7 +98,10 @@ export function registerChangeCommands(registerCommand: CommandRegistrar): void 
   register(getDiffReviewCommand, async (args, ctx) => getReviewIfChanged(ctx, args));
   register(updateDiffReviewCommand, async (args, ctx) => updateReview(ctx, args));
   register(sendDiffReviewCommand, async (args, ctx) => sendReview(ctx, args));
-  register(changesGetViewCommand, async (args, context): Promise<ChangeViewResult> => {
+  register(changesGetViewCommand, async (args, context, invocation): Promise<ChangeViewResult> => {
+    // A caller that went away (a batch that handed this read back) needs no
+    // further step. A scan already running is shared, so it is left to finish.
+    const signal = invocation?.signal;
     const resourceKey = text(args.resourceKey, "resourceKey", 1_024);
     const parts = parseChangeResourceKey(resourceKey);
     if (
@@ -108,9 +111,11 @@ export function registerChangeCommands(registerCommand: CommandRegistrar): void 
       // Arm the environment's scan owner on first demand. A full reconcile
       // reloads every environment, so an already-tracked read skips it.
       await context.runtime.diffStats.sync(context);
+      signal?.throwIfAborted();
     }
     // Git source-control scopes are computed on first demand.
     await tracking(context).ensureResource(resourceKey);
+    signal?.throwIfAborted();
     return tracking(context).getView({
       resourceKey,
       knownGeneration: optionalText(args.knownGeneration, "knownGeneration", 128),

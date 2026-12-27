@@ -97,3 +97,16 @@ test("reads the offer on a frame and polls at the recovery cadence while healthy
   await waitFor(() => expect(interval()).toBe(2000));
   await waitFor(() => expect(reads()).toBeGreaterThan(dropped));
 });
+
+test("over an open stream the mount and the subscription's answer cost one read", async () => {
+  const { node, view, reads } = setup();
+  // The button is the first to subscribe, so its client hears of the open
+  // stream only after the mount.
+  await connectPush(node, view.scope, "workflow", KEY);
+  expect(await screen.findByRole("button", { name: "To pipeline" })).toBeTruthy();
+  expect(subscribedPushKeys(node)).toEqual([`workflow ${KEY}`]);
+  expect(reads()).toBe(1);
+  // It still reads on the next frame.
+  await emitPushChange(node, 1, "workflow", KEY, ["progress"]);
+  await waitFor(() => expect(reads()).toBe(2));
+});

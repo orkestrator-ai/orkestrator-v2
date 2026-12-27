@@ -2,7 +2,7 @@
 
 This board turns [`docs/reports/2026-12-11-network-bytes-review.md`](../../docs/reports/2026-12-11-network-bytes-review.md) into tickets. The report holds the analysis, the sizes and the evidence for each finding. Each file here is one change: its goal, the finding it covers, a checklist, tests, the invariants it must keep, its decisions and a record of the work.
 
-- **Status:** in progress. Written 2026-12-11. On 2026-12-12 batches 7 and 8 (without 2037) set five tickets `done` and three `blocked` on the user's decision (3001, 3002, 3011). On 2026-12-22 the user approved 3001 and 3002, which are now `in-progress`; every other ticket is not started. On 2026-12-26 batch 12 built 3005, which stays `in-progress` for one criterion: an app ended within a second or two of loading its files requests them again.
+- **Status:** in progress. Written 2026-12-11. On 2026-12-12 batches 7 and 8 (without 2037) set five tickets `done` and three `blocked` on the user's decision (3001, 3002, 3011). On 2026-12-22 the user approved 3001 and 3002, which are now `in-progress`; every other ticket is not started. On 2026-12-26 batch 12 built 3005, which stays `in-progress` for one criterion: an app ended within a second or two of loading its files requests them again. On 2026-12-27 3004 was dropped: streamed text travels in the event stream, so there is no read to slow.
 - **Written against:** `main` at `69d101351`. File and line citations are the report's. Findings marked *reported* were read by one sub-review only, so every ticket's first box is to re-open its sites.
 - **Ticket count:** 63 tickets in 3 phases. Each of the report's 63 findings has a ticket: see [Finding to ticket](#finding-to-ticket). Two pairs of findings share a ticket because they are one change (T-4 with W-5 in [2006](2006-lean-live-update-envelope.md), W-4 with T-9 in [2017](2017-compressed-or-binary-request-bodies.md)), and two findings are split because half is plain and half is not (F-2 into [1002](1002-node-summary-rows-without-opening-prompts.md) and [2003](2003-conditional-node-summaries.md), M-2 into [1007](1007-lean-tool-schemas.md) and [3008](3008-deferred-tool-groups-for-up-front-providers.md)). The hosted landing page note is A-9 ([2025](2025-hosted-landing-page-assets.md)).
 - **No saving is promised.** Sizes are the report's and carry its labels (*measured*, *computed*, *estimate*). Nothing was measured between two real machines.
@@ -149,7 +149,7 @@ The gateway already records per-command request and response bytes in `/__orkest
 | 3001 | [Terminal WebSocket: compress messages for leaf terminals](3001-terminal-websocket-compression.md) | in-progress | — | W-1 | L | gateway transport and compression |
 | 3002 | [Federation: stop treating a tailnet leaf as a LAN for compression](3002-tailnet-leaf-hop-compression.md) | in-progress | — | F-1 | L | gateway transport and compression |
 | 3003 | [Gateway: the busiest streams get the compressors](3003-streaming-compressor-pool.md) | done | — | W-2 | M | gateway transport and compression |
-| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | blocked | — | P-3 | S | transcript and session reads |
+| 3004 | [Data saving: floor transcript-only reads at one a second](3004-push-read-floor-under-data-saving.md) | dropped | — | P-3 | S | transcript and session reads |
 | 3005 | [iOS: keep static assets between launches](3005-ios-persistent-asset-cache.md) | in-progress | — | A-1 | M | iOS asset cache |
 | 3006 | [Renderer: a release does not rename chunks whose bytes did not change](3006-stable-chunk-names-across-releases.md) | done | — | R-2 | M | renderer build |
 | 3007 | [Coordinator: fixed rules go out once, not in every turn's message](3007-coordinator-rules-sent-once.md) | done | — | M-1 | L | model requests |
@@ -235,7 +235,6 @@ These can be prepared by an agent, but a step in each is the user's.
 
 | Ticket | What the user decides or approves |
 | --- | --- |
-| [3004](3004-push-read-floor-under-data-saving.md) | Whether the data saving preference should slow streaming text to one read a second. |
 | [3011](3011-macos-preview-port-reuse.md) | Reusing a preview origin on macOS, which keeps the previewed site's storage between opens. |
 | [3012](3012-monaco-typescript-worker-on-demand.md) | Whether the file editor needs TypeScript completions. |
 | [3007](3007-coordinator-rules-sent-once.md) | A run of the live coordinator suite, which makes paid provider calls. |
@@ -253,8 +252,7 @@ Two real machines are needed to confirm [3001](3001-terminal-websocket-compressi
 | --- | --- |
 | [3001](3001-terminal-websocket-compression.md) | No `permessage-deflate` for the terminal WebSocket "while it is opt-in" ([remote-bandwidth.md](../../docs/development/remote-bandwidth.md)). |
 | [3002](3002-tailnet-leaf-hop-compression.md) | The relay asks a LAN or tailnet leaf for `identity` ([remote-gateway.md](../../docs/architecture/remote-gateway.md#compression-and-terminal-transport)). |
-| [3004](3004-push-read-floor-under-data-saving.md) | Push frames are change signals and a viewer reads up to once per frame; data saving "is kept as it is" ([push-events.md](../../docs/architecture/push-events.md)). |
-| [2006](2006-lean-live-update-envelope.md) | The same push design, for the shape of a live-update answer. |
+| [2006](2006-lean-live-update-envelope.md) | Push frames were change signals and a viewer read once per frame ([push-events.md](../../docs/architecture/push-events.md)); this is the shape of that read's answer. |
 | [3005](3005-ios-persistent-asset-cache.md) | The iOS web session was ephemeral. The user approved keeping the app's own static files, and nothing else, on 2026-12-24 ([apps/ios/README.md](../../apps/ios/README.md#what-stays-on-the-device)). |
 | [2021](2021-settings-page-split-by-section.md) | Settings is preloaded because its shortcuts give no warning (`startup-preloads.ts`). The ticket keeps a preload. |
 | [2024](2024-cli-transcript-follow-after-cursor.md) | CLI follow polling is within budget, so no push follow ([public-cli.md](../../docs/architecture/public-cli.md)). The ticket keeps polling. |

@@ -28,6 +28,7 @@ import {
   type PushSetSubscriptionsResult,
 } from "@orkestrator/protocol/push-events";
 import { PUSH_INLINE_ALIGN_MS } from "@orkestrator/protocol/push-inline-transcript";
+import { setDataSavingChosen } from "@/lib/link-quality";
 import { NATIVE_AGENT_ACTIVITY_EVENT } from "@orkestrator/protocol/native-agent-observation";
 import * as realBackend from "@/lib/backend";
 import * as events from "@/lib/native/events";
@@ -784,5 +785,175 @@ describe("transcript deltas in push frames", () => {
     );
     expect(shown()).toEqual(["hello4"]);
     expect(transcriptReads).toBe(readsBefore + 1);
+  });
+});
+
+describe("state changes carried by the push", () => {
+  /** A backend that names the views a subscription starts from. */
+  function namesViews(tokens: Record<string, string>): void {
+    setPushSubscriptionsMock.mockImplementationOnce(async (args) => ({
+      status: "applied",
+      setRevision: args.setRevision,
+      seqBase: 0,
+      subscriptions: args.subscriptions.map(({ topic, key }) => ({
+        topic,
+        key,
+        status: "ok" as const,
+        generation: "g1",
+        revision: 0,
+        tokens,
+      })),
+    }));
+  }
+  const stateFrame = (seq: number, base: string, token: string, set: Record<string, unknown>) =>
+    act(async () => {
+      emit(PUSH_CHANGED_EVENT, {
+        seq,
+        changes: [
+          {
+            topic: "native-session",
+            key: PUSH_KEY,
+            generation: "g1",
+            revision: seq,
+            parts: ["state"],
+            state: { base, links: [{ token, delta: { set, unset: [] } }] },
+          },
+        ],
+      });
+    });
+  const totalReads = () => ({
+    transcript: transcriptReads,
+    state: stateReads(),
+    discovery: getNativeAgentDiscoveryUpdate.mock.calls.length,
+  });
+
+  test("an opened view that already holds what the subscription names reads nothing again", async () => {
+    const { clock } = installFakeReadCoordinator();
+    await settledSession();
+    const opened = totalReads();
+    namesViews({ transcript: "transcript-1", state: "state-running" });
+    await connectPush([1, 2, 3]);
+    expect(setPushSubscriptionsMock.mock.calls.at(-1)?.[0].subscriptions).toEqual([
+      { topic: "native-session", key: PUSH_KEY, inline: true, inlineState: true },
+    ]);
+    await act(() => clock.advance(5_000));
+    expect(totalReads()).toEqual(opened);
+  });
+
+  test("an opened view behind what the subscription names reads", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    const opened = totalReads();
+    transcriptVersion = 2;
+    namesViews({ transcript: "transcript-2", state: "state-running" });
+    await connectPush([1, 2, 3]);
+    await act(() => clock.advance(PUSH_INLINE_ALIGN_MS * 2));
+    await waitFor(() =>
+      expect(view.result.current.projection?.messages.map(({ text }) => text)).toEqual(["hello2"]),
+    );
+    // The catalogue did not move, so it is not read again.
+    expect(totalReads().discovery).toBe(opened.discovery);
+  });
+
+  test("an error and a finished turn show from the frame, without a read, on a slow link too", async () => {
+    for (const slow of [false, true]) {
+      setDataSavingChosen(slow);
+      try {
+        const { clock } = installFakeReadCoordinator();
+        const view = await settledSession();
+        namesViews({ transcript: "transcript-1", state: "state-running" });
+        await connectPush([1, 2, 3]);
+        await act(() => clock.advance(10));
+        const before = totalReads();
+        await stateFrame(1, "state-running", "state-2", {
+          notices: [{ id: "n1", kind: "error", message: "The turn failed" }],
+        });
+        expect(view.result.current.projection?.notices).toHaveLength(1);
+        await stateFrame(2, "state-2", "state-3", { turn: { phase: "idle" } });
+        expect(view.result.current.projection?.turn.phase).toBe("idle");
+        expect(totalReads().transcript).toBe(before.transcript);
+        expect(totalReads().state).toBe(before.state);
+        view.unmount();
+      } finally {
+        setDataSavingChosen(false);
+        cleanup();
+        resetPushSubscriptionsForTests();
+        resetReadCoordinatorForTests();
+        appCommandStore(nativeAgentProjectionStore).getState().reset();
+      }
+    }
+  });
+
+  test("a decision shows while the transcript of the same read is still stalled", async () => {
+    const { clock } = installFakeReadCoordinator();
+    const view = await settledSession();
+    namesViews({ transcript: "transcript-1", state: "state-running" });
+    await connectPush([1, 2, 3]);
+    await act(() => clock.advance(10));
+    const before = totalReads();
+    const gate = Promise.withResolvers<void>();
+    transcriptGate = gate.promise;
+    await act(async () => {
+      void view.result.current.refresh();
+    });
+    await waitFor(() => expect(totalReads().state).toBe(before.state + 1));
+    await waitFor(() => expect(transcriptReads).toBe(before.transcript + 1));
+    await act(async () => {});
+    const pending = [{ id: "approval-1", kind: "approval", title: "Run the command?" }];
+    await stateFrame(1, "state-running", "state-2", {
+      interactions: pending,
+      notices: [{ id: "n1", kind: "error", message: "A tool failed" }],
+    });
+    // The transcript has not answered: nothing but the frame can have shown it.
+    expect(view.result.current.projection?.interactions).toMatchObject([{ id: "approval-1" }]);
+    expect(view.result.current.projection?.notices).toHaveLength(1);
+    transcriptGate = null;
+    await act(async () => gate.resolve());
+    await act(() => clock.advance(PUSH_INLINE_ALIGN_MS * 2));
+    // The transcript's late answer does not take it back, and nothing was read again.
+    expect(view.result.current.projection?.interactions).toMatchObject([{ id: "approval-1" }]);
+    expect(totalReads().state).toBe(before.state + 1);
+  });
+
+  test("a state change for another view is read", async () => {
+    const { clock } = installFakeReadCoordinator();
+    await settledSession();
+    namesViews({ transcript: "transcript-1", state: "state-running" });
+    await connectPush([1, 2, 3]);
+    await act(() => clock.advance(10));
+    const before = stateReads();
+    await stateFrame(1, "state-other", "state-2", { turn: { phase: "idle" } });
+    await act(() => clock.advance(PUSH_INLINE_ALIGN_MS * 2));
+    await waitFor(() => expect(stateReads()).toBe(before + 1));
+  });
+});
+
+describe("on a slow link", () => {
+  afterEach(() => setDataSavingChosen(false));
+
+  test.each([
+    ["the catalogue is read after the conversation and its decisions", true],
+    ["a fast one reads them together", false],
+  ])("%s", async (_name, slow) => {
+    setDataSavingChosen(slow);
+    installFakeReadCoordinator();
+    const gate = Promise.withResolvers<void>();
+    transcriptGate = gate.promise;
+    const view = renderHookInAppCommandScope(() =>
+      useNativeAgentSession<TestMessage>({
+        platform: "claude",
+        environmentId: "env-1",
+        tabId: "tab-1",
+        isActive: true,
+        enabled: true,
+      }),
+    );
+    // Session state (questions, approvals, errors) never waits.
+    await waitFor(() => expect(view.result.current.sessionStateAvailability).toBe("current"));
+    expect(transcriptReads).toBeGreaterThan(0);
+    expect(getNativeAgentDiscoveryUpdate.mock.calls.length > 0).toBe(!slow);
+    transcriptGate = null;
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(getNativeAgentDiscoveryUpdate).toHaveBeenCalled());
   });
 });

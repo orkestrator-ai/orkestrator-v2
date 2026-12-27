@@ -8,14 +8,23 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import {
   PUSH_CHANGED_EVENT,
+  PUSH_RESYNC_EVENT,
   PUSH_STREAM_STATE_EVENT,
   type PushSetSubscriptionsArgs,
 } from "@orkestrator/protocol/push-events";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { ManualClock, flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
-import { pushClientFor, pushRouteFor, setPushClientTimersForTests } from "./push-subscriptions";
+import {
+  PUSH_STREAM_KNOWN_WAIT_MS,
+  pushClientFor,
+  pushRouteFor,
+  setPushClientTimersForTests,
+  usePushFirstRead,
+  usePushSubscription,
+} from "./push-subscriptions";
 
 const COMMAND = "bk_command" as BackendId;
 const LEAF = "bk_leaf" as BackendId;
@@ -61,6 +70,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   windowScope.dispose();
   setPushClientTimersForTests(undefined);
 });
@@ -136,6 +146,33 @@ describe("push routing for another node", () => {
     expect(heardOnLeaf).toEqual(["subscribed", "frame"]);
   });
 
+  test("a leaf's own reads stop joining before anyone hears of its change", async () => {
+    const order: string[] = [];
+    Object.assign(leafClient, { endReadJoining: () => order.push("fence") });
+    Object.assign(commandClient, { endReadJoining: () => order.push("command fence") });
+    pushClientFor(leaf).subscribe(TOPIC, "env/claude/tab", (change) => order.push(change.reason));
+    await flushMicrotasks();
+    commandClient.emit(PUSH_STREAM_STATE_EVENT, {
+      state: "connected",
+      offer: { versions: [1], streamId: STREAM, nodes: true },
+    });
+    await settle();
+    const change = { topic: TOPIC, key: "env/claude/tab", generation: "g", parts: [] };
+    commandClient.emit(PUSH_CHANGED_EVENT, {
+      seq: 1,
+      changes: [{ ...change, revision: 2, nodeId: LEAF }],
+    });
+    // Another namespace's change is not this node's.
+    commandClient.emit(PUSH_CHANGED_EVENT, { seq: 2, changes: [{ ...change, revision: 9 }] });
+    commandClient.emit(PUSH_RESYNC_EVENT, {
+      seq: 3,
+      reason: "node-reset",
+      topics: "all",
+      nodeId: LEAF,
+    });
+    expect(order).toEqual(["fence", "subscribed", "fence", "frame", "fence", "resync"]);
+  });
+
   test("disposing a leaf releases its in-flight set before a reopened scope can subscribe", async () => {
     const initialReply = Promise.withResolvers<unknown>();
     commandClient.respond("push_set_subscriptions", (args: Record<string, unknown>) =>
@@ -187,5 +224,79 @@ describe("push routing for another node", () => {
     await settle();
     expect(pushClientFor(leaf).state()).toBe("unavailable");
     expect(commandClient.calls("push_set_subscriptions")).toEqual([]);
+  });
+});
+
+describe("waiting for a subscription before the first read", () => {
+  const KEY = "auto-pipeline/env";
+  const connect = () =>
+    act(async () => {
+      await flushMicrotasks();
+      commandClient.emit(PUSH_STREAM_STATE_EVENT, {
+        state: "connected",
+        offer: { versions: [1], streamId: STREAM, nodes: true },
+      });
+      await settle();
+    });
+  /** Longer than a view waits for a stream it was not told of. */
+  const pastKnownWait = () => act(() => clock.advanceAsync(PUSH_STREAM_KNOWN_WAIT_MS));
+
+  function mountReady() {
+    return renderHook(
+      ({ scope, enabled }: { scope: NodeScope; enabled: boolean }) => {
+        usePushSubscription(scope, TOPIC, KEY, enabled, () => undefined);
+        return usePushFirstRead(scope, TOPIC, KEY, enabled);
+      },
+      { initialProps: { scope: command, enabled: true } },
+    );
+  }
+  /** Holds every answer that names a key; an emptied set is answered at once. */
+  function holdAnswers(): () => void {
+    const held = Promise.withResolvers<void>();
+    commandClient.respond("push_set_subscriptions", async (args: Record<string, unknown>) => {
+      if ((args as unknown as PushSetSubscriptionsArgs).subscriptions.length > 0)
+        await held.promise;
+      return applied(args);
+    });
+    return held.resolve;
+  }
+
+  test("disabling and enabling again waits for the new subscription's answer", async () => {
+    const view = mountReady();
+    await connect();
+    await pastKnownWait();
+    expect(view.result.current).toBe(true);
+    const release = holdAnswers();
+    view.rerender({ scope: command, enabled: false });
+    expect(view.result.current).toBe(false);
+    await act(settle);
+    view.rerender({ scope: command, enabled: true });
+    expect(view.result.current).toBe(false);
+    await act(settle);
+    await pastKnownWait();
+    expect(view.result.current).toBe(false);
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    await waitFor(() => expect(view.result.current).toBe(true));
+  });
+
+  test("another node's scope waits for its own answer", async () => {
+    const view = mountReady();
+    await connect();
+    await pastKnownWait();
+    expect(view.result.current).toBe(true);
+    const release = holdAnswers();
+    view.rerender({ scope: leaf, enabled: true });
+    expect(view.result.current).toBe(false);
+    await connect();
+    await pastKnownWait();
+    expect(view.result.current).toBe(false);
+    await act(async () => {
+      release();
+      await flushMicrotasks();
+    });
+    await waitFor(() => expect(view.result.current).toBe(true));
   });
 });

@@ -3,13 +3,13 @@ id: 3004
 title: "Data saving: floor transcript-only reads at one a second"
 phase: 3
 plan: "P-3"
-status: blocked
+status: dropped
 depends_on: []
-blocked_by: "user decision: whether data saving may slow streaming text under push (decision 1; recommendation in Notes)"
+blocked_by: ""
 owner: "build pipeline f1bdd9fd"
 branch: "20261212-014008-f16c55af31fc"
 pr: ""
-updated: 2026-12-12
+updated: 2026-12-27
 ---
 
 # 3004 · Data saving: floor transcript-only reads at one a second
@@ -71,6 +71,16 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 - This changes what a user preference does, so the user confirms the decision before it ships.
 
 ## Notes
+
+2026-12-27, ork-1175. **Dropped: there is no longer a read to slow.** The
+ticket floors the read each push frame caused while text streams. Since #3045
+the frame carries the text itself, and an up-to-date view applies it without a
+request (196 B per update against 1,360 B,
+[push-events.md](../../docs/architecture/push-events.md#bytes-per-streamed-update)).
+Slowing the text would save almost nothing and make the stream look slower,
+so the user decided that neither data saving nor a slow link slows it. The
+read remains only as the fallback for a client or backend without inline
+changes, and for a view that lost its place.
 
 2026-12-12, build pipeline f1bdd9fd. **Blocked on the user's decision; no code
 changed, data saving behaves as before.**

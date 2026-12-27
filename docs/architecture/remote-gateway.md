@@ -889,7 +889,12 @@ backend `apps/backend/src/gateway-invoke-batch.ts`, client
   client to send that entry again on its own. A failing entry never fails the
   others, and the response status is 200 whenever the batch itself parsed.
 - **Selected local reads.** The protocol allow-list covers local project,
-  configuration and snapshot reads. GitHub, Git, Docker and file-content
+  configuration and snapshot reads. Capability version 2 adds the small
+  per-environment reads that opening an environment asks for
+  (`BATCHABLE_SMALL_READS`); a backend that advertises version 1 is sent those
+  alone. A read that brings a question to the user (`list_human_prompts`,
+  `list_node_ssh_prompts`, `list_node_action_requests`) is never batched: it
+  goes at once and waits for no other read. GitHub, Docker and file-content
   reads use single invokes so their latency stays independent. An eligible
   call must be a `read`, exclude `hotPath` and `encoded`, carry no `critical` envelope, and
   has no argument named like an idempotency or request key
@@ -913,11 +918,24 @@ backend `apps/backend/src/gateway-invoke-batch.ts`, client
   without invoking them. A read whose actual answer exceeds the remaining
   budget also gets a `single` marker and ends batch execution. That read
   may run again on fallback because its size is known only after execution.
-- **Same tick only.** The client queues a batchable call and flushes the
-  queue on the next macrotask (`setTimeout(0)`), so a lone read waits for one
-  tick and is then posted as an ordinary single invoke. An aborted call leaves
-  the queue at once. During page hide the client sends singles, so the
+  A version 2 read that takes longer than 250 ms is answered `single` too, so
+  one slow read never holds up its neighbours; after two of them the rest of
+  the batch is `single`. The abandoned run's own signal is aborted, so a handler
+  that honours it stops; `changes_get_view` does between its steps, but leaves a
+  Git scan already running to finish, because the resent read shares it.
+- **A short window.** The client collects batchable calls for 8 ms (half a
+  frame, which covers the renders one action sets off) and for 25 ms on a
+  [slow link](../development/remote-bandwidth.md#slow-link-behaviour), then
+  posts them; a lone read is posted as an ordinary single invoke. Nothing but
+  batchable reads waits. An aborted call leaves the queue at once. During page hide the client sends singles, so the
   keepalive path is unchanged.
+- **One read for one question.** Identical calls (same command, arguments and
+  envelope) share one entry, and each caller gets its own copy of the answer.
+  A call also joins an identical read already on its way, if it was sent
+  less than 2 s ago and nothing has happened since that could make its answer
+  too old: a command of this client completing, any event other than terminal
+  output, a push frame about this node on its command node's stream, or a
+  reconnect of the stream ends joining (`InvokeBatcher.fence`).
 - **Fallback.** A client that sees no capability (an older backend), a 404 or
   a refused or unparseable batch answer sends singles, and after a refused
   batch it stops batching until the next hello. An older client never sends a

@@ -45,6 +45,7 @@ import {
 } from "@/lib/chat/rich-markdown/media-resolver";
 import {
   base64Prefix,
+  BROWSER_ONLY_IMAGE_NAME,
   dataUrlBase64,
   declaredMime,
   imageDimensionsFromBytes,
@@ -97,9 +98,6 @@ function namesAnImage(reference?: string): boolean {
   const filename = pathname.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   return IMAGE_NAME_MARKERS.some((marker) => filename.includes(marker));
 }
-
-/** Image formats that keep the browser's own decoder and are never resized. */
-const BROWSER_ONLY_IMAGE_NAME = /\.(svg|ico|bmp|tiff?)(?:[?#]|$)/i;
 
 const REPLACED_ORIGINAL_NOTICE =
   "The copy saved with this message is no longer available. This is the file as it is now, which may differ from the preview.";

@@ -629,7 +629,9 @@ describe("inline transcripts from a node", () => {
     expect(h.leafCalls).toHaveLength(calls);
 
     const framesBefore = h.leafHub.metrics().framesSent;
-    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+      transcript,
+    });
     await h.settle(200);
     expect(h.leafHub.metrics().framesSent).toBe(framesBefore + 1);
     for (const window of [first, second])
@@ -662,7 +664,9 @@ describe("inline transcripts from a node", () => {
       expect(h.leafCalls).toHaveLength(calls + 1);
       expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1" }]);
 
-      h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+      h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+        transcript,
+      });
       await h.settle(200);
       expect(h.leafHub.metrics().inlineSent).toBe(0);
       expect(h.changes(reader.written).at(-1)).toMatchObject({ revision: 4 });
@@ -676,7 +680,9 @@ describe("inline transcripts from a node", () => {
     const window = h.open();
     await subscribe(h, window.streamId, 1, true);
     window.state.backpressured = true;
-    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+      transcript,
+    });
     await h.settle(200);
     await subscribe(h, window.streamId, 2, false);
     window.state.backpressured = false;
@@ -694,10 +700,157 @@ describe("inline transcripts from a node", () => {
     const window = h.open();
     await subscribe(h, window.streamId, 1, true);
     expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1" }]);
-    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+      transcript,
+    });
     await h.settle(200);
     expect(h.changes(window.written).at(-1)).toMatchObject({ parts: ["transcript"] });
     expect(h.changes(window.written).at(-1)).not.toHaveProperty("transcript");
     h.controller.stop();
+  });
+
+  test("a window that takes state data gets it; an older window and node do not", async () => {
+    const state = { base: "s", links: [{ token: "s2", delta: { set: { title: "x" } } }] };
+    const request = { topic: TOPIC, key: "k1", inline: true };
+    for (const versions of [
+      [1, 2],
+      [1, 2, 3],
+    ]) {
+      const newer = versions.includes(3);
+      const h = harness();
+      h.openUpstream(versions);
+      const [older, current] = [h.open(), h.open()];
+      await subscribe(h, older.streamId, 1, true);
+      const answer = h.hub.setSubscriptions(OWNER, {
+        streamId: current.streamId,
+        setRevision: 1,
+        nodeId: NODE,
+        subscriptions: [{ ...request, inlineState: true }],
+      });
+      await flushMicrotasks();
+      await answer;
+      // The union asks for what the node offers and any window takes.
+      expect(h.leafCalls.at(-1)!.subscriptions).toEqual([
+        newer ? { ...request, inlineState: true } : request,
+      ]);
+      h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript", "state"], {
+        transcript,
+        state,
+        tokens: { transcript: "b", state: "s2" },
+      });
+      await h.settle(200);
+      const seen = h.changes(current.written).at(-1)!;
+      expect(seen.transcript).toEqual(transcript);
+      if (newer) expect(seen.state).toEqual(state);
+      else expect(seen).not.toHaveProperty("state");
+      expect(h.changes(older.written).at(-1)).toMatchObject({ transcript });
+      expect(h.changes(older.written).at(-1)).not.toHaveProperty("state");
+      h.controller.stop();
+    }
+  });
+});
+
+describe("a frame that overtakes the node's answer", () => {
+  const request = { topic: TOPIC, key: "k1", inline: true, inlineState: true };
+  /**
+   * The first window's set is out; the node's frame arrives; then its answer,
+   * made before that frame. Answers what a second window is told.
+   */
+  async function secondWindowAfter(
+    frame: Partial<PushChange> & { parts: string[] },
+    answered: { seqBase?: number; revision?: number; tokens?: Record<string, string> } = {},
+  ) {
+    const h = harness();
+    h.openUpstream([1, 2, 3]);
+    const [first, second] = [h.open(), h.open()];
+    const reply = Promise.withResolvers<unknown>();
+    h.leaf.nextAnswer = () => reply.promise;
+    const subscribe = (streamId: string) =>
+      h.hub.setSubscriptions(OWNER, {
+        streamId,
+        setRevision: 1,
+        nodeId: NODE,
+        subscriptions: [request],
+      });
+    const opened = subscribe(first.streamId);
+    await flushMicrotasks();
+    h.controller.upstreamFrame(NODE, PUSH_CHANGED_EVENT, {
+      seq: 1,
+      changes: [{ topic: TOPIC, key: "k1", generation: "g", revision: 4, ...frame }],
+    });
+    reply.resolve({
+      status: "applied",
+      setRevision: 1,
+      seqBase: answered.seqBase ?? 0,
+      subscriptions: [
+        {
+          topic: TOPIC,
+          key: "k1",
+          status: "ok",
+          generation: "g",
+          revision: answered.revision ?? 3,
+          tokens: answered.tokens ?? {},
+        },
+      ],
+    });
+    await flushMicrotasks();
+    await opened;
+    const calls = h.leafCalls.length;
+    const result = await subscribe(second.streamId);
+    expect(h.leafCalls).toHaveLength(calls);
+    h.controller.stop();
+    if (result.status !== "applied") throw new Error("the second window was not answered");
+    return result.subscriptions[0]!;
+  }
+
+  test("a second window starts from the frame's view, not the older answer's", async () => {
+    expect(
+      await secondWindowAfter(
+        { parts: ["state"], tokens: { state: "s2" } },
+        { tokens: { transcript: "t1", state: "s1" } },
+      ),
+    ).toEqual({
+      topic: TOPIC,
+      key: "k1",
+      status: "ok",
+      generation: "g",
+      revision: 4,
+      tokens: { transcript: "t1", state: "s2" },
+    });
+    // The answer could not name the state yet; the frame did.
+    expect(await secondWindowAfter({ parts: ["state"], tokens: { state: "s2" } })).toMatchObject({
+      revision: 4,
+      tokens: { state: "s2" },
+    });
+  });
+
+  test("a view the frame moved without naming leaves no tokens, so the window reads", async () => {
+    const answer = await secondWindowAfter(
+      { parts: ["state"] },
+      { tokens: { transcript: "t1", state: "s1" } },
+    );
+    expect(answer).toMatchObject({ status: "ok", revision: 4 });
+    expect(answer).not.toHaveProperty("tokens");
+  });
+
+  test("so does a frame of another generation", async () => {
+    const answer = await secondWindowAfter(
+      { generation: "h", revision: 1, parts: ["state"], tokens: { state: "s2" } },
+      { tokens: { state: "s1" } },
+    );
+    expect(answer).toMatchObject({ generation: "h", revision: 1 });
+    expect(answer).not.toHaveProperty("tokens");
+  });
+
+  test("an answer that already covers the frame stands", async () => {
+    const tokens = { state: "s3" };
+    for (const answered of [
+      { seqBase: 0, revision: 5, tokens },
+      { seqBase: 1, revision: 3, tokens },
+    ]) {
+      expect(
+        await secondWindowAfter({ parts: ["state"], tokens: { state: "s2" } }, answered),
+      ).toMatchObject({ revision: answered.revision, tokens });
+    }
   });
 });

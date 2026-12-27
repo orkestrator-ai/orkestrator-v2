@@ -94,6 +94,7 @@ function fakeCommandNode(directOrigins: Record<string, string[]> = {}) {
 interface FakeLeafClient extends LeafTransportClient {
   readonly options: LeafTransportClientOptions;
   readonly setCredential: ReturnType<typeof mock>;
+  readonly endReadJoining: ReturnType<typeof mock>;
   readonly dispose: ReturnType<typeof mock>;
   emit(event: string, payload: unknown): void;
   listenerCount(): number;
@@ -111,6 +112,7 @@ function fakeClientFactory() {
       baseUrl: options.transport.baseUrl,
       url: (pathname) => `${options.transport.baseUrl}${pathname}`,
       setCredential: mock((_token: string) => {}),
+      endReadJoining: mock(() => {}),
       invokeRaw: async <T>(command: string) => ({ command, base: options.transport.baseUrl }) as T,
       invoke: typedInvoke(async (command) => ({ command, base: options.transport.baseUrl })),
       listenRaw<T>(event: string, handler: (payload: T) => void) {
@@ -266,6 +268,8 @@ describe("opening a leaf", () => {
       command: "get_projects",
       base: "https://leaf.test",
     });
+    client.endReadJoining!();
+    expect(clients.created[0]!.endReadJoining).toHaveBeenCalledTimes(1);
   });
 
   test("direct failure then relay: the relay base on this page's own session, no bearer", async () => {

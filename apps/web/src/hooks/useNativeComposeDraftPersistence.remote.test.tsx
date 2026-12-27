@@ -178,6 +178,26 @@ describe("compose draft reconciliation on another machine's environment", () => 
     });
   }
 
+  test("opening a tab with no draft deletes nothing, and a cleared draft is still deleted", async () => {
+    debounce = installControlledTimeout(NATIVE_COMPOSE_DRAFT_SAVE_DEBOUNCE_MS, {
+      label: "draft save debounce",
+    });
+    const store = dirtyStore();
+    store.setState({ draftText: new Map(), attachments: new Map(), annotations: new Map() });
+    const deletes = () => client.calls("delete_compose_draft").length;
+    const view = render(store);
+    await fireSave();
+    expect(deletes()).toBe(0);
+
+    act(() => store.getState().setDraftText(SESSION, "typed"));
+    await fireSave();
+    expect(saved).toHaveLength(1);
+    act(() => store.getState().setDraftText(SESSION, ""));
+    await fireSave();
+    expect(deletes()).toBe(1);
+    view.unmount();
+  });
+
   test("references from the owning node replace the note and keep the text", async () => {
     debounce = installControlledTimeout(NATIVE_COMPOSE_DRAFT_SAVE_DEBOUNCE_MS, {
       label: "draft save debounce",

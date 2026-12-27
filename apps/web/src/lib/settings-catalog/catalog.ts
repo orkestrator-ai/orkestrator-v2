@@ -275,8 +275,8 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     section: "general",
     label: "Data saving",
     description:
-      "Use less network and battery in this window by refreshing background data less often.",
-    aliases: ["bandwidth", "battery", "metered", "low data", "network usage"],
+      "Use less network and battery in this window by refreshing background data less often. Also shows when the app adapts to a slow connection by itself, and why.",
+    aliases: ["bandwidth", "battery", "metered", "low data", "network usage", "slow connection"],
     appliesWhen: "immediately",
     owner: "window",
   },

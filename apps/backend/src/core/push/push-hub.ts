@@ -4,6 +4,7 @@ import {
   PUSH_CHANGED_EVENT,
   PUSH_COALESCE_MS,
   PUSH_KEY_THROTTLE_MS,
+  PUSH_INLINE_VIEWS,
   PUSH_LIMITS,
   NATIVE_SESSION_PUSH_TOPIC,
   formatPushFrame,
@@ -12,8 +13,10 @@ import {
   pushSubscriptionId,
   pushUtf8Bytes,
   type PushChange,
+  type PushChangeData,
   type PushChangedPayload,
   type PushInlineTranscript,
+  type PushInlineView,
   type PushLimits,
   type PushResyncPayload,
   type PushSetSubscriptionsArgs,
@@ -21,6 +24,7 @@ import {
   type PushStamp,
   type PushSubscriptionAnswer,
   type PushSubscriptionRequest,
+  type PushViewTokens,
 } from "@orkestrator/protocol/push-events";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -44,12 +48,13 @@ const log = createLogger("push");
  *   count rather than the change rate. Past its entry or byte bound it is
  *   replaced by one `push.resync`;
  * - a frame carries at most `maxFrameChanges` changes and `maxFrameBytes`;
- * - a change may carry its transcript deltas (design D4) for a subscription
- *   that asked. Coalescing chains them, up to `maxInlineLinks` and
- *   `maxInlineBytes` per change and `maxPendingInlineBytes` per connection;
- *   past any of those, or when a delta does not continue the chain, the change
- *   goes out as a plain signal. Inline data never causes a resync: it is shed
- *   first when the pending map is over its byte bound.
+ * - a change may carry its transcript and state deltas (design D4) for a
+ *   subscription that asked. Coalescing chains each view's own, up to
+ *   `maxInlineLinks` and `maxInlineBytes` per view and `maxPendingInlineBytes`
+ *   per connection; past any of those, or when a delta does not continue the
+ *   chain, that view goes out as a plain signal (with its token, for a client
+ *   that compares them). Inline data never causes a resync: it is shed first
+ *   when the pending map is over its byte bound.
  *
  * Throttle: the first change of a key after a quiet period is sent within
  * {@link PUSH_COALESCE_MS}; later changes of the same key wait until
@@ -73,7 +78,9 @@ export interface PushConnectionSink {
 }
 
 export type PushResolveAnswer =
-  ({ status: "ok" } & PushStamp) | { status: "missing" } | { status: "denied" };
+  | ({ status: "ok"; tokens?: PushViewTokens } & PushStamp)
+  | { status: "missing" }
+  | { status: "denied" };
 
 /** A topic's owner: validates keys, answers stamps and observes retained keys. */
 export interface PushTopicProvider {
@@ -148,12 +155,40 @@ export interface PushHubOptions {
   keyThrottleMs?: number;
 }
 
+/**
+ * What a client takes inside a key's changes: nothing, transcript deltas
+ * (push version 2), or every view's deltas and tokens (version 3).
+ */
+export type PushInlineLevel = 0 | 1 | 2;
+
+export function pushInlineLevel(
+  request: Pick<PushSubscriptionRequest, "inline" | "inlineState">,
+): PushInlineLevel {
+  if (request.inline !== true) return 0;
+  return request.inlineState === true ? 2 : 1;
+}
+
+/** The part of `data` a client of this level takes. */
+export function pushDataForLevel(
+  data: PushChangeData | undefined,
+  level: PushInlineLevel,
+): PushChangeData | undefined {
+  if (!data || level === 0) return undefined;
+  if (level === 2) return data;
+  return data.transcript ? { transcript: data.transcript } : undefined;
+}
+
 interface Subscription {
   id: string;
   topic: string;
   key: string;
-  /** This connection's client applies inline transcripts for the key. */
-  inline: boolean;
+  inline: PushInlineLevel;
+}
+
+/** One view's deltas since the last frame that named the key. */
+interface PendingChain {
+  data: PushInlineTranscript;
+  bytes: number;
 }
 
 interface PendingChange {
@@ -164,9 +199,9 @@ interface PendingChange {
   parts: Set<string> | null;
   /** Bytes charged to the connection, inline data included. */
   bytes: number;
-  /** The transcript deltas since the last frame that named the key. */
-  transcript: PushInlineTranscript | null;
-  transcriptBytes: number;
+  chains: Record<PushInlineView, PendingChain | null>;
+  /** The newest token of each view that moved, for a client that compares them. */
+  tokens: PushViewTokens;
   /** A relayed node's key (design D10); absent for this backend's own. */
   nodeId?: string;
 }
@@ -180,7 +215,7 @@ interface Connection {
   subscriptions: Map<string, Subscription>;
   pending: Map<string, PendingChange>;
   pendingBytes: number;
-  /** The part of `pendingBytes` that is inline transcript data. */
+  /** The part of `pendingBytes` that is inline data. */
   pendingInlineBytes: number;
   pendingResync: { reason: PushResyncPayload["reason"]; topics: Set<string> } | null;
   /** Per relayed node: the newest applied `setRevision` (design D10). */
@@ -206,10 +241,10 @@ export interface PushMetricsSnapshot {
   frameBytes: number;
   changesPublished: number;
   changesCoalesced: number;
-  /** Changes sent with their transcript inside, and its serialized bytes. */
+  /** Changes sent with a view's data inside, and its serialized bytes. */
   inlineSent: number;
   inlineBytes: number;
-  /** Changes that had transcript data and went out, or will, as a plain signal. */
+  /** Views that had data and went out, or will, as a plain signal. */
   inlineDropped: number;
   backpressureHolds: number;
   resyncsByReason: Record<string, number>;
@@ -239,9 +274,6 @@ const defaultTimers: PushHubTimers = {
 const EMPTY_CHANGED_FRAME_BYTES =
   pushUtf8Bytes(formatPushFrame(PUSH_CHANGED_EVENT, { seq: 0, changes: [] })) - 1;
 
-/** The one part a frame can carry the data of (design D4). */
-const INLINE_PART = "transcript";
-
 /** Estimated overhead for a pending entry in memory, beyond its strings. */
 const CHANGE_OVERHEAD_BYTES = 96;
 
@@ -256,6 +288,18 @@ function changeBytes(
   if (parts) for (const part of parts) bytes += pushUtf8Bytes(part) + 3;
   return bytes;
 }
+
+function tokenBytes(tokens: PushViewTokens): number {
+  let bytes = 0;
+  for (const view of PUSH_INLINE_VIEWS) {
+    const token = tokens[view];
+    if (token !== undefined) bytes += pushUtf8Bytes(token) + view.length + 6;
+  }
+  return bytes;
+}
+
+const chainBytes = (chains: PendingChange["chains"]): number =>
+  (chains.transcript?.bytes ?? 0) + (chains.state?.bytes ?? 0);
 
 export class PushHub {
   private readonly providers = new Map<string, PushTopicProvider>();
@@ -429,7 +473,7 @@ export class PushHub {
         continue;
       }
       topics.add(topic);
-      accepted.set(id, { id, topic, key, inline: request.inline === true });
+      accepted.set(id, { id, topic, key, inline: pushInlineLevel(request) });
     }
 
     // Register first, then read stamps (invariant 7): a change after this
@@ -445,7 +489,7 @@ export class PushHub {
       const held = connection.subscriptions.get(subscription.id);
       if (held) {
         held.inline = subscription.inline;
-        if (!held.inline) this.dropTranscript(connection, held.id);
+        this.dropAboveLevel(connection, held.id, held.inline);
         continue;
       }
       connection.subscriptions.set(subscription.id, subscription);
@@ -480,6 +524,7 @@ export class PushHub {
           status: "ok",
           generation: answer.generation,
           revision: answer.revision,
+          ...(subscription.inline === 2 && answer.tokens ? { tokens: answer.tokens } : {}),
         });
         continue;
       }
@@ -508,27 +553,29 @@ export class PushHub {
 
   /**
    * A topic owner's key moved. Only connections subscribed to it are touched;
-   * an unsubscribed key costs one map lookup. `transcript` is the transcript
-   * part's data, for the subscribers that asked for it.
+   * an unsubscribed key costs one map lookup. `data` is what the change can
+   * say about its views, for the subscribers that asked for it.
    */
   publish(
     topic: string,
     key: string,
     stamp: PushStamp,
     parts: readonly string[] | null,
-    transcript?: PushInlineTranscript,
+    data?: PushChangeData,
   ): void {
     const id = pushSubscriptionId(topic, key);
     const subscribers = this.index.get(id);
     if (!subscribers || subscribers.size === 0) return;
     this.counters.changesPublished += 1;
     for (const connection of Array.from(subscribers)) {
-      const inline = connection.subscriptions.get(id)?.inline ? transcript : undefined;
-      this.enqueue(connection, id, topic, key, stamp, parts, { transcript: inline });
+      const level = connection.subscriptions.get(id)?.inline ?? 0;
+      this.enqueue(connection, id, topic, key, stamp, parts, {
+        data: pushDataForLevel(data, level),
+      });
     }
   }
 
-  /** Whether any connection subscribed to the key applies inline transcripts. */
+  /** Whether any connection subscribed to the key takes inline data. */
   wantsInline(topic: string, key: string): boolean {
     const id = pushSubscriptionId(topic, key);
     for (const connection of this.index.get(id) ?? []) {
@@ -596,7 +643,7 @@ export class PushHub {
     key: string,
     stamp: PushStamp,
     parts: readonly string[] | null,
-    transcript?: PushInlineTranscript,
+    data?: PushChangeData,
   ): void {
     const connection = this.connections.get(streamId);
     if (!connection || !connection.nodeRevisions.has(nodeId)) return;
@@ -604,7 +651,7 @@ export class PushHub {
     this.counters.changesPublished += 1;
     this.enqueue(connection, nodeSubscriptionId(nodeId, topic, key), topic, key, stamp, parts, {
       nodeId,
-      transcript,
+      data,
     });
   }
 
@@ -670,7 +717,13 @@ export class PushHub {
         continue;
       }
       topics.add(topic);
-      accepted.set(id, { topic, key, ...(request.inline === true ? { inline: true } : {}) });
+      const level = pushInlineLevel(request);
+      accepted.set(id, {
+        topic,
+        key,
+        ...(level > 0 ? { inline: true } : {}),
+        ...(level > 1 ? { inlineState: true } : {}),
+      });
     }
     if (accepted.size > 0) {
       if (
@@ -689,8 +742,9 @@ export class PushHub {
       Array.from(accepted.values(), ({ topic, key }) => nodeSubscriptionId(nodeId, topic, key)),
     );
     this.dropNodePending(connection, nodeId, kept);
-    for (const { topic, key, inline } of accepted.values()) {
-      if (!inline) this.dropTranscript(connection, nodeSubscriptionId(nodeId, topic, key));
+    for (const request of accepted.values()) {
+      const id = nodeSubscriptionId(nodeId, request.topic, request.key);
+      this.dropAboveLevel(connection, id, pushInlineLevel(request));
     }
 
     // The controller registers before it asks the leaf (invariant 7): a leaf
@@ -817,19 +871,31 @@ export class PushHub {
     if (!pending) return;
     connection.pending.delete(id);
     connection.pendingBytes -= pending.bytes;
-    connection.pendingInlineBytes -= pending.transcriptBytes;
+    connection.pendingInlineBytes -= chainBytes(pending.chains);
   }
 
-  /** Turns a pending change that carries its transcript into the plain signal. */
-  private dropTranscript(connection: Connection, id: string): void {
+  /** Turns one view of a pending change that carries its data into the plain signal. */
+  private dropChain(connection: Connection, id: string, view: PushInlineView): void {
     const pending = connection.pending.get(id);
-    if (!pending?.transcript) return;
-    connection.pendingBytes -= pending.transcriptBytes;
-    connection.pendingInlineBytes -= pending.transcriptBytes;
-    pending.bytes -= pending.transcriptBytes;
-    pending.transcript = null;
-    pending.transcriptBytes = 0;
+    const chain = pending?.chains[view];
+    if (!pending || !chain) return;
+    connection.pendingBytes -= chain.bytes;
+    connection.pendingInlineBytes -= chain.bytes;
+    pending.bytes -= chain.bytes;
+    pending.chains[view] = null;
     this.counters.inlineDropped += 1;
+  }
+
+  /** The client takes less than it did: drop what it no longer reads. */
+  private dropAboveLevel(connection: Connection, id: string, level: PushInlineLevel): void {
+    const pending = connection.pending.get(id);
+    if (!pending || level === 2) return;
+    this.dropChain(connection, id, "state");
+    if (level === 0) this.dropChain(connection, id, "transcript");
+    const bytes = tokenBytes(pending.tokens);
+    pending.tokens = {};
+    pending.bytes -= bytes;
+    connection.pendingBytes -= bytes;
   }
 
   /**
@@ -841,48 +907,66 @@ export class PushHub {
     const { maxPendingBytes } = this.limits;
     if (connection.pendingBytes - connection.pendingInlineBytes > maxPendingBytes) return;
     for (const id of connection.pending.keys()) {
-      if (connection.pendingBytes <= maxPendingBytes) return;
-      this.dropTranscript(connection, id);
+      for (const view of PUSH_INLINE_VIEWS) {
+        if (connection.pendingBytes <= maxPendingBytes) return;
+        this.dropChain(connection, id, view);
+      }
     }
   }
 
   /**
-   * The transcript data a pending change carries once `parts` joined it, or
-   * `null` for a plain signal: the transcript moved without data, the delta
-   * does not start where the chain ends, or a bound is reached.
+   * The data a pending change carries for one view once `parts` joined it, or
+   * `null` for a plain signal: the view moved without data, the delta does not
+   * start where the chain ends, or a bound is reached.
    */
-  private chainTranscript(
+  private chain(
     connection: Connection,
+    view: PushInlineView,
     existing: PendingChange | undefined,
     parts: readonly string[] | null,
     added: PushInlineTranscript | undefined,
-  ): { transcript: PushInlineTranscript; bytes: number } | null {
-    const held = existing?.transcript
-      ? { transcript: existing.transcript, bytes: existing.transcriptBytes }
-      : null;
-    if (parts !== null && !parts.includes(INLINE_PART)) return held;
+  ): PendingChain | null {
+    const held = existing?.chains[view] ?? null;
+    if (parts !== null && !parts.includes(view)) return held;
     const drop = () => {
       if (held || added) this.counters.inlineDropped += 1;
       return null;
     };
     if (!added) return drop();
-    // A signal is already owed for the transcript: only a read covers it.
-    if (existing && !held && (existing.parts === null || existing.parts.has(INLINE_PART))) {
+    // A signal is already owed for the view: only a read covers it.
+    if (existing && !held && (existing.parts === null || existing.parts.has(view))) {
       return drop();
     }
-    if (held && held.transcript.links.at(-1)!.token !== added.base) return drop();
-    const transcript = held
-      ? { base: held.transcript.base, links: [...held.transcript.links, ...added.links] }
+    if (held && held.data.links.at(-1)!.token !== added.base) return drop();
+    const data = held
+      ? { base: held.data.base, links: [...held.data.links, ...added.links] }
       : added;
-    if (transcript.links.length > this.limits.maxInlineLinks) return drop();
-    const bytes = pushUtf8Bytes(JSON.stringify(transcript));
+    if (data.links.length > this.limits.maxInlineLinks) return drop();
+    const bytes = pushUtf8Bytes(JSON.stringify(data));
     if (
       bytes > this.limits.maxInlineBytes ||
       connection.pendingInlineBytes - (held?.bytes ?? 0) + bytes > this.limits.maxPendingInlineBytes
     ) {
       return drop();
     }
-    return { transcript, bytes };
+    return { data, bytes };
+  }
+
+  /** The newest token of each view the change moved, or none for one it cannot name. */
+  private joinTokens(
+    held: PushViewTokens,
+    parts: readonly string[] | null,
+    data: PushChangeData | undefined,
+  ): PushViewTokens {
+    if (parts === null) return {};
+    const tokens = { ...held };
+    for (const view of PUSH_INLINE_VIEWS) {
+      if (!parts.includes(view)) continue;
+      const token = data?.tokens?.[view];
+      if (token === undefined) delete tokens[view];
+      else tokens[view] = token;
+    }
+    return tokens;
   }
 
   private enqueue(
@@ -892,7 +976,7 @@ export class PushHub {
     key: string,
     stamp: PushStamp,
     parts: readonly string[] | null,
-    { nodeId, transcript }: { nodeId?: string; transcript?: PushInlineTranscript } = {},
+    { nodeId, data }: { nodeId?: string; data?: PushChangeData } = {},
   ): void {
     if (connection.closed) return;
     if (connection.pendingResync?.topics.has(topic)) return;
@@ -905,13 +989,18 @@ export class PushHub {
             .filter((part) => part.length > 0 && pushUtf8Bytes(part) <= this.limits.maxPartBytes)
             .slice(0, this.limits.maxParts);
     const existing = connection.pending.get(id);
-    const inline = this.chainTranscript(connection, existing, boundedParts, transcript);
-    const inlineBytes = inline?.bytes ?? 0;
-    connection.pendingInlineBytes += inlineBytes - (existing?.transcriptBytes ?? 0);
+    const chains: PendingChange["chains"] = { transcript: null, state: null };
+    for (const view of PUSH_INLINE_VIEWS) {
+      const chain = this.chain(connection, view, existing, boundedParts, data?.[view]);
+      connection.pendingInlineBytes += (chain?.bytes ?? 0) - (existing?.chains[view]?.bytes ?? 0);
+      chains[view] = chain;
+    }
+    const tokens = this.joinTokens(existing?.tokens ?? {}, boundedParts, data);
+    const inlineBytes = chainBytes(chains) + tokenBytes(tokens);
     if (existing) {
       this.counters.changesCoalesced += 1;
-      existing.transcript = inline?.transcript ?? null;
-      existing.transcriptBytes = inlineBytes;
+      existing.chains = chains;
+      existing.tokens = tokens;
       if (existing.generation !== stamp.generation || stamp.revision > existing.revision) {
         existing.generation = stamp.generation;
         existing.revision = stamp.revision;
@@ -935,8 +1024,8 @@ export class PushHub {
         revision: stamp.revision,
         parts: partSet,
         bytes,
-        transcript: inline?.transcript ?? null,
-        transcriptBytes: inlineBytes,
+        chains,
+        tokens,
         ...(nodeId === undefined ? {} : { nodeId }),
       });
       connection.pendingBytes += bytes;
@@ -1081,9 +1170,10 @@ export class PushHub {
       }));
       if (!ok) return false;
       for (const { id, change } of batch) {
-        if (change.transcript) {
+        const sent = connection.pending.get(id);
+        if (sent && (change.transcript || change.state)) {
           this.counters.inlineSent += 1;
-          this.counters.inlineBytes += connection.pending.get(id)?.transcriptBytes ?? 0;
+          this.counters.inlineBytes += chainBytes(sent.chains);
         }
         this.dropPending(connection, id);
         if (this.spendsThrottle(change)) connection.lastSentAt.set(id, now);
@@ -1102,14 +1192,17 @@ export class PushHub {
         revision: pending.revision,
         parts: pending.parts === null ? [] : Array.from(pending.parts),
         ...(pending.nodeId === undefined ? {} : { nodeId: pending.nodeId }),
-        ...(pending.transcript === null ? {} : { transcript: pending.transcript }),
+        ...this.changeData(pending),
       };
       let changeSize = pushUtf8Bytes(JSON.stringify(change));
-      if (change.transcript && emptyFrameBytes() + changeSize > this.limits.maxFrameBytes) {
-        // Too large for any frame with its data: the signal alone still fits.
+      for (const view of PUSH_INLINE_VIEWS) {
+        if (!change[view] || emptyFrameBytes() + changeSize <= this.limits.maxFrameBytes) continue;
+        // Too large for any frame with this data: the signal alone still fits.
         // Dropped from the pending change too, so a held write counts it once.
-        delete change.transcript;
-        this.dropTranscript(connection, id);
+        this.dropChain(connection, id, view);
+        delete change[view];
+        delete change.tokens;
+        Object.assign(change, this.changeData(pending));
         changeSize = pushUtf8Bytes(JSON.stringify(change));
       }
       if (
@@ -1128,6 +1221,21 @@ export class PushHub {
     }
     if (!writeBatch()) return;
     this.scheduleFlush(connection, 0);
+  }
+
+  /** What a pending change says about its views; a view with data needs no token. */
+  private changeData(pending: PendingChange): PushChangeData {
+    const { transcript, state } = pending.chains;
+    const tokens: PushViewTokens = {};
+    for (const view of PUSH_INLINE_VIEWS) {
+      const token = pending.tokens[view];
+      if (token !== undefined && !pending.chains[view]) tokens[view] = token;
+    }
+    return {
+      ...(transcript ? { transcript: transcript.data } : {}),
+      ...(state ? { state: state.data } : {}),
+      ...(Object.keys(tokens).length > 0 ? { tokens } : {}),
+    };
   }
 
   private enqueueResync(

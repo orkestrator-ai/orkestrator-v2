@@ -5,8 +5,9 @@
  * It owns one connection's subscription set and turns frames into change
  * notifications for the views that subscribed. It never reads data itself:
  * a listener is told that a key moved (and which parts) and reads through its
- * own conditional read. A listener that asked for inline transcripts is also
- * handed the deltas a frame carried (design D4), which it applies or discards.
+ * own conditional read. A listener that asked for inline data is also handed
+ * the deltas and view tokens a frame carried (design D4), which it applies,
+ * compares or discards.
  *
  * States:
  *
@@ -38,6 +39,7 @@
  */
 import {
   PUSH_CHANGED_EVENT,
+  PUSH_INLINE_STATE_VERSION,
   PUSH_INLINE_VERSION,
   PUSH_LIMITS,
   PUSH_SUBSCRIPTION_BODY_BYTES,
@@ -46,7 +48,7 @@ import {
   parsePushChangedPayload,
   parsePushResyncPayload,
   pushSubscriptionId,
-  type PushInlineTranscript,
+  type PushChangeData,
   type PushSetSubscriptionsArgs,
   type PushSetSubscriptionsResult,
   type PushStamp,
@@ -66,14 +68,12 @@ export type PushChangeReason =
   /** `push.resync` named the key's topic. */
   | "resync";
 
-export interface PushKeyChange {
+export interface PushKeyChange extends PushChangeData {
   topic: string;
   key: string;
   /** The parts that moved, or `null` for "read everything". */
   parts: readonly string[] | null;
   reason: PushChangeReason;
-  /** The transcript part's deltas, when the frame carried them. */
-  transcript?: PushInlineTranscript;
 }
 
 export type PushKeyListener = (change: PushKeyChange) => void;
@@ -84,10 +84,10 @@ export interface PushClientDiagnostics {
   framesReceived: number;
   changesReceived: number;
   changesIgnored: number;
-  /** Changes whose transcript came inside the frame, and views that applied one. */
+  /** Changes that came with a view's data inside the frame, and views that applied one. */
   inlineChanges: number;
   inlineApplied: number;
-  /** Inline transcripts a view could not apply to what it held; it read instead. */
+  /** Inline data a view could not apply to what it held; it read instead. */
   inlineDiscarded: number;
   duplicateFrames: number;
   seqGaps: number;
@@ -123,6 +123,8 @@ export interface PushSubscriptionClientOptions {
   /** First retry after a failed set call; doubles to `maxRetryMs`. */
   retryMs?: number;
   maxRetryMs?: number;
+  /** Runs before a key's listeners hear of a change, so what they read is new. */
+  beforeChange?: () => void;
   /** Reports listener failures; the controller never throws into a transport. */
   onListenerError?: (error: unknown) => void;
   /**
@@ -138,7 +140,7 @@ interface Entry {
   topic: string;
   key: string;
   listeners: Set<PushKeyListener>;
-  /** The listeners that apply inline transcripts. */
+  /** The listeners that take inline data. */
   inline: Set<PushKeyListener>;
   stamp: PushStamp | null;
   /** The newest applied answer's verdict for this key, on the current stream. */
@@ -166,6 +168,8 @@ export class PushSubscriptionClient {
   private streamId: string | null = null;
   /** The stream's backend takes `inline` subscriptions. */
   private offersInline = false;
+  /** It takes `inlineState` too. */
+  private offersInlineState = false;
   private lastSeq: number | null = null;
   /** Undefined after the first set is acknowledged on this stream. */
   private firstSeqBeforeSet: number | null | undefined = null;
@@ -221,8 +225,9 @@ export class PushSubscriptionClient {
   /**
    * Subscribe to one key. The listener hears every change of it until the
    * returned stop is called; the last stop removes the key from the set.
-   * `inline` asks for transcript deltas inside the key's changes, from a
-   * backend that offers them; without it a listener is only told to read.
+   * `inline` asks for the data a backend can put inside the key's changes
+   * (transcript deltas, and state deltas and view tokens from a newer one);
+   * without it a listener is only told to read.
    */
   subscribe(
     topic: string,
@@ -275,6 +280,19 @@ export class PushSubscriptionClient {
     return this.entries.get(pushSubscriptionId(topic, key))?.status === "ok";
   }
 
+  /**
+   * The key's first answer is on its way over a connected stream: a view that
+   * waits for it reads once. False while no stream is up, so nothing waits for
+   * a connection that may be slow to come.
+   */
+  isAnswerPending(topic: string, key: string): boolean {
+    if (this.paused) return false;
+    return (
+      (this.stateValue === "live" || this.stateValue === "snapshotting") &&
+      this.entries.get(pushSubscriptionId(topic, key))?.status === "pending"
+    );
+  }
+
   onHealthChange(listener: () => void): () => void {
     this.healthListeners.add(listener);
     return () => {
@@ -300,6 +318,8 @@ export class PushSubscriptionClient {
       return;
     }
     this.offersInline = offer.versions.includes(PUSH_INLINE_VERSION);
+    this.offersInlineState =
+      this.offersInline && offer.versions.includes(PUSH_INLINE_STATE_VERSION);
     const replaced = offer.streamId !== this.streamId;
     this.streamId = offer.streamId;
     if (replaced) {
@@ -355,7 +375,8 @@ export class PushSubscriptionClient {
           this.counters.changesIgnored += 1;
           continue;
         }
-        if (change.transcript) this.counters.inlineChanges += 1;
+        const { transcript, state, tokens } = change;
+        if (transcript || state) this.counters.inlineChanges += 1;
         this.emit(
           entry,
           {
@@ -364,7 +385,11 @@ export class PushSubscriptionClient {
             parts: change.parts.length > 0 ? change.parts : null,
             reason: "frame",
           },
-          change.transcript,
+          {
+            ...(transcript ? { transcript } : {}),
+            ...(state ? { state } : {}),
+            ...(tokens ? { tokens } : {}),
+          },
         );
       }
       this.counters.frameProcessingMs += this.now() - started;
@@ -565,6 +590,7 @@ export class PushSubscriptionClient {
           topic,
           key,
           ...(this.offersInline && entry.inline.size > 0 ? { inline: true } : {}),
+          ...(this.offersInlineState && entry.inline.size > 0 ? { inlineState: true } : {}),
         };
         const bytes = pushUtf8Bytes(JSON.stringify(request)) + 1;
         if (
@@ -670,12 +696,16 @@ export class PushSubscriptionClient {
       const moved = this.advanceStamp(entry, answer);
       entry.status = "ok";
       if (first || moved) {
-        this.emit(entry, {
-          topic: entry.topic,
-          key: entry.key,
-          parts: null,
-          reason: first ? "subscribed" : "resubscribed",
-        });
+        this.emit(
+          entry,
+          {
+            topic: entry.topic,
+            key: entry.key,
+            parts: null,
+            reason: first ? "subscribed" : "resubscribed",
+          },
+          answer.tokens ? { tokens: answer.tokens } : undefined,
+        );
       }
     }
     if (this.dirty) {
@@ -687,9 +717,10 @@ export class PushSubscriptionClient {
     this.retryMissing();
   }
 
-  /** Tells the key's listeners; only those that asked for `transcript` are handed it. */
-  private emit(entry: Entry, signal: PushKeyChange, transcript?: PushInlineTranscript): void {
-    const change = transcript ? { ...signal, transcript } : signal;
+  /** Tells the key's listeners; only those that asked for inline data are handed it. */
+  private emit(entry: Entry, signal: PushKeyChange, data?: PushChangeData): void {
+    const change = data ? { ...signal, ...data } : signal;
+    this.options.beforeChange?.();
     for (const listener of Array.from(entry.listeners)) {
       try {
         listener(entry.inline.has(listener) ? change : signal);

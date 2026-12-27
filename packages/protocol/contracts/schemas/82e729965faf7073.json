@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:e26a9a013cb7d9e853036448c227d5fc2089531ec92b0ca5de1d49a9a01e357e",
+  "digest": "sha256:82e729965faf70739f5c603d97a33ff6d3e72dc613d35d0f5e603615a0ce7bfd",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -28,6 +28,9 @@
             "additionalProperties": true,
             "properties": {
               "inline": {
+                "type": "boolean"
+              },
+              "inlineState": {
                 "type": "boolean"
               },
               "key": {

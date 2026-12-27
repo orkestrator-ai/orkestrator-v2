@@ -50,7 +50,11 @@ async function postBatch(
 }
 
 function batchBackend(
-  invoke: (command: string, args: Record<string, unknown>) => unknown = (command, args) => ({
+  invoke: (
+    command: string,
+    args: Record<string, unknown>,
+    options?: { signal?: AbortSignal },
+  ) => unknown = (command, args) => ({
     command,
     args,
   }),
@@ -59,10 +63,16 @@ function batchBackend(
   return {
     calls,
     backend: {
-      invoke: mock(async (command: string, args: Record<string, unknown>) => {
-        calls.push(command);
-        return invoke(command, args);
-      }),
+      invoke: mock(
+        async (
+          command: string,
+          args: Record<string, unknown>,
+          options?: { signal?: AbortSignal },
+        ) => {
+          calls.push(command);
+          return invoke(command, args, options);
+        },
+      ),
       hasCommand: () => true,
       commandAccess: registryCommandAccess,
       commandBatchable: registryCommandBatchable,
@@ -73,7 +83,7 @@ function batchBackend(
 describe("invoke batches", () => {
   test("the hello advertises the capability unless it is turned off", async () => {
     for (const [env, expected] of [
-      [{}, 1],
+      [{}, 2],
       [{ ORKESTRATOR_INVOKE_BATCH: "off" }, undefined],
     ] as const) {
       const { info } = await startGateway({
@@ -112,6 +122,86 @@ describe("invoke batches", () => {
     expect(metrics.commands.get_config?.count).toBe(1);
     expect(metrics.invokeBatches).toEqual({ requests: 1, entries: 3, single: 0 });
     expect(metrics.routes.invoke?.requests).toBe(1);
+  });
+
+  test("a slow small read is handed back, and the reads behind it still answer", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const { backend, calls } = batchBackend((command) =>
+      command === "changes_get_view"
+        ? new Promise((resolve) => {
+            release = resolve;
+          })
+        : command,
+    );
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_compose_draft", args: { draftKey: "k" } },
+      { command: "changes_get_view", args: {} },
+      { command: "get_config" },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 3)).toEqual([
+      { result: "get_compose_draft" },
+      { single: true },
+      { result: "get_config" },
+    ]);
+    expect(calls).toEqual(["get_compose_draft", "changes_get_view", "get_config"]);
+    release(null);
+  });
+
+  test("a read handed back as slow is told to stop, and its resend still answers", async () => {
+    const signals = new Map<string, AbortSignal>();
+    let views = 0;
+    const { backend } = batchBackend((command, _args, options) => {
+      if (command !== "changes_get_view") {
+        signals.set(command, options!.signal!);
+        return command;
+      }
+      views += 1;
+      if (views > 1) return "view";
+      const signal = options!.signal!;
+      signals.set(command, signal);
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+      });
+    });
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "changes_get_view", args: {} },
+      { command: "get_compose_draft", args: { draftKey: "k" } },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 2)).toEqual([
+      { single: true },
+      { result: "get_compose_draft" },
+    ]);
+    expect(signals.get("changes_get_view")!.aborted).toBe(true);
+    // Only the abandoned read: its neighbour ran under its own signal.
+    expect(signals.get("get_compose_draft")!.aborted).toBe(false);
+    const resent = await requestUrl(`${info.url}__orkestrator/invoke`, {
+      method: "POST",
+      headers: headers(info.token),
+      body: JSON.stringify({ command: "changes_get_view", args: {} }),
+    });
+    expect(resent.json()).toEqual({ result: "view" });
+  });
+
+  test("after two slow reads the rest is handed back without running", async () => {
+    const releases: Array<(value: unknown) => void> = [];
+    const { backend, calls } = batchBackend(
+      () => new Promise((resolve) => void releases.push(resolve)),
+    );
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "changes_get_view", args: { resource: "a" } },
+      { command: "changes_get_view", args: { resource: "b" } },
+      { command: "get_config" },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 3)).toEqual([
+      { single: true },
+      { single: true },
+      { single: true },
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const release of releases) release(null);
   });
 
   test("one failing entry answers its own error and the others still succeed", async () => {

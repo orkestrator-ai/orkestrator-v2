@@ -4,7 +4,7 @@
  * untyped, the user-facing argument text unchanged, and a refused argument
  * still a rejection (the handlers are `async`).
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { GIT_COMMANDS } from "@orkestrator/protocol/contract/domains/git";
 import { PULL_REQUESTS_COMMANDS } from "@orkestrator/protocol/contract/domains/pull-requests";
 import type { CommandContext } from "./context.js";
@@ -90,5 +90,23 @@ describe("git and pull-requests registrations", () => {
     }
     expect(thrown).toBe(false);
     await expect(returned).rejects.toThrow(message);
+  });
+
+  test("changes_get_view builds no answer for a caller that has gone", async () => {
+    const caller = new AbortController();
+    const ensureResource = mock(async () => caller.abort());
+    const getView = mock(() => ({}));
+    const tracked = {
+      runtime: { changeTracking: { ensureResource, getView } },
+    } as unknown as CommandContext;
+    await expect(
+      Promise.resolve(
+        commands.get("changes_get_view")!({ resourceKey: "staged" }, tracked, {
+          signal: caller.signal,
+        }),
+      ),
+    ).rejects.toThrow();
+    expect(ensureResource).toHaveBeenCalledTimes(1);
+    expect(getView).not.toHaveBeenCalled();
   });
 });

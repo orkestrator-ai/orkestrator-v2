@@ -149,6 +149,14 @@ export interface NodeClient {
     args?: Readonly<Record<string, unknown>>,
     options?: NodeInvokeOptions,
   ): Promise<T>;
+  /**
+   * Reads sent from now on get their own answer rather than share one already
+   * on its way. The client does this itself for what arrives on its own stream;
+   * a caller that hears of a change to this node another way (push frames
+   * relayed by the command node) calls it before anyone reads again. Absent on
+   * a client that never shares a read.
+   */
+  endReadJoining?(): void;
   /** Untyped event subscription, for migration only: `listen(def, handler)` replaces it. */
   listenRaw<T = unknown>(event: string, handler: (payload: T) => void): Unlisten;
   /**

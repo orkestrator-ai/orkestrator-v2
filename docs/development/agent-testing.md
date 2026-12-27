@@ -3058,6 +3058,38 @@ unfinished or unsettled terminal burst, or a p95 past the 3 s completion or
 2 s approval budget. The test fails at the end of its run unless every cell
 qualified; the evidence file is written either way.
 
+### Requests to open an environment (loopback model)
+
+`e2e/agent-testing/environment-open-requests-live.spec.ts` counts what a cold
+visit to an environment with one finished Claude tab sends: requests, the
+commands inside them, bytes both ways, and how often the same question (same
+command, same arguments) is asked. It then opens the environment over a fast
+link and over one the browser slows to 400 ms and 1.6 Mbit/s, and compares the
+scripts an idle window fetched, how soon a finished turn showed and what the
+data saving setting says. The model is loopback, so nothing is billed. Use the
+production renderer: React StrictMode runs effects twice in the other one.
+
+```bash
+mise run dev:test --profile open-requests --fixture --no-agent-credentials \
+  --no-host-seed --agent-platforms claude --headless --production-renderer
+# In a second terminal, once it is ready:
+ORKESTRATOR_AGENT_TEST_PROFILE=open-requests ORKESTRATOR_AGENT_TEST_LIVE_OPEN_REQUESTS=1 \
+ORKESTRATOR_AGENT_TEST_RUN_ID=open-requests-1 \
+  mise run test:logged -- --name open-requests -- \
+  bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts \
+  environment-open-requests-live.spec.ts --workers=1
+mise run dev:stop --profile open-requests
+mise run dev:reset --profile open-requests
+```
+
+The figures land in
+`output/agent-testing/<run id>/environment-open-requests.json`: names, counts,
+bytes, timings and argument hashes only. `ORKESTRATOR_AGENT_TEST_OPEN_RUNS`
+(3) sets the number of visits. The start figures grow with the environments
+the profile already holds, and each run adds one, so compare runs with equal
+numbers. Results:
+[remote-bandwidth.md](remote-bandwidth.md#opening-an-environment-2026-12-27).
+
 ### Transcript part coverage on Claude (loopback model)
 
 `e2e/agent-testing/transcript-parts-live.spec.ts` checks that the image,

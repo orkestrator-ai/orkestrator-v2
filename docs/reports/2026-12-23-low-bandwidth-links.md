@@ -126,10 +126,10 @@ the limit for terminals has to weigh that, or it will thrash.
 
 ### 3. Keep things on the device
 
-- **iOS assets.** `RemoteWebView.swift` uses a non-persistent store, so every
-  cold launch downloads the app again. Ticket
-  [3005](../../plans/network-bytes/3005-ios-persistent-asset-cache.md) covers
-  this and is not started. It waits on a security decision.
+- **iOS assets.** When this was written `RemoteWebView.swift` used a
+  non-persistent store, so every cold launch downloaded the app again. Ticket
+  [3005](../../plans/network-bytes/3005-ios-persistent-asset-cache.md) did this
+  on 2026-12-26: iOS 18.4 and later keep the app's hashed files.
 - **Recent transcripts.** Project and environment lists are already cached,
   sealed with a key only the live backend can give (`lib/list-cache.ts`). Doing
   the same for the last few transcript windows would let a reopened session
@@ -137,7 +137,8 @@ the limit for terminals has to weigh that, or it will thrash.
   fetched first, which is a round trip, and a restarted backend makes the cache
   unreadable. A key kept on the device would avoid both, at a privacy cost.
 - **Startup size.** Split `startup-app` so a phone does not load desktop-only
-  surfaces first.
+  surfaces first. Done on 2026-12-26 for the toolbar and workspace
+  ([sizes](../architecture/narrow-layout.md#what-a-phone-loads-first)).
 
 ### 4. Fewer requests to open things
 

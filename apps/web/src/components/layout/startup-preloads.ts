@@ -9,7 +9,8 @@ import { preloadProjectSearch } from "@/components/sidebar/LazyProjectSearchBar"
 import { preloadTerminalPortalHost } from "@/components/terminal/LazyTerminalPortalHost";
 import { runIdlePreloads, type IdlePreload } from "@/lib/idle-preload";
 import { preloadTerminalFonts } from "@/lib/terminal-fonts";
-import { ACTION_BAR_DIALOGS } from "./ActionBar.view";
+import { ACTION_BAR_DIALOGS } from "./action-bar-dialogs";
+import { preloadWorkspaceShell } from "./LazyWorkspaceShell";
 import { preloadOpenFileDialog } from "./OpenFileDialog";
 import { preloadGlobalSettings } from "./lazy-settings-page";
 
@@ -27,9 +28,12 @@ export async function startTerminalFontPreload(): Promise<void> {
  * sheet and the host folder, project copy and GitHub sign-in dialogs out of
  * the shell and added them at the end, so their first open does not wait,
  * and put the terminal font beside the terminal code so the first terminal
- * usually opens with its face already loaded.
+ * usually opens with its face already loaded. The toolbar and workspace come
+ * first: a wide window already has them, and a narrow one needs them for the
+ * first environment it opens.
  */
 export const STARTUP_IDLE_PRELOADS: readonly IdlePreload[] = [
+  preloadWorkspaceShell,
   preloadProjectSearch,
   preloadCreateEnvironmentDialog,
   preloadTerminalPortalHost,

@@ -7,7 +7,8 @@ import { preloadGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
 import { preloadHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { preloadProjectSearch } from "@/components/sidebar/LazyProjectSearchBar";
 import { preloadTerminalPortalHost } from "@/components/terminal/LazyTerminalPortalHost";
-import { ACTION_BAR_DIALOGS } from "./ActionBar.view";
+import { ACTION_BAR_DIALOGS } from "./action-bar-dialogs";
+import { preloadWorkspaceShell } from "./LazyWorkspaceShell";
 import { preloadOpenFileDialog } from "./OpenFileDialog";
 import { preloadGlobalSettings } from "./lazy-settings-page";
 import { STARTUP_IDLE_PRELOADS, startTerminalFontPreload } from "./startup-preloads";
@@ -15,8 +16,9 @@ import { STARTUP_IDLE_PRELOADS, startTerminalFontPreload } from "./startup-prelo
 describe("STARTUP_IDLE_PRELOADS", () => {
   // Plan item 1001: the order the idle list fetches in, most wanted first.
   // Plan item 3003: what left the shell follows, so its first open does not wait.
-  test("lists the palette, New environment, the terminal host, the launch dialogs, Settings, Open file, then what 3003 moved out of the shell", () => {
+  test("lists the workspace, the palette, New environment, the terminal host, the launch dialogs, Settings, Open file, then what 3003 moved out of the shell", () => {
     expect(STARTUP_IDLE_PRELOADS).toEqual([
+      preloadWorkspaceShell,
       preloadProjectSearch,
       preloadCreateEnvironmentDialog,
       preloadTerminalPortalHost,

@@ -59,8 +59,11 @@ interface NetworkInformationLike {
  * True when the browser reports a data-saving or very slow connection, where
  * fetching code the user may never use costs them. Intent preloads (a hover
  * or focus on the trigger) still run there: the user is about to use it.
+ * WebKit has no `navigator.connection`, so the iOS app reports a cellular,
+ * hotspot or Low Data Mode connection itself.
  */
 export function prefersReducedDataUse(): boolean {
+  if (typeof window !== "undefined" && window.__orkestratorReducedDataUse === true) return true;
   if (typeof navigator === "undefined") return false;
   const connection = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
   if (!connection) return false;
@@ -75,7 +78,8 @@ export function prefersReducedDataUse(): boolean {
  * Fetches `preloads` in order, one at a time, each in its own idle period
  * after the first paint, so the list never competes with the user's work.
  * A failed preload is ignored: the feature's own boundary meets the failure
- * again on first use and offers its reload. Returns a stop for the owner.
+ * again on first use and offers its reload. A connection that becomes limited
+ * part way ends the list. Returns a stop for the owner.
  */
 export function runIdlePreloads(preloads: readonly IdlePreload[]): () => void {
   if (preloads.length === 0 || prefersReducedDataUse()) return NOOP;
@@ -85,7 +89,7 @@ export function runIdlePreloads(preloads: readonly IdlePreload[]): () => void {
   const scheduleStep = () => {
     cancelWait = whenIdle(() => {
       cancelWait = NOOP;
-      if (stopped) return;
+      if (stopped || prefersReducedDataUse()) return;
       const preload = preloads[index++];
       if (!preload) return;
       let settled: Promise<unknown>;

@@ -377,6 +377,12 @@ ephemeral. The ephemeral session is a recorded decision in the iOS README, so
 this needs a security review, and whether WebKit lets the two be separated
 was not verified.
 
+**Built 2026-12-26** ([3005](../../plans/network-bytes/3005-ios-persistent-asset-cache.md)),
+except that an app ended within a second or two of loading its files requests
+them again.
+WebKit does not separate them well enough alone; see
+[renderer security](../architecture/renderer-security.md#what-the-ios-app-keeps-between-launches).
+
 ### A-2 The terminal font is 2.14 MB, of which 91% is icons
 
 **[checked]** for the declarations and file sizes; the subset sizes are
@@ -602,7 +608,7 @@ transport gets a baseline first
 | W-1 | "No `permessage-deflate` for the terminal WebSocket while it is opt-in" ([remote-bandwidth.md](../development/remote-bandwidth.md)) |
 | F-1 | The relay asks a LAN or tailnet leaf for `identity` ([remote-gateway.md](../architecture/remote-gateway.md#compression-and-terminal-transport)) |
 | P-3, T-4 | Push frames are change signals, not data, and a viewer reads up to once per frame ([push-events.md](../architecture/push-events.md), D4 and D6); data saving "is kept as it is" |
-| A-1 | The iOS web session is ephemeral (`apps/ios/README.md`) |
+| A-1 | The iOS web session is ephemeral (`apps/ios/README.md`); changed by 3005 on 2026-12-26 for the app's own static files |
 | A-3 | Settings is preloaded because its shortcuts give no warning (`startup-preloads.ts`) |
 | A-8 | CLI follow polling is within budget, so no push follow ([public-cli.md](../architecture/public-cli.md)) |
 | V-4 | macOS always uses an OS-assigned port ([browser-previews.md](../architecture/browser-previews.md)) |

@@ -1,3 +1,2 @@
-export { TerminalContainer } from "./TerminalContainer";
-export { InitializationLogs } from "./InitializationLogs";
+export { TerminalContainer } from "./LazyTerminalContainer";
 export type { TabType } from "@/contexts";

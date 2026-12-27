@@ -50,6 +50,7 @@ import {
   loadAgentNativeTab,
 } from "@/components/native-agent/LazyAgentNativeTab";
 import { DesignCanvasPaneTab, type EmbeddedAgentView } from "./DesignCanvasPaneTab";
+import { PullRequestPaneTab } from "./PullRequestPaneTab";
 
 const LazyFileViewerTab = lazyWithPreload(
   async () => (await import("@/components/terminal/FileViewerTab")).FileViewerTab,
@@ -67,9 +68,6 @@ const LazyPipelineKeyInformationTab = lazyWithPreload(
 );
 const LazyMultiReviewTab = lazyWithPreload(
   async () => (await import("@/components/review/MultiReviewTab")).MultiReviewTab,
-);
-const LazyPullRequestPaneTab = lazyWithPreload(
-  async () => (await import("./PullRequestPaneTab")).PullRequestPaneTab,
 );
 const LazyGraphDesignerTab = lazyWithPreload(
   async () => (await import("@/components/graph-designer/GraphDesignerTab")).GraphDesignerTab,
@@ -492,7 +490,7 @@ export const PaneLeafContainer = memo(function PaneLeafContainer({
                 loadingFallback={renderTabFallback(isTabActive && isActive, "page")}
                 renderError={renderTabError(isTabActive && isActive)}
               >
-                <LazyPullRequestPaneTab
+                <PullRequestPaneTab
                   tabId={tab.id}
                   environmentId={environmentId}
                   data={tab.pullRequestData}

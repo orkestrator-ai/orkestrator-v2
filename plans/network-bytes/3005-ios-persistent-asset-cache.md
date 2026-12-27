@@ -3,13 +3,13 @@ id: 3005
 title: "iOS: keep static assets between launches"
 phase: 3
 plan: "A-1"
-status: not-started
+status: in-progress
 depends_on: []
 blocked_by: ""
-owner: ""
-branch: ""
-pr: ""
-updated: 2026-12-11
+owner: "pipeline environment d650b666 (slow links: iOS files and startup split)"
+branch: "ios-download-optimization-d650b66642bc-r1"
+pr: "iOS kept files and startup split (opened by its pipeline)"
+updated: 2026-12-26
 ---
 
 # 3005 · iOS: keep static assets between launches
@@ -34,17 +34,17 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Work
 
-- [ ] Re-open each cited site on the current tree and record drift in Notes.
-- [ ] Read the current WebKit documentation for whether one data store can persist the HTTP cache while cookies and storage stay ephemeral. This was not verified.
-- [ ] If it can, keep the cache and clear every other data type at launch and at sign-out.
-- [ ] If it cannot, weigh a native asset cache served through a URL scheme handler against leaving it, and record the choice.
-- [ ] Have the native shell tell the page when the path is cellular or constrained, and skip idle preloads then.
+- [x] Re-open each cited site on the current tree and record drift in Notes.
+- [x] Read the current WebKit documentation for whether one data store can persist the HTTP cache while cookies and storage stay ephemeral. This was not verified.
+- [x] If it can, keep the cache and clear every other data type at launch and at sign-out.
+- [x] If it cannot, weigh a native asset cache served through a URL scheme handler against leaving it, and record the choice.
+- [x] Have the native shell tell the page when the path is cellular or constrained, and skip idle preloads then.
 
 ## Tests
 
-- [ ] A second launch issues no request for an unchanged hashed asset.
-- [ ] No cookie, token or storage entry survives a relaunch.
-- [ ] Idle preloads do not run when the shell reports a constrained path.
+- [ ] A second launch issues no request for an unchanged hashed asset. Holds once WebKit has written the files, about a second after they load; not when the app is ended before that (Notes, *Quick close*).
+- [x] No cookie, token or storage entry survives a relaunch.
+- [x] Idle preloads do not run when the shell reports a constrained path.
 
 ## Invariants to keep
 
@@ -60,7 +60,7 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Done when
 
-- [ ] A relaunch on the simulator transfers under 200 KB of static assets, and `apps/ios/README.md` states the new rule.
+- [x] A relaunch on the simulator transfers under 200 KB of static assets, and `apps/ios/README.md` states the new rule.
 
 ## Validation
 
@@ -68,9 +68,79 @@ Evidence labels are the report's: *checked* means the code path was re-read for 
 
 ## Needs live evidence or user approval
 
-- The ephemeral session is a recorded security decision: the user approves the change before it ships.
-- A physical device on cellular is a manual check.
+- The ephemeral session was a recorded security decision. The user approved
+  the change on 2026-12-24, for the app's own static files only.
+- A physical device on cellular is a manual check. It has not been run; it is an
+  item in the [manual-test checklist](../../docs/todo/manual-test/7568-manual-test-checklist.md).
 
 ## Notes
 
-None yet.
+### 2026-12-26
+
+The rules, the reasons and the options that failed are in
+[renderer security](../../docs/architecture/renderer-security.md#what-the-ios-app-keeps-between-launches);
+what is kept is in [apps/ios/README.md](../../apps/ios/README.md#what-stays-on-the-device).
+
+**Drift.** Both cited mechanisms held on `0a2ffb764`: the store was
+`.nonPersistent()` and `prefersReducedDataUse` read only
+`navigator.connection`.
+
+**Decision 1: option 1, with additions.** Alone it failed: after clearing every
+other data type, a service preview page and a cacheable API answer were still
+served from disk. It is used with rules that keep everything but the hashed
+files out of the HTTP cache, a cleaning of the store at each launch, and the
+ephemeral store whenever either cannot be confirmed. The scheme handler
+(option 2) cannot work: WebKit blocks a custom scheme's scripts and styles on an
+HTTPS page.
+
+**Evidence.** The real app on simulators with iOS 27.0 and 26.5, through a local
+TLS proxy to an isolated profile. The proxy served the built files with the
+gateway's `immutable` header, because a test profile sends `no-cache`.
+
+| Step | Result on both |
+| --- | --- |
+| First launch | 55 asset requests, 4,731,535 bytes uncompressed |
+| Relaunch after a 10-second session | 0 asset requests |
+| Cookie, local storage, IndexedDB and Cache Storage set in session 1 | none present in session 2 |
+| Interface update, then relaunch | the new version loaded with 47 requests; 0 on the next launch |
+| Forget the server | no file of it left about 20 seconds later |
+
+These runs used a build made before the last six on-demand chunks were merged, so
+a first launch now makes slightly fewer requests.
+
+They also predate the review fixes below; those were tested in
+`InterfaceCacheTests` on both versions, not again through the real app.
+
+A service preview was not opened in the real app; `InterfaceCacheTests` does
+that against local HTTPS servers in a real WebKit session.
+
+**Quick close: not fully met.** The update refetched two unchanged fonts that
+WebKit had not yet written when the session before it closed. On both simulators
+WebKit began writing 55 files about 0.8 seconds after the page finished and was
+done within 0.2 seconds more. WebKit has no public way to write sooner, and the
+fallback this ticket names, a scheme handler, cannot serve the page. So the app
+asks iOS for five more seconds when it leaves the screen
+(`InterfaceCache.appMoved`). An app ended within a second or two of loading
+still requests the missing files again. The ticket stays `in-progress` until the
+[manual-test checklist](../../docs/todo/manual-test/7568-manual-test-checklist.md)
+item shows on a device that a quick close keeps the files; the user may then
+accept the rest as a known limit.
+
+**Review fixes.** Only the server being opened may add files, not every saved
+one. Forgetting a server withdraws its rules and replaces its web view. A store
+that cannot be marked as left out of backups is not used. Above 96 MB the least
+recently used files go, also while the app runs. An unreadable server list keeps
+the store closed. The rules get five seconds in all, before the login. The
+marker that could switch the cache off for good is gone.
+
+**Limited connections.** The app sets `window.__orkestratorReducedDataUse` when
+the network path is expensive or constrained, and the idle list checks it before
+each step. In Chromium and WebKit at 390 px, no workspace file was requested on
+such a connection.
+
+**Added scope: the startup split.** The pipeline ticket also asked for a smaller
+first download. The toolbar and the environment workspace left startup on
+phones: 681,606 to 617,095 bytes with brotli (9.5% less). A wide window still
+starts with seven files. The table and what
+moved are in
+[narrow-layout.md](../../docs/architecture/narrow-layout.md#what-a-phone-loads-first).

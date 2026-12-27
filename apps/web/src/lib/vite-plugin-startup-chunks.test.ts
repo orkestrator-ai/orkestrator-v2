@@ -80,20 +80,14 @@ const soundBundle = (): Record<string, StartupBundleChunk> => {
       `${NM}/effect/Schema.js`,
       "\0vite/preload-helper.js",
     ]),
-    chunk("assets/renderer-entry-c.js", [`${W}/src/renderer-entry.tsx`], {
-      facadeModuleId: `${W}/src/renderer-entry.tsx`,
-      imports: [
-        "assets/startup-shared-b.js",
-        "assets/startup-vendor-d.js",
-        "assets/startup-app-e.js",
-      ],
-    }),
     chunk("assets/startup-vendor-d.js", [`${NM}/react/index.js`], {
       imports: ["assets/startup-shared-vendor-h.js"],
     }),
-    chunk("assets/startup-app-e.js", [`${W}/src/App.tsx`, `${W}/src/stores/ui.ts`], {
-      imports: ["assets/startup-shared-b.js", "assets/startup-vendor-d.js"],
-    }),
+    chunk(
+      "assets/startup-app-e.js",
+      [`${W}/src/App.tsx`, `${W}/src/stores/ui.ts`, `${W}/src/renderer-entry.tsx`],
+      { imports: ["assets/startup-shared-b.js", "assets/startup-vendor-d.js"] },
+    ),
     chunk("assets/Graph-f.js", [`${W}/src/features/Graph.tsx`, `${NM}/xyflow/index.js`], {
       facadeModuleId: `${W}/src/features/Graph.tsx`,
       imports: ["assets/startup-vendor-d.js"],
@@ -117,11 +111,7 @@ describe("startup chunk groups (plan item 3003)", () => {
     expect(closures.renderer.has(`${W}/src/features/Graph.tsx`)).toBe(false);
     expect(closures.renderer.has(`${NM}/xyflow/index.js`)).toBe(false);
     // The HTML entry's module script is entry code, not a shared module.
-    expect([...closures.entries].sort()).toEqual([
-      `${W}/index.html`,
-      `${W}/src/main.tsx`,
-      `${W}/src/renderer-entry.tsx`,
-    ]);
+    expect([...closures.entries].sort()).toEqual([`${W}/index.html`, `${W}/src/main.tsx`]);
   });
 
   test("keeps the HTML entry's script out of the groups when the reference retains it", () => {
@@ -147,10 +137,11 @@ describe("startup chunk groups (plan item 3003)", () => {
     expect(group("\0vite/preload-helper.js")).toBe("startup-shared-vendor");
     expect(group(`${NM}/react/index.js`)).toBe("startup-vendor");
     expect(group(`${W}/src/App.tsx`)).toBe("startup-app");
-    // Boot-only modules stay with the HTML entry, entries keep their chunks.
+    // Alone it would be one more request.
+    expect(group(`${W}/src/renderer-entry.tsx`)).toBe("startup-app");
+    // Boot-only modules stay with the HTML entry, which keeps its chunk.
     expect(group(`${W}/src/main.tsx`)).toBeNull();
     expect(group(`${W}/index.html`)).toBeNull();
-    expect(group(`${W}/src/renderer-entry.tsx`)).toBeNull();
     // On demand.
     expect(group(`${W}/src/features/Graph.tsx`)).toBeNull();
     expect(group(`${NM}/xyflow/index.js`)).toBeNull();
@@ -171,11 +162,10 @@ describe("startup chunk groups (plan item 3003)", () => {
       "assets/index-a.js",
       "assets/startup-shared-b.js",
       "assets/startup-shared-vendor-h.js",
-      "assets/renderer-entry-c.js",
-      "assets/startup-vendor-d.js",
       "assets/startup-app-e.js",
+      "assets/startup-vendor-d.js",
     ]);
-    expect(report.bytes).toBe(60);
+    expect(report.bytes).toBe(50);
     expect(report.groups).toEqual({
       "startup-shared-vendor": ["assets/startup-shared-vendor-h.js"],
       "startup-shared": ["assets/startup-shared-b.js"],
@@ -189,6 +179,7 @@ describe("startup chunk groups (plan item 3003)", () => {
     bundle["assets/startup-app-e.js"]!.moduleIds = [
       `${W}/src/App.tsx`,
       `${W}/src/stores/ui.ts`,
+      `${W}/src/renderer-entry.tsx`,
       `${W}/src/features/Graph.tsx`,
     ];
     const { violations } = inspectStartupBundle(bundle, closures, { root: W });
@@ -221,10 +212,10 @@ describe("startup chunk groups (plan item 3003)", () => {
   });
 
   test("holds the closure to its chunk limit and byte budget when grouped", () => {
-    const options = { root: W, chunkLimit: 5, byteBudget: 59 };
+    const options = { root: W, chunkLimit: 4, byteBudget: 49 };
     expect(inspectStartupBundle(soundBundle(), closures, options).violations).toEqual([
-      "the startup closure is 6 chunks, over its limit of 5: assets/index-a.js, assets/startup-shared-b.js, assets/startup-shared-vendor-h.js, assets/renderer-entry-c.js, assets/startup-vendor-d.js, assets/startup-app-e.js",
-      "the startup closure is 60 bytes, over its budget of 59",
+      "the startup closure is 5 chunks, over its limit of 4: assets/index-a.js, assets/startup-shared-b.js, assets/startup-shared-vendor-h.js, assets/startup-app-e.js, assets/startup-vendor-d.js",
+      "the startup closure is 50 bytes, over its budget of 49",
     ]);
     // The default split (measurement only) is over both by design.
     expect(

@@ -942,11 +942,13 @@ mock.module("@/stores/kanbanStore", () => ({
 }));
 
 const [
-  { ActionBar, ACTION_BAR_DIALOGS },
+  { ActionBar },
+  { ACTION_BAR_DIALOGS },
   { OpenFileDialog },
   { preloadNonTargetBranchConfirmation },
 ] = await Promise.all([
   import("./ActionBar.view"),
+  import("./action-bar-dialogs"),
   import("./OpenFileDialog"),
   import("./useAutoMergeConfirmation"),
 ]);

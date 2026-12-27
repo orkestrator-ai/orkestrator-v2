@@ -14,6 +14,8 @@ interface ImportMetaEnv {
 interface Window {
   __orkestratorClientPlatform?:
     "desktop-browser" | "ios-wkwebview" | "ipad-wkwebview" | "iphone-wkwebview";
+  /** Set by the iOS app while the device is on cellular, a hotspot or Low Data Mode. */
+  __orkestratorReducedDataUse?: boolean;
   /**
    * iOS app only (its document-start bridge script): native shell controls.
    * `setWebInspectable` lets Safari's Web Inspector attach to this page while

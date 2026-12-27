@@ -1,13 +1,12 @@
 import { visit, scopeReady } from "@/lib/open-timing";
 import { agentModelCatalogStore } from "@/stores/agentModelCatalogStore";
 import { createUuid } from "@/lib/uuid";
-import { loadOpenEnvironmentSeed, loadTabActionRecoveryObserver } from "@/lib/lazy-view-loaders";
+import { resolveClaudeTmuxLaunchOptions } from "@/lib/claude-tmux-launch-options";
+import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
 import {
-  lazy,
-  Suspense,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -107,6 +106,7 @@ import {
 } from "@/components/pane-layout/TabLaunchShimmer";
 import { cancelTabLaunchFocus } from "@/lib/tab-launch";
 import { LazyLaunchPromptPending } from "@/components/native-agent/LazyLaunchPromptPending";
+import { TabActionRecoveryObserver } from "./TabActionRecoveryObserver";
 import { LazyTerminalPortalHost } from "./LazyTerminalPortalHost";
 import { TerminalContainerOverlays } from "./TerminalContainerOverlays";
 import {
@@ -141,8 +141,6 @@ import { commandClient } from "@/lib/node-scope/app-window-scope";
 
 const log = createLogger("terminal");
 const setupLog = createLogger("terminal.setup");
-// Loaded on first render, so the recovery observer's code stays off the startup graph.
-const LazyTabActionRecoveryObserver = lazy(loadTabActionRecoveryObserver);
 
 export function TerminalContainer({
   environmentId,
@@ -1588,9 +1586,7 @@ export function TerminalContainer({
           // not on Claude's own CLI defaults.
           const tmux =
             tab.type === "claude-tmux"
-              ? await (
-                  await import("@/lib/claude-tmux-launch-options")
-                ).resolveClaudeTmuxLaunchOptions({
+              ? await resolveClaudeTmuxLaunchOptions({
                   model: tab.initialAgentModel,
                   reasoningEffort: tab.initialReasoningEffort,
                   fastMode: tab.initialFastMode,
@@ -2412,14 +2408,11 @@ export function TerminalContainer({
 
   return (
     <div className={cn("relative flex h-full min-h-0 flex-col bg-background", className)}>
-      {/* Tab-action recovery reads for this node, mounted once its code has loaded. */}
-      <Suspense fallback={null}>
-        <LazyTabActionRecoveryObserver
-          scope={tabLaunchScope}
-          environmentId={environmentId}
-          active={isActive}
-        />
-      </Suspense>
+      <TabActionRecoveryObserver
+        scope={tabLaunchScope}
+        environmentId={environmentId}
+        active={isActive}
+      />
       {/* Main content with DnD context */}
       {showTerminal && (
         <DndContext

@@ -8,7 +8,9 @@ import {
   STARTUP_CHUNK_LIMIT,
   STARTUP_GROUPS,
 } from "../../vite-plugin-startup-chunks";
+import { RENDERER_ENTRY_MODULE, WORKSPACE_SHELL_MODULE } from "../../vite-plugin-renderer-preload";
 import { MONACO_LANGUAGES } from "../../vite-plugin-lazy-chunks";
+import { rendererEntryKey } from "../../scripts/build-size-report";
 
 const web = resolve(import.meta.dir, "../..");
 
@@ -71,7 +73,7 @@ async function startupKeys(manifest: Manifest, outDir: string): Promise<Set<stri
     if (!entry) throw new Error(`Production manifest has no entry for ${src}`);
     visit(entry);
   }
-  visit("src/renderer-entry.tsx");
+  visit(rendererEntryKey(manifest));
   return closure;
 }
 
@@ -105,18 +107,26 @@ test("the production build ships the startup closure as a few groups and keeps e
     for (const group of STARTUP_GROUPS) expect(groupNames).toContain(group);
 
     // Grouping moves only startup modules: every lazy boundary of the default
-    // split is still a chunk of its own, and none loads at startup. The one
-    // exception is Monaco's tokenizer grammars, which the lazy groups
-    // (`vite-plugin-lazy-chunks.ts`, ticket 2022) merge into one chunk.
+    // split is still a chunk of its own, and none loads at startup. The
+    // exceptions are the renderer entry, which ships in `startup-app`, and what
+    // the lazy groups (`vite-plugin-lazy-chunks.ts`) merge: Monaco's tokenizer
+    // grammars and the workspace shell with everything it loads.
     const grammars = dynamicEntries(defaultManifest).filter((key) => MONACO_LANGUAGES.test(key));
     expect(grammars.length).toBeGreaterThan(50);
     expect(dynamicEntries(manifest)).toEqual(
-      dynamicEntries(defaultManifest).filter((key) => !MONACO_LANGUAGES.test(key)),
+      dynamicEntries(defaultManifest).filter(
+        (key) =>
+          !MONACO_LANGUAGES.test(key) &&
+          key !== RENDERER_ENTRY_MODULE &&
+          key !== WORKSPACE_SHELL_MODULE,
+      ),
+    );
+    expect(Object.values(manifest).filter(({ name }) => name === "workspace-shell")).toHaveLength(
+      1,
     );
     expect(Object.values(manifest).some((chunk) => chunk.name === "monaco-languages")).toBe(true);
     expect(dynamicEntries(manifest).length).toBeGreaterThan(50);
     for (const key of dynamicEntries(manifest)) {
-      if (key === "src/renderer-entry.tsx") continue;
       expect(startup.has(key)).toBe(false);
       expect(STARTUP_GROUPS.some((group) => manifest[key]?.name === group)).toBe(false);
     }

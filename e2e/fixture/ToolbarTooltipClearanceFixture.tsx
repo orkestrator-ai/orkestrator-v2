@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { ActionBar } from "../../apps/web/src/components/layout/ActionBar";
 import { PullRequestPaneTab } from "../../apps/web/src/components/pane-layout/PullRequestPaneTab";
 import { TAB_STRIP_CLASS } from "../../apps/web/src/components/pane-layout/TabShell";
@@ -104,12 +104,14 @@ export function ToolbarTooltipClearanceFixture() {
               </div>
               <div className="relative min-h-0 flex-1">
                 {expanded && (
-                  <PullRequestPaneTab
-                    tabId={PR_TAB_ID}
-                    environmentId={ENVIRONMENT_ID}
-                    data={{ ref: PR_REF, view: "summary" }}
-                    isActive
-                  />
+                  <Suspense fallback={null}>
+                    <PullRequestPaneTab
+                      tabId={PR_TAB_ID}
+                      environmentId={ENVIRONMENT_ID}
+                      data={{ ref: PR_REF, view: "summary" }}
+                      isActive
+                    />
+                  </Suspense>
                 )}
               </div>
             </div>

@@ -1,4 +1,5 @@
 import type { Plugin } from "vite";
+import { WORKSPACE_SHELL_MODULE } from "./vite-plugin-renderer-preload";
 import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chunks";
 
 /**
@@ -10,6 +11,13 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  * - `monaco-languages`: Monaco's tokenizer definitions, about eighty grammars
  *   of 1 to 10 KB each, become one chunk that the first file editor loads.
  * - `image-viewer`: the gallery and the shared image controls ship together.
+ * - `workspace-shell`: the workspace shell and everything it loads beyond the
+ *   startup chunks ({@link workspaceChunkFiles}). A wide window fetches it at
+ *   startup, so it must not share a chunk with code that window may never use,
+ *   and it is one file, its few libraries included, because the limit on
+ *   startup scripts has room for one (`WIDE_STARTUP_CHUNK_LIMIT`).
+ *   `lazy-small-workspace` merges the small chunks that import it, which would
+ *   otherwise make every view that loads `lazy-small-app` load it.
  * - `lazy-small-vendor` and `lazy-small-app`: the on-demand shared chunks the
  *   default split makes under {@link LAZY_CHUNK_FLOOR}, third-party and
  *   first-party apart, each merged into one chunk. A small chunk joins only
@@ -27,13 +35,16 @@ import type { ReferenceChunk, StartupReference } from "./vite-plugin-startup-chu
  *   chunk. Rolldown writes the hashed names a chunk imports into its own
  *   hash, so every release renamed the mixed chunk, and the library's bytes
  *   were downloaded again with it. A library chunk imports only other
- *   third-party chunks, so its name changes only when the library does.
+ *   third-party chunks, so its name changes only when the library does. One
+ *   that imports a library kept in a workspace chunk would not, so it stays
+ *   with its first-party code.
  *
  * The plan comes from the startup plugin's default-split reference build
  * (`vite-plugin-startup-chunks.ts`), which already holds every chunk the
  * default split makes, tree-shaken. Startup modules never join: they belong to
  * the startup groups, which also have a higher priority. Entry chunks (every
- * `import()` target and worker) are never merged except the Monaco grammars,
+ * `import()` target and worker) are never merged except the Monaco grammars
+ * and the workspace shell,
  * so every other lazy boundary is still a chunk of its own.
  *
  * Set `ORKESTRATOR_LAZY_CHUNK_GROUPS=off` to build without them (for
@@ -57,8 +68,10 @@ export const LAZY_CHUNK_GROUPS_ENV = "ORKESTRATOR_LAZY_CHUNK_GROUPS";
 export const LAZY_CHUNK_GROUPS = [
   "monaco-languages",
   "image-viewer",
+  "workspace-shell",
   "lazy-small-vendor",
   "lazy-small-app",
+  "lazy-small-workspace",
 ] as const;
 
 /** Suffix of the chunks `lazyLibraryChunks` names. */
@@ -119,9 +132,25 @@ export function mergeableSmallModules(
   return new Set([...candidates].flatMap((fileName) => byFile.get(fileName)!.moduleIds));
 }
 
-/** The shared chunk a merged small module ends up in, by the groups' priorities. */
-function mergedGroup(id: string, viewer: ReadonlySet<string>): (typeof LAZY_CHUNK_GROUPS)[number] {
+/** The modules of the workspace groups; empty when the build has no workspace shell. */
+export interface WorkspaceModules {
+  /** `workspace-shell`. */
+  shell: ReadonlySet<string>;
+  /** `lazy-small-workspace`. */
+  users: ReadonlySet<string>;
+}
+
+const NO_WORKSPACE: WorkspaceModules = { shell: new Set(), users: new Set() };
+
+/** The shared chunk a merged module ends up in, by the groups' priorities. */
+function mergedGroup(
+  id: string,
+  viewer: ReadonlySet<string>,
+  workspace: WorkspaceModules,
+): (typeof LAZY_CHUNK_GROUPS)[number] {
+  if (workspace.shell.has(id)) return "workspace-shell";
   if (viewer.has(id)) return "image-viewer";
+  if (workspace.users.has(id)) return "lazy-small-workspace";
   return NODE_MODULES.test(id) ? "lazy-small-vendor" : "lazy-small-app";
 }
 
@@ -144,9 +173,12 @@ function mergedGroup(id: string, viewer: ReadonlySet<string>): (typeof LAZY_CHUN
 export function foldedSmallChunks(
   reference: StartupReference,
   floor: number = LAZY_CHUNK_FLOOR,
+  workspace: WorkspaceModules = NO_WORKSPACE,
 ): Map<string, string> {
   const startupModules = new Set([...reference.retained.boot, ...reference.retained.renderer]);
-  const merged = mergeableSmallModules(reference, floor);
+  const merged = mergeableSmallModules(reference, floor)
+    .union(workspace.shell)
+    .union(workspace.users);
   const viewer = imageViewerModules(reference);
   // The chunks a fold must account for: those loaded on demand, either kept as
   // they are or merged into one of the shared groups.
@@ -159,7 +191,7 @@ export function foldedSmallChunks(
       onDemand.set(chunk.fileName, chunk);
       continue;
     }
-    const groups = new Set(chunk.moduleIds.map((id) => mergedGroup(id, viewer)));
+    const groups = new Set(chunk.moduleIds.map((id) => mergedGroup(id, viewer, workspace)));
     groupsOf.set(chunk.fileName, groups);
     for (const group of groups) {
       groupMembers.set(group, [...(groupMembers.get(group) ?? []), chunk]);
@@ -212,12 +244,15 @@ export function foldedSmallChunks(
  * host's chunk name. Names are unique per host: two hosts whose files share a
  * name would otherwise become one chunk.
  */
-export function foldedChunkNames(reference: StartupReference): Map<string, string> {
+export function foldedChunkNames(
+  reference: StartupReference,
+  workspace?: WorkspaceModules,
+): Map<string, string> {
   const byFile = new Map(reference.chunks.map((chunk) => [chunk.fileName, chunk]));
   const names = new Map<string, string>();
   const hostNames = new Map<string, string>();
   const taken = new Set<string>();
-  for (const [fileName, host] of foldedSmallChunks(reference)) {
+  for (const [fileName, host] of foldedSmallChunks(reference, LAZY_CHUNK_FLOOR, workspace)) {
     let name = hostNames.get(host);
     if (!name) {
       const base = chunkName(host);
@@ -239,26 +274,51 @@ function chunkName(fileName: string): string {
   return fileName.replace(/^.*\//, "").replace(/-[\w-]{8}\.js$/, "");
 }
 
+const renderedBytes = (chunk: ReferenceChunk, ids: readonly string[]) =>
+  ids.reduce((sum, id) => sum + (chunk.moduleSizes[id] ?? 0), 0);
+
 /**
  * Third-party modules the default split put in an on-demand chunk together
  * with first-party code, each mapped to the library chunk it moves to:
  * `<chunk>-vendor`, when that part reaches the floor. A chunk's own entry
  * module stays, so every `import()` boundary keeps its chunk.
+ *
+ * `firstParty` names the modules that ship in the workspace's chunks, which
+ * first-party changes rename. A library that imports one of them, directly or
+ * through another library that stays, would be renamed as well, so it stays.
  */
 export function lazyLibraryChunks(
   reference: StartupReference,
   floor: number = LAZY_LIBRARY_FLOOR,
+  firstParty: ReadonlySet<string> = new Set(),
 ): Map<string, string> {
   const startupModules = new Set([...reference.retained.boot, ...reference.retained.renderer]);
-  const libraries = new Map<string, string>();
+  const plans: { chunk: ReferenceChunk; vendor: string[] }[] = [];
   for (const chunk of reference.chunks) {
     if (chunk.isEntry || chunk.moduleIds.some((id) => startupModules.has(id))) continue;
     const vendor = chunk.moduleIds.filter(
       (id) => thirdParty(id) && id !== chunk.facadeModuleId && !MONACO_LANGUAGES.test(id),
     );
     if (vendor.length === 0 || !chunk.moduleIds.some((id) => !thirdParty(id))) continue;
-    const bytes = vendor.reduce((sum, id) => sum + (chunk.moduleSizes[id] ?? 0), 0);
-    if (bytes < floor) continue;
+    if (renderedBytes(chunk, vendor) >= floor) plans.push({ chunk, vendor });
+  }
+  const stays = new Set(firstParty);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const plan of plans) {
+      const { chunk, vendor } = plan;
+      const moves = vendor.filter(
+        (id) => !chunk.moduleImports[id]?.some((imported) => stays.has(imported)),
+      );
+      if (moves.length === vendor.length) continue;
+      plan.vendor = renderedBytes(chunk, moves) < floor ? [] : moves;
+      for (const id of vendor) if (!plan.vendor.includes(id)) stays.add(id);
+      changed = true;
+    }
+  }
+  const libraries = new Map<string, string>();
+  for (const { chunk, vendor } of plans) {
     const name = `${chunkName(chunk.fileName)}${LAZY_LIBRARY_SUFFIX}`;
     for (const id of vendor) libraries.set(id, name);
   }
@@ -290,6 +350,27 @@ export function imageViewerModules(reference: StartupReference): Set<string> {
   return new Set([...gallery.moduleIds, ...viewer.moduleIds]);
 }
 
+/** The on-demand chunks the workspace shell imports statically, itself included. */
+export function workspaceChunkFiles(reference: StartupReference): Set<string> {
+  const startupModules = new Set([...reference.retained.boot, ...reference.retained.renderer]);
+  const byFile = new Map(reference.chunks.map((chunk) => [chunk.fileName, chunk]));
+  const files = new Set<string>();
+  const pending = reference.chunks
+    .filter((chunk) =>
+      chunk.facadeModuleId?.replaceAll("\\", "/").endsWith(`/${WORKSPACE_SHELL_MODULE}`),
+    )
+    .map((chunk) => chunk.fileName);
+  while (pending.length > 0) {
+    const file = pending.pop()!;
+    const chunk = byFile.get(file);
+    if (!chunk || files.has(file) || chunk.isEntry) continue;
+    if (chunk.moduleIds.some((id) => startupModules.has(id))) continue;
+    files.add(file);
+    pending.push(...chunk.imports);
+  }
+  return files;
+}
+
 export function lazyChunksPlugin(options: {
   enabled?: boolean;
   reference: () => StartupReference | undefined;
@@ -298,6 +379,8 @@ export function lazyChunksPlugin(options: {
   let small: ReadonlySet<string> = new Set();
   let libraries: ReadonlyMap<string, string> = new Map();
   let viewer = new Set<string>();
+  let workspace = new Set<string>();
+  let usesWorkspace: ReadonlySet<string> = new Set();
   let folded: ReadonlyMap<string, string> = new Map();
   let planned = false;
   return {
@@ -307,6 +390,8 @@ export function lazyChunksPlugin(options: {
       small = new Set();
       libraries = new Map();
       viewer = new Set();
+      workspace = new Set();
+      usesWorkspace = new Set();
       folded = new Map();
       planned = false;
     },
@@ -316,12 +401,36 @@ export function lazyChunksPlugin(options: {
       // Read once chunking starts: the startup plugin makes its reference in
       // `buildStart`, before any group test runs.
       const plan = () => {
-        const reference = options.reference();
-        if (reference && !planned) {
+        const reported = options.reference();
+        if (reported && !planned) {
+          const workspaceFiles = workspaceChunkFiles(reported);
+          // Marked as lazy boundaries, so nothing else merges or folds into them.
+          const reference = {
+            ...reported,
+            chunks: reported.chunks.map((chunk) =>
+              workspaceFiles.has(chunk.fileName) ? { ...chunk, isDynamicEntry: true } : chunk,
+            ),
+          };
+          workspace = new Set(
+            reference.chunks
+              .filter((chunk) => workspaceFiles.has(chunk.fileName))
+              .flatMap((chunk) => chunk.moduleIds),
+          );
           small = mergeableSmallModules(reference);
-          libraries = lazyLibraryChunks(reference);
+          usesWorkspace = mergeableSmallModules({
+            ...reported,
+            retained: {
+              ...reported.retained,
+              renderer: reported.retained.renderer.union(workspace),
+            },
+          }).difference(small);
+          libraries = lazyLibraryChunks(
+            reference,
+            LAZY_LIBRARY_FLOOR,
+            workspace.union(usesWorkspace),
+          );
           viewer = imageViewerModules(reference);
-          const names = foldedChunkNames(reference);
+          const names = foldedChunkNames(reference, { shell: workspace, users: usesWorkspace });
           // The viewer has a group of its own, so what folds into it joins there.
           const viewerNames = new Set([...viewer].map((id) => names.get(id)));
           for (const [id, name] of Array.from(names)) {
@@ -332,7 +441,7 @@ export function lazyChunksPlugin(options: {
           folded = names;
           planned = true;
         }
-        return reference;
+        return reported;
       };
       return {
         ...output,
@@ -353,6 +462,12 @@ export function lazyChunksPlugin(options: {
               test: (id: string) => !!plan() && viewer.has(id),
             },
             {
+              name: "workspace-shell",
+              priority: 4,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!plan() && workspace.has(id),
+            },
+            {
               name: "lazy-small-vendor",
               priority: 2,
               includeDependenciesRecursively: false,
@@ -363,6 +478,12 @@ export function lazyChunksPlugin(options: {
               priority: 1,
               includeDependenciesRecursively: false,
               test: (id: string) => !!plan() && small.has(id) && !NODE_MODULES.test(id),
+            },
+            {
+              name: "lazy-small-workspace",
+              priority: 1,
+              includeDependenciesRecursively: false,
+              test: (id: string) => !!plan() && usesWorkspace.has(id),
             },
             {
               name: (id: string) => libraries.get(id) ?? null,

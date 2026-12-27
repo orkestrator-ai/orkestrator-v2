@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { PanelRight } from "lucide-react";
-import { PullRequestView } from "@/components/pull-requests";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -9,6 +9,10 @@ import { useEnvironmentStore } from "@/stores/environmentStore";
 import { filesPanelStore } from "@/stores/filesPanelStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import type { PullRequestTabData } from "@/types/paneLayout";
+
+const PullRequestView = lazyWithPreload(
+  async () => (await import("@/components/pull-requests/PullRequestView")).PullRequestView,
+);
 
 interface PullRequestPaneTabProps {
   tabId: string;

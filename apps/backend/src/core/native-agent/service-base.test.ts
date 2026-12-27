@@ -2752,12 +2752,25 @@ describe("NativeAgentService", () => {
         agentMessaging: { ...global.agentMessaging!, enabled },
       });
     };
+    const suborkCalls = new Map<string, Array<"running" | "settled" | "stopped">>();
     const provider = createProviderStub("codex");
     const service = new NativeAgentService(storage, refusingInvoke, {
       provider: async () => provider.provider,
       beginCoordinatorTurn: () => () => undefined,
       coordinatorDelegationAvailable: (platform) =>
         coordinatorDelegationAvailable(platform, { controlMcpRunning: () => true, storage }),
+      suborks: {
+        views: (sessionKey) =>
+          suborkCalls.get(sessionKey)?.map((status, index) => ({
+            id: `batch-${index}`,
+            createdAt: now,
+            status,
+            suborks: [],
+            delivery: "waiting",
+          })),
+        stopForSession: async () => undefined,
+        sweep: () => undefined,
+      },
     });
     const send = async (conversationId: string, requestId: string) => {
       await service.dispatchPrompt({
@@ -2803,8 +2816,20 @@ describe("NativeAgentService", () => {
       });
       const waiting = await send("conversation-1", "waiting");
       expect(waiting).toContain(
-        `Waiting on 1 worker: "fix-login". list_workflows shows each one's state.\n</orkestrator-coordinator-context>`,
+        `Waiting on 1 worker: "fix-login". list_workflows with openOnly shows each worker's state.\n</orkestrator-coordinator-context>`,
       );
+      // An ask_agents call of this very conversation counts while it runs, and only then.
+      const sessionKey = nativeAgentSessionStorageKey(
+        coordinatorRuntimeId("coordinator-1", "conversation-1"),
+        "codex",
+        "coordinator-coordinator-1:conversation-1",
+      );
+      suborkCalls.set(sessionKey, ["running", "settled", "running", "stopped"]);
+      expect(await send("conversation-1", "suborks")).toContain(
+        `Waiting on 1 worker: "fix-login"; 2 subork calls. list_workflows`,
+      );
+      suborkCalls.set(sessionKey, ["settled"]);
+      expect(await send("conversation-1", "suborks-done")).not.toContain("subork call");
       // A side agent launches nothing and has nothing of its own to wait on.
       expect(await send("side-1", "side-waiting")).not.toContain("Waiting on");
     } finally {
@@ -3106,7 +3131,9 @@ describe("NativeAgentService", () => {
       // A project coordinator keeps its node directives; only home drops them.
       expect(sent).toContain("Nodes: project node directives.");
       // Nothing is open, and a coordinator with work left has to know that.
-      expect(sent).toContain("Nothing pending will wake this conversation.\n</orkestrator");
+      expect(sent).toContain(
+        "No running work or timer will wake this conversation.\n</orkestrator",
+      );
       // A coordinator that can delegate is told, in the same breath, that
       // delegating ends its turn. Without this it has every reason to sit and
       // poll its mailbox, which is what the composer lock used to look like.

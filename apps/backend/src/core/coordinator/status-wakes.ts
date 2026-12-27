@@ -75,6 +75,7 @@ import { RequiredChecksWatch } from "./required-checks-watch.js";
 import {
   failedRequiredChecksMessage,
   prCondition,
+  prHeldReason,
   prKeyTag,
   prReadingFrom,
   pullRequestStatus,
@@ -593,11 +594,13 @@ export function multiReviewStatus(
 /**
  * What a notice asks for last. Work that ended is reported and leads to the
  * next item of the user's request: a build or review with a full handoff, the
- * rest briefly. A feature plan's reply is an answer to act on, not an ending.
+ * rest briefly. A feature plan's reply is an answer to act on, not an ending,
+ * and a PR tab that opened no pull request leaves work to fix and retry.
  */
 function noticeEnding(resource: CoordinatorStatusResource, status: CoordinatorStatus): string {
   const ended = status.terminal || status.state === "pr-merged" || status.state === "pr-closed";
-  if (!ended || resource.kind === "feature-plan") return COORDINATOR_PROGRESS_NOTICE_RULE;
+  if (!ended || resource.kind === "feature-plan" || status.state === "pr-not-created")
+    return COORDINATOR_PROGRESS_NOTICE_RULE;
   return status.terminal && (resource.kind === "build-pipeline" || resource.kind === "multi-review")
     ? COORDINATOR_HANDOFF_RULE
     : COORDINATOR_ENDED_NOTICE_RULE;
@@ -1524,6 +1527,19 @@ export class CoordinatorStatusWakes {
         (current) => {
           if (current.pullRequest?.prUrl) return false;
           current.pullRequest = { ...(current.pullRequest ?? { source: "create-pr" }), prUrl };
+          return true;
+        },
+      );
+    }
+    const held = prHeldReason(reading);
+    if (held !== undefined && held !== (follow.heldReason ?? null)) {
+      await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
+        association.id,
+        (current) => {
+          if (!current.pullRequest || (current.pullRequest.heldReason ?? null) === held)
+            return false;
+          const { heldReason: _heldReason, ...rest } = current.pullRequest;
+          current.pullRequest = held ? { ...rest, heldReason: held } : rest;
           return true;
         },
       );

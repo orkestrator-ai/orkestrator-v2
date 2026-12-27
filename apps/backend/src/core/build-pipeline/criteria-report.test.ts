@@ -261,6 +261,8 @@ describe("build pipeline wakes carry the criteria", () => {
     expect(ending("pull-request", "pr-merged")).toEndWith(COORDINATOR_ENDED_NOTICE_RULE);
     expect(ending("pull-request", "pr-merged")).not.toContain("nothing is expected");
     expect(ending("environment", "deleted")).toEndWith(COORDINATOR_ENDED_NOTICE_RULE);
+    // A PR tab that opened no pull request leaves work to fix and retry.
+    expect(ending("pull-request", "pr-not-created")).toEndWith(COORDINATOR_PROGRESS_NOTICE_RULE);
     // A planner's reply asks for an answer; nothing ended.
     expect(ending("feature-plan", "ready")).toEndWith(COORDINATOR_PROGRESS_NOTICE_RULE);
     // A review reports its own pull request as merged without ending itself.

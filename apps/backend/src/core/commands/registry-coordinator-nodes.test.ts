@@ -1164,7 +1164,13 @@ describe("workflows on a node", () => {
       surface: "address",
     });
     expect(await associations()).toEqual([
-      expect.objectContaining({ kind: "multi-review", resourceId: "w1", nodeId: "bk_leaf" }),
+      expect.objectContaining({
+        kind: "multi-review",
+        resourceId: "w1",
+        nodeId: "bk_leaf",
+        // At work again, whatever this node was last told about it.
+        addressingStartedAt: expect.any(String),
+      }),
     ]);
 
     const side = await world.addSide();
@@ -1177,6 +1183,31 @@ describe("workflows on a node", () => {
       }),
     ).rejects.toThrow("Adopt this workflow");
   });
+});
+
+test("only a started Address Findings marks a review on a node as at work again", async () => {
+  let answer: Record<string, unknown> = {};
+  const { run, scope, associations } = await setup({
+    answers: {
+      get_multi_review_workflow: { snapshot: review("w1", "preparing"), revision: 1 },
+      controller_multi_review_surface: () => answer,
+    },
+  });
+  const open = async (surface: string, outcome: string, phase: string) => {
+    answer = { outcome, workflow: review("w1", phase) };
+    await run("coordinator_node_multi_review_surface", {
+      scope,
+      nodeId: "bk_leaf",
+      workflowId: "w1",
+      surface,
+    });
+    return (await associations())[0]?.addressingStartedAt;
+  };
+  expect(await open("address", "partial", "preparing")).toBeUndefined();
+  // A replay that finds the review settled started nothing.
+  expect(await open("address", "opened", "cancelled")).toBeUndefined();
+  expect(await open("root", "opened", "preparing")).toBeUndefined();
+  expect(await open("address", "pending", "preparing")).toEqual(expect.any(String));
 });
 
 describe("deliverNow through a linked command and leaf handler", () => {

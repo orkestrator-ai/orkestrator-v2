@@ -61,15 +61,20 @@ export interface CoordinatorOpenWorker {
   nodeId?: string;
   /** The name recorded on the association, when it has one. */
   recordedName?: string;
+  /** It waits for an answer nobody will be woken for again. */
+  needsAnswer?: true;
 }
 
 /**
  * The workers this coordinator is waiting on, newest request first. An
- * association is one request, so a worker asked twice appears once.
+ * association is one request, so a worker asked twice appears once. A worker
+ * needs an answer when each of its requests waits for one that was already
+ * reported, or that is never reported (`waitsReported` false: status wakes off).
  */
 export function coordinatorOpenWorkers(
   associations: readonly CoordinatorWorkflowAssociation[],
   coordinatorId: string,
+  options: { waitsReported: boolean } = { waitsReported: true },
 ): CoordinatorOpenWorker[] {
   const open = associations
     .filter(
@@ -79,19 +84,24 @@ export function coordinatorOpenWorkers(
         coordinatorDelegationBucket(association.delegation) !== "finished",
     )
     .sort((a, b) => b.delegation!.requestedAt.localeCompare(a.delegation!.requestedAt));
-  const seen = new Set<string>();
-  const workers: CoordinatorOpenWorker[] = [];
+  const seen = new Map<string, CoordinatorOpenWorker>();
   for (const association of open) {
     const key = `${association.nodeId ?? ""}\u0000${association.resourceId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    workers.push({
+    const waiting = association.delegation?.waiting;
+    const needsAnswer = Boolean(waiting && (waiting.notifiedAt || !options.waitsReported));
+    const known = seen.get(key);
+    if (known) {
+      if (!needsAnswer) delete known.needsAnswer;
+      continue;
+    }
+    seen.set(key, {
       resourceId: association.resourceId,
       ...(association.nodeId ? { nodeId: association.nodeId } : {}),
       ...(association.workerOutcome?.name ? { recordedName: association.workerOutcome.name } : {}),
+      ...(needsAnswer ? { needsAnswer: true as const } : {}),
     });
   }
-  return workers;
+  return [...seen.values()];
 }
 
 /** Kinds of pending work besides workers, in the order the line lists them. */
@@ -112,8 +122,10 @@ export type CoordinatorPendingCounts = Partial<Record<CoordinatorPendingKind, nu
 export interface CoordinatorWaitingOn {
   /** The first {@link COORDINATOR_WAITING_ON_NAMES} are spelled out. */
   names: readonly string[];
-  /** Every open worker, named or not. */
+  /** Every open worker that will report back, named or not. */
   total: number;
+  /** Open workers waiting for an answer, with no further notice to come. */
+  workersNeedingAnswer?: number;
   /** Everything else that wakes the conversation without anyone acting. */
   pending?: CoordinatorPendingCounts;
   /** When the earliest of `pending.timers` fires (ISO). */
@@ -124,6 +136,8 @@ export interface CoordinatorWaitingOn {
   stopped?: CoordinatorPendingCounts;
   /** Runs, but its updates are off in Settings (status wakes). */
   quiet?: CoordinatorPendingCounts;
+  /** At work or waiting on checks, but it may end without a notice. */
+  unsure?: CoordinatorPendingCounts;
   /** Active schedules that are not a timed reminder to this conversation. */
   otherSchedules?: number;
 }
@@ -148,7 +162,7 @@ function waitingOnLine(
   autonomousMerge: boolean,
 ): string {
   if (!waitingOn) return "";
-  const { total, pending = {}, readyPullRequests = 0 } = waitingOn;
+  const { total, pending = {}, readyPullRequests = 0, workersNeedingAnswer = 0 } = waitingOn;
   const wakes: string[] = [];
   if (total > 0) {
     const names = waitingOn.names
@@ -160,16 +174,25 @@ function waitingOnLine(
     wakes.push(`${plural(total, ["worker", "workers"])}: ${listed}`);
   }
   const { timers = 0, suborks = 0, ...work } = pending;
-  wakes.push(...pendingItems(work));
-  // Neither is a workflow, so `list_workflows` does not show it.
-  const listedWork = wakes.length > 0;
-  wakes.push(...pendingItems({ suborks }));
+  const workflows = pendingItems(work);
+  // `list_workflows` shows neither suborks nor timers. Its full list is long, so
+  // open workers alone are looked up with its filter.
+  const hint =
+    workflows.length > 0
+      ? ` list_workflows shows each ${total > 0 ? "worker's and " : ""}workflow's state.`
+      : total + workersNeedingAnswer > 0
+        ? " list_workflows with openOnly shows each worker's state."
+        : "";
+  wakes.push(...workflows, ...pendingItems({ suborks }));
   if (timers > 0)
     wakes.push(
       plural(timers, PENDING_WORK_NAMES.timers) +
         (waitingOn.nextTimerAt ? ` (next ${waitingOn.nextTimerAt})` : ""),
     );
   const others = [
+    ...(workersNeedingAnswer > 0
+      ? [`${plural(workersNeedingAnswer, ["worker", "workers"])} waiting for an answer`]
+      : []),
     ...(readyPullRequests > 0
       ? [
           plural(readyPullRequests, ["pull request", "pull requests"]) +
@@ -177,17 +200,21 @@ function waitingOnLine(
         ]
       : []),
     ...pendingItems(waitingOn.stopped).map((item) => `${item} stopped until someone acts`),
+    ...pendingItems(waitingOn.unsure).map((item) => `${item} that may not report back`),
     ...pendingItems(waitingOn.quiet).map((item) => `${item} with status wakes off`),
     ...(waitingOn.otherSchedules
       ? [plural(waitingOn.otherSchedules, ["other schedule", "other schedules"])]
       : []),
   ];
+  // Only running work and timers are read: a message, such as another
+  // coordinator's reply, can still arrive.
   return (
     (wakes.length > 0
-      ? `Waiting on ${wakes.join("; ")}.${listedWork ? " list_workflows shows each one's state." : ""}`
+      ? `Waiting on ${wakes.join("; ")}.`
       : others.length > 0
         ? "Nothing pending is sure to wake this conversation."
-        : "Nothing pending will wake this conversation.") +
+        : "No running work or timer will wake this conversation.") +
+    hint +
     (others.length > 0 ? ` Not a sure wake: ${others.join("; ")}.` : "") +
     "\n"
   );

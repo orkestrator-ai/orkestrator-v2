@@ -279,11 +279,12 @@ describe("buildCoordinatorContext", () => {
         .at(-2);
 
     test("says so when nothing is pending, and claims nothing when that is unknown", () => {
-      expect(line({})).toBe("Nothing pending will wake this conversation.");
+      // Another coordinator's reply may still come, so it speaks of work and timers only.
+      expect(line({})).toBe("No running work or timer will wake this conversation.");
       for (const waitingOn of [undefined, null]) {
         const block = buildCoordinatorContext(input({ delegation: { ...main, waitingOn } }));
         expect(block).not.toContain("Waiting on");
-        expect(block).not.toContain("Nothing pending");
+        expect(block).not.toContain("wake this conversation.\n");
       }
     });
 
@@ -296,9 +297,20 @@ describe("buildCoordinatorContext", () => {
           nextTimerAt: "2026-12-27T13:00:00.000Z",
         }),
       ).toBe(
-        'Waiting on 1 worker: "fix login"; 2 build pipelines; 1 Multi Review; 1 followed pull request; 1 subork call; 1 timer (next 2026-12-27T13:00:00.000Z). list_workflows shows each one\'s state.',
+        "Waiting on 1 worker: \"fix login\"; 2 build pipelines; 1 Multi Review; 1 followed pull request; 1 subork call; 1 timer (next 2026-12-27T13:00:00.000Z). list_workflows shows each worker's and workflow's state.",
       );
+      // Neither a timer nor a subork is in list_workflows.
       expect(line({ pending: { timers: 2 } })).toBe("Waiting on 2 timers.");
+      expect(line({ pending: { suborks: 1 } })).toBe("Waiting on 1 subork call.");
+    });
+
+    test("looks workers alone up with the filter, not the whole list", () => {
+      expect(line({ names: ["a"], total: 1, pending: { timers: 1 } })).toBe(
+        'Waiting on 1 worker: "a"; 1 timer. list_workflows with openOnly shows each worker\'s state.',
+      );
+      expect(line({ workersNeedingAnswer: 2 })).toBe(
+        "Nothing pending is sure to wake this conversation. list_workflows with openOnly shows each worker's state. Not a sure wake: 2 workers waiting for an answer.",
+      );
     });
 
     test("names what is not a sure wake, the user's merges first", () => {
@@ -311,7 +323,10 @@ describe("buildCoordinatorContext", () => {
       expect(
         line({ pending: { builds: 1 }, stopped: { pullRequests: 1 }, quiet: { reviews: 1 } }),
       ).toBe(
-        "Waiting on 1 build pipeline. list_workflows shows each one's state. Not a sure wake: 1 followed pull request stopped until someone acts; 1 Multi Review with status wakes off.",
+        "Waiting on 1 build pipeline. list_workflows shows each workflow's state. Not a sure wake: 1 followed pull request stopped until someone acts; 1 Multi Review with status wakes off.",
+      );
+      expect(line({ unsure: { pullRequests: 1 } })).toContain(
+        "1 followed pull request that may not report back.",
       );
       expect(line({ otherSchedules: 1 })).toContain("1 other schedule.");
     });
@@ -391,6 +406,8 @@ describe("buildCoordinatorContext", () => {
           },
           nextTimerAt: "2026-12-27T13:00:00.000Z",
           readyPullRequests: 99,
+          workersNeedingAnswer: 99,
+          unsure: { reviews: 99, pullRequests: 99 },
           stopped: { builds: 99, reviews: 99, pullRequests: 99, graphRuns: 99 },
           quiet: { reviews: 99, pullRequests: 99 },
           otherSchedules: 99,
@@ -414,7 +431,9 @@ describe("buildCoordinatorContext", () => {
     // contract, and the open-work line up to 513 with every kind of work in it:
     // 11,815 from 10,192. Coordinators stopped with most of a spec left to build
     // and nothing due to wake them.
-    expect(buildCoordinatorContext(longest).length).toBeLessThan(11_820);
+    // Telling blocked workers and work that may end without a notice apart from
+    // sure wakes adds 156 to that line's longest form: 11,971.
+    expect(buildCoordinatorContext(longest).length).toBeLessThan(11_980);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_250);
   });
@@ -547,6 +566,29 @@ describe("coordinatorOpenWorkers", () => {
       "coordinator-1",
     );
     expect(workers).toEqual([{ resourceId: "env-1" }, { resourceId: "env-1", nodeId: "node-1" }]);
+  });
+
+  test("needs an answer only when all its requests wait on a reported one", () => {
+    const since = "2026-01-02T00:00:00.000Z";
+    const worker = (
+      delegations: Array<Partial<CoordinatorDelegation>>,
+      options?: { waitsReported: boolean },
+    ) =>
+      coordinatorOpenWorkers(
+        delegations.map((delegation, index) =>
+          association(`a${index}`, delegation, { resourceId: "env-1" }),
+        ),
+        "coordinator-1",
+        options,
+      );
+    const reported = { waiting: { since, notifiedAt: since } };
+    expect(worker([reported])).toEqual([{ resourceId: "env-1", needsAnswer: true }]);
+    expect(worker([reported, {}])).toEqual([{ resourceId: "env-1" }]);
+    expect(worker([{}, reported])).toEqual([{ resourceId: "env-1" }]);
+    expect(worker([{ waiting: { since } }])).toEqual([{ resourceId: "env-1" }]);
+    expect(worker([{ waiting: { since } }], { waitsReported: false })).toEqual([
+      { resourceId: "env-1", needsAnswer: true },
+    ]);
   });
 
   test("carries the name its association recorded", () => {

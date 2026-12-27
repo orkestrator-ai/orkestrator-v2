@@ -552,6 +552,12 @@ export interface CoordinatorPullRequestFollow {
    * then sent once more so the coordinator can try again.
    */
   reviewBlockedAt?: string;
+  /**
+   * Why the open pull request waits for someone (`PrNotReadyReason`: a draft,
+   * a required review, behind its base), from the last conclusive reading.
+   * Nothing reports it until that changes. Absent while it moves by itself.
+   */
+  heldReason?: string;
   /** The newest `resolve_conflicts` run, reported once when its tab finishes. */
   resolve?: {
     tabId: string;
@@ -663,6 +669,11 @@ export interface CoordinatorWorkflowAssociation {
   pullRequest?: CoordinatorPullRequestFollow;
   /** Present on `feature-plan` associations: the planning exchange this request started. */
   featurePlan?: { operationId: string };
+  /**
+   * `multi-review` on another node: when this coordinator last started Address
+   * Findings there. Newer than `statusNotice`, the review is at work again.
+   */
+  addressingStartedAt?: string;
   /** `environment` and `build-pipeline`: the worker's outcome watch (see `CoordinatorWorkerOutcome`). */
   workerOutcome?: CoordinatorWorkerOutcome;
   /**

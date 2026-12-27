@@ -318,6 +318,37 @@ describe("pull request status wakes", () => {
     },
   );
 
+  test("a follow records why its pull request waits for someone, until that changes", async () => {
+    const current = await createWorld();
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("pr-env");
+    await follow(current, worker, "create-pr");
+    const passed = { passed: 2, total: 2, pending: 0 };
+    const held = async (
+      record: Partial<Environment>,
+      reading: Parameters<typeof monitor>[3] = { confirmed: true, checks: passed },
+    ) => {
+      await monitor(current, worker, record, reading);
+      await settle(current);
+      return (await followOf(current, worker))?.pullRequest?.heldReason;
+    };
+    const open = { prUrl: PR_URL, prState: "open", hasMergeConflicts: false } as const;
+    // Its required review is missing: said once as open, and then nothing comes.
+    expect(await held({ ...open, prMergeability: "blocked" })).toBe("blocked");
+    expect(await held({ prMergeability: "behind" })).toBe("behind");
+    expect(states(current, coordinator)).toEqual(["pr-opened"]);
+    // GitHub recomputing says nothing either way.
+    expect(await held({ prMergeability: "unknown" }, {})).toBe("behind");
+    expect(
+      await held(
+        { prMergeability: "blocked" },
+        { confirmed: true, checks: { passed: 1, total: 2, pending: 1 } },
+      ),
+    ).toBeUndefined();
+    expect(await held({ prMergeability: "blocked" })).toBe("blocked");
+    expect(await held({ prMergeability: "clean" })).toBeUndefined();
+  });
+
   test("a state that recurs after a fix wakes again; re-observing one episode does not", async () => {
     const current = await createWorld();
     const coordinator = await current.main();

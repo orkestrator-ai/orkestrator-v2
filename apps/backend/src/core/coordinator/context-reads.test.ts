@@ -1,5 +1,6 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
+import { buildCoordinatorContext } from "@orkestrator/protocol/coordinator-context";
 import {
   agentMessagingEnabled,
   coordinatorDelegationAvailable,
@@ -44,6 +45,7 @@ function storageWith(
     getMultiReviewWorkflow: async () => null,
     scheduledJobStore: () => ({ list: () => [] }) as never,
     graphRuns: { getGraphRun: async () => null },
+    kanban: { getFeaturePlan: async () => null },
     coordinators: {
       readCoordinatorSnapshot: async () => ({
         revision: 1,
@@ -110,7 +112,7 @@ describe("coordinatorDelegationAvailable", () => {
 });
 
 const coordinator = { coordinatorId: "coordinator-1", projectId: "project-1" };
-const nothing = { pending: {}, stopped: {}, quiet: {}, readyPullRequests: 0 };
+const nothing = { pending: {}, stopped: {}, quiet: {}, unsure: {}, readyPullRequests: 0 };
 
 describe("readCoordinatorWaitingOn", () => {
   test("says nothing is open when this coordinator has none", async () => {
@@ -153,6 +155,44 @@ describe("readCoordinatorWaitingOn", () => {
     expect(await readCoordinatorWaitingOn(storage, coordinator)).toEqual({
       names: ["Named", "Recorded", "bare"],
       total: 3,
+      ...nothing,
+    });
+  });
+
+  test("a worker waiting on an answer already asked for is not a sure wake", async () => {
+    const waiting = (id: string, wait: { since: string; notifiedAt?: string }, resourceId = id) =>
+      open(id, { resourceId, delegation: { ...open("x").delegation!, waiting: wait } });
+    const since = "2026-12-27T11:00:00.000Z";
+    const reported = waiting("reported", { since, notifiedAt: "2026-12-27T11:01:00.000Z" });
+    const blocked = { names: [], total: 0, workersNeedingAnswer: 1, ...nothing };
+    const waitingOn = await readCoordinatorWaitingOn(storageWith([reported]), coordinator);
+    expect(waitingOn).toEqual(blocked);
+    const block = buildCoordinatorContext({
+      project: { id: "project-1", name: "App", checkoutPath: "/app" },
+      coordinatorId: "coordinator-1",
+      repository: { contextRevision: 1, branch: "main", headCommit: "abc" },
+      researchLine: "",
+      delegation: { kind: "main", baseBranch: "main", schedulingEnabled: true, waitingOn },
+    });
+    expect(block).toContain("Nothing pending is sure to wake this conversation.");
+    expect(block).toContain("Not a sure wake: 1 worker waiting for an answer.");
+    expect(block).not.toContain("Waiting on");
+
+    // Its notice is still owed, unless status wakes are off and none ever comes.
+    const owed = storageWith([waiting("owed", { since })]);
+    expect(await readCoordinatorWaitingOn(owed, coordinator)).toMatchObject({ total: 1 });
+    owed.loadConfig = async () =>
+      ({
+        global: { agentMessaging: { coordinatorStatusWakes: "off" } },
+        repositories: {},
+      }) as never;
+    expect(await readCoordinatorWaitingOn(owed, coordinator)).toEqual(blocked);
+
+    // Another of its tabs still runs, so the worker reports back.
+    const both = storageWith([reported, open("running", { resourceId: "reported" })]);
+    expect(await readCoordinatorWaitingOn(both, coordinator)).toEqual({
+      names: ["reported"],
+      total: 1,
       ...nothing,
     });
   });

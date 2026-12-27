@@ -8,6 +8,7 @@ import {
   coordinatorOpenWorkers,
   type CoordinatorWaitingOn,
 } from "@orkestrator/protocol/coordinator-context";
+import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { readCoordinatorPendingWork, type CoordinatorPendingStorage } from "./pending-work.js";
 import { coordinatorProviderQualification } from "./providers.js";
@@ -49,8 +50,17 @@ export async function readCoordinatorWaitingOn(
   input: { coordinatorId: string; projectId: string; suborks?: number },
 ): Promise<CoordinatorWaitingOn | null> {
   try {
-    const { workflows } = await storage.coordinators.readCoordinatorSnapshot();
-    const workers = coordinatorOpenWorkers(workflows, input.coordinatorId);
+    const [{ workflows }, config] = await Promise.all([
+      storage.coordinators.readCoordinatorSnapshot(),
+      storage.loadConfig(),
+    ]);
+    const { coordinatorStatusWakes } = normalizeAgentMessagingSettings(
+      config.global.agentMessaging,
+    );
+    const open = coordinatorOpenWorkers(workflows, input.coordinatorId, {
+      waitsReported: coordinatorStatusWakes !== "off",
+    });
+    const workers = open.filter((worker) => !worker.needsAnswer);
     const [names, pending] = await Promise.all([
       Promise.all(
         workers.slice(0, COORDINATOR_WAITING_ON_NAMES).map(async (worker) => {
@@ -63,7 +73,13 @@ export async function readCoordinatorWaitingOn(
       ),
       readCoordinatorPendingWork(storage, workflows, input),
     ]);
-    return { names, total: workers.length, ...pending };
+    const workersNeedingAnswer = open.length - workers.length;
+    return {
+      names,
+      total: workers.length,
+      ...(workersNeedingAnswer > 0 ? { workersNeedingAnswer } : {}),
+      ...pending,
+    };
   } catch (error) {
     log.warn("context.pending-work-unreadable", { error: formatLogError(error) });
     return null;

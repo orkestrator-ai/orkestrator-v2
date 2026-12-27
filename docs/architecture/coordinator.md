@@ -3090,7 +3090,7 @@ by the pure `buildCoordinatorContext`
 (`coordinator/context-reads.ts` and the existing helpers) and passes the answers
 in, so a test can check the block's content and size without a service. A test
 holds a main coordinator's whole block, before the research, node and checkout
-lines, under 11,820 characters: where it is sent inline it is paid on every
+lines, under 11,980 characters: where it is sent inline it is paid on every
 turn, so raising that limit is a decision about cost.
 
 Most of the block is fixed rules: role, scope, tools and delegation
@@ -3143,8 +3143,14 @@ its history:
 
 - `Waiting on 5 workers: "a", "b", "c" and 2 more; 1 build pipeline; 2 followed
   pull requests; 1 timer (next 2026-01-05T13:00:00.000Z). list_workflows shows
-  each one's state.`
-- `Nothing pending will wake this conversation.`
+  each worker's and workflow's state.`
+- `No running work or timer will wake this conversation.`
+
+The hint names what `list_workflows` can show, so never a subork call or a timer.
+With only workers open it names `openOnly`, because the full list is long and may
+leave them out. The second sentence speaks of work and timers only: mail is not
+read, so a reply owed by another node's coordinator may still wake the
+conversation.
 
 `readCoordinatorWaitingOn` (`coordinator/context-reads.ts`) reads the workers
 and `readCoordinatorPendingWork` (`coordinator/pending-work.ts`) the rest: build
@@ -3158,24 +3164,40 @@ A record that has not ended is not enough to be counted. What does not wake the
 conversation by itself follows under `Not a sure wake:`, and when only such work
 is left the line opens with `Nothing pending is sure to wake this conversation.`:
 
+- workers waiting for an answer that was already reported, or never will be while
+  status wakes are off. A worker with another request still running counts as
+  running;
 - pull requests with nothing left but the merge: "waiting only for the user's
   merge", or "ready for you to merge" while Authorized merge is Autonomous;
 - work already reported that moves on only when someone acts: a paused build or
   review, a pull request that conflicts or fails its checks with no Resolve tab
-  at work, a graph run waiting for a person;
+  at work, a graph run waiting for a person. So is an open pull request held by a
+  missing review, a requested change, its draft state, a base it is behind or a
+  missing merge permission. Status wakes keep that reason on the follow
+  (`heldReason`, from `prHeldReason` in `coordinator/pr-status.ts`), also for a
+  worker on another node; while checks are still running nothing is recorded and
+  the pull request counts as a wake;
+- work that "may not report back": a pull request held by checks GitHub requires,
+  which may still pass by themselves, and a Multi Review whose PR session was
+  reported as started, because a tab that ends without a pull request is reported
+  by nothing. Such a review is listed for an hour;
 - reviews and pull requests while status wakes are off, which are then not
   reported (a review only when it ends);
 - the coordinator's other schedules, including reminders that wait for an event.
 
 A Multi Review that reported its result and waits for a decision is left out:
-such records stay for weeks. Work on another node is placed by what this node was
-last told about it, without a read over the link, so a remote review or build
-resumed after a pause is listed as stopped until its next notice.
+such records stay for weeks. When its pull request has a follow of its own, only
+the review's PR session is left to that follow; the review still counts while it
+addresses new findings. A feature plan whose failure was reported is left out
+until the user retries it. Work on another node is placed by what this node was
+last told about it, without a read over the link. A review there counts again once
+this coordinator starts Address Findings on it (`addressingStartedAt`), until its
+next notice; a build resumed after a pause is listed as stopped until then.
 
 When any of this cannot be read the line is left out and
-`context.pending-work-unreadable` is logged. "Nothing pending" is said only when
-everything was read. A worker's name is the exception: an unreadable one is named
-by its id.
+`context.pending-work-unreadable` is logged. That nothing will wake the
+conversation is said only when everything was read. A worker's name is the
+exception: an unreadable one is named by its id.
 
 ### Which environments a coordinator may act on
 
@@ -4172,7 +4194,8 @@ then start the next item if the user's request has work left. Every other notice
 of ended work (a pull request merged or closed, a worker environment deleted, a
 graph run ended) closes with `COORDINATOR_ENDED_NOTICE_RULE`: tell the user
 briefly, then start the next item or finish the turn. A notice about work that
-goes on, and a feature plan's reply, close with
+goes on, a feature plan's reply, and a PR tab that finished without opening a
+pull request close with
 `COORDINATOR_PROGRESS_NOTICE_RULE`: decide whether it needs anything and whether
 other work can start now, else acknowledge it and finish the turn.
 It rides on the wake rather than in the per-turn context block because it

@@ -17,6 +17,7 @@ import {
   parsePrPipelineResult,
   parseRelayedPrPipelineResult,
   type PrMergeReadiness,
+  type PrNotReadyReason,
   type PrPipelineResult,
 } from "@orkestrator/protocol/pr-merge-readiness";
 import {
@@ -333,6 +334,33 @@ export function prCondition(reading: CoordinatorPrReading): PrCondition {
   )
     return "unknown";
   return "quiet";
+}
+
+/**
+ * Why an open pull request with nothing to act on waits for a person or a new
+ * commit: no notice comes until one of them moves it. Null while it moves by
+ * itself (checks still running) or its state is news of its own; undefined
+ * when the reading cannot tell, so what was known before still stands.
+ */
+export function prHeldReason(reading: CoordinatorPrReading): PrNotReadyReason | null | undefined {
+  const condition = prCondition(reading);
+  if (condition === "none" || condition === "unknown") return undefined;
+  if (condition !== "quiet" && condition !== "blocked") return null;
+  const readiness = prReadiness(reading);
+  if (readiness.ready) return null;
+  switch (readiness.reason) {
+    case "draft":
+    case "behind":
+    case "no-merge-permission":
+    case "pipeline-failed":
+      return readiness.reason;
+    case "blocked":
+    case "checks-not-passing":
+    case "checks-failing":
+      return (reading.checkSummary?.pending ?? 0) > 0 ? null : readiness.reason;
+    default:
+      return null;
+  }
 }
 
 function hash(value: string): string {

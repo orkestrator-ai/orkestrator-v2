@@ -7,7 +7,8 @@
  * a paused build or a conflicting pull request was already reported and moves
  * on only when someone acts, so counting it would tell a coordinator it can
  * stop when nothing is coming. Each is put where it belongs: pending, ready to
- * merge, stopped, or running with its updates turned off.
+ * merge, stopped, running with its updates turned off, or unsure, when it may
+ * end without a notice.
  */
 import {
   normalizeAgentMessagingSettings,
@@ -22,6 +23,8 @@ import { scheduleOwnerKey } from "@orkestrator/protocol/scheduled-jobs";
 import { graphRunCoordinatorStatus } from "../graph/run-coordinator-status.js";
 import type { StorageService } from "../storage/index.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
+import { featurePlanCoordinatorStatus } from "./feature-plan-status.js";
+import { REQUIRED_CHECKS_KEY } from "./pr-status.js";
 import { record } from "./status-support.js";
 import { MODE_ORDER, multiReviewStatus } from "./status-wakes.js";
 
@@ -31,14 +34,15 @@ export type CoordinatorPendingStorage = Pick<
 > & {
   coordinators: Pick<StorageService["coordinators"], "readCoordinatorSnapshot">;
   graphRuns: Pick<StorageService["graphRuns"], "getGraphRun">;
+  kanban: Pick<StorageService["kanban"], "getFeaturePlan">;
 };
 
-type Place = "pending" | "stopped" | "quiet" | "ready" | null;
+type Place = "pending" | "stopped" | "quiet" | "unsure" | "ready" | null;
 
 /**
- * How long a review's started PR session is waited for. Once its pull request
- * opens a follow of its own takes over; a session that never opens one is
- * reported by nothing.
+ * How long a review's started PR session is listed. Once its pull request opens
+ * a follow of its own takes over; a session that never opens one is reported by
+ * nothing, so it is never a sure wake.
  */
 const PR_SESSION_WAIT_MS = 60 * 60_000;
 
@@ -56,8 +60,10 @@ const STUCK_PR_STATES: ReadonlySet<string> = new Set([
   "conflicts",
   "checks-failed",
   "tests-failed",
-  "required-checks",
 ]);
+
+/** Told states of a review on another node that it leaves by itself. */
+const MOVING_REVIEW_STATES: ReadonlySet<string> = new Set(["stalled", "consolidating"]);
 
 function sends(mode: CoordinatorStatusWakeMode, needed: CoordinatorStatusWakeMode): boolean {
   return MODE_ORDER[mode] >= MODE_ORDER[needed];
@@ -80,17 +86,29 @@ function buildPlace(
   return owed ? "pending" : "stopped";
 }
 
+/** A review whose PR session was reported as started, by `running` when it was at work. */
+function prSessionPlace(
+  association: CoordinatorWorkflowAssociation,
+  running: "pending" | "quiet",
+  now: number,
+): Place {
+  const waited = now - Date.parse(association.statusNotice?.notifiedAt ?? "");
+  if (!(waited < PR_SESSION_WAIT_MS)) return null;
+  return running === "pending" ? "unsure" : running;
+}
+
 function reviewPlace(
   snapshot: unknown,
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
+  handedOver: boolean,
   now: number,
 ): Place {
   if (!record(snapshot)) return null;
   if (snapshot.phase === "paused") return "stopped";
   // With status wakes off only a review that ends is reported, and most stop
   // at their report instead.
-  const running: Place = sends(mode, "settled") ? "pending" : "quiet";
+  const running = sends(mode, "settled") ? "pending" : "quiet";
   if (RUNNING_REVIEW_PHASES.has(snapshot.phase)) return running;
   const status = multiReviewStatus(snapshot, association.resourceId);
   if (!status) {
@@ -102,10 +120,14 @@ function reviewPlace(
   }
   if (status.state === "stalled") return running;
   const told = association.statusNotice;
-  if (status.state === "pr-started" && told?.key.endsWith(status.key.slice("pr-started".length))) {
-    // Any other PR state told for this attempt was its last word.
-    const waited = now - Date.parse(told.notifiedAt);
-    return toldState(association) === "pr-started" && waited < PR_SESSION_WAIT_MS ? running : null;
+  if (status.state === "pr-started") {
+    // The follow reports its pull request from here on.
+    if (handedOver) return null;
+    if (told?.key.endsWith(status.key.slice("pr-started".length)))
+      // Any other PR state told for this attempt was its last word.
+      return toldState(association) === "pr-started"
+        ? prSessionPlace(association, running, now)
+        : null;
   }
   // A settled review waits for a decision: news once, then nothing.
   return status.key !== told?.key && sends(mode, status.mode) ? "pending" : null;
@@ -115,13 +137,18 @@ function reviewPlace(
 function remotePlace(
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
+  handedOver: boolean,
+  now: number,
 ): Place {
   const told = toldState(association);
   if (association.kind === "build-pipeline") return told === "paused" ? "stopped" : "pending";
-  if (!sends(mode, "settled")) return "quiet";
-  return !told || told === "stalled" || told === "consolidating" || told === "pr-started"
-    ? "pending"
-    : "stopped";
+  const running = sends(mode, "settled") ? "pending" : "quiet";
+  const addressing =
+    Date.parse(association.addressingStartedAt ?? "") >
+    Date.parse(association.statusNotice?.notifiedAt ?? "");
+  if (!told || addressing || MOVING_REVIEW_STATES.has(told)) return running;
+  // Any other state waits for a decision, as in `reviewPlace`.
+  return told === "pr-started" && !handedOver ? prSessionPlace(association, running, now) : null;
 }
 
 function pullRequestPlace(
@@ -134,6 +161,12 @@ function pullRequestPlace(
   if (!sends(mode, "settled")) return "quiet";
   // A Resolve tab at work reports when it finishes, whatever was told before.
   if (follow?.resolve && !follow.resolve.notifiedAt) return "pending";
+  // Held for the reviewer who asked for changes.
+  if (follow?.reviewBlockedAt) return "stopped";
+  // Its checks may still pass by themselves, or never run.
+  if (told === REQUIRED_CHECKS_KEY) return "unsure";
+  // A draft, a missing review or a branch behind its base: only someone moves it.
+  if (follow?.heldReason) return "stopped";
   return told && STUCK_PR_STATES.has(told) ? "stopped" : "pending";
 }
 
@@ -149,18 +182,19 @@ async function placeOf(
   storage: CoordinatorPendingStorage,
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
+  handedOver: boolean,
   now: number,
 ): Promise<Place> {
   switch (association.kind) {
     case "build-pipeline": {
-      if (association.nodeId) return remotePlace(association, mode);
+      if (association.nodeId) return remotePlace(association, mode, handedOver, now);
       const pipeline = await storage.getBuildPipeline(association.resourceId);
       return pipeline ? buildPlace(pipeline.snapshot, association, mode) : null;
     }
     case "multi-review": {
-      if (association.nodeId) return remotePlace(association, mode);
+      if (association.nodeId) return remotePlace(association, mode, handedOver, now);
       const review = await storage.getMultiReviewWorkflow(association.resourceId);
-      return review ? reviewPlace(review.snapshot, association, mode, now) : null;
+      return review ? reviewPlace(review.snapshot, association, mode, handedOver, now) : null;
     }
     case "pull-request":
       return pullRequestPlace(association, mode);
@@ -171,9 +205,20 @@ async function placeOf(
       const status = graphRunCoordinatorStatus(run);
       return !status || status.terminal ? "pending" : "stopped";
     }
-    case "feature-plan":
-      // A failed exchange was reported, and only the user retries it.
-      return association.nodeId || association.statusNotice ? null : "pending";
+    case "feature-plan": {
+      const operationId = association.featurePlan?.operationId;
+      if (association.nodeId || !operationId) return null;
+      const plan = await storage.kanban.getFeaturePlan(association.resourceId);
+      const observed = featurePlanCoordinatorStatus(
+        plan?.projectId === association.projectId ? plan : null,
+        operationId,
+      );
+      if (!observed) return "pending";
+      // A failure is news once; only the user's retry, the same exchange, moves it.
+      return "status" in observed && observed.status.key !== association.statusNotice?.key
+        ? "pending"
+        : null;
+    }
     default:
       return null;
   }
@@ -203,16 +248,17 @@ export async function readCoordinatorPendingWork(
       !association.nodeRelease &&
       !association.remoteGoneAt,
   );
-  // A review whose pull request has a follow of its own is that follow now.
+  // The pull request of such a review is reported by a follow of its own. The
+  // review still reports what else it does, such as addressing new findings.
   const handedOver = new Set(live.map((item) => item.pullRequest?.reviewAssociationId));
-  const counts = { pending: {}, stopped: {}, quiet: {} } as Record<
-    "pending" | "stopped" | "quiet",
+  const counts = { pending: {}, stopped: {}, quiet: {}, unsure: {} } as Record<
+    "pending" | "stopped" | "quiet" | "unsure",
     NonNullable<CoordinatorWaitingOn["pending"]>
   >;
   let readyPullRequests = 0;
   const places = await Promise.all(
-    live.map(async (association) =>
-      handedOver.has(association.id) ? null : placeOf(storage, association, mode, now),
+    live.map((association) =>
+      placeOf(storage, association, mode, handedOver.has(association.id), now),
     ),
   );
   for (const [index, place] of places.entries()) {

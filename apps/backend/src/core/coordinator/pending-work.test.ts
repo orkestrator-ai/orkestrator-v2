@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
+import { FEATURE_PLANNING_RECORD_VERSION } from "@orkestrator/protocol/feature-planning";
 import type { ScheduledJob } from "@orkestrator/protocol/scheduled-jobs";
 import { ScheduledJobStore } from "../scheduled-jobs/store.js";
+import { humanActivation, humanRun } from "../graph/node-human-test-support.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
+import { featurePlanCoordinatorStatus } from "./feature-plan-status.js";
 import { readCoordinatorPendingWork, type CoordinatorPendingStorage } from "./pending-work.js";
 import { multiReviewStatus } from "./status-wakes.js";
 
@@ -13,6 +16,7 @@ interface World {
   builds?: Record<string, unknown>;
   reviews?: Record<string, unknown>;
   runs?: Record<string, unknown>;
+  plans?: Record<string, unknown>;
   jobs?: Partial<ScheduledJob>[];
   scheduling?: boolean;
   statusWakes?: "off" | "settled" | "stages";
@@ -52,6 +56,7 @@ function read(workflows: CoordinatorWorkflowAssociation[], world: World = {}) {
     getBuildPipeline: async (id: string) => snapshot(world.builds?.[id]),
     getMultiReviewWorkflow: async (id: string) => snapshot(world.reviews?.[id]),
     graphRuns: { getGraphRun: async (id: string) => world.runs?.[id] ?? null },
+    kanban: { getFeaturePlan: async (id: string) => world.plans?.[id] ?? null },
     scheduledJobStore: () =>
       Object.assign(Object.create(ScheduledJobStore.prototype), {
         list: ({ ownerKey }: { ownerKey: string }) =>
@@ -67,7 +72,7 @@ function read(workflows: CoordinatorWorkflowAssociation[], world: World = {}) {
   );
 }
 
-const nothing = { pending: {}, stopped: {}, quiet: {}, readyPullRequests: 0 };
+const nothing = { pending: {}, stopped: {}, quiet: {}, unsure: {}, readyPullRequests: 0 };
 
 describe("readCoordinatorPendingWork", () => {
   test("counts only this coordinator's live records", async () => {
@@ -129,7 +134,7 @@ describe("readCoordinatorPendingWork", () => {
     ).toEqual({ reviews: 1 });
   });
 
-  test("a review's PR session counts until its pull request is followed, or an hour passed", async () => {
+  test("a review's reported PR session is no sure wake: its tab may end without a pull request", async () => {
     const clean = {
       phase: "ready",
       autoPr: true,
@@ -139,18 +144,43 @@ describe("readCoordinatorPendingWork", () => {
     const started = multiReviewStatus(clean, "r")!;
     expect(started.state).toBe("pr-started");
     const reviews = { r: clean };
+    // The start itself is still to be reported.
+    expect((await read([association("multi-review", "r")], { reviews })).pending).toEqual({
+      reviews: 1,
+    });
     const review = association("multi-review", "r", told(started.key));
-    expect((await read([review], { reviews })).pending).toEqual({ reviews: 1 });
+    expect(await read([review], { reviews })).toEqual({ ...nothing, unsure: { reviews: 1 } });
+    const remote = { ...review, nodeId: "node-1" };
+    expect(await read([remote])).toEqual({ ...nothing, unsure: { reviews: 1 } });
     const follow = association("pull-request", "env-1", {
       pullRequest: { source: "multi-review", reviewAssociationId: review.id },
     });
-    expect((await read([review, follow], { reviews })).pending).toEqual({ pullRequests: 1 });
+    for (const item of [review, remote])
+      expect(await read([item, follow], { reviews })).toEqual({
+        ...nothing,
+        pending: { pullRequests: 1 },
+      });
     const old = association("multi-review", "r", told(started.key, "2026-12-27T10:00:00.000Z"));
     expect(await read([old], { reviews })).toEqual(nothing);
+    expect(await read([{ ...old, nodeId: "node-1" }])).toEqual(nothing);
     const closed = association("multi-review", "r", {
       ...told(started.key.replace("pr-started", "pr-closed")),
     });
     expect(await read([closed], { reviews })).toEqual(nothing);
+  });
+
+  test("a review at work again counts beside the pull request it opened earlier", async () => {
+    const review = association("multi-review", "r", told("pr-opened:x"));
+    const follow = association("pull-request", "env-1", {
+      ...told("ready:hash"),
+      pullRequest: { source: "multi-review", reviewAssociationId: review.id },
+    });
+    for (const phase of ["addressing-findings", "consolidating"])
+      expect(await read([review, follow], { reviews: { r: { phase } } })).toEqual({
+        ...nothing,
+        pending: { reviews: 1 },
+        readyPullRequests: 1,
+      });
   });
 
   test("pull requests are told apart by what they wait for", async () => {
@@ -167,13 +197,19 @@ describe("readCoordinatorPendingWork", () => {
       pr("conflicts", "conflicts"),
       pr("resolving", "conflicts", { resolve: { tabId: "t", requestedAt: AT } }),
       pr("failing", "checks-failed"),
-      // Held for a reviewer: it wakes once the change request clears.
+      // Held for the reviewer who asked for changes.
       pr("review", "ready", { reviewBlockedAt: AT }),
+      // Open with nothing to report, until someone reviews or updates it.
+      pr("unreviewed", "open", { heldReason: "blocked" }),
+      pr("draft", "opened", { heldReason: "draft" }),
+      // The checks GitHub waits for may still pass.
+      pr("checks", "required-checks", { heldReason: "blocked" }),
     ]);
     expect(result).toEqual({
-      pending: { pullRequests: 4 },
-      stopped: { pullRequests: 2 },
+      pending: { pullRequests: 3 },
+      stopped: { pullRequests: 5 },
       quiet: {},
+      unsure: { pullRequests: 1 },
       readyPullRequests: 2,
     });
   });
@@ -209,26 +245,93 @@ describe("readCoordinatorPendingWork", () => {
       remote("build-pipeline", "a"),
       remote("build-pipeline", "b", "paused:building:0:x"),
       remote("multi-review", "c", "stalled:x"),
-      remote("multi-review", "d", "ready:x"),
+      // Settled: they wait for a decision, or for nothing at all.
+      ...["ready", "fix-done", "pr-opened", "pr-merged", "pr-closed"].map((state) =>
+        remote("multi-review", state, `${state}:x`),
+      ),
     ]);
-    expect(result.pending).toEqual({ builds: 1, reviews: 1 });
-    expect(result.stopped).toEqual({ builds: 1, reviews: 1 });
+    expect(result).toEqual({
+      ...nothing,
+      pending: { builds: 1, reviews: 1 },
+      stopped: { builds: 1 },
+    });
+    // Address Findings started there after its last notice, until the next one.
+    const addressed = (addressingStartedAt: string) =>
+      read([{ ...remote("multi-review", "e", "ready:x"), addressingStartedAt }]);
+    expect((await addressed("2026-12-27T11:55:00.000Z")).pending).toEqual({ reviews: 1 });
+    expect(await addressed("2026-12-27T11:45:00.000Z")).toEqual(nothing);
   });
 
-  test("graph runs, feature plans and suborks count too", async () => {
-    const result = await read(
-      [
-        association("graph-run", "g"),
-        association("graph-run", "gone"),
-        association("feature-plan", "f"),
-        association("feature-plan", "failed", told("failed:x")),
-      ],
-      {
-        runs: { g: { status: "complete", usage: { agentSessions: 1, tokens: 1 } } },
-        suborks: 2,
-      },
+  test("a graph run counts while it runs, and is stopped while it waits for a person", async () => {
+    const run = (overrides: Parameters<typeof humanRun>[2]) =>
+      read([association("graph-run", "g")], {
+        runs: { g: humanRun("env-1", "project-1", overrides) },
+      });
+    const running = { ...nothing, pending: { graphRuns: 1 } };
+    expect(await run({ status: "running" })).toEqual(running);
+    // It ended, and that notice is on its way.
+    expect(await run({ status: "complete" })).toEqual(running);
+    expect(await run({ activations: [humanActivation("first", AT)] })).toEqual({
+      ...nothing,
+      stopped: { graphRuns: 1 },
+    });
+    expect(await run({ activations: [humanActivation("first", AT, { answered: true })] })).toEqual(
+      running,
     );
-    expect(result.pending).toEqual({ graphRuns: 1, featurePlans: 1, suborks: 2 });
+    expect(await read([association("graph-run", "gone")])).toEqual(nothing);
+  });
+
+  test("a feature plan counts until its reply or failure was told, and again on a retry", async () => {
+    const plan = (phase: string, failedAt = AT) => ({
+      id: "f",
+      projectId: "project-1",
+      title: "Checkout",
+      status: "collecting",
+      stories: [],
+      messages: [{ id: "operation-1", role: "user", content: "Plan it" }],
+      planning: {
+        version: FEATURE_PLANNING_RECORD_VERSION,
+        operationId: "operation-1",
+        featureId: "f",
+        projectId: "project-1",
+        kind: "feature",
+        userMessage: "Plan it",
+        phase,
+        startedAt: AT,
+        updatedAt: failedAt,
+        backendRevision: 0,
+        ...(phase === "failed"
+          ? {
+              failure: {
+                code: "provider",
+                message: "No answer",
+                occurredAt: failedAt,
+                retryPhase: "dispatching",
+              },
+            }
+          : {}),
+      },
+    });
+    const observed = featurePlanCoordinatorStatus(plan("failed") as never, "operation-1");
+    if (!observed || !("status" in observed)) throw new Error("Expected a failed status");
+    expect(observed.status.state).toBe("failed");
+    const planning = (over: Partial<CoordinatorWorkflowAssociation> = {}) =>
+      association("feature-plan", "f", { featurePlan: { operationId: "operation-1" }, ...over });
+    const reported = planning(told(observed.status.key));
+    const counted = { ...nothing, pending: { featurePlans: 1 } };
+    expect(await read([planning()], { plans: { f: plan("running") } })).toEqual(counted);
+    expect(await read([planning()], { plans: { f: plan("failed") } })).toEqual(counted);
+    expect(await read([reported], { plans: { f: plan("failed") } })).toEqual(nothing);
+    // The user retried the same exchange; then it failed once more.
+    expect(await read([reported], { plans: { f: plan("running") } })).toEqual(counted);
+    expect(
+      await read([reported], { plans: { f: plan("failed", "2026-12-27T11:58:00.000Z") } }),
+    ).toEqual(counted);
+    expect(await read([planning()])).toEqual(nothing);
+  });
+
+  test("running suborks count", async () => {
+    expect((await read([], { suborks: 2 })).pending).toEqual({ suborks: 2 });
   });
 
   test("timers are this coordinator's active reminders, with the earliest named", async () => {

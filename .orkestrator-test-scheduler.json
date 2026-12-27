@@ -66,6 +66,7 @@
       "onDemand": {
         "when": [
           "apps/web/src/components/layout/WorkspaceContent.tsx",
+          "apps/web/src/components/layout/usePaneBodiesShown.ts",
           "apps/web/src/components/pane-layout/**",
           "apps/web/src/components/terminal/PersistentTerminal.tsx",
           "apps/web/src/components/terminal/TerminalContainer*.tsx",

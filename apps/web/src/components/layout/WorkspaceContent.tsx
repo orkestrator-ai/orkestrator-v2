@@ -1,18 +1,12 @@
 import { useRecentPaneLayoutPrefetch } from "@/hooks/useRecentPaneLayoutPrefetch";
-import {
-  startTransition,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo } from "react";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { toast } from "sonner";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { LazyLoadBoundary, LazyLoadInlineErrorFallback } from "@/components/LazyLoadBoundary";
 import { ProjectLauncher } from "@/components/projects/ProjectLauncher";
 import { ProjectBoardPlaceholder } from "./ProjectBoardPlaceholder";
+import { usePaneBodiesShown } from "./usePaneBodiesShown";
 import { TerminalContainer } from "@/components/terminal";
 import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import { useEnvironmentLifecycleService } from "@/hooks/useEnvironments";
@@ -186,22 +180,7 @@ export function WorkspaceContent({
   const scope = useNodeScope();
   const dockerCheckFailed = useDockerCheckFailed();
   const selectedEnvironmentId = useUIStore((state) => state.selectedEnvironmentId);
-  const [paneBodyEnvironmentId, setPaneBodyEnvironmentId] = useState(selectedEnvironmentId);
-  useEffect(() => {
-    if (paneBodyEnvironmentId === selectedEnvironmentId) return;
-    // Let the sidebar and the incoming pane tab bars reach a frame before
-    // mounting the expensive pane contents (ui-performance 3001, NV-8).
-    let bodyFrame = 0;
-    const tabFrame = requestAnimationFrame(() => {
-      bodyFrame = requestAnimationFrame(() => {
-        startTransition(() => setPaneBodyEnvironmentId(selectedEnvironmentId));
-      });
-    });
-    return () => {
-      cancelAnimationFrame(tabFrame);
-      cancelAnimationFrame(bodyFrame);
-    };
-  }, [paneBodyEnvironmentId, selectedEnvironmentId]);
+  const showPaneContents = usePaneBodiesShown(selectedEnvironmentId);
   const selectedProjectId = useDeferredValue(useUIStore((state) => state.selectedProjectId));
   const projectBoardTab = useDeferredValue(useUIStore((state) => state.projectBoardTab));
   const setProjectBoardTab = useUIStore((state) => state.setProjectBoardTab);
@@ -440,7 +419,7 @@ export function WorkspaceContent({
             isContainerRunning={isEnvironmentContainerAvailable(selectedEnvironment)}
             isContainerCreating={selectedEnvironment.status === "creating"}
             isActive
-            showPaneContents={paneBodyEnvironmentId === selectedEnvironmentId}
+            showPaneContents={showPaneContents}
             className="h-full"
             onStartContainer={(initialPrompt) => {
               void handleStartEnvironmentFromOverlay(selectedEnvironment.id, initialPrompt);

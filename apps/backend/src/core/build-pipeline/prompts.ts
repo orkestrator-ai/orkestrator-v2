@@ -1,3 +1,4 @@
+import { projectNotesTicketSection } from "@orkestrator/protocol/project-notes";
 import { PR_MERGE_CHECK_SHELL } from "../pull-request-merge-preflight.js";
 import {
   KEY_INFORMATION_LIMITS,
@@ -385,7 +386,7 @@ export function buildTaskPrompt(
   return [
     "You are building a feature. Here is the ticket:",
     ticketContext(task, canDownloadLinearFiles),
-    notes ? `**Project Notes**:\n${notes}` : "",
+    projectNotesTicketSection(notes),
     "Build this feature completely. Do not ask questions; make your best judgment for ambiguous requirements.",
     REFERENCE_UPDATE_RULE,
     pullRequestStageOnlyRule(targetBranch),
@@ -473,7 +474,7 @@ export function reviewPrompt(
   return [
     "You are performing an automated code review for this ticket. Fix the review snapshot first, then overlap independent validation and analysis where supported.",
     ticketContext(pipeline.taskSnapshot),
-    notes ? `**Project Notes**:\n${notes}` : "",
+    projectNotesTicketSection(notes),
     worktreeSnapshotSection(worktree),
     buildReviewBody({
       targetBranch,
@@ -1153,7 +1154,7 @@ export function verificationTaskPrompt(input: {
   return [
     "Verify the committed branch changes against this ticket:",
     ticketContext(task),
-    notes ? `**Project Notes**:\n${notes}` : "",
+    projectNotesTicketSection(notes),
     `Compare against origin/${targetBranch}. This is a quick acceptance review of the diff, not another validation pass, and should take minutes. Read the change with git diff origin/${targetBranch}...HEAD, plus the files it touches where you need context, and decide whether the committed change does what the ticket asked: every acceptance criterion and the ticket's intent. You are judging the change, not how the work was carried out. Do not run the test suite, typecheck, lint, build, browser or Electron tests in this turn, and do not check out, build or test origin/${targetBranch} or any other baseline. Follow the rules below for owning tests and ticket-listed checks. For other criteria, run a command only when the criterion cannot be judged by reading the code and the evidence below, and then run the single narrowest check that settles it, such as one test file. Narrow checks may write generated artifacts and tool caches. Do not edit source files or create commits. If relevant work is uncommitted or the change does not meet an acceptance criterion, report failure. A criterion you could not establish here is not an unmet one.`,
     recorded,
     recorded ? VERIFICATION_RECORDED_TEST_COVERAGE : VERIFICATION_NO_RECORDED_VALIDATION,
@@ -1210,7 +1211,7 @@ export function reworkTaskPrompt(
   return [
     "Rework this ticket: fix its unmet acceptance criteria:",
     ticketContext(task, canDownloadLinearFiles),
-    notes ? `**Project Notes**:\n${notes}` : "",
+    projectNotesTicketSection(notes),
     `**Verification feedback**:\n${feedback}`,
     "Make the required changes. Do not ask questions.",
     REFERENCE_UPDATE_RULE,

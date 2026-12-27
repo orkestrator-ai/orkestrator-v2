@@ -49,6 +49,7 @@ import { coordinatorLocation, coordinatorRuntimeEnvironment } from "../coordinat
 import { runtimeStillLive } from "./runtime-liveness.js";
 import { ProviderRegistry, providerCacheKey } from "./provider-registry.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
+import { withShellLaunchNotes } from "../terminal-project-notes.js";
 import {
   NativeAgentObservationBroker,
   nativeAgentObservationGroupKey,
@@ -2160,7 +2161,8 @@ export class NativeAgentLaunchActivityReconciler {
         } else {
           const command = buildTerminalAgentLaunchCommand({
             tabType: agent,
-            initialPrompt: prompt || undefined,
+            initialPrompt:
+              (await withShellLaunchNotes(this.storage, environment.id, prompt)) || undefined,
             model,
             reasoningEffort,
             fastMode,

@@ -14,6 +14,7 @@ import type {
   TicketSyncMeta,
   TicketSyncStatusResult,
 } from "@orkestrator/protocol/ticket-sync";
+import type { ProjectNotesHistory, ProjectNotesVersion } from "@orkestrator/protocol/project-notes";
 import { files } from "@/lib/node-scope/domains/files";
 import { asKanbanModel, kanban } from "@/lib/node-scope/domains/kanban";
 import { lazyDomainApi } from "@/lib/node-scope/domains/lazy-domain-api";
@@ -105,6 +106,8 @@ export interface ProjectNotes {
   projectId: string;
   content: string;
   updatedAt: string;
+  /** Versions set aside for the user to choose from; absent for none and on an older node. */
+  undecided?: number;
 }
 
 export type FeaturePlanStatus = "collecting" | "confirming" | "stories" | "building" | "built";
@@ -383,6 +386,35 @@ export function createKanbanApi(
     );
   }
 
+  /** The earlier versions, newest first, without their text. Reads "unknown-command" on an older node. */
+  async function listProjectNotesVersions(projectId: string): Promise<ProjectNotesHistory> {
+    return asKanbanModel<ProjectNotesHistory>(domain().list_project_notes_versions({ projectId }));
+  }
+
+  async function getProjectNotesVersion(
+    projectId: string,
+    versionId: string,
+  ): Promise<ProjectNotesVersion> {
+    return asKanbanModel<ProjectNotesVersion>(
+      domain().get_project_notes_version({ projectId, versionId }),
+    );
+  }
+
+  /** `conflict`: the notes moved past `expectedRevision` and nothing was restored. */
+  async function restoreProjectNotesVersion(
+    projectId: string,
+    versionId: string,
+    expectedRevision: number,
+  ) {
+    return asKanbanModel<{ conflict: boolean; note: ProjectNotes }>(
+      domain().restore_project_notes_version({ projectId, versionId, expectedRevision }),
+    );
+  }
+
+  async function dismissProjectNotesConflict(projectId: string, versionId: string): Promise<void> {
+    await domain().dismiss_project_notes_conflict({ projectId, versionId });
+  }
+
   async function getFeaturePlans(projectId: string): Promise<FeaturePlan[]> {
     return asKanbanModel<FeaturePlan[]>(domain().get_feature_plans({ projectId }));
   }
@@ -482,6 +514,10 @@ export function createKanbanApi(
     getKanbanImageData,
     getProjectNotes,
     saveProjectNotes,
+    listProjectNotesVersions,
+    getProjectNotesVersion,
+    restoreProjectNotesVersion,
+    dismissProjectNotesConflict,
     getFeaturePlans,
     createFeaturePlan,
     updateFeaturePlan,
@@ -519,6 +555,10 @@ export const {
   getKanbanImageData,
   getProjectNotes,
   saveProjectNotes,
+  listProjectNotesVersions,
+  getProjectNotesVersion,
+  restoreProjectNotesVersion,
+  dismissProjectNotesConflict,
   getFeaturePlans,
   createFeaturePlan,
   updateFeaturePlan,

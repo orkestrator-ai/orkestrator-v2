@@ -6,9 +6,11 @@ import { isLaunchableTerminalJobTabType } from "@orkestrator/protocol/terminal-a
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
 import { PromptRejectedError } from "../agent-provider-contract.js";
 import { tabOperation } from "../public-api/index.js";
+import { stageShellLaunchNotes, withoutNotesReference } from "../terminal-project-notes.js";
 import type { CommandContext } from "./context.js";
 import { asNonBlankString, asOptionalString, asString } from "./helpers.js";
 import type { RegistryDependencies } from "./registry-types.js";
+import { createGitEnvironmentCommandRunner, writeEnvironmentReviewArtifact } from "./review.js";
 
 /** Another launch, or the user, already owns the live process on this tab. */
 export class TerminalLaunchConflictError extends Error {
@@ -167,15 +169,43 @@ export async function launchTerminalJob(
       // this tab. Matching data there does not mean this request delivered.
       if (effect.requireFreshDelivery && created.bootstrapped)
         throw new TerminalLaunchConflictError();
+      const typed =
+        tabType === "plain"
+          ? data
+          : await stageShellLaunchNotes(
+              context.storage,
+              environmentId,
+              data,
+              async (path, contents) => {
+                const release = context.runtime.environments.fence.beginMutation(environmentId);
+                try {
+                  await writeEnvironmentReviewArtifact(
+                    environment,
+                    createGitEnvironmentCommandRunner(
+                      environment,
+                      context.runtime.environments.fence,
+                    ),
+                    path,
+                    contents,
+                  );
+                } finally {
+                  release();
+                }
+              },
+            );
       await effect.beforeEffect?.();
-      const bootstrap = await invoke<{
-        bootstrapped: boolean;
-        duplicate?: boolean;
-        matchesExisting?: boolean;
-      }>("bootstrap_terminal_session", {
-        sessionId: created.sessionId,
-        data,
-      });
+      const bootstrapWith = (line: string) =>
+        invoke<{ bootstrapped: boolean; duplicate?: boolean; matchesExisting?: boolean }>(
+          "bootstrap_terminal_session",
+          { sessionId: created.sessionId, data: line },
+        );
+      let bootstrap = await bootstrapWith(typed);
+      if (bootstrap.duplicate && bootstrap.matchesExisting !== true && tabType !== "plain") {
+        // This launch may have typed its line before with the other outcome for
+        // the notes file. A shell that ran one only compares, so asking is safe.
+        const other = typed === data ? withoutNotesReference(data) : data;
+        if (other !== typed) bootstrap = await bootstrapWith(other);
+      }
       if (!bootstrap.bootstrapped) throw new Error("Terminal job could not be started");
       if (bootstrap.duplicate && effect.requireFreshDelivery)
         throw new Error("Another launch bootstrapped this terminal first");

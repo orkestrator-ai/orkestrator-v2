@@ -25,7 +25,9 @@ type Told = {
 // 7,781 bytes with it and the user-turn rule in the three tools it limits.
 const MAX_HOME_TOOL_BYTES = 7_800;
 /** The longest answer about rules alone, every kind at once: read on demand, not each turn. */
-const MAX_RULES_BYTES = 15_000;
+// 2026-12-27: 15,592 bytes with reading and saving project notes, two real new
+// abilities: every kind is told whether it has each one.
+const MAX_RULES_BYTES = 15_600;
 
 describe("get_agent_access", () => {
   const harness = useControlMcpServerHarness();

@@ -746,6 +746,15 @@ export function createHandlers(options: Parameters<typeof registerTmuxBackendCom
   return handlers;
 }
 
+/**
+ * Storage's notes of a project without any. A tab's first prompt asks for
+ * them (`../src/core/terminal-project-notes.ts`), so a context that sends one
+ * needs this beside its `getEnvironment`.
+ */
+export const noProjectNotes = {
+  getProjectNotes: async (projectId: string) => ({ projectId, content: "" }),
+};
+
 export async function invoke(
   handlers: Map<string, (args: Record<string, unknown>, context: unknown) => unknown>,
   name: string,

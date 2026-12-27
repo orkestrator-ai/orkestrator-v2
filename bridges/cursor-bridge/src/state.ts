@@ -350,6 +350,8 @@ export interface SessionState {
    * lands mid-send is not mistaken for a delivered frame.
    */
   contextDrops?: number;
+  /** The same rewrites as the backend reads them on `/activity`. In memory only. */
+  contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
   /**
    * Detached to adopt a configuration or model change and not yet reattached. The
    * next attach must resume `agentId` or fail; it may never quietly start a

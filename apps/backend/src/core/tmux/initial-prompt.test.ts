@@ -7,6 +7,11 @@ import {
 } from "./session-manager.js";
 
 const selection = "Choose a theme\n❯ 1. Dark\n  2. Light\nEnter to confirm · Esc to cancel";
+/** Storage of a project without notes: the prompt goes as it is. */
+const noNotes = {
+  getEnvironment: async () => null,
+  kanban: { getProjectNotes: async (projectId: string) => ({ projectId, content: "" }) },
+} as unknown as Parameters<TmuxSession["submitWithProjectNotes"]>[0];
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function session(timing: TmuxSessionTimingOptions = {}) {
@@ -21,7 +26,11 @@ function session(timing: TmuxSessionTimingOptions = {}) {
   );
   const capture = spyOn(instance, "capturePane").mockResolvedValue("❯ ready");
   const alive = spyOn(instance, "tmuxAlive").mockResolvedValue(true);
-  const submit = spyOn(instance, "submit").mockResolvedValue(undefined);
+  // Private, so named through a view of it; `mockRestore` brings the real one back.
+  const submit = spyOn(
+    instance as unknown as { submitUnlocked: (text: string) => Promise<void> },
+    "submitUnlocked",
+  ).mockResolvedValue(undefined);
   return { instance, capture, alive, submit };
 }
 
@@ -40,7 +49,7 @@ describe("initial Claude prompt readiness", () => {
       .mockRejectedValueOnce(new Error("transient capture failure"))
       .mockResolvedValueOnce(selection)
       .mockResolvedValueOnce("❯ ready");
-    const sending = instance["sendInitialPromptWhenReady"]("hello", true);
+    const sending = instance["sendInitialPromptWhenReady"]("hello", true, noNotes);
     const advance = async (ms: number) => {
       expect(pause?.ms).toBe(ms);
       now += ms;
@@ -62,7 +71,7 @@ describe("initial Claude prompt readiness", () => {
     await advance(500);
     await sending;
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(submit).toHaveBeenCalledWith("hello");
+    expect(submit.mock.calls.map(([text]) => text)).toEqual(["hello"]);
     expect(instance.status(true).busy).toBe(true);
     expect(sleep.mock.calls.map(([ms]) => ms)).toEqual([800, 500, 500]);
   });
@@ -79,7 +88,7 @@ describe("initial Claude prompt readiness", () => {
       });
       if (kind === "selection") capture.mockResolvedValue(selection);
       else capture.mockRejectedValue(new Error("capture unavailable"));
-      await expect(instance["sendInitialPromptWhenReady"]("hello", false)).rejects.toThrow(
+      await expect(instance["sendInitialPromptWhenReady"]("hello", false, noNotes)).rejects.toThrow(
         "timed out waiting for Claude",
       );
       expect(now).toBe(10 * 60 * 1000);
@@ -98,7 +107,7 @@ describe("initial Claude prompt readiness", () => {
       if (kind === "capture failure then dead")
         capture.mockRejectedValueOnce(new Error("capture failed"));
       if (kind === "Claude exited") capture.mockResolvedValue("[claude exited]");
-      await expect(instance["sendInitialPromptWhenReady"]("hello", false)).rejects.toThrow(
+      await expect(instance["sendInitialPromptWhenReady"]("hello", false, noNotes)).rejects.toThrow(
         kind === "Claude exited"
           ? "Claude exited before the initial prompt"
           : "tmux session stopped before Claude was ready",
@@ -271,7 +280,7 @@ describe("opening prompt fencing", () => {
       stdout: "",
       stderr: "",
     });
-    const sending = instance["sendInitialPromptWhenReady"]("hello", true);
+    const sending = instance["sendInitialPromptWhenReady"]("hello", true, noNotes);
     await settle();
     instance.retire();
     pause!();

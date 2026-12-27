@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:de4aec07097e0a572bc58d39a9858f49848291dff93974c03ef6627d920df3c2",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "number"
+        },
+        "scope": {}
+      },
+      "required": ["content", "expectedRevision"],
+      "type": "object"
+    }
+  }
+}

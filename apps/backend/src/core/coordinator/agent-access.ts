@@ -151,6 +151,21 @@ export const AGENT_ABILITIES: readonly AgentAbility[] = [
     capability: "discovery",
   },
   {
+    id: "read-notes",
+    label: "read its project's notes",
+    capability: "discovery",
+    tool: "get_project_notes",
+    agentTools: ["get_project_notes"],
+    environment: "some-steps",
+  },
+  {
+    id: "save-notes",
+    label: "change its project's notes when the user asks",
+    note: USER_TURN_RULE,
+    capability: "tickets",
+    tool: "save_project_notes",
+  },
+  {
     id: "environments",
     label: "create, start and stop environments, and read the agents in them",
     brief: "create environments",

@@ -12,6 +12,7 @@ import {
   deferred,
   encodeCwd,
   invoke,
+  noProjectNotes,
   waitFor,
   withFakeTmuxRuntime,
   warpedCommandClock,
@@ -577,6 +578,7 @@ describe("Electron tmux hooks and transcripts", () => {
       const context = {
         storage: {
           getEnvironment: async () => environment,
+          kanban: noProjectNotes,
         },
         emit: () => undefined,
         appRoot: "",
@@ -675,6 +677,7 @@ describe("Electron tmux hooks and transcripts", () => {
       const context = {
         storage: {
           getEnvironment: async () => environment,
+          kanban: noProjectNotes,
         },
         emit: () => undefined,
         appRoot: "",

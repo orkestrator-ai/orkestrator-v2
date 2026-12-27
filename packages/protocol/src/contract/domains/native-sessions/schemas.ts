@@ -45,6 +45,7 @@ import type {
 import type { NativeAgentGoal } from "../../../native-agent-goal.js";
 import type { PlanDecision } from "../../../worker-plans.js";
 import type { TrustedUserPromptPresentation } from "../../../review-evidence-frames.js";
+import type { ProjectNotesDelivery } from "../../../project-notes.js";
 import type { UsageLimitStopRecord } from "../../../usage-limit-resume.js";
 import { asModel, mutableArray, OpenObject, openRecord } from "../../model-schema.js";
 
@@ -452,6 +453,8 @@ export const PendingDispatchSchema = openRecord({
   command: Schema.optional(protocolObject<NativeAgentCommandIntent>()),
   /** The "Continue in…" handoff this request carries. */
   agentHandoffId: optionalString,
+  /** What its prompt gives the agent of the project's notes, recorded once it is accepted. */
+  projectNotes: selfValidated<ProjectNotesDelivery>(),
   /**
    * Preconditions a reviewed submission was admitted under. A parked retry
    * restores them so it is checked against the same conversation, review
@@ -676,6 +679,8 @@ const nativeAgentSessionFields = {
   turnOutcomes: Schema.optional(mutableArray(TurnOutcomeSchema)),
   /** "Continue in…" handoffs this session's journal delivered. */
   deliveredAgentHandoffIds: selfValidated<string[]>(),
+  /** What this session was given of its project's notes; content-free. */
+  projectNotes: selfValidated<ProjectNotesDelivery>(),
   /** A prompt Claude refused before a sign-in, held to be sent again. */
   signInResend: selfValidated<PersistedNativeAgentSignInResend>(),
   /** The usage limit that stopped the last turn, and any resume set for its reset. */

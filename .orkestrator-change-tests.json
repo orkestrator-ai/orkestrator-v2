@@ -41,6 +41,7 @@
         "apps/backend/src/preview-latency-baseline.test.ts",
         "apps/backend/src/preview-vite.test.ts",
         "apps/backend/src/tailscale-serve-metadata.test.ts",
+        "apps/backend/tests/bridge-credential-docker.test.ts",
         "apps/backend/tests/build-pipeline-code-rewind-docker.test.ts",
         "apps/backend/tests/claude-config-filter-docker.test.ts",
         "apps/backend/tests/claude-container-login-live.test.ts",

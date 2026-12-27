@@ -70,8 +70,13 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-23: 105 tools and 114,468 bytes with list_recent_work
 // (docs/architecture/work-history.md): finished builds and reviews whose
 // environment is gone, which no existing read can reach.
-const MAX_TOOLS = 105;
-const MAX_SCHEMA_BYTES = 114_500;
+// 2026-12-27: 107 tools and 115,247 bytes with get_project_notes and
+// save_project_notes (docs/architecture/backend-operations.md, "Project
+// notes"): notes past the prompt's limit are read in parts, and only a tool
+// can save them against the revision that was read. The rules for changing
+// notes live in the save tool's description, so they cost no prompt text.
+const MAX_TOOLS = 107;
+const MAX_SCHEMA_BYTES = 115_300;
 
 const harness = useControlMcpServerHarness();
 

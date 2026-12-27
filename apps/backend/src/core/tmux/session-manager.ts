@@ -17,6 +17,7 @@ import { CLAUDE_PINNED_RUNTIME_ENV } from "@orkestrator/protocol/terminal-agent-
 import * as shared from "./shared.js";
 import { claudeCliReasoningSelection } from "@orkestrator/protocol/claude-model-catalog";
 import { readClaudeDefaultModel } from "../claude-default-model.js";
+import { withPastedNotes } from "../terminal-project-notes.js";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
 import * as hooks from "./hooks.js";
 import {
@@ -165,6 +166,8 @@ export class TmuxSession {
   readonly workspace: string;
   readonly resumed: boolean;
   private firstPromptClaimed: boolean;
+  /** This conversation's first prompt, which carries the project's notes, is still to come. */
+  private projectNotesDue: boolean;
   private readonly tmuxCommand = "tmux";
   private readonly claudeCommand: string;
   private readonly startedAtUnix: number;
@@ -262,6 +265,7 @@ export class TmuxSession {
     // A resumed provider session already has authoritative conversation state,
     // even if its transcript has not been discovered by this backend yet.
     this.firstPromptClaimed = this.resumed;
+    this.projectNotesDue = !this.resumed;
     this.sessionId = resumeSessionId ?? randomUUID();
     this.transcript = new TmuxTranscriptReader(backend, this.sessionId);
     this.tmuxSession = tmuxSessionName(environmentId, tabId);
@@ -314,6 +318,26 @@ export class TmuxSession {
     if (this.firstPromptClaimed) return false;
     this.firstPromptClaimed = true;
     return true;
+  }
+
+  /**
+   * `submit` for a prompt that may open the conversation: the first one
+   * carries the project's notes. A slash command parses its whole text, so it
+   * goes as it is and the next prompt carries them.
+   */
+  async submitWithProjectNotes(
+    storage: Parameters<typeof withPastedNotes>[0],
+    text: string,
+    stillEligible?: () => boolean,
+  ): Promise<void> {
+    // One lock over the question, the read and the send: a prompt sent
+    // meanwhile waits its turn and finds the notes delivered.
+    await this.inputMutex.runExclusive(async () => {
+      const carries = this.projectNotesDue && !!text.trim() && !text.trimStart().startsWith("/");
+      const prompt = carries ? await withPastedNotes(storage, this.environmentId, text) : text;
+      await this.submitTurnUnlocked(prompt, stillEligible);
+      if (carries) this.projectNotesDue = false;
+    });
   }
 
   /**
@@ -418,6 +442,8 @@ export class TmuxSession {
 
     const alive = await this.tmuxAlive();
     const launchedNew = !alive;
+    // Claude is already running here, so its first prompt may be long past.
+    if (!launchedNew) this.projectNotesDue = false;
     const preserveResumedFastMode = this.resumed && fastMode === undefined;
     const requestedFastMode = fastMode ?? false;
     const launchFastMode = requestedFastMode && helpText.includes("--settings");
@@ -569,7 +595,11 @@ export class TmuxSession {
     // bootstrap again. The backend call that actually launched tmux owns it.
     if (launchedNew && initialPrompt?.trim()) {
       this.openingDigest = createHash("sha256").update(initialPrompt).digest("hex");
-      this.openingPrompt = this.sendInitialPromptWhenReady(initialPrompt, launchedNew)
+      this.openingPrompt = this.sendInitialPromptWhenReady(
+        initialPrompt,
+        launchedNew,
+        context.storage,
+      )
         .then(() => {
           context.emit(claudeTmuxEvent, {
             kind: "initial-prompt-sent",
@@ -648,12 +678,16 @@ export class TmuxSession {
     return command;
   }
 
-  private async sendInitialPromptWhenReady(prompt: string, launchedNew: boolean): Promise<void> {
+  private async sendInitialPromptWhenReady(
+    prompt: string,
+    launchedNew: boolean,
+    storage: Parameters<typeof withPastedNotes>[0],
+  ): Promise<void> {
     if (launchedNew) await this.sleep(800);
     await this.waitForTuiInputReady();
-    // submit() refuses once this object is retired, so a session replaced
+    // Sending refuses once this object is retired, so a session replaced
     // while Claude was starting never receives the old opening prompt.
-    await this.submit(prompt);
+    await this.submitWithProjectNotes(storage, prompt);
     // Hooks fire asynchronously; set busy immediately so status() is accurate before the hook lands.
     this.setBusyState(true);
   }
@@ -1453,16 +1487,18 @@ export class TmuxSession {
    * false throws {@link TmuxSubmitHeldByDraftError} with the pane untouched.
    */
   async submit(text: string, stillEligible?: () => boolean): Promise<void> {
-    await this.inputMutex.runExclusive(async () => {
-      if (stillEligible?.() === false) throw new TmuxSubmitHeldByDraftError();
-      await this.submitUnlocked(text, stillEligible);
-      if (text.trim()) {
-        // Hooks arrive asynchronously. Mark a submitted user turn busy before
-        // releasing the input lock so a queued mode switch cannot run in the
-        // gap between Enter and the UserPromptSubmit hook.
-        this.setBusyState(true);
-      }
-    });
+    await this.inputMutex.runExclusive(() => this.submitTurnUnlocked(text, stillEligible));
+  }
+
+  private async submitTurnUnlocked(text: string, stillEligible?: () => boolean): Promise<void> {
+    if (stillEligible?.() === false) throw new TmuxSubmitHeldByDraftError();
+    await this.submitUnlocked(text, stillEligible);
+    if (text.trim()) {
+      // Hooks arrive asynchronously. Mark a submitted user turn busy before
+      // releasing the input lock so a queued mode switch cannot run in the
+      // gap between Enter and the UserPromptSubmit hook.
+      this.setBusyState(true);
+    }
   }
 
   async switchModel(model: string): Promise<void> {

@@ -309,6 +309,10 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
     return normalizeOpenCode2Transcript(rows);
   }
 
+  async contextGeneration(sessionId: string): Promise<string | undefined> {
+    return (await this.required()).contextGeneration(sessionId);
+  }
+
   async transcriptSnapshot(
     sessionId: string,
     options: Parameters<OpenCode2Provider["transcriptSnapshot"]>[1],

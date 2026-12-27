@@ -79,6 +79,7 @@ export { NoStoredProjectsError } from "./kanban-removed-projects.js";
 export type { PrResolveIdentity } from "./projects.js";
 export type { TicketSyncStorage } from "./kanban-sync-repository.js";
 export type { KanbanStorage, KanbanTaskContentInput } from "./kanban.js";
+export { projectNotesDigest, type NotesMergeResult, type RemoteNotes } from "./project-notes.js";
 export {
   type GitHubCommentOutcome,
   type GitHubCommentsStorage,

@@ -7,6 +7,7 @@ import {
   sessionGoal,
 } from "@orkestrator/protocol/native-agent-goal";
 import { attachmentsReferencedByPath } from "@orkestrator/protocol/initial-prompt-attachments";
+import type { ProjectNotesDelivery } from "@orkestrator/protocol/project-notes";
 import { createHash } from "node:crypto";
 import {
   isNativeAgentSteerRejectedOutcome,
@@ -120,6 +121,8 @@ export type NativeAgentDispatchOutcome =
   | {
       dispatched: true;
       deliveredAgentHandoffId?: string;
+      /** What the accepted prompt gave the agent of its project's notes. */
+      projectNotes?: ProjectNotesDelivery;
       goalCarrier?: { goalId: string };
       mode?: "plan" | "build";
       preventPlanMode?: boolean;
@@ -326,6 +329,8 @@ export class NativeAgentDeliveries {
       if (pendingDispatch && pendingDispatch.requestId !== requestId) {
         throw new Error("Pending native agent dispatch request ID mismatch");
       }
+      // A replay of a parked request resends its text, project notes included.
+      const parkedNotes = session.pendingDispatch?.projectNotes;
       const admission = await admit?.(session);
       const controlUpdate = admission === "withheld" ? undefined : admission;
       if (controlUpdate) {
@@ -344,6 +349,7 @@ export class NativeAgentDeliveries {
           // Even a composer retry with the same ID invalidates prior refusal
           // evidence before provider I/O. Its outcome may now be ambiguous.
           pendingDispatch: {
+            ...(parkedNotes ? { projectNotes: parkedNotes } : {}),
             ...(pendingDispatch ?? session.pendingDispatch!),
             mailRefused: undefined,
           },
@@ -419,6 +425,7 @@ export class NativeAgentDeliveries {
         return { session: updated, dispatched: false };
       }
       const deliveredHandoffId = outcome?.dispatched ? outcome.deliveredAgentHandoffId : undefined;
+      const projectNotes = (outcome?.dispatched ? outcome.projectNotes : undefined) ?? parkedNotes;
       const carrier = outcome?.dispatched ? outcome.goalCarrier : undefined;
       const goal = carrier ? sessionGoal(session) : undefined;
       const updated: PersistedNativeAgentSession = {
@@ -441,6 +448,7 @@ export class NativeAgentDeliveries {
         pendingDispatch: undefined,
         retiredDispatch: undefined,
         ...this.dispatchHistory(session, requestId),
+        ...(projectNotes ? { projectNotes } : {}),
         // Atomic with the journal entry above: this one write makes the request
         // dispatched and its handoff delivered, so a crash cannot split them.
         ...(deliveredHandoffId
@@ -640,6 +648,9 @@ export class NativeAgentDeliveries {
         ...(session.dispatchedRequestIds?.includes(requestId)
           ? {}
           : this.dispatchHistory(session, requestId)),
+        ...(session.pendingDispatch.projectNotes
+          ? { projectNotes: session.pendingDispatch.projectNotes }
+          : {}),
         // The parked request reached the provider, so its handoff did too.
         ...(typeof carriedHandoffId === "string" && carriedHandoffId
           ? {

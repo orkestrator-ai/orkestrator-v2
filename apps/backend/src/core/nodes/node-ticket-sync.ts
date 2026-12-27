@@ -4,7 +4,6 @@ import {
   ticketSyncClient,
   type TicketSyncApi,
 } from "@orkestrator/protocol/contract/domains/ticket-sync";
-import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import {
   offlineTicketMessage,
   olderLeafTicketMessage,
@@ -21,6 +20,7 @@ import {
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 import type { TicketSyncStorage } from "../storage/index.js";
+import { pairNodeProjects, type NodeProjectPair } from "./node-project-pairs.js";
 import { linkDomainApi, type EnvelopeLink } from "./node-domain-clients.js";
 
 const log = createLogger("nodes");
@@ -268,41 +268,8 @@ export class NodeTicketSync {
     this.retries.set(nodeId, timer);
   }
 
-  /** Pairs this node's projects with the node's copies, by repository identity. */
-  private async pairs(node: TicketSyncNode): Promise<
-    Array<{
-      projectId: string;
-      leafProjectId: string;
-      leafProjectName?: string;
-      otherCopies: number;
-    }>
-  > {
-    const local = await this.deps.localProjects();
-    const pairs: Array<{
-      projectId: string;
-      leafProjectId: string;
-      leafProjectName?: string;
-      otherCopies: number;
-    }> = [];
-    const usedHints = new Set<string>();
-    for (const project of local) {
-      const hint = repositoryHint(project.gitUrl);
-      // One board per repository: the first project with it here, and the
-      // first copy of it there, so a ticket id names one row on each side.
-      if (!hint || usedHints.has(hint)) continue;
-      usedHints.add(hint);
-      const copies = node.projects.filter((entry) => entry.repositoryHint === hint);
-      const copy = copies[0];
-      if (copy) {
-        pairs.push({
-          projectId: project.id,
-          leafProjectId: copy.projectId,
-          ...(copy.name ? { leafProjectName: copy.name } : {}),
-          otherCopies: copies.length - 1,
-        });
-      }
-    }
-    return pairs;
+  private async pairs(node: TicketSyncNode): Promise<NodeProjectPair[]> {
+    return pairNodeProjects(await this.deps.localProjects(), node.projects);
   }
 
   private async nodesWithProject(projectId: string): Promise<

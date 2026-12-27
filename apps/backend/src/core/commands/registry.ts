@@ -79,6 +79,7 @@ import { registerGitHubCommands } from "./registry-github.js";
 import { registerGitHubPullRequestCommands } from "./registry-github-pull-requests.js";
 import { registerGitHubRepositoryCommands } from "./registry-github-repository.js";
 import { registerKanbanCommands } from "./registry-kanban.js";
+import { registerProjectNotesCommands } from "./registry-project-notes.js";
 import { registerAgentMailCommands } from "./registry-mail.js";
 import { registerScheduledJobCommands } from "./registry-scheduled-jobs.js";
 import { registerSelfImprovementCommands } from "./registry-self-improvement.js";
@@ -406,6 +407,7 @@ export function createCommandRegistry(options: CommandRegistryOptions = {}): Com
   registerDiffBaseCommands(register);
   registerPullRequestCommands(register, dependencies);
   registerKanbanCommands(register, dependencies);
+  registerProjectNotesCommands(register);
   registerAgentMailCommands(register);
   registerScheduledJobCommands(register);
   registerSelfImprovementCommands(register);

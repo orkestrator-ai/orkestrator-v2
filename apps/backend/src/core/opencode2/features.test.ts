@@ -200,6 +200,24 @@ describe("OpenCode 2.x session actions", () => {
     expect(posts(server, "/compact").map((call) => call.body)).toEqual([{ delivery: "queue" }]);
   });
 
+  test("the context generation moves with a compaction and an undo, not with a turn", async () => {
+    const { server, provider } = setup();
+    const id = await provider.createSession("build", "x");
+    const read = () => provider.contextGeneration(id);
+    const first = await read();
+    await provider.send(id, "first", { requestId: "r1" });
+    server.finishRun(id);
+    expect(await read()).toBe(first);
+    await provider.performSessionAction(id, { kind: "compact" });
+    const compacted = await read();
+    expect(compacted).not.toBe(first);
+    expect(await read()).toBe(compacted);
+    await provider.send(id, "second", { requestId: "r2" });
+    server.finishRun(id);
+    await provider.performSessionAction(id, { kind: "undo" });
+    expect(await read()).not.toBe(compacted);
+  });
+
   test("undo hides the newest turn until redo; a prompt then commits it", async () => {
     const { server, provider } = setup();
     const id = await provider.createSession("build", "x");

@@ -24,6 +24,8 @@ export const WEB_KANBAN_LOG_AREAS = defineLogAreas({
         "The ticket's build pipeline could not be read whole for its Notes tab.",
       "notes.save-failed": "Project notes could not be saved.",
       "notes.draft-retained": "A notes save failed; the edit stays in its durable draft.",
+      "notes.history-failed":
+        "Listing, reading, restoring or settling an earlier version of the project notes failed (`action`).",
       "draft.restore-failed": "A saved create-task draft could not be restored.",
       "draft.persist-failed": "A create-task draft could not be saved; phase says when.",
       "draft.discard-failed": "A create-task draft could not be removed; phase says when.",

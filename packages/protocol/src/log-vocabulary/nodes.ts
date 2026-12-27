@@ -47,6 +47,13 @@ export const NODES_LOG_AREAS = defineLogAreas({
         "A node sent ticket changes for a project this machine does not list, and its project store could not be read to confirm the project was removed; the changes stay queued on the node.",
       "ticket-sync.removed-project-dropped":
         "A node's queued ticket changes for a project removed here were dropped and acknowledged; `dropped` counts them, and the node was told to keep its copies as its own.",
+      "notes-sync.failed": "A project notes sync with a node failed; it is retried.",
+      "notes-sync.older-node":
+        "A node does not know project notes sync; it is sent nothing and keeps its own notes until it is updated.",
+      "notes-sync.conflict":
+        "This machine and a node had both changed a project's notes; this machine's stay current and the node's were kept as a version (`nodeId`, `projectId`).",
+      "notes-sync.too-long":
+        "A project's notes are too long to send between machines, so each keeps its own (`nodeId`, `projectId`).",
       "ticket-sync.forget-failed": "A detached command node's ticket copies could not be released.",
       "usage-sync.failed":
         "Sharing usage readings with a node failed; the next reading or reconnect retries.",

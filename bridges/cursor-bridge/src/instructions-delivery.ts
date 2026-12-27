@@ -18,6 +18,10 @@
  * context while that send was in flight.
  */
 import { createHash } from "node:crypto";
+import {
+  newContextGeneration,
+  noteContextRewritten,
+} from "@orkestrator/protocol/context-generation";
 import type { SessionState } from "./state.js";
 
 /** Persisted bound on the marker's agent id, as for `agentId` itself. */
@@ -54,12 +58,13 @@ export function instructionsDelivered(
 export function noteAgentContextDropped(
   state: Pick<
     SessionState,
-    "generalInstructions" | "repositoryInstructionsAgentId" | "contextDrops"
+    "generalInstructions" | "repositoryInstructionsAgentId" | "contextDrops" | "contextGeneration"
   >,
 ): void {
   state.generalInstructions = undefined;
   state.repositoryInstructionsAgentId = undefined;
   state.contextDrops = (state.contextDrops ?? 0) + 1;
+  noteContextRewritten((state.contextGeneration ??= newContextGeneration()));
 }
 
 /** Read a persisted marker leniently: anything malformed is no marker. */

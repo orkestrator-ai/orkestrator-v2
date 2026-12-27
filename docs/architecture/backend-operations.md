@@ -156,15 +156,109 @@ the same way: it may have run. A request stopped before submission can be review
 again. An operation never stores the command, plan or provider session ID in
 the receipt.
 
-## Project notes and settings saves
+## Project notes
+
+One text per project, written by the user on the Notes page and given to every
+agent that works on the project. The limits, the record shapes and the one place
+that writes notes into a prompt are `packages/protocol/src/project-notes.ts`.
+Notes never reach a log: sizes and revisions only.
+
+### Saving
 
 Project notes use a single SQLite compare and write. The editor sends the
 revision it edited to `commit_project_notes`. Missing notes start at zero and
 legacy notes at one. A stale write returns the current note and revision.
 Identical content acknowledges a lost reply without advancing the revision.
 The legacy command can create notes or acknowledge identical text. Replacing
-existing text requires the checked command. Only the editor reads recovery
-drafts. Agent prompts continue to read the saved note.
+existing text requires the checked command; the refused text is kept as a
+version for the user to choose from, so an older app loses nothing. Only the
+editor reads recovery drafts. Agent prompts read the saved note. A text can have
+at most 8 Mi characters, which is also the most that is sent between machines;
+the editor says so and keeps the longer draft.
+
+A project's main coordinator saves with its `save_project_notes` tool
+(`save_coordinator_project_notes`). It passes the revision it read; a stale one
+is refused with the current text. It works only while a turn the user started is
+running: mail, a timer, another agent and a status wake never start one. There
+is no approval card, because the user's request is the approval and the earlier
+text is kept. Side agents and workers only read.
+
+### Earlier versions
+
+`ProjectNotesStore` (`storage/project-notes.ts`) keeps the text a write replaces
+in the same row and the same write: the last 20 versions, cleared notes
+included, each with its time, its machine and who saved it. None is dropped for
+its size. The Notes page lists them in **History**, shows one and restores it; a
+restore is a new revision, even of the text already in use. A version that was
+set aside rather than replaced is marked, does not count toward the 20 and waits
+for the user to use it or to keep the current notes. It also stops waiting when
+its text becomes the current notes in another way, such as a sync. Every read of
+the notes says how many wait (`undecided`).
+
+### Which agents get them, and when
+
+| Agent | When | Where in the prompt |
+| --- | --- | --- |
+| Main coordinator, side agents | The first turn; the next turn after the notes changed, the provider session was replaced or its context was rewritten | In the coordinator context block |
+| Agent tabs in an environment (Task, Interactive, job) | The first prompt of the conversation | A system-instructions frame after the prompt, which the transcript leaves out |
+| Claude in tmux | The first prompt that is not a slash command | The same frame |
+| Agents a shell command starts | The first prompt, when the launch has one | The frame names a file, `.orkestrator/project-notes.md` |
+| Build pipelines, reviews, graphs | Each stage's prompt | Beside the ticket |
+
+- `native-agent/project-notes-delivery.ts` decides for native tabs just before a
+  turn is journaled, and what was given is journaled with the session
+  (`projectNotes`), so a turn that never left does not count. "Rewritten" is the
+  provider's context generation (`contextGeneration`): Claude, Codex, Pi and
+  Cursor report one on `/activity`, and OpenCode's is its newest compaction and
+  staged undo. A provider that reports none (Grok) gets the notes again after 20
+  turns. Codex reports none before its first turn and after an idle detach: the
+  first one it reports becomes the one to compare with, and a different one
+  after a detach gives the notes once more. A failed read changes nothing. When
+  the user removes the notes, a coordinator that had them is told once.
+- A shell command line is typed into an interactive shell, where a tab or a `!`
+  in the notes would act, so `launch_terminal_job` writes the file and the
+  prompt names it (`terminal-project-notes.ts`). When the notes were removed
+  meanwhile or the file cannot be written, the launch goes on and its prompt
+  does not name the file, so no agent is sent to an earlier text. An agent
+  terminal opened
+  without a prompt gets nothing, and Grok's terminal takes no prompt.
+- Up to 32 KiB goes whole. A longer text is cut there and says so, and
+  `get_project_notes` reads the rest; every native agent and coordinator has
+  that tool. Pipelines, reviews and graphs send the whole text, as before.
+- Each line of the notes is quoted after a `|`, and a tag of Orkestrator's in
+  them loses its bracket, so notes cannot close the context block or pass for
+  another section of a prompt.
+- A project without notes adds nothing. The top-level Orkestrator coordinator
+  gets no project's notes, and the read tool answers for the caller's own
+  project only.
+
+### Sharing between machines
+
+The command machine keeps one text per project the same on every connected
+machine that has the project, paired as ticket sync pairs projects
+(`nodes/node-project-pairs.ts`, [tickets.md](tickets.md#sync-across-machines)).
+`NodeNotesSync` (`nodes/node-notes-sync.ts`) runs when a machine connects, when
+notes or projects change on either side, and with the periodic node check, so a
+machine that was offline catches up. It compares digests and transfers a text
+only when the other side lacks it.
+
+- For each machine the command machine remembers the last text both held. A
+  side that still has that text follows the other one. There is no queue of
+  changes to lose: a failed or repeated pass compares again.
+- It also remembers a text it sent until the answer arrives. If the answer is
+  lost and that machine's notes were edited since, even back to the text shared
+  before, they count as changed there and are not overwritten.
+- A machine that has no notes takes the other's.
+- When both changed, or two different texts meet for the first time, the command
+  machine's text stays current on both. The other text is kept on both as a
+  version set aside under its machine's name, and each machine's Notes page
+  offers it. Keeping the current notes settles it on that machine only; using
+  the other text makes it current everywhere.
+- A machine whose Orkestrator has no notes sync is skipped and keeps its own
+  notes. A text over 8 Mi characters, saved before there was a limit, stays where
+  it is, and the Notes page there says that it is not shared until it is shorter.
+
+## Settings saves
 
 The two settings dialogs use `save_workspace_settings` and discover progress
 with `get_settings_save` on the owning node. Reads select the latest operation

@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { kanbanDomain } from "./domain.js";
 import { LINEAR_BOARD_COMMANDS } from "./linear-commands.js";
+import { PROJECT_NOTES_VERSION_COMMANDS } from "./notes-commands.js";
 import {
   FeaturePlanListSchema,
   FeaturePlanningRecordSchema,
@@ -614,6 +615,7 @@ export const KANBAN_COMMANDS = [
   getProjectNotesCommand,
   commitProjectNotesCommand,
   saveProjectNotesCommand,
+  ...PROJECT_NOTES_VERSION_COMMANDS,
   getFeaturePlansCommand,
   createFeaturePlanCommand,
   updateFeaturePlanCommand,

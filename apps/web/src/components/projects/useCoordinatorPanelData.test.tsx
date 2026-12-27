@@ -1,3 +1,6 @@
+// The panel loads this contract with its first call, which takes longer than
+// `settle` waits. Loaded here, every test starts from the same place.
+import "@orkestrator/protocol/contract/domains/coordinator";
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { forgetRememberedCoordinators } from "@/test/coordinator-snapshots";

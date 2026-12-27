@@ -349,6 +349,31 @@ describe("kanbanStore project notes", () => {
     });
   });
 
+  test("follows how many versions wait for a choice, and forgets it with the project", async () => {
+    const store = appCommandStore(kanbanStore);
+    getProjectNotesMock.mockResolvedValueOnce({ content: "a", undecided: 2 } as never);
+    await store.getState().loadNotes("project-1");
+    expect(store.getState().notesUndecided).toBe(2);
+    await store.getState().loadNotes("project-1");
+    expect(store.getState().notesUndecided).toBe(0);
+    store.setState({ notesUndecided: 1 });
+    void store.getState().loadNotes("project-2");
+    expect(store.getState().notesUndecided).toBe(0);
+  });
+
+  test("the newest of two answers for one revision wins, in whatever order they arrive", async () => {
+    const older = Promise.withResolvers<never>();
+    const store = appCommandStore(kanbanStore);
+    getProjectNotesMock.mockImplementationOnce(() => older.promise);
+    const first = store.getState().loadNotes("project-1");
+    getProjectNotesMock.mockResolvedValueOnce({ content: "a", revision: 5 } as never);
+    await store.getState().loadNotes("project-1");
+    expect(store.getState()).toMatchObject({ notesUndecided: 0, notesLoading: false });
+    older.resolve({ content: "a", revision: 5, undecided: 1 } as never);
+    await first;
+    expect(store.getState()).toMatchObject({ notesRevision: 5, notesUndecided: 0 });
+  });
+
   test("clears the previous project's notes before a failed load becomes editable", async () => {
     appCommandStore(kanbanStore).setState({ notes: "private notes from project 1" });
     getProjectNotesMock.mockRejectedValue(new Error("unavailable"));

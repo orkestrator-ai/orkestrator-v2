@@ -21,6 +21,7 @@ import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js"
 import { forkDestination, tabOperation, type Advance } from "../public-api/index.js";
 import type { PublicOperationRecord } from "../public-api/index.js";
 import { reviewedSource, sendReviewedPrompt } from "../reviewed-prompt.js";
+import { withShellLaunchNotes } from "../terminal-project-notes.js";
 import type { CommandContext, CommandRegistrar, RegistryDependencies } from "./index.js";
 import { launchTerminalJob } from "./terminal-job-launch.js";
 
@@ -176,7 +177,11 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
             ? undefined
             : buildTerminalAgentLaunchCommand({
                 tabType,
-                initialPrompt,
+                initialPrompt: await withShellLaunchNotes(
+                  command.storage,
+                  environmentId,
+                  initialPrompt,
+                ),
                 model,
                 reasoningEffort,
                 fastMode,

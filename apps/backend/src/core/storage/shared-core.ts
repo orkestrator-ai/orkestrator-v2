@@ -27,6 +27,7 @@ import {
 import type { TicketLabelDefinition } from "@orkestrator/protocol/ticket-labels";
 import type { TicketKind, TicketSections } from "@orkestrator/protocol/ticket-sections";
 import type { TicketSyncMeta } from "@orkestrator/protocol/ticket-sync";
+import type { ProjectNotesAuthor, ProjectNotesMachine } from "@orkestrator/protocol/project-notes";
 import {
   parseStoredDesktopConnections,
   type StoredDesktopConnections,
@@ -254,6 +255,12 @@ export type ProjectNotes = {
   projectId: string;
   content: string;
   updatedAt: string;
+  /** Who saved this text; absent on a text saved before it was recorded. */
+  savedBy?: ProjectNotesAuthor;
+  /** The machine it was saved on, when that is not this one. */
+  machine?: ProjectNotesMachine;
+  /** Versions set aside for the user to choose from, when there are any. Counted on read. */
+  undecided?: number;
 };
 
 export type FeaturePlanStatus = "collecting" | "confirming" | "stories" | "building" | "built";

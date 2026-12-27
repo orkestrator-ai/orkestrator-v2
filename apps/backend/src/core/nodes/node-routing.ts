@@ -82,6 +82,9 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "export_linear_connection",
   "claim_linear_writes",
   "settle_linear_writes",
+  // Project notes move over the same link only.
+  "get_project_notes_sync",
+  "apply_project_notes_sync",
   // Shared usage readings move over the link between a command node and its leaf only.
   "collect_shared_usage_readings",
   "apply_shared_usage_readings",
@@ -130,6 +133,8 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "transfer_coordinator_attachments",
   "start_coordinator_node_build_pipeline",
   "coordinator_node_ticket",
+  // A coordinator saves the notes of its own project, on its own node.
+  "save_coordinator_project_notes",
   "launch_coordinator_node_multi_review",
   "coordinator_node_multi_review_surface",
   // Worker surfaces of a coordinator on this node (coordinator.md, "Worker surfaces"), and the

@@ -40,6 +40,8 @@ import {
 } from "@orkestrator/protocol/ticket-labels";
 import { KanbanBoardStore, normalizeKanbanTask, type KanbanTicketFacts } from "./kanban-board.js";
 import { forgetSyncProject } from "./kanban-sync.js";
+import { ProjectNotesStore } from "./project-notes.js";
+import type { ProjectNotesAuthor } from "@orkestrator/protocol/project-notes";
 import {
   KanbanRemovedProjectStore,
   type LiveOwnerIds,
@@ -175,6 +177,8 @@ export class KanbanRepository {
   private deliveryPolicyListener?: KanbanDeliveryPolicyListener;
   private readonly removedProjects: KanbanRemovedProjectStore;
   private readonly labelCatalogue: KanbanLabelCatalogueStore;
+  /** Notes with their earlier versions, and what sync knows of other machines' copies. */
+  readonly projectNotes: ProjectNotesStore;
 
   constructor(
     private readonly context: StorageContext,
@@ -183,6 +187,7 @@ export class KanbanRepository {
   ) {
     this.removedProjects = new KanbanRemovedProjectStore(context, files, board);
     this.labelCatalogue = new KanbanLabelCatalogueStore(context, files, board.removal);
+    this.projectNotes = new ProjectNotesStore(context, files, board.removal);
   }
 
   async getKanbanTasks(projectId: string): Promise<KanbanTask[]> {
@@ -1189,65 +1194,31 @@ export class KanbanRepository {
   }
 
   async getProjectNotes(projectId: string): Promise<ProjectNotes> {
-    const notes = await this.context.loadJson<ProjectNotes[]>(
-      this.files.projectNotesFile(),
-      () => [],
-    );
-    const stored = notes.find((note) => note.projectId === projectId);
-    // Revision zero is reserved for the absence of a row. Existing notes
-    // written before revisions were introduced are already a first commit.
-    return stored
-      ? { ...stored, revision: stored.revision ?? 1 }
-      : { projectId, content: "", revision: 0, updatedAt: nowIso() };
+    return this.projectNotes.get(projectId);
   }
 
+  /** An older app's save: refused over text it has not read, but its text is kept as a version. */
   async saveProjectNotes(
     projectId: string,
     content: string,
     expectedRevision?: number,
   ): Promise<ProjectNotes> {
-    const result = this.commitNotes(projectId, content, expectedRevision);
+    const result = this.projectNotes.commit(projectId, content, {
+      expectedRevision,
+      keepRefused: true,
+    });
     if (result.conflict)
       throw new Error("Notes changed. Reload with an updated client to edit them.");
     return result.note;
   }
 
-  commitNotes(projectId: string, content: string, expectedRevision?: number) {
-    if (
-      expectedRevision !== undefined &&
-      (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
-    )
-      throw new Error("Invalid notes revision");
-    let changed = false;
-    const note = this.context.updateStore(
-      this.files.projectNotesFile(),
-      (): ProjectNotes[] => [],
-      (notes) => {
-        this.board.removal.assertAcceptsContent(projectId);
-        let existing = notes.find((candidate) => candidate.projectId === projectId);
-        const revision = existing ? (existing.revision ?? 1) : 0;
-        if (expectedRevision !== undefined && revision !== expectedRevision) {
-          return {
-            conflict: existing?.content !== content,
-            note: existing
-              ? { ...existing, revision }
-              : { projectId, content: "", updatedAt: nowIso(), revision },
-          };
-        }
-        if (!existing) {
-          existing = { projectId, content, updatedAt: nowIso() };
-          notes.push(existing);
-        } else {
-          existing.content = content;
-          existing.updatedAt = nowIso();
-        }
-        changed = true;
-        existing.revision = revision + 1;
-        return { conflict: false, note: existing };
-      },
-    );
-    if (changed) this.context.changes.announce("project-notes", projectId);
-    return note;
+  commitNotes(
+    projectId: string,
+    content: string,
+    expectedRevision?: number,
+    savedBy?: ProjectNotesAuthor,
+  ) {
+    return this.projectNotes.commit(projectId, content, { expectedRevision, savedBy });
   }
 
   async getFeaturePlans(projectId: string): Promise<FeaturePlan[]> {
@@ -1876,6 +1847,7 @@ export type KanbanStorage = Pick<
   | "getProjectNotes"
   | "commitNotes"
   | "saveProjectNotes"
+  | "projectNotes"
   | "getFeaturePlans"
   | "createFeaturePlan"
   | "updateFeaturePlan"

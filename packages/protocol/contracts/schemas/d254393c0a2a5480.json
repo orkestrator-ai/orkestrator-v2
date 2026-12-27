@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:d254393c0a2a54809bdf5b9d056e5c7e2b51cf5049ac55e9bb51b2ecc51fd59f",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "controllerId": {},
+        "expectedRevision": {
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "machine": {},
+        "projectId": {},
+        "savedAt": {},
+        "savedBy": {},
+        "setAside": {
+          "type": "boolean"
+        }
+      },
+      "required": ["content", "expectedRevision"],
+      "type": "object"
+    }
+  }
+}

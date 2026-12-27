@@ -59,6 +59,7 @@ import { NodePollSchedule } from "./node-poll-schedule.js";
 import { LeafTicketImageWants } from "./node-ticket-images.js";
 import { NodeTicketSync } from "./node-ticket-sync.js";
 import { NodeLinearSync } from "./node-linear-sync.js";
+import { NodeNotesSync } from "./node-notes-sync.js";
 import {
   coordinatorContactKey,
   describeCommandCoordinatorMail,
@@ -107,6 +108,21 @@ function parseMailState(value: unknown): NodeMailState {
     ...(root.acknowledgedAttachmentMail && typeof root.acknowledgedAttachmentMail === "object"
       ? { acknowledgedAttachmentMail: root.acknowledgedAttachmentMail }
       : {}),
+  };
+}
+
+/** A node as ticket and notes sync read it: its name, state and projects. */
+function syncNode(node: Awaited<ReturnType<NodePortal["summaries"]>>["nodes"][number]) {
+  return {
+    nodeId: node.nodeId,
+    displayName: node.view.displayName,
+    available: node.available,
+    projects: node.projects.map((project) => ({
+      projectId: project.ref.projectId,
+      name: project.name,
+      ...(project.repositoryHint ? { repositoryHint: project.repositoryHint } : {}),
+    })),
+    ...(node.loadedAt === null ? { summaryPending: true } : {}),
   };
 }
 
@@ -208,6 +224,8 @@ export class NodeCoordination {
   readonly ticketSync: NodeTicketSync;
   /** Linear board links and disconnects with the leaves (command node). */
   readonly linearSync: NodeLinearSync;
+  /** Project notes across the nodes this one controls. */
+  readonly notesSync: NodeNotesSync;
   /** Leaf: images on synced tickets that this machine waits for its command node to deliver. */
   readonly ticketImages: LeafTicketImageWants;
   readonly actions: NodeActionRequests;
@@ -342,6 +360,7 @@ export class NodeCoordination {
       if (this.pollSchedule.due(nodeId, hints)) {
         void this.ticketSync.sync(nodeId).catch(() => undefined);
         void this.linearSync.sync(nodeId).catch(() => undefined);
+        void this.notesSync.sync(nodeId);
         void this.collector.collect(nodeId);
       } else if (await this.linearSync.inUseWith(nodeId).catch(() => true)) {
         void this.linearSync.sync(nodeId).catch(() => undefined);
@@ -389,6 +408,7 @@ export class NodeCoordination {
     this.collector.dispose();
     this.ticketSync.dispose();
     this.linearSync.dispose();
+    this.notesSync.dispose();
     this.ticketImages.dispose();
     this.connectListeners.clear();
   }
@@ -489,18 +509,7 @@ export class NodeCoordination {
     this.ticketSync = new NodeTicketSync({
       selfId: () => nodes.selfIdentity(),
       link: (nodeId) => (isBackendId(nodeId) ? nodes.link(nodeId) : null),
-      nodes: async () =>
-        (await portal.summaries()).nodes.map((node) => ({
-          nodeId: node.nodeId,
-          displayName: node.view.displayName,
-          available: node.available,
-          projects: node.projects.map((project) => ({
-            projectId: project.ref.projectId,
-            name: project.name,
-            ...(project.repositoryHint ? { repositoryHint: project.repositoryHint } : {}),
-          })),
-          ...(node.loadedAt === null ? { summaryPending: true } : {}),
-        })),
+      nodes: async () => (await portal.summaries()).nodes.map(syncNode),
       localProjects: () => storage.loadProjects(),
       storedProjectIds: () => storage.loadProjectIdsForCleanup(),
       ticketSync: storage.ticketSync,
@@ -519,6 +528,15 @@ export class NodeCoordination {
       storage,
       isCommandNode: () => nodes.mode?.() === "command",
     });
+    this.notesSync = new NodeNotesSync({
+      selfId: () => nodes.selfIdentity(),
+      selfName: async () => (await nodes.selfProfile()).displayName,
+      link: (nodeId) => (isBackendId(nodeId) ? nodes.link(nodeId) : null),
+      nodes: async () => (await portal.summaries()).nodes.map(syncNode),
+      localProjects: () => storage.loadProjects(),
+      notes: storage.kanban?.projectNotes,
+      isCommandNode: () => nodes.mode?.() === "command",
+    });
     this.ticketImages = new LeafTicketImageWants({
       announce: (controllerId) => options.emit(ticketSyncOutboxReadyEvent, { controllerId }),
     });
@@ -526,6 +544,7 @@ export class NodeCoordination {
       this.collector.handleNodeEvent(event, payload, nodeId);
       this.ticketSync.handleNodeEvent(event, payload, nodeId);
       this.linearSync.handleNodeEvent(event, payload, nodeId);
+      this.notesSync.handleNodeEvent(event, payload, nodeId);
     });
     // A leaf's project list read (its first after attaching, or a new copy
     // there) is what pairs boards: sync then, not at the next reconcile.
@@ -533,6 +552,7 @@ export class NodeCoordination {
       if (nodes.mode?.() === "command") {
         void this.ticketSync.sync(nodeId);
         void this.linearSync.sync(nodeId);
+        void this.notesSync.sync(nodeId);
       }
     });
     // A board change here goes to the leaves with the project (command node);
@@ -546,6 +566,9 @@ export class NodeCoordination {
               this.copies.refreshLocations(id, new Map([[change.id, project.localPath]]));
           })
           .catch(() => undefined);
+      }
+      if (change.resource === "project-notes" && !change.deleted) {
+        this.notesSync.noteLocalChange(change.id);
       }
       if (change.resource !== "kanban") return;
       if (nodes.mode?.() === "command") this.ticketSync.noteLocalChange(change.id);
@@ -579,6 +602,7 @@ export class NodeCoordination {
             if (!connected.has(nodeId)) {
               void this.collector.collect(nodeId);
               void this.ticketSync.sync(nodeId);
+              void this.notesSync.sync(nodeId);
               this.resumeActions();
               for (const listener of this.connectListeners) {
                 try {

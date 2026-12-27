@@ -310,6 +310,18 @@ export function openModelResponseRow(
   now: number,
 ): boolean {
   if (!turn.opensModelStep(event)) return false;
+  openRowForNextItem(context, state, turn, event, now);
+  return true;
+}
+
+/** Closes the live row where it stands: whatever `event` leads to goes in the next. */
+export function openRowForNextItem(
+  context: ThreadContext,
+  state: ThreadRuntimeState,
+  turn: TurnAccumulator,
+  event: EngineEvent,
+  now: number,
+): void {
   const startedAtMs = "startedAtMs" in event ? event.startedAtMs : undefined;
   const startedAt = new Date(startedAtMs ?? now).toISOString();
   const boundary = turn.freezeAssistantSegment(turn.itemOrder.length, startedAt);
@@ -319,7 +331,6 @@ export function openModelResponseRow(
     createdAt: startedAt,
     keepsRenderedItems: true,
   });
-  return true;
 }
 
 /**

@@ -92,9 +92,9 @@ it while in progress, so its row is tracked again however far back it is.
 Never render a terminal turn's command as `pending`: the card would contradict
 an idle thread for good. Covered by `app-server-runtime-left-running.test.ts`.
 
-A steer goes above every row whose items all followed it — the next response
-can open its row while `turn/steer` is in flight — and never freezes an empty
-row. A row that changes while a newer row follows it is noted in the
+A steer's row stands where its live `userMessage` item arrives, else on what
+history puts after it, never on an absence (`app-server-runtime-steers.ts`).
+A row that changes while a newer row follows it is noted in the
 session's `revisedRows`, which the transcript routes pass as
 `revisedMessageIds` so a late change to a row outside the live window still
 reaches readers; clear it whenever the history is replaced. Note through

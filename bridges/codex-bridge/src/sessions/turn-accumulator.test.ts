@@ -220,6 +220,46 @@ describe("delta accumulation", () => {
       expect(turn.placeSteer({})).toEqual({ kind: "split", boundary: 3 });
     });
 
+    test("moves a row's items below it even past a render already in flight", () => {
+      const turn = accumulator();
+      turn.onItemCompleted(agentMessage("m1", "before"));
+      turn.onItemCompleted(agentMessage("m2", "after"));
+      // What a render started now would record as shown.
+      const rendering = turn.assistantSegmentVersion("assistant-1");
+      turn.freezeAssistantSegment(1);
+      expect(turn.assistantSegmentVersion("assistant-1")).toBeGreaterThan(rendering);
+    });
+
+    test("a reply starts afresh where the stream reached the steer", () => {
+      const turn = accumulator();
+      turn.onItemCompleted(command("c1"));
+      turn.startModelStep("assistant-2", "2026-10-14T10:00:01.000Z");
+      // Both belong to the response before the steer.
+      turn.noteModelToolCall();
+      turn.noteModelResponseCompleted();
+      turn.steerReached();
+
+      const starts = (item: EngineItem) =>
+        turn.opensModelStep({ kind: "item.started", threadId: "t", turnId: "turn-1", item });
+      expect(starts(reasoning("r1"))).toBe(false);
+      // Two calls in one response of the reply stay in one row.
+      turn.onItemCompleted(command("c2"));
+      expect(starts(command("c3"))).toBe(false);
+      // A later steer cannot land above this one.
+      expect(turn.boundaryAfterItems({ followingItemIds: ["c1"] })).toBe(2);
+    });
+
+    test("remembers steers in the order they were sent, up to a bound", () => {
+      const turn = accumulator();
+      const first = turn.expectSteer("s0", "zero");
+      expect(turn.expectSteer("s0", "zero")).toBe(first);
+      for (let index = 1; index <= 500; index += 1) turn.expectSteer(`s${index}`, "more");
+      expect(turn.steersFrom("s0")).toEqual([]);
+      expect(turn.steersFrom("s1")).toHaveLength(500);
+      turn.forgetSteer("s499");
+      expect(turn.steersFrom("s498").map((steer) => steer.requestId)).toEqual(["s498", "s500"]);
+    });
+
     test("goes below a frozen row it would have to split", () => {
       const turn = accumulator();
       turn.onItemCompleted(reasoning("r1"));

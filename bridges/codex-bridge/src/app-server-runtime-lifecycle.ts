@@ -66,6 +66,7 @@ import {
   publishAssistantRows,
   scheduleSubagentProbe,
 } from "./app-server-runtime-rows.js";
+import { positionSteer } from "./app-server-runtime-steers.js";
 import { UpdateCoalescer } from "./messages/coalescer.js";
 import { describeDiffBudget } from "./messages/diff-budget.js";
 import { getTranscriptCacheStats, type TranscriptCacheStats } from "./transcript-cache.js";
@@ -1156,6 +1157,13 @@ export class CodexRuntimeLifecycle {
       case "model.response.completed": {
         const turn = context.activeTurn;
         if (turn?.accepts(event)) turn.noteModelResponseCompleted();
+        return;
+      }
+      case "user.message": {
+        const turn = context.activeTurn;
+        if (!turn || !turn.accepts(event)) return;
+        const state = this.stateFor(threadId);
+        if (positionSteer(this.ctx, context, state, turn, event)) void state.coalescer.flushNow();
         return;
       }
       case "item.started":

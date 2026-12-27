@@ -450,6 +450,20 @@ export type EngineEvent = EngineEventMeta &
      */
     | { kind: "model.response.completed"; threadId: string | null; turnId: string }
     | { kind: "turn.started"; threadId: string | null; turnId: string }
+    /**
+     * The model picked a user message up: its prompt, or a steer. app-server
+     * streams it after everything the response before it produced and before
+     * the first item of the reply, so its place in the stream is the message's
+     * place in the turn. Sent for `item/started` and `item/completed` alike.
+     * `clientId` is the `clientUserMessageId` the message was sent with.
+     */
+    | {
+        kind: "user.message";
+        threadId: string | null;
+        turnId: string;
+        clientId: string;
+        startedAtMs?: number;
+      }
     | {
         kind: "item.started";
         threadId: string | null;

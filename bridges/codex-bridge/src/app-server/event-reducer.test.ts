@@ -207,6 +207,37 @@ describe("thread and turn lifecycle", () => {
   });
 });
 
+describe("user messages", () => {
+  test("a user message is reported by its client id and never as an item", () => {
+    const params = {
+      threadId: "t1",
+      turnId: "turn-1",
+      item: { id: "u1", type: "userMessage", clientId: "req-steer", content: [] },
+    };
+    const event = {
+      kind: "user.message",
+      threadId: "t1",
+      turnId: "turn-1",
+      clientId: "req-steer",
+      engineGeneration: 1,
+      handle: "handle-1",
+    };
+    expect(reduce("item/started", { ...params, startedAtMs: 1_000 })).toEqual([
+      { ...event, startedAtMs: 1_000 },
+    ]);
+    expect(reduce("item/completed", params)).toEqual([event]);
+  });
+
+  test("a user message without a client id names nobody's", () => {
+    for (const item of [
+      { id: "u1", type: "userMessage", clientId: null, content: [] },
+      { id: "u1", type: "userMessage", content: [] },
+    ]) {
+      expect(reduce("item/started", { threadId: "t1", turnId: "turn-1", item })).toEqual([]);
+    }
+  });
+});
+
 describe("usage and limits", () => {
   test("preserves exact Codex token breakdown and context window", () => {
     const events = reduce("thread/tokenUsage/updated", {

@@ -226,13 +226,26 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   // Writes a leaf without a Linear key owes, landed by its command node (2026-11-25).
   claim_linear_writes: ["controllerId", "leased", "revalidate"],
   settle_linear_writes: ["controllerId", "results"],
+  // Project notes between a command node and its leaf (2026-12-27).
+  get_project_notes_sync: ["controllerId", "projectId", "knownDigest"],
+  apply_project_notes_sync: [
+    "controllerId",
+    "projectId",
+    "content",
+    "savedAt",
+    "savedBy",
+    "machine",
+    "expectedRevision",
+    "setAside",
+  ],
 };
 
-/** The batch commands had no strict handler to stay compatible with, so they type their arguments. */
-const REQUIRED_BATCH_ARGS: Record<string, Record<string, unknown>> = {
+/** The batch and notes commands had no strict handler to stay compatible with, so they type their arguments. */
+const REQUIRED_TYPED_ARGS: Record<string, Record<string, unknown>> = {
   check_node_files: { paths: ["a.txt"] },
   read_node_files: { paths: ["a.txt"] },
   write_node_files: { files: [{ path: "a.txt", sha256: "0", contentBase64: "" }] },
+  apply_project_notes_sync: { content: "", expectedRevision: 0 },
 };
 
 const LENIENT = [
@@ -249,7 +262,7 @@ const ALL: readonly AnyCommandDef[] = [
 ];
 
 describe("pilot definitions", () => {
-  it("cover the 24 pilot commands, the 3 file batches, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation and home status, each in version 1 of its domain", () => {
+  it("cover the 24 pilot commands, the 3 file batches, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation, home status and the 2 project-notes commands, each in version 1 of its domain", () => {
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(FORMER_KEYS).sort());
     for (const def of ALL) {
       expect(def.since).toBe(1);
@@ -288,6 +301,7 @@ describe("pilot definitions", () => {
       begin_node_file_write: ["sha256"],
       apply_ticket_sync: ["reset", "liveIds"],
       claim_linear_writes: ["leased", "revalidate"],
+      apply_project_notes_sync: ["expectedRevision", "setAside"],
       send_coordinator_command_node_mail: ["requestId", "attachments", "replyToMessageId"],
     });
   });
@@ -324,7 +338,7 @@ describe("pilot definitions", () => {
                           : "value",
             ]),
           )
-        : (REQUIRED_BATCH_ARGS[def.name] ?? {});
+        : (REQUIRED_TYPED_ARGS[def.name] ?? {});
       const decoded = decodeCommandArgs(def, { ...required, fromANewerPeer: true });
       expect(decoded._tag).toBe("Success");
       // An empty `Schema.Struct({})` (list_node_transfers) passes its input

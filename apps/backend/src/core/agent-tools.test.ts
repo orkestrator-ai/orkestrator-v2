@@ -65,6 +65,7 @@ const ALL_AGENT_TOOL_NAMES = [
   "list_ticket_labels",
   "create_ticket_label",
   "set_ticket_label",
+  "get_project_notes",
 ];
 describe("dropInheritedAgentToolConnection", () => {
   test("forgets only the inherited agent tool connection", () => {
@@ -1837,6 +1838,7 @@ describe("agent Kanban tools", () => {
       "list_ticket_labels",
       "create_ticket_label",
       "set_ticket_label",
+      "get_project_notes",
     ]);
   });
 

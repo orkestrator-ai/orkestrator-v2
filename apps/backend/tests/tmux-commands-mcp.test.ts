@@ -12,6 +12,7 @@ import {
   deferred,
   harnessContext,
   invoke,
+  noProjectNotes,
   waitFor,
   withFakeContainerTmuxRuntime,
   withFakeTmuxRuntime,
@@ -542,7 +543,7 @@ describe("Electron tmux MCP config and session start", () => {
 
     await withFakeTmuxRuntime(async ({ environment }) => {
       const context = {
-        storage: { getEnvironment: async () => environment },
+        storage: { getEnvironment: async () => environment, kanban: noProjectNotes },
         emit: () => undefined,
         appRoot: "",
         resourceRoot: "",

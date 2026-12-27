@@ -470,12 +470,14 @@ describe("liveness routes", () => {
     const state = await createSession();
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
       changeEvidence: expect.any(Object),
+      contextGeneration: expect.any(String),
       activity: "idle",
     });
 
     state.status = "running";
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
       changeEvidence: expect.any(Object),
+      contextGeneration: expect.any(String),
       activity: "working",
     });
   });
@@ -486,6 +488,7 @@ describe("liveness routes", () => {
     state.activeSubagentDescriptors.set("launch", { toolState: "success" });
     expect(await (await call(`/session/${state.id}/activity`)).json()).toEqual({
       changeEvidence: expect.any(Object),
+      contextGeneration: expect.any(String),
       activity: "working",
     });
   });

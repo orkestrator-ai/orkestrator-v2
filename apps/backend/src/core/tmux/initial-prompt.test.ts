@@ -26,8 +26,11 @@ function session(timing: TmuxSessionTimingOptions = {}) {
   );
   const capture = spyOn(instance, "capturePane").mockResolvedValue("❯ ready");
   const alive = spyOn(instance, "tmuxAlive").mockResolvedValue(true);
-  const submit = mock(async (_text: string) => {});
-  instance["submitUnlocked"] = submit;
+  // Private, so named through a view of it; `mockRestore` brings the real one back.
+  const submit = spyOn(
+    instance as unknown as { submitUnlocked: (text: string) => Promise<void> },
+    "submitUnlocked",
+  ).mockResolvedValue(undefined);
   return { instance, capture, alive, submit };
 }
 

@@ -10,6 +10,7 @@ import {
   createHandlers,
   encodeCwd,
   invoke,
+  noProjectNotes,
   waitFor,
   withFakeTmuxRuntime,
 } from "./tmux-test-harness.js";
@@ -48,7 +49,11 @@ describe("Claude tmux mail delivery", () => {
 
     await withFakeTmuxRuntime(async ({ environment, alive, home, worktree, log }) => {
       const context = {
-        storage: { getEnvironment: async () => environment, mailDraftFocus: new MailDraftFocus() },
+        storage: {
+          getEnvironment: async () => environment,
+          kanban: noProjectNotes,
+          mailDraftFocus: new MailDraftFocus(),
+        },
         emit: () => undefined,
         appRoot: "",
         resourceRoot: "",
@@ -109,6 +114,7 @@ describe("Claude tmux mail delivery", () => {
             await blockRead;
             return environment;
           },
+          kanban: noProjectNotes,
           mailDraftFocus: focus,
         },
         emit: () => undefined,
@@ -159,7 +165,11 @@ describe("Claude tmux mail delivery", () => {
     await withFakeTmuxRuntime(async ({ environment, log, alive }) => {
       const focus = new MailDraftFocus();
       const context = {
-        storage: { getEnvironment: async () => environment, mailDraftFocus: focus },
+        storage: {
+          getEnvironment: async () => environment,
+          kanban: noProjectNotes,
+          mailDraftFocus: focus,
+        },
         emit: () => undefined,
         appRoot: "",
         resourceRoot: "",

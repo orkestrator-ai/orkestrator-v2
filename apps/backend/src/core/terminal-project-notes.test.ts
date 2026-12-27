@@ -209,23 +209,27 @@ describe("a tmux tab", () => {
     const reading = new Promise<void>((resolve) => {
       read = resolve;
     });
+    // Answered from memory, so nothing but the held read takes time.
+    const environment = await storage.getEnvironment("env-1");
+    const notes = await storage.kanban.getProjectNotes("project-1");
     let reads = 0;
     const slow = {
-      getEnvironment: (id: string) => storage.getEnvironment(id),
+      getEnvironment: async () => environment,
       kanban: {
-        getProjectNotes: async (id: string) => {
+        getProjectNotes: async () => {
           reads += 1;
           if (reads === 1) await reading;
-          return storage.kanban.getProjectNotes(id);
+          return notes;
         },
       },
-    } as Parameters<typeof instance.submitWithProjectNotes>[0];
+    } as unknown as Parameters<typeof instance.submitWithProjectNotes>[0];
     const both = Promise.all([
       instance.submitWithProjectNotes(slow, "First"),
       instance.submitWithProjectNotes(slow, "Second"),
     ]);
-    // Long enough for the second to overtake if nothing held it back.
-    await Bun.sleep(20);
+    // Every step the second can take without the first is done by now.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(reads).toBe(1);
     expect(sent()).toEqual([]);
     read();
     await both;

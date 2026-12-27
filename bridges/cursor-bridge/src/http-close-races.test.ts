@@ -675,6 +675,7 @@ describe("local work and reads while closing", () => {
       );
       expect(await (await harness.call(`/session/${state.id}/activity`)).json()).toEqual({
         changeEvidence: expect.any(Object),
+        contextGeneration: expect.any(String),
         activity: "working",
       });
 
@@ -688,6 +689,7 @@ describe("local work and reads while closing", () => {
       });
       expect(await (await harness.call(`/session/${state.id}/activity`)).json()).toEqual({
         changeEvidence: expect.any(Object),
+        contextGeneration: expect.any(String),
         activity: "working",
         closing: true,
       });
@@ -697,6 +699,7 @@ describe("local work and reads while closing", () => {
       await waitFor(() => state.turnCompletion === undefined && state.status !== "running");
       expect(await (await harness.call(`/session/${state.id}/activity`)).json()).toEqual({
         changeEvidence: expect.any(Object),
+        contextGeneration: expect.any(String),
         activity: "idle",
         closing: true,
       });

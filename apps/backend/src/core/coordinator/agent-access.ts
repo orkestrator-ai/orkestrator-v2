@@ -153,7 +153,6 @@ export const AGENT_ABILITIES: readonly AgentAbility[] = [
   {
     id: "read-notes",
     label: "read its project's notes",
-    note: "The user writes them. Project coordinators and agents in environments also get them at the start of a conversation.",
     capability: "discovery",
     tool: "get_project_notes",
     agentTools: ["get_project_notes"],

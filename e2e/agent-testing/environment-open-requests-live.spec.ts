@@ -25,10 +25,18 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Browser, Locator, Request } from "@playwright/test";
+// Not `test` from `./browser-test`: `linkVisit` measures Chromium's own network path.
+import {
+  expect,
+  test,
+  type Browser,
+  type Locator,
+  type Page,
+  type Request,
+} from "@playwright/test";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
-import { expect, fetchModulesOutsideChromium, test, type Page } from "./browser-test";
+import { fetchModulesOutsideChromium } from "./browser-test";
 import { fakeModelClaudeSettings, startFakeAnthropicModel } from "./fake-anthropic-model";
 import { expandProjectUntilVisible } from "./sidebar-project";
 
@@ -92,7 +100,8 @@ function commandsOf(request: Request): Sent["commands"] {
 
 /**
  * The fake key is not a login, so the startup check reports none; a host whose
- * firewall blocks containers is told so. Either may come late and cover the page.
+ * firewall blocks containers is told so. Either may come late and cover the page,
+ * or the other one: a click on a covered button must not use up the step.
  */
 async function dismissStartupDialog(page: Page) {
   const login = page.getByRole("button", { name: /^Continue without / });
@@ -103,7 +112,7 @@ async function dismissStartupDialog(page: Page) {
     if (await button.first().isVisible()) {
       await button
         .first()
-        .click()
+        .click({ timeout: 1_000 })
         .catch(() => undefined);
     }
   }
@@ -196,7 +205,14 @@ async function visit(browser: Browser, project: string, environment: Environment
   }
 }
 
-/** Idle fetches, a finished turn's delay and the setting's words, over one kind of link. */
+/**
+ * Idle fetches, a finished turn's delay and the setting's words, over one kind of link.
+ *
+ * Its modules stay on Chromium's own network path (`DIRECT_SPECS` in
+ * `browser-test.test.ts`). The link is slowed there, and the app judges it by
+ * how long its own files took. Fetched outside Chromium they arrive at once: the
+ * slowed window then fetched all 58 scripts and never noticed the slow link.
+ */
 async function linkVisit(
   browser: Browser,
   names: { project: string; environment: string },
@@ -255,9 +271,12 @@ async function linkVisit(
   }
 }
 
-test("a cold visit to an environment with one agent tab", async ({ browser, page }) => {
+test("a cold visit to an environment with one agent tab", async ({ browser, context }) => {
   test.skip(!LIVE, "set ORKESTRATOR_AGENT_TEST_LIVE_OPEN_REQUESTS=1");
   test.setTimeout(150_000);
+  // As the shared `test` does for its default context: nothing is measured here.
+  await fetchModulesOutsideChromium(context, { timeout: 0 });
+  const page = await context.newPage();
   page.setDefaultTimeout(STEP_MS);
   const status = mise<Status>("dev:status");
   expect(status.profile).toBe(profile);

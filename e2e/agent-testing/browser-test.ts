@@ -18,7 +18,10 @@ export * from "@playwright/test";
  * `client-outage.spec.ts` keeps `@playwright/test` on purpose: it is about the
  * browser's own network path through outages. So does
  * `background-tab-reconnect-live.spec.ts`, whose hidden tab needs a browser
- * Playwright did not launch (it still fetches modules through this file). `browser-gateway.spec.ts` has one
+ * Playwright did not launch (it still fetches modules through this file), and
+ * `environment-open-requests-live.spec.ts`, which slows Chromium's network path
+ * and measures how the app adapts (its other contexts are routed through this
+ * file). `browser-gateway.spec.ts` has one
  * case that sets `modulesThroughChromium`, so a gateway fault that only a
  * browser sees still shows there.
  */

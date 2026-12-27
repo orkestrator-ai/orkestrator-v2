@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import type { ControlMcpServer, ControlMcpInvoker } from "./server.js";
 import { coordinatorRoleCapabilities, withoutWakePromise } from "./tools.js";
 import {
+  COORDINATOR_ASYNC_NEXT_STEP,
   COORDINATOR_ASYNC_CONTRACT,
   COORDINATOR_TIMERS_AND_ACCOUNTS_RULE,
   COORDINATOR_MESSAGING_OFF_NOTE,
@@ -383,7 +384,7 @@ describe("Orkestrator control MCP server", () => {
     expect(proposed.structuredContent).toMatchObject({
       approvalRequestId: "approval-1",
       delivery: "async",
-      nextStep: "Finish your turn now. Do not poll.",
+      nextStep: COORDINATOR_ASYNC_NEXT_STEP,
     });
     expect(
       invocations.findLast((entry) => entry.command === "request_coordinator_worker_answer")?.args,

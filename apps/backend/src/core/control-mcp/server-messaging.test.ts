@@ -1,3 +1,4 @@
+import { COORDINATOR_ASYNC_NEXT_STEP } from "@orkestrator/protocol/coordinator";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { AGENT_MAIL_MAX_ATTACHMENTS } from "@orkestrator/protocol/agent-mail";
 import { type ControlMcpServer, readControlMcpDescriptor } from "./server.js";
@@ -237,7 +238,7 @@ describe("Orkestrator control MCP server", () => {
     expect(launched.body.result?.structuredContent).toMatchObject({
       environmentId: "env-worker",
       delivery: "async",
-      nextStep: "Finish your turn now. Do not poll.",
+      nextStep: COORDINATOR_ASYNC_NEXT_STEP,
     });
     const read = async () =>
       rpc(credential.url, credential.token, "tools/call", {

@@ -394,11 +394,11 @@ function tools(environmentId: string, conflicts: boolean): string[] {
 }
 
 /**
- * The line every merge, close and deletion notice ends with: the coordinator
- * is told so it can follow up, not because something is expected of it.
+ * The detail line of every merge, close and deletion notice: what it may mean
+ * for other work. The notice's own ending says to start the next item.
  */
 export const WORKER_OUTCOME_AWARENESS =
-  "For awareness only: nothing is expected of you. Act only if it affects work you are tracking (dependent tasks, tickets, branches built on it, or work you meant to send there).";
+  "Check whether it affects or frees work you are tracking (dependent tasks, tickets, branches built on it, or work you meant to send there).";
 
 /** A status recorded on the association without waking anyone. */
 export interface PullRequestStatus {

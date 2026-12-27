@@ -39,7 +39,18 @@ function storageWith(
   );
   return {
     getEnvironment,
-    coordinators: { listOpenCoordinatorDelegations: async () => associations },
+    loadConfig: async () => ({ global: {}, repositories: {} }) as never,
+    getBuildPipeline: async () => null,
+    getMultiReviewWorkflow: async () => null,
+    scheduledJobStore: () => ({ list: () => [] }) as never,
+    graphRuns: { getGraphRun: async () => null },
+    coordinators: {
+      readCoordinatorSnapshot: async () => ({
+        revision: 1,
+        workspaces: [],
+        workflows: associations,
+      }),
+    },
   };
 }
 
@@ -98,15 +109,22 @@ describe("coordinatorDelegationAvailable", () => {
   });
 });
 
+const coordinator = { coordinatorId: "coordinator-1", projectId: "project-1" };
+const nothing = { pending: {}, stopped: {}, quiet: {}, readyPullRequests: 0 };
+
 describe("readCoordinatorWaitingOn", () => {
-  test("is null when this coordinator has nothing open", async () => {
-    expect(await readCoordinatorWaitingOn(storageWith([]), "coordinator-1")).toBeNull();
+  test("says nothing is open when this coordinator has none", async () => {
+    expect(await readCoordinatorWaitingOn(storageWith([]), coordinator)).toEqual({
+      names: [],
+      total: 0,
+      ...nothing,
+    });
     expect(
       await readCoordinatorWaitingOn(
         storageWith([open("a", { coordinatorId: "coordinator-2" })]),
-        "coordinator-1",
+        coordinator,
       ),
-    ).toBeNull();
+    ).toEqual({ names: [], total: 0, ...nothing });
   });
 
   test("reads one environment per spelled-out name, however many are open", async () => {
@@ -114,7 +132,7 @@ describe("readCoordinatorWaitingOn", () => {
       ["a", "b", "c", "d", "e"].map((id) => open(id)),
       { a: "Alpha", b: "Beta", c: "Gamma", d: "Delta", e: "Epsilon" },
     );
-    const waiting = await readCoordinatorWaitingOn(storage, "coordinator-1");
+    const waiting = await readCoordinatorWaitingOn(storage, coordinator);
     expect(waiting?.total).toBe(5);
     expect(waiting?.names).toHaveLength(3);
     expect(storage.getEnvironment).toHaveBeenCalledTimes(3);
@@ -132,17 +150,19 @@ describe("readCoordinatorWaitingOn", () => {
       ],
       { named: "Named" },
     );
-    expect(await readCoordinatorWaitingOn(storage, "coordinator-1")).toEqual({
+    expect(await readCoordinatorWaitingOn(storage, coordinator)).toEqual({
       names: ["Named", "Recorded", "bare"],
       total: 3,
+      ...nothing,
     });
   });
 
   test("a worker on another node is not read here", async () => {
     const storage = storageWith([open("remote", { nodeId: "node-1" })], { remote: "Wrong" });
-    expect(await readCoordinatorWaitingOn(storage, "coordinator-1")).toEqual({
+    expect(await readCoordinatorWaitingOn(storage, coordinator)).toEqual({
       names: ["remote"],
       total: 1,
+      ...nothing,
     });
     expect(storage.getEnvironment).not.toHaveBeenCalled();
   });
@@ -152,22 +172,28 @@ describe("readCoordinatorWaitingOn", () => {
     failingName.getEnvironment.mockImplementation(async () => {
       throw new Error("unreadable");
     });
-    expect(await readCoordinatorWaitingOn(failingName, "coordinator-1")).toEqual({
+    expect(await readCoordinatorWaitingOn(failingName, coordinator)).toEqual({
       names: ["a"],
       total: 1,
+      ...nothing,
     });
-    expect(
-      await readCoordinatorWaitingOn(
-        {
-          getEnvironment: async () => null,
-          coordinators: {
-            listOpenCoordinatorDelegations: async () => {
-              throw new Error("unreadable");
-            },
-          },
-        },
-        "coordinator-1",
-      ),
-    ).toBeNull();
+    // Unreadable is not the same as nothing pending.
+    const unreadable = storageWith([open("a")]);
+    unreadable.coordinators.readCoordinatorSnapshot = async () => {
+      throw new Error("unreadable");
+    };
+    expect(await readCoordinatorWaitingOn(unreadable, coordinator)).toBeNull();
+    const config = storageWith([]);
+    config.loadConfig = async () => {
+      throw new Error("unreadable");
+    };
+    expect(await readCoordinatorWaitingOn(config, coordinator)).toBeNull();
+    const build = storageWith([
+      open("b", { kind: "build-pipeline", resourceId: "pipe-1", delegation: undefined }),
+    ]);
+    build.getBuildPipeline = async () => {
+      throw new Error("unreadable");
+    };
+    expect(await readCoordinatorWaitingOn(build, coordinator)).toBeNull();
   });
 });

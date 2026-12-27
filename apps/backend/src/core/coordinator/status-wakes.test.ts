@@ -11,6 +11,7 @@ import {
   AGENT_MAIL_LOOP_BUDGET_REASON,
   type AgentMessagingSettings,
 } from "@orkestrator/protocol/agent-mail";
+import { COORDINATOR_HANDOFF_RULE } from "@orkestrator/protocol/coordinator";
 import type { AgentActivityState } from "@orkestrator/protocol/agent-activity";
 import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";
 import { isStatusBackfill, STATUS_BACKFILL_ASSOCIATION_AGE_MS } from "./status-backfill.js";
@@ -1991,7 +1992,12 @@ describe("status classification and bounds", () => {
     expect(rendered.subject.length).toBeLessThanOrEqual(160);
     expect(rendered.body.length).toBeLessThan(2_000);
     expect(rendered.notice.resource.label!.length).toBeLessThanOrEqual(80);
-    for (const line of rendered.body.split("\n")) expect(line.length).toBeLessThanOrEqual(600);
+    // The last line is the notice's own fixed ending; the rest carry workflow text.
+    const lines = rendered.body.split("\n");
+    expect(lines.pop()).toBe(
+      `This is a status update for work this conversation started. ${COORDINATOR_HANDOFF_RULE}`,
+    );
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(600);
   });
 
   test("reads the newest assistant text from a projection page", () => {

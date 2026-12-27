@@ -2803,7 +2803,7 @@ describe("NativeAgentService", () => {
       });
       const waiting = await send("conversation-1", "waiting");
       expect(waiting).toContain(
-        `Waiting on 1 worker: "fix-login". list_workflows with openOnly shows each one's state.\n</orkestrator-coordinator-context>`,
+        `Waiting on 1 worker: "fix-login". list_workflows shows each one's state.\n</orkestrator-coordinator-context>`,
       );
       // A side agent launches nothing and has nothing of its own to wait on.
       expect(await send("side-1", "side-waiting")).not.toContain("Waiting on");
@@ -3105,8 +3105,8 @@ describe("NativeAgentService", () => {
       expect(sent).toContain("GitHub repository: acme/remote.");
       // A project coordinator keeps its node directives; only home drops them.
       expect(sent).toContain("Nodes: project node directives.");
-      // Nothing is open, so nothing is said about open work.
-      expect(sent).not.toContain("Waiting on");
+      // Nothing is open, and a coordinator with work left has to know that.
+      expect(sent).toContain("Nothing pending will wake this conversation.\n</orkestrator");
       // A coordinator that can delegate is told, in the same breath, that
       // delegating ends its turn. Without this it has every reason to sit and
       // poll its mailbox, which is what the composer lock used to look like.

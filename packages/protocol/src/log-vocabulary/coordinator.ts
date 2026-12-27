@@ -71,6 +71,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
       "wake.waiting-check-failed": "A waiting worker could not be checked; the next pass retries.",
       "wake.resolve-report-failed": "A finished Resolve tab could not be reported.",
       "wake.waiting-report-failed": "A waiting worker could not be reported.",
+      "context.pending-work-unreadable":
+        "A coordinator's pending work could not be read, so the turn's context leaves the line out.",
       "wake.worker-outcomes-failed":
         "Coordinator-owned workers' merges and deletions could not be checked; the next sweep retries.",
       "pr-watch.added":

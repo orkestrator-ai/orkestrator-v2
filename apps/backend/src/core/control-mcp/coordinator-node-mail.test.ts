@@ -3,6 +3,7 @@
  * coordinator and a leaf's coordinator: which backend command each call
  * reaches (`coordinator/node-coordinator-mail.ts` owns what they do).
  */
+import { COORDINATOR_ASYNC_NEXT_STEP } from "@orkestrator/protocol/coordinator";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -127,7 +128,7 @@ describe("coordinator mail between a command node and its leaves", () => {
           coordinatorDelegationOpened: false,
           delivery: "async",
           wake: "The coordinator on Build box answers by mail.",
-          nextStep: "Finish your turn now. Do not poll.",
+          nextStep: COORDINATOR_ASYNC_NEXT_STEP,
         }),
         send_coordinator_command_node_mail: () => ({
           outboxSeq: 1,

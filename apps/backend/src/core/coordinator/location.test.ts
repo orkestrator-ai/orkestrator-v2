@@ -3,7 +3,8 @@ import {
   COORDINATOR_ENVIRONMENT_LINK_RULE,
   ORKESTRATOR_WORK_OFFER,
 } from "@orkestrator/protocol/coordinator";
-import { orkestratorHomeRules } from "./location.js";
+import { HOME_PROJECT_TOOL_NAMES } from "@orkestrator/protocol/coordinator";
+import { orkestratorHomeRules, ORKESTRATOR_STANDING_WORK_RULE } from "./location.js";
 import { coordinatorResearchLine, type CoordinatorResearch } from "./research-context.js";
 
 describe("orkestratorHomeRules", () => {
@@ -39,6 +40,16 @@ describe("orkestratorHomeRules", () => {
     expect(main).toContain("never send it again under a new requestId");
   });
 
+  test("the main works through a body of work, naming only tools it has", () => {
+    expect(main).toContain(ORKESTRATOR_STANDING_WORK_RULE);
+    expect(side).not.toContain("Standing work");
+    const named = ORKESTRATOR_STANDING_WORK_RULE.match(/\b[a-z]+(?:_[a-z]+)+\b/g)!;
+    expect(named).toEqual(["delegate_project_work", "list_delegated_work"]);
+    for (const tool of named) expect(HOME_PROJECT_TOOL_NAMES as readonly string[]).toContain(tool);
+    // It cannot schedule or wake itself.
+    expect(ORKESTRATOR_STANDING_WORK_RULE).not.toContain("timer");
+  });
+
   test("a side conversation is told what it cannot do and who can", () => {
     expect(side).toContain("You cannot message any agent, see projects or their status");
     expect(side).toContain("no agent can message you");
@@ -63,9 +74,9 @@ describe("orkestratorHomeRules", () => {
   // Every turn of Orkestrator carries these, so they grow only on purpose.
   // 2026-12-23: 3,546 characters for the main and 682 for a side before the
   // access summaries, 5,086 and 1,218 with them. What does not fit belongs in
-  // get_agent_access.
+  // get_agent_access. 2026-12-27: 5,855 for the main with the standing-work rule (769).
   test("what every turn is told stays within its agreed size", () => {
-    expect(main.length).toBeLessThanOrEqual(5_100);
+    expect(main.length).toBeLessThanOrEqual(5_870);
     expect(side.length).toBeLessThanOrEqual(1_230);
   });
 });

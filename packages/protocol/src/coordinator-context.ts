@@ -31,6 +31,7 @@ import {
   COORDINATOR_VALIDATION_RULE,
   COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
   coordinatorDelegationBucket,
+  coordinatorStandingWorkRule,
   type CoordinatorWorkflowAssociation,
 } from "./coordinator.js";
 
@@ -93,23 +94,103 @@ export function coordinatorOpenWorkers(
   return workers;
 }
 
+/** Kinds of pending work besides workers, in the order the line lists them. */
+const PENDING_WORK_NAMES = {
+  builds: ["build pipeline", "build pipelines"],
+  reviews: ["Multi Review", "Multi Reviews"],
+  pullRequests: ["followed pull request", "followed pull requests"],
+  graphRuns: ["graph run", "graph runs"],
+  featurePlans: ["feature plan", "feature plans"],
+  suborks: ["subork call", "subork calls"],
+  timers: ["timer", "timers"],
+} as const;
+
+export type CoordinatorPendingKind = keyof typeof PENDING_WORK_NAMES;
+export type CoordinatorPendingCounts = Partial<Record<CoordinatorPendingKind, number>>;
+
 /** The open work one main coordinator is told about. */
 export interface CoordinatorWaitingOn {
   /** The first {@link COORDINATOR_WAITING_ON_NAMES} are spelled out. */
   names: readonly string[];
   /** Every open worker, named or not. */
   total: number;
+  /** Everything else that wakes the conversation without anyone acting. */
+  pending?: CoordinatorPendingCounts;
+  /** When the earliest of `pending.timers` fires (ISO). */
+  nextTimerAt?: string;
+  /** Followed pull requests with nothing left but the merge. */
+  readyPullRequests?: number;
+  /** Already reported, and it moves on only when someone acts (paused, conflicting, waiting). */
+  stopped?: CoordinatorPendingCounts;
+  /** Runs, but its updates are off in Settings (status wakes). */
+  quiet?: CoordinatorPendingCounts;
+  /** Active schedules that are not a timed reminder to this conversation. */
+  otherSchedules?: number;
 }
 
-function waitingOnLine(waitingOn: CoordinatorWaitingOn | null | undefined): string {
-  if (!waitingOn || waitingOn.total <= 0) return "";
-  const names = waitingOn.names
-    .slice(0, COORDINATOR_WAITING_ON_NAMES)
-    .map((name) => JSON.stringify(bounded(name, MAX_LABEL_LENGTH)));
-  const rest = waitingOn.total - names.length;
-  const listed =
-    names.join(", ") + (rest > 0 ? `${names.length > 0 ? " and " : ""}${rest} more` : "");
-  return `Waiting on ${waitingOn.total} ${waitingOn.total === 1 ? "worker" : "workers"}: ${listed}. list_workflows with openOnly shows each one's state.\n`;
+function plural(count: number, [one, many]: readonly [string, string]): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function pendingItems(counts: CoordinatorPendingCounts | undefined): string[] {
+  return (Object.keys(PENDING_WORK_NAMES) as CoordinatorPendingKind[]).flatMap((kind) => {
+    const count = counts?.[kind] ?? 0;
+    return count > 0 ? [plural(count, PENDING_WORK_NAMES[kind])] : [];
+  });
+}
+
+/**
+ * What will wake this conversation, and what will not. Null means the state
+ * could not be read, so nothing is claimed.
+ */
+function waitingOnLine(
+  waitingOn: CoordinatorWaitingOn | null | undefined,
+  autonomousMerge: boolean,
+): string {
+  if (!waitingOn) return "";
+  const { total, pending = {}, readyPullRequests = 0 } = waitingOn;
+  const wakes: string[] = [];
+  if (total > 0) {
+    const names = waitingOn.names
+      .slice(0, COORDINATOR_WAITING_ON_NAMES)
+      .map((name) => JSON.stringify(bounded(name, MAX_LABEL_LENGTH)));
+    const rest = total - names.length;
+    const listed =
+      names.join(", ") + (rest > 0 ? `${names.length > 0 ? " and " : ""}${rest} more` : "");
+    wakes.push(`${plural(total, ["worker", "workers"])}: ${listed}`);
+  }
+  const { timers = 0, suborks = 0, ...work } = pending;
+  wakes.push(...pendingItems(work));
+  // Neither is a workflow, so `list_workflows` does not show it.
+  const listedWork = wakes.length > 0;
+  wakes.push(...pendingItems({ suborks }));
+  if (timers > 0)
+    wakes.push(
+      plural(timers, PENDING_WORK_NAMES.timers) +
+        (waitingOn.nextTimerAt ? ` (next ${waitingOn.nextTimerAt})` : ""),
+    );
+  const others = [
+    ...(readyPullRequests > 0
+      ? [
+          plural(readyPullRequests, ["pull request", "pull requests"]) +
+            (autonomousMerge ? " ready for you to merge" : " waiting only for the user's merge"),
+        ]
+      : []),
+    ...pendingItems(waitingOn.stopped).map((item) => `${item} stopped until someone acts`),
+    ...pendingItems(waitingOn.quiet).map((item) => `${item} with status wakes off`),
+    ...(waitingOn.otherSchedules
+      ? [plural(waitingOn.otherSchedules, ["other schedule", "other schedules"])]
+      : []),
+  ];
+  return (
+    (wakes.length > 0
+      ? `Waiting on ${wakes.join("; ")}.${listedWork ? " list_workflows shows each one's state." : ""}`
+      : others.length > 0
+        ? "Nothing pending is sure to wake this conversation."
+        : "Nothing pending will wake this conversation.") +
+    (others.length > 0 ? ` Not a sure wake: ${others.join("; ")}.` : "") +
+    "\n"
+  );
 }
 
 /** The delegation part of the block; a conversation is exactly one of these. */
@@ -123,6 +204,7 @@ export type CoordinatorContextDelegation =
       baseBranch: string;
       authorizedMerge?: "off" | "on-request" | "autonomous";
       schedulingEnabled: boolean;
+      /** Null or absent when it could not be read; the line is then left out. */
       waitingOn?: CoordinatorWaitingOn | null;
     }
   /** The main coordinator without worker controls, or with no way to be woken. */
@@ -194,10 +276,12 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
       (delegation.messagingEnabled ? "" : `${COORDINATOR_MESSAGING_OFF_NOTE}\n`)
     );
   }
+  const autonomousMerge = delegation.authorizedMerge === "autonomous";
   return (
     `Main coordinator: every worker in this project reports to you. Side agents may mail you; reach one, or a worker, with send_message to its environment id; toTabId is optional.\n` +
     `${OTHER_PROJECTS_LINE}\n` +
     `Delegation: create workers with the Orkestrator launch_environment tool, and report one as created only after it returns its environment id. Provider sub-agents stay inside this session and are not worker environments.\n` +
+    `${coordinatorStandingWorkRule({ autonomousMerge, schedulingEnabled: delegation.schedulingEnabled })}\n` +
     `${COORDINATOR_ACTION_GUIDANCE}\n` +
     `${COORDINATOR_ROUTING_RULE}\n` +
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
@@ -296,7 +380,9 @@ export function buildCoordinatorContext(
     `Branch: ${inlineCoordinatorContextText(input.repository.branch ?? "unknown")}\n` +
     `Commit: ${input.repository.headCommit ?? "unknown"}\n` +
     input.checkoutUpdate +
-    (input.delegation.kind === "main" ? waitingOnLine(input.delegation.waitingOn) : "") +
+    (input.delegation.kind === "main"
+      ? waitingOnLine(input.delegation.waitingOn, input.delegation.authorizedMerge === "autonomous")
+      : "") +
     COORDINATOR_CONTEXT_CLOSE_TAG
   );
 }

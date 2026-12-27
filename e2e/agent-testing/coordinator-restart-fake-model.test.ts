@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
 import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { classifyUsageLimitError } from "@orkestrator/protocol/agent-usage-limits";
+import { COORDINATOR_ASYNC_NEXT_STEP } from "@orkestrator/protocol/coordinator";
 import { buildPipelineStatus } from "../../apps/backend/src/core/coordinator/build-pipeline-status";
 import {
   renderCoordinatorStatusNotice,
@@ -181,7 +182,7 @@ describe("coordinator restart fake model", () => {
           phase: "building",
           followed: true,
           step: { phase: "build", round: 1 },
-          nextStep: "The step restarted. Finish your turn now. Do not poll.",
+          nextStep: `The step restarted. ${COORDINATOR_ASYNC_NEXT_STEP}`,
         }),
       ],
       tools: COORDINATOR_TOOLS,

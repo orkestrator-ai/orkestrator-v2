@@ -4,6 +4,7 @@ import {
 } from "@orkestrator/protocol/agent-mail";
 import { sendCoordinatorCommandNodeMailCommand } from "@orkestrator/protocol/contract/domains/node-mail";
 import {
+  COORDINATOR_ASYNC_NEXT_STEP,
   COMMAND_NODE_COORDINATOR_MAIL_ADDRESS,
   COORDINATOR_MAIL_ADDRESS,
   coordinatorRuntimeId,
@@ -94,7 +95,7 @@ export async function sendToNodeCoordinator(
       ? {
           delivery: "async",
           wake: `The coordinator on ${target.nodeName} answers by mail; this conversation is woken when its reply arrives while its unattended budget remains. Held replies need the user to resume delivery.`,
-          nextStep: "Finish your turn now. Do not poll.",
+          nextStep: COORDINATOR_ASYNC_NEXT_STEP,
         }
       : {
           deliveryNote: `Not scheduled for the coordinator on ${target.nodeName} (${delivered?.placementReason ?? delivered?.placement ?? "unknown"}); it waits in that coordinator's inbox.`,

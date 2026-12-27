@@ -1,5 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
-import { COORDINATOR_PR_STATUS_WAKE } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_ASYNC_NEXT_STEP,
+  COORDINATOR_PR_STATUS_WAKE,
+} from "@orkestrator/protocol/coordinator";
 import {
   COORDINATOR_TAB_EDIT_OPERATIONS,
   COORDINATOR_TERMINAL_TAB_TYPES,
@@ -54,7 +57,7 @@ const WRITE = {
 const FEATURE_PLAN_STATUS_WAKE = {
   delivery: "async",
   wake: "This conversation is woken once when the planning reply is ready, and when planning fails. Read the reply with get_feature_plan then. A cancelled request sends nothing.",
-  nextStep: "Finish your turn now. Do not poll.",
+  nextStep: COORDINATOR_ASYNC_NEXT_STEP,
 };
 
 export const COORDINATOR_SURFACE_TOOL_CAPABILITIES: ReadonlyArray<readonly [string, string]> = [
@@ -187,7 +190,7 @@ export function registerCoordinatorSurfaceTools(
         ...(await call("request_coordinator_root_changes", { input })),
         delivery: "async",
         wake: "You will be woken by mail when the user approves or declines. Nothing has changed yet.",
-        nextStep: "Finish your turn now. Do not poll.",
+        nextStep: COORDINATOR_ASYNC_NEXT_STEP,
       }),
   );
 
@@ -254,7 +257,7 @@ export function registerCoordinatorSurfaceTools(
         })),
         delivery: "async",
         wake: "You will be woken by mail when the user approves or declines, with the pull request URL. Nothing has changed yet.",
-        nextStep: "Finish your turn now. Do not poll.",
+        nextStep: COORDINATOR_ASYNC_NEXT_STEP,
       });
     },
   );
@@ -285,7 +288,7 @@ export function registerCoordinatorSurfaceTools(
           result.status === "launched"
             ? COORDINATOR_PR_STATUS_WAKE
             : "No PR tab was opened, so this request is not followed. Read the worker's pull request state with get_environment.",
-        nextStep: "Finish your turn now. Do not poll.",
+        nextStep: COORDINATOR_ASYNC_NEXT_STEP,
       });
     },
   );
@@ -311,7 +314,7 @@ export function registerCoordinatorSurfaceTools(
         ...(await call("resolve_coordinator_conflicts", { input })),
         delivery: "async",
         wake: COORDINATOR_PR_STATUS_WAKE,
-        nextStep: "Finish your turn now. Do not poll.",
+        nextStep: COORDINATOR_ASYNC_NEXT_STEP,
       }),
   );
 

@@ -7,8 +7,8 @@
  * pipeline environment's PR, a PR the user raised on a coordinator's worker,
  * and a deletion had no notice at all, so a coordinator could keep planning
  * around work that had already landed or gone. This watch closes that gap
- * with one awareness notice per worker: it says what happened and that
- * nothing needs doing unless it affects follow-up work.
+ * with one notice per worker: it says what happened, and to check follow-up
+ * work and start the next item the user asked for, if any.
  *
  * Ownership is the coordinator's own durable record of the worker: the
  * earliest `environment` (a launch or a delegation) or `build-pipeline`

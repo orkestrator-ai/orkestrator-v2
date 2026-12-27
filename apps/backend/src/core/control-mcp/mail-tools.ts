@@ -8,6 +8,7 @@ import {
   AGENT_MAIL_MAX_ATTACHMENTS,
 } from "@orkestrator/protocol/agent-mail";
 import {
+  COORDINATOR_ASYNC_NEXT_STEP,
   COMMAND_NODE_COORDINATOR_MAIL_ADDRESS,
   coordinatorRuntimeId,
 } from "@orkestrator/protocol/coordinator";
@@ -390,7 +391,7 @@ export function registerMailTools(
               ? {
                   delivery: "async",
                   wake: "You will be woken by mail when the user approves (the message is then sent) or declines it.",
-                  nextStep: "Finish your turn now. Do not poll.",
+                  nextStep: COORDINATOR_ASYNC_NEXT_STEP,
                 }
               : {}),
           });

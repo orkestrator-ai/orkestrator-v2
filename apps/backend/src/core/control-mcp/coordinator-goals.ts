@@ -1,3 +1,4 @@
+import { COORDINATOR_ASYNC_NEXT_STEP } from "@orkestrator/protocol/coordinator";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { NATIVE_AGENT_GOAL_LIMITS } from "@orkestrator/protocol/native-agent-goal";
 import { Schema } from "effect";
@@ -37,7 +38,7 @@ const WRITE = {
 const WAKE_ON_STOP = {
   delivery: "async",
   wake: "This conversation is woken once, when the goal ends or pauses. Its iterations stay quiet, so silence means it is still working.",
-  nextStep: "Finish your turn now. Do not poll.",
+  nextStep: COORDINATOR_ASYNC_NEXT_STEP,
 };
 
 const NO_WAKE = {

@@ -628,7 +628,7 @@ describe("sending a plan back", () => {
     expect((await answer({ planId, decision: "revise" })).isError).toBe(true);
     const sent = await answer({ planId, decision: "revise", comment: "Keep the old API" });
     expect(sent.value).toMatchObject({ result: "returned", wakeOwed: true });
-    expect(sent.value.nextStep).toContain("you will be woken");
+    expect(sent.value.nextStep).toContain("You will be woken");
     expect(agent.resolve.mock.calls[0]![0]).toMatchObject({
       resolution: { action: "decline", feedback: "Keep the old API" },
     });
@@ -650,7 +650,7 @@ describe("sending a plan back", () => {
     expect(accepted.value).toMatchObject({ result: "accepted", wakeOwed: false });
     expect(accepted.value.nextStep).toContain("no wake could be arranged");
     expect(accepted.value.nextStep).toContain("get_tab_state");
-    expect(accepted.value.nextStep).not.toContain("you will be woken");
+    expect(accepted.value.nextStep).not.toMatch(/you will be woken/i);
     expect(agent.resolve).toHaveBeenCalledTimes(1);
   });
 

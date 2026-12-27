@@ -4,7 +4,7 @@ import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 /**
  * C11, approval half, with a real Claude turn against a profile started with
@@ -140,7 +140,7 @@ test("Docker fixture live Claude approval is never granted by an explicit stop (
   let originalSessionId: string | undefined;
   const openEnvironment = async (name: string) => {
     const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
-    const entry = page.getByText(name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
     await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     await dismissSidebarTooltip(page, fixture!.name);

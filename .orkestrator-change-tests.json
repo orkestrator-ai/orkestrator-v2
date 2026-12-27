@@ -334,6 +334,7 @@
       "when": ["e2e/agent-testing/*.ts"],
       "files": [
         "e2e/agent-testing/browser-test.test.ts",
+        "e2e/agent-testing/invoke-request.test.ts",
         "e2e/agent-testing/terminal-visible-text.test.ts",
         "tests/unit/electron-spec-environment.test.ts"
       ],

@@ -312,7 +312,11 @@ The backend projects up to 20 newest messages and reserves 2 KiB of the
 metadata before sending it. An oversized answer means no seed or a retry
 with the normal window. Provider reads use the cursor at the smaller
 boundary. A saved tail has no durable cursor, so paging resumes with the
-provider snapshot. The first read never publishes a small live base or
+provider snapshot. A conversation the backend still holds in memory answers from that
+view and asks the provider nothing, so a tab whose agent server has stopped
+shows its messages at once; the full read that follows reports the server's
+state and starts or reconnects it as before. A forced read, `freshSource` and a
+running provider's seed still go to the provider. The first read never publishes a small live base or
 writes a restart checkpoint. When it answers from the saved tail, it installs
 the whole tail as the normal window's base, as a normal first read does.
 Otherwise the forced full read would have no base, and a restarted provider's

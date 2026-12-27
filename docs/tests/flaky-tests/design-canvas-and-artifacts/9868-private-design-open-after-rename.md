@@ -68,7 +68,7 @@ on a disposable credential-free profile, at commit `9fb17a07a`. The result
 was 12 passed and 2 failed out of 14 executions. Both runs of `private canvases
 survive reload and reopen beside after rename` and `private canvases can be
 retired to recover quota` passed, and so did the tests after quota recovery,
-apart from the image-brief test. That test fails on every run for an unrelated
-reason, to-do [8387](../../../todo/design-canvas/8387-inactive-image-brief-test-predates-backend-launch.md).
+apart from the image-brief test. That test failed on every run for an unrelated
+reason, to-do 8387 (retired; it was rewritten against the backend's launch).
 The command, profile and the rest of the evidence are in
 [0380](0380-design-text-fallback-pane-persistence.md#full-file-repetition-2026-12-16-review-follow-up).

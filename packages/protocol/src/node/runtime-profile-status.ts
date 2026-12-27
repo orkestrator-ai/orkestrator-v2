@@ -13,6 +13,18 @@ export type RuntimeFlavor = "production" | "development" | "agent-test";
 
 export type RuntimeProcessName = "launcher" | "vite" | "electron" | "backend";
 
+/**
+ * How far a starting profile's launcher is with the tools it downloads before
+ * Electron. Present only while it downloads: a reader that times startup leaves
+ * this time out, because it depends on the network link and not on the app.
+ */
+export type RuntimeToolDownload = {
+  /** The tools still being fetched, for example `codex`. */
+  tools: string[];
+  bytesReceived: number;
+  bytesTotal: number;
+};
+
 export type RuntimeStatusManifest = {
   version: 1;
   status: "starting" | "ready" | "stopping" | "stopped" | "failed";
@@ -29,6 +41,7 @@ export type RuntimeStatusManifest = {
   startedAt: string;
   updatedAt: string;
   error?: string;
+  toolDownload?: RuntimeToolDownload;
   pids: Partial<Record<RuntimeProcessName, number>>;
   processStartTimes: Partial<Record<RuntimeProcessName, number>>;
 };
@@ -49,6 +62,7 @@ const RUNTIME_STATUS_KEYS = new Set([
   "startedAt",
   "updatedAt",
   "error",
+  "toolDownload",
   "pids",
   "processStartTimes",
 ]);

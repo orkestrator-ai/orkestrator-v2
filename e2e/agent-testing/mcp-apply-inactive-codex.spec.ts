@@ -54,7 +54,7 @@ import { FIXTURE_SERVER } from "./mcp-apply-inactive-support";
 import { grantCodexProjectTrust, writableSourcePath } from "./mcp-apply-live-safety";
 import { startMcpFakeModel, type McpFakeModelHandle } from "./mcp-fake-model-wiring";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -147,7 +147,7 @@ async function closeLoginNotices(page: Page) {
 function sidebarNavigator(page: Page, projectName: string) {
   return async (name: string) => {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-    const entry = page.getByText(name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry).first()).toBeVisible({ timeout: 30_000 });
     for (const label of [
       "Continue Without Codex",

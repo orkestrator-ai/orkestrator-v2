@@ -57,7 +57,7 @@ import {
   type SteerEngine,
   type SteerPlatform,
 } from "./steer-inactive-live-support";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
@@ -290,7 +290,7 @@ for (const platform of ["codex", "claude", "cursor"] as const) {
         });
       const openEnvironment = async (name: string) => {
         const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-        const entry = page.getByText(name, { exact: true }).first();
+        const entry = sidebarEnvironmentRow(page, name);
         await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
         const versionNotice = page.getByText("Orkestrator has been updated", { exact: true });
         await expandProjectUntilVisible(expand, entry, {

@@ -6,7 +6,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { enableExperimentalGraphs } from "./experimental-graphs";
-import { invokeRequestBody } from "./invoke-request";
+import { invokeRequestBody, invokeResultOf } from "./invoke-request";
 
 /**
  * The read-only Graphs designer against the real backend (item 110): open
@@ -382,17 +382,17 @@ test("switching graphs off persists across reload and keeps an open designer usa
         .getByRole("heading", { name: "Review", exact: true }),
     ).toBeVisible();
 
-    // Wait for the renderer's real get_config request, not merely its default
-    // off state during startup, before checking the hidden launch controls.
-    const loaded = page.waitForResponse(
-      (response) =>
-        response.url().endsWith("/__orkestrator/invoke") &&
-        invokeRequestBody(response.request())?.command === "get_config",
-    );
+    // Wait for the renderer's own get_config answer, not merely its default
+    // off state during startup, before checking the hidden launch controls. It
+    // usually shares a request with the other reads a starting window sends.
+    let loaded: Config | undefined;
+    const configLoaded = page.waitForResponse(async (response) => {
+      loaded ??= await invokeResultOf<Config>(response, "get_config");
+      return loaded !== undefined;
+    });
     await page.reload();
-    const configResponse = await loaded;
-    expect(configResponse.ok()).toBe(true);
-    expect((await configResponse.json()).result.global.experimentalGraphs).toBe(false);
+    await configLoaded;
+    expect(loaded?.global.experimentalGraphs).toBe(false);
     await openEnvironment(page, project.name, env.name);
     await expect(designer.locator('[data-graph-node-id="review"]')).toBeVisible();
     await expect(page.getByRole("button", { name: "Graphs", exact: true })).toHaveCount(0);

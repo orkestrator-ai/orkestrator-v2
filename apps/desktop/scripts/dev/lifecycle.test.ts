@@ -101,6 +101,77 @@ describe("renderer dev server environment", () => {
   });
 });
 
+describe("tool download before startup", () => {
+  test("the status shows how far it is, and then why it failed", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ork-tool-download-"));
+    const roots = {
+      developmentRoot: path.join(root, "dev"),
+      productionDataDir: path.join(root, "production"),
+      homeDir: root,
+    };
+    const profile = resolveRuntimeProfile({
+      repositoryRoot: path.resolve(import.meta.dir, "../../../.."),
+      requestedId: "slow-link",
+      flavor: "agent-test",
+      roots,
+    });
+    const prefetch = spyOn(profileIo, "prefetchAgentToolchains").mockImplementation(
+      async (_profile, _platforms, options) => {
+        options?.onProgress?.({
+          phase: "downloading",
+          tool: "codex",
+          completedTools: 0,
+          totalTools: 1,
+          bytesReceived: 5,
+          bytesTotal: 20,
+          message: "",
+        });
+        return { downloaded: [], error: "codex download stalled: nothing received for 60s" };
+      },
+    );
+    const written: Array<Record<string, unknown>> = [];
+    try {
+      await expect(
+        startDevelopment(
+          parseAgentTestArguments([
+            "--profile",
+            profile.id,
+            "--no-host-seed",
+            "--no-agent-credentials",
+          ]),
+          "agent-test",
+          {
+            roots,
+            env: {},
+            spawn: (() => {
+              throw new Error("nothing may start without its tools");
+            }) as unknown as typeof spawn,
+            writeStatus: async (file, value) => {
+              written.push(value as Record<string, unknown>);
+              await atomicWriteJson(file, value);
+            },
+          },
+        ),
+      ).rejects.toThrow("codex download stalled: nothing received for 60s");
+      expect(written.map(({ status, toolDownload }) => ({ status, toolDownload }))).toEqual([
+        {
+          status: "starting",
+          toolDownload: { tools: ["codex"], bytesReceived: 5, bytesTotal: 20 },
+        },
+        { status: "failed", toolDownload: undefined },
+      ]);
+      const status = await profileIo.readStatus(statusManifestPath(profile));
+      expect(status?.error).toBe(
+        "Could not download the profile's tools: codex download stalled: nothing received for 60s",
+      );
+      expect(status).not.toHaveProperty("toolDownload");
+    } finally {
+      prefetch.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("production renderer startup", () => {
   test.each(["success", "nonzero exit", "spawn error"] as const)(
     "tracks the build and handles %s before preview",

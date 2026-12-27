@@ -44,7 +44,7 @@ import {
   type Row,
 } from "./claude-revision-token-reader.js";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
@@ -242,7 +242,7 @@ async function selectEnvironment(page: Page, fixture: Project, environmentName: 
   const expand = page.getByRole("button", {
     name: `Expand project ${fixture.name}`,
   });
-  const entry = page.getByText(environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environmentName);
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
   await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
   await page.mouse.move(1100, 20);

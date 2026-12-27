@@ -1,7 +1,7 @@
 # Docker settings remote probe test counts two polls, not three
 
 - **ID:** 10529
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-22
 - **Test:** `Docker settings section > remote probe errors preserve an open dialog and polling until recovery or confirmed shutdown`
 - **File:** `apps/web/src/components/docker/DockerSettings.test.tsx:276`
@@ -33,3 +33,19 @@ component, its polls or its test. `mise run test` failed only here: the same
 assertion at `:276` received `2` (40.48 ms) at host load 17–22 on 12 cores. The
 runner's one-file rerun passed (1.7 s). `mise run flaky:recurrence -- 10529
 --base a98e479ee --registry-ref origin/main` returned open.
+
+## Resolution (2026-12-27)
+
+- **Root cause:** the test's own timing. `DockerSettings`'s panel starts its
+  refresh poll in a passive effect, which React runs after the commit that puts
+  "System resources" on screen. The test counted polls as soon as it saw the
+  text, so on a busy host it counted before the effect ran.
+- **Fix:** in `DockerSettings.test.tsx`, `pollsRegistered` waits for the expected
+  number of polls before a test counts or calls them. The four tests with the
+  same pattern use it. The component is unchanged.
+- **Reproduced:** yes. A copy of the test that read the count in the very commit
+  that showed the text (a `MutationObserver`, outside `act`) saw 2 polls, the
+  recorded failure, and 3 after the wait.
+- **Stress:** `bun ../../scripts/test-under-contention.ts -- bun test
+  src/components/docker/DockerSettings.test.tsx --rerun-each=20` in `apps/web`
+  passed 180 of 180 (20 runs of 9 tests).

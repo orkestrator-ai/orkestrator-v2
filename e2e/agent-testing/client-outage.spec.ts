@@ -29,7 +29,7 @@ import {
   type OutageLink,
 } from "./client-outage-support";
 import { terminalVisibleText } from "./terminal-visible-text";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 import { invokeRequestBody } from "./invoke-request";
 
 /**
@@ -436,7 +436,7 @@ async function openTab(
   // The session cookie is per host, so every link on 127.0.0.1 shares it.
   await page.goto(new URL(mintLoginPath(), link.url).href, { waitUntil: "domcontentloaded" });
   const expand = page.getByRole("button", { name: `Expand project ${options.projectName}` });
-  const entry = page.getByText(options.environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, options.environmentName);
   await expect(expand.or(entry)).toBeVisible({ timeout: 45_000 });
   await expandProjectUntilVisible(expand, entry, { timeout: 45_000 });
   await page.mouse.move(0, 0);
@@ -1482,7 +1482,7 @@ test("backend restart, real UI: banner during the outage, login page on the laps
     await tab.page.goto(new URL(mintLoginPath(), tab.link.url).href, {
       waitUntil: "domcontentloaded",
     });
-    const entry = tab.page.getByText(single.name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(tab.page, single.name);
     const expand = tab.page.getByRole("button", { name: `Expand project ${fixture.name}` });
     await expect(expand.or(entry)).toBeVisible({ timeout: 45_000 });
     await expect(tab.page.getByTestId("connection-status-banner")).toHaveCount(0);

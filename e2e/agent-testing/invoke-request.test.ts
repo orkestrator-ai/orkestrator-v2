@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
-import { invokeRequestBody } from "./invoke-request";
+import { invokeRequestBody, invokeResultOf } from "./invoke-request";
 
 const request = (body: Buffer | null) => ({ postDataBuffer: () => body });
 
@@ -18,6 +18,33 @@ describe("reading a gateway command's request body", () => {
   test("answers null without a body and refuses one that is not JSON", () => {
     expect(invokeRequestBody(request(null))).toBeNull();
     expect(() => invokeRequestBody(request(Buffer.from("not json")))).toThrow();
+  });
+
+  test("finds a command's answer whether it was sent alone or in a batch", async () => {
+    const response = (sent: unknown, answer: unknown, ok = true) => ({
+      url: () => "http://127.0.0.1:1/__orkestrator/invoke",
+      ok: () => ok,
+      json: async () => answer,
+      request: () => request(Buffer.from(JSON.stringify(sent))),
+    });
+    const alone = { command: "get_config", args: {} };
+    const batch = { batch: [{ command: "get_projects" }, alone] };
+    expect(await invokeResultOf<string>(response(alone, { result: "config" }), "get_config")).toBe(
+      "config",
+    );
+    expect(
+      await invokeResultOf<string>(
+        response(batch, { results: [{ result: "projects" }, { result: "config" }] }),
+        "get_config",
+      ),
+    ).toBe("config");
+    // Handed back to be sent alone, not carried at all, or refused.
+    for (const other of [
+      response(batch, { results: [{ result: "projects" }, { single: true }] }),
+      response({ command: "get_projects" }, { result: "projects" }),
+      response(alone, { error: "refused" }, false),
+    ])
+      expect(await invokeResultOf(other, "get_config")).toBeUndefined();
   });
 
   test("no spec reads a command with postDataJSON, which a compressed body breaks", () => {

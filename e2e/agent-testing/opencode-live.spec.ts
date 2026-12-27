@@ -26,7 +26,7 @@ import { dismissSidebarTooltip } from "./sidebar-tooltip";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -166,7 +166,7 @@ function guardAgainstShare(page: Page) {
 function sidebarNavigator(page: Page, projectName: string) {
   return async (name: string) => {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-    const entry = page.getByText(name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
     // The startup checks report in the title bar (UI-performance item 2002).
     await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({

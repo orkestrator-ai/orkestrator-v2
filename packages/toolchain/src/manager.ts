@@ -35,6 +35,7 @@ import {
 import { TOOLCHAIN_DIRECTORY, toolchainRootDir } from "./layout.js";
 import {
   DEFAULT_DOWNLOAD_TIMINGS,
+  DOWNLOAD_STALLED,
   abortError,
   abortableDelay,
   downloadArchive,
@@ -191,7 +192,7 @@ function artifactDirectory(rootDir: string, artifact: ToolchainArtifact): string
   );
 }
 
-export { toolchainRootDir };
+export { DOWNLOAD_STALLED, toolchainRootDir };
 
 /**
  * Where a pinned artifact is installed under `dataDir`.

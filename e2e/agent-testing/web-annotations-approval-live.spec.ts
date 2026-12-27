@@ -50,7 +50,7 @@ import {
 } from "./web-annotations-support";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { devTestRestartArgs } from "./profile-restart-args";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
@@ -175,7 +175,7 @@ async function signIn(page: Page, status: Status): Promise<Invoke> {
 }
 
 async function openEnvironment(page: Page, name: string): Promise<void> {
-  const entry = page.getByText(name, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, name);
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 90_000 });
   await expandProjectUntilVisible(expand, entry, {

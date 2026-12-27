@@ -21,6 +21,15 @@ function routeRemote(remote: (command: string, args: Record<string, unknown>) =>
   );
 }
 
+/**
+ * Waits until `count` polls are running. The panel starts its own in an effect
+ * that runs just after the text a test waits for is on screen, so counting or
+ * calling them at once can find one missing (flake 10529).
+ */
+async function pollsRegistered(polls: ReadonlyMap<number, unknown>, count: number) {
+  await waitFor(() => expect(polls.size).toBe(count));
+}
+
 const unknownStats: DockerSystemStats = {
   memoryUsed: null,
   memoryTotal: null,
@@ -152,6 +161,7 @@ describe("Docker settings section", () => {
         </DockerAvailabilityProvider>,
       );
       await screen.findByText("System resources");
+      await pollsRegistered(callbacks, 2);
       await act(async () => {
         for (const callback of callbacks.values()) callback();
       });
@@ -170,6 +180,7 @@ describe("Docker settings section", () => {
         </DockerAvailabilityProvider>,
       );
       await screen.findByText("System resources");
+      await pollsRegistered(callbacks, 2);
       expect(calls.filter((command) => command === "get_docker_system_stats")).toHaveLength(3);
       view.unmount();
       expect(callbacks.size).toBe(0);
@@ -215,6 +226,7 @@ describe("Docker settings section", () => {
         </DockerAvailabilityProvider>,
       );
       await screen.findByText("System resources");
+      await pollsRegistered(callbacks, 3);
       available = false;
       // The first timer belongs to the availability probe; the panel has its own timer.
       const probe = [...callbacks.values()].find(({ delay }) => delay === 5_000)!;
@@ -272,8 +284,8 @@ describe("Docker settings section", () => {
         </AccountMachineProvider>,
       );
       await screen.findByText("System resources");
+      await pollsRegistered(callbacks, 3);
       const [probe, refresh] = panelTimers;
-      expect(callbacks.size).toBe(3);
       fireEvent.click(screen.getByTitle("Reattach to project"));
       const dialog = screen.getByRole("alertdialog");
       const name = screen.getByRole("textbox");
@@ -301,6 +313,7 @@ describe("Docker settings section", () => {
       probeState = "available";
       await act(async () => probe!());
       await screen.findByText("System resources");
+      await pollsRegistered(callbacks, 3);
       expect(statsReads).toBe(4);
       view.unmount();
       expect(callbacks.size).toBe(0);
@@ -351,8 +364,8 @@ describe("Docker settings section", () => {
       await act(async () => Array.from(callbacks.values())[0]!());
       await screen.findByText("System resources");
       expect(screen.queryByText("Node unavailable") === null).toBe(true);
+      await pollsRegistered(callbacks, 3);
       expect(reads).toContain("get_docker_system_stats");
-      expect(callbacks.size).toBe(3);
       view.unmount();
       expect(callbacks.size).toBe(0);
     } finally {

@@ -64,7 +64,7 @@ import { watchEventStream } from "./event-stream-outage";
 import { FIXTURE_SERVER } from "./mcp-apply-inactive-support";
 import { startMcpFakeModel, type McpFakeModelHandle } from "./mcp-fake-model-wiring";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
@@ -169,7 +169,7 @@ async function closeLoginNotices(page: Page) {
 function sidebarNavigator(page: Page, projectName: string) {
   return async (name: string) => {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-    const entry = page.getByText(name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry).first()).toBeVisible({ timeout: 30_000 });
     // A fake-model profile has no Claude login, so its notice opens too.
     for (const label of [

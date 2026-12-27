@@ -32,15 +32,16 @@
     },
     "mise run test:agent:browser:isolated": {
       "resources": ["workspace:*"],
-      "workers": 2,
-      "memoryMiB": 3072,
+      "workers": 6,
+      "memoryMiB": 9216,
       "noProgressTimeoutMs": 300000,
       "covers": ["mise run test:agent:design:isolated"],
       "onDemand": {
         "when": [
           "e2e/agent-testing/**",
           "apps/desktop/scripts/dev-test*",
-          "apps/desktop/scripts/test-agent-browser-isolated.ts"
+          "apps/desktop/scripts/test-agent-browser-isolated.ts",
+          "apps/desktop/scripts/dev/isolated-browser.ts"
         ]
       }
     },

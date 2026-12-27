@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { resolveRuntimeProfile } from "../../electron/runtime-profile.js";
+import { resolveRuntimeProfile, type RuntimeToolDownload } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
+import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
 const MAX_STATUS_BYTES = 64 * 1024;
@@ -218,6 +219,18 @@ export const DOCKER_FIXTURE_SHARDS: readonly (readonly string[])[] = [
   ],
 ];
 
+/**
+ * How many disposable profiles share the full browser suite, side by side.
+ *
+ * One profile ran it file after file and reached the test limit after 157 of
+ * 255 cases on a busy Mac, so the rest reported nothing. Playwright's own
+ * `--shard` divides the configured selection, so every case is in exactly one
+ * part and a new spec needs no list here. Each part is a whole backend with its
+ * own fixture project, as for {@link DOCKER_FIXTURE_SHARDS}, and has the whole
+ * test limit to itself.
+ */
+export const BROWSER_SUITE_SHARDS = 3;
+
 /** The value of the last `--agent-tools-port` in `profileArgs`, if any. */
 function agentToolsPortArgument(profileArgs: readonly string[]): string | undefined {
   const index = profileArgs.lastIndexOf("--agent-tools-port");
@@ -261,7 +274,9 @@ export function dockerProfileArguments(profileArgs: readonly string[]): string[]
  * so the first launcher waits through every later startup before its tests
  * begin: its budget covers all of them, not just its own. Docker profiles
  * start while the image is smoked and qualified, so those steps' budgets are
- * a floor for the startup phase rather than an addition to it.
+ * a floor for the startup phase rather than an addition to it. A profile's
+ * tool downloads are not startup time (`tool-download.ts`), so each startup
+ * also gets the longest one they may take.
  */
 export function isolatedLauncherTimeoutMs(input: {
   startupTimeoutMs: number;
@@ -273,7 +288,7 @@ export function isolatedLauncherTimeoutMs(input: {
     input.startupTimeoutMs * input.sequentialStartups,
     input.docker ? IMAGE_SMOKE_TIMEOUT_MS + IMAGE_QUALIFICATION_TIMEOUT_MS : 0,
   );
-  return startupPhase + input.testTimeoutMs;
+  return startupPhase + TOOL_DOWNLOAD_LIMIT_MS * input.sequentialStartups + input.testTimeoutMs;
 }
 
 function imageQualificationArguments(): string[] {
@@ -343,8 +358,8 @@ export interface IsolatedBrowserOptions {
   /** Runs this suite instead of the browser agent suite. */
   suite?: IsolatedSuite;
   /**
-   * The disposable profile's name; generated when absent. Further Docker
-   * shard profiles are named after it (`<profile>-2`, …).
+   * The disposable profile's name; generated when absent. Further shard
+   * profiles are named after it (`<profile>-2`, …).
    */
   profile?: string;
   /**
@@ -382,11 +397,17 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     throw new Error("Companion profiles must be distinct from each other and the main profile");
   if (options.docker && companions.length > 0)
     throw new Error("Docker qualification runs its own shard profiles, not companion profiles");
-  // One Playwright run per entry, each in its own profile; `undefined` is the
-  // whole configured selection.
-  const shards: ReadonlyArray<readonly string[] | undefined> = options.docker
+  // One Playwright run per entry, each in its own profile: the arguments that
+  // select its tests. A fixed agent tools port can be bound by one backend only.
+  const wholeSuite = !options.docker && !options.design && !options.suite;
+  const port = agentToolsPortArgument(profileArgs);
+  const shards: ReadonlyArray<readonly string[]> = options.docker
     ? dockerFixtureShards(profileArgs)
-    : [undefined];
+    : wholeSuite && companions.length === 0 && (port === undefined || port === "auto")
+      ? Array.from({ length: BROWSER_SUITE_SHARDS }, (_, index) => [
+          `--shard=${index + 1}/${BROWSER_SUITE_SHARDS}`,
+        ])
+      : [[]];
   const runProfiles = shards.map((_, index) => (index === 0 ? profile : `${profile}-${index + 1}`));
   // The runner is usually started by an agent inside the production app; its
   // launchers and Playwright runs must not inherit that app's addresses and
@@ -446,8 +467,8 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     flavor: "agent-test",
   }).dockerImage;
   const startupTimeout = options.startupTimeoutMs ?? (options.docker ? 300_000 : 120_000);
-  // The browser suite has taken from 640 s to past 900 s on a busy Linux host; a
-  // run cut off here reports no result for the cases it never reached.
+  // For each shard. A run cut off here reports no result for the cases it never
+  // reached, so split a suite that nears it (`BROWSER_SUITE_SHARDS`).
   const testTimeout = options.testTimeoutMs ?? 1_500_000;
   const cleanupTimeout = options.cleanupTimeoutMs ?? 45_000;
   const launcherTimeout = isolatedLauncherTimeoutMs({
@@ -486,22 +507,34 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     );
     launchers.push({ name, handle: started });
     startedNames.add(name);
-    const deadline = performance.now() + startupTimeout;
+    const clock = new ReadinessClock(startupTimeout, (line) =>
+      console.log(`Profile ${name}: ${line}`),
+    );
     while (true) {
       signal?.throwIfAborted();
-      if (started.finished) throw new Error("Isolated profile exited before browser readiness");
-      if (performance.now() >= deadline) throw new Error("Isolated profile startup timed out");
+      // Read before the probe: a launcher that has exited by now wrote its
+      // last status, so the probe below reads the reason it gave.
+      const exited = started.finished;
+      if (clock.remainingMs() <= 0) throw new Error("Isolated profile startup timed out");
       // A probe is cut short by the startup deadline when less than its own
       // bound is left. Then the deadline is what ended it, so report that and
       // not "Command timed out", whichever of the two a slow host reaches first.
-      const probeBudget = Math.min(10_000, Math.max(1, deadline - performance.now()));
+      const probeBudget = clock.downloading
+        ? 10_000
+        : Math.min(10_000, Math.max(1, clock.remainingMs()));
       const status = await launchTask("dev:status", ["--json"], probeBudget, true, signal, name)
         .done;
       signal?.throwIfAborted();
       if (status.failure === "Command timed out" && probeBudget < 10_000)
         throw new Error("Isolated profile startup timed out");
       if (status.failure) throw new Error(status.failure);
-      let snapshot: { status?: string; profile?: string; live?: Record<string, boolean> };
+      let snapshot: {
+        status?: string;
+        profile?: string;
+        error?: string;
+        live?: Record<string, boolean>;
+        toolDownload?: RuntimeToolDownload;
+      };
       try {
         snapshot = JSON.parse(status.output);
       } catch {
@@ -510,7 +543,14 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       if (snapshot.profile !== name)
         throw new Error("Isolated profile status did not match its owner");
       if (snapshot.status === "failed" || snapshot.status === "stopped")
-        throw new Error("Isolated profile startup failed");
+        // The first line is the reason; output tails may follow it.
+        throw new Error(
+          ["Isolated profile startup failed", snapshot.error?.split("\n", 1)[0]]
+            .filter(Boolean)
+            .join(": "),
+        );
+      if (exited) throw new Error("Isolated profile exited before browser readiness");
+      clock.observe(snapshot.status === "starting" ? snapshot.toolDownload : undefined);
       if (
         status.code === 0 &&
         snapshot.status === "ready" &&
@@ -578,8 +618,12 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
         options.signal,
       );
     } else {
-      console.log(`Starting isolated browser profile ${profile}`);
-      await startProfile(profile);
+      // One after another, as the Docker shards: each startup compiles Electron
+      // and the bridges into this one checkout.
+      for (const name of runProfiles) {
+        console.log(`Starting isolated browser profile ${name}`);
+        await startProfile(name);
+      }
       for (const companion of companions) {
         console.log(`Starting companion profile ${companion}`);
         await startProfile(companion);
@@ -592,12 +636,10 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       options.suite?.label ??
       (options.docker ? "Docker fixture" : options.design ? "design canvas" : "browser agent");
     const runs = runProfiles.map((name, index) => {
-      const files = shards[index];
+      const selection = shards[index]!;
       console.log(
         `Profile ${name} ready; running ${label} tests${
-          files && shards.length > 1
-            ? ` (shard ${index + 1}/${shards.length}, ${files.length} files)`
-            : ""
+          shards.length > 1 ? ` (shard ${index + 1}/${shards.length})` : ""
         }`,
       );
       const handle = launch(
@@ -608,7 +650,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
           "--config",
           options.suite?.config ?? "e2e/agent-testing/playwright.browser.config.ts",
           ...(options.design && !options.suite ? ["e2e/agent-testing/design-canvas.spec.ts"] : []),
-          ...(files ?? []),
+          ...selection,
           ...(options.docker ? ["--grep", "Docker fixture"] : []),
           "--workers=1",
         ],

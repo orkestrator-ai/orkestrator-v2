@@ -45,7 +45,12 @@ import {
   type RuntimeProfileRoots,
   type RuntimeStatusManifest,
 } from "../../electron/runtime-profile.js";
-import { ensurePinnedToolchains, pinnedArtifactDirectory } from "@orkestrator/toolchain/manager";
+import {
+  DOWNLOAD_STALLED,
+  ensurePinnedToolchains,
+  pinnedArtifactDirectory,
+  type ToolchainProgress,
+} from "@orkestrator/toolchain/manager";
 import {
   agentPlatformForToolchain,
   isSupportToolName,
@@ -614,13 +619,16 @@ export type ToolchainPrefetchOptions = {
   architecture?: string;
   /** Substituted by tests; defaults to the real manager with Bun's `fetch`. */
   ensure?: typeof ensurePinnedToolchains;
+  onProgress?: (progress: ToolchainProgress) => void;
 };
 
 export type ToolchainPrefetchResult = {
-  /** `name@version` for each agent toolchain now installed in the profile. */
+  /** `name@version` for each toolchain now installed in the profile. */
   downloaded: string[];
-  /** Path-free reason when the download failed; Electron then tries itself. */
+  /** Path-free reason when the profile cannot start without what failed. */
   error?: string;
+  /** Path-free reason a support tool is missing; the app starts without it. */
+  warning?: string;
 };
 
 /**
@@ -633,8 +641,13 @@ export type ToolchainPrefetchResult = {
  * qualifications just before the profile starts) an unattended profile lost
  * its Grok or Cursor download and quit before readiness. Bun's `fetch` is not
  * affected. Installing here goes through the same manager and hash checks, so
- * Electron then finds a verified install and only activates it. A failure is
- * reported and left to Electron's download, as before.
+ * Electron then finds a verified install and only activates it.
+ *
+ * The support tools (`gh`) come too, so no download is left for the time
+ * Electron has to become ready. They stay optional, as they are in the app: a
+ * host with no network still starts from seeded agents. Only a stalled one is
+ * an error, because Electron would wait on the same stall and report nothing
+ * but its own timeout.
  */
 export async function prefetchAgentToolchains(
   profile: RuntimeProfile,
@@ -646,24 +659,42 @@ export async function prefetchAgentToolchains(
   const architecture = options.architecture ?? process.arch;
   const artifacts = (options.artifacts ?? pinnedToolchainArtifacts(platform, architecture)).filter(
     (artifact) =>
-      selected.has(agentPlatformForToolchain(artifact.name)) &&
+      (selected.has(agentPlatformForToolchain(artifact.name)) ||
+        isSupportToolName(artifact.name)) &&
       artifact.platform === platform &&
       artifact.architecture === architecture,
   );
   if (artifacts.length === 0) return { downloaded: [] };
+  // Messages name the tool and the failure, not the profile's paths.
+  const reason = (error: unknown) =>
+    (error instanceof Error ? error.message : String(error))
+      .split(profile.dataDir)
+      .join("<profile>");
+  const missing = new Map<string, string>();
   try {
     await (options.ensure ?? ensurePinnedToolchains)({
       dataDir: profile.dataDir,
       platform,
       architecture,
       artifacts,
+      optionalArtifacts: artifacts
+        .filter((artifact) => isSupportToolName(artifact.name))
+        .map((artifact) => artifact.name),
+      onOptionalFailure: (name, error) => missing.set(name, reason(error)),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     });
-    return { downloaded: artifacts.map((artifact) => `${artifact.name}@${artifact.version}`) };
   } catch (error) {
-    // Messages name the tool and the failure, not the profile's paths.
-    const message = error instanceof Error ? error.message : String(error);
-    return { downloaded: [], error: message.split(profile.dataDir).join("<profile>") };
+    return { downloaded: [], error: reason(error) };
   }
+  const reasons = [...missing.values()];
+  const stalled = reasons.find((message) => message.includes(DOWNLOAD_STALLED));
+  return {
+    downloaded: artifacts
+      .filter((artifact) => !missing.has(artifact.name))
+      .map((artifact) => `${artifact.name}@${artifact.version}`),
+    ...(stalled ? { error: stalled } : {}),
+    ...(!stalled && reasons.length > 0 ? { warning: reasons.join("; ") } : {}),
+  };
 }
 
 /** An access token this close to expiry is not worth handing over. */

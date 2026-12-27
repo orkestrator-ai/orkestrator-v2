@@ -6,7 +6,9 @@ import { homedir, tmpdir } from "node:os";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
 import { resolveElectronHeadless } from "./lifecycle.js";
 import { parseAgentTestArguments } from "./arguments.js";
+import { TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 import {
+  BROWSER_SUITE_SHARDS,
   DOCKER_FIXTURE_SHARDS,
   IMAGE_QUALIFICATION_TESTS,
   dockerFixtureShards,
@@ -59,6 +61,15 @@ if (task === "dev:test") {
 } else if (task === "dev:status" && mode === "status-hang") {
   // A probe that never answers: only the startup deadline can end the wait.
   setInterval(() => {}, 1000);
+} else if (task === "dev:status" && mode === "download-fails") {
+  console.log(JSON.stringify({ profile, status: "failed", error: "Could not download the profile's tools: codex download stalled: nothing received for 60s\\nElectron output tail:", live: {} }));
+} else if (task === "dev:status" && mode === "slow-download" && !fs.existsSync(path.join(root, "downloaded"))) {
+  // One more megabyte each time it is asked, and nothing else while it lasts.
+  const count = path.join(root, "probes");
+  fs.appendFileSync(count, "x");
+  const received = fs.statSync(count).size * 1000000;
+  if (received >= 4000000) fs.writeFileSync(path.join(root, "downloaded"), "yes");
+  console.log(JSON.stringify({ profile, status: "starting", live: { launcher: true }, toolDownload: { tools: ["codex"], bytesReceived: received, bytesTotal: 9000000 } }));
 } else if (task === "dev:status") {
   const ready = fs.existsSync(readyFile(profile));
   console.log(JSON.stringify({ profile, status: ready ? "ready" : "starting", live: { launcher: ready, vite: ready, electron: ready, backend: ready } }));
@@ -162,6 +173,15 @@ function cleanupByProfile(events: Array<{ task: string; profile: string }>) {
     if (event.task === "dev:stop" || event.task === "dev:reset")
       byProfile.set(event.profile, [...(byProfile.get(event.profile) ?? []), event.task]);
   return Object.fromEntries(byProfile);
+}
+
+/** Every profile a launcher was started for was stopped and then reset. */
+function expectEveryProfileReset(events: Array<{ task: string; profile: string }>) {
+  const started = events.filter((event) => event.task === "dev:test").map((e) => e.profile);
+  expect(started.length).toBeGreaterThan(0);
+  expect(cleanupByProfile(events)).toEqual(
+    Object.fromEntries(started.map((profile) => [profile, ["dev:stop", "dev:reset"]])),
+  );
 }
 
 /**
@@ -524,13 +544,58 @@ test("a companion profile must not repeat the main one", async () => {
   ).rejects.toThrow("Companion profiles must be distinct");
 });
 
-test("full task runs the whole configured suite and preserves Playwright failure", async () => {
+test("the full task splits the whole configured suite between profiles and preserves Playwright failure", async () => {
   const f = await fixture("test-fail");
-  expect(await runIsolatedBrowser(f)).toBe(7);
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-full" })).toBe(7);
   const events = await f.events();
-  expect(events.find((event) => event.task === "playwright")!.args).not.toContain(
-    "e2e/agent-testing/design-canvas.spec.ts",
+  const profiles = ["qa-full", "qa-full-2", "qa-full-3"];
+  expect(profiles).toHaveLength(BROWSER_SUITE_SHARDS);
+  const runs = events.filter((event) => event.task === "playwright");
+  expect(
+    Object.fromEntries(
+      runs.map((run) => [run.profile, run.args.filter((arg) => arg.startsWith("--shard"))]),
+    ),
+  ).toEqual({
+    "qa-full": ["--shard=1/3"],
+    "qa-full-2": ["--shard=2/3"],
+    "qa-full-3": ["--shard=3/3"],
+  });
+  // Nothing else narrows a part, so together they are the whole selection.
+  for (const run of runs) {
+    expect(run.args.filter((arg) => arg.endsWith(".spec.ts") || arg === "--grep")).toEqual([]);
+    expect(run.scheduler).toContain(run.profile);
+  }
+  expect(cleanupByProfile(events)).toEqual(
+    Object.fromEntries(profiles.map((profile) => [profile, ["dev:stop", "dev:reset"]])),
   );
+});
+
+test("a fixed agent tools port keeps the full suite in the one profile that can bind it", async () => {
+  const f = await fixture();
+  expect(await runIsolatedBrowser({ ...f, profileArgs: ["--agent-tools-port", "31500"] })).toBe(0);
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs).toHaveLength(1);
+  expect(runs[0]!.args.some((arg) => arg.startsWith("--shard"))).toBe(false);
+});
+
+test("a tool download does not use up the time a profile has to become ready", async () => {
+  const f = await fixture("slow-download");
+  // The clock passes the whole startup limit while the download is running.
+  const restoreClock = jumpClockWhen(() => existsSync(path.join(f.root, "probes")), 60_001);
+  try {
+    expect(await runIsolatedBrowser({ ...f, design: true, startupTimeoutMs: 60_000 })).toBe(0);
+  } finally {
+    restoreClock();
+  }
+});
+
+test("a profile whose tools could not be downloaded fails with that reason", async () => {
+  const f = await fixture("download-fails");
+  await expect(runIsolatedBrowser({ ...f, design: true })).rejects.toThrow(
+    /^Isolated profile startup failed: Could not download the profile's tools: codex download stalled: nothing received for 60s$/,
+  );
+  const events = await f.events();
+  expect(events.some((event) => event.task === "playwright")).toBe(false);
   expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
 });
 
@@ -549,16 +614,16 @@ test("a profile exit during Playwright terminates the test process and cleans up
   const f = await fixture("launcher-dies");
   await expect(runIsolatedBrowser(f)).rejects.toThrow("exited during browser tests");
   const events = await f.events();
-  expect(alive(events.find((event) => event.task === "playwright")!.pid)).toBe(false);
-  expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
+  for (const run of events.filter((event) => event.task === "playwright"))
+    expect(alive(run.pid)).toBe(false);
+  expectEveryProfileReset(events);
 });
 
 test("a suite that restarts its profiles may outlive their first launchers, and they are still reset", async () => {
   const f = await fixture("suite-restarts");
   // The first launcher exits while Playwright runs, as `dev:stop` makes it do.
   expect(await runIsolatedBrowser({ ...f, suiteRestartsProfiles: true })).toBe(0);
-  const events = await f.events();
-  expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
+  expectEveryProfileReset(await f.events());
 });
 
 test("cleanup failure cannot report a passing run", async () => {
@@ -569,10 +634,7 @@ test("cleanup failure cannot report a passing run", async () => {
 test("browser timeout is bounded and still resets the profile", async () => {
   const f = await fixture("test-hang");
   await expect(runIsolatedBrowser({ ...f, testTimeoutMs: 400 })).rejects.toThrow("timed out");
-  expect((await f.events()).slice(-2).map((event) => event.task)).toEqual([
-    "dev:stop",
-    "dev:reset",
-  ]);
+  expectEveryProfileReset(await f.events());
 });
 
 test.each(["SIGTERM", "SIGKILL"] as const)(
@@ -891,7 +953,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: true,
       testTimeoutMs: 1_500_000,
     }),
-  ).toBe(2 * 900_000 + 1_500_000);
+  ).toBe(2 * (900_000 + TOOL_DOWNLOAD_LIMIT_MS) + 1_500_000);
   expect(
     isolatedLauncherTimeoutMs({
       startupTimeoutMs: 300_000,
@@ -899,7 +961,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: true,
       testTimeoutMs: 1_500_000,
     }),
-  ).toBe(4 * 300_000 + 1_500_000);
+  ).toBe(4 * (300_000 + TOOL_DOWNLOAD_LIMIT_MS) + 1_500_000);
   // The smoke and qualification overlap the startups: a floor, not an addition.
   expect(
     isolatedLauncherTimeoutMs({
@@ -908,7 +970,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: true,
       testTimeoutMs: 5_000,
     }),
-  ).toBe(smokeAndQualification + 5_000);
+  ).toBe(smokeAndQualification + 3 * TOOL_DOWNLOAD_LIMIT_MS + 5_000);
   // Without Docker only the main profile and its companions start.
   expect(
     isolatedLauncherTimeoutMs({
@@ -917,7 +979,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: false,
       testTimeoutMs: 1_500_000,
     }),
-  ).toBe(3 * 120_000 + 1_500_000);
+  ).toBe(3 * (120_000 + TOOL_DOWNLOAD_LIMIT_MS) + 1_500_000);
 });
 
 test("cancelling during the Docker image checks stops the checks and the starting profiles", async () => {

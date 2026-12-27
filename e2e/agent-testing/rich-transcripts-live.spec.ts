@@ -32,7 +32,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = { status: string; browserUrl?: string };
 type Envelope<T> = { ok: boolean; result: T; receipt?: { resources?: Record<string, string> } };
@@ -86,7 +86,7 @@ async function login(page: Page) {
 async function openConversation(page: Page, browserUrl: string, environment: string, tab: RegExp) {
   await page.goto(browserUrl);
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
-  const entry = page.getByText(environment, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environment);
   await expand
     .or(entry)
     .first()

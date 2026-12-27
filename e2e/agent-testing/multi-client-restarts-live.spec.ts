@@ -42,7 +42,7 @@ import {
 import { environmentMarkerState } from "./idle-observation-live-support";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -287,7 +287,7 @@ function invokeThrough(page: Page, gatewayUrl: string): Invoke {
 /** Opens the environment's row in the sidebar; the seeded layout shows the Claude tab. */
 async function openEnvironment(page: Page, fixtureName: string, environmentName: string) {
   const expand = page.getByRole("button", { name: `Expand project ${fixtureName}` });
-  const entry = page.getByText(environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environmentName);
   // Startup notices can open before or a moment after the sidebar paints,
   // and hide it from the accessibility tree while open.
   const dialog = page.getByRole("alertdialog");

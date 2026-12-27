@@ -85,7 +85,7 @@ import {
   writeScaleFakePiModels,
 } from "./multi-review-scale-support";
 import { devTestRestartArgs } from "./profile-restart-args";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -370,7 +370,7 @@ class MultiReviewCycle {
     const expand = this.page.getByRole("button", {
       name: `Expand project ${this.fixture.name}`,
     });
-    const entry = this.page.getByText(this.environments[0]!.name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(this.page, this.environments[0]!.name);
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
     // The startup checks report in the title bar (UI-performance item 2002).
     await expect(this.page.getByTestId("title-bar-startup-status")).toBeHidden({

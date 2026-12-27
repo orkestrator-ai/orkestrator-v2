@@ -1490,13 +1490,13 @@ describe("development profile lifecycle primitives", () => {
     ).resolves.toEqual({ seeded: [], failed: [] });
   });
 
-  test("seeds an agent-test profile and reports what Electron still has to download", async () => {
+  test("a start whose missing agent tool cannot be downloaded fails with the reason", async () => {
     const { profile } = await toolchainFixture(["pi", "grok"]);
     const logs: string[] = [];
     const warnings: string[] = [];
 
     const warn = (message: string) => warnings.push(message);
-    await seedAgentTestProfileState(profile, "agent-test", {
+    const started = seedAgentTestProfileState(profile, "agent-test", {
       seedModelCatalogCaches: async () => [],
       seedProviderCredentials: async (receivedProfile, options) => {
         expect(receivedProfile).toBe(profile);
@@ -1513,15 +1513,13 @@ describe("development profile lifecycle primitives", () => {
       warn,
     });
 
-    expect(logs).toEqual([
-      "Seeded toolchains from the host install: pi@0.84.3",
-      // Attributes a slow or hung startup before Electron is even launched.
-      "Electron will download managed toolchains for: grok",
-    ]);
+    await expect(started).rejects.toThrow(
+      "Could not download the profile's tools: grok download failed with HTTP 503",
+    );
+    expect(logs).toEqual(["Seeded toolchains from the host install: pi@0.84.3"]);
     expect(warnings).toEqual([
       "provider snapshot withheld",
       "Could not seed from the host install: grok@1.0.3",
-      "Could not download managed toolchains before Electron: grok download failed with HTTP 503",
     ]);
   });
 
@@ -1767,7 +1765,9 @@ describe("development profile lifecycle primitives", () => {
       const ensure = spyOn(toolchainManager, "ensurePinnedToolchains").mockImplementation(
         async (options) => {
           expect(options.dataDir).toBe(profile.dataDir);
-          expect(options.artifacts?.map((artifact) => artifact.name)).toEqual(["grok"]);
+          // The support tools come along, so Electron has nothing to download.
+          expect(options.artifacts?.map((artifact) => artifact.name)).toEqual(["grok", "gh"]);
+          expect(options.optionalArtifacts).toEqual(["gh"]);
           if (outcome === "failed") throw new Error(`download failed in ${profile.dataDir}`);
           return { rootDir: "", binDir: "", executables: {} as never };
         },
@@ -1776,25 +1776,25 @@ describe("development profile lifecycle primitives", () => {
         throw new Error("Outbound fetch forbidden in startup test");
       }) as unknown as typeof fetch);
       try {
-        await seedAgentTestProfileState(profile, "agent-test", {
+        const started = seedAgentTestProfileState(profile, "agent-test", {
           seedModelCatalogCaches: async () => [],
           seedProviderCredentials: async () => [],
           seedAgentToolchains: async () => ({
-            seeded: outcome === "seeded" ? ["grok@1.0.3"] : [],
+            seeded: outcome === "seeded" ? ["grok@1.0.3", "gh@1.0.0"] : [],
             failed: [],
           }),
           log: (message) => logs.push(message),
           warn: (message) => warnings.push(message),
         });
+        if (outcome === "failed")
+          await expect(started).rejects.toThrow(
+            "Could not download the profile's tools: download failed in <profile>",
+          );
+        else await started;
         expect(ensure).toHaveBeenCalledTimes(outcome === "seeded" ? 0 : 1);
         expect(network).not.toHaveBeenCalled();
-        if (outcome === "failed") {
-          expect(warnings).toEqual([
-            "Could not download managed toolchains before Electron: download failed in <profile>",
-          ]);
-          expect(logs).toContain("Electron will download managed toolchains for: grok");
-        } else {
-          expect(warnings).toEqual([]);
+        expect(warnings).toEqual([]);
+        if (outcome !== "failed") {
           expect(
             logs.some((message) =>
               message.startsWith(
@@ -1841,6 +1841,30 @@ describe("development profile lifecycle primitives", () => {
         },
       }),
     ).resolves.toEqual({ downloaded: [], error: "grok failed in <profile>/toolchains" });
+  });
+
+  test.each([
+    ["is unreachable", "gh request failed", { warning: "gh request failed" }],
+    [
+      "stalls",
+      "gh download stalled: nothing received for 60s",
+      { error: "gh download stalled: nothing received for 60s" },
+    ],
+  ] as const)("a support tool that %s", async (_case, message, outcome) => {
+    const { profile } = await toolchainFixture(["grok"]);
+    // The app starts without gh, but a stall would only repeat inside Electron's
+    // readiness limit and be reported as that.
+    await expect(
+      prefetchAgentToolchains(profile, [], {
+        platform: "linux",
+        architecture: "x64",
+        ensure: async (options) => {
+          expect(options.optionalArtifacts).toEqual(["gh"]);
+          options.onOptionalFailure?.("gh", new Error(message));
+          return { rootDir: "", binDir: "", executables: {} as never };
+        },
+      }),
+    ).resolves.toEqual({ downloaded: [], ...outcome });
   });
 
   test("seeds nothing for an ordinary development profile", async () => {

@@ -6,7 +6,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import type { NativeAgentSessionProjection } from "@orkestrator/protocol/native-agent";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Environment = { id: string; name: string; worktreePath?: string };
 const root = path.resolve(import.meta.dirname, "../..");
@@ -119,7 +119,7 @@ test("Claude follow-ups, controls, paused approvals and MCP edits survive inacti
     });
     const open = async (name: string) => {
       const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-      const entry = page.getByText(name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 90_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 90_000 });
       await page.mouse.move(0, 0);

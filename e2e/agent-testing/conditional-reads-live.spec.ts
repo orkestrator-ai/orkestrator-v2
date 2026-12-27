@@ -65,7 +65,7 @@ import {
   type FakeModelOptions,
 } from "./conditional-reads-fake-model";
 import { snapshotFixtureFiles } from "./codex-fixture-files";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
@@ -327,7 +327,7 @@ function answersBetween(answers: Answer[], from: number, to: number) {
 async function openViewer(page: Page, status: Status, fixture: Project, environment: Environment) {
   await page.goto(status.browserUrl!);
   const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-  const entry = page.getByText(environment.name, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environment.name);
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
   // Startup notices arrive late: the profile has no Claude login (the CLI's
   // key is in its own settings) and no Docker for this run.

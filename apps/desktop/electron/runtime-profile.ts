@@ -109,6 +109,7 @@ export {
   type RuntimeProcessName,
   type RuntimeProfileRoots,
   type RuntimeStatusManifest,
+  type RuntimeToolDownload,
 } from "@orkestrator/protocol/node/runtime-profile-status";
 
 function shortHash(value: string, length = 12): string {

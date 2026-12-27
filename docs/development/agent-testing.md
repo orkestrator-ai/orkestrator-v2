@@ -65,7 +65,26 @@ mise run test:agent:design:isolated
 Each task creates a unique disposable profile, starts `dev:test` concurrently,
 polls `dev:status --json` until all runtime processes are ready, runs Playwright,
 and stops/resets the profile in `finally`. Startup is bounded to two minutes,
-the browser suite to twenty-five minutes, and each cleanup command to 45 seconds.
+each Playwright run to twenty-five minutes, and each cleanup command to 45 seconds.
+
+The full browser suite is split into `BROWSER_SUITE_SHARDS` parts
+(`apps/desktop/scripts/dev/isolated-browser.ts`) that run side by side, each in
+its own profile with the whole twenty-five minutes. The profiles start one after
+another, because each startup compiles into the same checkout. Playwright's
+`--shard` divides the configured specs, so each test runs in exactly one part and
+a new spec needs no list. Specs must therefore not rely on what an earlier file
+left in the profile. A fixed `--agent-tools-port <n>` can be bound by only one
+backend, so that run keeps every spec in one profile. The design task runs one
+profile.
+
+**Tool downloads are not startup time.** A fresh profile downloads its pinned
+tools before Electron. While it does, `dev:status --json` reports `toolDownload`
+(the tools, bytes received and bytes in all), and the runner stops the startup
+clock and prints the progress every 30 seconds. The download has its own limits:
+the launcher fails when nothing arrives for 60 seconds, and the runner after
+three minutes without a new byte or 30 minutes in all. Each failure names the
+tool and how far it got or why it stopped.
+
 An IPC-owned supervisor also cleans up when the caller is cancelled or killed.
 Test failures and cleanup failures return a nonzero exit status. Artifacts stay
 under `output/agent-testing/<unique-profile>/browser/`; profile state is removed.
@@ -1128,8 +1147,10 @@ Electron, through the same manager and hash checks
 result. The launcher uses Bun's `fetch`. Electron's download goes through
 Chromium, which aborts it with `net::ERR_NETWORK_CHANGED` whenever Docker adds
 or removes an interface, and an unattended profile quits on that failure.
-Electron still downloads anything the launcher could not, and a toolchain the
-profile already has is left alone. Narrow the set when a run does not need all
+The support tools (`gh`) are downloaded with them. An agent tool that cannot be
+downloaded, or any stalled download, fails the start with its reason; without
+`gh` for another reason (a host that is offline) the profile starts and Electron
+tries once more. A toolchain the profile already has is left alone. Narrow the set when a run does not need all
 seven:
 
 ```bash
@@ -1141,8 +1162,8 @@ catalogues come from the production data directory, and the Codex and Grok
 model caches from `~/.codex` and `~/.grok`. A run that must not read those
 (a pipeline ticket that forbids the real data directory) adds `--no-host-seed`.
 The launcher then logs `Host seeding is off (--no-host-seed)`, downloads every
-selected toolchain before Electron (Electron fetches the support tools such
-as `gh`), and the profile starts with no cached model metadata. It needs
+selected toolchain and the support tools such as `gh` before Electron, and the
+profile starts with no cached model metadata. It needs
 network access. Credentials are a separate switch (`--no-agent-credentials`).
 The profile records the choice in its `profile.json`, so a later start of the
 same profile without the flag (a spec that restarts it through

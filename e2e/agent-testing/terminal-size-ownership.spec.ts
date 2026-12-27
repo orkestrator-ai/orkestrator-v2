@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { terminalVisibleText } from "./terminal-visible-text";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 import { invokeRequestBody } from "./invoke-request";
 
 /**
@@ -62,7 +62,7 @@ async function signIn(page: Page, status: Status): Promise<Invoke> {
 async function openEnvironment(page: Page, projectName: string, name: string) {
   const drawerTrigger = page.getByRole("button", { name: "Open projects and environments" });
   const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-  const entry = page.getByText(name, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, name);
   await expect(expand.or(entry).or(drawerTrigger).first()).toBeVisible({ timeout: 30_000 });
   const drawer = page.getByRole("dialog", { name: "Projects and environments" });
   if ((await drawerTrigger.isVisible()) && !(await drawer.isVisible())) await drawerTrigger.click();

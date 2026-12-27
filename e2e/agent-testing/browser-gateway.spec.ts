@@ -1,5 +1,9 @@
 import { waitForGatewayRenderer } from "./gateway-renderer-ready";
-import { ensureProjectExpanded, expandProjectUntilVisible } from "./sidebar-project";
+import {
+  ensureProjectExpanded,
+  expandProjectUntilVisible,
+  sidebarEnvironmentRow,
+} from "./sidebar-project";
 import {
   newReviewValidationRun,
   type ReviewValidationRun,
@@ -774,7 +778,7 @@ test("file rename preserves selection, survives reload and cancels on workspace 
       name: `Expand project ${fixture.name}`,
       exact: true,
     });
-    const entry = page.getByText(source!.name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, source!.name);
     const openSourceFiles = async () => {
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
@@ -912,7 +916,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
         name: `Expand project ${fixture.name}`,
         exact: true,
       });
-      const entry = page.getByText(environment.name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, environment.name);
       const projects = page.getByRole("button", {
         name: "Open projects and environments",
         exact: true,
@@ -1066,7 +1070,7 @@ test("signed-out Codex recovery and account reads survive reload and environment
     await page.goto(status.browserUrl!);
     const openEnvironment = async (name: string) => {
       const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
-      const entry = page.getByText(name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await page.mouse.move(0, 0);
@@ -1220,7 +1224,7 @@ test("build pipeline live steering persists while inactive and rehydrates after 
     await page.goto(status.browserUrl!);
     const openEnvironment = async (name: string) => {
       const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
-      const entry = page.getByText(name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, name);
       // The startup checks report in the title bar (UI-performance item 2002).
       await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
         timeout: 30_000,
@@ -1398,7 +1402,7 @@ test("deletion during local setup clears worktree, bridge state, branch and ledg
     await page.goto(status.browserUrl!);
     const openHeld = async () => {
       const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
-      const entry = page.getByText(environment.name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, environment.name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();
@@ -2572,7 +2576,7 @@ test("local environment move survives inactive navigation and reload", async ({ 
         name: `Expand project ${fixture.name}`,
         exact: true,
       });
-      const entry = page.getByText(source!.name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, source!.name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click({ button: "right" });
@@ -2799,7 +2803,7 @@ test("persisted diff baselines keep Files, the badge and diff tabs aligned after
         name: `Expand project ${fixture.name}`,
         exact: true,
       });
-      const entry = page.getByText(worker.name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, worker.name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();

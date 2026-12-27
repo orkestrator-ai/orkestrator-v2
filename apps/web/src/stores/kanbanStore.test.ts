@@ -349,6 +349,18 @@ describe("kanbanStore project notes", () => {
     });
   });
 
+  test("follows how many versions wait for a choice, and forgets it with the project", async () => {
+    const store = appCommandStore(kanbanStore);
+    getProjectNotesMock.mockResolvedValueOnce({ content: "a", undecided: 2 } as never);
+    await store.getState().loadNotes("project-1");
+    expect(store.getState().notesUndecided).toBe(2);
+    await store.getState().loadNotes("project-1");
+    expect(store.getState().notesUndecided).toBe(0);
+    store.setState({ notesUndecided: 1 });
+    void store.getState().loadNotes("project-2");
+    expect(store.getState().notesUndecided).toBe(0);
+  });
+
   test("clears the previous project's notes before a failed load becomes editable", async () => {
     appCommandStore(kanbanStore).setState({ notes: "private notes from project 1" });
     getProjectNotesMock.mockRejectedValue(new Error("unavailable"));

@@ -259,6 +259,8 @@ export type ProjectNotes = {
   savedBy?: ProjectNotesAuthor;
   /** The machine it was saved on, when that is not this one. */
   machine?: ProjectNotesMachine;
+  /** Versions set aside for the user to choose from, when there are any. Counted on read. */
+  undecided?: number;
 };
 
 export type FeaturePlanStatus = "collecting" | "confirming" | "stories" | "building" | "built";

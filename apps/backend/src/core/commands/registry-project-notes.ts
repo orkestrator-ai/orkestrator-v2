@@ -100,8 +100,10 @@ export function registerProjectNotesCommands(register: CommandRegistrar): void {
         machineName: note.machine?.name ?? here,
         length: note.content.length,
       },
-      versions: versions.map(({ content, machine, savedBy, ...version }) => ({
+      versions: versions.map(({ content, machine, savedBy, conflict, ...version }) => ({
         ...version,
+        // Nothing to choose once the current notes say the same.
+        ...(conflict && content !== note.content ? { conflict } : {}),
         savedBy: savedBy ?? "user",
         machineName: machine?.name ?? here,
         length: content.length,

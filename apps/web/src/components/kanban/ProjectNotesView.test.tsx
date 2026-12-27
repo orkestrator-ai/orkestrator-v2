@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import type { ProjectNotesHistory } from "@orkestrator/protocol/project-notes";
+import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
 import * as realBackend from "@/lib/backend";
@@ -26,7 +28,43 @@ mock.module("@/lib/backend", () => ({
   getComposeDraft: getComposeDraftMock,
   saveComposeDraft: saveComposeDraftMock,
   deleteComposeDraft: deleteComposeDraftMock,
+  listProjectNotesVersions: (projectId: string) => listVersionsMock(projectId),
+  getProjectNotesVersion: (projectId: string, id: string) => getVersionMock(projectId, id),
+  restoreProjectNotesVersion: (projectId: string, id: string, revision: number) =>
+    restoreMock(projectId, id, revision),
+  dismissProjectNotesConflict: (projectId: string, id: string) => dismissMock(projectId, id),
 }));
+
+const versions = [
+  {
+    id: "v-2",
+    revision: 4,
+    savedAt: "2026-12-26T10:00:00.000Z",
+    savedBy: "coordinator",
+    length: 5,
+  },
+  { id: "v-1", revision: 3, savedAt: "2026-12-25T10:00:00.000Z", savedBy: "user", length: 5 },
+].map((version) => ({ ...version, machineName: "Studio" })) as ProjectNotesHistory["versions"];
+const listVersionsMock = mock(async (projectId: string): Promise<ProjectNotesHistory> => ({
+  projectId,
+  current: {
+    revision: 5,
+    savedAt: "2026-12-27T10:00:00.000Z",
+    savedBy: "user",
+    machineName: "Studio",
+    length: 11,
+  },
+  versions,
+}));
+const getVersionMock = mock(async (_projectId: string, id: string) => ({
+  id,
+  content: `text of ${id}`,
+  savedAt: "",
+}));
+const restoreMock = mock(async (_projectId: string, _id: string, _revision: number) => ({
+  conflict: false,
+}));
+const dismissMock = mock(async (_projectId: string, _id: string) => undefined);
 
 const { kanbanStore } = await import("@/stores/kanbanStore");
 const { appCommandStore } = await import("@/test/app-command-store");
@@ -68,6 +106,7 @@ describe("ProjectNotesView", () => {
     appCommandStore(kanbanStore).setState({
       notes: "",
       notesRevision: 0,
+      notesUndecided: 0,
       notesLoading: false,
       notesLoaded: false,
       notesError: null,
@@ -92,6 +131,9 @@ describe("ProjectNotesView", () => {
     const notice = screen.getByRole("note").textContent ?? "";
     expect(notice).toContain("not in the repository");
     expect(notice).toContain("Unlike AGENTS.md");
+    expect(notice).toContain("coordinator");
+    expect(notice).toContain("Connected machines");
+    expect(notice).toContain("last 20 versions");
     expect(screen.queryByRole("button", { name: "Back" }) === null).toBe(true);
   });
 
@@ -478,5 +520,98 @@ describe("ProjectNotesView", () => {
     await waitFor(() =>
       expect(saveProjectNotesMock).toHaveBeenLastCalledWith("project-1", "my edit, continued", 1),
     );
+  });
+
+  describe("history", () => {
+    const notes = (over: Record<string, unknown> = {}) => ({
+      content: "saved notes",
+      revision: 5,
+      ...over,
+    });
+    const open = async (name: "History" | "Compare" = "History") => {
+      renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
+      const button = await screen.findByRole("button", { name });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      expect(listVersionsMock).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      await screen.findByRole("dialog", { name: "Notes history" });
+    };
+    const shown = () => screen.findByLabelText("Notes text");
+
+    beforeEach(() => {
+      for (const each of [listVersionsMock, getVersionMock, restoreMock, dismissMock]) {
+        each.mockClear();
+      }
+      getProjectNotesMock.mockResolvedValue(notes());
+    });
+
+    test("shows an earlier version and restores it over the revision on screen", async () => {
+      await open();
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
+      expect(screen.getByText("Coordinator on Studio")).toBeTruthy();
+      fireEvent.click(screen.getAllByRole("button", { name: /You on Studio/ })[1]!);
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-1"));
+      getProjectNotesMock.mockResolvedValue(notes({ content: "text of v-1", revision: 6 }));
+      fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+      await waitFor(() => expect(restoreMock).toHaveBeenCalledWith("project-1", "v-1", 5));
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-1"));
+      expect(screen.queryByRole("button", { name: "Restore this version" })).toBeNull();
+    });
+
+    test("says that nothing was restored when the notes moved", async () => {
+      restoreMock.mockResolvedValueOnce({ conflict: true });
+      await open();
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
+      fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("nothing was restored");
+    });
+
+    test("a restore keeps an unsaved draft for the user to decide", async () => {
+      renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
+      const editor = await screen.findByPlaceholderText(/Write project notes here/);
+      await waitFor(() => expect((editor as HTMLTextAreaElement).value).toBe("saved notes"));
+      fireEvent.change(editor, { target: { value: "my draft" } });
+      fireEvent.click(screen.getByRole("button", { name: "History" }));
+      await screen.findByText("Your unsaved changes stay in the editor.");
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
+      getProjectNotesMock.mockResolvedValue(notes({ content: "text of v-2", revision: 6 }));
+      fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+      await waitFor(() => expect(screen.getByText(/Review saved revision 6/)).toBeTruthy());
+      expect((editor as HTMLTextAreaElement).value).toBe("my draft");
+    });
+
+    test("offers a version that was set aside and lets the user keep the current notes", async () => {
+      getProjectNotesMock.mockResolvedValue(notes({ undecided: 1 }));
+      const setAside = {
+        ...versions[1]!,
+        id: "v-0",
+        machineName: "Laptop",
+        conflict: true as const,
+      };
+      listVersionsMock.mockImplementation(async (projectId) => ({
+        projectId,
+        current: { ...versions[0]!, revision: 5 },
+        versions: [...versions, setAside],
+      }));
+      await open("Compare");
+      // It is the one on screen, although two newer versions exist.
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-0"));
+      expect(screen.getByText("You on Laptop")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Use this version" })).toBeTruthy();
+      getProjectNotesMock.mockResolvedValue(notes());
+      fireEvent.click(screen.getByRole("button", { name: "Keep current notes" }));
+      await waitFor(() => expect(dismissMock).toHaveBeenCalledWith("project-1", "v-0"));
+      await waitFor(async () => expect((await shown()).textContent).toBe("saved notes"));
+      expect(screen.queryByText(/was saved elsewhere and set aside/)).toBeNull();
+      expect(restoreMock).not.toHaveBeenCalled();
+    });
+
+    test("an older node keeps its notes page and says that it has no history", async () => {
+      listVersionsMock.mockImplementation(async () => {
+        throw new Error(unknownBackendCommandMessage("list_project_notes_versions"));
+      });
+      await open();
+      expect((await screen.findByRole("alert")).textContent).toContain("older Orkestrator");
+    });
   });
 });

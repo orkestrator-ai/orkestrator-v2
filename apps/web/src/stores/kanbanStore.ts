@@ -129,6 +129,8 @@ export interface KanbanState {
   tasksSource: KanbanTasksSource;
   notes: string;
   notesRevision: number;
+  /** Versions of the notes set aside for the user to choose from. */
+  notesUndecided: number;
   notesLoading: boolean;
   /** A successful snapshot exists for currentNotesProjectId, even during refresh. */
   notesLoaded: boolean;
@@ -411,6 +413,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     tasksSource: "none",
     notes: "",
     notesRevision: 0,
+    notesUndecided: 0,
     notesLoading: false,
     notesLoaded: false,
     notesError: null,
@@ -806,7 +809,9 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
       // a project switch clears content and requires a new successful load.
       const sameProject = get().currentNotesProjectId === projectId;
       set({
-        ...(!sameProject ? { notes: "", notesRevision: 0, notesLoaded: false } : {}),
+        ...(!sameProject
+          ? { notes: "", notesRevision: 0, notesUndecided: 0, notesLoaded: false }
+          : {}),
         notesLoading: true,
         notesError: null,
         currentNotesProjectId: projectId,
@@ -821,6 +826,7 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
           set({
             notesRevision: result.revision ?? 0,
             notes: result.content,
+            notesUndecided: result.undecided ?? 0,
             notesLoaded: true,
             notesLoading: false,
             notesError: null,
@@ -848,7 +854,11 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
         );
         const revision = note.revision ?? 0;
         if (get().currentNotesProjectId === projectId && revision >= get().notesRevision) {
-          set({ notes: note.content, notesRevision: revision });
+          set({
+            notes: note.content,
+            notesRevision: revision,
+            notesUndecided: note.undecided ?? 0,
+          });
         }
         return conflict ? null : revision;
       } catch (error) {

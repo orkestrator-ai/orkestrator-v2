@@ -1,13 +1,19 @@
 import { useState, useLayoutEffect, useEffect, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Info } from "lucide-react";
+import { History, Info } from "lucide-react";
+import { LazyDialogSlot } from "@/components/LazyDialogSlot";
+import { lazyWithPreload } from "@/components/lazy-with-preload";
 import { useKanbanStore } from "@/stores/kanbanStore";
 import { useProjectStore } from "@/stores";
 import { useDurableComposeDraft } from "@/hooks/useDurableComposeDraft";
 import { createLogger, formatLogError } from "@/lib/logger";
 
 const log = createLogger("web.kanban");
+
+const ProjectNotesHistoryDialog = lazyWithPreload(
+  async () => (await import("./ProjectNotesHistoryDialog")).ProjectNotesHistoryDialog,
+);
 
 interface ProjectNotesViewProps {
   projectId: string;
@@ -27,6 +33,8 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   // Initial loads and project switches still require a successful snapshot.
   const notesReady = currentNotesProjectId === projectId && notesLoaded;
   const revision = useKanbanStore((s) => s.notesRevision);
+  const undecided = useKanbanStore((s) => s.notesUndecided);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   type Draft = { text: string; base: number } | string | null;
   const [local, setDraft, clear, discard] = useDurableComposeDraft<Draft>({
@@ -138,7 +146,16 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
           {project?.name ?? "Project"} Notes
         </h2>
         {isDirty && <span className="text-xs text-muted-foreground italic">Unsaved changes</span>}
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setHistoryOpen(true)}
+            disabled={!notesReady}
+          >
+            <History className="h-3.5 w-3.5" aria-hidden="true" />
+            History
+          </Button>
           <Button size="sm" onClick={handleSaveNow} disabled={!isDirty || conflict}>
             Save
           </Button>
@@ -146,8 +163,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
       </div>
 
       {/* Where the notes live and who sees them: they are easy to mistake for a
-          repository file such as AGENTS.md. Build pipeline, review and graph
-          agents receive them in their prompts. */}
+          repository file such as AGENTS.md. */}
       <div
         role="note"
         className="flex items-start gap-2 border-b border-border bg-muted/40 px-6 py-2.5 text-xs text-muted-foreground"
@@ -155,8 +171,10 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
         <Info className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <p>
           Project notes are stored in Orkestrator, not in the repository. Unlike AGENTS.md, they are
-          never committed, but Orkestrator gives them to the agents that work on this project for
-          build pipelines, reviews and graphs.
+          never committed. Every agent that works on this project gets them: the coordinator and its
+          side agents, build pipelines, reviews, graphs, and the agents you or the coordinator
+          start. The coordinator can also change them when you ask it to. Connected machines that
+          have this project share them. The last 20 versions are kept in History.
         </p>
       </div>
 
@@ -186,6 +204,22 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
           Save unconfirmed. Your draft is retained.{" "}
           <Button variant="outline" size="sm" onClick={() => void loadNotes(projectId)}>
             Refresh notes
+          </Button>
+        </div>
+      )}
+      {notesReady && undecided > 0 && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-muted/40 px-6 py-2.5 text-sm"
+        >
+          <span className="min-w-0 flex-1">
+            {undecided === 1
+              ? "A different version of these notes was saved elsewhere and set aside."
+              : `${undecided} different versions of these notes were saved elsewhere and set aside.`}{" "}
+            The notes below stay in use until you choose.
+          </span>
+          <Button size="sm" variant="outline" onClick={() => setHistoryOpen(true)}>
+            Compare
           </Button>
         </div>
       )}
@@ -228,6 +262,20 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
           disabled={!notesReady}
         />
       </div>
+      <LazyDialogSlot
+        open={historyOpen}
+        label="Loading earlier versions…"
+        isLoading={ProjectNotesHistoryDialog.isLoading}
+        onCancel={() => setHistoryOpen(false)}
+      >
+        <ProjectNotesHistoryDialog
+          key={projectId}
+          projectId={projectId}
+          open={historyOpen}
+          onOpenChange={setHistoryOpen}
+          hasDraft={isDirty}
+        />
+      </LazyDialogSlot>
     </div>
   );
 }

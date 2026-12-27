@@ -75,6 +75,10 @@ describe("project notes versions", () => {
       const { note, versions } = kanban.projectNotes.history("p1");
       expect(note).toMatchObject({ content: "current", revision: 1 });
       expect(versions).toMatchObject([{ content: "from the old app", conflict: true }]);
+      // Every read says that one waits, until the notes say the same.
+      expect(note.undecided).toBe(1);
+      kanban.commitNotes("p1", "from the old app", 1);
+      expect(await kanban.getProjectNotes("p1")).not.toHaveProperty("undecided");
     });
   });
 

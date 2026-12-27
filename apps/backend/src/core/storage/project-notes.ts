@@ -106,8 +106,11 @@ function storedNotes(row: unknown): StoredNotes | undefined {
 function visible(projectId: string, stored: StoredNotes | undefined): ProjectNotes {
   // Revision zero is reserved for the absence of a row.
   if (!stored) return { projectId, content: "", revision: 0, updatedAt: nowIso() };
-  const { versions: _versions, peers: _peers, ...note } = stored;
-  return note;
+  const { versions, peers: _peers, ...note } = stored;
+  const undecided = versions?.filter(
+    (version) => version.conflict && version.content !== stored.content,
+  ).length;
+  return undecided ? { ...note, undecided } : note;
 }
 
 function versionOf(stored: StoredNotes, conflict: boolean): ProjectNotesVersion {

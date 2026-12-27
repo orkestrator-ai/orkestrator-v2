@@ -153,6 +153,8 @@ export const ProjectNotesSchema = openRecord({
   // `user` or `coordinator`; absent on a text saved before it was recorded.
   savedBy: Schema.optional(Schema.String),
   machine: Schema.optional(openRecord({ nodeId: Schema.String, name: Schema.String })),
+  // How many versions wait for the user's choice; absent for none and on older nodes.
+  undecided: Schema.optional(Schema.Finite),
 }).annotate({ identifier: "ProjectNotes" });
 
 // --- Feature plans and planning -------------------------------------------------

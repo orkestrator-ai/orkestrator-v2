@@ -151,7 +151,11 @@ const PROSE_WORDS = (
   "careful simple direct explicit measured correct missing repeated ordered bounded shared separate " +
   "however therefore although instead perhaps rather usually probably already together something"
 ).split(" ");
-export class ProseSource {
+export interface TextSource {
+  /** The next `length` characters of one continuing text. */
+  take(length: number): string;
+}
+export class ProseSource implements TextSource {
   private state = 0x2f6e2b1;
   private pending = "";
 
@@ -222,7 +226,7 @@ export class FakeClaudeBridge {
     private readonly now: () => number,
     readonly mode: BridgeSignalMode = "cadence",
     /** Streamed text comes from here instead of the repeating filler. */
-    private readonly prose: ProseSource | null = null,
+    private readonly prose: TextSource | null = null,
   ) {
     this.messages = Array.from({ length: 40 }, (_, index) => {
       const assistant = index % 2 === 1;
@@ -693,6 +697,8 @@ export class Viewer {
   private stopSubscription: (() => void) | null = null;
   private closed = false;
   inFlight = 0;
+  /** Told each event-stream block as it arrives, for a caller that compresses it again. */
+  onStreamBlock: ((block: string) => void) | null = null;
   /** The held view of an inline viewer ({@link ViewerFaults.inline}). */
   inline: InlineTranscriptHolder | null = null;
   /** Why reads failed: a dropped connection, or an answer this viewer could not apply. */
@@ -814,6 +820,7 @@ export class Viewer {
         const block = text.slice(0, end);
         text = text.slice(end + 2);
         if (block.startsWith(": connected")) opened = true;
+        this.onStreamBlock?.(block);
         this.onBlock(block);
         end = text.indexOf("\n\n");
       }
@@ -1139,8 +1146,8 @@ export interface AcceptanceStackOptions {
   clock?: ManualClock;
   /** Gateway compression (default `body`: event streams go out uncompressed). */
   compression?: "body" | "on";
-  /** Stream pseudo-prose instead of the repeating filler (see {@link ProseSource}). */
-  prose?: boolean;
+  /** Stream pseudo-prose ({@link ProseSource}), or a given text, instead of the repeating filler. */
+  prose?: boolean | TextSource;
   /** The operator's switch for transcript deltas in frames (default on). */
   inlineChanges?: boolean;
 }
@@ -1175,7 +1182,7 @@ export class AcceptanceStack {
     this.bridge = new FakeClaudeBridge(
       () => this.clock.now(),
       options.bridge ?? "cadence",
-      options.prose ? new ProseSource() : null,
+      options.prose === true ? new ProseSource() : options.prose || null,
     );
   }
 
@@ -1747,6 +1754,8 @@ export interface StreamingWireInput {
   seconds: number;
   viewer?: ViewerFaults;
   stack?: Partial<AcceptanceStackOptions>;
+  /** Given each block of the measured stream, uncompressed. */
+  onStreamBlock?: (block: string) => void;
 }
 
 /**
@@ -1767,6 +1776,7 @@ export async function runStreamingWire(input: StreamingWireInput): Promise<Strea
     const viewer = await stack.addViewer("wire", { lean: true, gzip: true, ...input.viewer });
     await stack.advance(5_000);
     const before = structuredClone(viewer.counters);
+    viewer.onStreamBlock = input.onStreamBlock ?? null;
     const appliedBefore = viewer.diagnostics().inlineApplied;
     const startedAt = stack.clock.now();
     const ticks = Math.round(input.seconds * 10);

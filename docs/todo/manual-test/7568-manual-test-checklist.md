@@ -291,9 +291,13 @@ Updated 2026-12-23 for ork-1144. Task 1 gained the keep-awake flame's check on
 computers that really go to sleep, under Cross-cutting, and its item count was
 recounted.
 
+Updated 2026-12-27 for ork-1176. Task 1 gained three slow-link checks under
+Transcripts, observation and bandwidth: a phone on mobile data, a second machine
+on its hotspot, and Apple's own WebKit. Agents measured a simulated link only.
+
 ### Tasks
 
-1. **Manual tests and live checks** (413 items): run each check under
+1. **Manual tests and live checks** (416 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -483,8 +487,8 @@ agent can apply it.
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 20 | 1 |
-| Transcripts, observation and bandwidth | 43 | 2 |
-| **Total** | 413 | 14 |
+| Transcripts, observation and bandwidth | 46 | 2 |
+| **Total** | 416 | 14 |
 
 
 ## Outstanding work
@@ -1267,6 +1271,27 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **[5120](../transcripts-and-observation/5120-tmux-transcript-reopen-live-evidence.md) task 1: tmux tab reopen rates and transcript sizes.** On a machine where you use Claude tmux tabs for a few days, read the gateway's metrics for the `claude_tmux_transcript` page reads (each reopen is one bounded page read) and the `tmux-transcript.whole-read` counter, and the file sizes of the tmux sessions' Claude transcripts. Record: in 5120's Current state, reopens per day, the number of tmux transcripts and their median, 90th and 99th percentile and largest size, so task 3 can decide on the poll tail's first pass.
 - [ ] **5340 (retired) task 1: billed real-provider bytes per prompt send and per turn check.** (Background: [live bytes per prompt send and turn check](../../architecture/native-transcripts.md#live-bytes-per-prompt-send-and-turn-check).) Only if you are willing to pay for real turns: on an isolated `dev:test` profile with host Claude credentials, take 1202 task 1's two-commit measurement (`69a3b4ca5` before E9, current `main` after) of the bridge bytes for one prompt send (post-dispatch refresh) and one turn check, with a real long Claude session. Record: in that section, bytes and rows per read on each commit, wire and decoded, beside the loopback-model figures measured on 2026-11-13; or record that you decline and the loopback figures stand.
 - [ ] **5340 (retired) task 3: how often a tool-detail miss happens.** (Background: [live bytes per prompt send and turn check](../../architecture/native-transcripts.md#live-bytes-per-prompt-send-and-turn-check).) During a long multi-session day of real turns (a `dev:test` profile with a small detail cache, or your own use), watch for the tool-detail "no longer available" reload message when expanding an old tool call (the cache holds 4,096 entries or 64 MiB; E9 recovers most misses without a raw read). Record: in that section, how many times the message appeared and in which provider and session length; or record that you prefer a content-free miss counter instead.
+
+##### Slow links on a real phone and between two machines
+
+Setup for the three items below (ork-1176; background:
+[slow links measured again](../../development/remote-bandwidth.md#slow-links-measured-again-2026-12-27)).
+Use a tailnet machine that does not serve production. Nothing here needs a
+provider login or is billed.
+
+1. In a checkout of `main`, start a profile and wait until it is ready:
+   `mise run dev:test --profile slow-phone --fixture --no-agent-credentials --no-host-seed --agent-platforms claude --headless --production-renderer`.
+2. Read `browserUrl` and `dataDir` from `mise run dev:status --profile slow-phone --json`.
+3. In a second terminal at the checkout's root, start the loopback model and leave it running:
+   `DATA_DIR="<dataDir>" bun -e 'import { fakeModelClaudeSettings, startFakeAnthropicModel } from "./e2e/agent-testing/fake-anthropic-model"; const model = await startFakeAnthropicModel(43252); await Bun.write(process.env.DATA_DIR + "/agent-credentials/claude/settings.json", JSON.stringify(fakeModelClaudeSettings(model.origin))); console.log("model ready"); await new Promise(() => {});'`
+4. Publish the profile: `tailscale serve --bg --yes --https=8443 http://127.0.0.1:<port of browserUrl>`.
+5. To sign a device in, run `mise run dev:login --profile slow-phone --json` and open its `loginUrl` on the device with the origin replaced by `https://<node>.<tailnet>.ts.net:8443`. The link works once; mint one per device.
+6. On the machine itself, sign in to `browserUrl`, create a local environment in the fixture project, open a Claude tab and send `[stream:40] hello`. Keep `<browserUrl>/__orkestrator/metrics` open in the same browser: its `commands` and `stream` counters before and after a step give that step's requests and event-stream bytes.
+7. Afterwards: `tailscale serve --yes --https=8443 off` (never `tailscale serve reset`), Ctrl+C the model, then `mise run dev:stop --profile slow-phone` and `mise run dev:reset --profile slow-phone`.
+
+- [ ] **[7568](7568-manual-test-checklist.md#manual-tests-and-live-checks) task 1 (ork-1176): the slow-link steps on a real phone on mobile data.** Turn Wi-Fi off on the phone, keep Tailscale on, close every other client of the profile, and do each step three times with a screen recording running, for the times. (a) Sign in with Safari: from tapping the link to the project's name. (b) Leave the project screen for 40 s. (c) Tap the environment: to the text of its answer. (d) Send `[stream:400] go`: from sending to the first line, whether the text pauses for more than a second, and from the last line on the machine's own window to the last line on the phone. (e) Go to another environment and back: to the text. (f) Lock the phone for a minute during another `[stream:400] go`, then unlock: whether the text catches up without a reload. (g) Close the tab and open the same address again: to the project's name, and from tapping the environment to its text. Repeat (a), (c) and (g) in the iOS app if it is installed. Do (d) once more somewhere with a weak signal or while moving. Record in [remote-bandwidth.md](../../development/remote-bandwidth.md#slow-links-measured-again-2026-12-27): date, commit, phone, iOS version, network (4G or 5G, signal), `tailscale ping` time and whether the path is direct or relayed, each step's times and its counters. Reopen the recommendation on transcripts kept on the device only if (e) takes more than 2 s, or the second half of (g) still does once task 2 of [8400](../transcripts-and-observation/8400-slow-link-follow-ups.md) is done.
+- [ ] **[7568](7568-manual-test-checklist.md#manual-tests-and-live-checks) task 1 (ork-1176): protocol and bytes from a second machine on a mobile hotspot.** Connect a laptop on the same tailnet to the phone's hotspot and open the profile in Chrome with DevTools' Network panel open, its Protocol column shown and "Disable cache" off. Do steps (a) to (e) and (g) of the item above once each, clearing the panel before each. Record in the same section: the protocol of the `invoke` requests (`h2` is expected through Serve; anything else reopens the single-connection recommendation), and per step the number of `invoke` requests, the panel's transferred total, and the longest "Queueing" plus "Stalled" time in the Timing tab.
+- [ ] **[7568](7568-manual-test-checklist.md#manual-tests-and-live-checks) task 1 (ork-1176): what Apple's own WebKit offers and delivers.** Only needed if a longer compression memory for browsers is considered again: it is recommended against, and an agent checked Playwright's Linux WebKit, which is not Apple's. No profile is needed. On the tailnet machine run `bun e2e/agent-testing/stream-window-browsers.ts --serve 34992` and `tailscale serve --bg --yes --https=8443 http://127.0.0.1:34992`, then open `https://<node>.<tailnet>.ts.net:8443/check` in Safari on the phone and wait for "Done". Record in [A longer compression memory](../../development/remote-bandwidth.md#a-longer-compression-memory): iOS version, the "Offers" line, and for each coding `delivered` (600 expected) and `held` (0 expected). Then stop both.
 
 ##### 5380 Route protocol
 

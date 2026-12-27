@@ -37,6 +37,7 @@ export const ROOT_NODE_TEST_FILES: readonly string[] = [
   "e2e/agent-testing/failed-turn-bell-support.test.ts",
   "e2e/agent-testing/fake-anthropic-model.test.ts",
   "e2e/agent-testing/federation-two-profile-support.test.ts",
+  "e2e/agent-testing/gateway-front.test.ts",
   "e2e/agent-testing/idle-observation-container-rebuild.test.ts",
   "e2e/agent-testing/idle-observation-fake-claude.test.ts",
   "e2e/agent-testing/idle-observation-fake-codex.test.ts",

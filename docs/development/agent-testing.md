@@ -3090,6 +3090,41 @@ the profile already holds, and each run adds one, so compare runs with equal
 numbers. Results:
 [remote-bandwidth.md](remote-bandwidth.md#opening-an-environment-2026-12-27).
 
+### A session over a slow link (loopback model)
+
+`e2e/agent-testing/slow-link-live.spec.ts` takes one browser through starting the
+app, idling, opening an environment, an 11 s streamed turn, opening a long chat,
+opening both again and coming back to the page, over a link shaped in the test's
+own relay (`remote-bandwidth-meter.ts`). Per step it records requests, bytes each
+way and how soon the text showed. Every run makes its own environment with one
+finished chat; one long prose chat is shared. The model is loopback, so nothing
+is billed, and no network setting of the host changes.
+
+```bash
+mise run dev:test --profile slow-link --fixture --no-agent-credentials \
+  --no-host-seed --agent-platforms claude --headless --production-renderer
+# In a second terminal, once it is ready (a first start downloads its tools):
+ORKESTRATOR_AGENT_TEST_PROFILE=slow-link ORKESTRATOR_AGENT_TEST_LIVE_SLOW_LINK=1 \
+ORKESTRATOR_AGENT_TEST_RUN_ID=slow-link-1 \
+  mise run test:logged -- --name slow-link -- \
+  bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts \
+  slow-link-live.spec.ts --workers=1
+mise run dev:stop --profile slow-link
+mise run dev:reset --profile slow-link
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `ORKESTRATOR_AGENT_TEST_SLOW_LINK_CELLS` | `fixed,lossy` by default: 400 kbit/s and 150 ms each way, and the same with 100 ms of jitter and 2 % loss. `fixed-h2` and `lossy-h2` add HTTP/2 with TLS; `unshaped` is loopback. A run of one cell takes about three minutes. |
+| `ORKESTRATOR_AGENT_TEST_SLOW_LINK_RUNS` | Visits per cell (3) |
+| `ORKESTRATOR_AGENT_TEST_SLOW_LINK_FROM=turn` | Leaves starting and opening unshaped, for a profile without `--production-renderer`, whose hundreds of modules would take minutes over the link. |
+
+The figures land in `output/agent-testing/<run id>/slow-link.json`: names,
+counts, bytes and times only. To measure an older commit, copy the spec,
+`remote-bandwidth-meter.ts` and `gateway-front.ts` into a checkout of it and add
+the spec to its `playwright.browser.config.ts`. Results:
+[remote-bandwidth.md](remote-bandwidth.md#slow-links-measured-again-2026-12-27).
+
 ### Transcript part coverage on Claude (loopback model)
 
 `e2e/agent-testing/transcript-parts-live.spec.ts` checks that the image,

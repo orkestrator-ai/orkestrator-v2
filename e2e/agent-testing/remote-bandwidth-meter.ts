@@ -29,6 +29,16 @@
  * sending sockets, so a slow link or a client that stops reading
  * backpressures the gateway instead of buffering without limit.
  *
+ * A link may also vary and lose packets (`jitterMs`, `lossRate`), drawn from a
+ * seeded generator so a run can be repeated. The relay carries TCP streams, so
+ * a lost packet is never missing: it arrives late, and holds back what follows
+ * on its own connection while the others carry on, which is what a browser sees
+ * of real loss. Each lost 1,400-byte packet costs one round trip when enough
+ * follows it to show the gap, otherwise a retransmission timeout (at least
+ * 200 ms), doubled for each repeat, and its bytes take link time again. Not
+ * modelled: a sender slowing down after loss, handshakes, or spells without
+ * any signal.
+ *
  * Invokes are also attributed to their command name, read from the request
  * body's `command` field: a backend command name, never its arguments.
  *
@@ -56,6 +66,8 @@ export interface LinkTotals {
   peakQueuedBytes: number;
   /** Queued bytes never delivered because their connection was reset or closed first. */
   droppedBytes: number;
+  /** Packets the link lost and sent again; their second trip is not in `down` or `up`. */
+  lostPackets: number;
 }
 
 export interface LinkShape {
@@ -63,6 +75,10 @@ export interface LinkShape {
   kbps?: number;
   /** One-way delay added to every chunk, in each direction. */
   latencyMs?: number;
+  /** Each chunk's delay varies by up to this much either way, never below 0. */
+  jitterMs?: number;
+  /** Share of packets lost, 0 to below 1. */
+  lossRate?: number;
 }
 
 export interface CountingLink {
@@ -83,8 +99,19 @@ export const MAX_REQUEST_HEAD_BYTES = 16 * 1024;
 const MAX_COMMAND_PEEK_BYTES = 8 * 1024;
 const MAX_CHUNK_LINE_BYTES = 1024;
 const REQUEST_LINE = /^(GET|POST|PUT|DELETE|HEAD|OPTIONS|PATCH) (\S+) HTTP\/1\.[01]$/;
+/** The first byte of a TLS connection, which no HTTP/1.1 request starts with. */
+const TLS_HANDSHAKE = 0x16;
 const HEAD_END = Buffer.from("\r\n\r\n");
 const CRLF = Buffer.from("\r\n");
+
+/** What one packet of a link carries: a mobile path's usual segment. */
+export const PACKET_BYTES = 1_400;
+/** TCP's floor for a retransmission timeout on Linux. */
+const MIN_RETRANSMIT_TIMEOUT_MS = 200;
+/** Packets that must follow a lost one before its sender notices without a timeout. */
+const FAST_RETRANSMIT_PACKETS = 3;
+/** Losses of one packet in a row, so a delay stays finite at any rate. */
+const MAX_REPEATED_LOSSES = 6;
 
 const API_PREFIX = "/__orkestrator/";
 /** Distinct command names kept; any later one is counted as `(other)`. */
@@ -172,6 +199,11 @@ export class RequestStream {
           rest = Buffer.alloc(0);
           break;
         case "head": {
+          // An encrypted connection shows no requests: count it whole, as `other`.
+          if (this.held.byteLength === 0 && rest[0] === TLS_HANDSHAKE) {
+            this.state = "opaque";
+            break;
+          }
           const buffered = this.held.byteLength ? Buffer.concat([this.held, rest]) : rest;
           const end = buffered.indexOf(HEAD_END);
           if (end < 0) {
@@ -312,19 +344,61 @@ export class RequestStream {
   }
 }
 
+/** A repeatable source of numbers in [0, 1) (mulberry32). */
+export function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 0x1_0000_0000;
+  };
+}
+
+/**
+ * How long losses hold back a chunk of `bytes`, and how many packets were sent
+ * again: the packets travel together, so the slowest one decides.
+ */
+export function lossDelay(
+  bytes: number,
+  shape: LinkShape,
+  random: () => number,
+): { delayMs: number; lost: number } {
+  const rate = shape.lossRate ?? 0;
+  if (rate <= 0) return { delayMs: 0, lost: 0 };
+  const roundTripMs = 2 * (shape.latencyMs ?? 0);
+  const timeoutMs = Math.max(MIN_RETRANSMIT_TIMEOUT_MS, roundTripMs + 4 * (shape.jitterMs ?? 0));
+  const packets = Math.max(1, Math.ceil(bytes / PACKET_BYTES));
+  let delayMs = 0;
+  let lost = 0;
+  for (let packet = 0; packet < packets; packet += 1) {
+    let held = 0;
+    for (let repeat = 0; repeat < MAX_REPEATED_LOSSES && random() < rate; repeat += 1) {
+      lost += 1;
+      const noticed = repeat === 0 && packets - 1 - packet >= FAST_RETRANSMIT_PACKETS;
+      held += noticed ? roundTripMs : timeoutMs * 2 ** repeat;
+    }
+    delayMs = Math.max(delayMs, held);
+  }
+  return { delayMs, lost };
+}
+
 /** A queued chunk, or (`chunk` null) the end of stream for `to`. */
 type Pending = {
   from: Socket | null;
   to: Socket;
   chunk: Buffer | null;
   readyAt: number;
+  /** Bytes of lost packets, which take the link's time a second time. */
+  repeatedBytes?: number;
   account?: () => void;
 };
 
 /**
  * One direction of the link: chunks wait for their latency, then leave at
- * the link rate in arrival order. Unshaped, a chunk is written at once. A
- * destination whose `write` returned false gets nothing more until `drain`;
+ * the link rate in the order they are ready, which on a link of fixed delay is
+ * arrival order. A destination's own chunks never overtake each other. Unshaped,
+ * a chunk is written at once. A destination whose `write` returned false gets nothing more until `drain`;
  * the others carry on, each in its own order.
  */
 export class ShapedPipe {
@@ -334,13 +408,17 @@ export class ShapedPipe {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private readonly paused = new Set<Socket>();
   private readonly blocked = new Set<Socket>();
+  /** When each destination's latest chunk is ready, so a later one never overtakes it. */
+  private readonly readyFor = new WeakMap<Socket, number>();
   peakQueuedBytes = 0;
   /** Bytes dropped because their destination closed or was discarded first. */
   droppedBytes = 0;
+  lostPackets = 0;
 
   constructor(
     private shape: LinkShape,
     private readonly now: () => number = Date.now,
+    private readonly random: () => number = seededRandom(1),
   ) {}
 
   reshape(next: LinkShape): void {
@@ -349,7 +427,18 @@ export class ShapedPipe {
   }
 
   private get unshaped(): boolean {
-    return !this.shape.kbps && !this.shape.latencyMs;
+    const { kbps, latencyMs, jitterMs, lossRate } = this.shape;
+    return !kbps && !latencyMs && !jitterMs && !lossRate;
+  }
+
+  /** When a chunk for `to` that is sent now, `heldMs` late, can leave the link. */
+  private readyAt(to: Socket, heldMs = 0): number {
+    const { latencyMs = 0, jitterMs = 0 } = this.shape;
+    const jitter = jitterMs ? (this.random() * 2 - 1) * jitterMs : 0;
+    const at = this.now() + Math.max(0, latencyMs + jitter) + heldMs;
+    const ready = Math.max(at, this.readyFor.get(to) ?? 0);
+    this.readyFor.set(to, ready);
+    return ready;
   }
 
   push(from: Socket, to: Socket, chunk: Buffer, account: () => void): void {
@@ -357,11 +446,14 @@ export class ShapedPipe {
       this.deliver({ from, to, chunk, readyAt: 0, account });
       return;
     }
+    const { delayMs, lost } = lossDelay(chunk.byteLength, this.shape, this.random);
+    this.lostPackets += lost;
     this.queue.push({
       from,
       to,
       chunk,
-      readyAt: this.now() + (this.shape.latencyMs ?? 0),
+      readyAt: this.readyAt(to, delayMs),
+      repeatedBytes: lost * PACKET_BYTES,
       account,
     });
     this.queuedBytes += chunk.byteLength;
@@ -370,7 +462,8 @@ export class ShapedPipe {
       from.pause();
       this.paused.add(from);
     }
-    this.pump();
+    // Not `pump`: on a varying link this chunk can be ready before the one waited for.
+    this.kick();
   }
 
   /** Ends `to` once every chunk queued for it has been delivered. */
@@ -383,9 +476,9 @@ export class ShapedPipe {
       from: null,
       to,
       chunk: null,
-      readyAt: this.now() + (this.shape.latencyMs ?? 0),
+      readyAt: this.readyAt(to),
     });
-    this.pump();
+    this.kick();
   }
 
   /** Forgets `socket`: drops what is queued for it, and stops tracking it as a sender. */
@@ -442,9 +535,15 @@ export class ShapedPipe {
     this.pump();
   }
 
+  /** The chunk that is ready first; of equals, and so within a destination, the oldest. */
   private nextIndex(): number {
-    if (this.blocked.size === 0) return this.queue.length > 0 ? 0 : -1;
-    return this.queue.findIndex((item) => !this.blocked.has(item.to));
+    let first = -1;
+    for (let index = 0; index < this.queue.length; index += 1) {
+      const item = this.queue[index]!;
+      if (this.blocked.has(item.to)) continue;
+      if (first < 0 || item.readyAt < this.queue[first]!.readyAt) first = index;
+    }
+    return first;
   }
 
   private pump(): void {
@@ -458,7 +557,8 @@ export class ShapedPipe {
       // the rate.
       const rate = bytesPerMs(this.shape.kbps);
       const size = head.chunk?.byteLength ?? 0;
-      const deliverAt = Math.max(head.readyAt, this.nextFree) + (rate ? size / rate : 0);
+      const carried = size + (head.repeatedBytes ?? 0);
+      const deliverAt = Math.max(head.readyAt, this.nextFree) + (rate ? carried / rate : 0);
       const wait = deliverAt - this.now();
       if (wait > 0) {
         this.timer = setTimeout(() => {
@@ -493,9 +593,10 @@ export class ShapedPipe {
 export async function startCountingLink(
   gatewayUrl: string,
   initial: LinkShape = {},
+  seed = 1,
 ): Promise<CountingLink> {
   const gateway = new URL(gatewayUrl);
-  const totals: Omit<LinkTotals, "peakQueuedBytes" | "droppedBytes"> = {
+  const totals: Omit<LinkTotals, "peakQueuedBytes" | "droppedBytes" | "lostPackets"> = {
     down: emptyRecord(),
     up: emptyRecord(),
     requests: emptyRecord(),
@@ -510,8 +611,8 @@ export async function startCountingLink(
         : "(other)";
     return (totals.commands[key] ??= { requests: 0, down: 0 });
   };
-  const downstream = new ShapedPipe(initial);
-  const upstream = new ShapedPipe(initial);
+  const downstream = new ShapedPipe(initial, Date.now, seededRandom(seed));
+  const upstream = new ShapedPipe(initial, Date.now, seededRandom(seed + 1));
   const sockets = new Set<Socket>();
 
   // Half-open, so one side's end of stream can wait behind its queued bytes.
@@ -591,6 +692,7 @@ export async function startCountingLink(
       lastStreamDelivery: totals.lastStreamDelivery,
       peakQueuedBytes: Math.max(downstream.peakQueuedBytes, upstream.peakQueuedBytes),
       droppedBytes: downstream.droppedBytes + upstream.droppedBytes,
+      lostPackets: downstream.lostPackets + upstream.lostPackets,
     }),
     shape(next) {
       downstream.reshape(next);
@@ -634,6 +736,7 @@ export function linkDelta(before: LinkTotals, after: LinkTotals) {
     upBytes: up.events + up.invoke + up.websocket + up.other,
     requests,
     connections: after.connections - before.connections,
+    lostPackets: after.lostPackets - before.lostPackets,
   };
 }
 

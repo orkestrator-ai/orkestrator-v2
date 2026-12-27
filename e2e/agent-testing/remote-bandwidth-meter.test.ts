@@ -5,14 +5,17 @@ import net, { type AddressInfo, type Socket } from "node:net";
 import {
   MAX_QUEUED_BYTES,
   MAX_REQUEST_HEAD_BYTES,
+  PACKET_BYTES,
   RequestStream,
   ShapedPipe,
   bytesPerMs,
   categorize,
   commandOf,
   linkDelta,
+  lossDelay,
   numericDelta,
   percentile,
+  seededRandom,
   startCountingLink,
   type CountingLink,
   type LinkCategory,
@@ -261,6 +264,16 @@ describe("request stream", () => {
     expect(stream.feed(Buffer.from("more"))).toEqual([
       { bytes: Buffer.from("more"), category: "other" },
     ]);
+  });
+
+  test("an encrypted connection is passed on at once and never read as requests", () => {
+    const seen: LinkCategory[] = [];
+    const stream = new RequestStream({ onRequest: (category) => seen.push(category) });
+    const hello = Buffer.from([0x16, 0x03, 0x01, 0x02, 0x00]);
+    const later = Buffer.from("GET / HTTP/1.1\r\n\r\n");
+    expect(stream.feed(hello)).toEqual([{ bytes: hello, category: "other" }]);
+    expect(stream.feed(later)).toEqual([{ bytes: later, category: "other" }]);
+    expect(seen).toEqual([]);
   });
 
   test("a partial head is released when the client ends its side", () => {
@@ -563,6 +576,82 @@ describe("shaped pipe", () => {
     pipe.push(fakeSocket().socket, to.socket, Buffer.from("a"), () => undefined);
     pipe.push(fakeSocket().socket, to.socket, Buffer.from("b"), () => undefined);
     expect(Buffer.concat(to.written).toString()).toBe("ab");
+  });
+});
+
+describe("a link that varies and loses packets", () => {
+  /** A random source that plays `values`, then never loses anything. */
+  const draws = (...values: number[]) => {
+    let index = 0;
+    return () => values[index++] ?? 0.99;
+  };
+  const lossy = { latencyMs: 150, jitterMs: 100, lossRate: 0.02 };
+
+  test("the same seed draws the same link", () => {
+    const [first, second, other] = [seededRandom(7), seededRandom(7), seededRandom(8)];
+    const take = (random: () => number) => Array.from({ length: 5 }, random);
+    const drawn = take(first);
+    expect(take(second)).toEqual(drawn);
+    expect(take(other)).not.toEqual(drawn);
+    for (const value of drawn) {
+      expect(value).toBeGreaterThanOrEqual(0);
+      expect(value).toBeLessThan(1);
+    }
+  });
+
+  test("a lost packet costs a round trip when enough follows it, a timeout when not", () => {
+    expect(lossDelay(10 * PACKET_BYTES, lossy, draws(0))).toEqual({ delayMs: 300, lost: 1 });
+    // A lone packet: only the timeout (300 + 4 x 100) shows it was lost, then twice that.
+    expect(lossDelay(200, lossy, draws(0))).toEqual({ delayMs: 700, lost: 1 });
+    expect(lossDelay(200, lossy, draws(0, 0))).toEqual({ delayMs: 2_100, lost: 2 });
+    expect(lossDelay(200, { lossRate: 0.02 }, draws(0))).toEqual({ delayMs: 200, lost: 1 });
+    expect(lossDelay(200, { latencyMs: 150 }, draws(0))).toEqual({ delayMs: 0, lost: 0 });
+  });
+
+  test("loss holds back its own connection, in order, and not the others", async () => {
+    let now = 0;
+    // Draws per chunk: loss first, then jitter only when the link has any.
+    const pipe = new ShapedPipe({ latencyMs: 10, lossRate: 0.5 }, () => now, draws(0));
+    const order: string[] = [];
+    const socket = (name: string) =>
+      Object.assign(new EventEmitter(), {
+        destroyed: false,
+        writable: true,
+        write: (chunk: Buffer) => order.push(`${name}:${chunk.toString()}`) > 0,
+        end: () => order.push(`${name}:end`),
+        pause: () => undefined,
+        resume: () => undefined,
+      }) as unknown as Socket;
+    const [sender, held, free] = [socket("sender"), socket("held"), socket("free")];
+    pipe.push(sender, held, Buffer.from("1"), () => undefined);
+    pipe.push(sender, held, Buffer.from("2"), () => undefined);
+    pipe.end(held);
+    pipe.push(sender, free, Buffer.from("3"), () => undefined);
+    expect(pipe.lostPackets).toBe(1);
+    now = 10;
+    pipe.reshape({ latencyMs: 10, lossRate: 0.5 });
+    expect(order).toEqual(["free:3"]);
+    now = 210;
+    pipe.reshape({ latencyMs: 10, lossRate: 0.5 });
+    expect(order).toEqual(["free:3", "held:1", "held:2", "held:end"]);
+    pipe.stop();
+  });
+
+  test("a varying delay stays inside its bounds and never reorders a connection", () => {
+    let now = 0;
+    const pipe = new ShapedPipe({ latencyMs: 50, jitterMs: 40 }, () => now, seededRandom(3));
+    const arrived: Array<{ at: number; id: number }> = [];
+    const to = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writable: true,
+      write: (chunk: Buffer) => arrived.push({ at: now, id: Number(chunk.toString()) }) > 0,
+    }) as unknown as Socket;
+    for (let id = 0; id < 20; id += 1) pipe.push(to, to, Buffer.from(String(id)), () => undefined);
+    for (now = 0; now <= 90; now += 1) pipe.reshape({ latencyMs: 50, jitterMs: 40 });
+    expect(arrived.map(({ id }) => id)).toEqual(Array.from({ length: 20 }, (_, id) => id));
+    expect(arrived[0]!.at).toBeGreaterThanOrEqual(10);
+    expect(arrived.at(-1)!.at).toBeLessThanOrEqual(90);
+    pipe.stop();
   });
 });
 

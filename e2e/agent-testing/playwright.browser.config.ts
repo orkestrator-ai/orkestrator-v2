@@ -93,6 +93,7 @@ export default defineConfig({
     "claude-revision-tokens-live.spec.ts",
     "agent-tab-requests-live.spec.ts",
     "environment-open-requests-live.spec.ts",
+    "slow-link-live.spec.ts",
     "conditional-reads-live.spec.ts",
     "transcript-read-bytes-live.spec.ts",
     "mcp-apply-live.spec.ts",

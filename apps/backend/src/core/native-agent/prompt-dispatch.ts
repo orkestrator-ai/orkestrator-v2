@@ -129,6 +129,7 @@ import type { ProviderRegistry } from "./provider-registry.js";
 import type { NativeAgentTurnRecovery } from "./turn-recovery.js";
 import type { NativeAgentGoalService } from "./goal-service.js";
 import type { NativeAgentHandoffs } from "./handoffs.js";
+import { planProjectNotes, type ProjectNotesPlan } from "./project-notes-delivery.js";
 import type { NativeAgentSignInResends } from "./sign-in-resend.js";
 import type { EnsuredNativeAgentSession } from "./service.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -2019,6 +2020,20 @@ export class NativeAgentPromptDispatch {
       if (commandContextBlock) {
         input = { ...input, prompt: insertUserCommandContext(input.prompt, commandContextBlock) };
       }
+      // Before the journal, so a replay of this request resends the same text.
+      const notes: ProjectNotesPlan = recovery
+        ? {}
+        : await planProjectNotes(this.host.storage, {
+            input,
+            session,
+            provider,
+            environment: home,
+            command:
+              commandPlan.command !== undefined ||
+              (commandPlan.allowProviderCommands && commandPlan.commandName !== undefined),
+            goalCarrier: goalCarrier !== undefined,
+          });
+      if (notes.prompt !== undefined) input = { ...input, prompt: notes.prompt };
       /*
        * Validate liveness before opening the durable dispatch window, but do not
        * keep the global environments.json mutation lock across provider I/O.
@@ -2255,6 +2270,7 @@ export class NativeAgentPromptDispatch {
                 ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
                 ...(input.userInteraction || input.queuedByPerson ? { userInteraction: true } : {}),
                 ...(outgoing.deliveredId ? { deliveredAgentHandoffId: outgoing.deliveredId } : {}),
+                ...(notes.delivery ? { projectNotes: notes.delivery } : {}),
               };
             } catch (error) {
               settleChangeTurn(
@@ -2305,6 +2321,7 @@ export class NativeAgentPromptDispatch {
                   command: commandPlan.persistedIntent,
                 }),
                 ...(pendingHandoff ? { agentHandoffId: pendingHandoff.id } : {}),
+                ...(notes.delivery ? { projectNotes: notes.delivery } : {}),
               }
             : undefined,
           async (durable) => {

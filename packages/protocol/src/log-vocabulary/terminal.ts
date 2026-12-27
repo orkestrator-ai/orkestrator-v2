@@ -14,6 +14,8 @@ export const TERMINAL_LOG_AREAS = defineLogAreas({
       "pty.exit-listener-failed": "A terminal exit listener threw; the others still run.",
       "pty.exit-notify-failed": "Notifying a terminal's exit failed.",
       "pty.late-exit-listener-failed": "A listener added after a terminal exited threw.",
+      "project-notes.file-failed":
+        "The project's notes could not be written to the file a terminal agent's first prompt names; the launch went on.",
       "setup.pty-reused": "A setup terminal reused its existing PTY.",
       "setup.pty-retired":
         "A setup retry ended the terminal the previous run left open, so the new run gets its own.",

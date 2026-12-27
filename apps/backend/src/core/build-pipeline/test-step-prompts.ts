@@ -7,6 +7,7 @@
  * tests after its fixes reuses the parts that are not a pipeline's own
  * (`review/test-step-prompts.ts`).
  */
+import { projectNotesTicketSection } from "@orkestrator/protocol/project-notes";
 import { requiresChangeTests, type ChangeTestState } from "@orkestrator/protocol/change-tests";
 import { testGapSection } from "@orkestrator/protocol/test-gaps";
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
@@ -215,7 +216,7 @@ export function correctTestListPrompt(input: {
   return [
     `Finish the test list for the change on this branch. ${input.problem}`,
     ticketContext(input.task),
-    input.notes ? `**Project Notes**:\n${input.notes}` : "",
+    projectNotesTicketSection(input.notes),
     `Read the change with \`git diff origin/${input.targetBranch}...HEAD\` and find the tests that cover it. Change no code unless a needed test is missing; then write it and commit it. Do not run tests or other checks. A reason alone does not pass a change to code: when the project has no tests, list a \`command\` that exercises the change, such as its build, and only where there is none either say so in \`noTestsReason\`.${requiresChangeTests(input.state) ? "" : " A suite the project's rules leave out for this change does not count."}`,
     currentListSection(input.state),
     fixHandover(input.targetBranch, TEST_LIST_RULES),
@@ -265,7 +266,7 @@ export function verifyTestedChangePrompt(input: {
   return [
     "Verify the committed branch changes against this ticket:",
     ticketContext(input.task),
-    input.notes ? `**Project Notes**:\n${input.notes}` : "",
+    projectNotesTicketSection(input.notes),
     `Compare against origin/${targetBranch}. This is a quick acceptance review of the diff and the recorded results, and should take minutes. Read the change with git diff origin/${targetBranch}...HEAD, plus the files it touches where you need context, and decide whether the committed change does what the ticket asked: every acceptance criterion and the ticket's intent. You are judging the change, not how the work was carried out. The tests have already run. Do not run a test, a test suite, a type check, lint, a build or a browser check, and do not start a long check. Do not check out, build or test origin/${targetBranch}. Do not edit source files or create commits. If relevant work is uncommitted or the change does not meet an acceptance criterion, report failure. A criterion you could not establish here is not an unmet one.`,
     testResultsSection(input.state, input.packagePath),
     requiresChangeTests(input.state) ? JUDGING_REQUIRED : JUDGING_BEFORE,

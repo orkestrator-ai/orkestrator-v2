@@ -629,6 +629,23 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     ).rows;
   }
 
+  /**
+   * The newest compaction in the history and the turn a staged Undo starts at:
+   * either one changing means earlier text may be gone from the context. One
+   * that has scrolled out of the scanned rows reads as none, which at worst
+   * repeats what a caller sent once.
+   */
+  async contextGeneration(sessionId: string): Promise<string | undefined> {
+    const { rows, revert } = await this.features.visibleHistory(
+      sessionId,
+      OPENCODE2_EVIDENCE_SCAN_LIMIT,
+    );
+    const compaction = rows.findLast(
+      (row) => row.type === "compaction" && (row as { status?: unknown }).status !== "failed",
+    );
+    return `${compaction?.id ?? "none"}:${revert?.messageId ?? "none"}`;
+  }
+
   // ── reads (`reads.ts`) ─────────────────────────────────────────────────────
 
   transcriptSnapshot(...args: Parameters<OpenCode2SessionReads["transcriptSnapshot"]>) {

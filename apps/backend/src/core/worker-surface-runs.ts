@@ -15,6 +15,7 @@ import { isTabTeardownKind, type TabTeardownKind } from "@orkestrator/protocol/t
 import { asNonBlankString, type CommandContext } from "./commands/index.js";
 import type { Environment, NativeAgentProvider } from "./models.js";
 import { isProjectHomeEnvironment } from "./project-home-environment.js";
+import { withShellLaunchNotes } from "./terminal-project-notes.js";
 import { editWorkerTab, openWorkerBrowserTab } from "./worker-tab-actions.js";
 
 /**
@@ -123,7 +124,7 @@ export async function launchWorkerTerminal(
   else if (type !== "claude-tmux") {
     const line = buildTerminalAgentLaunchCommand({
       tabType: type,
-      initialPrompt: prompt,
+      initialPrompt: await withShellLaunchNotes(context.storage, environmentId, prompt),
       model,
       reasoningEffort,
       preventPlanMode: interactionModePreventsPlanMode(

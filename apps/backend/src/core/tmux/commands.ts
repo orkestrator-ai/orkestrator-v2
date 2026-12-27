@@ -515,7 +515,7 @@ export function registerTmuxBackendCommands(
           });
         }
       }
-      await session.submit(prompt);
+      await session.submitWithProjectNotes(context.storage, prompt);
       await context.runtime.tmux.persistEnvironmentActivity(context, envId);
     },
     ASYNC_HANDLER,
@@ -540,7 +540,7 @@ export function registerTmuxBackendCommands(
         }
         const session = requireSession(context, envId, tab);
         if (!stillEligible()) throw new TmuxSubmitHeldByDraftError();
-        await session.submit(prompt, stillEligible);
+        await session.submitWithProjectNotes(context.storage, prompt, stillEligible);
         // Claimed once typed, so a submission refused for focus leaves the
         // next real first prompt free to name the environment.
         if (prompt.trim()) session.claimFirstPromptForNaming();

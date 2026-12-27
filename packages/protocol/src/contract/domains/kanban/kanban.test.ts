@@ -73,6 +73,11 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   get_project_notes: ["projectId", "knownManifestGeneration", "knownResourceRevision"],
   commit_project_notes: ["projectId", "content", "expectedRevision"],
   save_project_notes: ["projectId", "content"],
+  list_project_notes_versions: ["projectId"],
+  get_project_notes_version: ["projectId", "versionId"],
+  restore_project_notes_version: ["projectId", "versionId", "expectedRevision"],
+  dismiss_project_notes_conflict: ["projectId", "versionId"],
+  save_coordinator_project_notes: ["scope", "content", "expectedRevision"],
   get_feature_plans: ["projectId", "knownManifestGeneration", "knownResourceRevision"],
   create_feature_plan: ["projectId"],
   update_feature_plan: ["featureId", "updates"],
@@ -136,7 +141,7 @@ const HANDLER_KEYS: Record<string, readonly string[]> = {
   copy_linear_connection_from_node: ["nodeId"],
 };
 
-/** Checked notes, the Linear board commands and the one-ticket read (PL-3), new in domain version 2. */
+/** Checked notes and their versions, the Linear board commands and the one-ticket read (PL-3), new in domain version 2. */
 const SINCE_2 = new Set([
   "list_feature_agents",
   "convert_feature_stories",
@@ -144,6 +149,11 @@ const SINCE_2 = new Set([
   "get_linear_move",
   "retry_linear_move",
   "commit_project_notes",
+  "list_project_notes_versions",
+  "get_project_notes_version",
+  "restore_project_notes_version",
+  "dismiss_project_notes_conflict",
+  "save_coordinator_project_notes",
   "get_kanban_task",
   "get_linear_teams",
   "get_linear_board_link",
@@ -182,9 +192,9 @@ function argsError(def: AnyCommandDef, raw: unknown): string {
 }
 
 describe("kanban definitions", () => {
-  it("cover the 50 commands once, including the feature planning additions since version 2", () => {
-    expect(ALL).toHaveLength(50);
-    expect(new Set(ALL.map((def) => def.name)).size).toBe(50);
+  it("cover the 55 commands once, including the feature planning additions since version 2", () => {
+    expect(ALL).toHaveLength(55);
+    expect(new Set(ALL.map((def) => def.name)).size).toBe(55);
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(HANDLER_KEYS).sort());
     for (const def of ALL) {
       expect({ name: def.name, since: def.since, domain: def.domain.name }).toEqual({
@@ -204,7 +214,7 @@ describe("kanban definitions", () => {
     }
   });
 
-  it("classify reads as the routing classifier does, workspace access but the in-process merge closure", () => {
+  it("classify reads as the routing classifier does, workspace access but the in-process ones", () => {
     for (const def of ALL) {
       expect({ name: def.name, read: def.read }).toEqual({
         name: def.name,
@@ -212,10 +222,11 @@ describe("kanban definitions", () => {
       });
       expect({ name: def.name, access: def.access }).toEqual({
         name: def.name,
-        // The build pipeline's terminal lifecycle calls it in process only, and
-        // copying another machine's Linear key is a machine credential write.
+        // The build pipeline's terminal lifecycle and the coordinator's notes
+        // tool call theirs in process only, and copying another machine's Linear key is a machine credential write.
         access:
-          def.name === "close_kanban_task_for_merged_pr"
+          def.name === "close_kanban_task_for_merged_pr" ||
+          def.name === "save_coordinator_project_notes"
             ? "internal"
             : def.name === "copy_linear_connection_from_node"
               ? "admin"
@@ -230,6 +241,8 @@ describe("kanban definitions", () => {
     );
     expect(critical).toEqual({
       commit_project_notes: ["expectedRevision"],
+      restore_project_notes_version: ["expectedRevision"],
+      save_coordinator_project_notes: ["expectedRevision"],
       delete_idle_kanban_task: ["projectId"],
       add_kanban_task: ["requestId", "markdown", "sections", "labels", "priority"],
       update_kanban_task: ["markdown", "sections", "labels", "priority", "preserveDoneStatus"],

@@ -141,8 +141,8 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
    * do have to be reconciled against the bridge.
    */
   private readonly codexModes = new Map<string, ProviderExecutionMode>();
-  private readonly coordinatorRules = new CoordinatorInstructionsRecord(
-    async (id) => (await this.observeActivity(id)).contextGeneration,
+  private readonly coordinatorRules = new CoordinatorInstructionsRecord((id) =>
+    this.contextGeneration(id),
   ); // network-bytes 3007
   private readonly interactiveMetadata = new Map<string, HttpBridgeRuntimeMetadata>();
   /** Runtime inventory is optional UI metadata and must not delay transcripts. */
@@ -544,6 +544,10 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   /** The no-touch `/activity` read; see {@link readProviderActivityObservation}. */
   async observeActivity(sessionId: string): Promise<ProviderActivityObservation> {
     return readProviderActivityObservation(this.connection, sessionId, this.fetchImpl);
+  }
+
+  async contextGeneration(sessionId: string): Promise<string | undefined> {
+    return (await this.observeActivity(sessionId)).contextGeneration;
   }
 
   /**

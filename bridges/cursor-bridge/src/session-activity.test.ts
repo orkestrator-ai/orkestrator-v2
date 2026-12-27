@@ -3,6 +3,7 @@ import { createServer, type Server } from "node:http";
 import { changeEvidenceSpool } from "./change-evidence.js";
 import { authToken } from "./config.js";
 import { route } from "./http.js";
+import { noteAgentContextDropped } from "./instructions-delivery.js";
 import { clientSessionKeys, sessions, type SessionState } from "./state.js";
 
 let server: Server;
@@ -90,13 +91,16 @@ describe("POST /sessions/activity", () => {
     // Every answer reports where this process's evidence spool stands, so the
     // backend reads `/change-evidence` only when it moved (2033).
     const changeEvidence = changeEvidenceSpool().position();
+    // Moves when Cursor's context was rewritten, so the backend sends again what
+    // it sends only once.
+    const contextGeneration = expect.any(String);
     expect(body).toEqual({
       version: 1,
       observations: {
-        [idle.id]: { activity: "idle", changeEvidence },
-        [running.id]: { activity: "working", changeEvidence },
+        [idle.id]: { activity: "idle", changeEvidence, contextGeneration },
+        [running.id]: { activity: "working", changeEvidence, contextGeneration },
         // The whole single-route answer travels, including `closing`.
-        [closing.id]: { activity: "idle", closing: true, changeEvidence },
+        [closing.id]: { activity: "idle", closing: true, changeEvidence, contextGeneration },
         nope: { activity: "missing", changeEvidence },
       },
     });
@@ -106,6 +110,15 @@ describe("POST /sessions/activity", () => {
       expect(state.lastAccessed).toBe(0);
       expect(state.agent).toBeFalsy();
     }
+  });
+
+  test("the context generation holds until the context is dropped", async () => {
+    const state = await createSession();
+    const read = async () => (await single(state.id)) as { contextGeneration: string };
+    const { contextGeneration: before } = await read();
+    expect((await read()).contextGeneration).toBe(before);
+    noteAgentContextDropped(state);
+    expect((await read()).contextGeneration).not.toBe(before);
   });
 
   test("refuses requests outside the contract", async () => {

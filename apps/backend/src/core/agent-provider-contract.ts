@@ -1038,6 +1038,12 @@ export interface AgentSessionProvider {
    */
   observeActivity?(sessionId: string): Promise<ProviderActivityObservation>;
   /**
+   * A token that changes whenever what the model was told earlier may have
+   * dropped out of its context: a compaction, an undo, a restarted runtime.
+   * `undefined`, or no such method: the provider gives no such signal.
+   */
+  contextGeneration?(sessionId: string): Promise<string | undefined>;
+  /**
    * Read authoritative activity for several sessions from one provider
    * snapshot. Providers whose upstream API is session-scoped may omit this and
    * let callers fall back to activity()/status() per session.

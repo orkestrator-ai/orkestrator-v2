@@ -1,3 +1,7 @@
+import {
+  contextGenerationToken,
+  newContextGeneration,
+} from "@orkestrator/protocol/context-generation";
 import { changeEvidencePositionField } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 import { changeEvidenceSpool } from "./change-evidence.js";
 import { publicActivity } from "./public.js";
@@ -21,5 +25,14 @@ export function sessionActivityObservation(sessionId: string): JsonObject {
   return {
     ...(state ? publicActivity(state) : { activity: "missing" }),
     ...changeEvidencePositionField(changeEvidenceSpool),
+    // Moves wherever the bridge drops its own instructions marker: a rewind,
+    // its `/compact` and Cursor's automatic compaction.
+    ...(state
+      ? {
+          contextGeneration: contextGenerationToken(
+            (state.contextGeneration ??= newContextGeneration()),
+          ),
+        }
+      : {}),
   };
 }

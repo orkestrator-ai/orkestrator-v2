@@ -86,6 +86,8 @@ export interface ProjectNotesDelivery {
   revision: number;
   /** The provider's context generation when they were sent, when it reports one. */
   contextGeneration?: string;
+  /** Turns since then, counted only while the provider reports no generation. */
+  turns?: number;
   /** An environment session whose first prompt could not carry them (a provider command). */
   owed?: true;
 }
@@ -121,39 +123,33 @@ function headWithin(text: string, maxBytes: number): string {
 export interface ProjectNotesPromptInput {
   content: string;
   revision: number;
-  /** Smaller than the default when the prompt they join leaves less room. */
-  maxBytes?: number;
-  /** How this agent reads the rest: its tool (the default), or a file holding the whole text. */
-  rest?: { file: string } | "none";
-}
-
-/** Whether {@link projectNotesPromptSection} would cut these notes. */
-export function projectNotesExceedPrompt(
-  content: string,
-  maxBytes: number = PROJECT_NOTES_LIMITS.maxPromptBytes,
-): boolean {
-  return encoder.encode(content).byteLength > maxBytes;
 }
 
 /** The notes as a prompt section, or "" for a project without notes. */
 export function projectNotesPromptSection(input: ProjectNotesPromptInput): string {
-  const { content, revision, rest } = input;
+  const { content, revision } = input;
   if (!hasProjectNotes(content)) return "";
-  const head = headWithin(content, input.maxBytes ?? PROJECT_NOTES_LIMITS.maxPromptBytes);
+  const head = headWithin(content, PROJECT_NOTES_LIMITS.maxPromptBytes);
   const cut = head.length < content.length;
-  const readRest =
-    rest === "none"
-      ? "Ask the user if you need the rest."
-      : rest
-        ? `The whole text is in ${rest.file}.`
-        : `Read the rest with ${GET_PROJECT_NOTES_TOOL}, offset ${head.length}.`;
   return (
     `Project notes (revision ${revision}): what the user wrote for every agent on this project. Follow them where they apply. Each line of them starts with "|".\n` +
     `${quoteProjectNotes(head)}\n` +
     (cut
-      ? `Project notes cut: ${head.length} of ${content.length} characters are shown. ${readRest}`
+      ? `Project notes cut: ${head.length} of ${content.length} characters are shown. Read the rest with ${GET_PROJECT_NOTES_TOOL}, offset ${head.length}.`
       : "End of project notes.")
   );
+}
+
+/** The notes beside a ticket, whole, in the prompts of a pipeline or a graph; "" for none. */
+export function projectNotesTicketSection(content: string): string {
+  return hasProjectNotes(content)
+    ? `**Project Notes** (the user's text, each line after a "|"):\n${quoteProjectNotes(content)}`
+    : "";
+}
+
+/** The prompt section for an agent that is given the notes as a file. */
+export function projectNotesFilePrompt(file: string): string {
+  return `Project notes: the user keeps notes for every agent on this project in ${file}. Read that file before you start and follow it where it applies.`;
 }
 
 /** One page of the notes for the read tool, never ending inside a surrogate pair. */

@@ -6,9 +6,11 @@ import { isLaunchableTerminalJobTabType } from "@orkestrator/protocol/terminal-a
 import { isEnvironmentReadyForAgents } from "@orkestrator/protocol/environment-readiness";
 import { PromptRejectedError } from "../agent-provider-contract.js";
 import { tabOperation } from "../public-api/index.js";
+import { writeShellLaunchNotes } from "../terminal-project-notes.js";
 import type { CommandContext } from "./context.js";
 import { asNonBlankString, asOptionalString, asString } from "./helpers.js";
 import type { RegistryDependencies } from "./registry-types.js";
+import { createGitEnvironmentCommandRunner, writeEnvironmentReviewArtifact } from "./review.js";
 
 /** Another launch, or the user, already owns the live process on this tab. */
 export class TerminalLaunchConflictError extends Error {
@@ -167,6 +169,21 @@ export async function launchTerminalJob(
       // this tab. Matching data there does not mean this request delivered.
       if (effect.requireFreshDelivery && created.bootstrapped)
         throw new TerminalLaunchConflictError();
+      if (tabType !== "plain") {
+        await writeShellLaunchNotes(context.storage, environmentId, async (path, contents) => {
+          const release = context.runtime.environments.fence.beginMutation(environmentId);
+          try {
+            await writeEnvironmentReviewArtifact(
+              environment,
+              createGitEnvironmentCommandRunner(environment, context.runtime.environments.fence),
+              path,
+              contents,
+            );
+          } finally {
+            release();
+          }
+        });
+      }
       await effect.beforeEffect?.();
       const bootstrap = await invoke<{
         bootstrapped: boolean;

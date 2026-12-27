@@ -413,8 +413,8 @@ the shipped gzip, read with `fetch` and with `EventSource`:
 | WebKit 27.2, Playwright's Linux build | gzip, brotli | gzip only | not tested |
 
 The table lists what each engine offers, and every offered coding delivered every
-frame. (Firefox and WebKit ran before the script told a broken connection from a
-held frame; neither run had any.) A window opened over plain HTTP on a tailnet
+frame. (WebKit ran before the script told a broken connection from a held frame;
+its run had neither.) A window opened over plain HTTP on a tailnet
 address could use neither brotli nor zstd. Playwright's WebKit is not Apple's;
 what an iPhone offers is on the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 

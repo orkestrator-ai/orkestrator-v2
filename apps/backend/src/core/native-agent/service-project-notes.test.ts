@@ -14,6 +14,7 @@ import {
   coordinatorRuntimeId,
   stripCoordinatorContext,
 } from "@orkestrator/protocol/coordinator";
+import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import { createProject, StorageService } from "../storage/service.js";
@@ -74,14 +75,17 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
   } as never);
 
   let sessions = 0;
-  let generation: string | undefined = "g1";
+  let generation: string | Error | undefined = "g1";
   let refuse: Error | null = null;
   const sent: string[] = [];
   const provider = {
     agent: "claude",
     createSession: async () => `provider-session-${++sessions}`,
     registerSession: () => undefined,
-    contextGeneration: async () => generation,
+    contextGeneration: async () => {
+      if (generation instanceof Error) throw generation;
+      return generation;
+    },
     commandCatalogue: async () => ({
       enhanced: true,
       status: "ready",
@@ -147,7 +151,26 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
     coordinator: (text: string, id = "main") => send(coordinatorIdentity(id), text),
     worker: (text: string, extra: Record<string, unknown> = {}) =>
       send({ environmentId: "env-1", logicalSessionKey: "env-env-1:tab-1", ...extra }, text),
-    setGeneration: (value: string | undefined) => {
+    /** The first turn of a worker launched with a file, as the launch reconciler sends it. */
+    startWithFile: async (text: string, file: string) => {
+      await service["dispatchPromptInternal"](
+        {
+          agent: "claude",
+          environmentId: "env-1",
+          logicalSessionKey: "env-env-1:tab-1",
+          requestId: `request-${++turn}`,
+          prompt: text,
+        },
+        async () => ({
+          dispatch: true,
+          prompt: buildInitialPromptWithAttachmentReferences(text, [
+            { name: path.basename(file), path: file },
+          ]),
+        }),
+      );
+      return sent.at(-1)!;
+    },
+    setGeneration: (value: string | Error | undefined) => {
       generation = value;
     },
     setRefusal: (error: Error | null) => {
@@ -221,6 +244,45 @@ describe("a coordinator", () => {
     ]);
   });
 
+  test("a generation first reported after the first turn repeats nothing", async () => {
+    const { save, coordinator, setGeneration } = await fixture();
+    save("Keep it short.");
+    // Codex reports none until its first turn has made the thread.
+    setGeneration(undefined);
+    expect(await coordinator("One")).toContain(HEADING);
+    setGeneration("g1");
+    expect(await coordinator("Two")).not.toContain(HEADING);
+    expect(await coordinator("Three")).not.toContain(HEADING);
+    setGeneration("g2");
+    expect(await coordinator("Four")).toContain(HEADING);
+  });
+
+  test("a generation that goes away and comes back different repeats them once", async () => {
+    const { save, coordinator, setGeneration } = await fixture();
+    save("Keep it short.");
+    await coordinator("One");
+    const carried: boolean[] = [];
+    for (const generation of [undefined, "g2", "g2", undefined, "g2"]) {
+      setGeneration(generation);
+      carried.push((await coordinator("Next")).includes(HEADING));
+    }
+    expect(carried).toEqual([false, true, false, false, false]);
+  });
+
+  test("a generation that cannot be read repeats nothing and hides no compaction", async () => {
+    const { save, coordinator, setGeneration } = await fixture();
+    save("Keep it short.");
+    await coordinator("One");
+    setGeneration(new Error("unavailable"));
+    expect(await coordinator("Two")).not.toContain(HEADING);
+    setGeneration("g1");
+    expect(await coordinator("Three")).not.toContain(HEADING);
+    setGeneration(new Error("unavailable"));
+    expect(await coordinator("Four")).not.toContain(HEADING);
+    setGeneration("g2");
+    expect(await coordinator("Five")).toContain(HEADING);
+  });
+
   test("a turn that was refused does not count as having delivered them", async () => {
     const { save, coordinator, setRefusal } = await fixture();
     save("Keep it short.");
@@ -260,6 +322,16 @@ describe("an agent in an environment", () => {
     expect(first).toContain("| Run the linter.");
     expect(stripSystemInstructions(first)).toBe("Fix the bug");
     save("Run the linter twice.");
+    expect(await worker("And this one")).toBe("And this one");
+  });
+
+  test("gets them beside the files it was launched with, and only then", async () => {
+    const { save, startWithFile, worker } = await fixture({});
+    save("Run the linter.");
+    const first = await startWithFile("Fix the bug", "/workspace/.orkestrator/spec.md");
+    expect(first).toContain("/workspace/.orkestrator/spec.md");
+    expect(first.split("| Run the linter.")).toHaveLength(2);
+    expect(stripSystemInstructions(first)).toStartWith("Fix the bug");
     expect(await worker("And this one")).toBe("And this one");
   });
 

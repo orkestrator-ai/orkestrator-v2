@@ -37,19 +37,51 @@ import type {
 export const NOTES_REFRESH_TURNS = 20;
 
 export interface ProjectNotesPlan {
-  /** The prompt with the notes in it; absent when this turn carries none. */
-  prompt?: string;
+  /**
+   * Puts the notes into the turn's prompt; absent when this turn carries none.
+   * A function, because an environment's startup prompt is replaced once its
+   * files are staged, after this was decided.
+   */
+  place?: (prompt: string) => string;
   /** What to journal once the turn is dispatched. */
   delivery?: ProjectNotesDelivery;
 }
 
 type NotesStorage = { kanban: Pick<StorageService["kanban"], "getProjectNotes"> };
 
+/** `undefined`: the provider reports none. `null`: it could not be asked just now. */
 async function contextGeneration(
   provider: Pick<NativeAgentRuntimeProvider, "contextGeneration">,
   sessionId: string,
-): Promise<string | undefined> {
-  return provider.contextGeneration?.(sessionId).catch(() => undefined);
+): Promise<string | undefined | null> {
+  return provider.contextGeneration?.(sessionId).catch(() => null);
+}
+
+/**
+ * What to journal for a coordinator that already holds this revision, or
+ * `undefined` when its context was rewritten and it needs the notes again.
+ */
+function stillHeld(
+  held: ProjectNotesDelivery,
+  generation: string | undefined | null,
+): ProjectNotesPlan | undefined {
+  // A failed read says nothing about the context: the next turn asks again.
+  if (generation === null) return {};
+  if (generation === undefined) {
+    // No compaction signal (Grok), or none while no thread is attached (Codex
+    // after an idle detach). The generation it had stays: the next one shows
+    // whether the context was replaced.
+    const turns = (held.turns ?? 0) + 1;
+    return turns < NOTES_REFRESH_TURNS ? { delivery: { ...held, turns } } : undefined;
+  }
+  if (held.contextGeneration !== undefined && held.contextGeneration !== generation) {
+    return undefined;
+  }
+  if (held.contextGeneration === generation && !held.turns) return {};
+  // The first generation reported since the notes went out (Codex has none
+  // before its first turn made the thread) is what later ones are compared with.
+  const { turns: _turns, ...rest } = held;
+  return { delivery: { ...rest, contextGeneration: generation } };
 }
 
 async function planForCoordinator(
@@ -59,8 +91,7 @@ async function planForCoordinator(
   session: Pick<PersistedNativeAgentSession, "providerSessionId" | "projectNotes">,
   prompt: string,
 ): Promise<ProjectNotesPlan> {
-  const end = prompt.indexOf(COORDINATOR_CONTEXT_CLOSE_TAG);
-  if (end < 0) return {};
+  if (!prompt.includes(COORDINATOR_CONTEXT_CLOSE_TAG)) return {};
   const notes = await storage.kanban.getProjectNotes(projectId);
   const revision = notes.revision ?? 0;
   const { providerSessionId } = session;
@@ -68,13 +99,15 @@ async function planForCoordinator(
     session.projectNotes?.providerSessionId === providerSessionId
       ? session.projectNotes
       : undefined;
-  const insert = (section: string) =>
-    `${prompt.slice(0, end).trimEnd()}\n\n${section}\n${prompt.slice(end)}`;
+  const insert = (section: string) => (text: string) => {
+    const at = text.indexOf(COORDINATOR_CONTEXT_CLOSE_TAG);
+    return `${text.slice(0, at).trimEnd()}\n\n${section}\n${text.slice(at)}`;
+  };
 
   if (!hasProjectNotes(notes.content)) {
     if (!held || held.revision === revision) return {};
     return {
-      prompt: insert(
+      place: insert(
         `The user removed the project notes (revision ${revision}). The ones you were given no longer apply.`,
       ),
       delivery: { providerSessionId, revision },
@@ -83,17 +116,14 @@ async function planForCoordinator(
 
   // Read before the send, so a compaction during this turn moves past it.
   const generation = await contextGeneration(provider, providerSessionId);
-  if (held?.revision === revision && held.contextGeneration === generation) {
-    if (generation !== undefined) return {};
-    const turns = (held.turns ?? 0) + 1;
-    if (turns < NOTES_REFRESH_TURNS) return { delivery: { ...held, turns } };
-  }
+  const plan = held?.revision === revision ? stillHeld(held, generation) : undefined;
+  if (plan) return plan;
   return {
-    prompt: insert(projectNotesPromptSection({ content: notes.content, revision })),
+    place: insert(projectNotesPromptSection({ content: notes.content, revision })),
     delivery: {
       providerSessionId,
       revision,
-      ...(generation === undefined ? {} : { contextGeneration: generation }),
+      ...(typeof generation === "string" ? { contextGeneration: generation } : {}),
     },
   };
 }
@@ -111,7 +141,6 @@ async function planForWorker(
   storage: NotesStorage,
   projectId: string,
   session: PersistedNativeAgentSession,
-  prompt: string,
   options: { command: boolean; goalCarrier: boolean },
 ): Promise<ProjectNotesPlan> {
   const { projectNotes: held, providerSessionId } = session;
@@ -129,7 +158,8 @@ async function planForWorker(
   );
   return {
     // A goal's carrier must stay the end of its prompt.
-    prompt: options.goalCarrier ? `${frame}\n\n${prompt}` : `${prompt}\n\n${frame}`.trimStart(),
+    place: (prompt) =>
+      options.goalCarrier ? `${frame}\n\n${prompt}` : `${prompt}\n\n${frame}`.trimStart(),
     delivery: { providerSessionId, revision },
   };
 }
@@ -163,5 +193,5 @@ export async function planProjectNotes(
   ) {
     return {};
   }
-  return planForWorker(storage, environment.projectId, session, input.prompt, turn);
+  return planForWorker(storage, environment.projectId, session, turn);
 }

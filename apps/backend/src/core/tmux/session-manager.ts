@@ -330,12 +330,14 @@ export class TmuxSession {
     text: string,
     stillEligible?: () => boolean,
   ): Promise<void> {
-    const carries = this.projectNotesDue && !!text.trim() && !text.trimStart().startsWith("/");
-    await this.submit(
-      carries ? await withPastedNotes(storage, this.environmentId, text) : text,
-      stillEligible,
-    );
-    if (carries) this.projectNotesDue = false;
+    // One lock over the question, the read and the send: a prompt sent
+    // meanwhile waits its turn and finds the notes delivered.
+    await this.inputMutex.runExclusive(async () => {
+      const carries = this.projectNotesDue && !!text.trim() && !text.trimStart().startsWith("/");
+      const prompt = carries ? await withPastedNotes(storage, this.environmentId, text) : text;
+      await this.submitTurnUnlocked(prompt, stillEligible);
+      if (carries) this.projectNotesDue = false;
+    });
   }
 
   /**
@@ -683,7 +685,7 @@ export class TmuxSession {
   ): Promise<void> {
     if (launchedNew) await this.sleep(800);
     await this.waitForTuiInputReady();
-    // submit() refuses once this object is retired, so a session replaced
+    // Sending refuses once this object is retired, so a session replaced
     // while Claude was starting never receives the old opening prompt.
     await this.submitWithProjectNotes(storage, prompt);
     // Hooks fire asynchronously; set busy immediately so status() is accurate before the hook lands.
@@ -1485,16 +1487,18 @@ export class TmuxSession {
    * false throws {@link TmuxSubmitHeldByDraftError} with the pane untouched.
    */
   async submit(text: string, stillEligible?: () => boolean): Promise<void> {
-    await this.inputMutex.runExclusive(async () => {
-      if (stillEligible?.() === false) throw new TmuxSubmitHeldByDraftError();
-      await this.submitUnlocked(text, stillEligible);
-      if (text.trim()) {
-        // Hooks arrive asynchronously. Mark a submitted user turn busy before
-        // releasing the input lock so a queued mode switch cannot run in the
-        // gap between Enter and the UserPromptSubmit hook.
-        this.setBusyState(true);
-      }
-    });
+    await this.inputMutex.runExclusive(() => this.submitTurnUnlocked(text, stillEligible));
+  }
+
+  private async submitTurnUnlocked(text: string, stillEligible?: () => boolean): Promise<void> {
+    if (stillEligible?.() === false) throw new TmuxSubmitHeldByDraftError();
+    await this.submitUnlocked(text, stillEligible);
+    if (text.trim()) {
+      // Hooks arrive asynchronously. Mark a submitted user turn busy before
+      // releasing the input lock so a queued mode switch cannot run in the
+      // gap between Enter and the UserPromptSubmit hook.
+      this.setBusyState(true);
+    }
   }
 
   async switchModel(model: string): Promise<void> {

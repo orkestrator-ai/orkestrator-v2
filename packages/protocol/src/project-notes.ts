@@ -15,14 +15,15 @@ export const PROJECT_NOTES_LIMITS = {
   maxVersions: 20,
   /** Undecided versions kept beside those; an older one then counts as an ordinary version. */
   maxUndecidedVersions: 20,
-  /** Characters all of one project's earlier versions may hold; the newest one always stays. */
-  maxVersionChars: 16 * 1024 * 1024,
   /** Characters one `get_project_notes` tool answer returns. */
   maxToolChars: 48_000,
   /** Characters the coordinator may save in one call. */
   maxCoordinatorChars: 500_000,
-  /** Characters sent between machines; longer notes stay where they were saved. */
-  maxSyncChars: 8 * 1024 * 1024,
+  /**
+   * Characters one text may have: what a save accepts and what is sent between
+   * machines. Longer notes, saved before there was a limit, stay where they are.
+   */
+  maxChars: 8 * 1024 * 1024,
 } as const;
 
 export const GET_PROJECT_NOTES_TOOL = "get_project_notes";
@@ -84,7 +85,7 @@ export interface ProjectNotesHistory {
 export interface ProjectNotesDelivery {
   providerSessionId: string;
   revision: number;
-  /** The provider's context generation when they were sent, when it reports one. */
+  /** The provider's context generation when they were sent, or the first it reported after. */
   contextGeneration?: string;
   /** Turns since then, counted only while the provider reports no generation. */
   turns?: number;

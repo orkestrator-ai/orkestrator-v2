@@ -184,7 +184,7 @@ export function registerProjectNotesCommands(register: CommandRegistrar): void {
 
   register(applyProjectNotesSyncCommand, async (args, context) => {
     attachedController(args, context);
-    if (args.content.length > PROJECT_NOTES_LIMITS.maxSyncChars) {
+    if (args.content.length > PROJECT_NOTES_LIMITS.maxChars) {
       throw new Error("The notes are too long to send between machines.");
     }
     const { conflict } = context.storage.kanban.projectNotes.applyShared(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { ProjectNotesHistory } from "@orkestrator/protocol/project-notes";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,7 @@ import { formatTranscriptTimestamp } from "@/lib/format-transcript-timestamp";
 import { createLogger, formatLogError } from "@/lib/logger";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
-import { useKanbanStore } from "@/stores/kanbanStore";
+import { kanbanStore, useKanbanStore } from "@/stores/kanbanStore";
 
 const log = createLogger("web.kanban");
 
@@ -89,27 +89,44 @@ export function ProjectNotesHistoryDialog({
   const notes = useKanbanStore((s) => s.notes);
   const revision = useKanbanStore((s) => s.notesRevision);
   const undecided = useKanbanStore((s) => s.notesUndecided);
-  const loadNotes = useKanbanStore((s) => s.loadNotes);
   const [history, setHistory] = useState<ProjectNotesHistory | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [text, setText] = useState<{ id: string; content: string } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  // What the last action said. A list or a version read after it does not
+  // take it away: it stays until the user picks a version or acts again.
+  const [notice, setNotice] = useState<string | null>(null);
+  // The version that could not be read, and how often it was asked for again.
+  const [unread, setUnread] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   // It stays mounted while closed; each opening starts on what waits for a choice.
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
       setPicked(null);
-      setError(null);
+      setListError(null);
+      setNotice(null);
+      setUnread(null);
     }
   }
+  const pick = (id: string) => {
+    setPicked(id);
+    setNotice(null);
+    setUnread(null);
+  };
 
-  const fail = useCallback(
-    (action: string, message: string, cause: unknown) => {
-      log.warn("notes.history-failed", { projectId, action, error: formatLogError(cause) });
-      setError(message);
-    },
+  const logFailure = useCallback(
+    (action: string, cause: unknown) =>
+      log.warn("notes.history-failed", { projectId, action, error: formatLogError(cause) }),
     [projectId],
   );
 
@@ -122,13 +139,14 @@ export function ProjectNotesHistoryDialog({
         const next = await api.listProjectNotesVersions(projectId);
         if (!live) return;
         setHistory(next);
-        setError(null);
+        setListError(null);
       } catch (cause) {
         if (!live) return;
         if (incompatibility(cause, "list_project_notes_versions")?.code === "unknown-command") {
-          setError("This machine runs an older Orkestrator, which keeps no earlier versions.");
+          setListError("This machine runs an older Orkestrator, which keeps no earlier versions.");
         } else {
-          fail("list", "Could not load the earlier versions. Close this and try again.", cause);
+          logFailure("list", cause);
+          setListError("Could not load the earlier versions. Close this and try again.");
         }
       }
     };
@@ -136,7 +154,7 @@ export function ProjectNotesHistoryDialog({
     return () => {
       live = false;
     };
-  }, [api, fail, open, projectId, revision, undecided]);
+  }, [api, logFailure, open, projectId, revision, undecided]);
 
   // What waits for a choice comes first, and is what the dialog opens on.
   const all = history?.versions ?? [];
@@ -157,26 +175,37 @@ export function ProjectNotesHistoryDialog({
         const version = await api.getProjectNotesVersion(projectId, selectedId);
         if (live) setText({ id: version.id, content: version.content });
       } catch (cause) {
-        if (live) fail("read", "Could not load this version.", cause);
+        if (!live) return;
+        logFailure("read", cause);
+        setUnread(selectedId);
       }
     };
     void load();
     return () => {
       live = false;
     };
-  }, [api, fail, open, projectId, selectedId]);
+  }, [api, attempt, logFailure, open, projectId, selectedId]);
 
   const act = async (action: string, run: () => Promise<string | null>) => {
     setBusy(true);
+    setNotice(null);
     try {
       const problem = await run();
-      setError(problem);
-      if (!problem) setPicked(CURRENT);
-      await loadNotes(projectId);
+      if (mounted.current) {
+        setNotice(problem);
+        if (!problem) setPicked(CURRENT);
+      }
+      // The store holds one project's notes. After a switch they are another
+      // project's, and loading these would take that editor away.
+      const store = scope.store(kanbanStore).getState();
+      if (store.currentNotesProjectId === projectId) await store.loadNotes(projectId);
     } catch (cause) {
-      fail(action, "This did not work. The notes were not changed; try again.", cause);
+      logFailure(action, cause);
+      if (mounted.current) {
+        setNotice("This did not work. The notes were not changed; try again.");
+      }
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   };
   const restore = (versionId: string) =>
@@ -208,12 +237,15 @@ export function ProjectNotesHistoryDialog({
             Restoring a version makes it the current notes. The notes it replaces are kept here.
           </DialogDescription>
         </DialogHeader>
-        {error && (
-          <p role="alert" className="text-sm text-failure">
-            {error}
-          </p>
+        {[listError, notice].map(
+          (message) =>
+            message && (
+              <p key={message} role="alert" className="text-sm text-failure">
+                {message}
+              </p>
+            ),
         )}
-        {!history && !error && (
+        {!history && !listError && (
           <div role="status" aria-label="Loading earlier versions" className="flex gap-4">
             <Skeleton className="h-64 w-52" />
             <Skeleton className="h-64 flex-1" />
@@ -226,7 +258,7 @@ export function ProjectNotesHistoryDialog({
                 entry={history.current}
                 label="Current notes"
                 selected={!selected}
-                onSelect={() => setPicked(CURRENT)}
+                onSelect={() => pick(CURRENT)}
               />
               {versions.map((version) => (
                 <EntryButton
@@ -234,14 +266,30 @@ export function ProjectNotesHistoryDialog({
                   entry={version}
                   label={formatTranscriptTimestamp(version.savedAt)}
                   selected={version.id === selectedId}
-                  onSelect={() => setPicked(version.id)}
+                  onSelect={() => pick(version.id)}
                 />
               ))}
               {versions.length === 0 && (
                 <p className="px-3 py-2 text-sm text-muted-foreground">No earlier versions yet.</p>
               )}
             </div>
-            {shown === null ? (
+            {shown === null && unread === selectedId ? (
+              <div className="flex min-h-64 flex-1 flex-col items-center justify-center gap-3 rounded-md border border-border bg-muted/40 p-3">
+                <p role="alert" className="text-sm text-failure">
+                  Could not load this version.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setUnread(null);
+                    setAttempt((count) => count + 1);
+                  }}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : shown === null ? (
               <Skeleton className="min-h-64 flex-1" />
             ) : (
               <pre

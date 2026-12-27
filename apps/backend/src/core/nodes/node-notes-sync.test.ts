@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { AnyCommandDef } from "@orkestrator/protocol/contract/command";
 import { UnknownCommandError } from "@orkestrator/protocol/contract/errors";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
+import { PROJECT_NOTES_LIMITS } from "@orkestrator/protocol/project-notes";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 
 import type { CommandContext, CommandHandler } from "../commands/context.js";
@@ -207,7 +208,17 @@ describe("project notes sync", () => {
     command.kanban.projectNotes.restore(projectId, versions(command, projectId)[0]!.id, 1);
     await syncAll();
     expect(await text(leaf.storage, leaf.projectId)).toBe("laptop notes");
-    expect(versions(command, projectId).some((version) => version.conflict)).toBe(false);
+    // Settled on both machines, also once the notes move on.
+    save(command, projectId, "later notes");
+    await syncAll();
+    expect(await text(leaf.storage, leaf.projectId)).toBe("later notes");
+    for (const [storage, id] of [
+      [command, projectId],
+      [leaf.storage, leaf.projectId],
+    ] as const) {
+      expect(versions(storage, id).some((version) => version.conflict)).toBe(false);
+      expect(await storage.kanban.getProjectNotes(id)).not.toHaveProperty("undecided");
+    }
   });
 
   test("a lost answer costs neither text and asks for no choice", async () => {
@@ -224,6 +235,74 @@ describe("project notes sync", () => {
     expect(await text(command, projectId)).toBe("three");
     expect(versions(command, projectId).some((version) => version.conflict)).toBe(false);
   });
+
+  test("a text restored on the leaf after a lost answer is offered, not overwritten", async () => {
+    const { command, projectId, leaf, syncAll } = await fleet();
+    save(command, projectId, "one");
+    await syncAll();
+    save(command, projectId, "two");
+    leaf.loseAnswerTo = "apply_project_notes_sync";
+    await syncAll();
+    const [earlier] = versions(leaf.storage, leaf.projectId);
+    expect(earlier).toMatchObject({ content: "one" });
+    leaf.storage.kanban.projectNotes.restore(leaf.projectId, earlier!.id, 2);
+    await syncAll();
+    for (const [storage, id] of [
+      [command, projectId],
+      [leaf.storage, leaf.projectId],
+    ] as const) {
+      expect(await storage.kanban.getProjectNotes(id)).toMatchObject({
+        content: "two",
+        undecided: 1,
+      });
+      expect(versions(storage, id).filter((version) => version.conflict)).toMatchObject([
+        { content: "one" },
+      ]);
+    }
+  });
+
+  test("an edit here after a lost answer follows without a choice", async () => {
+    const { command, projectId, leaf, syncAll } = await fleet();
+    save(command, projectId, "one");
+    await syncAll();
+    save(command, projectId, "two");
+    leaf.loseAnswerTo = "apply_project_notes_sync";
+    await syncAll();
+    save(command, projectId, "three");
+    await syncAll();
+    expect(await text(leaf.storage, leaf.projectId)).toBe("three");
+    expect(versions(command, projectId).some((version) => version.conflict)).toBe(false);
+    expect(versions(leaf.storage, leaf.projectId).some((version) => version.conflict)).toBe(false);
+  });
+
+  test.each(["here", "on the leaf"])(
+    "a text over the limit %s is not sent until it is shortened",
+    async (where) => {
+      const { command, projectId, leaf, syncAll } = await fleet();
+      save(command, projectId, "shared");
+      await syncAll();
+      const [long, longId, short, shortId] =
+        where === "here"
+          ? ([command, projectId, leaf.storage, leaf.projectId] as const)
+          : ([leaf.storage, leaf.projectId, command, projectId] as const);
+      // Written before saves had a limit; a save refuses it now.
+      const content = "x".repeat(PROJECT_NOTES_LIMITS.maxChars + 1);
+      long.kanban.projectNotes.applyShared(
+        longId,
+        { content },
+        { expectedRevision: 1, conflict: false },
+      );
+      leaf.received.length = 0;
+      await syncAll();
+      expect(leaf.received).toEqual(["get_project_notes_sync"]);
+      expect((await text(long, longId)).length).toBe(content.length);
+      expect(await text(short, shortId)).toBe("shared");
+      expect(versions(short, shortId)).toEqual([]);
+      save(long, longId, "short again");
+      await syncAll();
+      expect(await text(short, shortId)).toBe("short again");
+    },
+  );
 
   test("an edit made on the leaf while its new text is on the way is not overwritten", async () => {
     const { command, projectId, leaf, syncAll } = await fleet();

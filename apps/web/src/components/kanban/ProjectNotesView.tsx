@@ -4,6 +4,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { History, Info } from "lucide-react";
 import { LazyDialogSlot } from "@/components/LazyDialogSlot";
 import { lazyWithPreload } from "@/components/lazy-with-preload";
+import { PROJECT_NOTES_LIMITS } from "@orkestrator/protocol/project-notes";
 import { useKanbanStore } from "@/stores/kanbanStore";
 import { useProjectStore } from "@/stores";
 import { useDurableComposeDraft } from "@/hooks/useDurableComposeDraft";
@@ -60,6 +61,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   const base = typeof local === "string" ? -1 : (local?.base ?? revision);
   const isDirty = notesReady && draft !== notes;
   const conflict = isDirty && base !== revision;
+  const tooLong = notesReady && draft.length > PROJECT_NOTES_LIMITS.maxChars;
   // A loaded snapshot whose text equals the retained draft confirms it (a
   // refresh after a lost acknowledgement, or a restored legacy draft): the
   // draft's base becomes that revision and the unconfirmed alert goes.
@@ -158,7 +160,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
             <History className="h-3.5 w-3.5" aria-hidden="true" />
             History
           </Button>
-          <Button size="sm" onClick={handleSaveNow} disabled={!isDirty || conflict}>
+          <Button size="sm" onClick={handleSaveNow} disabled={!isDirty || conflict || tooLong}>
             Save
           </Button>
         </div>
@@ -201,6 +203,15 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
         </div>
       )}
 
+      {tooLong && (
+        <div role="alert" className="border-b border-border bg-muted/40 px-6 py-2.5 text-sm">
+          {isDirty
+            ? "This draft is too long to save."
+            : "These notes are too long to share, so each connected machine keeps its own copy."}{" "}
+          Notes can have at most {PROJECT_NOTES_LIMITS.maxChars.toLocaleString("en")} characters,
+          and these have {draft.length.toLocaleString("en")}. Shorten them and save.
+        </div>
+      )}
       {failure === projectId && (
         <div role="alert" className="px-6 py-2 text-sm">
           Save unconfirmed. Your draft is retained.{" "}

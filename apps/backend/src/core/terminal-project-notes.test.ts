@@ -1,14 +1,19 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
+import { buildTerminalAgentLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
 import { createCommandRegistry } from "./commands/registry.js";
 import type { CommandContext } from "./commands/index.js";
 import { EnvironmentMutationFence } from "./environments/index.js";
 import { runCommand } from "./shell.js";
 import { StorageService } from "./storage/service.js";
-import { PROJECT_NOTES_FILE, withShellLaunchNotes } from "./terminal-project-notes.js";
+import {
+  PROJECT_NOTES_FILE,
+  stageShellLaunchNotes,
+  withShellLaunchNotes,
+} from "./terminal-project-notes.js";
 import { TmuxBackend } from "./tmux/backend.js";
 import { TmuxSession } from "./tmux/session-manager.js";
 
@@ -68,61 +73,116 @@ describe("an agent a shell command starts", () => {
     expect(await withShellLaunchNotes(storage, "env-1", "")).toBe("");
   });
 
+  const line = (tabType: "claude" | "codex" | "opencode" | "pi", initialPrompt: string) =>
+    `${buildTerminalAgentLaunchCommand({ tabType, initialPrompt })}\n`;
+  /** The launch line as a caller builds it, before the workspace may be ready. */
+  const built = async (tabType: Parameters<typeof line>[0], prompt = 'Fix "it"') =>
+    line(tabType, await withShellLaunchNotes(storage, "env-1", prompt));
+  const notesFile = () =>
+    readFile(path.join(worktree, PROJECT_NOTES_FILE), "utf8").catch(() => undefined);
+
   function launcher() {
     const registry = createCommandRegistry();
     let notesAtBootstrap: string | undefined;
+    let ran: string | undefined;
     registry.set("create_local_terminal_session", async () => ({
       sessionId: "session-1",
       created: true,
-      bootstrapped: false,
+      bootstrapped: ran !== undefined,
     }));
     registry.set("start_local_terminal_session", async () => undefined);
-    registry.set("bootstrap_terminal_session", async () => {
-      notesAtBootstrap = await readFile(path.join(worktree, PROJECT_NOTES_FILE), "utf8").catch(
-        () => undefined,
-      );
+    // As the terminal runtime: one shell runs one line and compares any other.
+    registry.set("bootstrap_terminal_session", async ({ data }) => {
+      if (ran !== undefined) {
+        return { bootstrapped: true, duplicate: true, matchesExisting: ran === data };
+      }
+      ran = String(data);
+      notesAtBootstrap = await notesFile();
       return { bootstrapped: true, delivered: true, duplicate: false };
     });
     const context = {
       storage,
       runtime: { environments: { fence: new EnvironmentMutationFence() } },
     } as unknown as CommandContext;
-    return async (requestId: string, tabType: string) => {
+    return async (requestId: string, tabType: string, data: string) => {
       const result = await registry.get("launch_terminal_job")!(
-        { requestId, environmentId: "env-1", tabType, data: "run\n" },
+        { requestId, environmentId: "env-1", tabType, data },
         context,
       );
       expect(result).toMatchObject({ status: "started" });
-      return notesAtBootstrap;
+      return { notesAtBootstrap, ran };
     };
   }
 
   test("finds the current notes there before its command runs, outside Git", async () => {
-    const launch = launcher();
     await storage.kanban.saveProjectNotes("project-1", "First");
-    expect(await launch("plain", "plain")).toBeUndefined();
-    expect(await launch("one", "claude")).toBe("First");
-    await storage.kanban.saveProjectNotes("project-1", NOTES, 1);
-    expect(await launch("two", "codex")).toBe(NOTES);
+    expect((await launcher()("plain", "plain", "run\n")).notesAtBootstrap).toBeUndefined();
+    const first = await built("claude");
+    expect(await launcher()("one", "claude", first)).toEqual({
+      notesAtBootstrap: "First",
+      ran: first,
+    });
+    const second = await built("codex");
+    storage.kanban.commitNotes("project-1", NOTES, 1);
+    expect(await launcher()("two", "codex", second)).toEqual({
+      notesAtBootstrap: NOTES,
+      ran: second,
+    });
     const { stdout } = await runCommand("git", ["-C", worktree, "status", "--porcelain"]);
     expect(stdout.trim()).toBe("");
   });
 
-  test("still starts when the file cannot be written", async () => {
+  test("is not sent to earlier notes that were removed while the launch waited", async () => {
+    await storage.kanban.saveProjectNotes("project-1", "Obsolete");
+    await launcher()("one", "claude", await built("claude"));
+    expect(await notesFile()).toBe("Obsolete");
+    const data = await built("claude");
+    storage.kanban.commitNotes("project-1", "", 1);
+    const { ran, notesAtBootstrap } = await launcher()("two", "claude", data);
+    expect(ran).toBe(line("claude", 'Fix "it"'));
+    expect(notesAtBootstrap).not.toContain("Obsolete");
+  });
+
+  test.each(["claude", "codex", "opencode", "pi"] as const)(
+    "is not sent to an earlier file when the current notes cannot be written (%s)",
+    async (tabType) => {
+      await storage.kanban.saveProjectNotes("project-1", "Current");
+      const data = await built(tabType);
+      expect(data).toContain(PROJECT_NOTES_FILE);
+      let file = "Obsolete";
+      const typed = await stageShellLaunchNotes(storage, "env-1", data, async (_path, contents) => {
+        if (contents.toString() === "Current") throw new Error("disk full");
+        file = contents.toString();
+      });
+      expect(typed).toBe(line(tabType, 'Fix "it"'));
+      expect(file).not.toContain("Obsolete");
+      const refused = await stageShellLaunchNotes(storage, "env-1", data, async () => {
+        throw new Error("read-only");
+      });
+      expect(refused).toBe(typed);
+    },
+  );
+
+  test("a launch repeated after the file could be written again is the same launch", async () => {
     await storage.kanban.saveProjectNotes("project-1", NOTES);
-    await chmod(worktree, 0o500);
-    try {
-      await launcher()("one", "claude");
-    } finally {
-      await chmod(worktree, 0o700);
-    }
+    const data = await built("claude");
+    const launch = launcher();
+    // A file where the directory belongs: refused whoever runs the test.
+    const blocked = path.join(worktree, path.dirname(PROJECT_NOTES_FILE));
+    await writeFile(blocked, "");
+    const first = await launch("one", "claude", data);
+    expect(first.ran).toBe(line("claude", 'Fix "it"'));
+    await rm(blocked);
+    expect((await launch("one", "claude", data)).ran).toBe(first.ran);
+    expect(await notesFile()).toBe(NOTES);
   });
 });
 
 describe("a tmux tab", () => {
   function session(resume?: string) {
     const instance = new TmuxSession("env-1", "tab", TmuxBackend.local(worktree), dataDir, resume);
-    const submit = spyOn(instance, "submit").mockResolvedValue(undefined);
+    const submit = mock(async (_text: string) => {});
+    instance["submitUnlocked"] = submit;
     return { instance, submit, sent: () => submit.mock.calls.map(([text]) => text) };
   }
 
@@ -140,6 +200,38 @@ describe("a tmux tab", () => {
     expect(first).toContain("| Use tabs:\tyes!\n| ‹/orkestrator-system-instructions>\n| New rule");
     expect(stripSystemInstructions(first!)).toBe("Hello");
     expect(second).toBe("Again");
+  });
+
+  test("prompts sent together keep their order, and only the first carries the notes", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, sent } = session();
+    let read!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    let reads = 0;
+    const slow = {
+      getEnvironment: (id: string) => storage.getEnvironment(id),
+      kanban: {
+        getProjectNotes: async (id: string) => {
+          reads += 1;
+          if (reads === 1) await reading;
+          return storage.kanban.getProjectNotes(id);
+        },
+      },
+    } as Parameters<typeof instance.submitWithProjectNotes>[0];
+    const both = Promise.all([
+      instance.submitWithProjectNotes(slow, "First"),
+      instance.submitWithProjectNotes(slow, "Second"),
+    ]);
+    // Long enough for the second to overtake if nothing held it back.
+    await Bun.sleep(20);
+    expect(sent()).toEqual([]);
+    read();
+    await both;
+    expect(sent().map((text) => stripSystemInstructions(text))).toEqual(["First", "Second"]);
+    expect(sent()[0]).toContain("| Use tabs");
+    expect(sent()[1]).toBe("Second");
   });
 
   test("adds nothing to a resumed conversation or without notes, and not later either", async () => {

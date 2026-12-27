@@ -2033,7 +2033,7 @@ export class NativeAgentPromptDispatch {
               (commandPlan.allowProviderCommands && commandPlan.commandName !== undefined),
             goalCarrier: goalCarrier !== undefined,
           });
-      if (notes.prompt !== undefined) input = { ...input, prompt: notes.prompt };
+      if (notes.place) input = { ...input, prompt: notes.place(input.prompt) };
       /*
        * Validate liveness before opening the durable dispatch window, but do not
        * keep the global environments.json mutation lock across provider I/O.
@@ -2112,7 +2112,12 @@ export class NativeAgentPromptDispatch {
                   "Start with a regular prompt to apply the environment’s interaction mode, then run the provider command.",
                 );
               }
-              const preparedText = preparation.prompt ?? input.prompt;
+              // A prompt replaced during preparation (a startup with files)
+              // was built from the text without the notes.
+              const preparedText =
+                preparation.prompt === undefined
+                  ? input.prompt
+                  : (notes.place?.(preparation.prompt) ?? preparation.prompt);
               let carrier: ReturnType<typeof prepareGoalCarrier> | undefined;
               if (goalCarrier && goalText !== undefined && preparedText.endsWith(queuedText)) {
                 try {

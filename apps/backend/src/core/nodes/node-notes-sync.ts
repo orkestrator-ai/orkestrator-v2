@@ -221,7 +221,7 @@ export class NodeNotesSync {
         projectId: leafProjectId,
         ...(known ? { knownDigest: known } : {}),
       });
-      if ((remote.content?.length ?? 0) > PROJECT_NOTES_LIMITS.maxSyncChars) {
+      if ((remote.content?.length ?? 0) > PROJECT_NOTES_LIMITS.maxChars) {
         log.warn("notes-sync.too-long", { nodeId: node.nodeId, projectId });
         return;
       }
@@ -242,11 +242,15 @@ export class NodeNotesSync {
       if (result.action !== "send") return;
       const { note, conflict } = result;
       if (conflict) log.info("notes-sync.conflict", { nodeId: node.nodeId, projectId });
-      if (note.content.length > PROJECT_NOTES_LIMITS.maxSyncChars) {
+      if (note.content.length > PROJECT_NOTES_LIMITS.maxChars) {
         log.warn("notes-sync.too-long", { nodeId: node.nodeId, projectId });
         return;
       }
       const machine = note.machine ?? { nodeId: controllerId, name: await this.deps.selfName() };
+      notes.recordSending(projectId, node.nodeId, leafProjectId, {
+        content: note.content,
+        revision: remote.revision,
+      });
       const { applied } = await link.invokeCommand(applyProjectNotesSyncCommand, {
         controllerId,
         projectId: leafProjectId,

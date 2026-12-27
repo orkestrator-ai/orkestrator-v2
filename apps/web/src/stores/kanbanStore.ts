@@ -277,6 +277,23 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
   // settles it. Other viewers of the board did not attempt this move.
   const requestedStatusRevisions = new Map<string, number>();
   const clearingBuildStatuses = new Map<string, Promise<void>>();
+  // Setting a version aside or settling it changes the notes' `undecided`
+  // without a new revision, so answers with the same revision are ordered by
+  // when they were asked for.
+  let notesRequests = 0;
+  let notesReads = 0;
+  let shownNotesRequest = 0;
+  const showNotes = (request: number, note: Partial<ProjectNotes>): void => {
+    const revision = note.revision ?? 0;
+    const shown = get().notesRevision;
+    if (revision < shown || (revision === shown && request < shownNotesRequest)) return;
+    shownNotesRequest = request;
+    set({
+      notes: note.content ?? "",
+      notesRevision: revision,
+      notesUndecided: note.undecided ?? 0,
+    });
+  };
   type BoardSnapshot = {
     tasks: KanbanTask[];
     complete: boolean;
@@ -816,27 +833,20 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
         notesError: null,
         currentNotesProjectId: projectId,
       });
+      const request = ++notesRequests;
+      // A newer read of this project, or another project's, settles the state.
+      const latest = () => get().currentNotesProjectId === projectId && request === notesReads;
+      notesReads = request;
       try {
         const result = await api().getProjectNotes(projectId);
-        if (get().currentNotesProjectId === projectId) {
-          if ((result.revision ?? 0) < get().notesRevision) {
-            set({ notesLoading: false });
-            return;
-          }
-          set({
-            notesRevision: result.revision ?? 0,
-            notes: result.content,
-            notesUndecided: result.undecided ?? 0,
-            notesLoaded: true,
-            notesLoading: false,
-            notesError: null,
-          });
-        }
+        if (get().currentNotesProjectId !== projectId) return;
+        showNotes(request, result);
+        set({ notesLoaded: true, ...(latest() ? { notesLoading: false, notesError: null } : {}) });
       } catch (error) {
         log.error("notes.load-failed", { projectId, error: formatLogError(error) });
         // Initial failures remain disabled; refresh failures retain the known
         // snapshot and draft while exposing the retry action.
-        if (get().currentNotesProjectId === projectId) {
+        if (latest()) {
           set({
             notesLoading: false,
             notesError: error instanceof Error ? error.message : String(error),
@@ -846,21 +856,15 @@ export const kanbanStore = defineScopedStore<KanbanState>("kanban", (scope) => (
     },
 
     saveNotes: async (projectId, content, expectedRevision) => {
+      const request = ++notesRequests;
       try {
         const { note, conflict } = await api().saveProjectNotes(
           projectId,
           content,
           expectedRevision,
         );
-        const revision = note.revision ?? 0;
-        if (get().currentNotesProjectId === projectId && revision >= get().notesRevision) {
-          set({
-            notes: note.content,
-            notesRevision: revision,
-            notesUndecided: note.undecided ?? 0,
-          });
-        }
-        return conflict ? null : revision;
+        if (get().currentNotesProjectId === projectId) showNotes(request, note);
+        return conflict ? null : (note.revision ?? 0);
       } catch (error) {
         log.error("notes.save-failed", { projectId, error: formatLogError(error) });
         throw error;

@@ -30,6 +30,11 @@ interface NotesPeer {
   digest?: string;
   /** Digest of that machine's text already set aside as a conflict. */
   setAside?: string;
+  /**
+   * A text sent there whose answer has not arrived, and the revision it was
+   * sent over. Until that machine is read again it may hold either text.
+   */
+  sending?: { digest: string; revision: number };
 }
 
 interface StoredNotes extends ProjectNotes {
@@ -73,22 +78,25 @@ export function projectNotesDigest(content: string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-/** The earlier versions within their bounds, newest first. */
+function settled({ conflict: _conflict, ...version }: ProjectNotesVersion): ProjectNotesVersion {
+  return version;
+}
+
+/**
+ * The earlier versions within their bounds, newest first. Only their number is
+ * bounded here: none is dropped for its size, because each is at most
+ * `PROJECT_NOTES_LIMITS.maxChars` long and the user may still have to choose it.
+ */
 function boundedVersions(versions: ProjectNotesVersion[]): ProjectNotesVersion[] {
   const kept: ProjectNotesVersion[] = [];
   let ordinary = 0;
   let undecided = 0;
-  let chars = 0;
   for (const version of versions) {
-    let entry = version;
-    if (entry.conflict && undecided >= PROJECT_NOTES_LIMITS.maxUndecidedVersions) {
-      const { conflict: _conflict, ...plain } = entry;
-      entry = plain;
-    }
+    const entry =
+      version.conflict && undecided >= PROJECT_NOTES_LIMITS.maxUndecidedVersions
+        ? settled(version)
+        : version;
     if (!entry.conflict && ordinary >= PROJECT_NOTES_LIMITS.maxVersions) continue;
-    chars += entry.content.length;
-    // The newest is what the last write replaced: it stays whatever its size.
-    if (kept.length && chars > PROJECT_NOTES_LIMITS.maxVersionChars) break;
     if (entry.conflict) undecided += 1;
     else ordinary += 1;
     kept.push(entry);
@@ -132,18 +140,21 @@ interface NextText {
   machine?: ProjectNotesMachine;
 }
 
-/** The row with `next` as its text and the text it replaces as its newest version. */
+/**
+ * The row with `next` as its text and the text it replaces as its newest
+ * version, cleared notes included. A version set aside with the same text as
+ * `next` is settled: that text was chosen, here or on another machine.
+ */
 function replaced(
   projectId: string,
   stored: StoredNotes | undefined,
   next: NextText,
   options: { conflict?: boolean } = {},
 ): StoredNotes {
-  const versions = [...(stored?.versions ?? [])];
-  // Blank notes hold nothing to go back to.
-  if (stored && hasProjectNotes(stored.content)) {
-    versions.unshift(versionOf(stored, options.conflict ?? false));
-  }
+  const versions = (stored?.versions ?? []).map((version) =>
+    version.conflict && version.content === next.content ? settled(version) : version,
+  );
+  if (stored) versions.unshift(versionOf(stored, options.conflict ?? false));
   return {
     projectId,
     content: next.content,
@@ -201,7 +212,8 @@ export class ProjectNotesStore {
   /**
    * Saves a text over the revision it was written against. A stale revision
    * changes nothing and returns the current text; the same text again is an
-   * acknowledgement, so a save whose answer was lost can be repeated.
+   * acknowledgement, so a save whose answer was lost can be repeated. A text
+   * too long to share with other machines is refused.
    */
   commit(
     projectId: string,
@@ -217,6 +229,11 @@ export class ProjectNotesStore {
     return this.update<CommittedNotes>(projectId, (stored) => {
       if (stored && stored.content === content) {
         return { result: { conflict: false, note: visible(projectId, stored) } };
+      }
+      if (content.length > PROJECT_NOTES_LIMITS.maxChars) {
+        throw new Error(
+          `Project notes can have at most ${PROJECT_NOTES_LIMITS.maxChars} characters.`,
+        );
       }
       if (expectedRevision !== undefined && (stored?.revision ?? 0) !== expectedRevision) {
         const result = { conflict: true, note: visible(projectId, stored) };
@@ -246,7 +263,10 @@ export class ProjectNotesStore {
     return { note: visible(projectId, stored), versions: stored?.versions ?? [] };
   }
 
-  /** Makes an earlier version current again, as a new version of its own. */
+  /**
+   * Makes an earlier version current again, as a new revision of its own even
+   * when the current text says the same: the user chose it now.
+   */
   restore(projectId: string, versionId: string, expectedRevision: number): CommittedNotes {
     assertRevision(expectedRevision);
     return this.update<CommittedNotes>(projectId, (stored) => {
@@ -255,34 +275,29 @@ export class ProjectNotesStore {
       if (stored.revision !== expectedRevision) {
         return { result: { conflict: true, note: visible(projectId, stored) } };
       }
-      const decided = {
-        ...stored,
-        versions: stored.versions!.map((candidate) => {
-          if (candidate.id !== versionId) return candidate;
-          const { conflict: _conflict, ...plain } = candidate;
-          return plain;
-        }),
-      };
-      const value =
-        version.content === stored.content
-          ? decided
-          : replaced(projectId, decided, { content: version.content, savedBy: "user" });
+      const value = replaced(projectId, stored, { content: version.content, savedBy: "user" });
       return { result: { conflict: false, note: visible(projectId, value) }, value };
     });
   }
 
-  /** The user keeps the current text: the version stays, no longer asking for a choice. */
+  /**
+   * The user keeps the current text: the version stays, no longer asking for a
+   * choice, and so does the same text set aside for another machine.
+   */
   dismissConflict(projectId: string, versionId: string): void {
     this.update<void>(projectId, (stored) => {
       const version = stored?.versions?.find((candidate) => candidate.id === versionId);
       if (!stored || !version?.conflict) return { result: undefined };
-      const { conflict: _conflict, ...plain } = version;
       return {
         result: undefined,
         value: {
           ...stored,
           versions: boundedVersions(
-            stored.versions!.map((candidate) => (candidate === version ? plain : candidate)),
+            stored.versions!.map((candidate) =>
+              candidate.conflict && candidate.content === version.content
+                ? settled(candidate)
+                : candidate,
+            ),
           ),
         },
       };
@@ -302,6 +317,11 @@ export class ProjectNotesStore {
    * kept as a version for the user to choose. The choice, the texts and what
    * is remembered of that machine are one write, so a crash or a lost answer
    * only makes the next pass find the same thing again.
+   *
+   * After a text was sent and its answer lost ({@link recordSending}), that
+   * machine holding it is the answer. Holding another text at a later revision
+   * means somebody edited there since, even when it is the one shared before:
+   * the user may have gone back to it.
    */
   mergeRemote(projectId: string, remote: RemoteNotes): NotesMergeResult {
     const remoteDigest = remote.digest;
@@ -319,15 +339,22 @@ export class ProjectNotesStore {
         const agreed: NotesPeer = { projectId: remote.projectId, digest: remoteDigest };
 
         if (remoteDigest === localDigest) {
-          if (!stored || (peer?.digest === remoteDigest && !peer.setAside)) {
+          if (!stored || (peer?.digest === remoteDigest && !peer.setAside && !peer.sending)) {
             return { result: { action: "none", note } };
           }
           return { result: { action: "none", note }, value: withPeer(stored, agreed) };
         }
         const localBlank = !hasProjectNotes(note.content);
         const remoteBlank = remote.content !== undefined && !hasProjectNotes(remote.content);
+        const { sending } = peer ?? {};
+        const arrived = sending?.digest === remoteDigest;
+        const shared = arrived ? remoteDigest : peer?.digest;
+        const editedSinceSend = !!sending && !arrived && remote.revision !== sending.revision;
         const remoteUnchanged =
-          remote.revision === 0 || (peer?.digest ? peer.digest === remoteDigest : remoteBlank);
+          remote.revision === 0 ||
+          (shared
+            ? shared === remoteDigest && !editedSinceSend && peer?.setAside !== remoteDigest
+            : remoteBlank);
         if (remoteUnchanged) {
           return stored
             ? { result: { action: "send", note, conflict: false } }
@@ -335,7 +362,7 @@ export class ProjectNotesStore {
         }
         const { content } = remote;
         if (content === undefined) return { result: { action: "reread" } };
-        if (peer?.digest ? peer.digest === localDigest : localBlank) {
+        if (shared ? shared === localDigest : localBlank) {
           const value = withPeer(
             replaced(projectId, stored, {
               content,
@@ -350,7 +377,15 @@ export class ProjectNotesStore {
         // Both changed. `stored` exists: a missing row is blank and has no peers.
         const send: NotesMergeResult = { action: "send", note, conflict: !remoteBlank };
         if (remoteBlank || peer?.setAside === remoteDigest || !stored) return { result: send };
-        const versions = (stored.versions ?? []).filter((version) => version.content !== content);
+        // Only the same machine's waiting copy of this text is replaced; what was
+        // current here before keeps its place in the history.
+        const versions = (stored.versions ?? []).filter(
+          (version) =>
+            !version.conflict ||
+            version.revision !== undefined ||
+            version.machine?.nodeId !== remote.nodeId ||
+            version.content !== content,
+        );
         const setAside: ProjectNotesVersion = {
           id: randomUUID(),
           content,
@@ -372,8 +407,12 @@ export class ProjectNotesStore {
     );
   }
 
-  /** On the command machine: `nodeId` acknowledged holding this text. */
-  recordShared(projectId: string, nodeId: string, remoteProjectId: string, content: string): void {
+  /** Changes only what is remembered of `nodeId`, which no reader sees. */
+  private updatePeer(
+    projectId: string,
+    nodeId: string,
+    next: (known: NotesPeer | undefined) => NotesPeer,
+  ): void {
     this.update<void>(
       projectId,
       (stored) =>
@@ -382,15 +421,34 @@ export class ProjectNotesStore {
               result: undefined,
               value: {
                 ...stored,
-                peers: {
-                  ...stored.peers,
-                  [nodeId]: { projectId: remoteProjectId, digest: projectNotesDigest(content) },
-                },
+                peers: { ...stored.peers, [nodeId]: next(stored.peers?.[nodeId]) },
               },
             }
           : { result: undefined },
       () => false,
     );
+  }
+
+  /** On the command machine: this text is about to be sent over `revision` there. */
+  recordSending(
+    projectId: string,
+    nodeId: string,
+    remoteProjectId: string,
+    sent: { content: string; revision: number },
+  ): void {
+    this.updatePeer(projectId, nodeId, (known) => ({
+      ...(known?.projectId === remoteProjectId ? known : {}),
+      projectId: remoteProjectId,
+      sending: { digest: projectNotesDigest(sent.content), revision: sent.revision },
+    }));
+  }
+
+  /** On the command machine: `nodeId` acknowledged holding this text. */
+  recordShared(projectId: string, nodeId: string, remoteProjectId: string, content: string): void {
+    this.updatePeer(projectId, nodeId, () => ({
+      projectId: remoteProjectId,
+      digest: projectNotesDigest(content),
+    }));
   }
 
   /**

@@ -172,7 +172,9 @@ Identical content acknowledges a lost reply without advancing the revision.
 The legacy command can create notes or acknowledge identical text. Replacing
 existing text requires the checked command; the refused text is kept as a
 version for the user to choose from, so an older app loses nothing. Only the
-editor reads recovery drafts. Agent prompts read the saved note.
+editor reads recovery drafts. Agent prompts read the saved note. A text can have
+at most 8 Mi characters, which is also the most that is sent between machines;
+the editor says so and keeps the longer draft.
 
 A project's main coordinator saves with its `save_project_notes` tool
 (`save_coordinator_project_notes`). It passes the revision it read; a stale one
@@ -184,12 +186,14 @@ text is kept. Side agents and workers only read.
 ### Earlier versions
 
 `ProjectNotesStore` (`storage/project-notes.ts`) keeps the text a write replaces
-in the same row and the same write: the last 20 versions, 16 MiB of them at
-most, each with its time, its machine and who saved it. The Notes page lists
-them in **History**, shows one and restores it; a restore is a new revision. A
-version that was set aside rather than replaced is marked, does not count toward
-the 20 and waits for the user to use it or to keep the current notes. Every read
-of the notes says how many wait (`undecided`).
+in the same row and the same write: the last 20 versions, cleared notes
+included, each with its time, its machine and who saved it. None is dropped for
+its size. The Notes page lists them in **History**, shows one and restores it; a
+restore is a new revision, even of the text already in use. A version that was
+set aside rather than replaced is marked, does not count toward the 20 and waits
+for the user to use it or to keep the current notes. It also stops waiting when
+its text becomes the current notes in another way, such as a sync. Every read of
+the notes says how many wait (`undecided`).
 
 ### Which agents get them, and when
 
@@ -207,10 +211,16 @@ of the notes says how many wait (`undecided`).
   provider's context generation (`contextGeneration`): Claude, Codex, Pi and
   Cursor report one on `/activity`, and OpenCode's is its newest compaction and
   staged undo. A provider that reports none (Grok) gets the notes again after 20
-  turns. When the user removes the notes, a coordinator that had them is told once.
+  turns. Codex reports none before its first turn and after an idle detach: the
+  first one it reports becomes the one to compare with, and a different one
+  after a detach gives the notes once more. A failed read changes nothing. When
+  the user removes the notes, a coordinator that had them is told once.
 - A shell command line is typed into an interactive shell, where a tab or a `!`
   in the notes would act, so `launch_terminal_job` writes the file and the
-  prompt names it (`terminal-project-notes.ts`). An agent terminal opened
+  prompt names it (`terminal-project-notes.ts`). When the notes were removed
+  meanwhile or the file cannot be written, the launch goes on and its prompt
+  does not name the file, so no agent is sent to an earlier text. An agent
+  terminal opened
   without a prompt gets nothing, and Grok's terminal takes no prompt.
 - Up to 32 KiB goes whole. A longer text is cut there and says so, and
   `get_project_notes` reads the rest; every native agent and coordinator has
@@ -235,6 +245,9 @@ only when the other side lacks it.
 - For each machine the command machine remembers the last text both held. A
   side that still has that text follows the other one. There is no queue of
   changes to lose: a failed or repeated pass compares again.
+- It also remembers a text it sent until the answer arrives. If the answer is
+  lost and that machine's notes were edited since, even back to the text shared
+  before, they count as changed there and are not overwritten.
 - A machine that has no notes takes the other's.
 - When both changed, or two different texts meet for the first time, the command
   machine's text stays current on both. The other text is kept on both as a
@@ -242,7 +255,8 @@ only when the other side lacks it.
   offers it. Keeping the current notes settles it on that machine only; using
   the other text makes it current everywhere.
 - A machine whose Orkestrator has no notes sync is skipped and keeps its own
-  notes. A text over 8 Mi characters stays where it was saved.
+  notes. A text over 8 Mi characters, saved before there was a limit, stays where
+  it is, and the Notes page there says that it is not shared until it is shorter.
 
 ## Settings saves
 

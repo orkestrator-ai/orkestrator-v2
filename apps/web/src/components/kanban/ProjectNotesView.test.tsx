@@ -1,6 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import type { ProjectNotesHistory } from "@orkestrator/protocol/project-notes";
+import {
+  PROJECT_NOTES_LIMITS,
+  type ProjectNotesHistory,
+} from "@orkestrator/protocol/project-notes";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
@@ -522,6 +525,23 @@ describe("ProjectNotesView", () => {
     );
   });
 
+  test.each([
+    ["saved", "too long to share"],
+    ["draft", "too long to save"],
+  ])("says that a %s text over the limit is %s", async (kind, message) => {
+    const long = "x".repeat(PROJECT_NOTES_LIMITS.maxChars + 1);
+    if (kind === "saved") getProjectNotesMock.mockResolvedValue({ content: long });
+    renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
+    const editor = await screen.findByPlaceholderText(/Write project notes here/);
+    await waitFor(() => expect(editor.hasAttribute("disabled")).toBe(false));
+    if (kind === "draft") fireEvent.change(editor, { target: { value: long } });
+    expect((await screen.findByRole("alert")).textContent).toContain(message);
+    expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.change(editor, { target: { value: "short" } });
+    await waitFor(() => expect(screen.queryByRole("alert") === null).toBe(true));
+    expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
+  });
+
   describe("history", () => {
     const notes = (over: Record<string, unknown> = {}) => ({
       content: "saved notes",
@@ -564,6 +584,59 @@ describe("ProjectNotesView", () => {
       await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
       fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
       expect((await screen.findByRole("alert")).textContent).toContain("nothing was restored");
+    });
+
+    test("keeps saying so once the newer notes and their versions have loaded", async () => {
+      restoreMock.mockResolvedValueOnce({ conflict: true });
+      await open();
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
+      getProjectNotesMock.mockResolvedValue(notes({ content: "newer", revision: 6 }));
+      fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+      await waitFor(() => expect(listVersionsMock).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        await listVersionsMock.mock.results[1]!.value;
+      });
+      expect(screen.getByRole("alert").textContent).toContain("nothing was restored");
+      // Looking at a version is the review it asks for.
+      fireEvent.click(screen.getByRole("button", { name: /Current notes/ }));
+      expect(screen.queryByRole("alert") === null).toBe(true);
+    });
+
+    test("a version that cannot be read says so and can be asked for again", async () => {
+      getVersionMock.mockRejectedValueOnce(new Error("unavailable"));
+      await open();
+      expect((await screen.findByRole("alert")).textContent).toContain("Could not load");
+      expect(
+        screen.getByRole("button", { name: "Restore this version" }).hasAttribute("disabled"),
+      ).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
+      expect(screen.queryByRole("alert") === null).toBe(true);
+    });
+
+    test("a restore that ends after a switch leaves the other project's editor alone", async () => {
+      const restoring = deferred<{ conflict: boolean }>();
+      restoreMock.mockImplementationOnce(() => restoring.promise);
+      const { rerender } = renderInAppCommandScope(<ProjectNotesView projectId="project-1" />);
+      const button = await screen.findByRole("button", { name: "History" });
+      await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(button);
+      await waitFor(async () => expect((await shown()).textContent).toBe("text of v-2"));
+      fireEvent.click(screen.getByRole("button", { name: "Restore this version" }));
+      getProjectNotesMock.mockResolvedValue({ content: "project 2 notes" });
+      rerender(<ProjectNotesView projectId="project-2" />);
+      const editor = () =>
+        screen.getByPlaceholderText<HTMLTextAreaElement>(/Write project notes here/);
+      await waitFor(() => expect(editor().value).toBe("project 2 notes"));
+      fireEvent.change(editor(), { target: { value: "project 2 draft" } });
+      getProjectNotesMock.mockClear();
+      await act(async () => {
+        restoring.resolve({ conflict: false });
+        await restoring.promise;
+      });
+      expect(getProjectNotesMock).not.toHaveBeenCalled();
+      expect(editor().value).toBe("project 2 draft");
+      expect(editor().disabled).toBe(false);
     });
 
     test("a restore keeps an unsaved draft for the user to decide", async () => {

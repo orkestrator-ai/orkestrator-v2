@@ -124,3 +124,95 @@ describe("NativeInlineTranscript", () => {
     expect(log).toEqual([]);
   });
 });
+
+describe("state data and view tokens", () => {
+  let held: { transcript: string; shown?: string; state: string | undefined };
+
+  beforeEach(() => {
+    held = { transcript: "a", state: "s1" };
+    controller.attach({
+      heldToken: () => (held.shown ? undefined : held.transcript),
+      shownToken: () => held.shown ?? held.transcript,
+      busy: () => view.busy,
+      apply: (_base, link) => {
+        held.transcript = link.token;
+        log.push(link.token);
+        return true;
+      },
+      state: {
+        heldToken: () => held.state,
+        apply: (base, link) => {
+          if (base !== held.state || link.token === view.refuse) return false;
+          held.state = link.token;
+          log.push(link.token);
+          return true;
+        },
+      },
+      read: () => log.push("read"),
+      applied: () => log.push("applied"),
+      discarded: () => log.push("discarded"),
+    });
+  });
+
+  const state = (base: string, ...tokens: string[]): Partial<PushKeyChange> => ({
+    parts: ["state"],
+    state: { base, links: tokens.map((token) => ({ token, delta: {} })) },
+  });
+
+  test("a state delta for the held view is the whole change", () => {
+    expect(controller.accept({ ...change(null), ...state("s1", "s2", "s3") })).toBe(true);
+    expect(log).toEqual(["s2", "s3"]);
+  });
+
+  test("state applies before the text beside it, and a turn change still reads discovery", () => {
+    const both = {
+      ...change(["transcript"], "a", "b"),
+      ...state("s1", "s2"),
+      parts: ["transcript", "state", "discovery"],
+    };
+    expect(controller.accept(both)).toBe(false);
+    expect(log).toEqual(["s2", "b", "applied"]);
+  });
+
+  test("a state delta that does not fit is read at once, never waited for", () => {
+    controller.readStarted();
+    view.busy = true;
+    expect(controller.accept({ ...change(null), ...state("s1", "s2") })).toBe(true);
+    // The read left a view no frame has named yet.
+    held.state = "s9";
+    view.busy = false;
+    controller.readSettled();
+    expect(log).toEqual(["discarded", "read"]);
+    expect(clock.pendingCount()).toBe(0);
+  });
+
+  test("a view named by its token alone is read only when it is not the shown one", () => {
+    const named = (tokens: PushKeyChange["tokens"]) =>
+      controller.accept({ ...change(["transcript", "state"]), tokens });
+    expect(named({ transcript: "a", state: "s1" })).toBe(true);
+    expect(named({ transcript: "a", state: "s2" })).toBe(false);
+    // One of the two moved to a view the backend could not name.
+    expect(named({ transcript: "a" })).toBe(false);
+    // A view restored from the cache takes no delta, but can be compared.
+    held.shown = "a";
+    expect(named({ transcript: "a", state: "s1" })).toBe(true);
+    expect(controller.accept(change(["transcript"], "a", "b"))).toBe(false);
+  });
+
+  test("a new subscription reads only the views it names that differ", () => {
+    const subscribed = (tokens?: PushKeyChange["tokens"]) =>
+      controller.accept({ ...change(null), reason: "subscribed", ...(tokens ? { tokens } : {}) });
+    expect(subscribed()).toBe(false);
+    expect(subscribed({})).toBe(true);
+    expect(subscribed({ transcript: "a", state: "s1" })).toBe(true);
+    expect(subscribed({ transcript: "b" })).toBe(false);
+    // While the opening read runs it waits, and compares what that read left.
+    controller.readStarted();
+    view.busy = true;
+    expect(subscribed({ transcript: "c", state: "s3" })).toBe(true);
+    held = { transcript: "c", state: "s3" };
+    view.busy = false;
+    controller.readSettled();
+    expect(log).toEqual([]);
+  });
+});

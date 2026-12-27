@@ -27,6 +27,8 @@ const PushSubscriptionRequestSchema = Schema.Struct({
   // Take the key's transcript deltas inside its frames (design D4). A client
   // sends it only to a stream that offers push version 2.
   inline: Schema.optionalKey(Schema.Boolean),
+  // Take its session-state deltas and view tokens too; needs push version 3.
+  inlineState: Schema.optionalKey(Schema.Boolean),
 });
 
 export const pushSetSubscriptionsCommand = defineCommand({

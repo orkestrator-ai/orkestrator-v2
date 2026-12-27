@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  PUSH_INLINE_STATE_VERSION,
   PUSH_INLINE_VERSION,
   PUSH_LIMITS,
   PUSH_PROTOCOL_VERSIONS,
@@ -11,6 +12,7 @@ import {
   formatNativeSessionPushKey,
   parseNativeSessionPushKey,
   parsePushChangedPayload,
+  parsePushSetSubscriptionsResult,
   parsePushResyncPayload,
   parsePushStreamOffer,
   parsePushStreamState,
@@ -201,8 +203,8 @@ describe("inline transcripts", () => {
     })!.changes[0]!;
   const link = (token: string) => ({ token, delta: { freshness: "current" } });
 
-  test("version 2 is offered beside version 1, so an older client still subscribes", () => {
-    expect(PUSH_PROTOCOL_VERSIONS).toEqual([1, PUSH_INLINE_VERSION]);
+  test("versions 2 and 3 are offered beside version 1, so an older client still subscribes", () => {
+    expect(PUSH_PROTOCOL_VERSIONS).toEqual([1, PUSH_INLINE_VERSION, PUSH_INLINE_STATE_VERSION]);
     expect(PUSH_SIGNAL_ONLY_VERSIONS).toEqual([1]);
   });
 
@@ -244,5 +246,44 @@ describe("inline transcripts", () => {
         parts: ["transcript"],
       });
     }
+  });
+
+  test("state data and view tokens are read, and malformed ones are no promise", () => {
+    const change = { topic: "native-session", key: "k", generation: "g", revision: 1, parts: [] };
+    const state = { base: "s1", links: [{ token: "s2", delta: { set: {} } }] };
+    const parse = (extra: object) =>
+      parsePushChangedPayload({ seq: 1, changes: [{ ...change, ...extra }] })!.changes[0];
+    expect(parse({ state, tokens: { transcript: "t2", other: 1 } })).toEqual({
+      ...change,
+      state,
+      tokens: { transcript: "t2" },
+    });
+    for (const bad of [
+      { state: { base: "s1", links: [] } },
+      { tokens: { state: "" } },
+      { tokens: 1 },
+    ])
+      expect(parse(bad)).toEqual(change);
+
+    const answer = {
+      topic: "native-session",
+      key: "k",
+      status: "ok",
+      generation: "g",
+      revision: 1,
+    };
+    const answered = (tokens: unknown) =>
+      parsePushSetSubscriptionsResult({
+        status: "applied",
+        setRevision: 1,
+        seqBase: 0,
+        subscriptions: [{ ...answer, tokens }],
+      });
+    expect(answered({ state: "s1" })).toMatchObject({
+      subscriptions: [{ ...answer, tokens: { state: "s1" } }],
+    });
+    // Empty is a promise that both views will be announced; unreadable is none.
+    expect(answered({})).toMatchObject({ subscriptions: [{ tokens: {} }] });
+    expect(answered({ state: 7 })).toMatchObject({ subscriptions: [answer] });
   });
 });

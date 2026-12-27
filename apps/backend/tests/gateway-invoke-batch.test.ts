@@ -73,7 +73,7 @@ function batchBackend(
 describe("invoke batches", () => {
   test("the hello advertises the capability unless it is turned off", async () => {
     for (const [env, expected] of [
-      [{}, 1],
+      [{}, 2],
       [{ ORKESTRATOR_INVOKE_BATCH: "off" }, undefined],
     ] as const) {
       const { info } = await startGateway({
@@ -112,6 +112,50 @@ describe("invoke batches", () => {
     expect(metrics.commands.get_config?.count).toBe(1);
     expect(metrics.invokeBatches).toEqual({ requests: 1, entries: 3, single: 0 });
     expect(metrics.routes.invoke?.requests).toBe(1);
+  });
+
+  test("a slow small read is handed back, and the reads behind it still answer", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    const { backend, calls } = batchBackend((command) =>
+      command === "changes_get_view"
+        ? new Promise((resolve) => {
+            release = resolve;
+          })
+        : command,
+    );
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "get_compose_draft", args: { draftKey: "k" } },
+      { command: "changes_get_view", args: {} },
+      { command: "get_config" },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 3)).toEqual([
+      { result: "get_compose_draft" },
+      { single: true },
+      { result: "get_config" },
+    ]);
+    expect(calls).toEqual(["get_compose_draft", "changes_get_view", "get_config"]);
+    release(null);
+  });
+
+  test("after two slow reads the rest is handed back without running", async () => {
+    const releases: Array<(value: unknown) => void> = [];
+    const { backend, calls } = batchBackend(
+      () => new Promise((resolve) => void releases.push(resolve)),
+    );
+    const { info } = await startGateway({ backend });
+    const response = await postBatch(info, [
+      { command: "changes_get_view", args: { resource: "a" } },
+      { command: "changes_get_view", args: { resource: "b" } },
+      { command: "get_config" },
+    ]);
+    expect(parseInvokeBatchAnswer(response.json(), 3)).toEqual([
+      { single: true },
+      { single: true },
+      { single: true },
+    ]);
+    expect(calls).toHaveLength(2);
+    for (const release of releases) release(null);
   });
 
   test("one failing entry answers its own error and the others still succeed", async () => {

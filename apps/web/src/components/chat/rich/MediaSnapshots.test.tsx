@@ -26,6 +26,7 @@ import { mediaCacheKey } from "@/lib/chat/rich-markdown/media-resolver";
 import { toPipelineTranscriptRows } from "@/components/build-pipeline/pipeline-transcript";
 import { ImagePart } from "@/components/chat/NativeMessage.notice-parts";
 import { FilePart } from "@/components/chat/NativeMessage.file-parts";
+import { setDataSavingChosen } from "@/lib/link-quality";
 import { MarkdownImage } from "./MediaBlock";
 
 const invokeMock = invoke as unknown as ReturnType<typeof mock>;
@@ -443,6 +444,44 @@ describe("pinned transcript images", () => {
       `data:image/png;base64,${png(100)}`,
       `data:image/png;base64,${png(200)}`,
     ]);
+  });
+
+  test("on a slow link a Markdown image is a reduced copy until it is opened", async () => {
+    invokeMock.mockImplementation((command: string, args: { thumbnail?: boolean }) =>
+      command === TRANSCRIPT_MEDIA_PIN_COMMAND
+        ? Promise.resolve(
+            args.thumbnail ? pinResponse(png(60), { thumbnail: true }) : pinResponse(png(900)),
+          )
+        : Promise.resolve(),
+    );
+    const requested = () =>
+      calls(TRANSCRIPT_MEDIA_PIN_COMMAND).map(
+        ([, args]) => (args as { thumbnail?: boolean }).thumbnail === true,
+      );
+    setDataSavingChosen(true);
+    try {
+      render(
+        <InMessage>
+          <MarkdownImage src={SHOT} alt="Wide" />
+          <MarkdownImage src="/worktrees/app/output/drawing.svg" alt="Drawing" />
+        </InMessage>,
+      );
+      // The vector file is asked for as it is: it is never resized.
+      await waitFor(() => expect(requested()).toEqual([true, false]));
+      await waitFor(() => expect(imageSource()).toContain(png(60)));
+
+      fireEvent.click(screen.getByRole("button", { name: /^Open image: Wide/ }));
+      await waitFor(() => expect(requested()).toEqual([true, false, false]));
+      await waitFor(() =>
+        expect(
+          [...document.querySelectorAll("[role=dialog] img")].map((image) =>
+            image.getAttribute("src"),
+          ),
+        ).toContain(`data:image/png;base64,${png(900)}`),
+      );
+    } finally {
+      setDataSavingChosen(false);
+    }
   });
 
   test("outside a message a file is read again on every mount", async () => {

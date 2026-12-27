@@ -663,6 +663,37 @@ export function expandPushedTranscriptDelta<TMessage>(
   };
 }
 
+/**
+ * The state view a delta from a push frame leads to from the held one, or
+ * `null` when it is malformed or the result is not a view the whole form could
+ * have carried (the client then reads).
+ */
+export function expandPushedStateDelta(
+  view: NativeAgentSessionStateView,
+  baseToken: string,
+  link: { token: string; delta: unknown },
+): NativeAgentSessionStateView | null {
+  if (!link.delta || typeof link.delta !== "object") return null;
+  const { set, unset } = link.delta as { set?: unknown; unset?: unknown };
+  const part = {
+    viewVersion: NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
+    status: "delta",
+    lean: NATIVE_AGENT_LEAN_UPDATE_VERSION,
+    token: link.token,
+    set,
+    ...(unset === undefined ? {} : { unset }),
+  };
+  if (!isLeanStateDelta(part)) return null;
+  const update = expandNativeAgentLeanStatePart(part as NativeAgentLeanStateDeltaUpdate, {
+    transcriptToken: "",
+    transcriptView: null,
+    stateToken: baseToken,
+    stateIdentity: view.identity,
+    stateView: view,
+  });
+  return update?.status === "snapshot" ? (update.value as NativeAgentSessionStateView) : null;
+}
+
 function isLeanTranscriptPart(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;

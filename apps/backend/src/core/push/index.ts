@@ -7,7 +7,7 @@ import {
   type PushSetSubscriptionsArgs,
   type PushSetSubscriptionsResult,
 } from "@orkestrator/protocol/push-events";
-import { leanTranscriptDelta } from "../native-agent/index.js";
+import { leanStateDelta, leanTranscriptDelta } from "../native-agent/index.js";
 import {
   PushHub,
   type PushConnectionSink,
@@ -48,7 +48,10 @@ import {
 
 export {
   PushHub,
+  pushDataForLevel,
+  pushInlineLevel,
   type PushConnectionSink,
+  type PushInlineLevel,
   type PushNodeSubscriptions,
   type PushTopicProvider,
 } from "./push-hub.js";
@@ -141,7 +144,7 @@ export interface BackendPushOptions {
   >;
   hub?: PushHubOptions;
   /**
-   * Offer transcript deltas inside push frames (design D4; default on). Off,
+   * Offer transcript and state deltas inside push frames (design D4; default on). Off,
    * the offer is version 1 only and every change is a signal, as before.
    */
   inlineChanges?: boolean;
@@ -191,7 +194,12 @@ function parseArgs(args: Record<string, unknown>, inline: boolean): PushSetSubsc
       ) {
         throw new PushArgumentError("Push subscription entry exceeds the string budget");
       }
-      return { topic, key, ...(inline && record.inline === true ? { inline: true } : {}) };
+      return {
+        topic,
+        key,
+        ...(inline && record.inline === true ? { inline: true } : {}),
+        ...(inline && record.inlineState === true ? { inlineState: true } : {}),
+      };
     }),
   };
 }
@@ -223,10 +231,11 @@ export class BackendPush implements PushGatewayPort {
       },
       sessionExists: (key) =>
         options.sessionExists(key.environmentId, key.agent, key.logicalSessionKey),
-      publish: (key, stamp, parts, transcript) =>
-        this.hub.publish(NATIVE_SESSION_PUSH_TOPIC, key, stamp, parts, transcript),
+      publish: (key, stamp, parts, data) =>
+        this.hub.publish(NATIVE_SESSION_PUSH_TOPIC, key, stamp, parts, data),
       wantsInline: (key) => this.hub.wantsInline(NATIVE_SESSION_PUSH_TOPIC, key),
       leanDelta: leanTranscriptDelta,
+      leanState: leanStateDelta,
       onWake: (key) =>
         options
           .nativeAgents()

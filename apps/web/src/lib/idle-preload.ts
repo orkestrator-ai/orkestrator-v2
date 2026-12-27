@@ -3,6 +3,7 @@
  * (ui-performance plan item 1001). Preloading loads code only: a preload
  * function must never read from the backend.
  */
+import { isSlowLink } from "./link-quality";
 
 /** Fetches one feature's code; resolves (or rejects) once the fetch settles. */
 export type IdlePreload = () => Promise<unknown>;
@@ -50,28 +51,13 @@ export function afterNextPaint(callback: () => void): () => void {
   };
 }
 
-interface NetworkInformationLike {
-  saveData?: boolean;
-  effectiveType?: string;
-}
-
 /**
- * True when the browser reports a data-saving or very slow connection, where
+ * True on a slow, limited or data-saving connection (`slowLinkReason`), where
  * fetching code the user may never use costs them. Intent preloads (a hover
  * or focus on the trigger) still run there: the user is about to use it.
- * WebKit has no `navigator.connection`, so the iOS app reports a cellular,
- * hotspot or Low Data Mode connection itself.
  */
 export function prefersReducedDataUse(): boolean {
-  if (typeof window !== "undefined" && window.__orkestratorReducedDataUse === true) return true;
-  if (typeof navigator === "undefined") return false;
-  const connection = (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
-  if (!connection) return false;
-  return (
-    connection.saveData === true ||
-    connection.effectiveType === "slow-2g" ||
-    connection.effectiveType === "2g"
-  );
+  return isSlowLink();
 }
 
 /**

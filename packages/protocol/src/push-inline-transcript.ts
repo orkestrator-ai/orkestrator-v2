@@ -1,6 +1,7 @@
 /**
- * Lines up the transcript deltas push frames carry with the view a client
- * holds (docs/architecture/push-events.md, design D4).
+ * Lines up the deltas push frames carry for one view of a session (its
+ * transcript or its state) with the view a client holds
+ * (docs/architecture/push-events.md, design D4).
  *
  * Reads and frames travel on different connections, so either can overtake the
  * other: a frame can arrive while a read is in flight, and a read can answer
@@ -16,6 +17,10 @@
  *   once would only get ahead of the frames again, for as long as text streams.
  * - `read`: the chain does not lead from the held view. Discard it and read.
  * - `idle`: nothing is queued.
+ *
+ * A change that names only the view's new token (`announce`) is `current` for a
+ * client that holds it already, and otherwise a `read` at once: there is no
+ * delta to wait for.
  *
  * Nothing is applied unless its base token is the held one, so a missed,
  * repeated or reordered frame can cost a read but never text. The queue is
@@ -50,12 +55,34 @@ export class InlineTranscriptQueue {
   /** Links that had arrived when the read in flight was sent. */
   private coveredBy = 0;
   private alignUntil: number | null = null;
+  /** The arrival order of an announced view the client has not matched yet. */
+  private owed: number | null = null;
 
-  constructor(private readonly now: () => number = () => performance.now()) {}
+  /**
+   * `alignMs` is how long `wait` may last. State uses none: it can carry an
+   * approval, so a view that does not line up is read at once.
+   */
+  constructor(
+    private readonly now: () => number = () => performance.now(),
+    private readonly alignMs: number = PUSH_INLINE_ALIGN_MS,
+  ) {}
 
   /** Links waiting to be applied. */
   get size(): number {
     return this.links.length;
+  }
+
+  /** Something announced is still to be applied, matched or read. */
+  get pending(): boolean {
+    return this.links.length > 0 || this.owed !== null;
+  }
+
+  /** The view moved to `token`, and no delta says how. */
+  announce(token: string): void {
+    this.drop();
+    this.base = token;
+    this.added += 1;
+    this.owed = this.added;
   }
 
   /** A frame's deltas. A chain that does not continue the queue replaces it. */
@@ -64,6 +91,7 @@ export class InlineTranscriptQueue {
     if (tail !== transcript.base) {
       this.drop();
       this.base = transcript.base;
+      this.owed = null;
     }
     for (const { token, delta } of transcript.links) {
       const chars = JSON.stringify(delta).length;
@@ -84,6 +112,7 @@ export class InlineTranscriptQueue {
     this.drop();
     this.base = null;
     this.alignUntil = null;
+    this.owed = null;
   }
 
   /** A transcript read goes out: it covers every change announced before now. */
@@ -102,23 +131,25 @@ export class InlineTranscriptQueue {
       return;
     }
     while (this.links.length > 0 && this.links[0]!.index <= this.coveredBy) this.shift();
-    if (this.links.length === 0) this.base = null;
-    this.alignUntil = held === undefined ? null : this.now() + PUSH_INLINE_ALIGN_MS;
+    if (this.owed !== null && this.owed <= this.coveredBy) this.owed = null;
+    if (!this.pending) this.base = null;
+    this.alignUntil = held === undefined || this.alignMs === 0 ? null : this.now() + this.alignMs;
   }
 
   /** What to do for a client that holds the view of `held`. */
   next(held: string | undefined): InlineTranscriptStep {
-    if (this.links.length === 0) return { kind: "idle" };
+    if (!this.pending) return { kind: "idle" };
     const from = this.find(held);
     if (from === null) {
-      const ms = this.alignUntil === null ? 0 : this.alignUntil - this.now();
+      const ms = this.alignUntil === null || this.owed !== null ? 0 : this.alignUntil - this.now();
       if (held !== undefined && ms > 0) return { kind: "wait", ms };
       this.clear();
       return { kind: "read" };
     }
     this.alignUntil = null;
+    this.owed = null;
     const links = this.links.slice(from).map(({ token, delta }) => ({ token, delta }));
-    this.base = this.links.at(-1)!.token;
+    this.base = this.links.at(-1)?.token ?? this.base;
     this.drop();
     return links.length === 0 ? { kind: "current" } : { kind: "apply", base: held!, links };
   }

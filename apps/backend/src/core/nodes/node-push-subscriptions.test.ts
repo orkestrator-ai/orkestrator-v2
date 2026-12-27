@@ -629,7 +629,9 @@ describe("inline transcripts from a node", () => {
     expect(h.leafCalls).toHaveLength(calls);
 
     const framesBefore = h.leafHub.metrics().framesSent;
-    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+      transcript,
+    });
     await h.settle(200);
     expect(h.leafHub.metrics().framesSent).toBe(framesBefore + 1);
     for (const window of [first, second])
@@ -662,7 +664,9 @@ describe("inline transcripts from a node", () => {
       expect(h.leafCalls).toHaveLength(calls + 1);
       expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1" }]);
 
-      h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+      h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+        transcript,
+      });
       await h.settle(200);
       expect(h.leafHub.metrics().inlineSent).toBe(0);
       expect(h.changes(reader.written).at(-1)).toMatchObject({ revision: 4 });
@@ -676,7 +680,9 @@ describe("inline transcripts from a node", () => {
     const window = h.open();
     await subscribe(h, window.streamId, 1, true);
     window.state.backpressured = true;
-    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+      transcript,
+    });
     await h.settle(200);
     await subscribe(h, window.streamId, 2, false);
     window.state.backpressured = false;
@@ -694,10 +700,52 @@ describe("inline transcripts from a node", () => {
     const window = h.open();
     await subscribe(h, window.streamId, 1, true);
     expect(h.leafCalls.at(-1)!.subscriptions).toEqual([{ topic: TOPIC, key: "k1" }]);
-    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], transcript);
+    h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript"], {
+      transcript,
+    });
     await h.settle(200);
     expect(h.changes(window.written).at(-1)).toMatchObject({ parts: ["transcript"] });
     expect(h.changes(window.written).at(-1)).not.toHaveProperty("transcript");
     h.controller.stop();
+  });
+
+  test("a window that takes state data gets it; an older window and node do not", async () => {
+    const state = { base: "s", links: [{ token: "s2", delta: { set: { title: "x" } } }] };
+    const request = { topic: TOPIC, key: "k1", inline: true };
+    for (const versions of [
+      [1, 2],
+      [1, 2, 3],
+    ]) {
+      const newer = versions.includes(3);
+      const h = harness();
+      h.openUpstream(versions);
+      const [older, current] = [h.open(), h.open()];
+      await subscribe(h, older.streamId, 1, true);
+      const answer = h.hub.setSubscriptions(OWNER, {
+        streamId: current.streamId,
+        setRevision: 1,
+        nodeId: NODE,
+        subscriptions: [{ ...request, inlineState: true }],
+      });
+      await flushMicrotasks();
+      await answer;
+      // The union asks for what the node offers and any window takes.
+      expect(h.leafCalls.at(-1)!.subscriptions).toEqual([
+        newer ? { ...request, inlineState: true } : request,
+      ]);
+      h.leafHub.publish(TOPIC, "k1", { generation: "g", revision: 4 }, ["transcript", "state"], {
+        transcript,
+        state,
+        tokens: { transcript: "b", state: "s2" },
+      });
+      await h.settle(200);
+      const seen = h.changes(current.written).at(-1)!;
+      expect(seen.transcript).toEqual(transcript);
+      if (newer) expect(seen.state).toEqual(state);
+      else expect(seen).not.toHaveProperty("state");
+      expect(h.changes(older.written).at(-1)).toMatchObject({ transcript });
+      expect(h.changes(older.written).at(-1)).not.toHaveProperty("state");
+      h.controller.stop();
+    }
   });
 });

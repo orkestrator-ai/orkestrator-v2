@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   PushSubscriptionClient,
   type PushClientTimers,
@@ -158,6 +158,12 @@ export function resetPushSubscriptionsForTests(scope: NodeScope = appCommandScop
 
 const noop = () => undefined;
 type SubscriptionState = "healthy" | "recovering" | "polling";
+
+/** A client attached on first use learns of a stream already open within this. */
+const PUSH_STREAM_KNOWN_WAIT_MS = 50;
+/** The longest a view waits for its subscription before it reads anyway. */
+export const PUSH_FIRST_READ_WAIT_MS = 1_500;
+
 const polling = (): SubscriptionState => "polling";
 
 /**
@@ -200,4 +206,39 @@ export function usePushSubscription(
     return client?.state() === "recovering" ? "recovering" : "polling";
   }, [enabled, key, scope, topic]);
   return useSyncExternalStore(subscribe, state, polling);
+}
+
+/**
+ * Whether a view that reads once its subscription is answered may read now.
+ * The first answer is itself a reason to read, so a view that also reads on
+ * mount reads twice. True after a moment when no stream that offers push is
+ * up, and after {@link PUSH_FIRST_READ_WAIT_MS} whatever happened.
+ */
+export function usePushFirstRead(
+  scope: NodeScope,
+  topic: string,
+  key: string,
+  enabled: boolean,
+): boolean {
+  const id = `${topic}\u0000${key}`;
+  const [readyFor, setReadyFor] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enabled) return;
+    const client = pushClientFor(scope);
+    const check = () => {
+      if (!client.isAnswerPending(topic, key)) setReadyFor(id);
+    };
+    // Told of the stream before the client has taken it up: not an answer yet.
+    const stop = client.onHealthChange(() => {
+      if (client.state() !== "connecting") check();
+    });
+    const timer = setTimeout(() => setReadyFor(id), PUSH_FIRST_READ_WAIT_MS);
+    const first = setTimeout(check, PUSH_STREAM_KNOWN_WAIT_MS);
+    return () => {
+      stop();
+      clearTimeout(first);
+      clearTimeout(timer);
+    };
+  }, [enabled, id, key, scope, topic]);
+  return readyFor === id;
 }

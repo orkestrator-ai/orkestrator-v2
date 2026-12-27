@@ -1,5 +1,6 @@
 import {
   leanNativeAgentLiveUpdate,
+  leanNativeAgentStateDelta,
   leanNativeAgentTranscriptDelta,
   type NativeAgentLeanLiveUpdate,
   type NativeAgentLeanTranscriptDelta,
@@ -49,6 +50,16 @@ export function recordStateSnapshotBase(
   base: NativeAgentSessionStateView,
 ): void {
   stateSnapshotBases.set(snapshot, base);
+}
+
+/** The fields a state snapshot changed from its base, for a push frame (push-events.md, D4). */
+export function leanStateDelta(
+  snapshot: NativeAgentSessionStateUpdate,
+): Record<string, unknown> | undefined {
+  const base = stateSnapshotBases.get(snapshot);
+  if (!base || snapshot.status !== "snapshot") return undefined;
+  const delta = leanNativeAgentStateDelta(base, snapshot.value);
+  return delta ? { ...delta } : undefined;
 }
 
 /** The lean form of `update` for a request that sent these tokens. */

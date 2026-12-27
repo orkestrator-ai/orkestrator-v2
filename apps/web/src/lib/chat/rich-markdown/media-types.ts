@@ -259,6 +259,9 @@ export function base64Prefix(base64: string, byteCount: number): Uint8Array {
   return bytes;
 }
 
+/** Image formats that keep the browser's own decoder and are never resized. */
+export const BROWSER_ONLY_IMAGE_NAME = /\.(svg|ico|bmp|tiff?)(?:[?#]|$)/i;
+
 /** Base64 payload of a data URL. */
 export function dataUrlBase64(dataUrl: string): string | null {
   const comma = dataUrl.indexOf(",");

@@ -122,4 +122,38 @@ describe("InlineTranscriptQueue", () => {
     expect(queue.size).toBe(1);
     expect(applied(queue.next("b"))).toEqual(["b", "c"]);
   });
+
+  test("an announced view is current for a client that holds it, and read by any other", () => {
+    const { queue } = harness();
+    queue.announce("b");
+    expect(queue.pending).toBe(true);
+    expect(queue.next("b")).toEqual({ kind: "current" });
+    expect(queue.pending).toBe(false);
+    queue.announce("c");
+    expect(queue.next("b")).toEqual({ kind: "read" });
+    // Deltas that continue from an announced view still apply to it.
+    queue.announce("d");
+    queue.add(chain("d", "e"));
+    expect(applied(queue.next("d"))).toEqual(["d", "e"]);
+  });
+
+  test("a read covers what was announced before it, and never waits for a later one", () => {
+    const { queue } = harness();
+    queue.announce("b");
+    queue.readStarted();
+    queue.readSettled("c");
+    expect(queue.next("c")).toEqual({ kind: "idle" });
+    queue.readStarted();
+    queue.announce("d");
+    queue.readSettled("c");
+    expect(queue.next("c")).toEqual({ kind: "read" });
+  });
+
+  test("a queue without an alignment time reads a mismatch at once", () => {
+    const queue = new InlineTranscriptQueue(() => 0, 0);
+    queue.readStarted();
+    queue.add(chain("a", "b"));
+    queue.readSettled("c");
+    expect(queue.next("c")).toEqual({ kind: "read" });
+  });
 });

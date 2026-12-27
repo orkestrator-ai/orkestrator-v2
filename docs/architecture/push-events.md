@@ -7,9 +7,9 @@ environment lifecycle and attention (`environment`), workflow run status and
 the Auto-pipeline offer and drafts (`workflow`), the opt-in output tail of an
 expanded running tool row (`tool-output`) and a Multi Review reviewer's or
 step's transcript (`review-transcript`). A later surface adds a topic rather
-than a poller. A change is normally a signal to read; a streaming
-transcript's small changes travel in the frame itself
-([D4](#d4-a-frame-may-carry-a-bounded-transcript-delta)). Windows
+than a poller. A change is normally a signal to read; a session's small
+transcript and state changes travel in the frame itself
+([D4](#d4-a-frame-may-carry-a-bounded-delta)). Windows
 reach other machines' topics through their command node (see
 [Relayed nodes](#relayed-nodes)). This file describes what is built; why it
 is built this way, with the alternatives and the open questions, is under
@@ -20,15 +20,15 @@ against is under [Measured result](#measured-result).
 
 Every authoritative event stream (`GET /__orkestrator/events`) gets a push
 connection, advertised in its `gateway.connected` frame as
-`push: { versions: [1, 2], streamId }`. A client sends its whole subscription
+`push: { versions: [1, 2, 3], streamId }`. A client sends its whole subscription
 set for that stream with `push_set_subscriptions`. For each subscribed
 `native-session` key one backend observer reads the session's live update
 with tokens of its own, woken by the bridge's state and transcript revisions
 (or, for a bridge without them, at the cadence a single viewer used to poll
 at), and when a token moves the gateway writes `push.changed` to the
-connections subscribed to that key. A frame that moved only the transcript
-usually carries the change, which an up-to-date view applies without a
-request; for anything else the view reads through the conditional read it
+connections subscribed to that key. A frame that moved the transcript or the
+session state usually carries the change, which an up-to-date view applies
+without a request; for anything else the view reads through the conditional read it
 already had. While its subscription is healthy the view's
 own poll falls to a 30 s recovery poll; while it is not, the view keeps its
 old cadence.
@@ -40,7 +40,7 @@ old cadence.
 | Wire contract: events, envelopes, bounds, key format, parsers | `packages/protocol/src/push-events.ts` |
 | Key formats of the `review-transcript` and `tool-output` topics, apart so the renderer does not load them at startup | `packages/protocol/src/push-review-transcript-topic.ts`, `push-tool-output-topic.ts` |
 | Client controller (set, `seq`, health states), shared by every client | `packages/protocol/src/push-client.ts` |
-| Inline transcripts: lining a frame's deltas up with the held view | `packages/protocol/src/push-inline-transcript.ts`, `apps/web/src/hooks/native-inline-transcript.ts` |
+| Inline changes: lining a frame's deltas up with the held views | `packages/protocol/src/push-inline-transcript.ts`, `apps/web/src/hooks/native-inline-transcript.ts` |
 | Command definitions (`push_set_subscriptions`, `get_push_metrics`) | `packages/protocol/src/contract/domains/system/push-subscriptions.ts` |
 | Hub: per-connection sets, coalescing map, throttle, bounds, metrics | `apps/backend/src/core/push/push-hub.ts` |
 | `native-session` topic: one observer per subscribed session | `apps/backend/src/core/push/native-session-push-topic.ts` |
@@ -69,7 +69,9 @@ authoritative main stream of a backend that has the layer, with
 `nodes: true` when it also takes sets for the nodes it relays
 ([Relayed nodes](#relayed-nodes)). Version 1 is the layer itself; version 2
 beside it says a subscription may ask for transcript deltas in its frames
-([Inline transcripts](#inline-transcripts)). A terminal-only
+([Inline transcripts](#inline-transcripts)), and version 3 that it may ask
+for session-state deltas and view tokens too
+([Inline state and view tokens](#inline-state-and-view-tokens)). A terminal-only
 stream and a per-node relayed stream get none, and neither does any stream of
 an older backend. The client transport turns every `gateway.connected` into a
 synthesized `push-stream-state` event, `{ state: "connected", offer }` with
@@ -85,7 +87,7 @@ subscription on it, when the stream closes.
 
 ### `push_set_subscriptions`
 
-`{ streamId, setRevision, subscriptions: [{ topic, key, inline? }] }` replaces
+`{ streamId, setRevision, subscriptions: [{ topic, key, inline?, inlineState? }] }` replaces
 the stream's whole set. It is answered by the gateway that holds the stream (the
 registry handler answers `refused` / `unavailable` to an in-process caller,
 which has no stream), and only for a call made with the credential that
@@ -103,7 +105,7 @@ opened the stream; anything else is `refused` / `stream-unknown`.
    observing it as well would only double the work.
 
 The answer is
-`{ status: "applied", setRevision, seqBase, subscriptions: [{ topic, key, status, generation?, revision? }] }`.
+`{ status: "applied", setRevision, seqBase, subscriptions: [{ topic, key, status, generation?, revision?, tokens? }] }`.
 
 With `nodeId` the set is for that node's keys, held by the command node's
 subscription controller ([Relayed nodes](#relayed-nodes)). Each node id is
@@ -133,9 +135,9 @@ and the ordinary shared relay carries the rest of its events.
   so they take no ring space from the events every client needs.
 - `seq` is contiguous for the life of the connection, across set changes.
 - A change names ids, a stamp and part names (`transcript`, `state`,
-  `discovery`; empty means "read everything"). It carries content in one case
-  only, an inline transcript, and only what the subscriber's own read would
-  answer. Logs and metrics carry none of it (invariant 12).
+  `discovery`; empty means "read everything"). It carries content only as an
+  inline transcript or state delta, and only what the subscriber's own read
+  would answer. Logs and metrics carry none of it (invariant 12).
 - `push.resync` (`{ seq, reason, topics }`) replaces changes the backend could
   not hold, and consumes a `seq` like any frame.
 - A relayed node's change carries `nodeId`; its resync is
@@ -174,6 +176,30 @@ A `native-session` change that names `transcript` may carry it:
 - **A subscription that stops asking** gets signals from then on, for a change
   already waiting in the hub too. Within one client, only the listeners that
   asked are handed the delta.
+
+### Inline state and view tokens
+
+A subscription with `inlineState: true` beside `inline: true`, sent only to a
+stream offering version 3, gets two more things:
+
+- **`state`**, in the same `{ base, links }` form, on a change that names
+  `state`. Each `delta` is the conditional read's own state delta
+  (`{ set, unset }`: whole top-level fields that moved, then fields that went
+  away), and the tokens are the read's state tokens. Bounds, chaining,
+  shedding and the "holds another view, so reads" rule are the transcript's.
+- **`tokens`**, `{ transcript?, state? }`: on a change, the token of each named
+  view that moved without its data, so a client that already read that view
+  reads nothing. On a set answer, the tokens of the views the subscription
+  starts from. The object's presence, even empty, is a promise that a view it
+  leaves out will be announced once it is known; without it the client reads.
+
+The set answer's tokens are what ends the second read of a newly opened view.
+Before version 3 the first answer for a key and the observer's first frame
+each caused a read of everything the mount had just read.
+
+Discovery (models, commands, MCP servers) stays a read. Its answer already
+holds only the sections whose tokens moved (network-bytes 2011), and a new
+subscription that names its views no longer marks it due.
 
 `ORKESTRATOR_PUSH_INLINE_CHANGES=off` (also `0` or `false`) in the backend's
 environment turns it off: the backend offers version 1 only, ignores `inline`,
@@ -248,7 +274,9 @@ stops it. The observer:
 While a subscriber takes [inline transcripts](#inline-transcripts), the
 observer's read also asks for message patches, and a delta answer from the
 view it last announced is published with the change. A snapshot, or a delta
-over 8 KiB, is published as a signal (`inlineOversize` counts the latter).
+over 8 KiB, is published as a signal (`inlineOversize` counts the latter). For
+a subscriber that takes [inline state](#inline-state-and-view-tokens) the same
+read's state snapshot is published as its delta from the one last announced.
 Making the delta costs no provider read: the observer's read already had both
 views.
 
@@ -669,7 +697,8 @@ window:
   through the hub's per-connection path: coalesced, throttled and numbered in
   that connection's own `seq`, with `nodeId` on the change.
 - **Inline transcripts.** The controller asks the node for `inline` on a key
-  while any downstream connection takes it and the node offers version 2. The
+  while any downstream connection takes it and the node offers version 2, and
+  for `inlineState` likewise with version 3. The
   delta crosses the link once and is handed to each connection that asked;
   the others get the signal. When the last one that asked closes, leaves the
   key or stops asking, the union goes out again without `inline`.
@@ -719,8 +748,11 @@ holds, is ignored; a duplicate `seq` is ignored. A gap invalidates all parts
 of subscribed keys, then applies the frame and re-sends the set. The next frame
 and the set answer can carry equal stamps even if the missing frame named
 another part of that key. An answer for an older
-`setRevision` is ignored. The first answer for a new key always reads once,
-which covers a change between the view's mount read and the registration.
+`setRevision` is ignored. The first answer for a new key reads once, which
+covers a change between the view's mount read and the registration; an answer
+that names its views' tokens reads only a view that differs. A view that reads
+once either way can wait for that answer instead of also reading on mount
+(`usePushFirstRead`: only over a connected stream, 1.5 s at most).
 Nothing in the client infers that work completed from a stream closing: a
 closed stream makes its keys unhealthy and cancels its set request. Each set
 request has a 10 s deadline. Missing keys are retried while subscribed, with
@@ -742,7 +774,11 @@ with the view the read leaves:
 The wait exists because a read during streaming usually answers with a view
 newer than the last frame; reading again at once would only get ahead again,
 for as long as text streams. A change that also names another part applies its
-text at once and still reads.
+text at once and still reads that part, unless the part travelled too.
+
+State deltas follow the same rule in a queue of their own and apply before the
+text beside them, so a question or an approval never waits for text. A state
+delta is applied through the same code as a read's answer.
 
 Another node's scope (`role: "leaf"`) is routed through the window's command
 scope (`pushRouteFor`): its client is built with `nodeId`, listens to the
@@ -771,7 +807,7 @@ Content-free (no keys, ids or revisions), in the gateway's
 `/__orkestrator/metrics` under `push` and from `get_push_metrics`:
 connections, connections with subscriptions, subscriptions and observed keys
 by topic, frames, changes and frame bytes sent, changes published and
-coalesced, changes sent with their transcript (`inlineSent`), its bytes, and
+coalesced, changes sent with inline data (`inlineSent`), its bytes, and
 the ones that fell back to a signal (`inlineDropped`), back-pressure holds, resyncs by reason, denials by reason, set
 calls, refusals and superseded calls, pending entries and bytes, relayed-node
 sets held (`nodeSets`), and per
@@ -1317,12 +1353,14 @@ older command node is never sent one and its window's leaf scopes keep
 polling. An older node behind a current command node offers no push on the
 relay's stream, and its keys are answered `unavailable`.
 
-Inline transcripts are version 2, always offered beside version 1:
+Inline transcripts are version 2 and inline state version 3, always offered
+beside version 1. A peer that knows only version 2 is asked for, and gets,
+transcripts alone:
 
 | Older side | What happens |
 | --- | --- |
-| Client | Never sends `inline`, so it gets signals and reads. |
-| Backend | Offers version 1; the client sends the set it always sent. |
+| Client | Never sends `inline` (or `inlineState`), so it gets signals for what it did not ask for, and reads. |
+| Backend | Offers version 1, or 1 and 2; the client sends the set it always sent. |
 | Leaf behind a current command node | The command node never asks it for `inline`; windows get signals. |
 | Command node in front of a current leaf | Offers its windows version 1 and never asks the leaf. |
 
@@ -1358,8 +1396,8 @@ Goals:
 
 Non-goals:
 
-- Carrying every surface's data in frames. Only a session's transcript
-  deltas travel in them ([D4](#d4-a-frame-may-carry-a-bounded-transcript-delta)).
+- Carrying every surface's data in frames. Only a session's transcript and
+  state deltas travel in them ([D4](#d4-a-frame-may-carry-a-bounded-delta)).
 - Replacing terminal output streams, the transcript window contract or the
   bridges' own protocols.
 - Shims for older peers (the user's decision). The offer alone decides
@@ -1399,11 +1437,12 @@ domain client know it), but the gateway answers it, because only the gateway
 knows which credential opened the stream; the registry handler refuses an
 in-process caller.
 
-### D4. A frame may carry a bounded transcript delta
+### D4. A frame may carry a bounded delta
 
 A change names a topic, a key, a stamp and the parts that moved. A session's
-transcript change may also carry the delta, for a subscriber that asked for it
-([Inline transcripts](#inline-transcripts)). Everything else is read.
+transcript or state change may also carry the delta, for a subscriber that
+asked for it ([Inline transcripts](#inline-transcripts),
+[inline state](#inline-state-and-view-tokens)). Everything else is read.
 
 The first version of this decision (2026-11-15) was that a frame is a change
 signal and never data: payloads keep one source of truth and one size bound, a
@@ -1444,8 +1483,21 @@ What the chosen option left open, and how it was settled:
 - **On by default, with an operator switch.** The signal path stays in use for
   every other change, so turning deltas off runs well-used code.
 
-Session state and discovery stay reads. State carries approvals and
-completions, so its wire form needs its own look.
+**Session state (added 2026-12-27, ork-1175).** State carries approvals,
+questions and completions, so it was left out at first.
+
+- **The read's own state delta in the same form (chosen).** Pros: one
+  mechanism, one set of bounds and one apply path with the read; a delta whose
+  base is not held is refused, so a stale state can never be shown as new; an
+  approval arrives one trip sooner. Cons: a fourth fact to line up (state and
+  text can be from different reads), hence the separate queues.
+- **State stays a read.** Pros: nothing to line up. Cons: every turn end,
+  question and approval costs a slow link another round trip.
+
+**Discovery stays a read.** A change in one section is already answered with
+that section alone, it is rarely urgent, and the backend refreshes it only
+because a read asks, so carrying it would save little and need a second reason
+to refresh.
 
 ### D5. One `seq` per connection, never reset
 

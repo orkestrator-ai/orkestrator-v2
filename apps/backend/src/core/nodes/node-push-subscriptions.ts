@@ -2,7 +2,9 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   PUSH_CHANGED_EVENT,
+  PUSH_INLINE_STATE_VERSION,
   PUSH_INLINE_VERSION,
+  PUSH_INLINE_VIEWS,
   PUSH_LIMITS,
   PUSH_RESYNC_EVENT,
   PUSH_SET_SUBSCRIPTIONS_COMMAND,
@@ -10,15 +12,22 @@ import {
   parsePushResyncPayload,
   parsePushSetSubscriptionsResult,
   pushSubscriptionId,
-  type PushInlineTranscript,
+  type PushChange,
+  type PushChangeData,
   type PushSetSubscriptionsResult,
   type PushStamp,
   type PushStreamOffer,
   type PushSubscriptionAnswer,
   type PushSubscriptionRequest,
+  type PushViewTokens,
 } from "@orkestrator/protocol/push-events";
 
-import type { PushNodeSubscriptions } from "../push/index.js";
+import {
+  pushDataForLevel,
+  pushInlineLevel,
+  type PushInlineLevel,
+  type PushNodeSubscriptions,
+} from "../push/index.js";
 import type { RelayPushSink } from "./node-event-relay.js";
 
 const log = createLogger("push");
@@ -45,10 +54,10 @@ const log = createLogger("push");
  *   subscribed to that key (`publishToNode`, which coalesces and numbers it
  *   in that connection's own `seq`). Downstream clients never see the node's
  *   `seq`; this checks it;
- * - asks the node for inline transcripts (design D4) on a key while a
- *   downstream connection takes them and the node offers them, and hands each
- *   delta to those connections, so it crosses the link once for every window.
- *   When the last of them stops, the union goes out again without `inline`;
+ * - asks the node for inline data (design D4) on a key at the highest level a
+ *   downstream connection takes and the node offers, and hands each connection
+ *   what its own level takes, so a delta crosses the link once for every
+ *   window. When that highest level changes, the union goes out again;
  * - on a node `seq` gap, a node `push.resync`, a new upstream `streamId` or
  *   the relay's resync hint, sends the union again and gives every affected
  *   downstream connection a `push.resync` for that node, so each window
@@ -88,7 +97,7 @@ export interface NodePushDownstream {
     key: string,
     stamp: PushStamp,
     parts: readonly string[] | null,
-    transcript?: PushInlineTranscript,
+    data?: PushChangeData,
   ): void;
   resyncNode(streamId: string, nodeId: string): void;
 }
@@ -140,16 +149,16 @@ interface HeldKey {
   key: string;
   /** Downstream connections holding the key. */
   streams: Set<string>;
-  /** The ones among them that apply inline transcripts. */
-  inline: Set<string>;
-  /** The node's newest answer for it, stamps advanced by its frames. */
+  /** What each of them takes inside the key's changes; none for a plain signal. */
+  inline: Map<string, PushInlineLevel>;
+  /** The node's newest answer for it, stamps and tokens advanced by its frames. */
   answer: PushSubscriptionAnswer | null;
 }
 
 interface Upstream {
   streamId: string;
-  /** The node puts transcript deltas in the frames of a key that asks for them. */
-  offersInline: boolean;
+  /** What the node puts in the frames of a key that asks for it. */
+  inlineLevel: PushInlineLevel;
   /** The node's last `seq` on this connection. */
   seq: number;
   /** This controller's set counter for the connection: its only writer. */
@@ -182,6 +191,35 @@ interface NodeState {
   cleanupRetry: unknown;
   cleanupDelay: number;
   release: () => void;
+}
+
+/** The highest level any holder of the key takes, as far as the node offers it. */
+function wantedLevel(held: HeldKey, offered: PushInlineLevel): PushInlineLevel {
+  return Math.min(offered, Math.max(0, ...held.inline.values())) as PushInlineLevel;
+}
+
+function offeredLevel(versions: readonly number[]): PushInlineLevel {
+  if (!versions.includes(PUSH_INLINE_VERSION)) return 0;
+  return versions.includes(PUSH_INLINE_STATE_VERSION) ? 2 : 1;
+}
+
+/**
+ * The view tokens a later subscriber starts from, once `change` moved some.
+ * `undefined` when one it moved is no longer known: that subscriber reads.
+ */
+function advanceTokens(
+  tokens: PushViewTokens | undefined,
+  change: PushChange,
+): PushViewTokens | undefined {
+  if (!tokens || change.parts.length === 0) return undefined;
+  const next = { ...tokens };
+  for (const view of PUSH_INLINE_VIEWS) {
+    if (!change.parts.includes(view)) continue;
+    const token = change[view]?.links.at(-1)?.token ?? change.tokens?.[view];
+    if (token === undefined) return undefined;
+    next[view] = token;
+  }
+  return next;
 }
 
 export class NodePushSubscriptionController implements PushNodeSubscriptions, RelayPushSink {
@@ -243,7 +281,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     this.cancelCleanupRetry(node);
     // Each apply owns a distinct set, even when the union did not change.
     const previous = new Set(node.sets.get(streamId));
-    const offersInline = this.offersInline(nodeId);
+    const offered = this.offeredLevel(nodeId);
     let unionChanged = false;
 
     // Removals first, so a key let go frees room for one added in the same set.
@@ -278,7 +316,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
         topic: request.topic,
         key: request.key,
         streams: new Set([streamId]),
-        inline: new Set(),
+        inline: new Map(),
         answer: null,
       });
       node.topics.set(request.topic, (node.topics.get(request.topic) ?? 0) + 1);
@@ -288,12 +326,13 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     for (const [id, request] of requested) {
       const held = node.keys.get(id);
       if (!held?.streams.has(streamId)) continue;
-      const wanted = held.inline.size > 0;
-      if (request.inline) held.inline.add(streamId);
+      const wanted = wantedLevel(held, offered);
+      const level = pushInlineLevel(request);
+      if (level > 0) held.inline.set(streamId, level);
       else held.inline.delete(streamId);
-      // The node is told once per key: by the first window that takes deltas,
+      // The node is told once per key: by the first window that takes more,
       // and by the last one that stops.
-      if (offersInline && wanted !== held.inline.size > 0) unionChanged = true;
+      if (wanted !== wantedLevel(held, offered)) unionChanged = true;
     }
     if (previous.size > 0) {
       node.sets.set(streamId, previous);
@@ -317,8 +356,13 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
           answers.push(refused);
           continue;
         }
-        const held = node.keys.get(id);
-        answers.push(held?.answer ?? { topic: request.topic, key: request.key, status: "missing" });
+        const known = node.keys.get(id)?.answer;
+        if (known?.status === "ok" && known.tokens && pushInlineLevel(request) < 2) {
+          const { tokens: _tokens, ...stamp } = known;
+          answers.push(stamp);
+          continue;
+        }
+        answers.push(known ?? { topic: request.topic, key: request.key, status: "missing" });
       }
       // A key the node cannot read is not held for this connection: its view
       // polls, as the hub does for a local key.
@@ -400,7 +444,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     // A new connection: a new `seq` space and an empty set at the node.
     this.upstreams.set(nodeId, {
       streamId: offer.streamId,
-      offersInline: offer.versions.includes(PUSH_INLINE_VERSION),
+      inlineLevel: offeredLevel(offer.versions),
       seq: 0,
       setRevision: 0,
       answered: false,
@@ -449,9 +493,20 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
         if (held.answer?.status === "ok") {
           const moved =
             held.answer.generation !== stamp.generation || stamp.revision > held.answer.revision;
-          if (moved) held.answer = { ...held.answer, ...stamp };
+          if (moved) {
+            const { tokens, ...answer } = held.answer;
+            const next = advanceTokens(tokens, change);
+            held.answer = { ...answer, ...stamp, ...(next ? { tokens: next } : {}) };
+          }
         }
         const parts = change.parts.length > 0 ? change.parts : null;
+        // A view with data names its token too, in case the data is dropped here.
+        const tokens = advanceTokens({}, change);
+        const data: PushChangeData = {
+          ...(change.transcript ? { transcript: change.transcript } : {}),
+          ...(change.state ? { state: change.state } : {}),
+          ...(tokens ? { tokens } : {}),
+        };
         for (const streamId of held.streams) {
           this.counters.changesFannedOut += 1;
           this.downstream?.publishToNode(
@@ -461,7 +516,7 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
             held.key,
             stamp,
             parts,
-            held.inline.has(streamId) ? change.transcript : undefined,
+            pushDataForLevel(data, held.inline.get(streamId) ?? 0),
           );
         }
       }
@@ -536,20 +591,22 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
     return node;
   }
 
-  private offersInline(nodeId: string): boolean {
-    return this.upstreams.get(nodeId)?.offersInline === true;
+  private offeredLevel(nodeId: string): PushInlineLevel {
+    return this.upstreams.get(nodeId)?.inlineLevel ?? 0;
   }
 
   /**
    * Drops one downstream reference; true when the node has to be told: the key
-   * left the union, or nothing that still holds it takes inline transcripts.
+   * left the union, or what still holds it takes less inline data.
    */
   private unref(node: NodeState, id: string, streamId: string): boolean {
     const held = node.keys.get(id);
     if (!held) return false;
     held.streams.delete(streamId);
-    const lastInline = held.inline.delete(streamId) && held.inline.size === 0;
-    if (held.streams.size > 0) return lastInline && this.offersInline(node.nodeId);
+    const offered = this.offeredLevel(node.nodeId);
+    const wanted = wantedLevel(held, offered);
+    held.inline.delete(streamId);
+    if (held.streams.size > 0) return wanted !== wantedLevel(held, offered);
     node.keys.delete(id);
     const count = (node.topics.get(held.topic) ?? 1) - 1;
     if (count > 0) node.topics.set(held.topic, count);
@@ -637,11 +694,15 @@ export class NodePushSubscriptionController implements PushNodeSubscriptions, Re
       const generation = node.generation;
       upstream.setRevision += 1;
       const setRevision = upstream.setRevision;
-      const subscriptions = Array.from(node.keys.values(), ({ topic, key, inline }) => ({
-        topic,
-        key,
-        ...(upstream.offersInline && inline.size > 0 ? { inline: true } : {}),
-      }));
+      const subscriptions = Array.from(node.keys.values(), (held) => {
+        const level = wantedLevel(held, upstream.inlineLevel);
+        return {
+          topic: held.topic,
+          key: held.key,
+          ...(level > 0 ? { inline: true } : {}),
+          ...(level > 1 ? { inlineState: true } : {}),
+        };
+      });
       this.counters.leafSetCalls += 1;
       let result: PushSetSubscriptionsResult | null = null;
       try {

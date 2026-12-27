@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
+  INVOKE_BATCH_SMALL_READS_VERSION,
   MAX_INVOKE_BATCH_ENTRIES,
+  invokeBatchVersionOf,
   isBatchableCommandDef,
   isBatchableInvocation,
   parseInvokeBatchAnswer,
@@ -18,6 +20,27 @@ describe("invoke batches (network-bytes 2037)", () => {
     expect(isBatchableCommandDef({ ...READ, read: false })).toBe(false);
     expect(isBatchableCommandDef({ ...READ, hotPath: true })).toBe(false);
     expect(isBatchableCommandDef({ ...READ, encoded: true })).toBe(false);
+  });
+
+  test("the small reads need version 2 and the first ones still need only version 1", () => {
+    expect(invokeBatchVersionOf("get_projects")).toBe(1);
+    expect(isBatchableCommandDef({ ...READ, name: "get_compose_draft" })).toBe(true);
+    expect(invokeBatchVersionOf("get_compose_draft")).toBe(INVOKE_BATCH_SMALL_READS_VERSION);
+    // The keyed form of a read is an idempotent request, sent alone.
+    const workflow = { ...READ, name: "get_git_workflow" };
+    expect(isBatchableInvocation(workflow, { environmentId: "e" }, undefined)).toBe(true);
+    expect(isBatchableInvocation(workflow, { requestId: "r" }, undefined)).toBe(false);
+  });
+
+  test("only the named reads may batch without the contract calling them reads", () => {
+    const unclassified = { ...READ, read: false };
+    expect(
+      isBatchableCommandDef({ ...unclassified, name: "transcript_artifact_list_publications" }),
+    ).toBe(true);
+    expect(isBatchableCommandDef({ ...unclassified, name: "get_compose_draft" })).toBe(false);
+    expect(isBatchableCommandDef({ ...unclassified, name: "transcript_artifact_publish" })).toBe(
+      false,
+    );
   });
 
   test("a call with a critical field or an idempotency key keeps its own request", () => {

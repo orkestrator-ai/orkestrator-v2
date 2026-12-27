@@ -131,7 +131,7 @@ describe("authenticated hello handshake", () => {
         [BACKEND_CAPABILITIES.backendProfile]: 1,
         [BACKEND_CAPABILITIES.summaryReads]: 1,
         [BACKEND_CAPABILITIES.codedInvokeBodies]: 1,
-        [BACKEND_CAPABILITIES.invokeBatches]: 1,
+        [BACKEND_CAPABILITIES.invokeBatches]: 2,
       },
       profile: identity.profile,
       endpointRole: "client",

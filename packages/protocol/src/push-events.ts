@@ -7,11 +7,15 @@
  * client reads the data it needs with the conditional reads it already has, so
  * a lost frame costs one read.
  *
- * One kind of change may carry its data (version 2, design D4): a bounded
- * `native-session` transcript delta, for a subscription that asked for it with
- * `inline: true`. It names the token of the view it applies to, so a client
- * holding any other view discards it and reads; everything else, and a delta
- * over {@link PUSH_LIMITS}, stays a plain signal.
+ * A `native-session` change may carry its data (design D4): a bounded
+ * transcript delta for a subscription that asked with `inline: true`
+ * (version 2), and a bounded session-state delta too for one that asked with
+ * `inlineState: true` (version 3). Each names the token of the view it applies
+ * to, so a client holding any other view discards it and reads. Version 3 also
+ * names the token of a view that moved without its data, and of the views a
+ * new subscription starts from, so a client already holding them reads
+ * nothing. Everything else, and a delta over {@link PUSH_LIMITS}, stays a
+ * plain signal.
  *
  * - `gateway.connected` advertises the layer with `push: { versions, streamId }`.
  *   A backend that predates it sends no `push`, and the client keeps polling.
@@ -38,9 +42,15 @@ export const PUSH_PROTOCOL_VERSION = 1;
  * 1, never instead of it, so an older client keeps its signals.
  */
 export const PUSH_INLINE_VERSION = 2;
+/**
+ * A backend offering this version also takes `inlineState: true`: the key's
+ * changes may then carry session-state deltas, and name the views' tokens.
+ */
+export const PUSH_INLINE_STATE_VERSION = 3;
 export const PUSH_PROTOCOL_VERSIONS: readonly number[] = [
   PUSH_PROTOCOL_VERSION,
   PUSH_INLINE_VERSION,
+  PUSH_INLINE_STATE_VERSION,
 ];
 /** What a backend offers while its operator has inline changes turned off. */
 export const PUSH_SIGNAL_ONLY_VERSIONS: readonly number[] = [PUSH_PROTOCOL_VERSION];
@@ -111,9 +121,9 @@ export interface PushLimits {
   maxFrameBytes: number;
   maxParts: number;
   maxPartBytes: number;
-  /** Serialized bytes of one change's inline transcript, all its links together. */
+  /** Serialized bytes of one inline view in a change, all its links together. */
   maxInlineBytes: number;
-  /** Deltas one change's inline transcript may chain. */
+  /** Deltas one inline view in a change may chain. */
   maxInlineLinks: number;
   /** Inline bytes a connection holds across its pending changes. */
   maxPendingInlineBytes: number;
@@ -171,6 +181,11 @@ export interface PushSubscriptionRequest {
    * sent to a stream whose offer has {@link PUSH_INLINE_VERSION}.
    */
   inline?: boolean;
+  /**
+   * It also applies session-state deltas and compares view tokens. Sent beside
+   * `inline`, only to a stream whose offer has {@link PUSH_INLINE_STATE_VERSION}.
+   */
+  inlineState?: boolean;
 }
 
 export interface PushSetSubscriptionsArgs {
@@ -198,8 +213,25 @@ export interface PushStamp {
   revision: number;
 }
 
+/** The `native-session` views whose data or token a change can carry. */
+export const PUSH_INLINE_VIEWS = ["transcript", "state"] as const;
+export type PushInlineView = (typeof PUSH_INLINE_VIEWS)[number];
+
+/** The newest token of each view, as the topic's owner last announced it. */
+export type PushViewTokens = Partial<Record<PushInlineView, string>>;
+
 export type PushSubscriptionAnswer =
-  | ({ topic: string; key: string; status: "ok" } & PushStamp)
+  | ({
+      topic: string;
+      key: string;
+      status: "ok";
+      /**
+       * For an `inlineState` subscription: the views this one starts from. A
+       * view left out is not known yet and will be announced by a change.
+       * Absent: nothing is promised, and the client reads.
+       */
+      tokens?: PushViewTokens;
+    } & PushStamp)
   | { topic: string; key: string; status: "denied"; reason: PushSubscriptionDenial }
   | { topic: string; key: string; status: "missing" };
 
@@ -219,15 +251,18 @@ export type PushSetSubscriptionsResult =
    */
   | { status: "refused"; reason: "stream-unknown" | "unavailable" };
 
-/** One transcript delta, taking the view before it to the view of `token`. */
+/** One delta, taking the view before it to the view of `token`. */
 export interface PushInlineLink {
   token: string;
-  /** A `NativeAgentLeanTranscriptDelta`; validated by the client that applies it. */
+  /**
+   * A `NativeAgentLeanTranscriptDelta`, or a state delta's `{ set, unset }`;
+   * validated by the client that applies it.
+   */
   delta: Record<string, unknown>;
 }
 
 /**
- * A `native-session` change's transcript, carried in the frame (design D4).
+ * One view of a `native-session` change, carried in the frame (design D4).
  * `links` apply in order: the first to the view whose token is `base`, each
  * later one to the view the link before it produced. A client holding a view
  * named in the middle starts there; one holding none of them discards all of
@@ -238,7 +273,17 @@ export interface PushInlineTranscript {
   links: PushInlineLink[];
 }
 
-export interface PushChange extends PushStamp {
+/** What a change says about its views beyond "it moved". */
+export interface PushChangeData {
+  /** The transcript part's data. Absent: read it, as for every other part. */
+  transcript?: PushInlineTranscript;
+  /** The state part's data, in the same form (version 3). */
+  state?: PushInlineTranscript;
+  /** Tokens of the parts that moved without data (version 3). */
+  tokens?: PushViewTokens;
+}
+
+export interface PushChange extends PushStamp, PushChangeData {
   topic: string;
   key: string;
   /** Which reads moved. Unknown or empty parts mean "read everything". */
@@ -248,8 +293,6 @@ export interface PushChange extends PushStamp {
    * (design D10). Absent for the backend's own keys.
    */
   nodeId?: string;
-  /** The transcript part's data. Absent: read it, as for every other part. */
-  transcript?: PushInlineTranscript;
 }
 
 export interface PushChangedPayload {
@@ -347,6 +390,7 @@ export function parsePushSetSubscriptionsResult(value: unknown): PushSetSubscrip
         status,
         generation: entry.generation,
         revision: entry.revision,
+        ...viewTokensField(entry.tokens),
       });
     } else if (status === "missing") {
       subscriptions.push({ topic, key, status });
@@ -404,12 +448,24 @@ export function isPushNodeId(value: unknown): value is string {
 const isViewToken = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 1_024;
 
+/** `{ tokens }` when `value` is a set of view tokens; one it cannot read is no promise. */
+function viewTokensField(value: unknown): { tokens?: PushViewTokens } {
+  if (!isRecord(value)) return {};
+  const tokens: PushViewTokens = {};
+  for (const view of PUSH_INLINE_VIEWS) {
+    if (value[view] === undefined) continue;
+    if (!isViewToken(value[view])) return {};
+    tokens[view] = value[view];
+  }
+  return { tokens };
+}
+
 /**
- * The inline transcript of a change, or `undefined` when there is none this
+ * One inline view of a change, or `undefined` when there is none this
  * client can follow, one over {@link PUSH_LIMITS} included: the change is then
  * the plain signal it always was.
  */
-function parseInlineTranscript(value: unknown): PushInlineTranscript | undefined {
+function parseInlineView(value: unknown): PushInlineTranscript | undefined {
   if (!isRecord(value) || !isViewToken(value.base) || !Array.isArray(value.links)) return undefined;
   if (value.links.length === 0 || value.links.length > PUSH_LIMITS.maxInlineLinks) return undefined;
   const links: PushInlineLink[] = [];
@@ -417,16 +473,17 @@ function parseInlineTranscript(value: unknown): PushInlineTranscript | undefined
     if (!isRecord(link) || !isViewToken(link.token) || !isRecord(link.delta)) return undefined;
     links.push({ token: link.token, delta: link.delta });
   }
-  const transcript = { base: value.base, links };
+  const view = { base: value.base, links };
   // Past this a client's queue could drop the delta it was just handed.
-  if (pushUtf8Bytes(JSON.stringify(transcript)) > PUSH_LIMITS.maxInlineBytes) return undefined;
-  return transcript;
+  if (pushUtf8Bytes(JSON.stringify(view)) > PUSH_LIMITS.maxInlineBytes) return undefined;
+  return view;
 }
 
 function parseChange(value: unknown): PushChange | null {
   if (!isRecord(value)) return null;
   const { topic, key, generation, revision, parts, nodeId } = value;
-  const transcript = parseInlineTranscript(value.transcript);
+  const transcript = parseInlineView(value.transcript);
+  const state = parseInlineView(value.state);
   if (nodeId !== undefined && !isPushNodeId(nodeId)) return null;
   if (typeof topic !== "string" || typeof key !== "string" || typeof generation !== "string") {
     return null;
@@ -445,6 +502,8 @@ function parseChange(value: unknown): PushChange | null {
     parts: partList,
     ...(nodeId === undefined ? {} : { nodeId }),
     ...(transcript === undefined ? {} : { transcript }),
+    ...(state === undefined ? {} : { state }),
+    ...viewTokensField(value.tokens),
   };
 }
 

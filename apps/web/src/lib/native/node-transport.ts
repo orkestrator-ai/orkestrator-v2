@@ -19,7 +19,11 @@ import { timingId } from "@orkestrator/protocol/open-timing";
  */
 import { GatewayHttpError } from "@/lib/native/gateway-http-error";
 import { InvokeBatcher } from "@/lib/native/invoke-batcher";
-import { RELAY_INVOKE_BATCH_HEADER } from "@orkestrator/protocol/invoke-batch";
+import { isSlowLink } from "@/lib/link-quality";
+import {
+  RELAY_INVOKE_BATCH_HEADER,
+  invokeBatchVersionOf,
+} from "@orkestrator/protocol/invoke-batch";
 import { terminalSizeClientId } from "@/lib/terminal-size-client";
 import {
   BACKEND_HELLO_PATH,
@@ -96,6 +100,14 @@ const TERMINAL_FILTER_NARROW_DELAY_MS = 50;
 export const TERMINAL_STREAM_IDENTITY_WAIT_MS = 1_000;
 /** An unanswered mutation leaves the live stream's filter unknown. */
 export const TERMINAL_FILTER_UPDATE_TIMEOUT_MS = 4_000;
+/**
+ * How long small reads are collected before they are sent as one request. Half
+ * a frame covers the renders one action sets off; a slow link waits a fraction
+ * of its own round trip, which saves whole ones. Only batchable reads wait:
+ * never a decision, a message or any other command.
+ */
+export const BATCH_WINDOW_MS = 8;
+export const SLOW_LINK_BATCH_WINDOW_MS = 25;
 /** Chromium refuses a `keepalive` request body beyond 64 KiB. */
 const KEEPALIVE_MAX_BODY_BYTES = 64 * 1024;
 /** A hello read gives up after this long; the next connection reads again. */
@@ -667,6 +679,8 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     );
 
   const deliver = (event: string, payload: unknown) => {
+    // A listener may read again because of this event: that read must be new.
+    if (!isTerminalOutputEvent(event)) invokeBatcher.fence();
     const callbacks = listeners.get(event);
     if (!callbacks) return;
     for (const callback of callbacks) {
@@ -708,6 +722,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
   };
 
   const announceEventStreamConnected = () => {
+    invokeBatcher.fence();
     const callbacks = listeners.get(NATIVE_EVENT_STREAM_CONNECTED_EVENT);
     if (!callbacks) return;
     for (const callback of callbacks) {
@@ -1625,12 +1640,12 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
    */
   let acceptsCodedInvokeBodies = false;
   /**
-   * The last hello advertised `invoke-batches` (and, through a command node,
-   * the relay said it checks batch entries): reads issued in the same tick
-   * then share one request. False until a hello says so, and after a batch
-   * was refused whole.
+   * The `invoke-batches` version the last hello advertised (through a command
+   * node, only when the relay said it checks batch entries): reads that version
+   * serves then share one request. Zero until a hello says so, and after a
+   * batch was refused whole.
    */
-  let acceptsInvokeBatches = false;
+  let invokeBatchVersion = 0;
 
   const postInvokeBody = async (body: string, signal?: AbortSignal): Promise<Response> => {
     // A body sent as the page hides stays identity: it rides `keepalive`.
@@ -1667,14 +1682,16 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
     invokeBody<T>(
       JSON.stringify({ command, args: args ?? {}, ...envelopeBodyFields(envelope) }),
       signal,
-    );
+      // This command may have changed what a read already on its way answers.
+    ).finally(() => invokeBatcher.fence());
 
   const invokeBatcher = new InvokeBatcher({
     post: (body) => postInvokeBody(body),
+    windowMs: () => (isSlowLink() ? SLOW_LINK_BATCH_WINDOW_MS : BATCH_WINDOW_MS),
     readResponse: readGatewayResponse,
     sendSingle: (body, signal) => invokeBody(body, signal),
     refused: () => {
-      acceptsInvokeBatches = false;
+      invokeBatchVersion = 0;
     },
   });
 
@@ -1736,7 +1753,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       });
       if (response.status === 404) {
         acceptsCodedInvokeBodies = false;
-        acceptsInvokeBatches = false;
+        invokeBatchVersion = 0;
         return null;
       }
       if (!response.ok) {
@@ -1746,7 +1763,7 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       const text = await response.text();
       // Only a hello that advertises it turns coding on; anything else is older.
       acceptsCodedInvokeBodies = false;
-      acceptsInvokeBatches = false;
+      invokeBatchVersion = 0;
       if (text.length > MAX_HELLO_BYTES) return null;
       try {
         const parsed = parseBackendHello(JSON.parse(text) as unknown);
@@ -1755,9 +1772,11 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
           hasBackendCapability(parsed, BACKEND_CAPABILITIES.codedInvokeBodies) &&
           (!relayed || response.headers.get(RELAY_CODED_INVOKE_HEADER) === "gzip");
         // Through a command node, the relay must check each entry itself.
-        acceptsInvokeBatches =
+        invokeBatchVersion =
           hasBackendCapability(parsed, BACKEND_CAPABILITIES.invokeBatches) &&
-          (!relayed || response.headers.get(RELAY_INVOKE_BATCH_HEADER) === "1");
+          (!relayed || response.headers.get(RELAY_INVOKE_BATCH_HEADER) === "1")
+            ? parsed.capabilities[BACKEND_CAPABILITIES.invokeBatches]!
+            : 0;
         return parsed;
       } catch {
         // A 200 that is not a hello is an older backend serving its page.
@@ -1794,7 +1813,12 @@ export function createNodeTransport(options: NodeTransportOptions): NodeTranspor
       const ordered = terminalInput.invoke(command, args);
       if (ordered) return ordered as Promise<T>;
       // A body sent as the page hides goes at once, on its own `keepalive`.
-      if (options?.batchable === true && acceptsInvokeBatches && !pageHiding && !disposed) {
+      if (
+        options?.batchable === true &&
+        invokeBatchVersion >= invokeBatchVersionOf(command) &&
+        !pageHiding &&
+        !disposed
+      ) {
         const queued = invokeBatcher.enqueue(
           JSON.stringify({ command, args: args ?? {}, ...envelopeBodyFields(options.envelope) }),
           options.signal,

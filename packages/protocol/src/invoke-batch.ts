@@ -21,6 +21,11 @@ export const MAX_INVOKE_BATCH_BODY_BYTES = 64 * 1024;
 /** Maximum serialized batch response size. */
 export const MAX_INVOKE_BATCH_RESPONSE_BYTES = 8 * 1024 * 1024;
 
+/** A read that has not answered in this long is handed back to be sent alone. */
+export const MAX_INVOKE_BATCH_ENTRY_MS = 250;
+/** After this many slow reads the rest of a batch is handed back without running. */
+export const MAX_INVOKE_BATCH_SLOW_ENTRIES = 2;
+
 /** One call in a batch: the single invoke body's fields. */
 export interface InvokeBatchEntry {
   readonly command: string;
@@ -72,10 +77,72 @@ const BATCHABLE_LOCAL_READS: ReadonlySet<string> = new Set([
   "get_kanban_tasks",
 ]);
 
+/**
+ * The small reads an opening environment and a starting window also send
+ * (ork-1175). Each answers from storage or memory; one that has to compute
+ * first (`changes_get_view`) is handed back as `single` when it is slow.
+ * A gateway serves these from {@link INVOKE_BATCH_SMALL_READS_VERSION}.
+ */
+const BATCHABLE_SMALL_READS: ReadonlySet<string> = new Set([
+  "auto_pipeline_sources",
+  "changes_get_thread",
+  "changes_get_view",
+  "get_agent_mail_summary",
+  "get_agent_registry",
+  "get_backend_profile",
+  "get_bug_report",
+  "get_compose_draft",
+  "get_container_host_reachability",
+  "get_credential_snapshot",
+  "get_git_workflow",
+  "get_list_cache_key",
+  "get_node_status",
+  "get_pane_layout",
+  "get_portal_layout",
+  "get_preview_capabilities",
+  "get_prompt_transfer",
+  "get_sessions_by_environment",
+  "get_sidebar_view_settings",
+  "list_build_pipelines",
+  "list_coordinator_activity",
+  "list_coordinator_launch_overrides",
+  "list_environment_hydration",
+  "list_human_prompts",
+  "list_multi_review_workflows",
+  "list_native_agent_session_activity",
+  "list_node_action_requests",
+  "list_node_ssh_prompts",
+  "list_notice_dismissals",
+  "list_permission_rules",
+  "list_prompt_queues",
+  "list_tab_actions",
+  "list_user_commands",
+]);
+
+/**
+ * Small reads whose contract says `read: false` only because the routing
+ * classifier does not know their names (`artifact-commands.ts`): they change
+ * nothing, so sending one again is safe.
+ */
+const UNCLASSIFIED_SMALL_READS: ReadonlySet<string> = new Set([
+  "transcript_artifact_capabilities",
+  "transcript_artifact_list_publications",
+]);
+
+/** The `invoke-batches` capability version that serves the small reads too. */
+export const INVOKE_BATCH_SMALL_READS_VERSION = 2;
+
+/** The lowest `invoke-batches` version whose gateway runs `command` in a batch. */
+export function invokeBatchVersionOf(command: string): number {
+  return BATCHABLE_LOCAL_READS.has(command) ? 1 : INVOKE_BATCH_SMALL_READS_VERSION;
+}
+
 type BatchCommandDef = Pick<AnyCommandDef, "name" | "read" | "hotPath" | "encoded">;
 
 export function isBatchableCommandDef(def: BatchCommandDef): boolean {
-  return def.read && !def.hotPath && !def.encoded && BATCHABLE_LOCAL_READS.has(def.name);
+  if (def.hotPath || def.encoded) return false;
+  if (UNCLASSIFIED_SMALL_READS.has(def.name)) return true;
+  return def.read && (BATCHABLE_LOCAL_READS.has(def.name) || BATCHABLE_SMALL_READS.has(def.name));
 }
 
 /** An argument name that reads as an idempotency or request key. */

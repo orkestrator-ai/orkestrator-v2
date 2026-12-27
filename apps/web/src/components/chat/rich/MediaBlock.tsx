@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -22,7 +23,14 @@ import {
   rememberMediaDimensions,
   type MediaDimensions,
 } from "@/lib/chat/media-presentation";
-import { dataUrlBase64, dataUrlMime, fileExtension } from "@/lib/chat/rich-markdown/media-types";
+import {
+  BROWSER_ONLY_IMAGE_NAME,
+  dataUrlBase64,
+  dataUrlMime,
+  fileExtension,
+  ImageTooLargeError,
+} from "@/lib/chat/rich-markdown/media-types";
+import { isSlowLink } from "@/lib/link-quality";
 import { useRichTranscriptScope, useRichMessageIdentity } from "@/lib/chat/rich-identity";
 import {
   galleryItems,
@@ -59,6 +67,8 @@ type ImageState =
       dimensions: MediaDimensions | null;
       decoded: boolean;
       snapshot?: TranscriptMediaSnapshot;
+      /** `url` is a reduced copy; opening the picture reads the original. */
+      thumbnail?: boolean;
     }
   | { status: "blocked" }
   | { status: "outside-workspace" }
@@ -98,7 +108,11 @@ function failureCopy(state: FailedImageState): { text: string; name: string } {
   }
 }
 
-function readyOrUnsupported(url: string, snapshot?: TranscriptMediaSnapshot): ImageState {
+function readyOrUnsupported(
+  url: string,
+  snapshot?: TranscriptMediaSnapshot,
+  thumbnail?: boolean,
+): ImageState {
   const check = checkLoadedImage(url);
   return check.ok
     ? {
@@ -107,6 +121,7 @@ function readyOrUnsupported(url: string, snapshot?: TranscriptMediaSnapshot): Im
         dimensions: check.dimensions,
         decoded: false,
         ...(snapshot ? { snapshot } : {}),
+        ...(thumbnail ? { thumbnail } : {}),
       }
     : { status: "unsupported", url, reason: check.reason };
 }
@@ -162,6 +177,9 @@ function useNearViewport(ref: RefObject<HTMLElement | null>, enabled: boolean): 
  * shows as blocked. Inside a transcript message a local image is pinned: the
  * message keeps the version it first showed, with a corner label when that
  * may not be the version it was written against.
+ *
+ * On a slow link the message shows a reduced copy where the backend can make
+ * one, and opening the picture reads the original.
  *
  * Layout: until bytes arrive, a placeholder with the image's own aspect ratio
  * when its size is known (its width/height attributes, or the size this window
@@ -244,19 +262,30 @@ function MarkdownImageSource({
             : { status: "unavailable" }
           : { status: "blocked" },
   );
+  const readImage = useCallback(
+    (thumbnail: boolean) => {
+      if (!reference) return Promise.reject(new Error("The image has no local file"));
+      return resolveMedia(reference, {
+        loadToolDetails,
+        detailCache: { read: cachedToolDetails, write: cacheToolDetails },
+        cacheImage: true,
+        ...(thumbnail ? { thumbnail } : {}),
+        pin,
+        scope: mediaScope,
+      });
+    },
+    [reference, loadToolDetails, pin, mediaScope],
+  );
   const near = useNearViewport(buttonRef, state.status === "pending");
 
   useEffect(() => {
     if (!near || state.status !== "pending" || !reference) return;
     let cancelled = false;
-    resolveMedia(reference, {
-      loadToolDetails,
-      detailCache: { read: cachedToolDetails, write: cacheToolDetails },
-      cacheImage: true,
-      pin,
-      scope: mediaScope,
-    }).then(
-      ({ url, snapshot }) => !cancelled && setState(readyOrUnsupported(url, snapshot)),
+    const reduced =
+      isSlowLink() && pin !== undefined && !BROWSER_ONLY_IMAGE_NAME.test(reference.path);
+    readImage(reduced).then(
+      ({ url, snapshot, thumbnail }) =>
+        !cancelled && setState(readyOrUnsupported(url, snapshot, thumbnail)),
       (error: unknown) => {
         if (cancelled) return;
         const failure = mediaLoadFailure(error);
@@ -274,14 +303,22 @@ function MarkdownImageSource({
     return () => {
       cancelled = true;
     };
-  }, [near, state.status, reference, loadToolDetails, pin, mediaScope]);
+  }, [near, state.status, reference, readImage, pin]);
 
   const url = state.status === "ready" ? state.url : null;
+  const reduced = state.status === "ready" && state.thumbnail === true;
   const snapshotNote = useMediaSnapshotNote(state.status === "ready" ? state.snapshot : null);
   useGalleryItem(group, url !== null, {
     title: label,
     element: () => buttonRef.current,
-    load: async () => url,
+    load: async () => {
+      if (!reduced) return url;
+      const original = (await readImage(false)).url;
+      const check = checkLoadedImage(original);
+      if (check.ok) return original;
+      if (check.reason === "pixels") throw new ImageTooLargeError();
+      return null;
+    },
   });
 
   if (state.status !== "pending" && state.status !== "ready") {
@@ -386,7 +423,7 @@ function MarkdownImageSource({
             }
             onLoad={(event) => {
               const { naturalWidth, naturalHeight } = event.currentTarget;
-              rememberMediaDimensions(sizeKey, naturalWidth, naturalHeight);
+              if (!reduced) rememberMediaDimensions(sizeKey, naturalWidth, naturalHeight);
               setState((current) =>
                 current.status === "ready" && current.url === url
                   ? { ...current, decoded: true }
@@ -421,7 +458,7 @@ function MarkdownImageSource({
           open
           items={galleryOpen.items}
           initialIndex={galleryOpen.index}
-          initialSource={url}
+          initialSource={reduced ? null : url}
           onOpenChange={(open) => !open && setGalleryOpen(null)}
         />
       ) : null}

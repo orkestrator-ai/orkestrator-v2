@@ -32,7 +32,7 @@ import {
   useEnvironmentTabLaunches,
   type TabShimmerSurface,
 } from "./TabLaunchShimmer";
-import { whenIdle } from "@/lib/idle-preload";
+import { prefersReducedDataUse, whenIdle } from "@/lib/idle-preload";
 import { DropZoneOverlay } from "./DropZoneOverlay";
 import { AgentMailBanner } from "@/components/agent-mail/AgentMailBanner";
 import {
@@ -84,10 +84,13 @@ const LazyBrowserTab = lazyWithPreload(
 
 /**
  * Fetch the agent tab's chunk while idle, so its first open waits for nothing.
- * Hosts without `requestIdleCallback` use the timer fallback. Returns a cancel.
+ * Hosts without `requestIdleCallback` use the timer fallback, and a slow link
+ * waits for that open. Returns a cancel.
  */
 function preloadAgentNativeTab(): () => void {
-  return whenIdle(() => void loadAgentNativeTab().catch(() => undefined));
+  return whenIdle(() => {
+    if (!prefersReducedDataUse()) void loadAgentNativeTab().catch(() => undefined);
+  });
 }
 
 /**

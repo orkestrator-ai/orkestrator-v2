@@ -3,7 +3,10 @@ import { activeRead, recordTiming, type ReadTiming } from "@orkestrator/protocol
 import { codedErrorWire } from "@orkestrator/protocol/contract/errors";
 import {
   MAX_INVOKE_BATCH_ENTRIES,
+  MAX_INVOKE_BATCH_ENTRY_MS,
   MAX_INVOKE_BATCH_RESPONSE_BYTES,
+  MAX_INVOKE_BATCH_SLOW_ENTRIES,
+  invokeBatchVersionOf,
   parseInvokeBatchBody,
 } from "@orkestrator/protocol/invoke-batch";
 import { mcpFailure } from "@orkestrator/protocol/mcp-management";
@@ -148,6 +151,27 @@ const SINGLE_ENTRY = Buffer.from('{"single":true}');
 
 export interface InvokeBatchOptions {
   readonly refuseCommand?: (command: string, args: Record<string, unknown>) => boolean;
+  /** How long one read may hold the batch; tests shorten it. */
+  readonly entryMs?: number;
+}
+
+const SLOW = Symbol("slow");
+
+/** The read's answer, or {@link SLOW} once it has held the batch for `ms`. */
+async function withinTime<T>(work: Promise<T>, ms: number): Promise<T | typeof SLOW> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<typeof SLOW>((resolve) => {
+        timer = setTimeout(() => resolve(SLOW), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    // An abandoned read settles unheard.
+    work.catch(() => undefined);
+  }
 }
 
 export interface InvokeBatchDeps {
@@ -235,11 +259,21 @@ export async function runInvokeBatch(
   // an unknown-size read. Stop after the first answer that exceeds the budget.
   const minimumHeadroom = MAX_INVOKE_BATCH_RESPONSE_BYTES / MAX_INVOKE_BATCH_ENTRIES;
   let single = 0;
+  let slow = 0;
   for (const [index, entry] of parsed.entries.entries()) {
     let part: Buffer = SINGLE_ENTRY;
-    if (!signal.aborted && remaining >= minimumHeadroom) {
-      const answer = await runEntry(entry);
-      if (answer) {
+    if (!signal.aborted && remaining >= minimumHeadroom && slow < MAX_INVOKE_BATCH_SLOW_ENTRIES) {
+      const work = runEntry(entry);
+      // Only the reads version 2 added may compute first; the others keep
+      // the batch waiting as they always have.
+      const answer =
+        invokeBatchVersionOf(String(entry.command)) > 1
+          ? await withinTime(work, options.entryMs ?? MAX_INVOKE_BATCH_ENTRY_MS)
+          : await work;
+      if (answer === SLOW) {
+        // The client sends it alone; the others do not wait for it.
+        slow += 1;
+      } else if (answer) {
         const extraBytes = answer.byteLength - SINGLE_ENTRY.byteLength;
         if (extraBytes <= remaining) {
           part = answer;

@@ -8,6 +8,7 @@ import {
   NATIVE_AGENT_LIVE_UPDATE_VERSION,
   type NativeAgentLiveUpdate,
   type NativeAgentPendingUpdate,
+  type NativeAgentSessionStateUpdate,
   type NativeAgentTranscriptDelta,
 } from "@orkestrator/protocol/native-agent";
 import type { NativeAgentLeanTranscriptDelta } from "@orkestrator/protocol/native-agent-lean-update";
@@ -27,8 +28,10 @@ import {
   pushUtf8Bytes,
   type NativeSessionPushKey,
   type NativeSessionPushPart,
+  type PushChangeData,
   type PushInlineTranscript,
   type PushStamp,
+  type PushViewTokens,
 } from "@orkestrator/protocol/push-events";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { PushHubTimers, PushResolveAnswer, PushTopicProvider } from "./push-hub.js";
@@ -104,19 +107,25 @@ export interface NativeSessionPushTopicOptions {
   /** Whether the session exists: the same lookup `get_native_agent_session` uses. */
   sessionExists(key: NativeSessionPushKey): Promise<boolean>;
   /**
-   * Announce a key's change to its subscribers, with the transcript part's
-   * delta when there is one small enough to travel in the frame (design D4).
+   * Announce a key's change to its subscribers, with the tokens of the views
+   * that moved and their deltas when small enough to travel in the frame
+   * (design D4).
    */
   publish(
     key: string,
     stamp: PushStamp,
     parts: readonly NativeSessionPushPart[],
-    transcript?: PushInlineTranscript,
+    data?: PushChangeData,
   ): void;
-  /** Whether a subscriber of the key applies transcript deltas from its frames. */
+  /** Whether a subscriber of the key takes data from its frames. */
   wantsInline?(key: string): boolean;
   /** A delta without what its base already says; `undefined` when the base is unknown. */
   leanDelta?(delta: NativeAgentTranscriptDelta): NativeAgentLeanTranscriptDelta | undefined;
+  /**
+   * The state fields a snapshot changed from the view the read named;
+   * `undefined` when that view is unknown or the change is not smaller.
+   */
+  leanState?(snapshot: NativeAgentSessionStateUpdate): Record<string, unknown> | undefined;
   /**
    * Something outside the observer says the session moved. Shared settled
    * reads of it must not answer the next read.
@@ -205,7 +214,7 @@ export interface NativeSessionPushTopicMetrics {
   bridgeObservers: number;
   /** Reads that covered only the parts a bridge hint named (efficiency report T-4). */
   narrowedReads: number;
-  /** Transcript changes published with their delta, and ones too large for a frame. */
+  /** View changes published with their delta, and ones too large for a frame. */
   inlineDeltas: number;
   inlineOversize: number;
 }
@@ -272,7 +281,13 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     // Registered before this read (the hub retains first); one that is gone
     // was released while this ran, and the hub drops the answer's key anyway.
     if (!observer) return { status: "missing" };
-    return { status: "ok", generation: observer.generation, revision: observer.revision };
+    const tokens = this.baselineTokens(observer);
+    return {
+      status: "ok",
+      generation: observer.generation,
+      revision: observer.revision,
+      ...(tokens ? { tokens } : {}),
+    };
   }
 
   retain(key: string): void {
@@ -595,7 +610,9 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     this.counters.reads += 1;
     if (narrowed) this.counters.narrowedReads += 1;
     const transcriptBefore = observer.transcriptToken;
-    const delta = transcriptBefore !== undefined && this.options.wantsInline?.(observer.key);
+    const stateBefore = observer.stateToken;
+    const inline = this.options.wantsInline?.(observer.key) === true;
+    const delta = inline && transcriptBefore !== undefined;
     let update: NativeAgentLiveUpdate | null = null;
     try {
       update = await this.options.readLiveUpdate({
@@ -631,8 +648,11 @@ export class NativeSessionPushTopic implements PushTopicProvider {
         observer.key,
         { generation: observer.generation, revision: observer.revision },
         parts,
-        delta && parts.includes("transcript")
-          ? this.inlineTranscript(update.transcript, transcriptBefore)
+        inline
+          ? this.changeData(observer, parts, update, {
+              transcript: transcriptBefore,
+              state: stateBefore,
+            })
           : undefined,
       );
       for (const listener of Array.from(observer.listeners)) {
@@ -672,6 +692,49 @@ export class NativeSessionPushTopic implements PushTopicProvider {
   }
 
   /**
+   * The views a new subscriber starts from. A view not read yet is left out:
+   * its first answer is always announced. `undefined` when a view is settled
+   * without a token (missing, unavailable): only the viewer's own read says so.
+   */
+  private baselineTokens(observer: Observer): PushViewTokens | undefined {
+    const named = (status: PartStatus) => status === "ok" || status === "unknown";
+    if (!named(observer.transcriptStatus) || !named(observer.stateStatus)) return undefined;
+    return viewTokens(observer.transcriptToken, observer.stateToken);
+  }
+
+  private changeData(
+    observer: Observer,
+    parts: readonly NativeSessionPushPart[],
+    update: NativeAgentLiveUpdate,
+    announced: PushViewTokens,
+  ): PushChangeData {
+    const moved = { transcript: parts.includes("transcript"), state: parts.includes("state") };
+    const transcript = moved.transcript
+      ? this.inlineTranscript(update.transcript, announced.transcript)
+      : undefined;
+    const state = moved.state ? this.inlineState(update.state, announced.state) : undefined;
+    return {
+      ...(transcript ? { transcript } : {}),
+      ...(state ? { state } : {}),
+      tokens: viewTokens(
+        moved.transcript ? observer.transcriptToken : undefined,
+        moved.state ? observer.stateToken : undefined,
+      ),
+    };
+  }
+
+  /** The state answer as a frame can carry it: the fields that changed. */
+  private inlineState(
+    state: NativeAgentLiveUpdate["state"],
+    announced: string | undefined,
+  ): PushInlineTranscript | undefined {
+    if (state.status !== "snapshot" || announced === undefined) return undefined;
+    const delta = this.options.leanState?.(state);
+    if (!delta) return undefined;
+    return this.bounded({ base: announced, links: [{ token: state.token, delta }] });
+  }
+
+  /**
    * The transcript answer as a frame can carry it: one delta from the view the
    * observer last announced. A snapshot (a new history, a base too old) and a
    * delta over the inline bound go out as a signal, which the viewers read.
@@ -686,7 +749,14 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     // A viewer may hold the base view as a cached copy, whose freshness is not
     // the base's own, so this one field is always said.
     const delta: Record<string, unknown> = { ...lean, freshness: transcript.delta.freshness };
-    const inline = { base: transcript.baseToken, links: [{ token: transcript.token, delta }] };
+    return this.bounded({
+      base: transcript.baseToken,
+      links: [{ token: transcript.token, delta }],
+    });
+  }
+
+  /** `inline` when it fits a frame, else nothing: the change is then a signal. */
+  private bounded(inline: PushInlineTranscript): PushInlineTranscript | undefined {
     if (pushUtf8Bytes(JSON.stringify(inline)) > PUSH_LIMITS.maxInlineBytes) {
       this.counters.inlineOversize += 1;
       return undefined;
@@ -779,6 +849,13 @@ export class NativeSessionPushTopic implements PushTopicProvider {
     observer.quietIndex += 1;
     return delay;
   }
+}
+
+function viewTokens(transcript: string | undefined, state: string | undefined): PushViewTokens {
+  return {
+    ...(transcript === undefined ? {} : { transcript }),
+    ...(state === undefined ? {} : { state }),
+  };
 }
 
 function partStatus(status: string): PartStatus {

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { ArtifactPublicationView } from "@orkestrator/protocol/transcript-artifact-commands";
 import type { ScopeBackend } from "@/lib/backend/scope-backend";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { useTranscriptIdentityPending } from "@/hooks/useTranscriptArtifactCapabilities";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import {
   encodeRichKey,
@@ -253,6 +254,7 @@ export function useArtifactPublications(
 ): ArtifactPublicationLedger {
   const nodeBackend = useScopeBackend();
   const nodeScope = useScopesWithCommandFallback().scope;
+  const identityPending = useTranscriptIdentityPending(scope?.backendId === null);
   const epoch = useSyncExternalStore(subscribeEpoch, readEpoch, readEpoch);
   const key = scope
     ? encodeRichKey([scope.backendId, scope.environmentId, scope.logicalSessionKey, epoch])
@@ -284,8 +286,9 @@ export function useArtifactPublications(
   });
 
   // Authoritative read on mount, scope change and transport generation change.
+  // One made before the node's identity is known would be made again under it.
   useEffect(() => {
-    if (!scope) return;
+    if (!scope || identityPending) return;
     const request = ++requestRef.current;
     let cancelled = false;
     readArtifactLedger(scope, nodeBackend)
@@ -303,7 +306,7 @@ export function useArtifactPublications(
     return () => {
       cancelled = true;
     };
-  }, [key, scope, nodeBackend]);
+  }, [key, scope, nodeBackend, identityPending]);
 
   // A publish call the ledger does not show yet: re-read with bounded backoff.
   useEffect(() => {

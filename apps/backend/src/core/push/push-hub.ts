@@ -13,6 +13,7 @@ import {
   pushUtf8Bytes,
   type PushChange,
   type PushChangedPayload,
+  type PushInlineTranscript,
   type PushLimits,
   type PushResyncPayload,
   type PushSetSubscriptionsArgs,
@@ -42,7 +43,13 @@ const log = createLogger("push");
  *   latest stamp and the union of parts, so its size follows the subscription
  *   count rather than the change rate. Past its entry or byte bound it is
  *   replaced by one `push.resync`;
- * - a frame carries at most `maxFrameChanges` changes and `maxFrameBytes`.
+ * - a frame carries at most `maxFrameChanges` changes and `maxFrameBytes`;
+ * - a change may carry its transcript deltas (design D4) for a subscription
+ *   that asked. Coalescing chains them, up to `maxInlineLinks` and
+ *   `maxInlineBytes` per change and `maxPendingInlineBytes` per connection;
+ *   past any of those, or when a delta does not continue the chain, the change
+ *   goes out as a plain signal. Inline data never causes a resync: it is shed
+ *   first when the pending map is over its byte bound.
  *
  * Throttle: the first change of a key after a quiet period is sent within
  * {@link PUSH_COALESCE_MS}; later changes of the same key wait until
@@ -145,6 +152,8 @@ interface Subscription {
   id: string;
   topic: string;
   key: string;
+  /** This connection's client applies inline transcripts for the key. */
+  inline: boolean;
 }
 
 interface PendingChange {
@@ -153,7 +162,11 @@ interface PendingChange {
   generation: string;
   revision: number;
   parts: Set<string> | null;
+  /** Bytes charged to the connection, inline data included. */
   bytes: number;
+  /** The transcript deltas since the last frame that named the key. */
+  transcript: PushInlineTranscript | null;
+  transcriptBytes: number;
   /** A relayed node's key (design D10); absent for this backend's own. */
   nodeId?: string;
 }
@@ -167,6 +180,8 @@ interface Connection {
   subscriptions: Map<string, Subscription>;
   pending: Map<string, PendingChange>;
   pendingBytes: number;
+  /** The part of `pendingBytes` that is inline transcript data. */
+  pendingInlineBytes: number;
   pendingResync: { reason: PushResyncPayload["reason"]; topics: Set<string> } | null;
   /** Per relayed node: the newest applied `setRevision` (design D10). */
   nodeRevisions: Map<string, number>;
@@ -191,6 +206,11 @@ export interface PushMetricsSnapshot {
   frameBytes: number;
   changesPublished: number;
   changesCoalesced: number;
+  /** Changes sent with their transcript inside, and its serialized bytes. */
+  inlineSent: number;
+  inlineBytes: number;
+  /** Changes that had transcript data and went out, or will, as a plain signal. */
+  inlineDropped: number;
   backpressureHolds: number;
   resyncsByReason: Record<string, number>;
   deniedByReason: Record<string, number>;
@@ -218,6 +238,9 @@ const defaultTimers: PushHubTimers = {
  */
 const EMPTY_CHANGED_FRAME_BYTES =
   pushUtf8Bytes(formatPushFrame(PUSH_CHANGED_EVENT, { seq: 0, changes: [] })) - 1;
+
+/** The one part a frame can carry the data of (design D4). */
+const INLINE_PART = "transcript";
 
 /** Estimated overhead for a pending entry in memory, beyond its strings. */
 const CHANGE_OVERHEAD_BYTES = 96;
@@ -252,6 +275,9 @@ export class PushHub {
     frameBytes: 0,
     changesPublished: 0,
     changesCoalesced: 0,
+    inlineSent: 0,
+    inlineBytes: 0,
+    inlineDropped: 0,
     backpressureHolds: 0,
     setCalls: 0,
     setRefusals: 0,
@@ -305,6 +331,7 @@ export class PushHub {
       subscriptions: new Map(),
       pending: new Map(),
       pendingBytes: 0,
+      pendingInlineBytes: 0,
       pendingResync: null,
       nodeRevisions: new Map(),
       retiredNodeRevisions: new Map(),
@@ -333,6 +360,7 @@ export class PushHub {
     connection.pendingResync = null;
     connection.pendingNodeResyncs.clear();
     connection.pendingBytes = 0;
+    connection.pendingInlineBytes = 0;
     connection.lastSentAt.clear();
     if (connection.nodeRevisions.size > 0) {
       connection.nodeRevisions.clear();
@@ -401,7 +429,7 @@ export class PushHub {
         continue;
       }
       topics.add(topic);
-      accepted.set(id, { id, topic, key });
+      accepted.set(id, { id, topic, key, inline: request.inline === true });
     }
 
     // Register first, then read stamps (invariant 7): a change after this
@@ -414,7 +442,12 @@ export class PushHub {
       this.unindex(connection, previous);
     }
     for (const subscription of accepted.values()) {
-      if (connection.subscriptions.has(subscription.id)) continue;
+      const held = connection.subscriptions.get(subscription.id);
+      if (held) {
+        held.inline = subscription.inline;
+        if (!held.inline) this.dropTranscript(connection, held.id);
+        continue;
+      }
       connection.subscriptions.set(subscription.id, subscription);
       this.reindex(connection, subscription);
     }
@@ -475,16 +508,33 @@ export class PushHub {
 
   /**
    * A topic owner's key moved. Only connections subscribed to it are touched;
-   * an unsubscribed key costs one map lookup.
+   * an unsubscribed key costs one map lookup. `transcript` is the transcript
+   * part's data, for the subscribers that asked for it.
    */
-  publish(topic: string, key: string, stamp: PushStamp, parts: readonly string[] | null): void {
+  publish(
+    topic: string,
+    key: string,
+    stamp: PushStamp,
+    parts: readonly string[] | null,
+    transcript?: PushInlineTranscript,
+  ): void {
     const id = pushSubscriptionId(topic, key);
     const subscribers = this.index.get(id);
     if (!subscribers || subscribers.size === 0) return;
     this.counters.changesPublished += 1;
     for (const connection of Array.from(subscribers)) {
-      this.enqueue(connection, id, topic, key, stamp, parts);
+      const inline = connection.subscriptions.get(id)?.inline ? transcript : undefined;
+      this.enqueue(connection, id, topic, key, stamp, parts, { transcript: inline });
     }
+  }
+
+  /** Whether any connection subscribed to the key applies inline transcripts. */
+  wantsInline(topic: string, key: string): boolean {
+    const id = pushSubscriptionId(topic, key);
+    for (const connection of this.index.get(id) ?? []) {
+      if (connection.subscriptions.get(id)?.inline) return true;
+    }
+    return false;
   }
 
   /** Every subscriber of `topic` must re-read all of its keys (an owner lost track). */
@@ -546,20 +596,16 @@ export class PushHub {
     key: string,
     stamp: PushStamp,
     parts: readonly string[] | null,
+    transcript?: PushInlineTranscript,
   ): void {
     const connection = this.connections.get(streamId);
     if (!connection || !connection.nodeRevisions.has(nodeId)) return;
     if (connection.pendingNodeResyncs.has(nodeId)) return;
     this.counters.changesPublished += 1;
-    this.enqueue(
-      connection,
-      nodeSubscriptionId(nodeId, topic, key),
-      topic,
-      key,
-      stamp,
-      parts,
+    this.enqueue(connection, nodeSubscriptionId(nodeId, topic, key), topic, key, stamp, parts, {
       nodeId,
-    );
+      transcript,
+    });
   }
 
   /**
@@ -624,7 +670,7 @@ export class PushHub {
         continue;
       }
       topics.add(topic);
-      accepted.set(id, { topic, key });
+      accepted.set(id, { topic, key, ...(request.inline === true ? { inline: true } : {}) });
     }
     if (accepted.size > 0) {
       if (
@@ -643,6 +689,9 @@ export class PushHub {
       Array.from(accepted.values(), ({ topic, key }) => nodeSubscriptionId(nodeId, topic, key)),
     );
     this.dropNodePending(connection, nodeId, kept);
+    for (const { topic, key, inline } of accepted.values()) {
+      if (!inline) this.dropTranscript(connection, nodeSubscriptionId(nodeId, topic, key));
+    }
 
     // The controller registers before it asks the leaf (invariant 7): a leaf
     // change after this point is pending here and goes out with `seq > seqBase`.
@@ -768,6 +817,72 @@ export class PushHub {
     if (!pending) return;
     connection.pending.delete(id);
     connection.pendingBytes -= pending.bytes;
+    connection.pendingInlineBytes -= pending.transcriptBytes;
+  }
+
+  /** Turns a pending change that carries its transcript into the plain signal. */
+  private dropTranscript(connection: Connection, id: string): void {
+    const pending = connection.pending.get(id);
+    if (!pending?.transcript) return;
+    connection.pendingBytes -= pending.transcriptBytes;
+    connection.pendingInlineBytes -= pending.transcriptBytes;
+    pending.bytes -= pending.transcriptBytes;
+    pending.transcript = null;
+    pending.transcriptBytes = 0;
+    this.counters.inlineDropped += 1;
+  }
+
+  /**
+   * Sheds inline data, oldest change first, until the pending map is within its
+   * byte bound. Sheds nothing when the signals alone are over it: a resync
+   * replaces them all then.
+   */
+  private shedInline(connection: Connection): void {
+    const { maxPendingBytes } = this.limits;
+    if (connection.pendingBytes - connection.pendingInlineBytes > maxPendingBytes) return;
+    for (const id of connection.pending.keys()) {
+      if (connection.pendingBytes <= maxPendingBytes) return;
+      this.dropTranscript(connection, id);
+    }
+  }
+
+  /**
+   * The transcript data a pending change carries once `parts` joined it, or
+   * `null` for a plain signal: the transcript moved without data, the delta
+   * does not start where the chain ends, or a bound is reached.
+   */
+  private chainTranscript(
+    connection: Connection,
+    existing: PendingChange | undefined,
+    parts: readonly string[] | null,
+    added: PushInlineTranscript | undefined,
+  ): { transcript: PushInlineTranscript; bytes: number } | null {
+    const held = existing?.transcript
+      ? { transcript: existing.transcript, bytes: existing.transcriptBytes }
+      : null;
+    if (parts !== null && !parts.includes(INLINE_PART)) return held;
+    const drop = () => {
+      if (held || added) this.counters.inlineDropped += 1;
+      return null;
+    };
+    if (!added) return drop();
+    // A signal is already owed for the transcript: only a read covers it.
+    if (existing && !held && (existing.parts === null || existing.parts.has(INLINE_PART))) {
+      return drop();
+    }
+    if (held && held.transcript.links.at(-1)!.token !== added.base) return drop();
+    const transcript = held
+      ? { base: held.transcript.base, links: [...held.transcript.links, ...added.links] }
+      : added;
+    if (transcript.links.length > this.limits.maxInlineLinks) return drop();
+    const bytes = pushUtf8Bytes(JSON.stringify(transcript));
+    if (
+      bytes > this.limits.maxInlineBytes ||
+      connection.pendingInlineBytes - (held?.bytes ?? 0) + bytes > this.limits.maxPendingInlineBytes
+    ) {
+      return drop();
+    }
+    return { transcript, bytes };
   }
 
   private enqueue(
@@ -777,7 +892,7 @@ export class PushHub {
     key: string,
     stamp: PushStamp,
     parts: readonly string[] | null,
-    nodeId?: string,
+    { nodeId, transcript }: { nodeId?: string; transcript?: PushInlineTranscript } = {},
   ): void {
     if (connection.closed) return;
     if (connection.pendingResync?.topics.has(topic)) return;
@@ -790,8 +905,13 @@ export class PushHub {
             .filter((part) => part.length > 0 && pushUtf8Bytes(part) <= this.limits.maxPartBytes)
             .slice(0, this.limits.maxParts);
     const existing = connection.pending.get(id);
+    const inline = this.chainTranscript(connection, existing, boundedParts, transcript);
+    const inlineBytes = inline?.bytes ?? 0;
+    connection.pendingInlineBytes += inlineBytes - (existing?.transcriptBytes ?? 0);
     if (existing) {
       this.counters.changesCoalesced += 1;
+      existing.transcript = inline?.transcript ?? null;
+      existing.transcriptBytes = inlineBytes;
       if (existing.generation !== stamp.generation || stamp.revision > existing.revision) {
         existing.generation = stamp.generation;
         existing.revision = stamp.revision;
@@ -801,12 +921,13 @@ export class PushHub {
         else for (const part of boundedParts) existing.parts.add(part);
         if (existing.parts && existing.parts.size > this.limits.maxParts) existing.parts = null;
       }
-      const bytes = changeBytes(topic, key, existing.generation, existing.parts) + nodeBytes;
+      const bytes =
+        changeBytes(topic, key, existing.generation, existing.parts) + nodeBytes + inlineBytes;
       connection.pendingBytes += bytes - existing.bytes;
       existing.bytes = bytes;
     } else {
       const partSet = boundedParts === null ? null : new Set(boundedParts);
-      const bytes = changeBytes(topic, key, stamp.generation, partSet) + nodeBytes;
+      const bytes = changeBytes(topic, key, stamp.generation, partSet) + nodeBytes + inlineBytes;
       connection.pending.set(id, {
         topic,
         key,
@@ -814,10 +935,13 @@ export class PushHub {
         revision: stamp.revision,
         parts: partSet,
         bytes,
+        transcript: inline?.transcript ?? null,
+        transcriptBytes: inlineBytes,
         ...(nodeId === undefined ? {} : { nodeId }),
       });
       connection.pendingBytes += bytes;
     }
+    this.shedInline(connection);
     if (
       connection.pending.size > this.limits.maxPendingEntries ||
       connection.pendingBytes > this.limits.maxPendingBytes
@@ -827,6 +951,7 @@ export class PushHub {
       const topics = Array.from(new Set(Array.from(connection.pending.values(), (p) => p.topic)));
       connection.pending.clear();
       connection.pendingBytes = 0;
+      connection.pendingInlineBytes = 0;
       this.enqueueResync(connection, "pending-bound", topics);
       return;
     }
@@ -956,6 +1081,10 @@ export class PushHub {
       }));
       if (!ok) return false;
       for (const { id, change } of batch) {
+        if (change.transcript) {
+          this.counters.inlineSent += 1;
+          this.counters.inlineBytes += connection.pending.get(id)?.transcriptBytes ?? 0;
+        }
         this.dropPending(connection, id);
         if (this.spendsThrottle(change)) connection.lastSentAt.set(id, now);
       }
@@ -973,8 +1102,16 @@ export class PushHub {
         revision: pending.revision,
         parts: pending.parts === null ? [] : Array.from(pending.parts),
         ...(pending.nodeId === undefined ? {} : { nodeId: pending.nodeId }),
+        ...(pending.transcript === null ? {} : { transcript: pending.transcript }),
       };
-      const changeSize = pushUtf8Bytes(JSON.stringify(change));
+      let changeSize = pushUtf8Bytes(JSON.stringify(change));
+      if (change.transcript && emptyFrameBytes() + changeSize > this.limits.maxFrameBytes) {
+        // Too large for any frame with its data: the signal alone still fits.
+        // Dropped from the pending change too, so a held write counts it once.
+        delete change.transcript;
+        this.dropTranscript(connection, id);
+        changeSize = pushUtf8Bytes(JSON.stringify(change));
+      }
       if (
         batch.length >= this.limits.maxFrameChanges ||
         bytes + changeSize + Number(batch.length > 0) > this.limits.maxFrameBytes

@@ -197,7 +197,7 @@ import {
 import { readTranscriptProgressSample } from "../native-agent/index.js";
 import { multiReviewTranscriptPushTarget, SharedReviewTranscripts } from "./transcript-push.js";
 import type { ReviewTranscriptTarget } from "../push/index.js";
-import type { ReviewTranscriptPushKey } from "@orkestrator/protocol/push-events";
+import type { ReviewTranscriptPushKey } from "@orkestrator/protocol/push-review-transcript-topic";
 import {
   readMultiReviewStepTranscript,
   readMultiReviewStepToolDetails,

@@ -12,6 +12,7 @@ import {
   expandNativeAgentLeanStatePart,
   expandNativeAgentLeanTranscriptDelta,
   expandNativeAgentLeanTranscriptPart,
+  expandPushedTranscriptDelta,
   isNativeAgentLeanLiveUpdate,
   leanNativeAgentLiveUpdate,
   leanNativeAgentStateDelta,
@@ -552,5 +553,38 @@ describe("content derived from text parts (2008)", () => {
     expect(live({ ...patch, contentFromParts: 1 })).toBe(true);
     expect(live({ ...patch, contentFromParts: 2 })).toBe(false);
     expect(live({ ...patch, contentFromParts: 1, content: { value: "x" } })).toBe(false);
+  });
+});
+
+describe("a delta from a push frame", () => {
+  test("applies to the held view as the read's delta would", () => {
+    const base = view(["a", "b"]);
+    const full = delta({ messageUpserts: rows(["c"]), liveMessageIds: ["a", "b", "c"] });
+    const lean = JSON.parse(JSON.stringify(leanNativeAgentTranscriptDelta(base, full)));
+    const update = expandPushedTranscriptDelta(base, "t1", { token: "t2", delta: lean })!;
+    expect(update).toMatchObject({ status: "delta", baseToken: "t1", token: "t2", identity });
+    expect(applyNativeAgentTranscriptDelta(base, update.delta)).toEqual(
+      applyNativeAgentTranscriptDelta(base, full),
+    );
+  });
+
+  test("says its freshness, so a cached copy of the base becomes current", () => {
+    const base = view(["a"], { freshness: "cached" });
+    const update = expandPushedTranscriptDelta(base, "t1", {
+      token: "t2",
+      delta: { freshness: "current" },
+    })!;
+    expect(applyNativeAgentTranscriptDelta(base, update.delta)?.freshness).toBe("current");
+  });
+
+  test("one that is malformed or does not line up is refused", () => {
+    const base = view(["a"]);
+    for (const bad of [
+      { messageUpserts: "text" },
+      { liveMessageSplice: { drop: 5, append: [], baseLength: 9 } },
+      { messageUpserts: [{ id: "b", contentFromParts: 1 }] },
+    ]) {
+      expect(expandPushedTranscriptDelta(base, "t1", { token: "t2", delta: bad })).toBeNull();
+    }
   });
 });

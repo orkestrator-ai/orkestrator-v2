@@ -259,8 +259,10 @@ State convergence and notifications are separate contracts.
 
 ## Native observation invalidations
 
-The live native view also reads on the push layer's `native-session`
-changes while its subscription is healthy, and then polls only every 30 s;
+The live native view also follows the push layer's `native-session`
+changes while its subscription is healthy, and then polls only every 30 s. It
+applies a transcript delta carried in the frame when it holds the delta's base
+token, and otherwise reads;
 the announcements below keep reaching it either way.
 See [push-events.md](push-events.md).
 

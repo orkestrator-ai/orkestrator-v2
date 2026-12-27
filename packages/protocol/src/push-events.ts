@@ -5,7 +5,13 @@
  * stream. The gateway then sends that connection `push.changed` frames: change
  * signals naming a topic, a key, the owner's stamp and which parts moved. The
  * client reads the data it needs with the conditional reads it already has, so
- * a frame never carries data (invariant 12) and a lost frame costs one read.
+ * a lost frame costs one read.
+ *
+ * One kind of change may carry its data (version 2, design D4): a bounded
+ * `native-session` transcript delta, for a subscription that asked for it with
+ * `inline: true`. It names the token of the view it applies to, so a client
+ * holding any other view discards it and reads; everything else, and a delta
+ * over {@link PUSH_LIMITS}, stays a plain signal.
  *
  * - `gateway.connected` advertises the layer with `push: { versions, streamId }`.
  *   A backend that predates it sends no `push`, and the client keeps polling.
@@ -26,7 +32,18 @@
  */
 
 export const PUSH_PROTOCOL_VERSION = 1;
-export const PUSH_PROTOCOL_VERSIONS: readonly number[] = [PUSH_PROTOCOL_VERSION];
+/**
+ * A backend offering this version takes `inline: true` on a subscription and
+ * may then put transcript deltas in that key's changes. Offered beside version
+ * 1, never instead of it, so an older client keeps its signals.
+ */
+export const PUSH_INLINE_VERSION = 2;
+export const PUSH_PROTOCOL_VERSIONS: readonly number[] = [
+  PUSH_PROTOCOL_VERSION,
+  PUSH_INLINE_VERSION,
+];
+/** What a backend offers while its operator has inline changes turned off. */
+export const PUSH_SIGNAL_ONLY_VERSIONS: readonly number[] = [PUSH_PROTOCOL_VERSION];
 
 /** A batch of change signals for one connection. Never in the replay ring. */
 export const PUSH_CHANGED_EVENT = "push.changed";
@@ -94,6 +111,12 @@ export interface PushLimits {
   maxFrameBytes: number;
   maxParts: number;
   maxPartBytes: number;
+  /** Serialized bytes of one change's inline transcript, all its links together. */
+  maxInlineBytes: number;
+  /** Deltas one change's inline transcript may chain. */
+  maxInlineLinks: number;
+  /** Inline bytes a connection holds across its pending changes. */
+  maxPendingInlineBytes: number;
 }
 
 /** Per-connection bounds (design D6). Every queue the layer keeps is bounded. */
@@ -107,6 +130,9 @@ export const PUSH_LIMITS: Readonly<PushLimits> = Object.freeze({
   maxFrameBytes: 16 * 1024,
   maxParts: 8,
   maxPartBytes: 32,
+  maxInlineBytes: 8 * 1024,
+  maxInlineLinks: 16,
+  maxPendingInlineBytes: 64 * 1024,
 });
 
 /** Wire budget for a complete set, including its command envelope. */
@@ -123,7 +149,7 @@ export const PUSH_COALESCE_MS = 50;
  * A key that keeps changing is announced at most this often (leading edge).
  * The same spacing bounds how often a bridge hint may make the backend read
  * a session (`NATIVE_SESSION_BRIDGE_WAKE_FLOOR_MS`). The 250 ms p95 target for
- * a streamed delta (push-events.md, design D6) set it: a delta waits up to one
+ * a streamed delta (push-events.md, design D6.2) set it: a delta waits up to one
  * spacing for the next read and frame, plus the frames' 50 ms offset from the
  * leading edge's coalescing window. 200 ms measured a p95 of 250.6 ms; 150 ms
  * keeps it near 200.
@@ -140,6 +166,11 @@ export const PUSH_RECOVERY_POLL_MS = 30_000;
 export interface PushSubscriptionRequest {
   topic: string;
   key: string;
+  /**
+   * This client applies transcript deltas carried by the key's changes. Only
+   * sent to a stream whose offer has {@link PUSH_INLINE_VERSION}.
+   */
+  inline?: boolean;
 }
 
 export interface PushSetSubscriptionsArgs {
@@ -188,6 +219,25 @@ export type PushSetSubscriptionsResult =
    */
   | { status: "refused"; reason: "stream-unknown" | "unavailable" };
 
+/** One transcript delta, taking the view before it to the view of `token`. */
+export interface PushInlineLink {
+  token: string;
+  /** A `NativeAgentLeanTranscriptDelta`; validated by the client that applies it. */
+  delta: Record<string, unknown>;
+}
+
+/**
+ * A `native-session` change's transcript, carried in the frame (design D4).
+ * `links` apply in order: the first to the view whose token is `base`, each
+ * later one to the view the link before it produced. A client holding a view
+ * named in the middle starts there; one holding none of them discards all of
+ * it and reads.
+ */
+export interface PushInlineTranscript {
+  base: string;
+  links: PushInlineLink[];
+}
+
 export interface PushChange extends PushStamp {
   topic: string;
   key: string;
@@ -198,6 +248,8 @@ export interface PushChange extends PushStamp {
    * (design D10). Absent for the backend's own keys.
    */
   nodeId?: string;
+  /** The transcript part's data. Absent: read it, as for every other part. */
+  transcript?: PushInlineTranscript;
 }
 
 export interface PushChangedPayload {
@@ -349,9 +401,32 @@ export function isPushNodeId(value: unknown): value is string {
   return typeof value === "string" && PUSH_NODE_ID_PATTERN.test(value);
 }
 
+const isViewToken = (value: unknown): value is string =>
+  typeof value === "string" && value.length > 0 && value.length <= 1_024;
+
+/**
+ * The inline transcript of a change, or `undefined` when there is none this
+ * client can follow, one over {@link PUSH_LIMITS} included: the change is then
+ * the plain signal it always was.
+ */
+function parseInlineTranscript(value: unknown): PushInlineTranscript | undefined {
+  if (!isRecord(value) || !isViewToken(value.base) || !Array.isArray(value.links)) return undefined;
+  if (value.links.length === 0 || value.links.length > PUSH_LIMITS.maxInlineLinks) return undefined;
+  const links: PushInlineLink[] = [];
+  for (const link of value.links) {
+    if (!isRecord(link) || !isViewToken(link.token) || !isRecord(link.delta)) return undefined;
+    links.push({ token: link.token, delta: link.delta });
+  }
+  const transcript = { base: value.base, links };
+  // Past this a client's queue could drop the delta it was just handed.
+  if (pushUtf8Bytes(JSON.stringify(transcript)) > PUSH_LIMITS.maxInlineBytes) return undefined;
+  return transcript;
+}
+
 function parseChange(value: unknown): PushChange | null {
   if (!isRecord(value)) return null;
   const { topic, key, generation, revision, parts, nodeId } = value;
+  const transcript = parseInlineTranscript(value.transcript);
   if (nodeId !== undefined && !isPushNodeId(nodeId)) return null;
   if (typeof topic !== "string" || typeof key !== "string" || typeof generation !== "string") {
     return null;
@@ -369,6 +444,7 @@ function parseChange(value: unknown): PushChange | null {
     revision,
     parts: partList,
     ...(nodeId === undefined ? {} : { nodeId }),
+    ...(transcript === undefined ? {} : { transcript }),
   };
 }
 
@@ -435,60 +511,6 @@ export function parseNativeSessionPushKey(key: string): NativeSessionPushKey | n
   if (!/^[a-z][a-z0-9-]{0,31}$/u.test(agent)) return null;
   if (environmentId.trim() !== environmentId || logicalSessionKey.trim().length === 0) return null;
   return { environmentId, agent, logicalSessionKey };
-}
-
-// ---------------------------------------------------------------------------
-// The `tool-output` topic
-// ---------------------------------------------------------------------------
-
-/**
- * One tool call's output in a native session; an expanded, running row
- * subscribes to it (docs/architecture/push-events.md, "The `tool-output`
- * topic"). The frame says the output moved; the row reads it with the bounded
- * `get_native_agent_tool_output`.
- */
-export const TOOL_OUTPUT_PUSH_TOPIC = "tool-output" satisfies PushTopic;
-/** The only part a `tool-output` frame names. */
-export const TOOL_OUTPUT_PUSH_PARTS = ["output"] as const;
-export type ToolOutputPushPart = (typeof TOOL_OUTPUT_PUSH_PARTS)[number];
-/** A tool call id longer than this (UTF-8) makes no key. */
-export const TOOL_OUTPUT_PUSH_TOOL_ID_MAX_BYTES = 256;
-
-export interface ToolOutputPushKey extends NativeSessionPushKey {
-  toolUseId: string;
-  messageId?: string;
-}
-
-/**
- * The last segment carries the call ID and, for occurrence-aware clients,
- * the transcript row ID. A literal colon separates the encoded fields.
- */
-export function formatToolOutputPushKey(key: ToolOutputPushKey): string {
-  const occurrence = key.messageId === undefined ? "" : `:${encodeURIComponent(key.messageId)}`;
-  return `${formatNativeSessionPushKey(key)}/${encodeURIComponent(key.toolUseId)}${occurrence}`;
-}
-
-export function parseToolOutputPushKey(key: string): ToolOutputPushKey | null {
-  if (pushUtf8Bytes(key) > PUSH_LIMITS.maxKeyBytes) return null;
-  const last = key.lastIndexOf("/");
-  if (last <= 0 || last === key.length - 1) return null;
-  const fields = key.slice(last + 1).split(":");
-  if (fields.length > 2) return null;
-  let toolUseId: string;
-  let messageId: string | undefined;
-  try {
-    toolUseId = decodeURIComponent(fields[0]!);
-    messageId = fields[1] === undefined ? undefined : decodeURIComponent(fields[1]);
-  } catch {
-    return null;
-  }
-  if (!toolUseId.trim() || pushUtf8Bytes(toolUseId) > TOOL_OUTPUT_PUSH_TOOL_ID_MAX_BYTES)
-    return null;
-  if (messageId !== undefined && (!messageId.trim() || pushUtf8Bytes(messageId) > 512)) return null;
-  const session = parseNativeSessionPushKey(key.slice(0, last));
-  if (!session) return null;
-  const parsed = { ...session, toolUseId, ...(messageId === undefined ? {} : { messageId }) };
-  return formatToolOutputPushKey(parsed) === key ? parsed : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -588,60 +610,4 @@ export function parseAutoPipelinePushId(id: string): AutoPipelinePushTarget | nu
   // One spelling per tab, so two keys never name the same draft.
   if (encodeURIComponent(tabId) !== encoded || tabId.trim().length === 0) return null;
   return { environmentId, tabId };
-}
-
-// ---------------------------------------------------------------------------
-// The `review-transcript` topic
-// ---------------------------------------------------------------------------
-
-/**
- * A Multi Review reviewer's transcript, or a preparation, consolidation or
- * Fix step's (docs/architecture/push-events.md, "The `review-transcript`
- * topic"). The frame says the reviewer's record or its provider session's
- * transcript moved; the view reads it with the conditional transcript read it
- * already has (`get_multi_review_reviewer_transcript`,
- * `get_multi_review_step_transcript`).
- */
-export const REVIEW_TRANSCRIPT_PUSH_TOPIC = "review-transcript" satisfies PushTopic;
-/**
- * `status`: the reviewer's (or step session's) record moved: status,
- * dispatch, report, error, progress or a replaced session. `transcript`: its
- * provider session's transcript moved.
- */
-export const REVIEW_TRANSCRIPT_PUSH_PARTS = ["status", "transcript"] as const;
-export type ReviewTranscriptPushPart = (typeof REVIEW_TRANSCRIPT_PUSH_PARTS)[number];
-export const REVIEW_TRANSCRIPT_STEP_KINDS = ["prepare", "consolidate", "address-findings"] as const;
-/** A workflow or reviewer id longer than this (UTF-8) makes no key. */
-export const REVIEW_TRANSCRIPT_PUSH_ID_MAX_BYTES = 256;
-
-export type ReviewTranscriptPushKey =
-  | { workflowId: string; reviewerId: string; step?: undefined }
-  | {
-      workflowId: string;
-      step: (typeof REVIEW_TRANSCRIPT_STEP_KINDS)[number];
-      reviewerId?: undefined;
-    };
-
-/** `<workflowId>/reviewer/<reviewerId>` or `<workflowId>/step/<step>`. */
-export function formatReviewTranscriptPushKey(key: ReviewTranscriptPushKey): string {
-  return key.step === undefined
-    ? `${key.workflowId}/reviewer/${key.reviewerId}`
-    : `${key.workflowId}/step/${key.step}`;
-}
-
-// oxlint-disable-next-line no-control-regex -- refusing control characters is the point
-const REVIEW_TRANSCRIPT_ID = /^[^\s/\u0000-\u001f\u007f]+$/u;
-
-export function parseReviewTranscriptPushKey(key: string): ReviewTranscriptPushKey | null {
-  const parts = key.split("/");
-  if (parts.length !== 3) return null;
-  const [workflowId, kind, target] = parts as [string, string, string];
-  if (!REVIEW_TRANSCRIPT_ID.test(workflowId) || !REVIEW_TRANSCRIPT_ID.test(target)) return null;
-  if (pushUtf8Bytes(workflowId) > REVIEW_TRANSCRIPT_PUSH_ID_MAX_BYTES) return null;
-  if (pushUtf8Bytes(target) > REVIEW_TRANSCRIPT_PUSH_ID_MAX_BYTES) return null;
-  if (kind === "reviewer") return { workflowId, reviewerId: target };
-  if (kind === "step" && (REVIEW_TRANSCRIPT_STEP_KINDS as readonly string[]).includes(target)) {
-    return { workflowId, step: target as (typeof REVIEW_TRANSCRIPT_STEP_KINDS)[number] };
-  }
-  return null;
 }

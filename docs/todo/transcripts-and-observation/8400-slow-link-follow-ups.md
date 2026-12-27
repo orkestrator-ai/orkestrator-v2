@@ -22,11 +22,11 @@ its last 8 round trips is 300 ms or more, or the best of its last 4 downloads ov
 ([Slow-link behaviour](../../development/remote-bandwidth.md#slow-link-behaviour)).
 
 **Investigation.** Link: 400 kbit/s, 150 ms each way varying by 100 ms, 2 % loss,
-HTTP/1.1. One of three starts fetched 51 files instead of 29, and 18 more while
-idle. Two of three later page loads fetched 30 and 35 files instead of 10, and a
-chat opened then showed its text 15.7 and 15.8 s after loading, against 7.9 to
-8.7 s at `6b0d58cc3`. None of six visits on the fixed link and none of three on
-the same varying link over HTTP/2 did this. The best of eight round trips on this
+HTTP/1.1. Two of three starts fetched 60 and 54 files instead of 29. Two of three
+later page loads fetched 57 and 34 files instead of 10, and a chat opened then
+showed its text 15.6 and 15.8 s after loading, against 7.5 s at `6b0d58cc3`. Over
+HTTP/2 on the same varying link one of three starts did it (59 files) and no page
+load. None of six visits on the fixed link did. The best of eight round trips on this
 link is easily under 300 ms, which would explain it, but the app's own judgement
 was not read. Why the throughput rule did not catch a 400 kbit/s link was not
 found out either; start there. Reproduce with `slow-link-live.spec.ts` and
@@ -50,20 +50,20 @@ found out either; start there. Reproduce with `slow-link-live.spec.ts` and
 ### 2. Show an opened chat sooner after the page is loaded again on a slow link
 
 **Problem.** A phone that discarded the page loads it again. Opening a chat then
-takes much longer than switching to it: 4.7 to 4.9 s from the tap over HTTP/1.1
-and 0.6 to 1.7 s over HTTP/2, against 0.1 to 0.4 s for switching.
+takes much longer than switching to it: 4.6 to 4.8 s from the tap over HTTP/1.1
+and 0.5 to 1.9 s over HTTP/2, against 0.1 to 0.2 s for switching.
 
 **Context.** The app's files are kept, so little code is fetched. Whether to store
 transcripts on the device waits on this task
 ([The three larger ideas](../../development/remote-bandwidth.md#the-three-larger-ideas)).
 
-**Investigation.** Over HTTP/1.1 `open_environment` was sent only 3.5 to 3.6 s
-after the tap: the start's 92 to 95 requests hold the six connections a browser
-opens. Over HTTP/2 it was answered about 1.0 s after the tap and the text showed
-about 0.6 s later, while three project-screen files (46 KB: `shell-features`,
+**Investigation.** Over HTTP/1.1 `open_environment` was sent only 3.4 to 3.7 s
+after the tap: the start's 87 to 94 requests hold the six connections a browser
+opens. Over HTTP/2 it was answered up to 1.3 s after the tap and the text showed
+about 0.5 s later, while three project-screen files (46 KB: `shell-features`,
 `ProjectSearchBar`, `RestartBackendDialog`) were being fetched. They are no longer
 fetched ahead on a slow link, so the first session never kept them; before ork-1175
-this step was about 0.8 s faster over HTTP/2.
+this step was about 1.0 s faster over HTTP/2.
 
 **Decisions.**
 

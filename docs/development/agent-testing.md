@@ -3096,9 +3096,12 @@ numbers. Results:
 app, idling, opening an environment, an 11 s streamed turn, opening a long chat,
 opening both again and coming back to the page, over a link shaped in the test's
 own relay (`remote-bandwidth-meter.ts`). Per step it records requests, bytes each
-way and how soon the text showed. Every run makes its own environment with one
+way and how soon the text showed. A step ends once its commands are answered, and
+all its counters are read at that moment. Every run makes its own environment with one
 finished chat; one long prose chat is shared. The model is loopback, so nothing
-is billed, and no network setting of the host changes.
+is billed, and no network setting of the host changes. The profile's Claude
+settings are replaced for the run and put back at its end, also after a failure; a
+run that is killed leaves them, so use a throwaway profile.
 
 ```bash
 mise run dev:test --profile slow-link --fixture --no-agent-credentials \
@@ -3115,12 +3118,14 @@ mise run dev:reset --profile slow-link
 
 | Setting | Meaning |
 | --- | --- |
-| `ORKESTRATOR_AGENT_TEST_SLOW_LINK_CELLS` | `fixed,lossy` by default: 400 kbit/s and 150 ms each way, and the same with 100 ms of jitter and 2 % loss. `fixed-h2` and `lossy-h2` add HTTP/2 with TLS; `unshaped` is loopback. A run of one cell takes about three minutes. |
+| `ORKESTRATOR_AGENT_TEST_SLOW_LINK_CELLS` | `fixed,lossy` by default: 400 kbit/s and 150 ms each way, and the same with 100 ms of jitter and 2 % loss. `fixed-h2` and `lossy-h2` add HTTP/2 with TLS; `unshaped` is loopback. An unknown or repeated name fails before anything starts. A run of one cell takes about three minutes. |
 | `ORKESTRATOR_AGENT_TEST_SLOW_LINK_RUNS` | Visits per cell (3) |
 | `ORKESTRATOR_AGENT_TEST_SLOW_LINK_FROM=turn` | Leaves starting and opening unshaped, for a profile without `--production-renderer`, whose hundreds of modules would take minutes over the link. |
 
 The figures land in `output/agent-testing/<run id>/slow-link.json`: names,
-counts, bytes and times only. To measure an older commit, copy the spec,
+counts, bytes and times only. `wireDown` and `wireUp` are the bytes delivered;
+`repeatedDown` and `repeatedUp` are what the link lost and carried again. To
+measure an older commit, copy the spec, `slow-link-support.ts`,
 `remote-bandwidth-meter.ts` and `gateway-front.ts` into a checkout of it and add
 the spec to its `playwright.browser.config.ts`. Results:
 [remote-bandwidth.md](remote-bandwidth.md#slow-links-measured-again-2026-12-27).

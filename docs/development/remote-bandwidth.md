@@ -116,14 +116,14 @@ Recommended on the figures of 2026-12-27
 | Idea | Recommendation | In one line |
 | --- | --- | --- |
 | A longer compression memory for event streams | **Drop** | At most 13 % smaller updates on text that does not repeat, for over three times the sender's memory |
-| One two-way connection per node | **Defer**, and drop it if phones turn out to use HTTP/2 | Headers are about 40 to 50 % of a turn over HTTP/1.1 and about a tenth over HTTP/2 |
+| One two-way connection per node | **Defer**, and drop it if phones turn out to use HTTP/2 | Headers are 40 to 45 % of a turn over HTTP/1.1; over HTTP/2 the connection's overhead is about a seventh |
 | Recent transcripts stored on the device | **Defer** | Switching needs nothing. Coming back to the app is slow; stored text would help, but sending the opening request first should too, with no content on the device |
 
 ### A longer compression memory: drop
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Drop (recommended)** | A turn's stream is 15 to 18 KB on this link, so the best setting saves about 2 KB of the 48 to 64 KB a turn costs | A stream that does repeat itself would gain more; how often live streams do was not recorded |
+| **Drop (recommended)** | A turn's stream is about 16 KB on this link, so the best setting saves about 2 KB of the 69 to 76 KB a turn costs | A stream that does repeat itself would gain more; how often live streams do was not recorded |
 | Try it between nodes first, as planned | Both ends are ours, so no browser has to offer the coding | The same saving at the higher price: a sender on one node and a receiver on the other for every window |
 | Raise gzip from 8 to 32 KiB | 9 to 10 % for about 0.1 MiB per stream, in every browser | Under 2 KB a turn; worth taking only along with other work on that code |
 
@@ -131,20 +131,20 @@ Recommended on the figures of 2026-12-27
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Defer (recommended)** until the hotspot item on the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md) shows which protocol a phone uses; if it is HTTP/2, drop it | Over HTTP/2 a turn costs 33 to 44 KB, of which the connection's own overhead is an estimated 2 to 5 KB, and no request waits for a connection | A client on HTTP/1.1 keeps paying 20 to 30 KB of headers a turn, and its start-up requests keep waiting for a connection (half of them 1.3 s or longer) |
+| **Defer (recommended)** until the hotspot item on the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md) shows which protocol a phone uses; if it is HTTP/2, drop it | Over HTTP/2 a turn costs 48 to 52 KB, of which the connection's own overhead is an estimated 6 to 8 KB, and no request waits for a connection | A client on HTTP/1.1 keeps paying 28 to 33 KB of headers a turn, and its start-up requests keep waiting for a connection (half of them 1.4 s or longer) |
 | Build it | No headers, and we decide what goes first | Replaces the request path of every client and node, with its batching, replay and back-pressure rules, for a cost HTTP/2 mostly removes |
-| Send start-up reads in fewer requests | The start still sends 51 to 58 requests, and the batch request exists | Helps starting and coming back only |
+| Send start-up reads in fewer requests | The start still sends 54 to 59 requests, and the batch request exists | Helps starting and coming back only |
 
 ### Recent transcripts stored on the device: defer
 
 | Option | For | Against |
 | --- | --- | --- |
-| **Defer (recommended)**: first do [to-do 8400](../todo/transcripts-and-observation/8400-slow-link-follow-ups.md), then judge by the phone item on the checklist | Switching back shows text in 0.1 to 0.4 s, from memory. After loading the page again the text took 0.6 to 1.7 s from the tap over HTTP/2 and 4.7 to 4.9 s over HTTP/1.1, where the opening request itself left only 3.5 s after the tap | Coming back stays slow until then: up to 5.6 s over HTTP/2 with loss, and over 13 s in two of three visits over HTTP/1.1 with loss |
-| Store them, sealed as the lists are | Text would not wait for the opening request, the largest wait over HTTP/1.1. The key was there 1.2 to 3.0 s after the page loaded, about when a person taps | Conversation content on the device. Text would still wait for the code that shows it, and a restarted backend makes the store unreadable |
+| **Defer (recommended)**: first do [to-do 8400](../todo/transcripts-and-observation/8400-slow-link-follow-ups.md), then judge by the phone item on the checklist | Switching back shows text in 0.1 to 0.2 s, from memory. After loading the page again the text took 0.5 to 1.9 s from the tap over HTTP/2 and 4.6 to 4.8 s over HTTP/1.1, where the opening request itself left only 3.4 to 3.7 s after the tap | Coming back stays slow until then: 2.3 to 3.3 s from the tap over HTTP/2 with loss, and over 13 s in two of three visits over HTTP/1.1 with loss |
+| Store them, sealed as the lists are | Text would not wait for the opening request, the largest wait over HTTP/1.1. The key was there 1.4 to 3.6 s after the page loaded, about when a person taps | Conversation content on the device. Text would still wait for the code that shows it, and a restarted backend makes the store unreadable |
 | Drop it | Settles it | The ticket's condition, reopening shown to be slow, is met for coming back to the app, if not for switching |
 
 **The app's own code is the largest cost left**: about 790 KB at the start and
-520 KB at the first opening of an environment, 15 to 17 s and 12 to 13 s on this
+520 KB at the first opening of an environment, 15 to 17 s and about 12 s on this
 link. It is kept on the device afterwards.
 
 ## Harnesses
@@ -152,15 +152,15 @@ link. It is kept on the device afterwards.
 | Harness | What it measures |
 | --- | --- |
 | `e2e/agent-testing/remote-bandwidth-live.spec.ts` | The single-host matrix: real browsers on a real `dev:test` gateway and Claude CLI with a loopback model, per compression mode, terminal transport and link, plus data saving side by side. Each cell is recorded with an outcome (`qualified`, `incomplete`, `over-budget`) and the run fails unless every cell qualified. How to run it: [agent-testing.md](agent-testing.md#remote-bandwidth-matrix-fake-model). |
-| `e2e/agent-testing/remote-bandwidth-meter.ts` | The per-client loopback link the spec uses: exact wire bytes per request class and per invoke command, with optional rate and latency shaping in both directions (kbit/s of 1,000 bits, as the baseline's limiter), and optional jitter and packet loss from a seeded generator. A lost packet arrives late and holds back its own connection, as TCP shows it; a sender slowing down after loss is not modelled. Requests are parsed incrementally, so TCP splits do not change attribution; a peer's end of stream waits behind its queued bytes; a destination that stops reading gets nothing more until it drains, and its buffered bytes count against the queue bound. |
+| `e2e/agent-testing/remote-bandwidth-meter.ts` | The per-client loopback link the spec uses: exact wire bytes per request class and per invoke command, with optional rate and latency shaping in both directions (kbit/s of 1,000 bits, as the baseline's limiter), and optional jitter and packet loss from a seeded generator. A lost packet arrives late and holds back its own connection, as TCP shows it: by a round trip once three more packets of that connection were sent, else by a timeout. What is sent again is counted apart from the bytes delivered. A sender slowing down after loss is not modelled. Requests are parsed incrementally, so TCP splits do not change attribution; a peer's end of stream waits behind its queued bytes; a destination that stops reading gets nothing more until it drains, and its buffered bytes count against the queue bound. |
 | `e2e/agent-testing/remote-bandwidth-qualification.ts` | The spec's arithmetic (completion from the model's last delta, last stream byte) and its pass rule: expected sample counts, finished and settled terminal bursts, p95 budgets. |
 | `apps/backend/scripts/remote-bandwidth-baseline.ts` | The real gateway in process against synthetic workloads (temporary data directory, ephemeral port, random token never printed): aggregate bytes, latency, CPU, heap and gauges, with one slow client that never reads. `--rate-kbps`/`--latency-ms` put each client behind a userspace limiter. |
 | `apps/backend/scripts/push-wire.ts` | Bytes at the client's sockets per streamed transcript update, for a viewer that is told to read and for one that takes the change in its push frame. In process, with a fake bridge. Results: [push-events.md](../architecture/push-events.md#bytes-per-streamed-update). |
 | `e2e/agent-testing/environment-open-requests-live.spec.ts` | Requests and bytes of a cold visit to an environment with one agent tab, with the same question asked twice shown as such, and a fast and a slowed link side by side. How to run it: [agent-testing.md](agent-testing.md#requests-to-open-an-environment-loopback-model). Results: [below](#opening-an-environment-2026-12-27). |
-| `e2e/agent-testing/slow-link-live.spec.ts` | One session step by step over a slow link: starting, idling, opening an environment, a streamed turn, opening sessions again and coming back to the app. Fixed or lossy link, HTTP/1.1 or HTTP/2, the app's own files included; requests, bytes each way and time to visible text per step. How to run it: [agent-testing.md](agent-testing.md#a-session-over-a-slow-link-loopback-model). Results: [below](#slow-links-measured-again-2026-12-27). |
+| `e2e/agent-testing/slow-link-live.spec.ts` | One session step by step over a slow link: starting, idling, opening an environment, a streamed turn, opening sessions again and coming back to the app. Fixed or lossy link, HTTP/1.1 or HTTP/2, the app's own files included; requests, bytes each way and time to visible text per step, all read at one moment once the step's commands are answered (`slow-link-support.ts`). How to run it: [agent-testing.md](agent-testing.md#a-session-over-a-slow-link-loopback-model). Results: [below](#slow-links-measured-again-2026-12-27). |
 | `e2e/agent-testing/gateway-front.ts` | What that spec puts between its link and a profile's gateway: the built files served as the installed app's gateway serves them, and optionally HTTP/2 with TLS as Tailscale Serve gives a phone. |
 | `apps/backend/scripts/stream-window-cost.ts` | Bytes per streamed update, and resident memory per stream on each side, for gzip, zstd and brotli memories from 8 to 256 KiB, on three kinds of text. In process, with a fake bridge. |
-| `e2e/agent-testing/stream-window-browsers.ts` | Whether Chromium, Firefox, WebKit and Electron show each frame of a stream with a 256 KiB memory as it is sent, and which codings each offers per origin. `--serve` gives a phone the same check. |
+| `e2e/agent-testing/stream-window-browsers.ts` | Whether Chromium, Firefox, WebKit and Electron show each frame of a stream with a 256 KiB memory as it is sent, and which codings each offers per origin. `--serve` gives a phone the same check. The server and the check itself are `stream-window-check.ts`. |
 | `apps/backend/scripts/sse-route-probe.ts` | Whether a route holds or re-encodes a gzip event stream (timestamped ticks, client against gateway bytes). |
 | `e2e/SseGzipStreaming.spec.ts`, `apps/backend/tests/gateway-sse-gzip-routes.test.ts` | Incremental gzip SSE directly, through HTTP/1.1 and HTTP/2 test proxies, and in Chromium, Firefox and WebKit. |
 | `e2e/DataSavingGateway.spec.ts` | Two isolated browser clients with different data-saving preferences against a disposable gateway: reload, hidden and resume, a dropped stream, response bytes and approval and completion latency. |
@@ -217,10 +217,16 @@ on top. One sample each.
 Whether the three changes of ork-1173 to ork-1175 (#3045, #3048, #3050) did what
 the [report of 2026-12-23](../reports/2026-12-23-low-bandwidth-links.md) expected.
 **Before** is `6b0d58cc3`, the report's commit; **after** is `4db8bb8c3`, `main`
-with all three. Same host (beelink), headless Chromium, real Claude CLI with a
+with all three; what came after it on the measuring branch changed only tests,
+scripts and documents. Same host (beelink), headless Chromium, real Claude CLI with a
 loopback model, both measured side by side over links of the same shape
 (`e2e/agent-testing/slow-link-live.spec.ts`,
 [how to run it](agent-testing.md#a-session-over-a-slow-link-loopback-model)).
+
+A step ends once its commands are answered and, except when idling, nothing was
+sent for 2.5 s; its requests and bytes are then read at one moment. So what a turn
+still sends just after its last line counts in the turn. A file on its way at that
+moment counts as asked for in that step, and its remaining bytes in the next.
 
 **Beside the report's own figures.** 400 kbit/s and 150 ms each way, HTTP/1.1,
 development renderer, API bytes only, starting and opening not shaped, as the
@@ -228,16 +234,16 @@ report did it. Three visits:
 
 | Step | Report, 2026-12-23 | Before, measured again | After |
 | --- | --- | --- | --- |
-| A streamed answer of about 11 s: requests | 59–64 | 50–53 | 22–23 |
-| KB up | 61.9–66.1 | 52.7–53.5 | 21.4–22.3 |
-| KB down | 59.9–64.5 | 37.6–39.5 | 29.8–32.8 |
-| Opening an environment: requests | 76–79 | 57–61 | 29–31 |
-| KB up | 72.4–75.2 | 51.8–56.6 | 30.1–32.1 |
-| KB down | 53.8–55.6 | 44.5–48.1 | 34.8–35.6 |
+| A streamed answer of about 11 s: requests | 59–64 | 54–58 | 29–32 |
+| KB up | 61.9–66.1 | 58.2–62.7 | 30.0–32.1 |
+| KB down | 59.9–64.5 | 45.1–48.5 | 38.7–39.6 |
+| Opening an environment: requests | 76–79 | 58–60 | 27–30 |
+| KB up | 72.4–75.2 | 53.1–55.3 | 28.6–32.1 |
+| KB down | 53.8–55.6 | 45.2–46.9 | 33.0–35.3 |
 
 The report's harness was not kept, and this one counts less on the same commit.
 **The saving is the step from the second column to the third**, not from the
-first: 56 % fewer requests and 59 % fewer bytes up in a turn, and about half the
+first: 46 % fewer requests and 49 % fewer bytes up in a turn, and about half the
 requests of an opening. `environment-open-requests-live.spec.ts` counts fewer
 again (33 before ork-1175, 14 after) because its environment and its quiet period
 differ.
@@ -246,87 +252,103 @@ differ.
 served compressed and kept as the installed gateway does, the link shaped from
 the first byte. Loss is 2 % of packets and the delay varies by 100 ms either way.
 HTTP/2 with TLS is what Tailscale Serve offers a browser. Each cell is before →
-after, the range of three visits; idle steps were measured once per link. KB are
-all bytes on the link.
+after, the range of three visits; idle steps were measured once per link. KB up
+and down are the bytes delivered, whatever they carry. What the link lost and
+carried a second time took its time too, but is not in them: it has its own
+column, both directions together.
 
 **Fixed link, HTTP/1.1** (the baseline's link)
 
 | Step | Requests | App files | KB up | KB down | Seconds to text |
 | --- | --- | --- | --- | --- | --- |
-| Start, to the project name | 61 → 55–56 | 48–49 → 29 | 67–71 → 69–70 | 1,027–1,048 → 836 | 16.5–16.6 → 15.1–15.3 |
-| Idle on the project screen, 40 s | 16 → 1 | 19 → 0 | 26 → 0.8 | 420 → 0.4 | — |
-| Open an environment for the first time | 48–63 → 28–34 | 26–46 → 38 | 61–87 → 54–59 | 472–892 → 560–563 | 11.4–20.0 → 12.3–12.9 |
-| A streamed answer | 51–63 → 21–27 | 0–1 → 0–1 | 54–68 → 20–28 | 39–51 → 28–36 | 0.2–0.4, 0.4–0.5 → 0.2–0.3, 0.4 |
-| Idle in the environment, 40 s | 10 → 10 | 0 → 0 | 9.2 → 9.2 | 5.1 → 5.2 | — |
-| Open a long chat | 29–31 → 16 | 0 → 0 | 27–29 → 17 | 52–54 → 42 | 1.5 → 1.2–1.3 |
-| Switch back to the first | 30 → 11–12 | 0–1 → 0–1 | 29 → 13–14 | 18–19 → 9.7–9.9 | 0.2 → 0.2 |
-| Switch back to the long chat | 30–32 → 11–13 | 0 → 0 | 29–30 → 13–14 | 20 → 11–12 | 0.2 → 0.2–0.3 |
-| Load the page again, open the long chat | 135 → 92–95 | 9 → 10 | 122–123 → 91–93 | 116–117 → 141–143 | 7.3–7.5 → 6.8–7.2 |
+| Start, to the project name | 72–76 → 54–55 | 59 → 29 | 97–101 → 68–69 | 1,361–1,363 → 836 | 16.5 → 15.2 |
+| Idle on the project screen, 40 s | 1 → 1 | 9 → 0 | 6.6 → 0.8 | 111 → 1.1 | — |
+| Open an environment for the first time | 44–45 → 26–30 | 26–35 → 38 | 57–64 → 52–55 | 468–580 → 558–560 | 10.8–13.0 → 12.1–12.2 |
+| A streamed answer | 57–60 → 29–30 | 0–1 → 0–1 | 61–66 → 31 | 47–49 → 39 | 0.8 → 0.8 |
+| Idle in the environment, 40 s | 8 → 10 | 0 → 0 | 6.8 → 9.2 | 3.5 → 5.0 | — |
+| Open a long chat | 30 → 16 | 0 → 0 | 28 → 17 | 53 → 42 | 1.4 → 1.1–1.2 |
+| Switch back to the first | 29–30 → 11–12 | 0–1 → 0–1 | 28–29 → 13–14 | 18 → 9–10 | 0.1–0.2 → 0.1–0.2 |
+| Switch back to the long chat | 30–32 → 11 | 0 → 0 | 29–30 → 13 | 20–21 → 11 | 0.1 → 0.2 |
+| Load the page again, open the long chat | 132–135 → 87–94 | 9 → 10 | 120–123 → 87–93 | 116–117 → 138–143 | 7.2–7.5 → 6.8–6.9 |
 
 **Loss and changing delay, HTTP/1.1**
 
-| Step | Requests | App files | KB up | KB down | Seconds to text |
-| --- | --- | --- | --- | --- | --- |
-| Start, to the project name | 61 → 51–58 | 48–51 → 29–51 | 69–73 → 63–68 | 1,043–1,048 → 839–1,016 | 15.6–17.3 → 15.5–17.2 |
-| Idle on the project screen, 40 s | 16 → 7 | 18 → 18 | 26 → 19 | 412 → 418 | — |
-| Open an environment for the first time | 43–62 → 28–32 | 26–46 → 26–38 | 57–87 → 49–57 | 468–891 → 466–563 | 11.6–19.5 → 10.6–13.4 |
-| A streamed answer | 43–48 → 21–31 | 0–1 → 0 | 47–50 → 20–25 | 36–38 → 28–36 | 0.3–0.4, 0.5 → 0.3–0.4, 0.4–0.5 |
-| Idle in the environment, 40 s | 10 → 10 | 0 → 0 | 9.2 → 6.9 | 4.9 → 2.8 | — |
-| Open a long chat | 28–33 → 15–22 | 0 → 0–1 | 25–31 → 16–25 | 45–57 → 41–47 | 1.0–2.2 → 1.0–1.4 |
-| Switch back to the first | 28–31 → 12 | 0–1 → 0 | 27–29 → 14 | 16–18 → 10 | 0.1–0.2 → 0.2 |
-| Switch back to the long chat | 30–32 → 11–13 | 0 → 0 | 29–30 → 13–14 | 20 → 11–12 | 0.2–0.3 → 0.2–0.3 |
-| Load the page again, open the long chat | 134–135 → 94–99 | 9 → 9–35 | 121–122 → 92–113 | 116–119 → 96–668 | 7.9–8.7 → 7.2–15.8 |
+| Step | Requests | App files | KB up | KB down | KB carried again | Seconds to text |
+| --- | --- | --- | --- | --- | --- | --- |
+| Start, to the project name | 72–75 → 57–59 | 58 → 29–60 | 97–99 → 68–90 | 1,358–1,362 → 839–1,288 | 28–39 → 18–34 | 15.5–17.2 → 15.5–17.0 |
+| Idle on the project screen, 40 s | 1 → 2 | 10 → 9 | 7.3 → 8.1 | 111 → 207 | 1.4 → 0.0 | — |
+| Open an environment for the first time | 42–47 → 27–31 | 26–36 → 26–56 | 57–66 → 48–55 | 468–582 → 468–561 | 10–21 → 9–13 | 11.0–14.2 → 11.0–13.0 |
+| A streamed answer | 57–58 → 30–34 | 0–1 → 0–17 | 61–63 → 31–35 | 50–52 → 40–42 | 1.0–2.9 → 2.0–3.8 | 0.6–1.0 → 0.8–1.0 |
+| Idle in the environment, 40 s | 10 → 8 | 0 → 0 | 9.2 → 6.8 | 4.9 → 3.6 | 0.0 → 0.0 | — |
+| Open a long chat | 29–31 → 13–20 | 0 → 0–4 | 27–29 → 14–22 | 52–54 → 42–47 | 1.4–1.7 → 0.0 | 1.1–1.4 → 0.7–1.0 |
+| Switch back to the first | 29–31 → 11–12 | 0–1 → 0–4 | 27–30 → 13–14 | 17–20 → 9.4–9.9 | 0.3–3.3 → 0.8–1.3 | 0.1 → 0.1–0.2 |
+| Switch back to the long chat | 29–32 → 11–12 | 0 → 0–3 | 27–30 → 13–14 | 18–20 → 11 | 0.0–1.5 → 0.0 | 0.1–0.2 → 0.1–0.2 |
+| Load the page again, open the long chat | 133–135 → 94–100 | 9 → 9–57 | 120–122 → 92–113 | 116–118 → 96–669 | 3.8–6.4 → 2–29 | 7.5 → 6.5–15.8 |
 
 **Fixed link, HTTP/2**
 
 | Step | Requests | App files | KB up | KB down | Seconds to text |
 | --- | --- | --- | --- | --- | --- |
-| Start, to the project name | 61–73 → 55–57 | 46–58 → 29 | 19–24 → 20 | 981–1,214 → 826–827 | 16.9–17.0 → 16.9–17.3 |
-| Idle on the project screen, 40 s | 15 → 2 | 22 → 0 | 6.6 → 0.5 | 414 → 0.6 | — |
-| Open an environment for the first time | 44–62 → 26–31 | 26–48 → 38 | 18–25 → 16–17 | 455–871 → 546–548 | 10.5–16.4 → 12.0–12.5 |
-| A streamed answer | 52–56 → 18–24 | 0 → 0–1 | 26–28 → 7–11 | 31–35 → 25–31 | 0.3, 0.4 → 0.3, 0.3–0.4 |
-| Idle in the environment, 40 s | 6 → 8 | 0 → 0 | 2.0 → 3.3 | 2.0 → 2.9 | — |
-| Open a long chat | 28–33 → 14–21 | 0–1 → 0 | 9–11 → 7.3–9.4 | 38–41 → 39–40 | 0.9–1.6 → 1.1–1.5 |
-| Switch back to the first | 30–32 → 12–13 | 0 → 0–1 | 11–12 → 6.8–7.0 | 12 → 7.5–7.7 | 0.2 → 0.1–0.3 |
-| Switch back to the long chat | 28–30 → 12–13 | 0 → 0 | 10–11 → 6.8–6.9 | 11–14 → 8.8–9.0 | 0.2 → 0.1–0.4 |
-| Load the page again, open the long chat | 108 → 74 | 9 → 10 | 29 → 24–25 | 67–69 → 110–112 | 2.9–3.3 → 3.8–4.1 |
+| Start, to the project name | 71–75 → 54–56 | 58–59 → 29 | 24–25 → 19–20 | 1,340–1,342 → 825–826 | 16.8–17.0 → 17.0 |
+| Idle on the project screen, 40 s | 1 → 2 | 10 → 0 | 1.2 → 0.5 | 109 → 0.5 | — |
+| Open an environment for the first time | 42–46 → 26–27 | 26–36 → 38 | 18–20 → 16 | 456–566 → 546–547 | 10.1–12.1 → 12.0–12.1 |
+| A streamed answer | 58–60 → 29–32 | 0–1 → 0–1 | 28–29 → 13–15 | 37–38 → 35–38 | 0.8–0.9 → 0.8–0.9 |
+| Idle in the environment, 40 s | 8 → 8 | 0 → 0 | 2.4 → 3.3 | 2.4 → 3.0 | — |
+| Open a long chat | 28–38 → 15–19 | 0 → 0 | 9–14 → 7.4–8.7 | 39–54 → 38–39 | 0.9–1.6 → 0.9–1.2 |
+| Switch back to the first | 29–30 → 11–12 | 0–1 → 0–1 | 11 → 6.4–6.8 | 12–13 → 7.2–7.6 | 0.1–0.2 → 0.1–0.2 |
+| Switch back to the long chat | 30 → 12–13 | 0 → 0 | 11 → 6.8–6.9 | 14 → 8.6–9.0 | 0.1–0.2 → 0.1–0.2 |
+| Load the page again, open the long chat | 105–108 → 72–81 | 9 → 10 | 28–29 → 23–26 | 68–69 → 109–117 | 2.8–3.0 → 3.8–4.0 |
 
 **Loss and changing delay, HTTP/2**
 
-| Step | Requests | App files | KB up | KB down | Seconds to text |
-| --- | --- | --- | --- | --- | --- |
-| Start, to the project name | 69–74 → 55–58 | 54–58 → 29 | 22–25 → 20 | 1,100–1,244 → 826 | 17.7–20.4 → 17.9–20.9 |
-| Idle on the project screen, 40 s | 6 → 1 | 14 → 0 | 3.9 → 0.4 | 304 → 1.2 | — |
-| Open an environment for the first time | 47–49 → 23–31 | 26–37 → 38 | 20–21 → 15–18 | 457–703 → 543–548 | 12.3–15.4 → 12.7–13.7 |
-| A streamed answer | 46–49 → 23–29 | 0–1 → 0–1 | 20–25 → 10–12 | 26–32 → 29–31 | 0.4–0.5, 0.6–1.2 → 0.2–0.4, 0.4–0.6 |
-| Idle in the environment, 40 s | 10 → 10 | 0 → 0 | 3.7 → 3.7 | 3.4 → 3.2 | — |
-| Open a long chat | 30–31 → 15–16 | 0 → 0 | 10–11 → 7.5–7.6 | 40–48 → 38–39 | 1.1–1.3 → 1.2–1.9 |
-| Switch back to the first | 27–30 → 12 | 0–1 → 0–1 | 10–11 → 6.8–6.9 | 10–12 → 7.5–7.8 | 0.2–0.3 → 0.2–0.3 |
-| Switch back to the long chat | 28–32 → 12 | 0 → 0 | 10–11 → 6.7–6.8 | 11–14 → 8.6–9.7 | 0.2–0.3 → 0.2–0.3 |
-| Load the page again, open the long chat | 113–134 → 88–94 | 9 → 10 | 30–38 → 31–32 | 70–86 → 120–123 | 4.9–5.6 → 5.6–8.0 |
+| Step | Requests | App files | KB up | KB down | KB carried again | Seconds to text |
+| --- | --- | --- | --- | --- | --- | --- |
+| Start, to the project name | 70–75 → 57–59 | 57–58 → 29–59 | 24–25 → 20–22 | 1,146–1,342 → 826–1,365 | 25–36 → 21–27 | 17.7–20.1 → 16.9–19.7 |
+| Idle on the project screen, 40 s | 1 → 1 | 11 → 0 | 1.2 → 0.3 | 303 → 0.3 | 5.3 → 0.0 | — |
+| Open an environment for the first time | 44–49 → 29–32 | 26–36 → 29–38 | 19–21 → 17–18 | 459–567 → 472–550 | 6–18 → 9–16 | 10.8–13.2 → 11.4–12.7 |
+| A streamed answer | 52–55 → 30–32 | 0–1 → 0–1 | 25–27 → 13–14 | 36 → 35–37 | 0.7–1.2 → 1.2–2.5 | 0.9–1.3 → 1.1–1.3 |
+| Idle in the environment, 40 s | 9 → 10 | 0 → 0 | 3.6 → 3.7 | 3.1 → 3.3 | 0.6 → 0.0 | — |
+| Open a long chat | 30–32 → 16 | 0 → 0 | 10–11 → 7.5 | 47–48 → 38 | 0.0–0.9 → 0.0 | 1.0–1.3 → 1.1–1.2 |
+| Switch back to the first | 30 → 12 | 0–1 → 0–1 | 11 → 6.8–6.9 | 12 → 7.6 | 0.4–1.5 → 0.0–0.5 | 0.1–0.2 → 0.1 |
+| Switch back to the long chat | 28–32 → 11–12 | 0 → 0 | 10–11 → 6.7–6.8 | 12–14 → 8.7–9.1 | 0.0–0.7 → 0.0 | 0.1–0.2 → 0.1–0.2 |
+| Load the page again, open the long chat | 109–115 → 82–86 | 9 → 10 | 30–31 → 26–31 | 76–82 → 75–119 | 0.8–4.3 → 1.9–3.6 | 3.8–4.3 → 4.4–5.5 |
 
-For a streamed answer the last column is how old the text on screen was, at the
-median and at the 95th percentile. For the last step it counts from loading the
-page and holds a pause of 1.5 s before the test taps the chat.
+For a streamed answer the last column is the time from sending to the first text.
+For the last step it counts from loading the page and holds a pause of 1.5 s before
+the test taps the chat.
 
-- **A turn costs about half.** 48 to 64 KB both ways over HTTP/1.1 against 93 to
-  118, and the text moves about twice as often (66 to 78 changes on screen
-  against 29 to 34). Its age changed little: at this rate the link's own delay
-  dominates.
+**A streamed answer as a reader sees it.** The age of the text is how long after the
+model wrote a line it was on screen; it says nothing about the wait before the
+first one, which has its own column.
+
+| Link | First text, s after sending | Age of the text, median, s | Age, 95th percentile, s | Changes on screen |
+| --- | --- | --- | --- | --- |
+| Fixed, HTTP/1.1 | 0.83 → 0.80–0.81 | 0.33–0.35 → 0.29–0.30 | 0.39–0.44 → 0.34–0.36 | 29 → 64 |
+| Loss, HTTP/1.1 | 0.62–1.04 → 0.79–1.00 | 0.31–0.33 → 0.28–0.30 | 0.39–0.50 → 0.38–0.44 | 27–30 → 56 |
+| Fixed, HTTP/2 | 0.77–0.85 → 0.77–0.90 | 0.32–0.33 → 0.28–0.31 | 0.41–0.46 → 0.34–0.37 | 30–31 → 64 |
+| Loss, HTTP/2 | 0.93–1.34 → 1.10–1.34 | 0.37–0.42 → 0.30–0.37 | 0.59–0.83 → 0.42–0.69 | 23–27 → 51–53 |
+
+- **A turn costs about half the requests and half the bytes up.** Both ways
+  together it is 69 to 76 KB over HTTP/1.1 against 108 to 115, about a third less,
+  and 48 to 52 KB over HTTP/2 against 61 to 67.
+- **The first text comes no sooner**: about 0.8 s after sending on the fixed link,
+  before and after. Then the text moves about twice as often, and is a few
+  hundredths of a second fresher.
 - **Idle on the project screen is silent** when the link is known to be slow. The
   report's 2.2 KB in 40 s was the API alone.
 - **The first opening is not faster.** The code it needs is no longer fetched
   ahead, so it is fetched then. The wide ranges of "before" are visits without the
   idle step, where that fetching was still going on.
-- **Loading the page again over HTTP/2 got slower**, by about 0.8 s. Three
-  project-screen files (46 KB: `shell-features`, `ProjectSearchBar`,
+- **Loading the page again over HTTP/2 got slower**, by about 1.0 s on the fixed
+  link. Three project-screen files (46 KB: `shell-features`, `ProjectSearchBar`,
   `RestartBackendDialog`) that used to be fetched ahead are now fetched at that
   moment, beside the opening.
-- **Detection misses a link whose delay varies.** Over HTTP/1.1 with loss, one of
-  three starts and two of three page loads fetched code ahead, as on a fast link. On those two page loads (30 and 35 files) the text came after 15.7 and
-  15.8 s, against 7.9 to 8.7 s before. The rule needs the best of the last eight
-  round trips to be 300 ms or more, and this link's average is 300. It was not
-  missed on the fixed link or over HTTP/2.
+- **Detection misses a link whose delay varies.** With loss, two of three starts
+  over HTTP/1.1 and one of three over HTTP/2 fetched code ahead, as on a fast link,
+  and so did two of three page loads over HTTP/1.1. On those two page loads (57
+  and 34 files) the text came after 15.6 and 15.8 s, against 7.5 s before. The rule
+  needs the best of the last eight round trips to be 300 ms or more, and this
+  link's average is 300. It was not missed on the fixed link.
 
 The last two are [to-do 8400](../todo/transcripts-and-observation/8400-slow-link-follow-ups.md).
 
@@ -344,26 +366,28 @@ in-process model said a 256 KiB zstd or brotli memory would halve an update
 (202 to about 105 B). Measured again on `4db8bb8c3` with
 `apps/backend/scripts/stream-window-cost.ts`: one answer of 1,601 updates (739 B
 each before compression) as the backend sends them since #3045, compressed
-again with each setting, flushed after every update.
+again with each setting, flushed after every update. The averages leave out the
+first 450 updates or so (320 KiB), until a 256 KiB memory is full and the looped
+text has come round once.
 
 Bytes per update, on three texts: this repository's own documentation, a
 generated text of about 150 different words without repeated phrases, and one
-short text played in a loop. Resident memory per stream is from two runs of 96
-streams each, on the documentation text.
+short text played in a loop. Resident memory per stream is the range of four runs
+of 96 streams each, on the documentation text.
 
 | Setting | Docs | Generated | Looped | Sender, KiB | Receiver, KiB |
 | --- | --- | --- | --- | --- | --- |
-| gzip, 8 KiB (shipped) | 206 | 189 | 206 | 309, 341 | 114, 189 |
-| gzip, 32 KiB | 186 | 172 | 185 | 412, 458 | 158, 228 |
-| zstd, 256 KiB, level 1 | 200 | 192 | 140 | 535, 553 | 492, 574 |
-| zstd, 256 KiB, level 3 | 192 | 182 | 128 | 1,112, 990 | 498, 565 |
-| zstd, 256 KiB, level 3, small tables | 194 | 179 | 159 | 551, 617 | 510, 587 |
-| zstd, 256 KiB, level 6 | 183 | 177 | 121 | 1,257, 1,231 | 518, 606 |
-| brotli, 256 KiB, quality 4 | 187 | 178 | 125 | 854, 846 | 293, 286 |
-| brotli, 256 KiB, quality 5 | 180 | 169 | 120 | 1,105, 1,075 | 311, 348 |
+| gzip, 8 KiB (shipped) | 206 | 189 | 206 | 309–347 | 114–212 |
+| gzip, 32 KiB | 186 | 172 | 185 | 373–477 | 60–228 |
+| zstd, 256 KiB, level 1 | 200 | 192 | 133–136 | 480–621 | 488–574 |
+| zstd, 256 KiB, level 3 | 192 | 182 | 124 | 990–1,112 | 457–565 |
+| zstd, 256 KiB, level 3, small tables | 193–194 | 179 | 159 | 539–617 | 476–587 |
+| zstd, 256 KiB, level 6 | 183 | 177 | 116 | 1,148–1,257 | 499–606 |
+| brotli, 256 KiB, quality 4 | 186–187 | 178 | 120 | 846–939 | 260–294 |
+| brotli, 256 KiB, quality 5 | 180 | 169–170 | 115 | 981–1,105 | 221–348 |
 
-- **On text that does not repeat, the best 256 KiB setting saves 11 to 13 %**
-  and the weakest almost nothing. Only the looped text comes near the halving of
+- **On text that does not repeat, the best 256 KiB setting saves 10 to 13 %**
+  and the weakest almost nothing or less. Only the looped text comes near the halving of
   2026-12-23. That the earlier model's text repeated in the same way is likely
   but was not checked.
 - **gzip at 32 KiB saves 9 to 10 %**, for about 0.1 MiB more per stream. It is
@@ -371,8 +395,8 @@ streams each, on the documentation text.
   the difference is not explained.
 - **Memory.** The best setting takes about 1.1 MiB per stream at the sender,
   against 0.3 MiB. Twelve streams, the pool's ceiling, would take about 13 MiB
-  instead of 4. Resident memory is noisy: repeats differ by up to 15 % at the
-  sender and more at the receiver.
+  instead of 4. Resident memory is noisy: repeats differ by up to 30 % at the
+  sender and by far more for a gzip receiver.
 - **Between nodes the cost is on both ends.** The command node opens one stream
   to each other node for every window and decodes it, so each window and node
   adds a sender on one side and a receiver on the other.
@@ -389,9 +413,10 @@ the shipped gzip, read with `fetch` and with `EventSource`:
 | WebKit 27.2, Playwright's Linux build | gzip, brotli | gzip only | not tested |
 
 The table lists what each engine offers, and every offered coding delivered every
-frame. A window opened over plain HTTP on a tailnet address could use neither
-brotli nor zstd. Playwright's WebKit is not Apple's; what an iPhone offers is on
-the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
+frame. (Firefox and WebKit ran before the script told a broken connection from a
+held frame; neither run had any.) A window opened over plain HTTP on a tailnet
+address could use neither brotli nor zstd. Playwright's WebKit is not Apple's;
+what an iPhone offers is on the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist.md).
 
 ### Live single-host matrix, 2026-11-11
 

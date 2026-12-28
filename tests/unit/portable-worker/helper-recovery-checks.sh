@@ -57,8 +57,7 @@ echo 'ok - a helper killed while it prepares reports that and serves the next re
 with_helper 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 ask one no
-await reported one ready
-await unlocked
+await_ready one
 serving=$(helper_id)
 touch slowcall
 : >calls
@@ -66,6 +65,7 @@ kill_at 1 after stop
 ask one yes
 await counted
 has c.ork-worker ' running '
+rm slowcall
 await_killed
 has calls 'stop '
 has c.ork-worker ' exited '
@@ -98,6 +98,24 @@ for when in before after; do
   rm "$config/lock"
 done
 echo 'ok - a helper killed by a call from outside it has ended and is no survivor'
+
+# A question to the worker that is still open when the worker is replaced ends with
+# the old one: it neither stops the new one from starting nor reaches it.
+with_helper 2.43.0-beta
+"$command" helper off >output 2>&1
+publish release 2 '2.43.1-beta full'
+touch heldexec
+docker exec "$(cid)" worker-helper 0 - late ready - '' >late 2>&1 &
+late=$!
+await [ -f execheld ]
+"$command" update >output 2>&1 || abort 'an open question stopped the update'
+on_release 2 2.43.1-beta
+rm heldexec
+wait "$late" || abort 'the open question failed'
+if [ -e runtime/helper/status ]; then abort 'a question to the old worker reached the new one'; fi
+"$command" stop >output 2>&1
+if docker exec "$(cid)" worker-helper 0 - late ready - '' >output 2>&1; then abort 'a stopped worker answered'; fi
+echo 'ok - a question that outlives its worker does not touch the next one'
 
 # A new release whose helper cannot work keeps the current helper.
 with_helper 2.43.0-beta

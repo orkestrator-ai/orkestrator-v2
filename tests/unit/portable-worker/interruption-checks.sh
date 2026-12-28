@@ -100,7 +100,7 @@ for scenario in $scenarios; do
   done
 done
 for run in $running; do
-  wait "${run%%:*}" || { cat "$fixture/${run#*:}"; exit 1; }
+  wait "${run%%:*}" || run_failed "${run#*:}"
 done
 stop_counting
 echo 'ok - an update, limits change or reset killed around any Docker call recovers to one worker'

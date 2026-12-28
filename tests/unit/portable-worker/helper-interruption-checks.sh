@@ -69,9 +69,7 @@ with_helper 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 # Every round starts from this prepared update, with its helper restarted.
 ask one no
-await reported one ready
-# The step that prepared it still makes calls after that report.
-await unlocked
+await_ready one
 stop_here
 start=$HOME
 running=
@@ -91,7 +89,7 @@ for when in $phases; do
   done
 done
 for run in $running; do
-  wait "${run%%:*}" || { cat "$fixture/${run#*:}"; exit 1; }
+  wait "${run%%:*}" || run_failed "${run#*:}"
 done
 stop_counting
 unset HELPER_PAUSE

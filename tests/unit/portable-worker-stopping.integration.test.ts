@@ -72,6 +72,30 @@ for (const shell of shells) {
     limit + cleanup,
   );
 
+  test.skipIf(missing(shell))(
+    `a check under ${shell[0]} waits for a helper that makes progress, and ends with the step that failed`,
+    async () => {
+      const checkWorker = workerChecks();
+      // Bun shows only the two exit codes after what a failed check wrote.
+      const failure = async (part: string) => {
+        const error: unknown = await checkWorker(part, ...shell).catch((reason: unknown) => reason);
+        return String(error).split("\n\nExpected: ")[0]!;
+      };
+      const [stuck, broken] = await Promise.all([failure("stuck"), failure("broken")]);
+      expect(stuck).toContain("ok - waited for slow progress");
+      expect(stuck).toMatch(/\(\d+ repeated lines\)/);
+      expect(stuck.split("exec abcdef worker-helper 20").length).toBe(2);
+      expect(stuck).toEndWith(
+        `stuck under ${shell[0]}, after "ok - waited for slow progress": FAILED: waited for: [ -f never ]`,
+      );
+      expect(broken).toContain("what it wrote");
+      expect(broken).toEndWith(
+        `broken under ${shell[0]}, after "- a command that fails": FAILED: a command exited 1 after the last step above`,
+      );
+    },
+    limit + cleanup,
+  );
+
   test.skipIf(missing(shell)).each(hangs)(
     `a check under ${shell[0]} stops with its helpers when the test process is killed: %s`,
     async (part) => {

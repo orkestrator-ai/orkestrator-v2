@@ -122,24 +122,46 @@ put_request() {
   mv -f runtime/helper/.request.new runtime/helper/request
 }
 ask() { printf 'update=%s restart=%s\n' "$1" "$2" | put_request; }
-# Move the clock $1 seconds ahead. In one step: the helper keeps reading it.
+# Put the clock $1 seconds after the time at which with_helper stopped it. It
+# stands still in between: the helper serves nothing for 30 seconds after a
+# request and counts down minutes, which on a busy machine really pass. In one
+# step: the helper keeps reading it.
 set_clock() {
-  echo "$1" >clock.new
+  echo "$((clock_start + $1))" >clock.new
   mv -f clock.new clock
 }
-# Wait for the helper, which runs beside this script, for 45 seconds by the host's
-# clock: a number of tries says nothing about how far a busy machine let it get.
-# That is less than a check may be silent, so a helper that hangs is named here.
+# What shows that the helper gets on: its log, its request and its calls, except
+# for those that it repeats while it waits.
+progress() {
+  cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :
+  grep -cv -e ' worker-helper ' -e '^container inspect' -e '^ps -a' calls || :
+}
+# Wait for the helper, which runs beside this script, until it has made no
+# progress for 45 seconds by the host's clock: neither a number of tries nor the
+# time alone says how far a busy machine let it get. That is less than a check may
+# be silent, so a helper that hangs is named here.
+patience=45
 await() {
   tries=0
   since=
+  before=
   until "$@"; do
     tries=$((tries + 1))
     # Only now and then, as reading the clock takes a process.
     if [ "$((tries % 20))" = 0 ]; then
       now=$(/bin/date +%s)
-      : "${since:=$now}"
-      [ "$((now - since))" -lt 45 ] || { cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :; abort "waited for: $*"; }
+      after=$(progress)
+      if [ "$after" != "$before" ]; then
+        [ -z "$since" ] || [ "$((now - since))" -lt 5 ] || echo "- still going, waiting for: $*"
+        before=$after
+        since=$now
+      fi
+      if [ "$((now - since))" -ge "$patience" ]; then
+        for each in helper-log "$config/helper-request" runtime/helper/status; do
+          if [ -s "$each" ]; then echo "--- ${each##*/}"; folded "$each"; fi
+        done
+        abort "waited for: $*"
+      fi
     fi
     /bin/sleep 0.05
   done
@@ -173,8 +195,18 @@ with_helper() {
   for number in 1 2; do sed "2a\\
 # from image $number" "$command" >"cmd.$(printf '%064d' "$number")"; done
   cp "cmd.$(printf '%064d' 1)" "$command"
+  clock_start=$(/bin/date +%s)
+  set_clock 0
   "$command" helper on >output 2>&1 || abort 'helper on'
   await one_helper 1
+  # Its container runs before it does. At its start it clears a lock in its own
+  # name, and only then it reports.
+  await reported - -
   : >calls
+}
+# An update is reported as ready by a step that still holds the lock.
+await_ready() {
+  await reported "$1" ready
+  await unlocked
 }
 asleep() { /bin/sleep 0.3; }

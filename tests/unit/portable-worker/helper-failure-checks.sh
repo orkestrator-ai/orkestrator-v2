@@ -32,7 +32,7 @@ rm backendfail
 # Withdrawn before the restart: canceled in Settings, or stopped on the host.
 set_clock 9999
 ask four no
-await reported four ready
+await_ready four
 rm runtime/helper/request
 asleep
 on_release 1 2.43.0-beta
@@ -42,16 +42,20 @@ asleep
 has c.ork-worker exited
 echo 'ok - a failed update reports the reason after the previous worker is back, and a withdrawn one does nothing'
 
-# The lock means the same on both sides.
+# The lock means the same on both sides. The helper gives up on it after 60 waits,
+# which must last longer than what is checked meanwhile.
+export HELPER_PAUSE=0.2
 with_helper 2.43.0-beta
+unset HELPER_PAUSE
 publish release 2 '2.43.1-beta full'
 ln -s "$$.host" "$config/lock"
 ask one no
+await reported one preparing
 asleep
 [ "$(readlink "$config/lock")" = "$$.host" ] || abort 'the helper broke the lock of the host'
 lacks calls 'pull '
 rm "$config/lock"
-await reported one ready
+await_ready one
 # Its step is over once it asks the worker at length again. Until then it
 # rightly clears a lock in its own name.
 : >calls

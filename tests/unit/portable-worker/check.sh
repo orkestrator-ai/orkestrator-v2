@@ -15,10 +15,31 @@
 # for the tests of that: in a command that outlives the first signal, in one like
 # it that is waited for in the background, and in one that ignores the signal.
 # The part `slow` starts with four silent seconds, as on a busy machine, and then
-# prints for four more, for the same tests.
+# prints for four more, for the same tests. The parts `stuck` and `broken` fail,
+# in a wait that comes after one that makes slow progress, and in a command that
+# does not say why.
 set -eu
 fixture=$(mktemp -d)
 checks=$PWD/tests/unit/portable-worker
+# The last line names what failed, after everything that explains it.
+give_up() {
+  echo "FAILED: $*"
+  : >"$fixture/named"
+  exit 1
+}
+# While a helper waits, it repeats the same few calls. Show a line again only
+# once others came between.
+folded() {
+  awk '
+    { for (i = NR - 6; i < NR; i++) if (i in last && last[i] == $0) { last[NR] = $0; delete last[NR - 6]; left++; next } }
+    { if (left) print "  (" left " repeated lines)"; left = 0; print; last[NR] = $0; delete last[NR - 6] }
+    END { if (left) print "  (" left " repeated lines)" }' "$@"
+}
+evidence() {
+  for each in output calls; do
+    if [ -s "$each" ]; then echo "--- $each"; folded "$each"; fi
+  done
+}
 # Update helpers that still run are process groups the fixture started. One that
 # cannot be stopped is reported by stop-group and keeps none of the others alive.
 stop_helpers() {
@@ -39,6 +60,11 @@ finish() {
   # Nor a step that fails: bash fails even wait when it cannot write to stderr.
   set +e
   PATH=$host_path
+  # A command that failed under set -e has not said so.
+  if [ "$status" != 0 ] && [ ! -e "$fixture/named" ]; then
+    evidence
+    echo "FAILED: a command exited $status after the last step above"
+  fi
   # From here on nothing new is started that the watcher has to stop.
   rm -f "$fixture/running"
   rm -rf "${fixture:?}/bin"
@@ -59,7 +85,7 @@ finish() {
 host_path=$PATH
 watcher=
 trap finish EXIT
-trap 'trap "" HUP INT TERM PIPE; echo "FAILED: stopped by a signal, such as at the time limit" || :; exit 1' HUP INT TERM PIPE
+trap 'trap "" HUP INT TERM PIPE; : >"$fixture/named"; echo "FAILED: stopped by a signal, such as at the time limit" || :; exit 1' HUP INT TERM PIPE
 # Stop everything in this group but its leader, which then cleans up in finish.
 # A shell acts on a signal only after the command that it waits for, and that
 # may be what hangs, so signal the whole group. A command that is only being
@@ -115,7 +141,7 @@ scenarios='full relaxed backend limits reset'
 case $part in *-before*) phases=before ;; *-after*) phases=after ;; esac
 case $part in *-restart) recoveries=restart ;; *-host) recoveries=host ;; esac
 case $part in *-updates) scenarios='full relaxed' ;; *-rest) scenarios='backend limits reset' ;; esac
-shell=$(command -v "${2:-sh}") || { echo "FAILED: no $2 on PATH"; exit 1; }
+shell=$(command -v "${2:-sh}") || give_up "no $2 on PATH"
 export HOME="$fixture/test home" SHELL=/bin/zsh
 export login="$PWD/docker/portable/worker-login"
 export workerhelper="$PWD/docker/portable/worker-helper"
@@ -174,14 +200,14 @@ cat >"$bin/sleep" <<'SLEEP'
 #!/bin/sh
 if [ -n "${HELPER_ID:-}" ]; then exec /bin/sleep "${HELPER_PAUSE:-0.02}"; fi
 SLEEP
-# The ID of the helper container, and a clock the checks can move.
+# The ID of the helper container, and a clock that stands where the checks put it.
 cat >"$bin/hostname" <<HOSTNAME
 #!/bin/sh
 echo "\${HELPER_ID:-\$("$(command -v hostname)")}"
 HOSTNAME
 cat >"$bin/date" <<DATE
 #!/bin/sh
-echo \$((\$("$(command -v date)" +%s) + \$(cat "\$HOME/clock" 2>/dev/null || echo 0)))
+cat "\$HOME/clock" 2>/dev/null || "$(command -v date)" +%s
 DATE
 printf '#!/bin/sh\necho worker-pair >>ts-calls\n' >"$bin/worker-pair"
 chmod +x "$bin"/*
@@ -194,11 +220,11 @@ ln -s "$shell" "$bin/sh"
 # Keep even the missing-Docker test isolated from system binaries in PATH.
 # jq runs the launcher's real in-worker SSH status filter.
 for tool in awk bash cat chmod cmp cp find grep head id jq ln mkdir mktemp mv perl ps readlink rm rmdir sed seq sort stat tail touch tr uname wc; do
-  tool_path=$(command -v "$tool") || { echo "FAILED: the fixture needs $tool on PATH"; exit 1; }
+  tool_path=$(command -v "$tool") || give_up "the fixture needs $tool on PATH"
   ln -s "$tool_path" "$bin/$tool"
 done
 # Runs the launcher's own store query, by path, never from the fixture PATH.
-bun=$(command -v bun) || { echo 'FAILED: the fixture needs bun on PATH'; exit 1; }
+bun=$(command -v bun) || give_up 'the fixture needs bun on PATH'
 export PATH="$bin"
 cd "$HOME"
 command=$HOME/.local/bin/ork-worker
@@ -209,7 +235,16 @@ first=$repo@sha256:$(cat sha)
 
 # Set by the helper checks, whose Docker calls name the socket.
 names_socket=
-abort() { echo "FAILED: $*"; cat output calls; exit 1; }
+abort() {
+  evidence
+  give_up "$*"
+}
+# A run beside this script failed. What it wrote ends with its own last line.
+run_failed() {
+  cat "$fixture/$1"
+  why=$(sed -n 's/^FAILED: //p' "$fixture/$1" | tail -n 1)
+  give_up "${why:-a command failed without a word} (in $1)"
+}
 has() { grep -qF -- "$2" "$1" || abort "missing $2 in $1"; }
 lacks() { if grep -qF -- "$2" "$1"; then abort "unexpected $2 in $1"; fi; }
 no_exec() { if grep -q '^exec ' calls; then abort 'unexpected docker exec'; fi; }
@@ -247,13 +282,13 @@ no_scratch() {
 }
 fresh() {
   stop_helpers
-  rm -rf runtime
+  rm -rf runtime runtime.*
   rm -f serve.* badhelper.* nexthelper helper-log helperfail nohelper otherengine endpoint sockets clock check-command hangpull hangprobe timelimit noimage
   rm -rf .config .local .zshrc .bashrc .bash_profile .profile
   rm -f c.* v.* nextid attempted ready relaxed neither failpair bootstrap bootstrap-sha offline \
     unavailable race signed-in bootfail createfail failinspect tunfail noprofile candidatefail suffixed live-ssh \
     prefs prefsfail upfail t.* r.* none.* mints backend journal token signin paired inner channel nochannel \
-    killat killed slowcall shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command \
+    killat killed slowcall heldexec execheld shared activatefail backendfail keepnewer envfail forgetfail cutcommand released-command \
     cmd.* exposed survived wrongprofile sshvolumefail readyexit commandfail rmfail listfail neverready sshfail command.before settings.before
   : >calls
   : >ts-calls
@@ -262,12 +297,12 @@ fresh() {
 # script(1) takes a command and arguments instead of a command string.
 answer_prompt() {
   # BSD script sends an extra EOF as soon as its input closes. Keep the
-  # terminal open until the command returns (bounded on a broken fixture).
+  # terminal open until the command returns. The clock bounds that on a broken
+  # fixture: a number of tries says nothing about a busy machine.
   printf '%s\n' "$1"
-  n=0
-  while [ ! -f status ] && [ "$n" -lt 100 ]; do
+  asked_at=$(/bin/date +%s)
+  while [ ! -f status ] && [ "$(($(/bin/date +%s) - asked_at))" -lt 45 ]; do
     /bin/sleep 0.05
-    n=$((n + 1))
   done
   # util-linux script waits two seconds for an answer that was never asked for
   # to be read, unless it sees first that the command has ended.
@@ -328,6 +363,30 @@ if [ "$part" = slow ]; then
   done
   echo 'ok - slow'
   exit 0
+fi
+if [ "$part" = broken ]; then
+  echo '- a command that fails'
+  echo 'what it wrote' >output
+  false
+fi
+if [ "$part" = stuck ]; then
+  fresh
+  : >helper-log
+  patience=2
+  # Twice as long as that, but never silent for it.
+  for n in 1 2 3 4 5 6 7 8; do
+    /bin/sleep 0.5
+    echo "$n" >>helper-log
+  done &
+  await grep -qx 8 helper-log
+  echo 'ok - waited for slow progress'
+  # A helper that only waits is no progress.
+  while [ -d "$bin" ]; do
+    echo 'container inspect' >>calls
+    echo 'exec abcdef worker-helper 20' >>calls
+    /bin/sleep 0.1
+  done 2>/dev/null &
+  await [ -f never ]
 fi
 case $part in hang*)
   # The first record names no group, so stopping that one fails.
@@ -414,4 +473,4 @@ if wanted helper-interruptions; then
   . "$checks/helper-interruption-checks.sh"
 fi
 # A misspelled part must not pass because it ran nothing.
-[ "$known" = yes ] || { echo "FAILED: no part $part"; exit 1; }
+[ "$known" = yes ] || give_up "no part $part"

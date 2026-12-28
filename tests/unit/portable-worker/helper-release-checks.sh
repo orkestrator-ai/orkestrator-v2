@@ -26,7 +26,7 @@ settled
 with_helper 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 ask one no
-await reported one ready
+await_ready one
 publish release 3 '2.44.0-beta full'
 "$command" update >output 2>&1
 on_release 3 2.44.0-beta

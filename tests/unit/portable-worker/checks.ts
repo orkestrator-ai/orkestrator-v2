@@ -30,6 +30,18 @@ const fileLimit = 5 * 60_000 - cleanup - 5_000;
 export const shells = [["dash"], ["bash", "--posix"]] as const;
 export const missing = ([shell]: readonly string[]) => !Bun.which(shell!) && !process.env.CI;
 
+/**
+ * What a check wrote, ending with the step that failed. Of a long output, a test
+ * runner may show only the end, and what goes wrong while check.sh cleans up
+ * comes after the reason.
+ */
+function explain(part: string, [shell]: readonly string[], stdout: string, stderr: string) {
+  const lines = stdout.split("\n");
+  const reason = lines.findLast((line) => line.startsWith("FAILED: "));
+  const step = lines.findLast((line) => /^(ok )?- /.test(line)) ?? "its start";
+  return `${stderr}${stdout.trimEnd()}\n${part} under ${shell}, after "${step}": ${reason ?? "no reason given"}`;
+}
+
 /** Runs one part of check.sh to its end, for as long as it makes progress. */
 async function runCheck(part: string, shell: readonly string[], quiet: number, most: number) {
   const stuck = new AbortController();
@@ -51,7 +63,7 @@ async function runCheck(part: string, shell: readonly string[], quiet: number, m
   try {
     const [stdout, stderr] = await Promise.all([read(child.stdout), read(child.stderr)]);
     const exitCode = await child.exited;
-    return { exitCode, output: stdout + stderr, stopped: stop.aborted };
+    return { exitCode, output: explain(part, shell, stdout, stderr), stopped: stop.aborted };
   } finally {
     clearTimeout(timer);
   }

@@ -178,14 +178,11 @@ export function registerCoordinatorWorkflowTools(
     {
       title: "List coordinator workflows",
       description:
-        "List durable worker, build-pipeline, multi-review, graph-run, feature-plan and pull-request associations for this project with bounded authoritative summaries. A feature-plan association is one launch_feature_plan request: its resource is the plan as get_feature_plan reads it, and its follow says whether the reply was reported. A pull-request association is a worker's pull request this conversation follows for status wakes: its follow (what started it, the PR URL, whether it is still followed, the last state reported, a Resolve tab's progress) and the worker with its PR fields (prHasMergeConflicts, prMergeability, prChecks, prReadyToMerge). A worker association carries its delegation: state, bucket (needs-you, running or finished), workerTabId and waitingSince. To answer \"what am I waiting on?\", call this with openOnly instead of polling list_environments or list_agents: it lists the same open work as the Waiting on line of your context, each with its standing: pending (it will wake you), unsure (it may not), stopped (someone must act), quiet (its updates are off) or ready (only the merge is left).",
+        "List worker, build-pipeline, multi-review, graph-run, feature-plan and pull-request associations with their current state. A feature-plan association is one launch_feature_plan request: its resource is the plan as get_feature_plan reads it, its follow whether the reply was reported. A pull-request association is a worker's pull request this conversation follows for status wakes: its follow (what started it, PR URL, whether still followed, last state reported, a Resolve tab's progress) and the worker with its PR fields (prHasMergeConflicts, prMergeability, prChecks, prReadyToMerge). A worker association has its delegation: state, bucket (needs-you, running or finished), workerTabId and waitingSince. To answer \"what am I waiting on?\", call this with openOnly instead of polling list_environments or list_agents; each row's standing is pending (will wake you), unsure (may not), stopped (someone must act), quiet (updates off) or ready (to merge).",
       inputSchema: toolInput(
         Schema.Struct({
           openOnly: Schema.optionalKey(
-            describe(
-              Schema.Boolean,
-              "List only open work: the workers, builds, reviews, pull requests, graph runs and feature plans of this coordinator that have not ended.",
-            ),
+            describe(Schema.Boolean, "Only open work: what your Waiting on line counts."),
           ),
         }),
       ),

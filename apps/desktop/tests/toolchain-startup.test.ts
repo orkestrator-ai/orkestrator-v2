@@ -3,6 +3,7 @@ import {
   createToolchainProgressController,
   preparePinnedToolchains,
   runPeriodicToolchainFullCheck,
+  withoutOmittedSupportTools,
 } from "../electron/toolchain-startup";
 import type {
   EnsurePinnedToolchainsOptions,
@@ -164,6 +165,22 @@ describe("toolchain startup orchestration", () => {
     expect(ensure).toHaveBeenCalledTimes(2);
     expect(showMessageBox.mock.calls[0]?.[0].detail).toContain("network down");
     expect(quit).not.toHaveBeenCalled();
+  });
+
+  test("leaves out only support tools, and only for an agent-test profile", () => {
+    const artifacts = pinnedArtifactsForPlatforms(["claude"], "darwin", "arm64");
+    const names = (flavor: "agent-test" | "development" | "production", omitted?: string) =>
+      withoutOmittedSupportTools(
+        artifacts,
+        flavor,
+        omitted === undefined ? {} : { ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS: omitted },
+      ).map((artifact) => artifact.name);
+    expect(names("agent-test")).toEqual(["claude", "gh"]);
+    expect(names("agent-test", "gh")).toEqual(["claude"]);
+    // An agent tool has no way to start without its binary.
+    expect(names("agent-test", "claude")).toEqual(["claude", "gh"]);
+    expect(names("development", "gh")).toEqual(["claude", "gh"]);
+    expect(names("production", "gh")).toEqual(["claude", "gh"]);
   });
 
   test("starts successfully when selected platforms require no managed artifacts", async () => {

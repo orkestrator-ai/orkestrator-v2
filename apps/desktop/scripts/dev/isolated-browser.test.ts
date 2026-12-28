@@ -6,7 +6,9 @@ import { homedir, tmpdir } from "node:os";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
 import { resolveElectronHeadless } from "./lifecycle.js";
 import { parseAgentTestArguments } from "./arguments.js";
+import { TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 import {
+  BROWSER_SUITE_PARTS,
   DOCKER_FIXTURE_SHARDS,
   IMAGE_QUALIFICATION_TESTS,
   dockerFixtureShards,
@@ -46,7 +48,7 @@ if (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && profile !== process.env.ORK_IS
 const readyFile = (name) => path.join(root, "ready-" + name);
 const browser = path.basename(process.argv[1]) === "bunx";
 const task = browser ? "playwright" : args[1];
-fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, path: process.env.PATH, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
+fs.appendFileSync(path.join(root, "events"), JSON.stringify({ task, profile, args, pid: process.pid, scheduler: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: process.env.ORKESTRATOR_TEST_HOST_WORKERS, headless: process.env.ORKESTRATOR_AGENT_TEST_HEADLESS, multiReview: process.env.ORKESTRATOR_AGENT_TEST_LIVE_MULTI_REVIEW, coordinator: process.env.ORKESTRATOR_AGENT_TEST_LIVE_COORDINATOR, design: process.env.ORKESTRATOR_AGENT_TEST_LIVE_DESIGN, revisionTokens: process.env.ORKESTRATOR_AGENT_TEST_LIVE_REVISION_TOKENS, tabRequests: process.env.ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS, containerApproval: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL, claudeTerminal: process.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL, grokLogin: process.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN, idleObservation: process.env.ORKESTRATOR_AGENT_TEST_LIVE_IDLE_OBSERVATION, mcpUrl: process.env.ORKESTRATOR_AGENT_MCP_URL ?? null, nodeEnv: process.env.NODE_ENV ?? null, claudeCli: process.env.CLAUDE_CLI_PATH ?? null, claudeHome: process.env.CLAUDE_CONFIG_DIR ?? null, codexHome: process.env.CODEX_HOME ?? null, elsewhere: process.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE ?? null, path: process.env.PATH, reachability: process.env.ORKESTRATOR_HOST_REACHABILITY_CHECK ?? null }) + "\\n");
 if (task === "dev:test") {
   if (mode === "startup-fail") process.exit(3);
   fs.writeFileSync(path.join(root, "launcher"), String(process.pid));
@@ -59,6 +61,15 @@ if (task === "dev:test") {
 } else if (task === "dev:status" && mode === "status-hang") {
   // A probe that never answers: only the startup deadline can end the wait.
   setInterval(() => {}, 1000);
+} else if (task === "dev:status" && mode === "download-fails") {
+  console.log(JSON.stringify({ profile, status: "failed", error: "Could not download the profile's tools: codex download stalled: nothing received for 60s\\nElectron output tail:", live: {} }));
+} else if (task === "dev:status" && mode === "slow-download" && !fs.existsSync(path.join(root, "downloaded"))) {
+  // One more megabyte each time it is asked, and nothing else while it lasts.
+  const count = path.join(root, "probes");
+  fs.appendFileSync(count, "x");
+  const received = fs.statSync(count).size * 1000000;
+  if (received >= 4000000) fs.writeFileSync(path.join(root, "downloaded"), "yes");
+  console.log(JSON.stringify({ profile, status: "starting", live: { launcher: true }, toolDownload: { tools: ["codex"], bytesReceived: received, bytesTotal: 9000000 } }));
 } else if (task === "dev:status") {
   const ready = fs.existsSync(readyFile(profile));
   console.log(JSON.stringify({ profile, status: ready ? "ready" : "starting", live: { launcher: ready, vite: ready, electron: ready, backend: ready } }));
@@ -68,7 +79,7 @@ if (task === "dev:test") {
     if (!fs.existsSync(readyFile(companion))) process.exit(44);
   fs.writeFileSync(path.join(root, "tests-started"), String(process.pid));
   if (mode === "suite-restarts") setTimeout(() => process.exit(fs.existsSync(path.join(root, "launcher")) ? 0 : 45), 500);
-  else if (mode === "test-hang" || mode === "launcher-dies" || process.env.ORK_ISOLATED_TEST_FAIL_PROFILE) setInterval(() => {}, 1000);
+  else if (mode === "test-hang" || mode === "launcher-dies" || (process.env.ORK_ISOLATED_TEST_FAIL_PROFILE && process.env.ORK_ISOLATED_TEST_MODE !== "test-fail")) setInterval(() => {}, 1000);
   else process.exit(mode === "test-fail" ? 7 : 0);
 } else if (task === "dev:stop") {
   fs.writeFileSync(path.join(root, "stopped"), "yes");
@@ -114,6 +125,7 @@ if (task === "dev:test") {
             claudeCli?: string | null;
             claudeHome?: string | null;
             codexHome?: string | null;
+            elsewhere?: string | null;
             path?: string;
             reachability?: string | null;
           },
@@ -162,6 +174,15 @@ function cleanupByProfile(events: Array<{ task: string; profile: string }>) {
     if (event.task === "dev:stop" || event.task === "dev:reset")
       byProfile.set(event.profile, [...(byProfile.get(event.profile) ?? []), event.task]);
   return Object.fromEntries(byProfile);
+}
+
+/** Every profile a launcher was started for was stopped and then reset. */
+function expectEveryProfileReset(events: Array<{ task: string; profile: string }>) {
+  const started = events.filter((event) => event.task === "dev:test").map((e) => e.profile);
+  expect(started.length).toBeGreaterThan(0);
+  expect(cleanupByProfile(events)).toEqual(
+    Object.fromEntries(started.map((profile) => [profile, ["dev:stop", "dev:reset"]])),
+  );
 }
 
 /**
@@ -524,13 +545,134 @@ test("a companion profile must not repeat the main one", async () => {
   ).rejects.toThrow("Companion profiles must be distinct");
 });
 
-test("full task runs the whole configured suite and preserves Playwright failure", async () => {
+test("the full task splits the whole configured suite between profiles and preserves Playwright failure", async () => {
   const f = await fixture("test-fail");
-  expect(await runIsolatedBrowser(f)).toBe(7);
+  // Inherited, this would drop the design specs from the part that runs them,
+  // while the last part leaves them to it.
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "design-canvas.spec.ts";
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-full" })).toBe(7);
   const events = await f.events();
-  expect(events.find((event) => event.task === "playwright")!.args).not.toContain(
-    "e2e/agent-testing/design-canvas.spec.ts",
+  const profiles = ["qa-full", "qa-full-2", "qa-full-3"];
+  const runs = events.filter((event) => event.task === "playwright");
+  expect(
+    Object.fromEntries(
+      runs.map((run) => [run.profile, run.args.filter((arg) => arg.endsWith(".spec.ts"))]),
+    ),
+  ).toEqual({
+    "qa-full": [...BROWSER_SUITE_PARTS[0]!],
+    "qa-full-2": [...BROWSER_SUITE_PARTS[1]!],
+    // No file named: the whole configured suite, less what the others run.
+    "qa-full-3": [],
+  });
+  expect(Object.fromEntries(runs.map((run) => [run.profile, run.elsewhere]))).toEqual({
+    "qa-full": null,
+    "qa-full-2": null,
+    "qa-full-3": BROWSER_SUITE_PARTS.flat()
+      .map((file) => path.basename(file))
+      .join(","),
+  });
+  for (const run of runs) {
+    expect(run.args).not.toContain("--grep");
+    expect(run.scheduler).toContain(run.profile);
+  }
+  expect(cleanupByProfile(events)).toEqual(
+    Object.fromEntries(profiles.map((profile) => [profile, ["dev:stop", "dev:reset"]])),
   );
+});
+
+test("a failure in only the last part of the full suite fails the run", async () => {
+  const f = await fixture("test-fail");
+  f.env.ORK_ISOLATED_TEST_FAIL_PROFILE = "qa-last-3";
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-last" })).toBe(7);
+  const events = await f.events();
+  expect(events.filter((event) => event.task === "playwright")).toHaveLength(3);
+  expect(cleanupByProfile(events)).toEqual({
+    "qa-last": ["dev:stop", "dev:reset"],
+    "qa-last-2": ["dev:stop", "dev:reset"],
+    "qa-last-3": ["dev:stop", "dev:reset"],
+  });
+});
+
+test("the design suite ignores an inherited list of specs that run elsewhere", async () => {
+  const f = await fixture();
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "design-canvas.spec.ts";
+  expect(await runIsolatedBrowser({ ...f, design: true })).toBe(0);
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs.map((run) => run.elsewhere)).toEqual([null]);
+});
+
+test("a fixed agent tools port keeps the full suite in the one profile that can bind it", async () => {
+  const f = await fixture();
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "design-canvas.spec.ts";
+  expect(await runIsolatedBrowser({ ...f, profileArgs: ["--agent-tools-port", "31500"] })).toBe(0);
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs).toHaveLength(1);
+  expect(runs[0]!.args.some((arg) => arg.endsWith(".spec.ts"))).toBe(false);
+  expect(runs[0]!.elsewhere).toBeNull();
+});
+
+test("the parts of the full suite together run every configured spec once", async () => {
+  // What Playwright itself selects, so the config's own filter is what is tested.
+  const select = async (files: readonly string[], elsewhere?: string) => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE;
+    // Set by the test runner for its workers; Playwright refuses to run under it.
+    delete env.JEST_WORKER_ID;
+    if (elsewhere) env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = elsewhere;
+    const listed = Bun.spawn(
+      [
+        "bunx",
+        "playwright",
+        "test",
+        "--config",
+        "e2e/agent-testing/playwright.browser.config.ts",
+        "--list",
+        ...files,
+      ],
+      { cwd: repositoryRoot, env, stdout: "pipe", stderr: "pipe" },
+    );
+    const lines = (await new Response(listed.stdout).text()).split("\n");
+    expect(await listed.exited, await new Response(listed.stderr).text()).toBe(0);
+    // By file and title: a line number can differ between listings that compile
+    // the same file at the same time.
+    return lines.flatMap((line) => {
+      const listing = /^\s+([\w.-]+\.spec\.ts):\d+:\d+ (.*)$/.exec(line);
+      return listing ? [`${listing[1]} ${listing[2]}`] : [];
+    });
+  };
+  const [whole, ...parts] = await Promise.all([
+    select([]),
+    ...BROWSER_SUITE_PARTS.map((files) => select(files)),
+    select(
+      [],
+      BROWSER_SUITE_PARTS.flat()
+        .map((file) => path.basename(file))
+        .join(","),
+    ),
+  ]);
+  expect(whole!.length).toBeGreaterThan(200);
+  for (const part of parts) expect(part.length).toBeGreaterThan(0);
+  expect(parts.flat().sort()).toEqual([...whole!].sort());
+});
+
+test("a tool download does not use up the time a profile has to become ready", async () => {
+  const f = await fixture("slow-download");
+  // The clock passes the whole startup limit while the download is running.
+  const restoreClock = jumpClockWhen(() => existsSync(path.join(f.root, "probes")), 60_001);
+  try {
+    expect(await runIsolatedBrowser({ ...f, design: true, startupTimeoutMs: 60_000 })).toBe(0);
+  } finally {
+    restoreClock();
+  }
+});
+
+test("a profile whose tools could not be downloaded fails with that reason", async () => {
+  const f = await fixture("download-fails");
+  await expect(runIsolatedBrowser({ ...f, design: true })).rejects.toThrow(
+    /^Isolated profile startup failed: Could not download the profile's tools: codex download stalled: nothing received for 60s$/,
+  );
+  const events = await f.events();
+  expect(events.some((event) => event.task === "playwright")).toBe(false);
   expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
 });
 
@@ -549,16 +691,16 @@ test("a profile exit during Playwright terminates the test process and cleans up
   const f = await fixture("launcher-dies");
   await expect(runIsolatedBrowser(f)).rejects.toThrow("exited during browser tests");
   const events = await f.events();
-  expect(alive(events.find((event) => event.task === "playwright")!.pid)).toBe(false);
-  expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
+  for (const run of events.filter((event) => event.task === "playwright"))
+    expect(alive(run.pid)).toBe(false);
+  expectEveryProfileReset(events);
 });
 
 test("a suite that restarts its profiles may outlive their first launchers, and they are still reset", async () => {
   const f = await fixture("suite-restarts");
   // The first launcher exits while Playwright runs, as `dev:stop` makes it do.
   expect(await runIsolatedBrowser({ ...f, suiteRestartsProfiles: true })).toBe(0);
-  const events = await f.events();
-  expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
+  expectEveryProfileReset(await f.events());
 });
 
 test("cleanup failure cannot report a passing run", async () => {
@@ -569,10 +711,7 @@ test("cleanup failure cannot report a passing run", async () => {
 test("browser timeout is bounded and still resets the profile", async () => {
   const f = await fixture("test-hang");
   await expect(runIsolatedBrowser({ ...f, testTimeoutMs: 400 })).rejects.toThrow("timed out");
-  expect((await f.events()).slice(-2).map((event) => event.task)).toEqual([
-    "dev:stop",
-    "dev:reset",
-  ]);
+  expectEveryProfileReset(await f.events());
 });
 
 test.each(["SIGTERM", "SIGKILL"] as const)(
@@ -585,7 +724,7 @@ test.each(["SIGTERM", "SIGKILL"] as const)(
         path.resolve(import.meta.dir, "../test-agent-browser-isolated.ts"),
         "--design",
       ],
-      { env: f.env, stdout: "ignore", stderr: "ignore" },
+      { env: f.env, stdout: "ignore", stderr: "pipe" },
     );
     try {
       await waitForFile(path.join(f.root, "tests-started"));
@@ -891,7 +1030,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: true,
       testTimeoutMs: 1_500_000,
     }),
-  ).toBe(2 * 900_000 + 1_500_000);
+  ).toBe(2 * (900_000 + TOOL_DOWNLOAD_LIMIT_MS) + 1_500_000);
   expect(
     isolatedLauncherTimeoutMs({
       startupTimeoutMs: 300_000,
@@ -899,7 +1038,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: true,
       testTimeoutMs: 1_500_000,
     }),
-  ).toBe(4 * 300_000 + 1_500_000);
+  ).toBe(4 * (300_000 + TOOL_DOWNLOAD_LIMIT_MS) + 1_500_000);
   // The smoke and qualification overlap the startups: a floor, not an addition.
   expect(
     isolatedLauncherTimeoutMs({
@@ -908,7 +1047,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: true,
       testTimeoutMs: 5_000,
     }),
-  ).toBe(smokeAndQualification + 5_000);
+  ).toBe(smokeAndQualification + 3 * TOOL_DOWNLOAD_LIMIT_MS + 5_000);
   // Without Docker only the main profile and its companions start.
   expect(
     isolatedLauncherTimeoutMs({
@@ -917,7 +1056,7 @@ test("a launcher's budget covers every startup that runs before its tests", () =
       docker: false,
       testTimeoutMs: 1_500_000,
     }),
-  ).toBe(3 * 120_000 + 1_500_000);
+  ).toBe(3 * (120_000 + TOOL_DOWNLOAD_LIMIT_MS) + 1_500_000);
 });
 
 test("cancelling during the Docker image checks stops the checks and the starting profiles", async () => {

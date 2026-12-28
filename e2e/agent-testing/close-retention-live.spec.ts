@@ -31,7 +31,7 @@ import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { hasNewCompletedReply, type RetentionMessage } from "./close-retention-replies";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -118,7 +118,7 @@ async function signIn(page: Page, status: Status) {
 function sidebarNavigator(page: Page, projectName: string) {
   return async (name: string) => {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-    const entry = page.getByText(name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
     await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     // A sidebar tooltip from the previous hover can sit over the entry.

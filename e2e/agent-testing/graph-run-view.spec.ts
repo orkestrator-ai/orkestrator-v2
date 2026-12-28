@@ -11,6 +11,7 @@ import path from "node:path";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { enableExperimentalGraphs } from "./experimental-graphs";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * The run view's read side against the real backend (item 211): the
@@ -63,7 +64,7 @@ test("the Graphs designer lists the environment's runs from the backend", async 
   expect(status.status).toBe("ready");
   const login = devJson("dev:login", profile);
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else await route.continue();
   });
@@ -203,7 +204,7 @@ test("a graph launched from Run graph… finishes while its environment is away 
   expect(status.status).toBe("ready");
   const login = devJson("dev:login", profile);
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else await route.continue();
   });
@@ -397,7 +398,7 @@ async function connect(page: Page, profile: string) {
   expect(status.status).toBe("ready");
   const login = devJson("dev:login", profile);
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else await route.continue();
   });

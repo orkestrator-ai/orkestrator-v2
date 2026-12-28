@@ -91,6 +91,9 @@ function failure(message: string, kind: "untrusted" | "restart" | "transient"): 
   return error;
 }
 
+/** In the message of a download that failed because nothing arrived for its idle timeout. */
+export const DOWNLOAD_STALLED = "download stalled";
+
 const NETWORK_CHANGED = "ERR_NETWORK_CHANGED";
 
 /** Chromium aborted the request because a host network interface changed. */
@@ -319,7 +322,7 @@ async function downloadAttempt(
     if (signal?.aborted) throw abortError(signal);
     if (controller.signal.aborted && !(error as AttemptFailure).untrusted) {
       throw failure(
-        `${label} download stalled: nothing received for ${Math.round(timings.idleTimeoutMs / 1_000)}s`,
+        `${label} ${DOWNLOAD_STALLED}: nothing received for ${Math.round(timings.idleTimeoutMs / 1_000)}s`,
         "transient",
       );
     }

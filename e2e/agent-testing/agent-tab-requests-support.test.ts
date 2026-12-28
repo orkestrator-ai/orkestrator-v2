@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { gzipSync } from "node:zlib";
 import { openRecordedSession, runOptionalReconnect } from "./agent-tab-requests-support";
 
 const DISCOVERY = "get_native_agent_discovery_update";
@@ -12,15 +13,18 @@ function finishedRequest({
   args = { logicalSessionKey: SESSION },
   text,
   responseBytes,
+  gzip = false,
 }: {
   command?: string;
   args?: { logicalSessionKey: string; knownToken?: string; forceSnapshot?: boolean };
   text: () => Promise<string>;
   responseBytes: number;
+  gzip?: boolean;
 }) {
+  const sent = Buffer.from(JSON.stringify({ command, args }));
   return {
     url: () => "http://fixture.test/__orkestrator/invoke",
-    postDataJSON: () => ({ command, args }),
+    postDataBuffer: () => (gzip ? gzipSync(sent) : sent),
     sizes: async () => ({
       requestHeadersSize: 10,
       requestBodySize: 20,
@@ -112,6 +116,21 @@ test("captures immediate mount replies and drains only the requests before the c
   } finally {
     afterCutoff.resolve("");
   }
+});
+
+test("records a command whose request body the page compressed", async () => {
+  const page = new EventEmitter();
+  const recorder = await openRecordedSession(
+    page,
+    SESSION,
+    async () => {
+      page.emit("requestfinished", fixtureRequest({ result: {} }, { command: STATE, gzip: true }));
+      page.emit("requestfinished", fixtureRequest({ result: {} }, { command: STATE }));
+    },
+    () => 110,
+  );
+  const { summary } = await recorder.measure(100, 200);
+  expect(summary.byCommand).toEqual({ [STATE]: 2 });
 });
 
 test("reports section sizes, array counts and drift while hashing provider values", async () => {

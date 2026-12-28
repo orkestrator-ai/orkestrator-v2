@@ -2,6 +2,7 @@ import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-war
 import { expect, test } from "./browser-test";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { invokeRequestBody } from "./invoke-request";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
@@ -35,18 +36,27 @@ for (const width of [1440, 820]) {
     const project = projects.find((p: { localPath: string }) => p.localPath === status.testProject);
     expect(project).toBeTruthy();
     const title = `PR pane regression ${width}`;
-    const task = await invoke("add_kanban_task", {
-      projectId: project.id,
-      title,
-      description: "[Review PR](https://github.com/acme/widget/pull/42)",
-    });
-    await invoke("add_kanban_comment", {
-      taskId: task.id,
-      text: "https://github.com/acme/widget/pull/42",
-    });
+    // Enough tickets on both sides of this one that its column scrolls.
+    const tickets: string[] = [];
+    const addTicket = async (name: string, description: string) => {
+      const { id } = await invoke("add_kanban_task", {
+        projectId: project.id,
+        title: name,
+        description,
+      });
+      tickets.push(id);
+      return id as string;
+    };
+    const addFillers = async (side: string) => {
+      for (let index = 0; index < 8; index += 1)
+        await addTicket(`Filler ${side} ${index} at ${width}px`, "Holds the board open");
+    };
+    const removeTickets = async () => {
+      for (const taskId of tickets) await invoke("delete_kanban_task", { taskId });
+    };
     const nativeOpen = await page.evaluateHandle(() => window.open);
     await page.route("**/__orkestrator/invoke", async (route) => {
-      if (route.request().postDataJSON()?.command !== "get_github_pull_request")
+      if (invokeRequestBody(route.request())?.command !== "get_github_pull_request")
         return route.continue();
       await new Promise((resolve) => setTimeout(resolve, 6000));
       await route.fulfill({
@@ -62,6 +72,12 @@ for (const width of [1440, 820]) {
       }) as typeof window.open;
     });
     try {
+      await addFillers("above");
+      await invoke("add_kanban_comment", {
+        taskId: await addTicket(title, "[Review PR](https://github.com/acme/widget/pull/42)"),
+        text: "https://github.com/acme/widget/pull/42",
+      });
+      await addFillers("below");
       await page
         .getByRole("button", { name: new RegExp(`^${project.name}`) })
         .first()
@@ -70,22 +86,30 @@ for (const width of [1440, 820]) {
       const closePanel = page.getByRole("button", { name: "Close panel", exact: true });
       if (await closePanel.isVisible()) await closePanel.click();
       const card = page.getByText(title, { exact: true }).first();
+      // The board stays mounted, so opening the pane must not move the user to
+      // another part of a long board. Hold on to the ticket's own column: text
+      // clipped to two lines also overflows, and comes and goes with the width.
+      const column = await card.evaluateHandle((element) => {
+        let node = element.parentElement;
+        while (node && !["auto", "scroll"].includes(getComputedStyle(node).overflowY))
+          node = node.parentElement;
+        if (!node) throw new Error("The ticket is in no scrolling column");
+        return node;
+      });
+      const scrollTop = () =>
+        column.evaluate((node) => (node.isConnected ? node.scrollTop : "replaced"));
+      const cardElement = await card.elementHandle();
+      await column.evaluate((node, element) => {
+        const offset = element!.getBoundingClientRect().top - node.getBoundingClientRect().top;
+        node.scrollTop += offset - node.clientHeight / 2;
+      }, cardElement);
+      const scrolled = await scrollTop();
+      expect(scrolled).toBeGreaterThan(0);
       await card.click();
       const dialog = page.getByRole("dialog");
       await expect(dialog).toBeVisible();
       const previewDir = path.join(root, "output/visual-previews");
       await page.screenshot({ path: path.join(previewDir, `ticket-pr-before-${width}.png`) });
-      // The board stays mounted; remember every scroll container so a pane open
-      // cannot silently move the user to another part of a long board.
-      const scrollPositions = () =>
-        page
-          .locator("#project-panel-kanban")
-          .evaluate((el) =>
-            [el, ...el.querySelectorAll("*")]
-              .filter((node) => node.scrollHeight > node.clientHeight)
-              .map((node) => node.scrollTop),
-          );
-      const scroll = await scrollPositions();
       await dialog.getByRole("link", { name: "Review PR" }).click();
       await expect(dialog).toHaveCount(0);
       await expect(closePanel).toBeVisible();
@@ -93,7 +117,18 @@ for (const width of [1440, 820]) {
         "aria-selected",
         "true",
       );
-      await expect.poll(scrollPositions).toEqual(scroll);
+      // The narrower column re-wraps its tickets, so its offset may change; the
+      // ticket the user was on stays in view.
+      expect(await scrollTop()).toBeGreaterThan(0);
+      await expect
+        .poll(() =>
+          column.evaluate((node, element) => {
+            const view = node.getBoundingClientRect();
+            const row = element!.getBoundingClientRect();
+            return row.top >= view.top && row.top < view.bottom;
+          }, cardElement),
+        )
+        .toBe(true);
       await page.screenshot({ path: path.join(previewDir, `ticket-pr-after-${width}.png`) });
       const fallback = page.getByRole("button", { name: "Open on GitHub", exact: true });
       await expect(fallback).toBeVisible({ timeout: 15000 });
@@ -111,7 +146,8 @@ for (const width of [1440, 820]) {
         }) as typeof window.open;
       });
       await closePanel.click();
-      await expect.poll(scrollPositions).toEqual(scroll);
+      // At the original width the board is exactly where the user left it.
+      await expect.poll(scrollTop).toBe(scrolled);
       await page.getByRole("tab", { name: "Kanban", exact: true }).focus();
       await expect(page.getByRole("tab", { name: "Kanban", exact: true })).toBeFocused();
       // The original card remains interactive after the modal focus trap closes.
@@ -143,7 +179,7 @@ for (const width of [1440, 820]) {
       );
       await expect(card).toBeVisible();
     } finally {
-      await invoke("delete_kanban_task", { taskId: task.id });
+      await removeTickets();
     }
   });
 }

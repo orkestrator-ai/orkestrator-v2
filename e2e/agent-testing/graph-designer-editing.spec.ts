@@ -3,6 +3,7 @@ import { continueWithoutDocker, ensureProjectExpanded } from "./sidebar-project"
 import { expect, test, type Locator, type Page } from "./browser-test";
 import { spawnSync } from "node:child_process";
 import { enableExperimentalGraphs } from "./experimental-graphs";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * The editable Graphs designer against the real backend (item 212): build
@@ -49,7 +50,7 @@ test("Graphs designer builds the design bake-off on the canvas, compiles it clea
   expect(status.status).toBe("ready");
   const login = devJson("dev:login", profile);
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else await route.continue();
   });

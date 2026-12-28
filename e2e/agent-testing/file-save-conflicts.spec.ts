@@ -104,8 +104,14 @@ test("file save conflicts preserve both versions through comparison, recovery an
 
     const binary = Buffer.from([0, 1, 2]);
     await fs.writeFile(python, binary);
-    await original.press("ControlOrMeta+s");
-    await expect(banner.getByRole("button", { name: "Retry save" })).toBeVisible();
+    // The app's own check of the open file can report this first, which closes
+    // the comparison and leaves nothing to press.
+    await expect(async () => {
+      const retrySave = banner.getByRole("button", { name: "Retry save" });
+      if (!(await retrySave.isVisible()))
+        await original.press("ControlOrMeta+s", { timeout: 2_000 });
+      await expect(retrySave).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     await screenshot("unreadable-desktop");
     await banner.getByRole("button", { name: "Retry save" }).click();
     expect(await fs.readFile(python)).toEqual(binary);

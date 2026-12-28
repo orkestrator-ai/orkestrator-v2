@@ -4,10 +4,10 @@ import path from "node:path";
 import process from "node:process";
 
 import { parseWorktreeLocationSettings } from "@orkestrator/protocol/disk-usage";
-import { agentToolchainsForPlatform } from "@orkestrator/toolchain/manifest";
 
 import {
   AGENT_TEST_HIDDEN_WINDOWS_ENV,
+  AGENT_TEST_OMITTED_TOOLS_ENV,
   defaultRuntimeProfileRoots,
   HEADLESS_ELECTRON_SWITCHES,
   resolveRuntimeProfile,
@@ -17,6 +17,7 @@ import {
   type RuntimeProfileRoots,
   type RuntimeProcessName,
   type RuntimeStatusManifest,
+  type RuntimeToolDownload,
 } from "../../electron/runtime-profile.js";
 import { bundleElectron, formatBuildLogs } from "../electron-bundle.js";
 import {
@@ -41,6 +42,7 @@ import {
   seedInstalledModelCatalogCaches,
 } from "./profile-io.js";
 import { seedFixture } from "./fixture.js";
+import { describeToolDownload, toolDownloadPublisher } from "./tool-download.js";
 import {
   dockerBuildCacheWarning,
   formatPruneOutcome,
@@ -512,6 +514,8 @@ export type ProfileSeedDependencies = {
   env?: NodeJS.ProcessEnv;
   log?: (message: string) => void;
   warn?: (message: string) => void;
+  /** Receives how far the download is, for the status manifest. */
+  onToolDownload?: (download: RuntimeToolDownload) => void;
 };
 
 /**
@@ -534,17 +538,20 @@ export function resolveHostSeedDisabled(
  * Pre-populate an isolated profile from the host installation, before Electron.
  *
  * Only `agent-test` seeds anything: an ordinary `dev` run uses the durable
- * per-installation state and has nothing to copy into. Electron downloads
- * whatever is still missing, so this must complete first — Cursor and Grok have
- * no PATH fallback, and the difference between seeding and downloading is
- * minutes of startup, not whether the profile works.
+ * per-installation state and has nothing to copy into. The copies are checked
+ * and whatever the host lacks is downloaded here, before Electron and its
+ * readiness limit — Cursor and Grok have no PATH fallback. An agent tool that
+ * cannot be downloaded, or any download that stalls, fails the start with that
+ * reason. A support tool that could not be fetched is returned in
+ * `omittedTools`: Electron leaves it out, because it would otherwise repeat the
+ * download inside the time it has to become ready.
  */
 export async function seedAgentTestProfileState(
   profile: RuntimeProfile,
   flavor: "development" | "agent-test",
   dependencies: ProfileSeedDependencies = {},
-): Promise<void> {
-  if (flavor !== "agent-test") return;
+): Promise<{ omittedTools: readonly string[] }> {
+  if (flavor !== "agent-test") return { omittedTools: [] };
   const log = dependencies.log ?? ((message: string) => console.log(message));
   const warn = dependencies.warn ?? ((message: string) => console.warn(message));
   const hostSeed = dependencies.hostSeed !== false;
@@ -576,36 +583,26 @@ export async function seedAgentTestProfileState(
   if (toolchains.failed.length > 0) {
     warn(`Could not seed from the host install: ${toolchains.failed.join(", ")}`);
   }
-  // Entries are `tool@version`, and a platform's tools need not share its name
-  // (OpenCode installs `opencode2`), so it is covered only once every one of
-  // them is. A platform with no pinned tool is matched by its own name.
-  const covers = (entries: readonly string[], platform: string) => {
-    const tools = agentToolchainsForPlatform(platform);
-    return (tools.length > 0 ? tools : [platform]).every((tool) =>
-      entries.some((entry) => entry.startsWith(`${tool}@`)),
-    );
-  };
-  let pending = profile.agentPlatforms.filter((platform) => !covers(toolchains.seeded, platform));
-  if (pending.length > 0) {
-    // Chromium aborts downloads whenever Docker changes a host interface; see
-    // `prefetchAgentToolchains`. Whatever this cannot fetch, Electron still does.
-    const prefetched = await (dependencies.prefetchAgentToolchains ?? prefetchAgentToolchains)(
-      profile,
-      pending,
-    );
-    if (prefetched.downloaded.length > 0) {
-      log(`Downloaded managed toolchains before Electron: ${prefetched.downloaded.join(", ")}`);
-    }
-    if (prefetched.error) {
-      warn(`Could not download managed toolchains before Electron: ${prefetched.error}`);
-    }
-    const installed = [...toolchains.seeded, ...prefetched.downloaded];
-    pending = pending.filter((platform) => !covers(installed, platform));
+  // A profile with no platforms gets no tools at all, `gh` included.
+  if (profile.agentPlatforms.length === 0) return { omittedTools: [] };
+  // Every selected tool, seeded ones too: the copy was not checked, and the
+  // manager downloads only what is missing or damaged.
+  const { onToolDownload } = dependencies;
+  const prefetched = await (dependencies.prefetchAgentToolchains ?? prefetchAgentToolchains)(
+    profile,
+    profile.agentPlatforms,
+    onToolDownload ? { onProgress: toolDownloadPublisher(onToolDownload) } : {},
+  );
+  if (prefetched.downloaded.length > 0) {
+    log(`Downloaded managed toolchains before Electron: ${prefetched.downloaded.join(", ")}`);
   }
-  if (pending.length > 0) {
-    // Attributes a long or hung startup before Electron is even launched.
-    log(`Electron will download managed toolchains for: ${pending.join(", ")}`);
+  if (prefetched.error) {
+    throw new Error(`Could not download the profile's tools: ${prefetched.error}`);
   }
+  if (prefetched.warning) {
+    warn(`Starting without a support tool: ${prefetched.warning}`);
+  }
+  return { omittedTools: prefetched.omitted ?? [] };
 }
 
 const ELECTRON_READINESS_TIMEOUT_MS = 60_000;
@@ -1003,10 +1000,6 @@ export async function startDevelopment(
       `${new Date().toISOString()} ${scrubNotice ?? "Profile environment: nothing inherited was dropped."}\n`,
     );
   }
-  await seedAgentTestProfileState(profile, flavor, {
-    hostSeed: !hostSeedDisabled,
-    ...(scrub ? { env: scrub.env } : {}),
-  });
   const statusPath = statusManifestPath(profile);
   let rendererUrl = `http://${profile.rendererHost}:${profile.rendererPort}`;
   const startedAt = new Date().toISOString();
@@ -1025,9 +1018,28 @@ export async function startDevelopment(
     pids: { launcher: process.pid },
     processStartTimes: { launcher: launcherStart },
   };
+  // Before the tools are downloaded, so a caller waiting for this profile can
+  // tell a slow download from a slow start.
   await atomicWriteJson(statusPath, status);
+  let pendingStatusWrite = Promise.resolve();
+  const writeStatus = (updates: Partial<RuntimeStatusManifest>) => {
+    status = { ...status, ...updates, updatedAt: new Date().toISOString() };
+    const snapshot = status;
+    pendingStatusWrite = pendingStatusWrite
+      .catch(() => undefined)
+      .then(() => (dependencies.writeStatus ?? atomicWriteJson)(statusPath, snapshot));
+    return pendingStatusWrite;
+  };
 
+  let omittedTools: readonly string[] = [];
   try {
+    ({ omittedTools } = await seedAgentTestProfileState(profile, flavor, {
+      hostSeed: !hostSeedDisabled,
+      ...(scrub ? { env: scrub.env } : {}),
+      // Progress only: a write that fails is superseded by the next one.
+      onToolDownload: (toolDownload) => void writeStatus({ toolDownload }).catch(() => undefined),
+    }));
+    if (status.toolDownload) await writeStatus({ toolDownload: undefined });
     await compileElectronForDevelopment(profile.logDir, dependencies);
     if (flavor === "agent-test") {
       // The backend runs from source but launches each bridge from its
@@ -1081,13 +1093,11 @@ export async function startDevelopment(
       }
     }
   } catch (error) {
-    status = {
-      ...status,
+    await writeStatus({
       status: "failed",
       error: error instanceof Error ? error.message : String(error),
-      updatedAt: new Date().toISOString(),
-    };
-    await atomicWriteJson(statusPath, status);
+      toolDownload: undefined,
+    });
     throw error;
   }
 
@@ -1095,15 +1105,6 @@ export async function startDevelopment(
   let electron: ChildProcess | null = null;
   let buildingRenderer = false;
   let shuttingDown = false;
-  let pendingStatusWrite = Promise.resolve();
-  const writeStatus = (updates: Partial<RuntimeStatusManifest>) => {
-    status = { ...status, ...updates, updatedAt: new Date().toISOString() };
-    const snapshot = status;
-    pendingStatusWrite = pendingStatusWrite
-      .catch(() => undefined)
-      .then(() => (dependencies.writeStatus ?? atomicWriteJson)(statusPath, snapshot));
-    return pendingStatusWrite;
-  };
   const shutdown = async (finalStatus: "stopped" | "failed", error?: unknown) => {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -1227,6 +1228,9 @@ export async function startDevelopment(
     if (notice) console.log(notice);
     const launch = electronLaunch(headless, platform, launchEnv);
     const electronEnv = launch.env;
+    // Only this start's own download decides it, never a value from the shell.
+    delete electronEnv[AGENT_TEST_OMITTED_TOOLS_ENV];
+    if (omittedTools.length > 0) electronEnv[AGENT_TEST_OMITTED_TOOLS_ENV] = omittedTools.join(",");
     const electronSpawn = electronCommand(
       electronExecutable,
       [
@@ -1368,6 +1372,8 @@ export function printHumanStatus(
   live: Record<string, boolean>,
 ): void {
   console.log(`Profile: ${status.profile} (${status.status})`);
+  if (status.toolDownload)
+    console.log(`Downloading tools: ${describeToolDownload(status.toolDownload)}`);
   console.log(`Electron: ${status.electronTitle}`);
   console.log(`Renderer: ${status.rendererUrl}`);
   if (status.browserUrl) console.log(`Browser: ${status.browserUrl}`);

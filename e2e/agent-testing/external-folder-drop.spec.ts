@@ -8,6 +8,7 @@ import {
   type Environment,
   type Project,
 } from "./slash-command-live-support";
+import { invokeRequestBody } from "./invoke-request";
 
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
 const previews = process.env.ORKESTRATOR_FOLDER_DROP_PREVIEWS;
@@ -122,7 +123,7 @@ test("copies real Chromium directory drops to the workspace root and a folder ro
     });
     const invokeRoute = "**/__orkestrator/invoke";
     await page.route(invokeRoute, async (route) => {
-      const args = route.request().postDataJSON() as {
+      const args = invokeRequestBody(route.request()) as {
         command?: string;
         args?: { action?: { kind?: string; name?: string } };
       } | null;

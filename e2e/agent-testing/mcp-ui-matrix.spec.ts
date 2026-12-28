@@ -69,6 +69,7 @@ import { writableSourcePath } from "./mcp-apply-live-safety";
 import { startMcpFakeModel, type McpFakeModelHandle } from "./mcp-fake-model-wiring";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
 import { expandProjectUntilVisible } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -356,7 +357,7 @@ const describeServers = (servers: NativeAgentMcpServer[]) =>
 function isMcpAction(serverId: string, action?: string) {
   return (request: Request) => {
     if (!request.url().endsWith("/__orkestrator/invoke")) return false;
-    const body = request.postDataJSON() as { command?: string; args?: Record<string, unknown> };
+    const body = invokeRequestBody(request) as { command?: string; args?: Record<string, unknown> };
     return (
       body.command === "perform_native_agent_mcp_action" &&
       body.args?.serverId === serverId &&

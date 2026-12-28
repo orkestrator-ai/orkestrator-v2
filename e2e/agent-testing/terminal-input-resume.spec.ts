@@ -5,7 +5,8 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { terminalVisibleText } from "./terminal-visible-text";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * Terminal input recovery in a real browser against the real backend: a write
@@ -61,7 +62,7 @@ async function signIn(page: Page, status: Status): Promise<Invoke> {
 function commandOf(request: Request): { command?: string; args?: Record<string, unknown> } {
   if (!request.url().endsWith("/__orkestrator/invoke") || request.method() !== "POST") return {};
   try {
-    return request.postDataJSON() as { command?: string; args?: Record<string, unknown> };
+    return invokeRequestBody(request) as { command?: string; args?: Record<string, unknown> };
   } catch {
     return {};
   }
@@ -149,7 +150,7 @@ test("a lost terminal write stays fenced until the user resumes, and the shell s
     await page.goto(status.browserUrl!);
     const openEnvironment = async (name: string) => {
       const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-      const entry = page.getByText(name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await page.mouse.move(0, 0);
@@ -475,7 +476,7 @@ for (const transport of ["http-sse", "websocket"] as const) {
       await page.goto(status.browserUrl!);
       const openEnvironment = async (name: string) => {
         const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-        const entry = page.getByText(name, { exact: true }).first();
+        const entry = sidebarEnvironmentRow(page, name);
         await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
         await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
         await page.mouse.move(0, 0);

@@ -56,7 +56,7 @@ import {
   type FakeAnthropicModel,
 } from "./fake-anthropic-model";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -191,7 +191,7 @@ async function openEnvironment(
   expectComposer = true,
 ) {
   const expand = page.getByRole("button", { name: `Expand project ${fixtureName}` });
-  const entry = page.getByText(environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environmentName);
   const dialog = page.getByRole("alertdialog");
   let quietSince = Date.now();
   for (const deadline = Date.now() + 90_000; Date.now() < deadline;) {

@@ -104,7 +104,7 @@ import { snapshotFixtureFiles } from "./codex-fixture-files";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { DEFAULT_NATIVE_AGENT_LIVE_WINDOW } from "@orkestrator/protocol/native-agent";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -1092,7 +1092,7 @@ async function openApp(page: Page, status: Status, fixture: Project, environment
   if (PAGING_CLIENT === "electron") await page.reload();
   else await page.goto(status.browserUrl!);
   const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-  const entry = page.getByText(environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environmentName);
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
   // The optional-tool dialogs are dismissed by `dismissOptionalToolDialogs`.
   await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });

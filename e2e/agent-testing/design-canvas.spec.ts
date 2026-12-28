@@ -1,9 +1,10 @@
 import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-warning";
-import { ensureProjectExpanded } from "./sidebar-project";
+import { ensureProjectExpanded, sidebarEnvironmentRow } from "./sidebar-project";
 import { expect, test } from "./browser-test";
 import { writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import type { DesignLaunchProgress } from "@orkestrator/protocol/contract/domains/design";
 import type { DesignCanvas, DesignFrame } from "@orkestrator/protocol/design-canvas";
 import {
   countTabsTowardLimit,
@@ -11,6 +12,7 @@ import {
   PANE_LAYOUT_VERSION,
 } from "@orkestrator/protocol/pane-layout";
 import type { Page, Request } from "@playwright/test";
+import { invokeRequestBody } from "./invoke-request";
 
 // Every journey here routes thousands of modules per page load, so its trace
 // outgrows the artifact sanitizer's 64 MiB limit and is discarded. Without DOM
@@ -43,7 +45,7 @@ test.beforeEach(async ({ page }) => {
     if (!request.url().includes("/__orkestrator/invoke")) return;
     let command = "unknown";
     try {
-      command = String(request.postDataJSON()?.command ?? "unknown");
+      command = String(invokeRequestBody(request)?.command ?? "unknown");
     } catch {
       // Not JSON; keep the placeholder.
     }
@@ -82,7 +84,7 @@ async function openDesignFixture(page: Page, environmentName: string) {
   // This credential-free fixture exercises design I/O, not host Claude login.
   // Keep unrelated host-tool onboarding independent of the machine's PATH.
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
+    const request = invokeRequestBody(route.request());
     if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else await route.continue();
   });
@@ -191,7 +193,7 @@ test("real gateway saves a design and rehydrates another client's edits", async 
     ).toBeVisible();
     await agentDialog.getByRole("button", { name: "Close", exact: true }).click();
     const unsupportedCheck = async (route: import("@playwright/test").Route) => {
-      if (route.request().postDataJSON()?.command === "design_session_link_states")
+      if (invokeRequestBody(route.request())?.command === "design_session_link_states")
         await route.fulfill({
           status: 500,
           json: { error: "Unknown backend command: design_session_link_states" },
@@ -231,7 +233,8 @@ test("real gateway saves a design and rehydrates another client's edits", async 
       releasePreview = resolve;
     });
     const holdPreview = async (route: import("@playwright/test").Route) => {
-      if (route.request().postDataJSON()?.command === "design_export_preview") await heldPreview;
+      if (invokeRequestBody(route.request())?.command === "design_export_preview")
+        await heldPreview;
       await route.fallback();
     };
     await page.route("**/__orkestrator/invoke", holdPreview);
@@ -505,7 +508,7 @@ test("private canvases survive reload and reopen beside after rename", async ({ 
       .stdout,
   );
   await page.route("**/__orkestrator/invoke", async (route) => {
-    if (route.request().postDataJSON()?.command === "check_claude_cli")
+    if (invokeRequestBody(route.request())?.command === "check_claude_cli")
       await route.fulfill({ json: { result: false } });
     else await route.continue();
   });
@@ -725,87 +728,52 @@ test("private canvases can be retired to recover quota", async ({ page }) => {
   }
 });
 
-test("an image brief drains after enqueue acknowledgement and fallback failure while inactive", async ({
+test("an image brief launched from an environment the user left reaches its agent once", async ({
   page,
 }) => {
-  const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
-  const status = JSON.parse(
-    spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], { encoding: "utf8" })
-      .stdout,
-  );
-  const login = JSON.parse(
-    spawnSync("mise", ["run", "dev:login", "--profile", profile, "--json"], { encoding: "utf8" })
-      .stdout,
-  );
-  let allowEnqueue!: () => void;
-  let allowAck!: () => void;
-  let failFallback!: () => void;
-  let queueDurable!: () => void;
-  const enqueueGate = new Promise<void>((resolve) => {
-    allowEnqueue = resolve;
-  });
-  const ackGate = new Promise<void>((resolve) => {
-    allowAck = resolve;
-  });
-  const fallbackGate = new Promise<void>((resolve) => {
-    failFallback = resolve;
-  });
-  const durable = new Promise<void>((resolve) => {
-    queueDurable = resolve;
-  });
-  let tabDispatches = 0;
-  let agentTabId: string | undefined;
-  await page.route("**/__orkestrator/invoke", async (route) => {
-    const request = route.request().postDataJSON();
-    if (request?.command === "check_claude_cli") await route.fulfill({ json: { result: false } });
-    else if (request?.command === "enqueue_prompt_queue_message") {
-      agentTabId = String(request.args.message.requestId).split(":").at(-1);
-      // Hydrate and flush the tab before allowing the durable hand-off.
-      await enqueueGate;
-      const response = await route.fetch();
-      queueDurable();
-      await ackGate;
-      await route.fulfill({ response });
-    } else if (
-      request?.command === "dispatch_native_agent_intent" &&
-      String(request.args?.requestId ?? "").startsWith("initial-prompt:")
-    ) {
-      tabDispatches += 1;
-      // Fail only after queue ownership has been acknowledged off screen.
-      await fallbackGate;
-      await route.abort();
-    } else await route.continue();
-  });
-  await page.goto(login.loginUrl);
-  const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
-    const response = await page.request.post(
-      new URL("/__orkestrator/invoke", status.browserUrl).href,
-      { data: { command, args } },
-    );
-    expect(response.ok(), command).toBe(true);
-    return (await response.json()).result;
-  };
-  const projects =
-    await invoke<Array<{ id: string; name: string; localPath: string }>>("get_projects");
-  const project = projects.find((project) => project.localPath === status.testProject)!;
-  const create = (name: string) =>
-    invoke<{ id: string; name: string }>("create_environment", {
-      projectId: project.id,
-      name,
-      environmentType: "local",
-      networkAccessMode: "restricted",
-    });
-  const env = await create("design-brief-inactive");
-  const other = await create("design-brief-elsewhere");
-  const select = async (target: { name: string }) => {
+  const { invoke, project, env } = await openDesignFixture(page, "design-brief-inactive");
+  const select = async (name: string) => {
     await ensureProjectExpanded(page, project.name);
-    await page.getByText(target.name, { exact: true }).first().click();
+    await sidebarEnvironmentRow(page, name).click();
   };
+  const other = await invoke<{ id: string; name: string }>("create_environment", {
+    projectId: project.id,
+    name: "design-brief-elsewhere",
+    environmentType: "local",
+    networkAccessMode: "restricted",
+  });
+  // The backend owns the launch (`design_launch`): it creates the canvas,
+  // queues the brief and links the conversation. Hold the request until the
+  // user has left, so all of it happens off screen, and hold the answer until
+  // the brief has been delivered, so nothing can depend on the renderer
+  // hearing about it.
+  const submitted = Promise.withResolvers<string>();
+  const left = Promise.withResolvers<void>();
+  const delivered = Promise.withResolvers<void>();
+  const rendererSends: string[] = [];
+  await page.route("**/__orkestrator/invoke", async (route) => {
+    const request = invokeRequestBody(route.request());
+    if (request?.command === "design_launch") {
+      submitted.resolve(request.args.requestId);
+      await left.promise;
+      const response = await route.fetch();
+      await delivered.promise;
+      await route.fulfill({ response });
+      return;
+    }
+    if (
+      request?.command === "dispatch_native_agent_intent" ||
+      request?.command === "enqueue_prompt_queue_message"
+    )
+      rendererSends.push(request.command);
+    await route.fallback();
+  });
   try {
     await invoke("start_environment", { environmentId: env.id });
     await invoke("start_environment", { environmentId: other.id });
     await page.reload();
-    await select(env);
+    await select(env.name);
+    const dialog = page.getByRole("dialog", { name: "Design workspace", exact: true });
     await page.getByRole("button", { name: "New design workspace" }).click();
     await page.getByRole("textbox", { name: "Name", exact: true }).fill("Inactive brief");
     await page.getByRole("combobox", { name: "Design agent", exact: true }).click();
@@ -827,49 +795,80 @@ test("an image brief drains after enqueue acknowledgement and fallback failure w
     });
     await expect(page.getByRole("list", { name: "Attached images" }).locator("img")).toHaveCount(1);
     await page.getByRole("button", { name: "Create design workspace", exact: true }).click();
-    // A freshly created provider session can take longer than the default UI poll.
-    await expect.poll(() => tabDispatches, { timeout: 30_000 }).toBe(1);
-    const draftKey = () => `codex:${env.id}:${encodeURIComponent(`env-${env.id}:${agentTabId}`)}`;
-    const readDraft = () =>
-      invoke<{ value: { text: string; attachments: unknown[] } } | null>("get_compose_draft", {
-        draftKey: draftKey(),
-      });
-    await expect.poll(async () => (await readDraft())?.value.attachments.length).toBe(1);
-    await select(other);
-    allowEnqueue();
-    await durable;
-    const queueKey = `codex\u0000env-${env.id}:${agentTabId}`;
-    expect(await invoke("get_prompt_queue", { queueKey })).toMatchObject({
-      messages: [expect.objectContaining({ id: `initial-prompt:${env.id}:${agentTabId}` })],
-    });
-    allowAck();
-    await expect.poll(async () => (await readDraft())?.value.attachments.length ?? 0).toBe(0);
-    failFallback();
+    const requestId = await submitted.promise;
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await select(other.name);
+    left.resolve();
 
+    const launch = async () =>
+      (
+        await invoke<{ operations: DesignLaunchProgress[] }>("design_get_launch", {
+          environmentId: env.id,
+          requestId,
+        })
+      ).operations[0];
+    await expect
+      .poll(launch, { timeout: 60_000 })
+      .toMatchObject({ state: "succeeded", agent: "codex", linkId: expect.any(String) });
+    const { tabId } = (await launch())!;
+    const logicalSessionKey = `env-${env.id}:${tabId}`;
+    const briefRows = async () => {
+      const projection = await invoke<{
+        messages: Array<{ role: string; parts: Array<{ type: string; content: string }> }>;
+      } | null>("get_native_agent_projection", {
+        environmentId: env.id,
+        agent: "codex",
+        logicalSessionKey,
+      });
+      return (projection?.messages ?? []).filter((message) => message.role === "user");
+    };
+    await expect.poll(async () => (await briefRows()).length, { timeout: 60_000 }).toBe(1);
+    const [row] = await briefRows();
+    expect(row!.parts.find((part) => part.type === "text")?.content).toContain(
+      "Mock up the header",
+    );
+    // The pasted image was stored in the worktree and went with the brief.
+    expect(row!.parts.filter((part) => part.type === "file").map((part) => part.content)).toEqual([
+      expect.stringMatching(/\/\.orkestrator\/clipboard\/[^/]+\.png$/),
+    ]);
+    // Delivered, not merely queued, while its environment was off screen. The
+    // agent can show the brief before the backend has recorded its acceptance,
+    // so wait for that record; a reservation that never clears still fails.
     await expect
       .poll(async () => {
-        const layout = await invoke<{ root: unknown } | null>("get_pane_layout", {
-          environmentId: env.id,
-        });
-        agentTabId = /"id":"(design-agent-[^"]+)"/.exec(JSON.stringify(layout?.root ?? {}))?.[1];
-        return agentTabId;
+        const queue = await invoke<{ messages: unknown[]; inFlight?: unknown } | null>(
+          "get_prompt_queue",
+          { queueKey: `codex\u0000${logicalSessionKey}` },
+        );
+        return { messages: queue?.messages ?? [], inFlight: queue?.inFlight ?? null };
       })
-      .toBeTruthy();
-    await expect
-      .poll(
-        async () =>
-          JSON.stringify(
-            await invoke("get_native_agent_projection", {
-              environmentId: env.id,
-              agent: "codex",
-              logicalSessionKey: `env-${env.id}:${agentTabId}`,
-            }),
-          ),
-        { timeout: 30_000 },
-      )
-      .toContain("Mock up the header");
+      .toEqual({ messages: [], inFlight: null });
 
-    await select(env);
+    // The late answer belongs to a dialog the user closed in an environment
+    // they left: it must not open anything over the one on screen.
+    const answer = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/__orkestrator/invoke") &&
+        invokeRequestBody(response.request())?.command === "design_launch",
+    );
+    delivered.resolve();
+    await (await answer).finished();
+    // The page has the whole answer. Let it act on it and paint the result, or
+    // the checks below could pass before a wrongly opened tab appears.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve))),
+        ),
+    );
+    await expect(sidebarEnvironmentRow(page, other.name)).toHaveAttribute("aria-current", "true");
+    await expect(page.getByRole("tab", { name: /^Inactive brief/ })).toHaveCount(0);
+
+    await select(env.name);
+    await page.getByRole("button", { name: "New design workspace" }).click();
+    await dialog.getByRole("button", { name: "Check launch", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
     // In the transcript: the docked panel's header can show the same text as
     // the conversation's title (see the guided design above).
     await expect(
@@ -878,13 +877,22 @@ test("an image brief drains after enqueue acknowledgement and fallback failure w
     await expect(
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);
-    expect(tabDispatches).toBe(1);
-    expect((await readDraft())?.value.text ?? "").toBe("");
-    expect((await readDraft())?.value.attachments ?? []).toEqual([]);
+    expect(await briefRows()).toHaveLength(1);
+    expect(rendererSends).toEqual([]);
+    const draft = await invoke<{ value: { text: string; attachments: unknown[] } } | null>(
+      "get_compose_draft",
+      { draftKey: `codex:${env.id}:${encodeURIComponent(logicalSessionKey)}` },
+    );
+    expect(draft?.value.text ?? "").toBe("");
+    expect(draft?.value.attachments ?? []).toEqual([]);
+
+    // Nothing opened in the other environment since, either.
+    await select(other.name);
+    await expect(sidebarEnvironmentRow(page, other.name)).toHaveAttribute("aria-current", "true");
+    await expect(page.getByRole("tab", { name: /^Inactive brief/ })).toHaveCount(0);
   } finally {
-    allowEnqueue();
-    allowAck();
-    failFallback();
+    left.resolve();
+    delivered.resolve();
     for (const target of [env, other]) {
       await invoke("stop_environment", { environmentId: target.id }).catch(() => undefined);
       await invoke("delete_environment", { environmentId: target.id }).catch(() => undefined);
@@ -906,7 +914,7 @@ test("a blank design opens its agent at capacity and keeps its unsent draft acro
   );
   const attemptedSends: string[] = [];
   await page.route("**/__orkestrator/invoke", async (route) => {
-    const command = route.request().postDataJSON()?.command;
+    const command = invokeRequestBody(route.request())?.command;
     if (command === "check_claude_cli") await route.fulfill({ json: { result: false } });
     else if (
       command === "dispatch_native_agent_intent" ||

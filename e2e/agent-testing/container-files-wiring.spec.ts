@@ -30,6 +30,7 @@ import {
   unreadToastsShown,
   type UnreadSnapshot,
 } from "./unread-toast-support";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * Container app wiring in a real browser (todo 0048, task 4), against a
@@ -98,7 +99,7 @@ function recordFilesPanelPolls(page: Page) {
     if (!request.url().endsWith("/__orkestrator/invoke")) return;
     let command: unknown;
     try {
-      command = (request.postDataJSON() as { command?: unknown } | null)?.command;
+      command = (invokeRequestBody(request) as { command?: unknown } | null)?.command;
     } catch {
       return;
     }

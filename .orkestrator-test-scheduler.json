@@ -32,15 +32,16 @@
     },
     "mise run test:agent:browser:isolated": {
       "resources": ["workspace:*"],
-      "workers": 2,
-      "memoryMiB": 3072,
+      "workers": 6,
+      "memoryMiB": 9216,
       "noProgressTimeoutMs": 300000,
       "covers": ["mise run test:agent:design:isolated"],
       "onDemand": {
         "when": [
           "e2e/agent-testing/**",
           "apps/desktop/scripts/dev-test*",
-          "apps/desktop/scripts/test-agent-browser-isolated.ts"
+          "apps/desktop/scripts/test-agent-browser-isolated.ts",
+          "apps/desktop/scripts/dev/isolated-browser.ts"
         ]
       }
     },
@@ -65,6 +66,7 @@
       "onDemand": {
         "when": [
           "apps/web/src/components/layout/WorkspaceContent.tsx",
+          "apps/web/src/components/layout/usePaneBodiesShown.ts",
           "apps/web/src/components/pane-layout/**",
           "apps/web/src/components/terminal/PersistentTerminal.tsx",
           "apps/web/src/components/terminal/TerminalContainer*.tsx",

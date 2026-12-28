@@ -74,7 +74,7 @@ import {
 } from "./remote-bandwidth-qualification";
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -356,7 +356,7 @@ function composer(page: Page) {
 /** Opens the environment's row; the seeded layout shows the Claude tab beside two terminals. */
 async function openEnvironment(page: Page, fixtureName: string, environmentName: string) {
   const expand = page.getByRole("button", { name: `Expand project ${fixtureName}` });
-  const entry = page.getByText(environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environmentName);
   const dialog = page.getByRole("alertdialog");
   // The fake key is not a Claude login, so the startup check reports none.
   let quietSince = Date.now();

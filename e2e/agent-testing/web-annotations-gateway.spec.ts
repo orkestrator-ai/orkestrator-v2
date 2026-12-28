@@ -42,7 +42,7 @@ import {
   type AgentInteractionResolution,
 } from "@orkestrator/protocol/agent-interactions";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 import { waitForLiveAnnotationRequest } from "./web-annotations-live";
 import { isSignInError } from "../../apps/desktop/scripts/dev/coordinator-live";
 import { reserveLoopbackPorts } from "../../apps/desktop/scripts/dev/profile-io";
@@ -1107,7 +1107,7 @@ test("Docker fixture live agent implements a note inside the container and its r
 
 /** Open an environment from the sidebar, dismissing first-run tool dialogs. */
 async function openEnvironment(page: Page, name: string): Promise<void> {
-  const entry = page.getByText(name, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, name);
   const expand = page.getByRole("button", { name: /^Expand project / }).first();
   await expect(expand.or(entry)).toBeVisible({ timeout: 90_000 });
   await expandProjectUntilVisible(expand, entry, {

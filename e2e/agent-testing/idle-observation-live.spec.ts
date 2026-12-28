@@ -148,7 +148,7 @@ import {
 } from "./idle-observation-live-support";
 import { sidebarActivity } from "./sidebar-activity";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -478,7 +478,7 @@ async function openEnvironment(page: Page, projectName: string, environmentName:
   const expand = page.getByRole("button", {
     name: `Expand project ${projectName}`,
   });
-  const entry = page.getByText(environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environmentName);
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
   // Startup notices can stack (a fake model's key is not a provider login,
   // so the startup check reports none for each) and one can cover another or

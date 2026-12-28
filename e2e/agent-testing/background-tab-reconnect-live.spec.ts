@@ -68,7 +68,8 @@ import {
 } from "./background-tab-reconnect-support";
 import { fetchModulesOutsideChromium } from "./browser-test";
 import { startOutageLink, type LinkRequestKind, type OutageLink } from "./client-outage-support";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = {
   status: string;
@@ -418,7 +419,7 @@ test("a background tab reconnects while hidden and retries at once when shown", 
       // The credential-free fixture exercises terminals, not login.
       let command: string | undefined;
       try {
-        command = (route.request().postDataJSON() as { command?: string }).command;
+        command = (invokeRequestBody(route.request()) as { command?: string }).command;
       } catch {
         // Not a command.
       }
@@ -427,7 +428,7 @@ test("a background tab reconnects while hidden and retries at once when shown", 
     });
     await page.goto(new URL(mintLoginPath(), link.url).href, { waitUntil: "domcontentloaded" });
     const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-    const entry = page.getByText(environment.name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, environment.name);
     await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
     await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
     await page.mouse.move(0, 0);

@@ -86,7 +86,7 @@ import {
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { outlivingProcessEnv } from "../../tests/private-tmpdir";
 import { devTestRestartArgs } from "./profile-restart-args";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = {
   status: string;
@@ -439,7 +439,7 @@ async function openApp(page: Page, status: Status, fixture: Project, environment
   const expand = page.getByRole("button", {
     name: `Expand project ${fixture.name}`,
   });
-  const entry = page.getByText(environmentName, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environmentName);
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
   await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
   await page.mouse.move(1100, 20);

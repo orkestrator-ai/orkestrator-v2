@@ -27,7 +27,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = { status: string; profile?: string; browserUrl?: string; testProject?: string };
 type Project = { id: string; name: string; localPath: string | null };
@@ -250,7 +250,7 @@ for (const { platform, assigned, text } of CASES) {
 
       const openEnvironment = async (name: string) => {
         const expand = page.getByRole("button", { name: `Expand project ${fixture!.name}` });
-        const entry = page.getByText(name, { exact: true }).first();
+        const entry = sidebarEnvironmentRow(page, name);
         // Either the project is collapsed (expand it) or the entry is listed.
         await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
         await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
@@ -440,7 +440,7 @@ test("Docker fixture restricted-network container launch describes provider appr
         name: `Expand project ${fixture.name}`,
         exact: true,
       });
-      const entry = page.getByText(environment.name, { exact: true }).first();
+      const entry = sidebarEnvironmentRow(page, environment.name);
       await expect(expand.or(entry)).toBeVisible({ timeout: 30_000 });
       await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
       await entry.click();

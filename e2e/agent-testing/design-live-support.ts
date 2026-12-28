@@ -6,7 +6,7 @@
 import { expect, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 export type Status = {
   status: string;
@@ -78,7 +78,7 @@ export async function authenticatedInvoke(
 export function sidebarNavigator(page: Page, projectName: string) {
   return async (name: string) => {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-    const entry = page.getByText(name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry).first()).toBeVisible({ timeout: 30_000 });
     for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
       const continueButton = page.getByRole("button", { name: label, exact: true });

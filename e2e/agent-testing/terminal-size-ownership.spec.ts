@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { terminalVisibleText } from "./terminal-visible-text";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
+import { invokeRequestBody } from "./invoke-request";
 
 /**
  * One shell shown on a wide desktop and a narrow phone at once, against the
@@ -61,7 +62,7 @@ async function signIn(page: Page, status: Status): Promise<Invoke> {
 async function openEnvironment(page: Page, projectName: string, name: string) {
   const drawerTrigger = page.getByRole("button", { name: "Open projects and environments" });
   const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-  const entry = page.getByText(name, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, name);
   await expect(expand.or(entry).or(drawerTrigger).first()).toBeVisible({ timeout: 30_000 });
   const drawer = page.getByRole("dialog", { name: "Projects and environments" });
   if ((await drawerTrigger.isVisible()) && !(await drawer.isVisible())) await drawerTrigger.click();
@@ -169,7 +170,7 @@ test("the client the user last interacted with sets a shared terminal's size, an
           return;
         }
         try {
-          const { command, args } = request.postDataJSON() as {
+          const { command, args } = invokeRequestBody(request) as {
             command?: string;
             args?: Record<string, unknown>;
           };
@@ -219,7 +220,7 @@ test("the client the user last interacted with sets a shared terminal's size, an
         if (!request.url().endsWith("/__orkestrator/invoke") || request.method() !== "POST") {
           return false;
         }
-        const payload = request.postDataJSON() as {
+        const payload = invokeRequestBody(request) as {
           command?: string;
           args?: { sessionId?: string };
         };

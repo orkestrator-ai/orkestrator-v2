@@ -5,6 +5,7 @@ import {
   type NativeAgentDiscoveryUpdate,
   type NativeAgentDiscoveryView,
 } from "@orkestrator/protocol/native-agent";
+import { invokeRequestBody } from "./invoke-request";
 
 type DiscoveryArgs = { logicalSessionKey?: string; knownToken?: unknown; forceSnapshot?: unknown };
 type SessionRequest = {
@@ -18,7 +19,7 @@ type RequestObservation = {
   collection: Promise<SessionRequest>;
   record?: SessionRequest;
 };
-type FinishedRequest = Pick<Request, "url" | "postDataJSON" | "sizes"> & {
+type FinishedRequest = Pick<Request, "url" | "postDataBuffer" | "sizes"> & {
   response(): Promise<{ text(): Promise<string> } | null>;
 };
 type SessionPage = {
@@ -134,7 +135,7 @@ export async function openRecordedSession(
     if (!request.url().endsWith("/__orkestrator/invoke")) return;
     let body: { command?: unknown; args?: DiscoveryArgs } | null;
     try {
-      body = request.postDataJSON() as typeof body;
+      body = invokeRequestBody(request);
     } catch {
       return;
     }

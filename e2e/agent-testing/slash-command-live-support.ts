@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 export const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -159,7 +159,7 @@ export async function authenticatedInvoke(
 export function sidebarNavigator(page: Page, projectName: string) {
   return async (name: string) => {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
-    const entry = page.getByText(name, { exact: true }).first();
+    const entry = sidebarEnvironmentRow(page, name);
     // The mobile shell keeps the project list in a drawer.
     const openDrawer = page.getByRole("button", { name: "Open projects and environments" });
     await expect(expand.or(entry).or(openDrawer).first()).toBeVisible({ timeout: 30_000 });

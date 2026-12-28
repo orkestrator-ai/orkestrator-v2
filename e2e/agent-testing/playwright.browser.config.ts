@@ -16,8 +16,16 @@ const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
 const runId = process.env.ORKESTRATOR_AGENT_TEST_RUN_ID ?? profile;
 const outputRoot = path.join(repositoryRoot, "output", "agent-testing", runId, "browser");
 
+// The one-shot runner splits the suite between profiles: the part that runs
+// "everything else" leaves out the specs its other parts name
+// (`BROWSER_SUITE_PARTS` in `apps/desktop/scripts/dev/isolated-browser.ts`).
+const elsewhere = (process.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE ?? "")
+  .split(",")
+  .filter(Boolean);
+
 export default defineConfig({
   testDir: import.meta.dirname,
+  testIgnore: elsewhere,
   testMatch: [
     "browser-gateway.spec.ts",
     "lazy-startup-dialogs.spec.ts",

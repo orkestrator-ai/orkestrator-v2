@@ -13,6 +13,18 @@ export type RuntimeFlavor = "production" | "development" | "agent-test";
 
 export type RuntimeProcessName = "launcher" | "vite" | "electron" | "backend";
 
+/**
+ * How far a starting profile's launcher is with the tools it downloads before
+ * Electron. Present only while it downloads: a reader that times startup leaves
+ * this time out, because it depends on the network link and not on the app.
+ */
+export type RuntimeToolDownload = {
+  /** The tools still being fetched, for example `codex`. */
+  tools: string[];
+  bytesReceived: number;
+  bytesTotal: number;
+};
+
 export type RuntimeStatusManifest = {
   version: 1;
   status: "starting" | "ready" | "stopping" | "stopped" | "failed";
@@ -29,6 +41,7 @@ export type RuntimeStatusManifest = {
   startedAt: string;
   updatedAt: string;
   error?: string;
+  toolDownload?: RuntimeToolDownload;
   pids: Partial<Record<RuntimeProcessName, number>>;
   processStartTimes: Partial<Record<RuntimeProcessName, number>>;
 };
@@ -49,10 +62,29 @@ const RUNTIME_STATUS_KEYS = new Set([
   "startedAt",
   "updatedAt",
   "error",
+  "toolDownload",
   "pids",
   "processStartTimes",
 ]);
 
+/** A byte count JSON can carry exactly. */
+const isByteCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** The progress a manifest reports, or `undefined` when it is absent or malformed. */
+function parseToolDownload(value: unknown): RuntimeToolDownload | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { tools, bytesReceived, bytesTotal } = value as Record<string, unknown>;
+  if (!Array.isArray(tools) || !tools.every((tool) => typeof tool === "string")) return undefined;
+  if (!isByteCount(bytesReceived) || !isByteCount(bytesTotal) || bytesReceived > bytesTotal)
+    return undefined;
+  return { tools, bytesReceived, bytesTotal };
+}
+
+/**
+ * Checks a manifest read from disk. Download progress is only informative, so
+ * a malformed one is left out and the rest of the status still reads.
+ */
 export function parseRuntimeStatusManifest(value: unknown): RuntimeStatusManifest {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Runtime status must be an object");
@@ -74,7 +106,9 @@ export function parseRuntimeStatusManifest(value: unknown): RuntimeStatusManifes
   ) {
     throw new Error("Runtime status format is invalid");
   }
-  return candidate as RuntimeStatusManifest;
+  const { toolDownload: reported, ...manifest } = candidate;
+  const toolDownload = parseToolDownload(reported);
+  return { ...manifest, ...(toolDownload ? { toolDownload } : {}) } as RuntimeStatusManifest;
 }
 
 export function normalizeRuntimeProfileId(value: string): string {

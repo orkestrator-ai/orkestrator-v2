@@ -21,6 +21,7 @@ import {
   NATIVE_AGENT_FIRST_WINDOW,
   NATIVE_AGENT_PROGRESSIVE_VIEW_VERSION,
   NATIVE_AGENT_REVISED_MESSAGES_MAX,
+  type NativeAgentLiveWindow,
   type NativeAgentTranscriptDelta,
   type NativeAgentTranscriptUpdate,
   type NativeAgentTranscriptView,
@@ -1648,12 +1649,42 @@ export class NativeAgentProgressiveTranscript {
     };
   }
 
+  /**
+   * The first window of a view this backend already holds (in memory or as the
+   * saved tail), without asking the provider. Its cursor belongs to the wider
+   * view's boundary, so paging waits for the full read.
+   */
+  private firstWindowOfHeldView(
+    view: NativeAgentTranscriptView,
+    liveWindow: NativeAgentLiveWindow,
+  ): NativeAgentTranscriptUpdate {
+    const { historyCursor: _widerBoundary, ...held } = view;
+    const bounded = this.context.parts.boundedProjectedMessages(
+      held.messages,
+      liveWindow.messages,
+      liveWindow.targetBytes,
+    );
+    return firstTranscriptSnapshot({
+      ...held,
+      freshness: held.messages.length === 0 ? "empty" : "cached",
+      messages: bounded.messages,
+      historyComplete: held.historyComplete && !bounded.window.truncated,
+      messageWindow: {
+        ...held.messageWindow,
+        ...bounded.window,
+        truncated: !!held.messageWindow?.truncated || bounded.window.truncated,
+        canLoadEarlier: false,
+      },
+    });
+  }
+
   private async getTranscriptUpdateOnce(
     input: NativeAgentTranscriptUpdateInput,
     purpose: TranscriptReadPurpose,
     firstReadLookup?: { readers: number; countedEpoch?: number },
   ): Promise<NativeAgentTranscriptUpdate> {
     const bypassSourceToken = purpose === "tool-detail" || input.freshSource === true;
+    const forced = input.forceSnapshot === true;
     // Keep the projected provider boundary (including its direct cursor), leaving
     // space for identity, cursor and window metadata under the hard wire budget.
     let normalBase: { input: NativeAgentTranscriptUpdateInput; key: string } | undefined;
@@ -1666,8 +1697,10 @@ export class NativeAgentProgressiveTranscript {
       delete normalInput.firstWindow;
       normalBase = { input: normalInput, key: normalKey };
       input = {
-        // A saved tail can lag a resident view. Ask the resident provider
-        // for the cursor before the new boundary instead of slicing the old one.
+        // A saved tail can lag the view in memory, so a first read never takes
+        // the tail while one is held: the held view answers it below, or (for a
+        // seed, whose provider is already running) the provider does, with the
+        // cursor before the new boundary.
         ...input,
         forceSnapshot: input.forceSnapshot || this.progressiveTranscriptCache.has(normalKey),
         liveWindow: {
@@ -1717,6 +1750,19 @@ export class NativeAgentProgressiveTranscript {
         retryable: false,
         error: error instanceof Error ? error.message : "Saved transcript unavailable",
       };
+    }
+    /*
+     * A provider read here would first start a stopped agent server, and the
+     * tab would show nothing until it was up. The conversation is in memory, so
+     * paint its newest rows now, as the saved tail does after a restart. The
+     * tab's adoption starts the server, and its full read replaces these rows.
+     */
+    if (normalBase && !input.seedSession && !forced && input.freshSource !== true) {
+      const resident = this.progressiveTranscriptCache.get(normalBase.key)?.value;
+      if (resident && resident.messages.length > 0) {
+        this.context.reads.recordProgressiveMetric("transcript", startedAt, "memory", "cached");
+        return this.firstWindowOfHeldView(resident, input.liveWindow);
+      }
     }
     // Phase timings for the read this caller waits on; background refreshes
     // behind a cached answer are not attributed to this response.
@@ -1807,22 +1853,7 @@ export class NativeAgentProgressiveTranscript {
           if (normalBase && !this.progressiveTranscriptCache.has(normalBase.key)) {
             this.commitProgressiveTranscript(normalBase.key, normalBase.input, { value });
           }
-          const bounded = this.context.parts.boundedProjectedMessages(
-            value.messages,
-            input.liveWindow.messages,
-            input.liveWindow.targetBytes,
-          );
-          return firstTranscriptSnapshot({
-            ...value,
-            messages: bounded.messages,
-            historyComplete: value.historyComplete && !bounded.window.truncated,
-            messageWindow: {
-              ...messageWindow,
-              ...bounded.window,
-              truncated: !!messageWindow?.truncated || bounded.window.truncated,
-              canLoadEarlier: false,
-            },
-          });
+          return this.firstWindowOfHeldView(value, input.liveWindow);
         }
         const token = this.commitProgressiveTranscript(key, input, { value });
         if (first) this.displayTailFirstReadHits += 1;

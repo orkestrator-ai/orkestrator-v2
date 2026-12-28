@@ -279,7 +279,8 @@ describe("isKeptProfileKnob", () => {
         !setByTheProfile.has(name) &&
         !name.startsWith("ORKESTRATOR_AGENT_TEST_HOST_") &&
         name !== "ORKESTRATOR_AGENT_TEST_ISOLATED" &&
-        name !== "ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS",
+        name !== "ORKESTRATOR_AGENT_TEST_HIDDEN_WINDOWS" &&
+        name !== "ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS",
     );
     expect(unaccounted).toEqual([]);
   });

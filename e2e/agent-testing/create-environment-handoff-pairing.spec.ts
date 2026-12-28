@@ -14,6 +14,7 @@ import {
   type PublishedBackend,
 } from "./published-backend-support";
 import { attachLeaf, gateway, loginUrl, profileStatus, type Gateway } from "./scope-proof-support";
+import { invokeRequestBody } from "./invoke-request";
 
 const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "";
 const previousRelease = "2.39.8-beta";
@@ -169,7 +170,7 @@ test("Create Environment keeps the draft when the destination predates owner-man
         !new URL(request.url()).pathname.endsWith("/__orkestrator/invoke")
       )
         return;
-      const command = request.postDataJSON()?.command;
+      const command = invokeRequestBody(request)?.command;
       if (
         ["create_environment", "launch_environment", "start_environment_background"].includes(
           command,
@@ -210,7 +211,7 @@ test("Create Environment keeps the draft when the destination predates owner-man
         if (
           !isLeaf ||
           request.method() !== "POST" ||
-          request.postDataJSON()?.command !== "get_projects"
+          invokeRequestBody(request)?.command !== "get_projects"
         ) {
           return route.fallback();
         }

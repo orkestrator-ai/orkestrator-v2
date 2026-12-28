@@ -70,6 +70,7 @@ import {
   streamTimes,
   withCleanup,
 } from "./slow-link-support";
+import { invokeRequestBody } from "./invoke-request";
 
 type Status = { status: string; profile?: string; browserUrl?: string; testProject?: string };
 type Project = { id: string; name: string; localPath: string | null };
@@ -137,7 +138,7 @@ function prose(seed: number, words: number): string {
 
 function commandsOf(request: Request): string[] {
   try {
-    const body = request.postDataJSON() as {
+    const body = invokeRequestBody(request) as {
       command?: string;
       batch?: Array<{ command: string }>;
     };

@@ -29,7 +29,7 @@ import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { openRecordedSession, runOptionalReconnect } from "./agent-tab-requests-support.js";
 import { watchEventStream } from "./event-stream-outage.js";
-import { expandProjectUntilVisible } from "./sidebar-project";
+import { expandProjectUntilVisible, sidebarEnvironmentRow } from "./sidebar-project";
 
 type Status = { status: string; profile?: string; browserUrl?: string; testProject?: string };
 type Project = { id: string; localPath: string | null; name: string };
@@ -200,7 +200,7 @@ async function openEnvironment(
 ) {
   await page.goto(status.browserUrl!);
   const expand = page.getByRole("button", { name: `Expand project ${fixture.name}` });
-  const entry = page.getByText(environment.name, { exact: true }).first();
+  const entry = sidebarEnvironmentRow(page, environment.name);
   await expect(expand.or(entry)).toBeVisible({ timeout: 60_000 });
   await expandProjectUntilVisible(expand, entry, { timeout: 60_000 });
   await page.mouse.move(1100, 20);

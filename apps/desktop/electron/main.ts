@@ -94,6 +94,7 @@ import {
   preparePinnedToolchains,
   runPeriodicToolchainFullCheck,
   schedulePeriodicToolchainFullCheck,
+  withoutOmittedSupportTools,
 } from "./toolchain-startup.js";
 import { desktopPlatformSelection } from "./agent-platform-selection.js";
 import type {
@@ -1573,12 +1574,15 @@ async function startApplication(): Promise<void> {
   const noLocalChild = service || ownershipConflict !== null;
   const artifacts = noLocalChild
     ? []
-    : pinnedArtifactsForPlatforms(
-        await desktopPlatformSelection(
-          dataDir,
-          isAgentTest ? (runtimeProfile?.agentPlatforms ?? []) : undefined,
-          () => chooseAgentPlatforms({ BrowserWindowCtor: WindowCtor, dirname: __dirname }),
+    : withoutOmittedSupportTools(
+        pinnedArtifactsForPlatforms(
+          await desktopPlatformSelection(
+            dataDir,
+            isAgentTest ? (runtimeProfile?.agentPlatforms ?? []) : undefined,
+            () => chooseAgentPlatforms({ BrowserWindowCtor: WindowCtor, dirname: __dirname }),
+          ),
         ),
+        runtimeFlavor,
       );
   launchTimeline.mark("platforms-selected");
   // After a remote-requested update nobody may be at this computer: retry on

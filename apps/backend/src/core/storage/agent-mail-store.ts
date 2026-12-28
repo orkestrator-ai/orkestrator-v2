@@ -191,7 +191,7 @@ export function metadataMessage(message: AgentMailMessage): AgentMailMessageSumm
  * resettable pair budget (`threadDepth`); its transport-independent hop count
  * still bounds a single thread across nodes, independently of budget resets.
  */
-export function exceedsThreadHops(message: AgentMailMessage): boolean {
+export function exceedsThreadHops(message: AgentMailMessageSummary): boolean {
   return (
     (message.hopCount ?? 0) >= AGENT_MAIL_MAX_THREAD_HOPS ||
     (message.autonomousSequence === undefined && message.threadDepth >= AGENT_MAIL_MAX_THREAD_HOPS)

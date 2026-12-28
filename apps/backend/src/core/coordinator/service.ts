@@ -82,6 +82,7 @@ import {
 } from "./delegation-decision.js";
 import { AgentMailError, wasAlreadySent } from "@orkestrator/protocol/agent-mail";
 import {
+  followsRun,
   type PipelineWorkerReading,
   pipelineWorkerRun,
   type PipelineWorkerRun,
@@ -346,6 +347,7 @@ export class CoordinatorService {
    */
   noteRemoteRequest(associationId: string): void {
     this.backgroundWorkSince.delete(associationId);
+    this.workReadings.forgetWorkerEnd(associationId);
     this.remoteSeenWorking.delete(associationId);
     this.remoteAskedAt.set(associationId, { at: Date.now() });
   }
@@ -1016,10 +1018,18 @@ export class CoordinatorService {
   /**
    * Status wakes for coordinator-owned workflows and waiting workers: settled
    * states, terminal ones included, each reported once to the main
-   * coordinator. See `status-wakes.ts`.
+   * coordinator. See `status-wakes.ts`. As on a change, the messages to a run's
+   * ended workers are settled before the run's own notice can go out, and
+   * outside the status queue, because settling delivers mail itself.
    */
-  reconcileWorkflowNotifications(): Promise<void> {
-    return this.statusWakes.reconcile();
+  async reconcileWorkflowNotifications(): Promise<void> {
+    await this.settleFollowedRunWorkers().catch((error: unknown) => {
+      log.throttled("warn", "wake.observe-workflow-failed", {
+        error,
+        fields: () => ({ error: formatLogError(error, { stack: false }) }),
+      });
+    });
+    await this.statusWakes.reconcile();
   }
 
   /**
@@ -1383,7 +1393,8 @@ export class CoordinatorService {
   /**
    * A build pipeline or Multi Review changed: settle the messages to its
    * workers that ended before its own notice goes out, so the turn that notice
-   * starts is not told it still waits on them. The sweep covers a missed change.
+   * starts is not told it still waits on them. The sweep covers a missed change
+   * in the same order (`settleFollowedRunWorkers`).
    */
   private async settleRunWorkers(run: PipelineWorkerRun, nodeId?: string): Promise<void> {
     const open = (await this.storage.coordinators.listOpenCoordinatorDelegations()).filter(
@@ -1401,6 +1412,34 @@ export class CoordinatorService {
       });
     }
     if (open.length > 0) await this.deliverDelegationWakes();
+  }
+
+  /** The sweep's half of {@link settleRunWorkers}: every run that still owes a notice. */
+  private async settleFollowedRunWorkers(): Promise<void> {
+    const { workflows } = await this.storage.coordinators.readCoordinatorSnapshot();
+    const runs = new Map<string, { run: PipelineWorkerRun; nodeId?: string }>();
+    for (const { delegation, nodeId } of workflows) {
+      if (delegation?.state !== "running") continue;
+      const run = pipelineWorkerRun(delegation.workerTabId);
+      if (
+        run &&
+        workflows.some((item) => !item.terminalNotifiedAt && followsRun(item, run, nodeId))
+      )
+        runs.set([nodeId ?? "", run.kind, run.id].join("\0"), { run, nodeId });
+    }
+    for (const { run, nodeId } of runs.values()) await this.settleRunWorkers(run, nodeId);
+  }
+
+  /**
+   * A run on another node is over, as one of its workers' reads says: the
+   * pending-work line must not count it in a turn that worker's report starts.
+   */
+  private async noteRunOver(nodeId: string, worker: PipelineWorkerReading): Promise<void> {
+    if (worker.runState === "active") return;
+    const { workflows } = await this.storage.coordinators.readCoordinatorSnapshot();
+    for (const association of workflows)
+      if (!association.terminalNotifiedAt && followsRun(association, worker.run, nodeId))
+        this.workReadings.noteOver(association, worker.runState, Date.now());
   }
 
   /**
@@ -1460,6 +1499,9 @@ export class CoordinatorService {
     if (state === "unavailable" || this.remoteAskedAt.get(association.id) !== requestGeneration)
       return;
     this.workReadings.noteWorkerName(association.nodeId, association.resourceId, state.name);
+    // Known before its mail is collected, which can keep failing.
+    this.workReadings.noteWorkerEnd(association, state.pipelineWorker?.ended);
+    if (state.pipelineWorker) await this.noteRunOver(association.nodeId, state.pipelineWorker);
     const askedAt = Math.max(Date.parse(delegation.requestedAt) || 0, requestGeneration?.at ?? 0);
     if (state.tab === "working" || state.tab === "waiting") {
       this.remoteSeenWorking.add(association.id);

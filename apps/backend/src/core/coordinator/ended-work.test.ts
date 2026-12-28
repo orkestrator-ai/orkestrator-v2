@@ -10,7 +10,7 @@ import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coord
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 
-import { MailWorld } from "../agent-mail-world-test-support.js";
+import { type MailActor, MailWorld } from "../agent-mail-world-test-support.js";
 import {
   addPipelineEnvironment,
   PIPELINE_ID,
@@ -40,6 +40,8 @@ class Leaf {
   reachable = true;
   /** Whether the coordinator machine could collect the leaf's outbox. */
   collected: MailCollection = true;
+  /** Sent, once each, by the next collection that succeeds. */
+  outbox: Array<() => Promise<unknown>> = [];
   environment: Record<string, unknown> | null = {
     id: LEAF_ENV,
     projectId: "leaf-project",
@@ -64,7 +66,10 @@ class Leaf {
     },
     summaries: async () =>
       ({ nodes: [{ nodeId: NODE, view: { displayName: "Build box" } }] }) as never,
-    collectMail: async () => this.collected,
+    collectMail: async () => {
+      if (this.collected === true) for (const send of this.outbox.splice(0)) await send();
+      return this.collected;
+    },
   });
 }
 
@@ -104,14 +109,16 @@ async function setup(
       ...item,
     });
   if (options.followsBuild !== false) await save({ id: "build" });
-  if (options.message !== false) {
+  /** The coordinator messages the build's worker. */
+  const ask = async () => {
     await save({ id: "message", kind: "environment", resourceId: environmentId });
     await world.storage.coordinators.openCoordinatorDelegation(
       new WorkerTabCloseAdmission(),
       "message",
       workerTab,
     );
-  }
+  };
+  if (options.message !== false) await ask();
   const record = async (id: string) =>
     (await world.storage.coordinators.listAllCoordinatorWorkflowAssociations()).find(
       (item) => item.id === id,
@@ -127,13 +134,72 @@ async function setup(
       projectId: world.projectId,
       readings: world.coordinator.workReadings,
     }))!;
+  const list = () =>
+    listCoordinatorOpenWork(world.storage, {
+      coordinatorId: world.coordinatorId,
+      projectId: world.projectId,
+      readings: world.coordinator.workReadings,
+    });
+  const reply = () => sendReply(world, main);
+  /** Every mail sent from here on, with the state of the request as it went out. */
+  const watchMail = () => {
+    const send = world.storage.sendAgentMail.bind(world.storage);
+    const sent: Array<{ subject?: string; request?: string }> = [];
+    spyOn(world.storage, "sendAgentMail").mockImplementation(async (...args) => {
+      const request = (await record("message"))?.delegation?.state;
+      sent.push({ subject: args[1].subject, request });
+      return send(...args);
+    });
+    return sent;
+  };
   /** What the coordinator was woken with, notice by notice. */
   const told = async () => {
     await world.deliver();
     return world.carriers(main).flatMap((turn) => turn.map((carrier) => carrier.subject ?? ""));
   };
-  return { world, leaf, main, save, record, sweep, waitingOn, told, environmentId };
+  return {
+    world,
+    leaf,
+    main,
+    save,
+    ask,
+    record,
+    sweep,
+    waitingOn,
+    list,
+    reply,
+    watchMail,
+    told,
+    environmentId,
+  };
 }
+
+const REPLY = "The parser keeps comments.";
+
+/** The leaf worker's answer, as the mail collector delivers it here. */
+function sendReply(world: MailWorld, main: MailActor) {
+  return world.storage.sendAgentMail(
+    {
+      kind: "node",
+      nodeId: NODE,
+      nodeName: "Build box",
+      role: "agent",
+      projectId: world.projectId,
+      environmentId: LEAF_ENV,
+      tabId: workerTab,
+      title: "build",
+    },
+    {
+      requestId: "reply",
+      toEnvironmentId: main.environmentId,
+      toTabId: main.tabId,
+      body: REPLY,
+    },
+  );
+}
+
+const building = (overrides: Partial<BuildPipeline> = {}) =>
+  pipelineSnapshot(LEAF_ENV, "leaf-project", [build], { phase: "building", ...overrides });
 
 function localPipeline(world: MailWorld, environmentId: string, overrides: Partial<BuildPipeline>) {
   return pipelineSnapshot(environmentId, world.projectId, [build], overrides);
@@ -219,26 +285,8 @@ describe("a message to a pipeline worker", () => {
   });
 
   test("releases a held reply once, although the pipeline's notice covers the rest", async () => {
-    const { world, main, leaf, sweep, record } = await setup();
-    const reply = await world.storage.sendAgentMail(
-      {
-        kind: "node",
-        nodeId: NODE,
-        nodeName: "Build box",
-        role: "agent",
-        projectId: world.projectId,
-        environmentId: LEAF_ENV,
-        tabId: workerTab,
-        title: "build",
-      },
-      {
-        requestId: "reply",
-        toEnvironmentId: main.environmentId,
-        toTabId: main.tabId,
-        body: "The parser keeps comments.",
-      },
-    );
-    expect(reply.placement).toBe("inject-held");
+    const { world, main, leaf, sweep, record, reply } = await setup();
+    expect((await reply()).placement).toBe("inject-held");
     await sweep();
     await world.deliver();
     expect(world.received(main)).toEqual([]);
@@ -247,8 +295,7 @@ describe("a message to a pipeline worker", () => {
     leaf.pipeline = reviewing();
     await sweep();
     await world.deliver();
-    const replies = () =>
-      world.received(main).filter((body) => body === "The parser keeps comments.");
+    const replies = () => world.received(main).filter((body) => body === REPLY);
     expect(replies()).toHaveLength(1);
     expect((await record("message"))?.delegation).toMatchObject({ wakeKind: "report" });
 
@@ -266,45 +313,168 @@ describe("a message to a pipeline worker", () => {
   });
 
   test("releases a held reply when the pipeline itself ended", async () => {
-    const { world, main, leaf, sweep } = await setup();
-    await world.storage.sendAgentMail(
-      {
-        kind: "node",
-        nodeId: NODE,
-        nodeName: "Build box",
-        role: "agent",
-        projectId: world.projectId,
-        environmentId: LEAF_ENV,
-        tabId: workerTab,
-        title: "build",
-      },
-      {
-        requestId: "reply",
-        toEnvironmentId: main.environmentId,
-        toTabId: main.tabId,
-        body: "The parser keeps comments.",
-      },
-    );
+    const { world, main, leaf, sweep, reply } = await setup();
+    await reply();
     leaf.pipeline = ended();
     await sweep();
     await sweep();
     await world.deliver();
     await world.finishTurn(main);
-    expect(
-      world.received(main).filter((body) => body === "The parser keeps comments."),
-    ).toHaveLength(1);
+    expect(world.received(main).filter((body) => body === REPLY)).toHaveLength(1);
+  });
+
+  test("is not counted while its machine's mail cannot be collected, and its reply still arrives", async () => {
+    const { world, main, leaf, sweep, waitingOn, list, record, reply } = await setup();
+    leaf.pipeline = ended();
+    leaf.collected = false;
+    leaf.outbox.push(reply);
+    for (let pass = 0; pass < 3; pass += 1) {
+      await sweep();
+      expect(await waitingOn()).toMatchObject({ total: 0, pending: {}, unsure: {} });
+      expect(await list()).toEqual([]);
+    }
+    // Still open, so the reply is taken as its answer once it can be collected.
+    expect((await record("message"))?.delegation?.state).toBe("running");
+
+    leaf.collected = true;
+    await sweep();
+    await sweep();
+    expect((await record("message"))?.delegation).toMatchObject({
+      state: "completed",
+      wakeKind: "report",
+      wokenAt: expect.any(String),
+    });
+    await world.deliver();
+    await world.finishTurn(main);
+    await world.deliver();
+    const received = world.received(main);
+    expect(received.filter((body) => body === REPLY)).toHaveLength(1);
+    expect(received.filter((body) => body.includes("without sending a report"))).toEqual([]);
+  });
+
+  test("counts again when its worker goes on after its mail could not be collected", async () => {
+    const { leaf, sweep, waitingOn } = await setup();
+    leaf.pipeline = ended(failed);
+    leaf.collected = false;
+    await sweep();
+    expect(await waitingOn()).toMatchObject({ total: 0 });
+    leaf.pipeline = building();
+    await sweep();
+    expect(await waitingOn()).toMatchObject({ total: 1 });
   });
 
   test("is not held open by a reply that waits on its machine only for room here", async () => {
     const { leaf, sweep, waitingOn, record } = await setup();
     leaf.pipeline = ended();
-    leaf.collected = false;
-    await sweep();
-    expect(await waitingOn()).toMatchObject({ total: 1 });
     leaf.collected = { noRoomThrough: 4 };
     await sweep();
     expect(await waitingOn()).toMatchObject({ total: 0 });
     expect((await record("message"))?.delegation).toMatchObject({ outboxWaitingThrough: 4 });
+  });
+
+  test("is settled before the pipeline's notice goes out on the repair sweep", async () => {
+    const { world, leaf, watchMail } = await setup();
+    leaf.pipeline = ended();
+    const sent = watchMail();
+    await world.coordinator.reconcileWorkflowNotifications();
+    expect(sent).toEqual([
+      { subject: expect.stringContaining("Build pipeline"), request: "completed" },
+    ]);
+  });
+
+  test("releases its reply only once the ended pipeline is no longer counted", async () => {
+    const { world, leaf, sweep, waitingOn, reply } = await setup();
+    await reply();
+    await sweep();
+    expect(await waitingOn()).toMatchObject({ total: 1, pending: { builds: 1 } });
+    const release = world.storage.releaseDelegationHeldAgentMail.bind(world.storage);
+    const lines: unknown[] = [];
+    spyOn(world.storage, "releaseDelegationHeldAgentMail").mockImplementation(async (...args) => {
+      lines.push(await waitingOn());
+      return release(...args);
+    });
+    leaf.pipeline = ended();
+    await sweep();
+    expect(lines).toEqual([expect.objectContaining({ total: 0, pending: {}, unsure: {} })]);
+  });
+
+  test("stays open while its worker is idle between turns, until it really ends", async () => {
+    const { leaf, sweep, record, watchMail } = await setup({ followsBuild: false });
+    const sent = watchMail();
+    await sweep();
+    leaf.pipeline = pipelineSnapshot(LEAF_ENV, "leaf-project", [{ ...build, status: "idle" }], {
+      phase: "paused",
+    });
+    await sweep();
+    // Long past the time a new request gets to start.
+    setSystemTime(Date.now() + 60 * 60_000);
+    await sweep();
+    expect((await record("message"))?.delegation?.state).toBe("running");
+    leaf.pipeline = building();
+    await sweep();
+    expect(sent).toEqual([]);
+    leaf.pipeline = ended();
+    await sweep();
+    await sweep();
+    expect(sent).toEqual([
+      { subject: "Worker parser-fix on Build box finished", request: "completed" },
+    ]);
+  });
+
+  test("wakes when the pipeline's notice told only of an end before it", async () => {
+    const { leaf, sweep, ask, record, watchMail } = await setup({ message: false });
+    leaf.pipeline = ended(failed);
+    await sweep();
+    expect((await record("build"))?.terminalNotifiedAt).toEqual(expect.any(String));
+
+    // Restarted from the app, which leaves the follow marked as told.
+    setSystemTime(Date.now() + 60_000);
+    leaf.pipeline = building();
+    await ask();
+    const sent = watchMail();
+    await sweep();
+    expect(sent).toEqual([]);
+    leaf.pipeline = ended(failed);
+    await sweep();
+    await sweep();
+    expect(sent).toEqual([{ subject: "Worker parser-fix on Build box failed", request: "failed" }]);
+  });
+
+  test("wakes this coordinator when the pipeline's notice goes to a command node", async () => {
+    const { world, sweep, watchMail, environmentId } = await setup({ local: true });
+    const queued: unknown[] = [];
+    world.coordinator.noticeRouter.setOutbox({
+      routeNotice: async () => ({
+        kind: "command-node",
+        controllerId: "bk_command",
+        controllerName: "Command",
+      }),
+      queueNotice: async (_controllerId, item) => {
+        queued.push(item.subject);
+      },
+    });
+    const sent = watchMail();
+    await savePipeline(world.storage, localPipeline(world, environmentId, failed));
+    await sweep();
+    await sweep();
+    expect(queued).toEqual([expect.stringContaining("Build pipeline")]);
+    expect(sent).toEqual([
+      { subject: expect.stringMatching(/^Worker .* failed$/), request: "failed" },
+    ]);
+  });
+
+  test("stays open while its pipeline's record reads incomplete", async () => {
+    const { leaf, sweep, record, watchMail } = await setup({ followsBuild: false });
+    const sent = watchMail();
+    for (const missing of ["sessions", "environmentId", "currentSessionIndex"] as const) {
+      leaf.pipeline = { ...building(), [missing]: undefined } as BuildPipeline;
+      await sweep();
+      expect((await record("message"))?.delegation?.state).toBe("running");
+    }
+    leaf.pipeline = building();
+    await sweep();
+    expect((await record("message"))?.delegation?.state).toBe("running");
+    expect(sent).toEqual([]);
   });
 
   test("is settled before the pipeline's notice goes out", async () => {
@@ -409,6 +579,22 @@ test("a build whose machine is silent is a sure wake for five minutes, then unsu
   expect(await waitingOn()).toMatchObject({ pending: { builds: 1 }, unsure: {} });
 });
 
+test("a build in a phase this version does not know is unsure after five minutes", async () => {
+  const { leaf, sweep, waitingOn, list } = await setup({ message: false });
+  await sweep();
+  const readAt = Date.now();
+  leaf.pipeline = building({ phase: "deploying" as never });
+  for (const minutes of [1, 2, 3, 4]) {
+    setSystemTime(readAt + minutes * 60_000);
+    await sweep();
+    expect(await waitingOn()).toMatchObject({ pending: { builds: 1 }, unsure: {} });
+  }
+  setSystemTime(readAt + REMOTE_WORK_UNREADABLE_MS + 1_000);
+  await sweep();
+  expect(await waitingOn()).toMatchObject({ pending: {}, unsure: { builds: 1 } });
+  expect(await list()).toEqual([{ associationId: "build", standing: "unsure" }]);
+});
+
 test("records already stuck are corrected by the first sweep after a restart", async () => {
   const { world, leaf, save, waitingOn } = await setup();
   await save({ id: "deleted", resourceId: "99999999-2222-4333-8444-555555555555" });
@@ -432,13 +618,7 @@ test("records already stuck are corrected by the first sweep after a restart", a
 });
 
 test("the open work list and the line name the same work", async () => {
-  const { world, leaf, sweep, waitingOn } = await setup();
-  const list = () =>
-    listCoordinatorOpenWork(world.storage, {
-      coordinatorId: world.coordinatorId,
-      projectId: world.projectId,
-      readings: world.coordinator.workReadings,
-    });
+  const { leaf, sweep, waitingOn, list } = await setup();
   await sweep();
   expect(await waitingOn()).toMatchObject({ names: ["parser-fix"], total: 1 });
   expect(await list()).toEqual([
@@ -476,6 +656,15 @@ test("a Multi Review reviewer is read from its review", () => {
     ended: "stopped",
   });
   expect(readPipelineWorker(tab, null)).toMatchObject({ runState: "gone", ended: "stopped" });
-  // A record this build cannot read is no evidence.
+  // A record this build cannot read, a partial one or another run's is no evidence.
   expect(readPipelineWorker(tab, { reviewers: [] })).toBeNull();
+  const live = review("reviewing", "running");
+  expect(readPipelineWorker(tab, { ...live, reviewers: undefined })).toBeNull();
+  expect(readPipelineWorker(tab, { ...live, environmentId: undefined })).toBeNull();
+  expect(readPipelineWorker(tab, { ...live, id: "review-2" })).toBeNull();
+  // A whole record that no longer lists it is: its step was restarted.
+  expect(readPipelineWorker(tab, { ...live, reviewers: [] })).toMatchObject({
+    runState: "active",
+    ended: "stopped",
+  });
 });

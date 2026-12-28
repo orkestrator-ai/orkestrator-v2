@@ -3188,8 +3188,9 @@ is left the line opens with `Nothing pending is sure to wake this conversation.`
 - work that "may not report back": a pull request held by checks GitHub requires,
   which may still pass by themselves; a Multi Review whose PR session was
   reported as started, because a tab that ends without a pull request is reported
-  by nothing (such a review is listed for an hour); and a build or Multi Review
-  on another node that has not answered for five minutes (below);
+  by nothing (such a review is listed for an hour); a build here in a phase this
+  backend does not know; and a build or Multi Review on another node that has not
+  answered for five minutes (below);
 - reviews and pull requests while status wakes are off, which are then not
   reported (a review only when it ends);
 - the coordinator's other schedules, including reminders that wait for an event.
@@ -3216,8 +3217,8 @@ over the link for the line itself. The status wakes read every followed build an
 review there on each 60 s sweep and on each change that node relays, and
 `CoordinatorWorkReadings` (`coordinator/work-readings.ts`) keeps the answer in
 memory. A build counts while its machine says it runs. When the machine does not
-answer, the last answer stands for `REMOTE_WORK_UNREADABLE_MS`, **five minutes**
-(five missed sweeps); after that the build or review "may not report back" until
+answer, or answers with a phase this backend does not know, the last known answer
+stands for `REMOTE_WORK_UNREADABLE_MS`, **five minutes** (five missed sweeps); after that the build or review "may not report back" until
 its machine answers. An end never goes stale. The clock of a record not read since
 this backend started runs from its first look, and what the node last reported
 places it until then. A review there counts again once
@@ -3753,11 +3754,21 @@ closes when
 - its pipeline or review ended;
 - its node answers that the run's record is gone (`stopped`).
 
+A worker idle between turns, as in a paused pipeline, has not ended, here or on
+another node. Neither has one whose run's record reads incomplete: only a record
+with its worker list whole shows that a worker missing from it was replaced.
+
 This does not wait for the environment to be deleted, for the grace period or for
 mail still queued for that worker, which expires. A change of the run settles its
 workers' messages before the run's own notice goes out, so the turn that notice
-starts does not still wait on them; the repair sweep covers a missed change and
-the records an earlier version left open.
+starts does not still wait on them; the repair sweep covers a missed change, in the
+same order, and the records an earlier version left open.
+
+On another node the worker's reply is collected before the delegation closes. While
+that keeps failing the delegation stays open, so a reply that arrives later is still
+taken as its answer, but the worker is known to have ended
+(`CoordinatorWorkReadings.workerEnd`) and neither the pending-work line nor
+`openOnly` counts it.
 
 The wake follows the usual rules, with one exception. A reply the worker sent is
 released, once, whatever else is true. One that waits in its node's outbox only for
@@ -3765,8 +3776,11 @@ room in agent mail here does not hold the delegation open and arrives as ordinar
 mail. A worker that ended without a reply while its run goes on gets the ordinary
 notice. When the run itself is over and this coordinator follows it, the run's own
 notice already says so: the close is stamped woken in the same write
-(`noticeCovered`) and no notice about the worker is sent. A coordinator that does not follow the run, or whose run
-notices go to a command node instead, still gets the worker's notice.
+(`noticeCovered`) and no notice about the worker is sent. A run's notice sent before
+this message told of an earlier end and covers nothing: a build restarted from the
+app does not report its second end to a follow already told. A coordinator that does
+not follow the run, or whose run notices go to a command node instead, still gets the
+worker's notice.
 
 ### Pipeline worker mailboxes
 

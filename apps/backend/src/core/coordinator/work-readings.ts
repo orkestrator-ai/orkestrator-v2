@@ -10,7 +10,8 @@
 import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
 
 import { buildPipelineStatus } from "./build-pipeline-status.js";
-import { runPhaseEnded } from "./pipeline-worker-runs.js";
+import type { DelegationOutcome } from "./delegation-decision.js";
+import { runPhaseState } from "./pipeline-worker-runs.js";
 import { record } from "./status-support.js";
 import type { CoordinatorStatus } from "./status-wakes.js";
 
@@ -39,12 +40,15 @@ type Followed = Pick<
   "id" | "kind" | "resourceId" | "statusWakeEpisode"
 >;
 
+type WorkerRequest = Pick<CoordinatorWorkflowAssociation, "id" | "delegation">;
+
 function stateOf(association: Followed, snapshot: unknown): RemoteWorkState | undefined {
   if (snapshot === null) return { state: "gone" };
   if (!record(snapshot) || typeof snapshot.phase !== "string") return undefined;
   const kind = association.kind === "build-pipeline" ? "build-pipeline" : "multi-review";
-  if (runPhaseEnded(kind, snapshot.phase)) return { state: "ended" };
-  if (snapshot.phase !== "paused") return { state: "running" };
+  // A phase this build does not know leaves the last answer to go stale.
+  const state = runPhaseState(kind, snapshot.phase);
+  if (state !== "paused") return state && { state };
   const status =
     kind === "build-pipeline" ? buildPipelineStatus(snapshot, association.resourceId) : null;
   return {
@@ -60,6 +64,10 @@ function workerKey(nodeId: string, environmentId: string): string {
 export class CoordinatorWorkReadings {
   private readonly entries = new Map<string, Entry>();
   private readonly names = new Map<string, string>();
+  private readonly workerEnds = new Map<
+    string,
+    { requestedAt: string; outcome: DelegationOutcome }
+  >();
 
   private entry(association: Followed, now: number): Entry {
     const known = this.entries.get(association.id);
@@ -85,6 +93,13 @@ export class CoordinatorWorkReadings {
     entry.since = now;
   }
 
+  /** The followed run is over, as read for one of its workers. */
+  noteOver(association: Followed, state: "ended" | "gone", now: number): void {
+    const entry = this.entry(association, now);
+    entry.value = { state };
+    entry.since = now;
+  }
+
   /**
    * The last answer about this record, and whether it still stands. An end is
    * final; anything else goes stale once its machine has been silent too long.
@@ -98,6 +113,27 @@ export class CoordinatorWorkReadings {
     };
   }
 
+  /**
+   * How the pipeline worker of this request ended, or undefined while it goes on.
+   * The request can stay open after that, while its machine's mail cannot be
+   * collected (`reconcileRemoteDelegation`), but nothing waits on the worker.
+   */
+  noteWorkerEnd(association: WorkerRequest, outcome: DelegationOutcome | undefined): void {
+    const requestedAt = association.delegation?.requestedAt;
+    if (outcome && requestedAt) this.workerEnds.set(association.id, { requestedAt, outcome });
+    else this.workerEnds.delete(association.id);
+  }
+
+  /** A new request joined this one: what was read before does not answer it. */
+  forgetWorkerEnd(associationId: string): void {
+    this.workerEnds.delete(associationId);
+  }
+
+  workerEnd(association: WorkerRequest): DelegationOutcome | undefined {
+    const end = this.workerEnds.get(association.id);
+    return end && end.requestedAt === association.delegation?.requestedAt ? end.outcome : undefined;
+  }
+
   /** A worker's name, as its machine reports it. */
   noteWorkerName(nodeId: string, environmentId: string, name: string | undefined): void {
     if (name) this.names.set(workerKey(nodeId, environmentId), name);
@@ -107,17 +143,21 @@ export class CoordinatorWorkReadings {
     return this.names.get(workerKey(nodeId, environmentId));
   }
 
-  /** Forget what no live record needs, so neither map outgrows the store. */
+  /** Forget what no live record needs, so no map outgrows the store. */
   retain(workflows: readonly CoordinatorWorkflowAssociation[]): void {
     const live = new Set<string>();
     const workers = new Set<string>();
+    const requests = new Set<string>();
     for (const association of workflows) {
       if (!association.nodeId) continue;
       if (!association.terminalNotifiedAt) live.add(association.id);
-      if (association.delegation?.state === "running")
-        workers.add(workerKey(association.nodeId, association.resourceId));
+      if (association.delegation?.state !== "running") continue;
+      workers.add(workerKey(association.nodeId, association.resourceId));
+      requests.add(association.id);
     }
     for (const id of Array.from(this.entries.keys())) if (!live.has(id)) this.entries.delete(id);
     for (const key of Array.from(this.names.keys())) if (!workers.has(key)) this.names.delete(key);
+    for (const id of Array.from(this.workerEnds.keys()))
+      if (!requests.has(id)) this.workerEnds.delete(id);
   }
 }

@@ -183,6 +183,19 @@ describe("NodeCoordinatorRemote", () => {
       requestPending: true,
       pipelineWorker: { runState: "active", turn: "working" },
     });
+    // Idle between turns is no turn end: its run still has it as its live worker.
+    const idle = pipelineSnapshot("e1", "p", [{ ...build, status: "idle" }], { phase: "paused" });
+    const answered = {
+      get_worker_request_state: { requestPending: false, backgroundWorkPending: false },
+    };
+    const between = await state({ snapshot: idle }, answered);
+    expect(between).toMatchObject({
+      environment: "running",
+      tab: "unknown",
+      requestPending: false,
+      pipelineWorker: { runState: "active", turn: "idle" },
+    });
+    expect(between).not.toHaveProperty("pipelineWorker.ended");
     const complete = pipelineSnapshot("e1", "p", [{ ...build, status: "idle" }], {
       phase: "complete",
     });
@@ -201,6 +214,7 @@ describe("NodeCoordinatorRemote", () => {
     // No answer, or one this build cannot read, is no news.
     expect(await state("unknown")).toBe("unavailable");
     expect(await state({ snapshot: { phase: 4 } })).toBe("unavailable");
+    expect(await state({ snapshot: { ...running, sessions: undefined } })).toBe("unavailable");
     expect(await state("unknown", { get_environment: null })).toEqual({
       environment: "missing",
       tab: "unknown",

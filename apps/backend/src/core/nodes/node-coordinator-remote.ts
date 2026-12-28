@@ -120,11 +120,13 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
     if (lifecycle === "stopped") {
       return { environment: lifecycle, tab: "unknown", ...(name ? { name } : {}), requestPending };
     }
-    // The registry lists tabs, and such a worker has none.
+    // The registry lists tabs, and such a worker has none. Between turns it is
+    // still its run's live worker, so its idle is no turn end: `unknown`, as the
+    // registry says of it on its own node. Only its run says that it ended.
     if (pipelineWorker)
       return {
         environment: lifecycle,
-        tab: pipelineWorker.turn,
+        tab: pipelineWorker.turn === "working" ? "working" : "unknown",
         ...(name ? { name } : {}),
         requestPending,
         ...worker,

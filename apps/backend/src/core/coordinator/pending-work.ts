@@ -28,7 +28,7 @@ import { graphRunCoordinatorStatus } from "../graph/run-coordinator-status.js";
 import type { StorageService } from "../storage/index.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { featurePlanCoordinatorStatus } from "./feature-plan-status.js";
-import { runPhaseEnded } from "./pipeline-worker-runs.js";
+import { runPhaseState } from "./pipeline-worker-runs.js";
 import { REQUIRED_CHECKS_KEY } from "./pr-status.js";
 import { record } from "./status-support.js";
 import { type CoordinatorStatus, MODE_ORDER, multiReviewStatus } from "./status-wakes.js";
@@ -94,10 +94,22 @@ function buildPlace(
   mode: CoordinatorStatusWakeMode,
 ): Place {
   if (!record(snapshot) || typeof snapshot.phase !== "string") return "unsure";
-  // Over, whether or not its last notice could be delivered.
-  if (runPhaseEnded("build-pipeline", snapshot.phase)) return null;
-  if (snapshot.phase !== "paused") return "pending";
-  return pausedBuildPlace(buildPipelineStatus(snapshot, association.resourceId), association, mode);
+  switch (runPhaseState("build-pipeline", snapshot.phase)) {
+    case "ended":
+      // Over, whether or not its last notice could be delivered.
+      return null;
+    case "running":
+      return "pending";
+    case "paused":
+      return pausedBuildPlace(
+        buildPipelineStatus(snapshot, association.resourceId),
+        association,
+        mode,
+      );
+    default:
+      // A phase this build does not know, such as a newer version's.
+      return "unsure";
+  }
 }
 
 function pausedBuildPlace(

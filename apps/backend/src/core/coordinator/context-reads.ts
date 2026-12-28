@@ -11,6 +11,7 @@ import {
   type CoordinatorOpenWorkItem,
   type CoordinatorWaitingOn,
 } from "@orkestrator/protocol/coordinator-context";
+import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
@@ -48,6 +49,24 @@ export async function coordinatorDelegationAvailable(
 }
 
 /**
+ * The records with each pipeline worker known to have ended marked as such,
+ * also while its request stays open because its mail cannot be collected yet.
+ */
+function withKnownEnds(
+  workflows: readonly CoordinatorWorkflowAssociation[],
+  readings: CoordinatorPendingInput["readings"],
+): readonly CoordinatorWorkflowAssociation[] {
+  if (!readings) return workflows;
+  return workflows.map((association) => {
+    const state =
+      association.delegation?.state === "running" ? readings.workerEnd(association) : undefined;
+    return state
+      ? { ...association, delegation: { ...association.delegation!, state } }
+      : association;
+  });
+}
+
+/**
  * What will wake a main coordinator, told to it on every turn. Null means the
  * state could not be read: the line is then left out, never "nothing pending".
  * Reads one environment for each worker name it spells out, however many are
@@ -58,10 +77,11 @@ export async function readCoordinatorWaitingOn(
   input: CoordinatorPendingInput,
 ): Promise<CoordinatorWaitingOn | null> {
   try {
-    const [{ workflows }, config] = await Promise.all([
+    const [snapshot, config] = await Promise.all([
       storage.coordinators.readCoordinatorSnapshot(),
       storage.loadConfig(),
     ]);
+    const workflows = withKnownEnds(snapshot.workflows, input.readings);
     const { coordinatorStatusWakes } = normalizeAgentMessagingSettings(
       config.global.agentMessaging,
     );
@@ -106,10 +126,11 @@ export async function listCoordinatorOpenWork(
   storage: CoordinatorPendingStorage,
   input: CoordinatorPendingInput,
 ): Promise<CoordinatorOpenWorkItem[]> {
-  const [{ workflows }, config] = await Promise.all([
+  const [snapshot, config] = await Promise.all([
     storage.coordinators.readCoordinatorSnapshot(),
     storage.loadConfig(),
   ]);
+  const workflows = withKnownEnds(snapshot.workflows, input.readings);
   const { coordinatorStatusWakes } = normalizeAgentMessagingSettings(config.global.agentMessaging);
   const workers = coordinatorOpenWorkerRecords(workflows, input.coordinatorId, {
     waitsReported: coordinatorStatusWakes !== "off",

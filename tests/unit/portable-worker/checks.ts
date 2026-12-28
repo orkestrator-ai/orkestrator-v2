@@ -3,8 +3,9 @@ import { startCheck } from "./run-check";
 
 /**
  * A check is stopped once it has been silent for this long. Each part prints a
- * line for every step, and the long ones for every round, so on a busy machine
- * a slow check goes on and a stuck one still ends.
+ * line for every step, for every round of a long one and every few seconds of a
+ * wait that gets on, so on a busy machine a slow check goes on and a stuck one
+ * still ends.
  */
 export const silence = 60_000;
 /**
@@ -33,7 +34,8 @@ export const missing = ([shell]: readonly string[]) => !Bun.which(shell!) && !pr
 /**
  * What a check wrote, ending with the step that failed. Of a long output, a test
  * runner may show only the end, and what goes wrong while check.sh cleans up
- * comes after the reason.
+ * comes after the reason. The lines about waits and rounds, which start with
+ * "...", are no steps: they would hide the one that they belong to.
  */
 function explain(part: string, [shell]: readonly string[], stdout: string, stderr: string) {
   const lines = stdout.split("\n");

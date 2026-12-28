@@ -3,6 +3,7 @@
 # shellcheck disable=SC2154 # command, config, phases, scenarios and host_path are its own.
 
 # Kill ork-worker around every single Docker call, then run it once more.
+# shellcheck disable=SC2317,SC2329 # Called by beside.
 interrupted() {
   scenario=$1 when=$2
   HOME=$HOME-$scenario-$when
@@ -15,7 +16,7 @@ interrupted() {
   forward=0 back=0
   while :; do
     at=$((at + 1))
-    round
+    round "$when call $at"
     PATH=$host_path find "$HOME" -mindepth 1 -delete
     PATH=$host_path cp -R "$HOME.start/." "$HOME"
     kill_at "$at" "$when"
@@ -91,16 +92,11 @@ for scenario in $scenarios; do
   echo true >live-ssh
   for when in $phases; do PATH=$host_path cp -R "$start" "$start-$scenario-$when"; done
 done
-running=
 count_rounds
 for scenario in $scenarios; do
   for when in $phases; do
-    (interrupted "$scenario" "$when") >"$fixture/$scenario-$when" 2>&1 &
-    running="$running $!:$scenario-$when"
+    beside "$scenario-$when" interrupted "$scenario" "$when"
   done
 done
-for run in $running; do
-  wait "${run%%:*}" || run_failed "${run#*:}"
-done
-stop_counting
+finish_beside
 echo 'ok - an update, limits change or reset killed around any Docker call recovers to one worker'

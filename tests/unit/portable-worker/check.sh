@@ -15,9 +15,11 @@
 # for the tests of that: in a command that outlives the first signal, in one like
 # it that is waited for in the background, and in one that ignores the signal.
 # The part `slow` starts with four silent seconds, as on a busy machine, and then
-# prints for four more, for the same tests. The parts `stuck` and `broken` fail,
-# in a wait that comes after one that makes slow progress, and in a command that
-# does not say why.
+# prints for four more, for the same tests. The parts `stuck`, `broken` and
+# `broken-host` fail: in a wait that comes after one that makes slow progress, in a
+# command that does not say why, and in such a run of ork-worker. The parts
+# `beside`, `beside-stalled` and `beside-broken` start a run beside this script
+# that makes slow progress, hangs, or fails without a word.
 set -eu
 fixture=$(mktemp -d)
 checks=$PWD/tests/unit/portable-worker
@@ -40,6 +42,14 @@ evidence() {
     if [ -s "$each" ]; then echo "--- $each"; folded "$each"; fi
   done
 }
+# A command that failed under set -e has not said so. Name the round it was in, if
+# any, and what was done last before it.
+did='the start'
+round_at=
+unexplained() {
+  evidence
+  echo "FAILED: a command exited $1${round_at:+ $round_at}, after: $did"
+}
 # Update helpers that still run are process groups the fixture started. One that
 # cannot be stopped is reported by stop-group and keeps none of the others alive.
 stop_helpers() {
@@ -60,11 +70,7 @@ finish() {
   # Nor a step that fails: bash fails even wait when it cannot write to stderr.
   set +e
   PATH=$host_path
-  # A command that failed under set -e has not said so.
-  if [ "$status" != 0 ] && [ ! -e "$fixture/named" ]; then
-    evidence
-    echo "FAILED: a command exited $status after the last step above"
-  fi
+  if [ "$status" != 0 ] && [ ! -e "$fixture/named" ]; then unexplained "$status"; fi
   # From here on nothing new is started that the watcher has to stop.
   rm -f "$fixture/running"
   rm -rf "${fixture:?}/bin"
@@ -239,6 +245,12 @@ abort() {
   evidence
   give_up "$*"
 }
+# Run a command that must succeed, mostly ork-worker, with its output in ./output.
+must() {
+  did=$*
+  did=${did#"$HOME/.local/bin/"}
+  "$@" >output 2>&1 || abort "$did exited $?"
+}
 # A run beside this script failed. What it wrote ends with its own last line.
 run_failed() {
   cat "$fixture/$1"
@@ -366,19 +378,64 @@ if [ "$part" = slow ]; then
 fi
 if [ "$part" = broken ]; then
   echo '- a command that fails'
-  echo 'what it wrote' >output
+  must echo 'what it wrote'
   false
 fi
+if [ "$part" = broken-host ]; then
+  installed 2.43.0-beta
+  goes_on 'a wait in between'
+  printf '#!/bin/sh\nexit 3\n' >"$command"
+  must "$command" update
+fi
+# Goes on for 16 seconds, which is longer than the tests let these parts be silent.
+slow_progress() {
+  n=0
+  while [ "$n" -lt 32 ]; do
+    /bin/sleep 0.5
+    n=$((n + 1))
+    echo "$n" >>helper-log
+  done
+}
+case $part in beside*)
+  fresh
+  : >helper-log
+  patience=3
+  echo '- a run beside this script'
+  count_rounds
+  # shellcheck disable=SC2317,SC2329 # Called by beside.
+  works() {
+    round 'before call 1'
+    slow_progress &
+    await grep -qx 32 helper-log
+  }
+  # shellcheck disable=SC2317,SC2329 # Called by beside.
+  stalls() {
+    round 'before call 1'
+    /bin/sleep 600
+  }
+  # shellcheck disable=SC2317,SC2329 # Called by beside.
+  breaks() {
+    round 'before call 2'
+    must echo 'what it wrote'
+    echo 'what it called' >calls
+    false
+  }
+  case $part in
+    beside) beside works works ;;
+    beside-stalled) beside stalls stalls ;;
+    beside-broken) beside breaks breaks ;;
+    *) give_up "no part $part" ;;
+  esac
+  finish_beside
+  echo 'ok - waited for a run beside this script'
+  exit 0 ;;
+esac
 if [ "$part" = stuck ]; then
   fresh
   : >helper-log
-  patience=2
-  # Twice as long as that, but never silent for it.
-  for n in 1 2 3 4 5 6 7 8; do
-    /bin/sleep 0.5
-    echo "$n" >>helper-log
-  done &
-  await grep -qx 8 helper-log
+  patience=3
+  slow_progress &
+  await grep -qx 32 helper-log
   echo 'ok - waited for slow progress'
   # A helper that only waits is no progress.
   while [ -d "$bin" ]; do

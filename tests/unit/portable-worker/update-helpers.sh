@@ -9,9 +9,12 @@ publish() {
 }
 image() { printf 'sha256:%064d' "$1"; }
 # A worker on image 1 that is signed in and paired, with two environments.
+workers=0
 installed() {
-  # Shows that the checks still make progress.
-  echo "- a worker on $1"
+  # Shows that the checks still make progress. The number tells apart the steps of
+  # a part that start from the same release.
+  workers=$((workers + 1))
+  echo "- a worker on $1, number $workers"
   fresh
   printf '%064d\n' 1 >sha
   echo "$1 full" >"r.$(printf '%064d' 1)"
@@ -68,25 +71,57 @@ kill_at() {
   mv killat.new killat
 }
 # Runs that go side by side write to files of their own. Say how many rounds they
-# have done, so that whoever set the time limit can tell slow from stuck.
-round() { echo >>"$fixture/rounds"; }
+# have done, and how often a wait inside of one went on, so that whoever set the
+# time limit can tell slow from stuck.
+round() {
+  # shellcheck disable=SC2034 # Read by unexplained in check.sh.
+  round_at=$1
+  echo round >>"$fixture/rounds"
+}
 count_rounds() {
+  running=
   : >"$fixture/rounds"
   (
-    before=0
+    before='0 rounds, 0 signs of progress in them'
     # finish waits for this one too, and removes bin first.
     while [ -d "$bin" ]; do
       /bin/sleep 1 >/dev/null 2>&1
-      now=$(wc -l <"$fixture/rounds") || exit 0
-      [ "$now" = "$before" ] || echo "- $((now)) rounds"
+      now=$(awk '{ n[$1]++ } END { print n["round"] + 0 " rounds, " n["wait"] + 0 " signs of progress in them" }' \
+        "$fixture/rounds") || exit 0
+      [ "$now" = "$before" ] || echo "... $now"
       before=$now
     done
   ) 2>/dev/null &
   counter=$!
 }
-stop_counting() {
+# beside NAME COMMAND...: start such a run, with its output in a file NAME.
+beside() {
+  run=$1
+  shift
+  (
+    trap run_ended EXIT
+    "$@"
+  ) >"$fixture/$run" 2>&1 &
+  running="$running $!:$run"
+}
+# The trap of check.sh does not hold in these runs, and what explains a failure is
+# in the directory of the run.
+run_ended() {
+  status=$?
+  trap - EXIT
+  set +e
+  PATH=$host_path
+  if [ "$status" != 0 ] && ! grep -q '^FAILED: ' "$fixture/$run"; then unexplained "$status"; fi
+  exit "$status"
+}
+# Wait for all runs since count_rounds.
+finish_beside() {
+  for run in $running; do
+    wait "${run%%:*}" || run_failed "${run#*:}"
+  done
   kill "$counter"
   wait "$counter" 2>/dev/null || :
+  rm "$fixture/rounds"
 }
 # The live processes of group $1.
 alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$1" '$1 == group && $2 !~ /^Z/'; }
@@ -138,12 +173,20 @@ progress() {
 }
 # Wait for the helper, which runs beside this script, until it has made no
 # progress for 45 seconds by the host's clock: neither a number of tries nor the
-# time alone says how far a busy machine let it get. That is less than a check may
-# be silent, so a helper that hangs is named here.
+# time alone says how far a busy machine let it get. While it makes progress, say
+# so every five seconds. Together that is less than a check may be silent, so a
+# helper that hangs is named here, also after it was slow.
 patience=45
+# These lines name no step: a failure is found by the one before them.
+goes_on() {
+  echo "... $*"
+  # What a run beside this script writes is only read once it has failed.
+  [ ! -f "$fixture/rounds" ] || echo wait >>"$fixture/rounds"
+}
 await() {
   tries=0
   since=
+  said=
   before=
   until "$@"; do
     tries=$((tries + 1))
@@ -152,9 +195,13 @@ await() {
       now=$(/bin/date +%s)
       after=$(progress)
       if [ "$after" != "$before" ]; then
-        [ -z "$since" ] || [ "$((now - since))" -lt 5 ] || echo "- still going, waiting for: $*"
         before=$after
         since=$now
+        said=${said:-$now}
+        if [ "$((now - said))" -ge 5 ]; then
+          goes_on "still waiting for: $*"
+          said=$now
+        fi
       fi
       if [ "$((now - since))" -ge "$patience" ]; then
         for each in helper-log "$config/helper-request" runtime/helper/status; do
@@ -166,7 +213,9 @@ await() {
     /bin/sleep 0.05
   done
   # Several long waits in a row are progress too.
-  [ "$tries" -lt 20 ] || echo "- $* after $tries tries"
+  [ "$tries" -lt 20 ] || goes_on "$* after $tries tries"
+  # shellcheck disable=SC2034 # Read by unexplained in check.sh.
+  did=$*
 }
 # The state as the backend reads it inside the worker. Without a process of its
 # own, like one_helper: what waits for the helper must not keep it from running.

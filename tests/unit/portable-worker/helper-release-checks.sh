@@ -28,7 +28,7 @@ publish release 2 '2.43.1-beta full'
 ask one no
 await_ready one
 publish release 3 '2.44.0-beta full'
-"$command" update >output 2>&1
+must "$command" update
 on_release 3 2.44.0-beta
 : >calls
 ask one yes
@@ -127,7 +127,7 @@ for last in broken working; do
   [ -s "$config/refresh" ] || abort 'the command refresh is not owed'
   echo "one finishing 2.43.1-beta $(image 2) " >"$config/helper-request"
   if [ "$last" = working ]; then rm commandfail; fi
-  "$command" >output 2>&1
+  must "$command"
   await one_helper 2
   if [ "$last" = working ]; then
     await reported one succeeded

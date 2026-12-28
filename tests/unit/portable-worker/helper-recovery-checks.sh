@@ -8,7 +8,7 @@
 names_socket=yes
 # A reboot brings the helper back by its restart policy. It starts no worker.
 with_helper 2.43.0-beta
-"$command" stop >output 2>&1
+must "$command" stop
 : >calls
 docker restart-policy "$(helper_id)"
 asleep
@@ -17,21 +17,21 @@ lacks calls 'start '
 await one_helper 1
 # A helper that is gone or old returns with the next run on the host.
 docker rm -f "$(helper_id)"
-"$command" >output 2>&1
+must "$command"
 await one_helper 1
-"$command" helper off >output 2>&1
+must "$command" helper off
 has output 'The update helper is off. The worker was not changed.'
 no_helper
 [ ! -e runtime/helper/status ] || abort 'the worker still sees a helper'
 has c.ork-worker running
 for leftover in "$config/helper-request" "$config/helper-runs"; do [ ! -e "$leftover" ] || abort "$leftover"; done
-"$command" helper off >output 2>&1
-"$command" update >output 2>&1
+must "$command" helper off
+must "$command" update
 no_helper
 # An interrupted turn-off is finished by the next run.
-"$command" helper on >output 2>&1
+must "$command" helper on
 echo off >"$config/helper"
-"$command" >output 2>&1
+must "$command"
 no_helper
 echo 'ok - the helper survives a restart, starts no stopped worker and turns off completely'
 
@@ -102,7 +102,7 @@ echo 'ok - a helper killed by a call from outside it has ended and is no survivo
 # A question to the worker that is still open when the worker is replaced ends with
 # the old one: it neither stops the new one from starting nor reaches it.
 with_helper 2.43.0-beta
-"$command" helper off >output 2>&1
+must "$command" helper off
 publish release 2 '2.43.1-beta full'
 touch heldexec
 docker exec "$(cid)" worker-helper 0 - late ready - '' >late 2>&1 &
@@ -113,7 +113,7 @@ on_release 2 2.43.1-beta
 rm heldexec
 wait "$late" || abort 'the open question failed'
 if [ -e runtime/helper/status ]; then abort 'a question to the old worker reached the new one'; fi
-"$command" stop >output 2>&1
+must "$command" stop
 if docker exec "$(cid)" worker-helper 0 - late ready - '' >output 2>&1; then abort 'a stopped worker answered'; fi
 echo 'ok - a question that outlives its worker does not touch the next one'
 
@@ -131,7 +131,7 @@ await grep -qF 'does not work here. Keeping the current one.' helper-log
 await one_helper 1
 [ "$(helper_id)" = "$old" ] || abort 'a broken helper took over'
 # This installer also puts a plain file in place of the link.
-sh "$installer" >output 2>&1
+must sh "$installer"
 [ -L "$command" ] || abort 'the command was not linked again'
 echo 'ok - a helper that would not work does not take over'
 # shellcheck disable=SC2034 # Read by safe in check.sh.

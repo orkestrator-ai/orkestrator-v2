@@ -36,7 +36,7 @@ await_ready four
 rm runtime/helper/request
 asleep
 on_release 1 2.43.0-beta
-"$command" stop >output 2>&1
+must "$command" stop
 set_clock 99999
 asleep
 has c.ork-worker exited
@@ -72,7 +72,7 @@ rm offline
 # A dead holder is not waited for: the container stopped, or it is gone.
 rm "$config/lock"
 ln -s helper.dead0.x "$config/lock"
-"$command" update >output 2>&1
+must "$command" update
 await one_helper 2
 settled
 on_release 2 2.43.1-beta

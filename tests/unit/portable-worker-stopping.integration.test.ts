@@ -75,13 +75,24 @@ for (const shell of shells) {
   test.skipIf(missing(shell))(
     `a check under ${shell[0]} waits for a helper that makes progress, and ends with the step that failed`,
     async () => {
-      const checkWorker = workerChecks();
       // Bun shows only the two exit codes after what a failed check wrote.
-      const failure = async (part: string) => {
-        const error: unknown = await checkWorker(part, ...shell).catch((reason: unknown) => reason);
+      const failure = async (part: string, quiet?: number) => {
+        const error: unknown = await workerChecks({ quiet })(part, ...shell).catch(
+          (reason: unknown) => reason,
+        );
         return String(error).split("\n\nExpected: ")[0]!;
       };
-      const [stuck, broken] = await Promise.all([failure("stuck"), failure("broken")]);
+      // Shorter than the 16 seconds of slow progress in "stuck" and "beside", and
+      // longer than the five after which a wait that gets on says so.
+      const quiet = 12_000;
+      const [stuck, broken, brokenHost, brokenBeside, stalledBeside] = await Promise.all([
+        failure("stuck", quiet),
+        failure("broken"),
+        failure("broken-host"),
+        failure("beside-broken"),
+        failure("beside-stalled", 3_000),
+        workerChecks({ quiet })("beside", ...shell),
+      ]);
       expect(stuck).toContain("ok - waited for slow progress");
       expect(stuck).toMatch(/\(\d+ repeated lines\)/);
       expect(stuck.split("exec abcdef worker-helper 20").length).toBe(2);
@@ -90,8 +101,20 @@ for (const shell of shells) {
       );
       expect(broken).toContain("what it wrote");
       expect(broken).toEndWith(
-        `broken under ${shell[0]}, after "- a command that fails": FAILED: a command exited 1 after the last step above`,
+        `broken under ${shell[0]}, after "- a command that fails": FAILED: a command exited 1, after: echo what it wrote`,
       );
+      // The line of a wait in between does not hide which worker it was.
+      expect(brokenHost).toContain("... a wait in between");
+      expect(brokenHost).toEndWith(
+        `broken-host under ${shell[0]}, after "- a worker on 2.43.0-beta, number 1": FAILED: ork-worker update exited 3`,
+      );
+      // A run beside check.sh shows its own output and calls, and names its round.
+      expect(brokenBeside).toContain("--- output\nwhat it wrote\n--- calls\nwhat it called\n");
+      expect(brokenBeside).toEndWith(
+        `beside-broken under ${shell[0]}, after "- a run beside this script": FAILED: a command exited 1 before call 2, after: echo what it wrote (in breaks)`,
+      );
+      // One that hangs outside of a wait is still stopped.
+      expect(stalledBeside).toContain("FAILED: stopped by a signal");
     },
     limit + cleanup,
   );

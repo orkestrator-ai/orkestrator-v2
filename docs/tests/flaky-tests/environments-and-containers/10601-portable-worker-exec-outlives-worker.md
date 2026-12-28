@@ -56,10 +56,14 @@ for lack of CPU. Its fix is in the base of this run.
     - The terminal of `answer_prompt` closed after 100 tries. It now stays open
       until the command has ended, for at most 45 s.
   - `await` gives up after 45 s without progress of the helper, not 45 s after
-    its start. No limit in `checks.ts` changed.
+    its start. While there is progress it says so every five seconds, also from
+    the interruption runs, whose output goes to files. So the limit of 60 silent
+    seconds does not stop a slow check. No limit in `checks.ts` changed.
   - A failed check ends with the step that failed. The calls that a waiting
     helper repeats are shown once, with their number. A command that fails under
-    `set -e` no longer ends a check without a word.
+    `set -e` no longer ends a check without a word: `must` names the `ork-worker`
+    command, each worker that is set up has a number, and an interruption run
+    names its round and shows its own output and calls.
 - **Reproduced:** yes, with delays, in copies of the scripts under dash. Load
   alone did not: 60 runs of `helper-recovery` on one core with six busy loops
   all passed, as did 130 runs of the failing step on two or three cores with
@@ -112,6 +116,9 @@ for lack of CPU. Its fix is in the base of this run.
   | `failures` | 1.1 s | 15.6 s | 19.8 s |
   | the ten of `portable-worker-stopping`, longest | 11.5 s | 15.2 s | 16.0 s |
 
+  These times are from before the review of this change, which added the lines
+  about progress and the names in a failure, and lengthened the slow progress in
+  the checks of `portable-worker-stopping` from 4 to 16 seconds.
   The cases under bash passed on a quiet host and were not run under load.
   ShellCheck is not installed on that host, so its case was skipped. Not run on
   macOS.

@@ -1131,6 +1131,17 @@ when an affected leaf cannot supply enough evidence. The model is in
   every copy (`nodes/node-project-copy.ts`): a background clone on the
   target, then bounded, batched file transfer that never replaces a file the
   target already has, so running a failed copy again finishes it.
+  The location can be typed or browsed
+  (`apps/web/src/components/federation/ProjectCopyLocation.tsx`). **Browse**
+  opens the folder picker on the chosen machine at the location's parent,
+  over a connection held only while browsing. The folder picked is the
+  parent: the copy goes into a folder inside it named after the last part of
+  the location shown, unless the picked folder already has that name and is
+  empty. Nothing is copied until the user confirms. Each machine keeps its
+  own location, and a coordinator's suggested one applies only to the machine
+  it named. A machine that already has the project keeps its folder. When a
+  machine cannot be reached for browsing, the dialog says why and a typed
+  path still works.
 - A coordinator stores its approval requests on its own machine. Each client
   listens for `node-action-requests-changed` on its command node and every
   connected leaf, even when their workspaces are closed. It reads each

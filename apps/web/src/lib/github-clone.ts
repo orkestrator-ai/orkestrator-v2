@@ -29,6 +29,16 @@ export function parentDirectory(path: string): string | null {
   return trimmed.slice(0, index);
 }
 
+/** The last component of a host path, or null when it names no folder (`/`, `~`, `..`). */
+export function hostFolderName(path: string): string | null {
+  const name = path
+    .trim()
+    .replace(/[\\/]+$/, "")
+    .split(/[\\/]/)
+    .at(-1);
+  return !name || name === "." || name === ".." || name === "~" ? null : name;
+}
+
 /**
  * The folder most existing projects live in, used to pre-fill where a new
  * clone goes. Ties go to the folder seen first.

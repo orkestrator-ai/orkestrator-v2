@@ -79,6 +79,8 @@ export function HostPathPickerDialog() {
   const navigationPending = useRef(false);
   /** Set when the address is typed into after the current listing started. */
   const addressEdited = useRef(false);
+  /** Outlives the request, which is settled before the closing dialog gives focus back. */
+  const returnFocus = useRef<HTMLElement | undefined>(undefined);
   const addressId = useId();
   const newFolderId = useId();
 
@@ -178,6 +180,10 @@ export function HostPathPickerDialog() {
     void fetchListing(request.defaultPath?.trim() || undefined, false);
   }, [request, client, fetchListing, settle]);
 
+  useLayoutEffect(() => {
+    if (request) returnFocus.current = request.returnFocus;
+  }, [request]);
+
   const navigate = (path: string) => void load(path, showHidden);
 
   const toggleHidden = () => {
@@ -229,6 +235,12 @@ export function HostPathPickerDialog() {
         size="xl"
         className={cn("flex max-h-[80dvh] flex-col", Z_FULLSCREEN_DIALOG)}
         overlayClassName={Z_FULLSCREEN_DIALOG}
+        onCloseAutoFocus={(event) => {
+          const control = returnFocus.current;
+          if (!control?.isConnected) return;
+          event.preventDefault();
+          control.focus();
+        }}
         onEscapeKeyDown={(event) => {
           // Escape backs out of the new-folder form before it closes the picker.
           if (newFolderName === null) return;
@@ -237,7 +249,9 @@ export function HostPathPickerDialog() {
         }}
       >
         <DialogHeader>
-          <DialogTitle>{request?.title ?? `Choose a ${noun}`}</DialogTitle>
+          <DialogTitle className="leading-tight [overflow-wrap:anywhere]">
+            {request?.title ?? `Choose a ${noun}`}
+          </DialogTitle>
           <DialogDescription>
             {machineName
               ? `Browsing files on ${machineName}.`

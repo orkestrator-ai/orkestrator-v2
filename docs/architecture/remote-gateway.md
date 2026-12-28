@@ -1395,7 +1395,9 @@ the machine the connected backend runs on, whether that is local, a remote
 desktop connection, or a browser over the gateway. Listings are capped at
 `MAX_HOST_DIRECTORY_ENTRIES`; hidden entries are omitted unless requested; a
 stale path falls back to its nearest existing ancestor. New path fields should
-call `pickHostPath()`, not add a native dialog.
+call `pickHostPath()`, not add a native dialog. A view that can go away while
+the picker is open passes a `signal`, which cancels its own request
+only, and can name the control focus returns to (`returnFocus`).
 
 The picker's **New folder** button creates one folder inside the folder being
 browsed with the `create_host_directory` command, then opens it. The name must

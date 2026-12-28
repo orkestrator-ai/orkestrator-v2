@@ -2,6 +2,7 @@ import type { NodeView } from "@orkestrator/protocol/command-nodes";
 import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
 import { requestWorkerGitHubSettings } from "@/lib/settings-navigation";
 import { ProjectCopyGitHub, needsGitHubAccess } from "./ProjectCopyGitHub";
+import { ProjectCopyLocation } from "./ProjectCopyLocation";
 import { usePortalNode } from "./FederationProvider";
 import { toast } from "sonner";
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
@@ -94,8 +95,10 @@ function ProjectCopyDialogBody({
   /** A failed copy's retry waiting for the worker's GitHub access to sync. */
   const [retryWait, setRetryWait] = useState<NodeView | null>(null);
   const [declined, setDeclined] = useState(false);
-  const [location, setLocation] = useState(request.location ?? "");
-  const locationEdited = useRef(Boolean(request.location));
+  /** The location typed, browsed or suggested for each machine; others use their default. */
+  const [locations, setLocations] = useState<Record<string, string>>(() =>
+    request.location && request.targetNodeId ? { [request.targetNodeId]: request.location } : {},
+  );
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [remember, setRemember] = useState(true);
   const [filter, setFilter] = useState("");
@@ -146,11 +149,10 @@ function ProjectCopyDialogBody({
   }, [request.source, request.paths, request.targetNodeId]);
 
   const target = options?.targets.find((entry) => entry.nodeId === targetId) ?? null;
-
-  useEffect(() => {
-    if (!target || locationEdited.current) return;
-    setLocation(target.defaultLocation ?? "");
-  }, [target]);
+  const location =
+    (target && !target.hasProject ? locations[target.nodeId] : undefined) ??
+    target?.defaultLocation ??
+    "";
 
   // Follow the copy's progress once it has started.
   const refreshRecord = useCallback(() => {
@@ -504,25 +506,17 @@ function ProjectCopyDialogBody({
             </section>
 
             {target ? (
-              <section className="space-y-2">
-                <Label htmlFor="project-copy-location" className="text-sm font-medium">
-                  Location on {target.nodeName}
-                </Label>
-                <Input
-                  id="project-copy-location"
-                  value={target.hasProject ? (target.defaultLocation ?? "") : location}
-                  disabled={target.hasProject || busy}
-                  onChange={(event) => {
-                    locationEdited.current = true;
-                    setLocation(event.target.value);
-                  }}
-                  spellCheck={false}
-                  className="font-mono"
-                  placeholder="/path/on/that/machine"
-                  aria-invalid={locationError ? true : undefined}
-                />
-                {locationError ? <p className="text-xs text-failure">{locationError}</p> : null}
-              </section>
+              <ProjectCopyLocation
+                key={target.nodeId}
+                target={target}
+                projectName={options.source.projectName}
+                value={location}
+                invalid={locationError}
+                disabled={busy}
+                onChange={(value) =>
+                  setLocations((current) => ({ ...current, [target.nodeId]: value }))
+                }
+              />
             ) : null}
 
             <section className="space-y-2">

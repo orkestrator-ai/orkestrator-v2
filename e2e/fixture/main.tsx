@@ -33,6 +33,7 @@ import { HtmlPreviewFixture } from "./HtmlPreviewFixture";
 import { SuborkGroupFixture } from "./SuborkGroupFixture";
 import { HoverWashesFixture, installHoverWashesFixture } from "./HoverWashesFixture";
 import { ProjectHomeMessageApprovalFixture } from "./ProjectHomeMessageApprovalFixture";
+import { ProjectCopyFixture } from "./ProjectCopyFixture";
 import { WorkerQuestionApprovalFixture } from "./WorkerQuestionApprovalFixture";
 import {
   installNodeActionRequestsFixture,
@@ -2318,6 +2319,7 @@ function fixtureForPath() {
     );
   }
   if (window.location.pathname === "/coordinator-pane-tree") return <CoordinatorPaneTreeFixture />;
+  if (window.location.pathname === "/project-copy") return <ProjectCopyFixture />;
   if (window.location.pathname === "/add-project") return <AddProjectDialogFixture />;
   if (window.location.pathname === "/provider-failure") {
     return (

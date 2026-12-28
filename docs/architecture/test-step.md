@@ -276,7 +276,7 @@ runs nothing of the project and needs no Rust or Python installed.
 
 | Change | Tests found |
 | --- | --- |
-| JavaScript or TypeScript file | Tests that are changed, import it or name its path. A test that does both counts as naming it, so no limit cuts it |
+| JavaScript or TypeScript file | Tests that are changed, import it or name its path. A test that does both counts as naming it, so no limit cuts it. When the change deletes the file, those that still import it by a relative path are found |
 | Rust file (`rust-tracing.ts`) | The tests of its Cargo package, as one `cargo test -p <package>`, and a changed integration test by file. Packages that only depend on it are named as not covered. Packages are told apart by folder, since two projects may use one name |
 | Python module (`python-tracing.ts`) | Changed test files and those that import it, also when the change deletes it, run with the project's own framework: pytest, or unittest when nothing points to pytest |
 | Any file in a folder a test searches (`source-search.ts`) | That test. It lists the folder's files and imports none of them. The folder may be found from the test's own place or be named in the listing call, as in `readdirSync("src")` |
@@ -295,10 +295,15 @@ that gets to `server.ts` through a test helper is two files away.
 - **Direct tests come first.** Nearby tests only fill the places that the tests
   importing or naming a changed file leave free, and never replace one. The
   [limits](#how-long-the-list-gets) hold for them as well.
+- **A test that runs anyway takes no place.** That is one a step, the ticket or a
+  project rule asks for, a direct test of another changed file, or a nearby test
+  another changed file added. The next nearest gets the place, and the result
+  does not name the test as left out.
 - **JavaScript, TypeScript and Python** follow the rule. Rust needs none: a
   changed file runs every test of its Cargo package. Shared files (manifests,
-  lock files, test setup) have their own rows above and add no nearby tests:
-  they concern the packages that use what changed, not the files beside them. A
+  lock files, test setup and other settings) have their own rows above and add no
+  nearby tests, also when a file beside them imports them: they concern the
+  packages that use what changed, not the files beside them. A
   changed entry point adds only direct tests of the file behind it, because that
   file itself did not change.
 - **Browser tests are left out.** Their imports do not show what they drive.
@@ -308,7 +313,8 @@ that gets to `server.ts` through a test helper is two files away.
 - **The result says so.** "Where the tests came from" counts those "reaching a
   changed file through one other file in its folder", each entry names the
   changed file and the file between, and "not covered" counts the ones a limit
-  left out and names the first three.
+  left out and names the first three. One that is also past the limit for direct
+  tests is counted there only.
 
 What the rule can still miss, all left to a full run:
 
@@ -318,7 +324,9 @@ What the rule can still miss, all left to a full run:
   there the rule adds next to nothing;
 - a nearby test past a limit, above all for a changed file with 25 direct tests;
 - a use that imports do not show, such as a program the test starts or a module
-  loaded by a computed name.
+  loaded by a computed name;
+- a deleted JavaScript or TypeScript file that is imported through a path alias
+  or a package name, because only a relative path still says which file it was.
 
 A test for such a case belongs on the list an agent hands over, or in a `tests`
 [rule](#project-rules) of the project.
@@ -398,7 +406,8 @@ nearest go first. Where a limit leaves tests out, the result says how many
 were left to a full run. Orkestrator's own finds stop where the list holds 1,500
 test files. Those asked for by name, also as a folder, and those with a result
 stay up to 6,000 (`CHANGE_TEST_LIMITS`); what is past that did not run and is a
-[gap](#test-gaps).
+[gap](#test-gaps). A test a project rule asks for counts as asked for, also when
+Orkestrator found it as well.
 
 Each list records how its tests came onto it (`notes`, "Where the tests came
 from") and what it does not cover (`notCovered`): browser tests, files whose
@@ -452,6 +461,8 @@ Nearby tests were measured on 2026-12-28 with the 20 commits merged before them
 added up: the average per file of a full CI run, taken apart for the backend and
 the other packages and for files that wait for a quiet machine. It is an
 estimate, not a run of these lists, and `test:files` runs four files at once.
+The code review of this change then altered which tests take a place, left
+shared files out and followed deleted ones, and the counts were not taken again:
 
 | Pull request | Changed files | Test files before | Test files now | Left out by a limit | Time before | Time now |
 | --- | --- | --- | --- | --- | --- | --- |

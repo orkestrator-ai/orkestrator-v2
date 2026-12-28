@@ -9,7 +9,8 @@
  *
  * Places a changed file's direct tests leave free go to nearby tests, which
  * reach it through one other file in its folder. They never replace a direct
- * test, and one limit holds for all of them together.
+ * test, and one limit holds for all of them together. A test that runs anyway
+ * takes none of these places.
  */
 import type { ChangeTestScan, DirectTestReason, NearbyUse, TestUse } from "./scanner.js";
 
@@ -73,15 +74,34 @@ function reasonFor(use: TestUse): string {
 const SHARED: readonly DirectTestReason[] = ["dependency", "setup"];
 const LIMITED: readonly DirectTestReason[] = ["imports", "script", ...SHARED];
 
+/** The test files on the list before Orkestrator adds what it finds. */
+export interface ListedTests {
+  /** Asked for by the ticket, a step or a rule of the project, so they run whatever is found. */
+  requested: ReadonlySet<string>;
+  /** Added by Orkestrator in an earlier check, so they compete for the same places again. */
+  found: ReadonlySet<string>;
+}
+
+const NONE_LISTED: ListedTests = { requested: new Set(), found: new Set() };
+
+const byName = (one: string, other: string): number => (one < other ? -1 : one > other ? 1 : 0);
+
 /**
- * The nearby tests that get a place, beside the ones chosen already. Each
- * changed file's nearest go first, so one file does not take every place.
+ * The nearby tests that get a place, beside the ones that run already. Those
+ * take none. The changed files take turns, each with its nearest that is not
+ * on the list yet, so one file does not take every place.
  */
 function selectNearby(
   scan: Pick<ChangeTestScan, "direct" | "nearby">,
-  chosen: ReadonlyMap<string, unknown>,
+  runs: (file: string) => boolean,
   canRun: (file: string) => boolean,
-): { tests: NearbyUse[]; left: string[] } {
+): {
+  added: Map<string, NearbyUse>;
+  /** Those that cannot run here take no place. The list says why each does not run. */
+  blocked: Map<string, NearbyUse>;
+  /** Those without a place. */
+  rest: string[];
+} {
   const direct = new Map<string, Set<string>>();
   for (const { file, via, reason, uses } of scan.direct) {
     for (const use of uses ?? [{ group: via, via, reason }]) {
@@ -90,47 +110,41 @@ function selectNearby(
     }
   }
   const byChange = new Map<string, NearbyUse[]>();
-  /** Those that cannot run here take no place. The list says why each does not run. */
   const blocked = new Map<string, NearbyUse>();
   for (const use of scan.nearby ?? []) {
+    if (runs(use.file)) continue;
     if (!canRun(use.file)) {
-      if (!chosen.has(use.file)) blocked.set(use.file, use);
+      blocked.set(use.file, use);
       continue;
     }
     const known = byChange.get(use.via);
     if (known) known.push(use);
     else byChange.set(use.via, [use]);
   }
-  const byName = (one: string, other: string): number => (one < other ? -1 : one > other ? 1 : 0);
-  const candidates = [...byChange].flatMap(([via, uses]) =>
-    uses
-      .sort((one, other) => one.distance - other.distance || byName(one.file, other.file))
-      .slice(0, Math.max(0, NEAREST_TESTS - (direct.get(via)?.size ?? 0)))
-      .map((use, place) => ({ use, place })),
-  );
-  candidates.sort(
-    (one, other) =>
-      one.place - other.place ||
-      one.use.distance - other.use.distance ||
-      byName(one.use.file, other.use.file),
-  );
+  const nearest = (one: NearbyUse, other: NearbyUse): number =>
+    one.distance - other.distance || byName(one.file, other.file);
+  const changes = [...byChange].map(([via, uses]) => ({
+    uses: uses.sort(nearest),
+    free: NEAREST_TESTS - (direct.get(via)?.size ?? 0),
+  }));
   const added = new Map<string, NearbyUse>();
-  for (const { use } of candidates) {
-    if (added.size >= NEARBY_TESTS) break;
-    if (!chosen.has(use.file) && !added.has(use.file)) added.set(use.file, use);
+  while (added.size < NEARBY_TESTS) {
+    const turn = changes
+      .flatMap((change) => {
+        const use = change.free > 0 && change.uses.find(({ file }) => !added.has(file));
+        return use ? [{ change, use }] : [];
+      })
+      .sort((one, other) => nearest(one.use, other.use));
+    if (turn.length === 0) break;
+    for (const { change, use } of turn) {
+      // Another changed file may have added the same test in this turn.
+      if (added.size >= NEARBY_TESTS || added.has(use.file)) continue;
+      added.set(use.file, use);
+      change.free -= 1;
+    }
   }
-  const rest = [
-    ...new Set([...byChange.values()].flatMap((uses) => uses.map(({ file }) => file))),
-  ].filter((file) => !chosen.has(file) && !added.has(file));
-  return {
-    tests: [...added.values(), ...blocked.values()],
-    left:
-      rest.length > 0
-        ? [
-            `${count(rest.length, "more test file")} ${rest.length === 1 ? "reaches" : "reach"} a changed file through one other file in its folder: ${names(rest.sort(byName))}. ${rest.length === 1 ? "It is" : "They are"} left to a full run, because such tests only fill the ${NEAREST_TESTS} places of a changed file that its direct tests leave free, and at most ${NEARBY_TESTS} are added in all.`,
-          ]
-        : [],
-  };
+  const files = new Set(changes.flatMap(({ uses }) => uses.map(({ file }) => file)));
+  return { added, blocked, rest: [...files].filter((file) => !added.has(file)).sort(byName) };
 }
 
 export function selectTests(
@@ -139,6 +153,7 @@ export function selectTests(
   ruled: ReadonlySet<string> = new Set(),
   /** Whether a test can run on its own here. One that cannot stands for no other. */
   canRun: (file: string) => boolean = () => true,
+  listed: ListedTests = NONE_LISTED,
 ): Selection {
   // By reason as well: a test that names a changed file always runs, and one
   // that imports it competes with the others that do.
@@ -205,13 +220,24 @@ export function selectTests(
     for (const { file, use } of entries.slice(0, limit)) choose(file, use);
   }
 
+  const nearby = selectNearby(
+    scan,
+    (file) => chosen.has(file) || listed.requested.has(file),
+    canRun,
+  );
+  // Whatever brings a test onto the list, it is not left out.
+  const isLeft = (file: string): boolean =>
+    !chosen.has(file) &&
+    !nearby.added.has(file) &&
+    !listed.requested.has(file) &&
+    !listed.found.has(file);
   const left: string[] = [];
   const over = limited
     .map(({ entries, reason }) => ({
       reason,
       via: entries[0]!.use.via,
       all: entries.length,
-      left: entries.filter(({ file }) => !chosen.has(file)).length,
+      left: entries.filter(({ file }) => isLeft(file)).length,
     }))
     .filter((group) => group.left > 0)
     .sort((one, other) => other.left - one.left);
@@ -244,8 +270,18 @@ export function selectTests(
       `No test of ${names(without.map(({ name }) => (name === "." ? "the root package" : name)))} can run on its own here, so none stands for the change to ${names([...new Set(without.map(({ via }) => via))])}.`,
     );
   }
-  const nearby = selectNearby(scan, chosen, canRun);
-  left.push(...nearby.left);
+  // The sentences above count these already. The one about setup names no sample.
+  const counted = new Set(
+    limited
+      .filter(({ reason }) => reason !== "setup")
+      .flatMap(({ entries }) => entries.map(({ file }) => file)),
+  );
+  const rest = nearby.rest.filter((file) => isLeft(file) && !counted.has(file));
+  if (rest.length > 0) {
+    left.push(
+      `${count(rest.length, "more test file")} ${rest.length === 1 ? "reaches" : "reach"} a changed file through one other file in its folder: ${names(rest)}. ${rest.length === 1 ? "It is" : "They are"} left to a full run, because such tests only fill the ${NEAREST_TESTS} places of a changed file that its direct tests leave free, and at most ${NEARBY_TESTS} are added in all.`,
+    );
+  }
   const direct = [...chosen]
     .map(([file, use]) => ({
       file,
@@ -258,12 +294,14 @@ export function selectTests(
     // Direct tests first: a list that is still too long loses its end.
     tests: [
       ...direct,
-      ...nearby.tests.map(({ file, via, through, distance }) => ({
-        file,
-        reason: `Reaches ${via} through ${through}.`,
-        why: "nearby" as const,
-        distance,
-      })),
+      ...[...nearby.added.values(), ...nearby.blocked.values()].map(
+        ({ file, via, through, distance }) => ({
+          file,
+          reason: `Reaches ${via} through ${through}.`,
+          why: "nearby" as const,
+          distance,
+        }),
+      ),
     ],
     left,
   };

@@ -219,11 +219,11 @@ export function scanChangeTests(
       ] as const;
     }),
   );
-  const tracer = importTracer(root, req, outOfTime);
-  const { isHelperFile, isRepositoryFile } = tracer;
   const removed = [changedFiles, ...laterChanges.values()].flatMap((changes) =>
     (changes ?? []).filter(({ deleted }) => deleted).map((change) => change.path),
   );
+  const tracer = importTracer(root, req, outOfTime, removed);
+  const { isHelperFile, isRepositoryFile } = tracer;
   const python = pythonTracer(root, req, tracer, removed);
   const rust = rustTracer(req, tracer);
   const settings = settingsReader(req, tracer, python, rust);
@@ -685,8 +685,8 @@ export function scanChangeTests(
     const found: NearbyUse[] = [];
     const folders = new Map<string, Set<string>>();
     for (const file of changedSet) {
-      // A changed test runs itself.
-      if (isTestFile(file)) continue;
+      // A changed test runs itself, and what a shared file changes decides its tests.
+      if (isTestFile(file) || settings.isSettings(file)) continue;
       const folder = path.posix.dirname(file);
       folders.set(folder, (folders.get(folder) ?? new Set<string>()).add(file));
     }

@@ -1,6 +1,10 @@
 /** Tests that reach a change through one other file in its folder, from the scan to the result. */
 import { afterAll, describe, expect, test } from "bun:test";
-import { newChangeTestState, type SubmittedTestList } from "@orkestrator/protocol/change-tests";
+import {
+  CHANGE_TEST_LIMITS,
+  newChangeTestState,
+  type SubmittedTestList,
+} from "@orkestrator/protocol/change-tests";
 import { checkTestList } from "./checker.js";
 import { commit, found, git, removeRepositories, repositoryOf, scan } from "./scan-test-support.js";
 import { isChangeTestScan } from "./scan-service.js";
@@ -107,6 +111,36 @@ describe("the scan for tests one file away", () => {
     expect(nearby(scan(root)).join()).not.toContain("typed");
   });
 
+  test("follows an import of a deleted file, whatever way it is spelled", () => {
+    const { root } = shop({
+      "shop/ledger.ts": "export const ledger = 1;\n",
+      "shop/books.ts": importing("./ledger.js"),
+      "shop/books.test.ts": importing("./books"),
+    });
+    git(root, "rm", "-q", "shop/rate-guard.ts", "shop/ledger.ts");
+    commit(root, {});
+    const result = scan(root);
+    expect(found(result)).toEqual(["shop/rate-guard.test.ts: imports shop/rate-guard.ts"]);
+    expect(nearby(result)).toEqual([
+      "shop/books.test.ts: shop/ledger.ts < shop/books.ts",
+      "shop/reads.test.ts: shop/rate-guard.ts < shop/server.ts",
+    ]);
+  });
+
+  test("a shared file adds none, also when a file beside it imports it", () => {
+    const { root } = repositoryOf({
+      "kit/package.json": JSON.stringify({ name: "kit", version: "1.0.0" }),
+      "kit/kit.config.ts": "export const size = 1;\n",
+      "kit/version.ts": importing("./package.json", "./kit.config"),
+      "kit/version.test.ts": importing("./version"),
+    });
+    commit(root, {
+      "kit/package.json": JSON.stringify({ name: "kit", version: "1.0.1" }),
+      "kit/kit.config.ts": "export const size = 2;\n",
+    });
+    expect(scan(root).nearby).toBeUndefined();
+  });
+
   test("follows Python imports the same way, also to a deleted module", () => {
     const { root } = repositoryOf({
       "depot/pyproject.toml": '[project]\nname = "depot"\nversion = "1"\n',
@@ -204,6 +238,61 @@ describe("the places nearby tests get", () => {
     expect(left.join()).toContain("150 more test files reach");
   });
 
+  test("a test beside several changed files takes one of the places in all", () => {
+    // Each test is near two of the ten changed files.
+    const { tests, left } = selectTests({
+      direct: [],
+      nearby: many(10, (file) =>
+        many(20, (index) =>
+          near(`src/p${Math.floor(file / 2)}-${padded(index)}.test.ts`, `src/f${file}.ts`),
+        ),
+      ).flat(),
+    });
+    expect(new Set(tests.map(({ file }) => file)).size).toBe(50);
+    expect(tests).toHaveLength(50);
+    expect(left.join()).toContain("50 more test files reach");
+  });
+
+  test("direct tests of another changed file take no free place", () => {
+    const { tests, left } = selectTests({
+      direct: [
+        direct("src/core.test.ts"),
+        ...many(24, (index) => direct(`src/d${padded(index)}.test.ts`, "src/other.ts")),
+      ],
+      nearby: [
+        ...many(24, (index) => near(`src/d${padded(index)}.test.ts`)),
+        near("src/further.test.ts", "src/core.ts", 5),
+      ],
+    });
+    expect(added(tests).map(({ file }) => file)).toEqual(["src/further.test.ts"]);
+    expect(left).toEqual([]);
+  });
+
+  test("a direct test past the limit that runs as a nearby one is not left out", () => {
+    const { tests, left } = selectTests({
+      direct: many(26, (index) => direct(`src/d${padded(index)}.test.ts`, "src/a.ts")),
+      nearby: [near("src/d025.test.ts", "src/b.ts")],
+    });
+    expect(tests).toHaveLength(26);
+    expect(added(tests).map(({ file }) => file)).toEqual(["src/d025.test.ts"]);
+    expect(left).toEqual([]);
+  });
+
+  test("a direct test past the limit is counted once when no nearby place is free", () => {
+    const { tests, left } = selectTests({
+      direct: [
+        ...many(20, (index) => direct(`src/c${padded(index)}.test.ts`)),
+        ...many(40, (index) => direct(`src/u${padded(index)}.test.ts`, "src/util.ts")),
+      ],
+      nearby: many(40, (index) => near(`src/u${padded(index)}.test.ts`)),
+    });
+    // 25 as direct tests of the one, and 5 in the places the other has free.
+    expect(tests.filter(({ file }) => file.startsWith("src/u"))).toHaveLength(30);
+    expect(left).toEqual([
+      "src/util.ts is used by 40 test files. The nearest 30 run, and 10 are left to a full run.",
+    ]);
+  });
+
   test("a test that runs anyway is not counted as added or as left out", () => {
     const { tests, left } = selectTests({
       direct: [direct("src/a.test.ts", "src/other.ts")],
@@ -216,19 +305,31 @@ describe("the places nearby tests get", () => {
     expect(left).toEqual([]);
   });
 
-  const reported = (
+  const checked = (
     overrides: Partial<ChangeTestScan>,
     submitted: Partial<SubmittedTestList> = {},
+    /** Test files Build lists beside `src/app.test.ts`. */
+    asked: string[] = [],
   ) => {
     const base = scanOf(overrides);
     const files = [
-      ...new Set(["src/app.test.ts", ...(base.nearby ?? []).map(({ file }) => file)]),
+      ...new Set([
+        "src/app.test.ts",
+        ...[...base.direct, ...(base.nearby ?? [])].map(({ file }) => file),
+      ]),
     ].map((file) => ({ file, package: ".", runner: "bun" as const }));
-    return checkTestList({
-      state: handed(list(["src/app.test.ts"], submitted), "build", newChangeTestState("required")),
-      scan: { ...base, files },
-    }).state;
+    const complete = { ...base, files };
+    const { state } = checkTestList({
+      state: handed(
+        list(["src/app.test.ts", ...asked], submitted),
+        "build",
+        newChangeTestState("required"),
+      ),
+      scan: complete,
+    });
+    return { state, scan: complete };
   };
+  const reported = (...args: Parameters<typeof checked>) => checked(...args).state;
 
   test("the result says how many were added and names what was left out", () => {
     const state = reported({
@@ -244,6 +345,95 @@ describe("the places nearby tests get", () => {
     expect(state.notCovered.join()).toContain(
       "5 more test files reach a changed file through one other file in its folder: src/n025.test.ts, src/n026.test.ts, src/n027.test.ts and 2 more.",
     );
+  });
+
+  test("one that Build lists takes no place and is not named as left out", () => {
+    const past = reported(
+      { nearby: many(30, (index) => near(`src/n${padded(index)}.test.ts`)) },
+      {},
+      ["src/n027.test.ts"],
+    );
+    expect(entry(past, "src/n027.test.ts").addedBy).toBe("build");
+    expect(past.notCovered.join()).toContain(
+      "4 more test files reach a changed file through one other file in its folder: src/n025.test.ts, src/n026.test.ts, src/n028.test.ts and 1 more.",
+    );
+
+    const asked = many(5, (index) => `src/f0-${padded(index)}.test.ts`);
+    const within = reported(
+      {
+        nearby: many(3, (file) =>
+          many(25, (index) => near(`src/f${file}-${padded(index)}.test.ts`, `src/f${file}.ts`)),
+        ).flat(),
+      },
+      {},
+      asked,
+    );
+    expect(targets(within)).toHaveLength(1 + asked.length + NEARBY_TESTS);
+    expect(within.notes[0]).toContain("6 named by Build, 50 reaching a changed file");
+    expect(within.notCovered.join()).toContain("20 more test files reach");
+  });
+
+  test("one that Build lists is not left out when direct tests take every place", () => {
+    const state = reported({
+      direct: many(NEAREST_TESTS, (index) => direct(`src/d${index}.test.ts`)),
+      nearby: [near("src/app.test.ts")],
+    });
+    expect(entry(state, "src/app.test.ts").status).toBe("pending");
+    expect(state.notCovered.join()).not.toContain("one other file");
+  });
+
+  test("a later check adds no further ones", () => {
+    const { state, scan: same } = checked({
+      nearby: many(3, (file) =>
+        many(25, (index) => near(`src/f${file}-${padded(index)}.test.ts`, `src/f${file}.ts`)),
+      ).flat(),
+    });
+    expect(targets(state)).toHaveLength(1 + NEARBY_TESTS);
+    const again = checkTestList({ state, scan: same }).state;
+    expect(targets(again)).toEqual(targets(state));
+    expect(again.notCovered.join()).toContain("25 more test files reach");
+  });
+
+  test("one that a project rule asks for is the rule's, and a long list keeps it", () => {
+    const rules = JSON.stringify({
+      tests: [{ when: ["src/other.ts"], files: ["src/ruled.test.ts"], reason: "It checks both" }],
+    });
+    const state = reported({
+      changedFiles: ["src/core.ts", "src/other.ts"].map((path) => ({ path, deleted: false })),
+      // Tests that name a changed file have no limit of their own.
+      direct: many(CHANGE_TEST_LIMITS.items, (index) =>
+        direct(`src/d${padded(index)}.test.ts`, "src/other.ts", "names-path"),
+      ),
+      nearby: [
+        near("src/ruled.test.ts"),
+        ...many(NEAREST_TESTS, (index) => near(`src/n${padded(index)}.test.ts`, "src/core.ts", 5)),
+      ],
+      config: { rules, scheduler: null },
+    });
+    expect(entry(state, "src/ruled.test.ts")).toMatchObject({
+      addedBy: "project-rule",
+      reason: "It checks both (src/other.ts)",
+      status: "pending",
+    });
+    // It takes no nearby place either: all 25 others were found before the list was cut.
+    expect(state.notCovered.join()).not.toContain("one other file");
+  });
+
+  test("a direct test that a project rule asks for is kept as well", () => {
+    const rules = JSON.stringify({
+      tests: [{ when: ["src/other.ts"], files: ["src/z.test.ts"], reason: "It checks it" }],
+    });
+    const state = reported({
+      changedFiles: [{ path: "src/other.ts", deleted: false }],
+      direct: [
+        ...many(CHANGE_TEST_LIMITS.items, (index) =>
+          direct(`src/d${padded(index)}.test.ts`, "src/other.ts", "names-path"),
+        ),
+        direct("src/z.test.ts", "src/other.ts", "names-path"),
+      ],
+      config: { rules, scheduler: null },
+    });
+    expect(entry(state, "src/z.test.ts").addedBy).toBe("project-rule");
   });
 
   test("one that cannot run here takes no place, and the result says why it does not run", () => {

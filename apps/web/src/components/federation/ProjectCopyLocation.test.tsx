@@ -68,8 +68,15 @@ const OPTIONS: ProjectCopyOptions = {
   limits: { files: 100, bytes: 1_000 },
 };
 
-/** A machine whose folders are `paths`; a name with an extension is a file. */
-function machine(nodeId: BackendId, paths: string[]): FakeNodeClient {
+/**
+ * A machine whose folders are `paths`; a name with an extension is a file.
+ * `emptyDirectory` replaces what it says about whether a listed folder is empty.
+ */
+function machine(
+  nodeId: BackendId,
+  paths: string[],
+  { emptyDirectory }: { emptyDirectory?: false | "unsupported" } = {},
+): FakeNodeClient {
   const all = new Set(["/", ...paths]);
   const isFile = (path: string) => /\/[^/]*\.[^/]*$/.test(path);
   const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
@@ -86,6 +93,13 @@ function machine(nodeId: BackendId, paths: string[]): FakeNodeClient {
           home: "/",
           roots: ["/"],
           truncated: false,
+          ...(emptyDirectory === "unsupported"
+            ? {}
+            : {
+                emptyDirectory:
+                  emptyDirectory ??
+                  !Array.from(all).some((entry) => entry !== "/" && parentOf(entry) === path),
+              }),
           entries: Array.from(all)
             .filter((entry) => entry !== "/" && parentOf(entry) === path)
             .filter((entry) => args.showHidden || !entry.includes("/."))
@@ -254,10 +268,25 @@ test.each([
     extra: ["/srv/projects/meadow/.env"],
     location: "/srv/projects/meadow/meadow",
   },
+  {
+    // A broken link, or a folder that is itself a link: nothing is listed.
+    holds: "something the listing leaves out",
+    extra: [],
+    emptyDirectory: false as const,
+    location: "/srv/projects/meadow/meadow",
+  },
+  {
+    holds: "nothing an older machine can vouch for",
+    extra: [],
+    emptyDirectory: "unsupported" as const,
+    location: "/srv/projects/meadow/meadow",
+  },
 ])(
   "a chosen folder that already has the name and holds $holds becomes $location",
-  async ({ extra, location }) => {
-    clients[ATTIC] = machine(ATTIC, ["/srv", "/srv/projects", "/srv/projects/meadow", ...extra]);
+  async ({ extra, emptyDirectory, location }) => {
+    clients[ATTIC] = machine(ATTIC, ["/srv", "/srv/projects", "/srv/projects/meadow", ...extra], {
+      emptyDirectory,
+    });
     await open();
     browse("Attic");
     await listed("/srv/projects");
@@ -365,7 +394,7 @@ test("a connection that closes while browsing is reported, not taken for a cance
   await released(ATTIC);
 });
 
-test.each(["another machine", "a typed path", "closing the dialog"])(
+test.each(["another machine", "a typed path", "starting the copy", "closing the dialog"])(
   "%s ends a browse that is still connecting",
   async (interruption) => {
     const connection = Promise.withResolvers<void>();
@@ -378,7 +407,10 @@ test.each(["another machine", "a typed path", "closing the dialog"])(
     expect(inTreeScopeHolds(ATTIC, windowScope)).toBe(1);
     if (interruption === "another machine") pickMachine("Studio");
     else if (interruption === "a typed path") type("Attic", "/srv/typed");
-    else act(() => useProjectCopyStore.getState().close());
+    else if (interruption === "starting the copy") {
+      // No folder has been picked yet, so the location shown can be copied to.
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    } else act(() => useProjectCopyStore.getState().close());
     await released(ATTIC);
     await act(async () => {
       connection.resolve();
@@ -391,6 +423,79 @@ test.each(["another machine", "a typed path", "closing the dialog"])(
     if (interruption === "another machine") {
       expect(field("Studio").value).toBe("/home/sample/code/meadow");
     }
+    expect(sent.map(({ args }) => args.target)).toEqual(
+      interruption === "starting the copy"
+        ? [{ nodeId: ATTIC, location: "/srv/projects/meadow" }]
+        : [],
+    );
+  },
+);
+
+/** Picks Attic's `/srv/projects/meadow` and holds the check of whether it is empty. */
+async function pickUnresolved() {
+  clients[ATTIC] = machine(ATTIC, ["/srv", "/srv/projects", "/srv/projects/meadow"]);
+  browse("Attic");
+  await listed("/srv");
+  fireEvent.click(screen.getByRole("button", { name: "projects" }));
+  await listed("/srv/projects");
+  fireEvent.click(screen.getByRole("button", { name: "meadow" }));
+  await listed("/srv/projects/meadow");
+  const answer = Promise.withResolvers<unknown>();
+  clients[ATTIC]!.respond("list_host_directory", () => answer.promise);
+  select();
+  await waitFor(() => expect(picker()).toBeNull());
+  return answer;
+}
+
+test.each([
+  { action: "Copy", actionRequestId: undefined },
+  { action: "Approve and copy", actionRequestId: "req-1" },
+])(
+  "$action waits for the location of a folder just picked",
+  async ({ action, actionRequestId }) => {
+    await open({ ...(actionRequestId ? { actionRequestId } : {}), location: "/srv/old/meadow" });
+    const answer = await pickUnresolved();
+    const copy = () => screen.getByRole("button", { name: action });
+    await waitFor(() => expect(copy()).toHaveProperty("disabled", true));
+    expect(field("Attic").value).toBe("/srv/old/meadow");
+    fireEvent.click(copy());
+    expect(sent).toEqual([]);
+
+    await act(async () => {
+      answer.resolve({ path: "/srv/projects/meadow", entries: [], emptyDirectory: true });
+      await answer.promise;
+    });
+    await waitFor(() => expect(copy()).toHaveProperty("disabled", false));
+    expect(field("Attic").value).toBe("/srv/projects/meadow");
+    fireEvent.click(copy());
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.args).toMatchObject(
+      actionRequestId
+        ? { approval: { location: "/srv/projects/meadow" } }
+        : { target: { location: "/srv/projects/meadow" } },
+    );
+  },
+);
+
+test.each(["typing a path", "another machine", "a failed check"])(
+  "%s ends the wait for a picked folder, and the copy can start",
+  async (ending) => {
+    await open({ location: "/srv/old/meadow" });
+    const answer = await pickUnresolved();
+    const copy = () => screen.getByRole("button", { name: "Copy" });
+    await waitFor(() => expect(copy()).toHaveProperty("disabled", true));
+    if (ending === "typing a path") type("Attic", "/srv/typed");
+    else if (ending === "another machine") pickMachine("Studio");
+    else {
+      await act(async () => {
+        answer.reject(new Error("The machine did not answer."));
+        await answer.promise.catch(() => undefined);
+      });
+      expect((await screen.findByRole("alert")).textContent).toContain("did not answer");
+      expect(field("Attic").value).toBe("/srv/old/meadow");
+    }
+    await waitFor(() => expect(copy()).toHaveProperty("disabled", false));
+    await released(ATTIC);
   },
 );
 
@@ -409,7 +514,7 @@ test("an answer that arrives after another machine was picked changes neither lo
   pickMachine("Studio");
   await released(ATTIC);
   await act(async () => {
-    answer.resolve({ path: "/srv/projects/meadow", entries: [{}] });
+    answer.resolve({ path: "/srv/projects/meadow", entries: [{}], emptyDirectory: false });
     await answer.promise;
   });
   expect(field("Studio").value).toBe("/home/sample/code/meadow");
@@ -464,11 +569,15 @@ test("approving a coordinator's request copies to the location browsed instead o
   });
 });
 
-test("a location that names no folder falls back to the default folder and name", async () => {
-  await open();
-  type("Attic", "/");
-  browse("Attic");
-  await listed("/srv/projects");
-  select();
-  await waitFor(() => expect(field("Attic").value).toBe("/srv/projects/meadow"));
-});
+test.each(["/", "C:/", "C:\\"])(
+  "the location %s names no folder and falls back to the default folder and name",
+  async (location) => {
+    await open();
+    type("Attic", location);
+    browse("Attic");
+    await listed("/srv/projects");
+    expect(picker()?.title).toContain("a new folder, “meadow”,");
+    select();
+    await waitFor(() => expect(field("Attic").value).toBe("/srv/projects/meadow"));
+  },
+);

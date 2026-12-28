@@ -130,6 +130,11 @@ export const HostDirectoryListingSchema = Schema.Struct({
   entries: mutableArray(HostDirectoryEntrySchema),
   /** True when the directory held more than the listing cap of visible entries. */
   truncated: Schema.Boolean,
+  /**
+   * Whether `path` is itself a directory, not a link to one, that holds nothing
+   * at all: entries this listing leaves out count. Absent from older backends.
+   */
+  emptyDirectory: Schema.optionalKey(Schema.Boolean),
 });
 export type HostDirectoryListing = typeof HostDirectoryListingSchema.Type;
 

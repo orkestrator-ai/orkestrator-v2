@@ -29,13 +29,11 @@ export function parentDirectory(path: string): string | null {
   return trimmed.slice(0, index);
 }
 
-/** The last component of a host path, or null when it names no folder (`/`, `~`, `..`). */
+/** The last component of a host path, or null when it names no folder (`/`, `C:\`, `~`, `..`). */
 export function hostFolderName(path: string): string | null {
-  const name = path
-    .trim()
-    .replace(/[\\/]+$/, "")
-    .split(/[\\/]/)
-    .at(-1);
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
+  if (/^[A-Za-z]:$/.test(trimmed)) return null;
+  const name = trimmed.split(/[\\/]/).at(-1);
   return !name || name === "." || name === ".." || name === "~" ? null : name;
 }
 

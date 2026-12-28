@@ -7,6 +7,17 @@ async function expectReachable(page: Page, dialog: Locator, control: Locator) {
   expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
 }
 
+/** Moves focus to `control` with Tab alone, so one left out of the tab order fails. */
+async function tabTo(page: Page, control: Locator) {
+  await expect(control).toBeEnabled();
+  // More presses than the dialog has controls: focus wraps round inside it.
+  for (let presses = 0; presses < 25; presses += 1) {
+    await page.keyboard.press("Tab");
+    if (await control.evaluate((node) => node === document.activeElement)) break;
+  }
+  await expect(control).toBeFocused();
+}
+
 const copyDialog = (page: Page) => page.getByTestId("project-copy-dialog");
 const folderBrowser = (page: Page) =>
   page.getByRole("dialog", { name: /^Choose a folder on Attic/ });
@@ -43,13 +54,13 @@ test("the keyboard alone browses, creates a folder and returns to the copy dialo
 
   await page.keyboard.press("Enter");
   await expect(picker.getByLabel("Path")).toHaveValue("/srv/projects");
-  await picker.getByRole("button", { name: "New folder" }).focus();
+  await tabTo(page, picker.getByRole("button", { name: "New folder" }));
   await page.keyboard.press("Enter");
   await expect(picker.getByLabel("New folder name")).toBeFocused();
   await page.keyboard.type("clients");
   await page.keyboard.press("Enter");
   await expect(picker.getByLabel("Path")).toHaveValue("/srv/projects/clients");
-  await picker.getByRole("button", { name: "Select this folder" }).focus();
+  await tabTo(page, picker.getByRole("button", { name: "Select this folder" }));
   await page.keyboard.press("Enter");
   await expect(picker).toBeHidden();
   await expect(location).toHaveValue("/srv/projects/clients/meadow");

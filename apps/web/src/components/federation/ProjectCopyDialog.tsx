@@ -99,6 +99,8 @@ function ProjectCopyDialogBody({
   const [locations, setLocations] = useState<Record<string, string>>(() =>
     request.location && request.targetNodeId ? { [request.targetNodeId]: request.location } : {},
   );
+  /** A browsed folder was picked and `locations` does not hold its path yet. */
+  const [resolvingLocation, setResolvingLocation] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [remember, setRemember] = useState(true);
   const [filter, setFilter] = useState("");
@@ -225,7 +227,13 @@ function ProjectCopyDialogBody({
       ? "Enter an absolute folder on that machine."
       : null;
   const canCopy = Boolean(
-    options && target && !target.unavailableReason && !overLimit && !locationError && !busy,
+    options &&
+    target &&
+    !target.unavailableReason &&
+    !overLimit &&
+    !locationError &&
+    !resolvingLocation &&
+    !busy,
   );
 
   const toggle = (path: string, value: boolean) =>
@@ -516,6 +524,7 @@ function ProjectCopyDialogBody({
                 onChange={(value) =>
                   setLocations((current) => ({ ...current, [target.nodeId]: value }))
                 }
+                onResolvingChange={setResolvingLocation}
               />
             ) : null}
 

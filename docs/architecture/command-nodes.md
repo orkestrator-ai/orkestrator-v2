@@ -1136,8 +1136,10 @@ when an affected leaf cannot supply enough evidence. The model is in
   opens the folder picker on the chosen machine at the location's parent,
   over a connection held only while browsing. The folder picked is the
   parent: the copy goes into a folder inside it named after the last part of
-  the location shown, unless the picked folder already has that name and is
-  empty. Nothing is copied until the user confirms. Each machine keeps its
+  the location shown, unless the picked folder already has that name and the
+  machine reports it as one a clone can go straight into (the listing's
+  `emptyDirectory`: not a link, and holding nothing at all). Copy waits while
+  that is checked, and nothing is copied until the user confirms. Each machine keeps its
   own location, and a coordinator's suggested one applies only to the machine
   it named. A machine that already has the project keeps its folder. When a
   machine cannot be reached for browsing, the dialog says why and a typed

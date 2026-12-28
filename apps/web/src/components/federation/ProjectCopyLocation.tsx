@@ -37,16 +37,16 @@ function browseStart(path: string): string | undefined {
 
 /**
  * Where a copy goes when `chosen` was picked: a folder called `name` inside
- * it, or `chosen` itself when it already is an empty folder of that name.
+ * it, or `chosen` itself when it already is an empty folder of that name. A
+ * machine too old to say whether it is empty gets a folder inside, which the
+ * copy accepts either way.
  */
 async function locationInside(client: NodeClient, chosen: string, name: string): Promise<string> {
   if (hostFolderName(chosen) === name) {
-    // Hidden entries count: the copy refuses a folder that holds only those.
-    const listing = await listHostDirectoryOn(client, chosen, {
-      includeFiles: true,
-      showHidden: true,
-    });
-    if (listing.path === chosen && listing.entries.length === 0) return chosen;
+    // Not judged by the entries: the listing leaves out broken links and follows
+    // a link to a folder, and the copy refuses both.
+    const listing = await listHostDirectoryOn(client, chosen);
+    if (listing.path === chosen && listing.emptyDirectory) return chosen;
   }
   return joinHostPath(chosen, name);
 }
@@ -64,6 +64,7 @@ export function ProjectCopyLocation({
   invalid,
   disabled,
   onChange,
+  onResolvingChange,
 }: {
   target: ProjectCopyTarget;
   projectName: string;
@@ -72,6 +73,11 @@ export function ProjectCopyLocation({
   invalid: string | null;
   disabled: boolean;
   onChange: (location: string) => void;
+  /**
+   * Whether a folder has been picked whose location is still being worked out.
+   * Until it ends `value` is the previous location, which must not be copied to.
+   */
+  onResolvingChange: (resolving: boolean) => void;
 }) {
   const { windowScope } = useScopesWithCommandFallback();
   const browse = useRef<AbortController | null>(null);
@@ -122,6 +128,7 @@ export function ProjectCopyLocation({
       if (scope.disposed) throw new Error("Its connection was closed.");
       if (!chosen) return;
       setWaiting(true);
+      onResolvingChange(true);
       onChange(await unlessAborted(locationInside(scope.client, chosen, name), signal));
     } catch (error) {
       if (!signal.aborted) setBrowseError(errorSentence(error));
@@ -129,6 +136,8 @@ export function ProjectCopyLocation({
       hold?.release();
       if (browse.current === controller) browse.current = null;
       setWaiting(false);
+      // Also reached when this unmounts, which aborts the browse.
+      onResolvingChange(false);
     }
   };
 

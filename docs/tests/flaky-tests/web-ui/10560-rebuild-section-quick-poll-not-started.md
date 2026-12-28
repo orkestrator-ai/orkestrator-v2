@@ -71,3 +71,14 @@ preparation's `mise run test` on macOS (Apple M5 Pro, 18 CPUs).
 `flaky:recurrence` verdict: open. The branch changes chart validation and
 coordinator prompt text, not the section, its test or the coordinated poll. The
 runner's one-file rerun passed (`PASSED ALONE`, 973 ms).
+
+## Recurrence, 2026-12-28 (`completed-work-wait`)
+
+The same assertion on line 278 failed the same way (an empty list, after
+13.23 ms) on branch `completed-work-wait-d9fb76a1d466-r1` at `bf9f19c3f`, base
+`536a1a2e9`, in GitHub's `Tests (workspace)` job of run 52374976960.
+`flaky:recurrence` verdict: open. The branch changes coordinator and control MCP
+code, nothing under `apps/web`. It was the only failure in that job (web:
+19,125 pass, 1 fail, 10 skip). The runner's one-file rerun passed
+(`PASSED ALONE`, 390 ms), and so did the file alone on a 16-CPU x64 Linux host
+(8 pass).

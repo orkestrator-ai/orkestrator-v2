@@ -493,3 +493,46 @@ test("two requests for one environment delete it once, and both are settled", as
   ]);
   expect(h.writes).toEqual(["self/shared", "self/other"]);
 });
+
+test("each deletion marks the asking coordinator's watch, unless it failed", async () => {
+  const h = await setup();
+  const { coordinators } = h.world.storage;
+  const main = await h.world.main();
+  const watch = (environmentId: string, nodeId?: string) =>
+    coordinators.saveCoordinatorWorkflowAssociation({
+      id: `watch-${nodeId ?? "self"}-${environmentId}`,
+      projectId: h.world.projectId,
+      coordinatorId: h.world.coordinatorId,
+      conversationId: main.conversationId!,
+      kind: "environment",
+      resourceId: environmentId,
+      ...(nodeId ? { nodeId } : {}),
+      requestId: `launch-${nodeId ?? "self"}-${environmentId}`,
+      createdAt: new Date().toISOString(),
+    });
+  await watch("batch");
+  await watch("batch", "leaf");
+  await watch("busy");
+  await watch("lost", "leaf");
+  await watch("single");
+  await watch("lone", "leaf");
+  await watch("untouched");
+  const batch = await h.create(local("batch"), remote("batch"), local("busy"), remote("lost"));
+  await h.actions.resolve(batch.requestId, "approve");
+  for (const target of [local("single"), remote("lone")]) {
+    const { requestId } = await single(h, target);
+    await h.actions.resolve(requestId, "approve");
+  }
+  const marked = (await coordinators.listAllCoordinatorWorkflowAssociations())
+    .filter((item) => item.workerOutcome?.deletionRequestedAt)
+    .map((item) => item.id)
+    .sort();
+  // "lost" may have been deleted; "busy" was not.
+  expect(marked).toEqual([
+    "watch-leaf-batch",
+    "watch-leaf-lone",
+    "watch-leaf-lost",
+    "watch-self-batch",
+    "watch-self-single",
+  ]);
+});

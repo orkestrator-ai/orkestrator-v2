@@ -1,3 +1,4 @@
+import { AgentMailError } from "@orkestrator/protocol/agent-mail";
 import { configureLogger, resetLogger, type LogOutput } from "@orkestrator/protocol/logger";
 import { describe, expect, test } from "bun:test";
 import { NodeMailCollector } from "./node-mail-collector.js";
@@ -336,6 +337,105 @@ describe("a repository with no coordinator on this node", () => {
     expect(await world.collector.collect("bk_leaf" as never)).toBe(false);
     expect(world.returned()).toEqual([]);
     expect(world.pending()).toEqual([1, 2]);
+    world.collector.dispose();
+  });
+});
+
+describe("mail this node had no room for, or already took", () => {
+  function collecting(
+    items: OutboxItem[],
+    refuse: (requestId: string) => AgentMailError | Error | undefined,
+    options: { more?: () => boolean; settleFails?: boolean } = {},
+  ) {
+    let pending = items;
+    const settled: number[][] = [];
+    const seqs: number[] = [];
+    const collector = new NodeMailCollector({
+      retryDelayMs: 60_000,
+      selfId: async () => "bk_cmd" as never,
+      nodeName: async () => "Leaf",
+      link: () => ({
+        connected: true,
+        invoke: async <T>(command: string, args: Record<string, unknown> = {}) => {
+          if (command === "collect_node_outbox")
+            return { items: pending, more: options.more?.() ?? false } as T;
+          const acked = (args.sequences as number[] | undefined) ?? [];
+          pending = pending.filter((entry) => !acked.includes(entry.seq));
+          return {} as T;
+        },
+      }),
+      deliver: async (input) => {
+        const error = refuse(input.requestId);
+        if (error) throw error;
+        seqs.push(input.seq);
+      },
+      settleOutbox: async (nodeId, outstanding) => {
+        expect(nodeId).toBe("bk_leaf" as never);
+        settled.push([...outstanding]);
+        if (options.settleFails) throw new Error("settle failed");
+      },
+    });
+    return { collector, settled, seqs, pending: () => pending.map((entry) => entry.seq) };
+  }
+  const sender = { environmentId: "e", tabId: "t" };
+  const collectFrom = (world: ReturnType<typeof collecting>) =>
+    world.collector.collectFrom("bk_leaf" as never, sender);
+
+  for (const code of ["store-full", "mailbox-backlog-full"] as const) {
+    test(`${code} says how far the sender's mail waits for room, and keeps it`, async () => {
+      const world = collecting([item(1), item(2), item(3)], (requestId) =>
+        requestId.endsWith(":3") ? undefined : new AgentMailError(code, "No room"),
+      );
+      expect(await collectFrom(world)).toEqual({ noRoomThrough: 2 });
+      expect(await world.collector.collect("bk_leaf" as never)).toBe(false);
+      expect(world.pending()).toEqual([1, 2]);
+      world.collector.dispose();
+    });
+  }
+
+  test("another failure of the same sender is not only a lack of room", async () => {
+    for (const order of [0, 1]) {
+      const world = collecting([item(1), item(2)], (requestId) =>
+        requestId.endsWith(`:${order + 1}`)
+          ? new Error("temporary")
+          : new AgentMailError("store-full", "No room"),
+      );
+      expect(await collectFrom(world)).toBe(false);
+      world.collector.dispose();
+    }
+  });
+
+  test("an item already delivered here leaves the outbox instead of being retried", async () => {
+    const world = collecting(
+      [item(1)],
+      () => new AgentMailError("already-delivered", "Delivered, record no longer kept"),
+    );
+    expect(await collectFrom(world)).toBe(true);
+    expect(world.pending()).toEqual([]);
+    world.collector.dispose();
+  });
+
+  test("the outbox's items are reported only when it was read to its end", async () => {
+    const world = collecting([item(1), item(2)], (requestId) =>
+      requestId.endsWith(":2") ? new AgentMailError("store-full", "No room") : undefined,
+    );
+    await collectFrom(world);
+    expect(world.seqs).toEqual([1]);
+    expect(world.settled).toEqual([[1, 2]]);
+    await collectFrom(world);
+    expect(world.settled).toEqual([[1, 2], [2]]);
+    world.collector.dispose();
+
+    const stuck = collecting([item(1)], () => new Error("temporary"), { more: () => true });
+    expect(await collectFrom(stuck)).toBe(false);
+    expect(stuck.settled).toEqual([]);
+    stuck.collector.dispose();
+  });
+
+  test("failing to record that does not fail the collection", async () => {
+    const world = collecting([item(1)], () => undefined, { settleFails: true });
+    expect(await collectFrom(world)).toBe(true);
+    expect(world.pending()).toEqual([]);
     world.collector.dispose();
   });
 });

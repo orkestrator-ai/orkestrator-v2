@@ -828,7 +828,10 @@ remain and use the same paths.
   outbox and waits only for that worker's own mail: the outbox must have been
   read to its end with none of the worker's items failing to deliver
   (`NodeMailCollector.collectFrom`). Another item that keeps failing, such as
-  a notice for a coordinator whose mailbox is full, does not hold it open;
+  a notice for a coordinator whose mailbox is full, does not hold it open.
+  When the worker's own item fails only for lack of room in agent mail here,
+  the delegation waits, but a new request to that worker is accepted
+  ([coordinator.md](coordinator.md#delegation-round-trip));
   build pipelines, Multi Reviews and pull requests
   the coordinator follows on a node send status wakes whose suggested calls
   carry the `nodeId`. A followed pull request is read from the node's

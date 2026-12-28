@@ -1,4 +1,5 @@
 export { coordinatorActionMark, type CoordinatorActionMark } from "./coordinator-actions.js";
+import type { AgentMailMessageSummary } from "./agent-mail.js";
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 
 /** Reserved coordinator owner outside the UUID namespace of registered projects. */
@@ -401,6 +402,40 @@ export interface CoordinatorDelegation {
   stopRequestedBy?: "user";
   /** What was asked and on what, for the Work panel. Absent on older records. */
   request?: CoordinatorDelegationRequest;
+  /**
+   * What the worker reported while agent mail had no room for it, sent as the
+   * wake once it has. Each leaves this list as soon as it is sent, so a later
+   * one that still has to wait never sends it again. Backend-only: snapshots
+   * leave it out, and the wake's receipt drops it.
+   */
+  refusedReports?: CoordinatorRefusedReport[];
+  /** One of {@link refusedReports} reached the coordinator, so its wake needs no notice. */
+  refusedReportSent?: true;
+  /**
+   * For a worker on another node, set when this closed while its report waited
+   * there only for room here: that worker's items up to this number in the
+   * node's outbox answer this request, not a later one.
+   */
+  outboxWaitingThrough?: number;
+  /** Copied from the request before this one: items up to this number are not its answer. */
+  earlierOutboxThrough?: number;
+}
+
+/** One report exactly as the worker addressed it, so a retry of it is the same request. */
+export interface CoordinatorRefusedReport {
+  requestId: string;
+  toEnvironmentId: string;
+  toTabId: string;
+  subject?: string;
+  body: string;
+  replyToMessageId?: string;
+  /**
+   * The message `replyToMessageId` names, as it was when the reply was refused.
+   * It may be removed before there is room, and the reply still belongs to its
+   * thread.
+   */
+  parent?: AgentMailMessageSummary;
+  at: string;
 }
 
 /**
@@ -591,6 +626,11 @@ export interface CoordinatorWorkerOutcome {
   /** Captured just before the worker's record was deleted (`deleteEnvironment`). */
   deletedAt?: string;
   /**
+   * This coordinator asked for the deletion and the user confirmed it, so the
+   * deletion itself is no news to it. Withdrawn when the deletion fails.
+   */
+  deletionRequestedAt?: string;
+  /**
    * The watch is over. `key` names what ended it (`merged:<tag>`,
    * `closed:<tag>`, `deleted`, `untracked`); `notified` says whether this
    * watch woke the coordinator for it (a PR follow may have told it instead).
@@ -692,6 +732,21 @@ export interface CoordinatorWorkflowAssociation {
    * record, as they did before.
    */
   nodeRelease?: CoordinatorNodeRelease;
+}
+
+/**
+ * Whether a coordinator still has this work open: a delegation it has not
+ * been woken for, or a workflow whose end has not been reported to it.
+ */
+export function isLiveCoordinatorWork(association: CoordinatorWorkflowAssociation): boolean {
+  if (association.pending) return false;
+  if (association.kind === "environment") {
+    return Boolean(
+      association.delegation &&
+      (association.delegation.state === "running" || !association.delegation.wokenAt),
+    );
+  }
+  return !association.terminalNotifiedAt;
 }
 
 export interface CoordinatorNodeRelease {

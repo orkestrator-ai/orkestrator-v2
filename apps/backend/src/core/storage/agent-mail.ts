@@ -2,7 +2,6 @@ import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { createHash, randomUUID } from "node:crypto";
 import {
   AGENT_MAIL_MAX_BODY_BYTES,
-  AGENT_MAIL_MAX_IDEMPOTENCY_ROWS,
   AGENT_MAIL_MAX_MESSAGES_PER_MAILBOX,
   AGENT_MAIL_MAX_REQUEST_ID_LENGTH,
   AGENT_MAIL_MAX_SUBJECT_LENGTH,
@@ -62,6 +61,8 @@ import {
   findMessage,
   isQueuedForInject,
   metadataMessage,
+  storeFullError,
+  type AgentMailOutboxItem,
   type AgentMailSender,
   type PersistedAgentMailStore,
   type PersistedMailbox,
@@ -77,11 +78,10 @@ import {
   retireSupersededRiders,
   oldestEvictableAwareness,
 } from "./agent-mail-injects.js";
+import { isSettledMessage, makeRoomForRecord } from "./agent-mail-room.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("agent-mail");
-
-const SETTLED_PLACEMENTS = new Set(["undeliverable", "bounced", "expired"]);
 
 /** Mail a project sent, including its reports filed under Orkestrator's scope. */
 function sentByProject(from: AgentMailMessage["from"], projectId: string) {
@@ -92,6 +92,15 @@ function sentByProject(from: AgentMailMessage["from"], projectId: string) {
       from.kind === "system" ||
       from.kind === "node") &&
     from.projectId === projectId
+  );
+}
+
+/** The request was carried out, but its message is gone, so there is none to answer with. */
+function alreadyDelivered(messageId: string | undefined): AgentMailError {
+  return new AgentMailError(
+    "already-delivered",
+    "This request was already delivered; its message is no longer kept",
+    messageId,
   );
 }
 
@@ -570,10 +579,7 @@ export class AgentMailRepository {
         if (located) return located.message;
         const counterpart = prior.messageId ? store.counterparts[prior.messageId] : undefined;
         if (counterpart) return { ...counterpart, body: "" };
-        throw new AgentMailError(
-          "message-not-found",
-          "Idempotent message record is no longer retained",
-        );
+        throw alreadyDelivered(prior.messageId);
       }
       return null;
     });
@@ -641,6 +647,19 @@ export class AgentMailRepository {
        * an exhausted budget cannot hold it. Honoured only for a node sender.
        */
       relayedNotice?: boolean;
+      /** The item of another node's outbox this delivers; see `settleOutboxRecords`. */
+      outboxItem?: AgentMailOutboxItem;
+      /**
+       * Backend-only: the delegation (association id) this worker's report
+       * answers. Only that one may hold it, so a report sent late is not taken
+       * as the answer to a request the worker got since.
+       */
+      answersDelegation?: string;
+      /**
+       * Backend-only: the message `replyToMessageId` names, kept from when the
+       * reply was first refused for room, in case the store has removed it.
+       */
+      replyParent?: AgentMailMessageSummary;
     } = {},
   ): Promise<AgentMailMessage> {
     const requestId = input.requestId.trim();
@@ -706,7 +725,7 @@ export class AgentMailRepository {
     ]);
     const recipientEnvironment = await this.repos.projects.getEnvironment(input.toEnvironmentId);
 
-    const placed = await this.store.enqueue(async () => {
+    const placed = await this.store.enqueueSend(async () => {
       const store = await this.store.load();
       if (options.isStillWanted && !options.isStillWanted())
         throw new Error("Mail delivery cancelled");
@@ -731,14 +750,10 @@ export class AgentMailRepository {
         if (located) return located.message;
         const counterpart = prior.messageId ? store.counterparts[prior.messageId] : undefined;
         if (counterpart) return { ...counterpart, body: "" };
-        throw new AgentMailError(
-          "message-not-found",
-          "Idempotent message record is no longer retained",
-        );
+        throw alreadyDelivered(prior.messageId);
       }
-      if (Object.keys(store.idempotency).length >= AGENT_MAIL_MAX_IDEMPOTENCY_ROWS) {
-        throw new AgentMailError("store-full", "Agent mail idempotency store is full");
-      }
+      const room = makeRoomForRecord(store, Date.now());
+      if (!room.fits) throw storeFullError();
 
       this.assertRecipientAllowed(store, sender, input, settings.allowCrossProject);
       const destinationId = agentMailboxId(input.toEnvironmentId, input.toTabId);
@@ -747,9 +762,11 @@ export class AgentMailRepository {
         throw new AgentMailError("message-not-found", "Merge notice already admitted");
       }
 
-      let parent: AgentMailMessage | undefined;
+      let parent: AgentMailMessageSummary | undefined;
       if (input.replyToMessageId) {
         parent = findMessage(store, input.replyToMessageId)?.message;
+        if (!parent && options.replyParent?.id === input.replyToMessageId)
+          parent = options.replyParent;
         if (!parent) throw new AgentMailError("message-not-found", "Reply parent was not found");
         if (exceedsThreadHops(parent))
           throw new AgentMailError("hop-limit", "Thread hop limit reached");
@@ -798,10 +815,7 @@ export class AgentMailRepository {
       if (recipient.messages.length >= AGENT_MAIL_MAX_MESSAGES_PER_MAILBOX) {
         const eligible = recipient.messages
           .map((message, index) => ({ message, index }))
-          .filter(
-            ({ message }) =>
-              message.ackedAt || message.discardedAt || SETTLED_PLACEMENTS.has(message.placement),
-          )
+          .filter(({ message }) => isSettledMessage(message))
           .sort((a, b) => a.message.createdAt.localeCompare(b.message.createdAt))[0];
         // Nothing settled: the oldest waiting awareness notice gives way
         // rather than refusing mail that needs an answer.
@@ -942,6 +956,13 @@ export class AgentMailRepository {
                   : association.nodeId === undefined) &&
                 association.resourceId === sender.environmentId &&
                 association.delegation?.workerTabId === sender.tabId &&
+                // A late report for an earlier request is nobody's to hold.
+                (options.answersDelegation === undefined ||
+                  association.id === options.answersDelegation) &&
+                !(
+                  options.outboxItem &&
+                  options.outboxItem.seq <= (association.delegation.earlierOutboxThrough ?? 0)
+                ) &&
                 // The delegation has to belong to *this* conversation. A second
                 // conversation that never asked this worker for anything is not
                 // waiting on it, so holding its mail would silence a message
@@ -1085,6 +1106,7 @@ export class AgentMailRepository {
           fingerprint,
           createdAt: now,
           bounce: message,
+          ...(options.outboxItem ? { outboxItem: options.outboxItem } : {}),
         };
       } else {
         recipient.messages.push(message);
@@ -1096,6 +1118,7 @@ export class AgentMailRepository {
           createdAt: now,
           mailboxId: destinationId,
           messageId: id,
+          ...(options.outboxItem ? { outboxItem: options.outboxItem } : {}),
         };
         if (rideAlong) expireStaleRiders(store, destinationId);
         if (shouldScheduleInject) {
@@ -1172,8 +1195,10 @@ export class AgentMailRepository {
       }));
       this.context.changes.announce("agent-mail", destinationId, recipient.projectId);
       this.context.changes.announceAgentMailSummary([recipient.projectId]);
+      if (room.removed > 0) log.info("store.records-removed", { records: room.removed });
       return message;
     });
+    await this.store.checkRoomAgain();
     await this.repos.agentMailBudgets.noticeCoordinatorBudgetHold(placed);
     return placed;
   }
@@ -1634,7 +1659,47 @@ export class AgentMailRepository {
     });
   }
 
+  /**
+   * A node's outbox was read to its end and held only `outstanding`, so it
+   * can offer none of its other items again and their records may age out.
+   */
+  async settleOutboxRecords(nodeId: string, outstanding: ReadonlySet<number>): Promise<void> {
+    const dropped = (store: PersistedAgentMailStore) =>
+      Object.entries(store.idempotency).filter(
+        ([, { outboxItem }]) => outboxItem?.nodeId === nodeId && !outstanding.has(outboxItem.seq),
+      );
+    if (dropped(await this.store.snapshot()).length === 0) return;
+    await this.store.enqueue(async () => {
+      const store = await this.store.load();
+      const rows = dropped(store);
+      if (rows.length === 0) return;
+      for (const [, record] of rows) delete record.outboxItem;
+      store.revision += 1;
+      const saved = this.store.saveRows({
+        rows: rows.map(([key, value]) => ({ collection: "idempotency" as const, key, value })),
+        revision: store.revision,
+        pendingInject: store.pendingInject,
+      });
+      if (!saved) await this.store.save(store);
+    });
+  }
+
+  /** Every node some record waits on (`settleOutboxRecords`). */
+  async outboxRecordNodeIds(): Promise<string[]> {
+    const ids = new Set<string>();
+    for (const { outboxItem } of Object.values((await this.store.snapshot()).idempotency)) {
+      if (outboxItem) ids.add(outboxItem.nodeId);
+    }
+    return Array.from(ids);
+  }
+
   async pruneAgentMail(retentionDays: number): Promise<void> {
+    await this.pruneExpiredAgentMail(retentionDays);
+    // Deleting an environment or the passing of time frees room with no send to notice it.
+    await this.store.checkRoomAgain();
+  }
+
+  private async pruneExpiredAgentMail(retentionDays: number): Promise<void> {
     const cutoff = Date.now() - Math.max(1, retentionDays) * 86_400_000;
     await this.store.enqueue(async () => {
       const store = await this.store.load();
@@ -1662,7 +1727,8 @@ export class AgentMailRepository {
         }
       }
       for (const [key, row] of Object.entries(store.idempotency)) {
-        if (Date.parse(row.createdAt) < cutoff) {
+        // Its message may go, but a node still offering the item must be answered.
+        if (Date.parse(row.createdAt) < cutoff && !row.outboxItem) {
           delete store.idempotency[key];
           changed = true;
         }

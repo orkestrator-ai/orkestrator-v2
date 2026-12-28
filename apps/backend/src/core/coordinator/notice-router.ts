@@ -18,10 +18,10 @@
 import { createHash } from "node:crypto";
 import type { AgentAccountAutoSwitchedEvent } from "@orkestrator/protocol/agent-account-auto-switch";
 import {
-  AgentMailError,
   normalizeAgentMessagingSettings,
   type AgentMailNotice,
   type AgentMailStateReport,
+  wasAlreadySent,
 } from "@orkestrator/protocol/agent-mail";
 import {
   coordinatorMainConversation,
@@ -240,7 +240,7 @@ export class CoordinatorNoticeRouter {
     } catch (error) {
       // The same state was already placed under this request id with words
       // that have since changed (an excerpt, a timestamp): it was delivered.
-      if (error instanceof AgentMailError && error.code === "idempotency-conflict") return true;
+      if (wasAlreadySent(error)) return true;
       throw error;
     }
   }
@@ -341,6 +341,7 @@ export class CoordinatorNoticeRouter {
     if (notice.kind === "auto-switch") {
       await mailAutoSwitchNotice(this.storage, notice.event, noticeText(node.name) ?? node.nodeId, {
         requireDelivery: true,
+        outboxItem: { nodeId: node.nodeId, seq: item.seq },
         hearsHere: async (projectId) => {
           const hint = repositoryHint((await this.storage.getProject(projectId))?.gitUrl);
           return Boolean(
@@ -431,6 +432,7 @@ export class CoordinatorNoticeRouter {
         {
           nodePrefix: describeRelayedNotice(node),
           relayedNotice: true,
+          outboxItem: { nodeId: node.nodeId, seq: item.seq },
           ...(quiet ? { keepWithoutWake: "Coordinator status wakes are off." } : {}),
           ...(notice.statusBudgetKey
             ? { statusBudgetKey: `node:${node.nodeId}:resource:${notice.statusBudgetKey}` }
@@ -448,8 +450,7 @@ export class CoordinatorNoticeRouter {
         },
       );
     } catch (error) {
-      if (error instanceof AgentMailError && error.code === "idempotency-conflict")
-        return "delivered";
+      if (wasAlreadySent(error)) return "delivered";
       throw error;
     }
     return "delivered";

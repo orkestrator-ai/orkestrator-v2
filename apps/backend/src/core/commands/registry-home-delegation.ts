@@ -95,7 +95,7 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
   // Only a command node that collects updates is offered them; an older one
   // would leave them in this machine's outbox for good.
   const homeReports = input.homeReports === true;
-  const { outcome, sent } = await deliverToMainCoordinator(context, {
+  const { outcome, messageId, sent } = await deliverToMainCoordinator(context, {
     controllerId: input.controllerId,
     projectId,
     repositoryKey,
@@ -108,12 +108,8 @@ async function deliver(context: CommandContext, input: Delivery): Promise<Outcom
   return {
     projectId,
     delegationId,
-    ...(sent
-      ? {
-          messageId: sent.id,
-          ...(sent.from.kind === "system" && sent.from.homeReports ? { homeReports: true } : {}),
-        }
-      : {}),
+    ...(messageId !== undefined ? { messageId } : {}),
+    ...(sent?.from.kind === "system" && sent.from.homeReports ? { homeReports: true } : {}),
     outcome,
   };
 }

@@ -1,6 +1,8 @@
 import { nodeMailClient, type NodeMailApi } from "@orkestrator/protocol/contract/domains/node-mail";
+import { AgentMailError, refusedForRoom } from "@orkestrator/protocol/agent-mail";
 import type { BackendId } from "@orkestrator/protocol/federation";
 
+import type { MailCollection } from "../coordinator/index.js";
 import type { MailAttachmentBatch } from "../mail-attachments.js";
 import {
   describeLeafCoordinatorMail,
@@ -40,6 +42,8 @@ export interface CollectorDeps {
     nodeId: BackendId,
     report: HomeReport,
     body: string,
+    /** The item's number in the node's outbox. */
+    seq: number,
   ): Promise<"delivered" | "refused">;
   selfId(): Promise<BackendId>;
   link(nodeId: BackendId): CollectorLink | null;
@@ -57,6 +61,8 @@ export interface CollectorDeps {
     nodePrefix?: string;
     nodeParent?: { id: string; threadId: string; hopCount: number };
     requestId: string;
+    /** The item's number in the node's outbox. */
+    seq: number;
     /** Images to fetch from the sender's node before delivering it. */
     attachments?: MailAttachmentBatch;
     /** The agent that sent it, on its node: node mail is authenticated by the link. */
@@ -71,6 +77,11 @@ export interface CollectorDeps {
       coordinator?: boolean;
     };
   }): Promise<void>;
+  /**
+   * The node's outbox was read to its end and held only these items, so the
+   * records that answer a repeat of any other are no longer needed.
+   */
+  settleOutbox?(nodeId: BackendId, outstanding: ReadonlySet<number>): Promise<void>;
   /**
    * This node's side of coordinator notices. `declined` hands one back to the
    * leaf's own coordinator: this node has no copy of its repository. A throw
@@ -91,11 +102,15 @@ interface CollectionResult {
   complete: boolean;
   /** The last pass read the outbox to its end, so every item still in it was seen. */
   drained: boolean;
-  /** Senders (`senderKey`) with an item the last pass failed to deliver. */
-  failedSenders: ReadonlySet<string>;
+  /**
+   * Senders (`senderKey`) with an item the last pass failed to deliver: the
+   * last such item when every failure was only for lack of room in agent mail
+   * here, false when one had another cause.
+   */
+  failedSenders: ReadonlyMap<string, number | false>;
 }
 
-const NOT_DRAINED: CollectionResult = { complete: false, drained: false, failedSenders: new Set() };
+const NOT_DRAINED: CollectionResult = { complete: false, drained: false, failedSenders: new Map() };
 
 function senderKey(environmentId: string, tabId: string): string {
   return `${environmentId}\0${tabId}`;
@@ -169,11 +184,13 @@ export class NodeMailCollector {
   collectFrom(
     nodeId: BackendId,
     sender: { environmentId: string; tabId: string },
-  ): Promise<boolean> {
-    return this.run(nodeId).then(
-      (result) =>
-        result.drained && !result.failedSenders.has(senderKey(sender.environmentId, sender.tabId)),
-    );
+  ): Promise<MailCollection> {
+    return this.run(nodeId).then((result) => {
+      if (!result.drained) return false;
+      const through = result.failedSenders.get(senderKey(sender.environmentId, sender.tabId));
+      if (through === undefined) return true;
+      return through !== false && { noRoomThrough: through };
+    });
   }
 
   private run(nodeId: BackendId): Promise<CollectionResult> {
@@ -217,7 +234,8 @@ export class NodeMailCollector {
     let failed = false;
     let deliveredPrefix = 0;
     let deferred = false;
-    const failedSenders = new Set<string>();
+    const failedSenders = new Map<string, number | false>();
+    const seen = new Set<number>();
     const notices = this.deps.notices;
     const repositoryHints = notices ? await notices.repositoryHints() : [];
     for (let round = 0; round < 20; round += 1) {
@@ -231,16 +249,23 @@ export class NodeMailCollector {
       })) as { items?: OutboxItem[]; more?: boolean };
       if (!batch?.items?.length) {
         const drained = !batch?.more;
+        if (drained) await this.settleOutbox(nodeId, seen);
         return { complete: drained && !failed, drained, failedSenders };
       }
       const delivered: number[] = [];
       const declined: number[] = [];
       for (const item of batch.items) {
+        seen.add(item.seq);
         try {
           if (item.homeReport) {
             if (!item.fromCoordinator || !this.deps.deliverHomeReport)
               throw new Error("Cannot collect home updates.");
-            const outcome = await this.deps.deliverHomeReport(nodeId, item.homeReport, item.body);
+            const outcome = await this.deps.deliverHomeReport(
+              nodeId,
+              item.homeReport,
+              item.body,
+              item.seq,
+            );
             if (outcome === "refused") log.warn("mail.home-report-refused", { seq: item.seq });
             delivered.push(item.seq);
             if (!failed && !deferred) deliveredPrefix = item.seq;
@@ -273,6 +298,7 @@ export class NodeMailCollector {
               : {}),
             // Stable per item, so a redelivery after a lost ack is deduplicated.
             requestId: `node:${nodeId}:${item.seq}`,
+            seq: item.seq,
             ...(item.attachments ? { attachments: item.attachments } : {}),
             from: {
               nodeId,
@@ -287,14 +313,18 @@ export class NodeMailCollector {
           delivered.push(item.seq);
           if (!failed && !deferred) deliveredPrefix = item.seq;
         } catch (error) {
-          if (await this.handBack(mail, controllerId, item, error)) {
+          const alreadyDelivered =
+            error instanceof AgentMailError && error.code === "already-delivered";
+          if (alreadyDelivered || (await this.handBack(mail, controllerId, item, error))) {
             delivered.push(item.seq);
-            if (!failed) deliveredPrefix = item.seq;
+            if (!failed && !deferred) deliveredPrefix = item.seq;
             continue;
           }
           log.warn("mail.delivery-deferred", { error: formatLogError(error, { message: false }) });
           failed = true;
-          failedSenders.add(senderKey(item.fromEnvironmentId, item.fromTabId));
+          const sender = senderKey(item.fromEnvironmentId, item.fromTabId);
+          const onlyRoom = refusedForRoom(error) && failedSenders.get(sender) !== false;
+          failedSenders.set(sender, onlyRoom && item.seq);
         }
       }
       if (delivered.length || declined.length) {
@@ -314,11 +344,22 @@ export class NodeMailCollector {
       if (failed) this.retry(nodeId);
       if (!batch.more) {
         if (!failed && !deferred) this.delays.delete(nodeId);
+        await this.settleOutbox(nodeId, seen);
         return { complete: !failed, drained: true, failedSenders };
       }
     }
     this.retry(nodeId);
     return NOT_DRAINED;
+  }
+
+  /**
+   * `outstanding` includes what this pass just acknowledged: the next one
+   * proves the node dropped it, so a lost acknowledgement costs nothing.
+   */
+  private async settleOutbox(nodeId: BackendId, outstanding: ReadonlySet<number>): Promise<void> {
+    await this.deps.settleOutbox?.(nodeId, outstanding).catch((error: unknown) => {
+      log.warn("mail.settle-failed", { error: formatLogError(error, { message: false }) });
+    });
   }
 
   /**

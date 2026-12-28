@@ -327,6 +327,18 @@ export class MailWorld {
     await this.storage.synchronizeAgentMailboxes();
   }
 
+  /** Records that the main took a turn just now, as an admitted prompt does. */
+  async mainTookTurn(projectId = this.projectId): Promise<void> {
+    await this.storage.coordinators.mutateCoordinatorWorkspace(projectId, (workspace) => ({
+      ...workspace!,
+      conversations: workspace!.conversations.map((item) =>
+        item.role === "main" && !item.closedAt
+          ? { ...item, lastTurnStartedAt: new Date().toISOString() }
+          : item,
+      ),
+    }));
+  }
+
   private async conversationActor(
     role: "coordinator" | "side",
     conversationId: string,

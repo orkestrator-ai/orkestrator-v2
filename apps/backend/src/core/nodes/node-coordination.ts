@@ -25,6 +25,7 @@ import {
 } from "@orkestrator/protocol/worker-question-relay";
 
 import { type MailAttachmentRecipient } from "../coordinator/mail-attachments.js";
+import { asRequestedDeletion } from "../coordinator/index.js";
 import {
   outboxMailAttachmentBatch,
   parseMailAttachmentBatch,
@@ -496,8 +497,9 @@ export class NodeCoordination {
       nodeName: async (nodeId) =>
         (await nodes.getNode(nodeId).catch(() => null))?.displayName ?? nodeId,
       deliver: (input) => this.deliverToCoordinator(input),
-      deliverHomeReport: (nodeId, report, body) =>
-        receiveCollectedHomeReport(storage, nodeId, report, body),
+      settleOutbox: (nodeId, outstanding) => storage.settleOutboxRecords(nodeId, outstanding),
+      deliverHomeReport: (nodeId, report, body, seq) =>
+        receiveCollectedHomeReport(storage, nodeId, report, body, seq),
       notices: {
         repositoryHints: () => this.repositoryHints(),
         deliver: (item, node) => {
@@ -1121,6 +1123,8 @@ export class NodeCoordination {
     nodePrefix?: string;
     nodeParent?: { id: string; threadId: string; hopCount: number };
     requestId: string;
+    /** The leaf's outbox item, for mail collected from one. */
+    seq?: number;
     /** Images waiting on the sender's node; absent for this node's own notices. */
     attachments?: MailAttachmentBatch;
     /** A leaf agent; absent for this node's own notices. */
@@ -1222,7 +1226,13 @@ export class NodeCoordination {
         body: input.body,
         ...(attachments.length ? { attachments } : {}),
       },
-      { nodePrefix: input.nodePrefix, nodeParent: input.nodeParent },
+      {
+        nodePrefix: input.nodePrefix,
+        nodeParent: input.nodeParent,
+        ...(input.from && input.seq !== undefined
+          ? { outboxItem: { nodeId: input.from.nodeId, seq: input.seq } }
+          : {}),
+      },
     );
   }
 
@@ -1499,16 +1509,27 @@ export class NodeCoordination {
         gone.push(label);
         continue;
       }
+      const { environmentId } = target;
+      const requested = <T>(remove: () => Promise<T>) =>
+        asRequestedDeletion(
+          this.options.storage,
+          request.requestedBy,
+          { environmentId, ...(target.nodeId === self ? {} : { nodeId: target.nodeId }) },
+          remove,
+          (error) => error instanceof NodeOutcomeUnknownError,
+        );
       if (target.nodeId === self) {
-        await this.options.invoke("delete_environment", { environmentId: target.environmentId });
+        await requested(() => this.options.invoke("delete_environment", { environmentId }));
       } else {
         try {
-          const routed = await this.options.portal.invokeOnNode({
-            nodeId: target.nodeId,
-            command: "delete_environment",
-            args: { environmentId: target.environmentId },
-            requestKey: `delete:${request.requestId}:${target.environmentId}`,
-          });
+          const routed = await requested(() =>
+            this.options.portal.invokeOnNode({
+              nodeId: target.nodeId,
+              command: "delete_environment",
+              args: { environmentId },
+              requestKey: `delete:${request.requestId}:${environmentId}`,
+            }),
+          );
           if (routed.outcome === "unknown") {
             return {
               code: "outcome-unknown",

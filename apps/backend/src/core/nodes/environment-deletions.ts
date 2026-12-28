@@ -3,6 +3,7 @@ import { MAX_ENVIRONMENT_DELETIONS } from "@orkestrator/protocol/coordinator";
 import { isBackendId } from "@orkestrator/protocol/federation";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import { mapWithConcurrency } from "../environments/process-usage.js";
+import { asRequestedDeletion } from "../coordinator/index.js";
 import type { Environment } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type {
@@ -292,8 +293,11 @@ export async function executeDeletions(
           reason: "Interrupted during deletion. Check before retrying.",
         });
         const args = { environmentId: entry.environmentId };
-        if (local) await ctx.invoke("delete_environment", args);
-        else {
+        const remove = async () => {
+          if (local) {
+            await ctx.invoke("delete_environment", args);
+            return;
+          }
           const reply = await ctx.portal.invokeOnNode({
             nodeId: entry.nodeId,
             command: "delete_environment",
@@ -302,7 +306,14 @@ export async function executeDeletions(
           });
           if (reply.outcome === "unknown")
             throw new NodeOutcomeUnknownError("Lost deletion reply.");
-        }
+        };
+        await asRequestedDeletion(
+          ctx.storage,
+          request.requestedBy,
+          { environmentId: entry.environmentId, ...(local ? {} : { nodeId: entry.nodeId }) },
+          remove,
+          (error) => error instanceof NodeOutcomeUnknownError,
+        );
         return settle({ ...entry, status: "deleted" });
       } catch (error) {
         if (error instanceof NodeOutcomeUnknownError)

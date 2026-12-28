@@ -1,4 +1,4 @@
-import { AgentMailError } from "@orkestrator/protocol/agent-mail";
+import { wasAlreadySent } from "@orkestrator/protocol/agent-mail";
 import type {
   CoordinatorNodeRelease,
   CoordinatorWorkflowAssociation,
@@ -38,7 +38,8 @@ export interface CoordinatorNodeReleaseContext {
  * and each coordinator with live work there hears one notice. Records that
  * name a node missing from the registry, such as those of a node forgotten
  * before this existed, are released the same way by `releaseUnregistered` on
- * the sweep. A notice that could not be sent stays owed on the record and is
+ * the sweep. Agent mail's records of that node's outbox are let go of the same
+ * way. A notice that could not be sent stays owed on the record and is
  * retried by `deliverNotices`.
  *
  * Offline (`noteRead`): an unreachable node is no news, and its delegations
@@ -71,12 +72,27 @@ export class CoordinatorNodeReleases {
       reason,
       new Date(this.now()).toISOString(),
     );
+    await this.releaseOutboxRecords(nodeId);
     await this.deliverNotices(name ? new Map([[nodeId, name]]) : undefined);
     return closed.map((association) => association.id);
   }
 
+  /**
+   * Agent mail keeps the records of a node's outbox items until that outbox
+   * drops them. This one is never read again, so they would stay for good and
+   * fill the store. A failure is retried by the sweep.
+   */
+  private async releaseOutboxRecords(nodeId: string): Promise<void> {
+    await this.context.storage.settleOutboxRecords(nodeId, new Set()).catch((error: unknown) => {
+      log.warn("node-release.failed", { nodeId, kind: logErrorKind(error) });
+    });
+  }
+
   /** Release every node a record names that the registry no longer holds. */
   async releaseUnregistered(registered: ReadonlySet<string>): Promise<void> {
+    for (const nodeId of await this.context.storage.outboxRecordNodeIds()) {
+      if (!registered.has(nodeId)) await this.releaseOutboxRecords(nodeId);
+    }
     for (const nodeId of await this.context.storage.coordinators.listCoordinatorWorkflowNodeIds()) {
       if (registered.has(nodeId)) continue;
       log.info("node-release.unregistered", { nodeId });
@@ -218,7 +234,7 @@ export class CoordinatorNodeReleases {
         },
       );
     } catch (error) {
-      if (error instanceof AgentMailError && error.code === "idempotency-conflict") return true;
+      if (wasAlreadySent(error)) return true;
       throw error;
     }
     return true;

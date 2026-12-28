@@ -62,6 +62,12 @@ export const SCHEDULED_JOB_LIMITS = Object.freeze({
   /** A fire refused because its target was busy is retried for this long. */
   busyRetryWindowMs: 15 * 60_000,
   busyRetryDelayMs: 30_000,
+  /** How often a one-off self-timer agent mail has no room for is tried again. */
+  noRoomRetryDelayMs: 60_000,
+  /** How long ago a one-off self-timer may have failed for lack of room and still be sent. */
+  noRoomRecoveryMs: 7 * 24 * 60 * 60_000,
+  /** A self-timer delivered later than this says when it was due. */
+  overdueNoteMs: 10 * 60_000,
   /** A running fire whose heartbeat is older than this was abandoned by its backend. */
   fireStaleMs: 90_000,
   fireHeartbeatMs: 20_000,

@@ -147,6 +147,7 @@ export const AgentMailSummaryEntrySchema = modelRecord<AgentMailSummaryEntry>()(
 export const AgentMailSummarySnapshotSchema = modelRecord<AgentMailSummarySnapshot>()({
   revision: Count,
   mailboxes: Schema.Array(AgentMailSummaryEntrySchema),
+  storeFullSince: Schema.optional(Schema.String),
 }).annotate({ identifier: "AgentMailSummarySnapshot" });
 
 /** `get_agent_mail_inbox_snapshot`: the directory, every mailbox and the summary at once. */

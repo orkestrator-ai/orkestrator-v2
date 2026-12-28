@@ -3,27 +3,58 @@ import {
   autoSwitchNoticeText,
   type AgentAccountAutoSwitchedEvent,
 } from "@orkestrator/protocol/agent-account-auto-switch";
-import { AgentMailError } from "@orkestrator/protocol/agent-mail";
+import {
+  AGENT_MAIL_MIN_IDEMPOTENCY_AGE_MS,
+  AgentMailError,
+  wasAlreadySent,
+} from "@orkestrator/protocol/agent-mail";
 import { AGENT_PLATFORM_LABELS } from "@orkestrator/protocol/agent-platforms";
 import {
   coordinatorMainConversation,
   coordinatorRuntimeId,
+  isLiveCoordinatorWork,
+  ORKESTRATOR_WORKSPACE_ID,
+  type CoordinatorWorkflowAssociation,
+  type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
 import type { AgentMailNotice } from "@orkestrator/protocol/agent-mail";
 import { noticeText } from "@orkestrator/protocol/coordinator-notices";
-import type { StorageService } from "../storage/index.js";
+import type { AgentMailOutboxItem, StorageService } from "../storage/index.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("agent-accounts");
 
+/** How recently a coordinator took a turn for a switch to concern it. */
+const RECENT_TURN_MS = 24 * 60 * 60_000;
+
+/** Whether this coordinator has unfinished work or took a turn in the last day. */
+function isInUse(
+  workspace: CoordinatorWorkspace,
+  workflows: readonly CoordinatorWorkflowAssociation[],
+  now: number,
+): boolean {
+  return (
+    workspace.conversations.some(({ statusTurn, lastTurnStartedAt }) => {
+      // Answering a status question from Orkestrator is not use.
+      const at = statusTurn ? statusTurn.previousTurnStartedAt : lastTurnStartedAt;
+      return at !== undefined && now - Date.parse(at) < RECENT_TURN_MS;
+    }) ||
+    workflows.some((item) => item.coordinatorId === workspace.id && isLiveCoordinatorWork(item))
+  );
+}
+
 /**
- * Tell the open main coordinators on this node about an automatic switch, as a
- * workflow notice through the mail store. It belongs to no repository, so it
+ * Tell the coordinators in use on this node about an automatic switch, as a
+ * workflow notice through the mail store: the open main of each project with
+ * unfinished work or a turn in the last day. Orkestrator's own conversation
+ * is never among them, because it takes no notices. It belongs to no repository, so it
  * starts no coordinator (`CoordinatorNoticeRouter`), and the switch never waits on
  * one. Mail that is turned off or refused for one coordinator does not stop the
  * others hearing, unless `requireDelivery` asks for a failure to be raised so the
  * sender can try again. A full mailbox is never raised: retrying cannot help.
- * Nor is a request id already used for this switch: it was delivered.
+ * Nor is a request id already used for this switch: it was delivered. A leaf's
+ * notice of a switch over a day old is dropped as delivered: it is no news, and
+ * the record that it reached a coordinator may be gone.
  */
 export async function mailAutoSwitchNotice(
   storage: Pick<StorageService, "sendAgentMail"> & {
@@ -39,9 +70,13 @@ export async function mailAutoSwitchNotice(
     /** Let notices about one limit, such as this and its stop, land as one wake. */
     coalesceMs?: number;
     requireDelivery?: boolean;
+    /** The leaf's outbox item this notice came from. */
+    outboxItem?: AgentMailOutboxItem;
   } = {},
 ): Promise<void> {
-  const { workspaces } = await storage.coordinators.getCoordinatorReconciliationState();
+  const now = Date.now();
+  if (options.outboxItem && now - Date.parse(event.at) > AGENT_MAIL_MIN_IDEMPOTENCY_AGE_MS) return;
+  const { workspaces, workflows } = await storage.coordinators.getCoordinatorReconciliationState();
   const platformLabel = AGENT_PLATFORM_LABELS[event.platform];
   const { subject, body } = autoSwitchNoticeText({
     platformLabel,
@@ -71,6 +106,8 @@ export async function mailAutoSwitchNotice(
     workspaces.map(async (workspace) => {
       const main = coordinatorMainConversation(workspace);
       if (!main || workspace.projectId === options.quietProjectId) return;
+      if (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) return;
+      if (!isInUse(workspace, workflows, now)) return;
       if (options.hearsHere && !(await options.hearsHere(workspace.projectId))) return;
       await storage
         .sendAgentMail(
@@ -94,6 +131,7 @@ export async function mailAutoSwitchNotice(
           {
             notice,
             rideAlong: true,
+            ...(options.outboxItem ? { outboxItem: options.outboxItem } : {}),
             ...(options.coalesceMs !== undefined ? { coalesceMs: options.coalesceMs } : {}),
           },
         )
@@ -102,7 +140,7 @@ export async function mailAutoSwitchNotice(
           // means it was already placed, in words an earlier build rendered
           // differently. It was delivered: raising it kept a leaf's notice in
           // the outbox, conflicting on every collect, for good.
-          if (error instanceof AgentMailError && error.code === "idempotency-conflict") return;
+          if (wasAlreadySent(error)) return;
           // A mailbox full of mail that needs an answer will not take awareness
           // on a retry either. Raising it kept the leaf's notice in its outbox
           // and retried it, and every switch after it, for good.

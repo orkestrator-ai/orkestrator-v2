@@ -60,7 +60,14 @@ import {
   nextSideOrdinal,
   retainCoordinatorConversations,
 } from "./conversation-records.js";
+import { retiredWakeMail } from "./delegation-wake-mail.js";
 import { CoordinatorNodeReleases } from "./node-release.js";
+import {
+  retiredForRoom,
+  sendRefusedReports,
+  wakeIsHeld,
+  withoutRefusedReports,
+} from "./refused-reports.js";
 import {
   CoordinatorNodeReconnectWakes,
   type CoordinatorNodeAttempt,
@@ -73,7 +80,7 @@ import {
   type DelegationObservations,
   type DelegationOutcome,
 } from "./delegation-decision.js";
-import { AgentMailError } from "@orkestrator/protocol/agent-mail";
+import { AgentMailError, wasAlreadySent } from "@orkestrator/protocol/agent-mail";
 import type { CoordinatorRemoteAccess } from "./remote.js";
 import {
   CoordinatorPullRequestWatches,
@@ -103,17 +110,6 @@ const DELEGATION_BACKGROUND_WORK_HOLD_MS = 2 * 60_000;
  */
 const DELEGATION_WAKE_RETIRE_ATTEMPTS = 10;
 const DELEGATION_WAKE_RETIRE_MIN_MS = 10 * 60_000;
-
-/**
- * A wake failure that is a state the user can change, not a fault of this
- * delegation: messaging turned off, or no room to open a main. Such a wake is
- * held and retried, because the wake is owed again as soon as the state changes.
- */
-function wakeHeldByUserState(error: unknown): boolean {
-  return error instanceof AgentMailError
-    ? error.code === "messaging-disabled"
-    : error instanceof Error && error.message === CONVERSATION_LIMIT_MESSAGE;
-}
 
 type GatheredDelegationObservations = Pick<
   DelegationObservations,
@@ -664,8 +660,8 @@ export class CoordinatorService {
       providerAvailability: availability,
       controlMcp: { enabled: mcp.enabled, running: mcp.running, error: mcp.error },
       agentMessaging: { enabled: await agentMessagingEnabled(this.storage) },
-      workflows: await this.storage.coordinators.listCoordinatorWorkflowAssociations(
-        workspace.projectId,
+      workflows: withoutRefusedReports(
+        await this.storage.coordinators.listCoordinatorWorkflowAssociations(workspace.projectId),
       ),
       workflowStore: await this.storage.coordinators.getCoordinatorWorkflowStoreState(),
     };
@@ -1205,6 +1201,7 @@ export class CoordinatorService {
         .workerBackgroundWork?.(association.resourceId, delegation.workerTabId)
         .catch(() => false));
     if (!running) return { running: false, reportHeld: false };
+    if (delegation.refusedReports?.length) return { running: true, reportHeld: true };
     const owner = await this.storage.coordinators.getCoordinatorWorkspaceById(
       association.coordinatorId,
     );
@@ -1353,6 +1350,18 @@ export class CoordinatorService {
   }
 
   /**
+   * The coordinator has a new request for this worker: settle the one before
+   * it now if its turn has ended, so a report that could not be sent does not
+   * leave the worker looking busy.
+   */
+  async settleBeforeNewRequest(association: CoordinatorWorkflowAssociation): Promise<void> {
+    const open = currentOpenDelegation(this.storage.coordinators);
+    if (association.nodeId) await this.reconcileRemoteDelegation(association, open, true);
+    else await this.reconcileWorkerDelegation(association, open);
+    await this.deliverDelegationWakes();
+  }
+
+  /**
    * A worker environment on another node changed (its node's event, or the
    * sweep): settle the delegations it answers, and wake their coordinators.
    */
@@ -1380,6 +1389,7 @@ export class CoordinatorService {
   private async reconcileRemoteDelegation(
     association: CoordinatorWorkflowAssociation,
     currentOpen: OpenDelegationLookup = currentOpenDelegation(this.storage.coordinators),
+    newRequest = false,
   ): Promise<void> {
     const delegation = association.delegation;
     if (!this.remote || !association.nodeId || delegation?.state !== "running") return;
@@ -1415,16 +1425,18 @@ export class CoordinatorService {
     // so it is held for this delegation and released as the wake. Only this
     // worker's mail has to have arrived; another item on the node that keeps
     // failing must not hold this delegation open.
-    if (
-      this.remote.collectMail &&
-      !(await this.remote
-        .collectMail(association.nodeId, {
-          environmentId: association.resourceId,
-          tabId: delegation.workerTabId,
-        })
-        .catch(() => false))
-    )
-      return;
+    const collected = this.remote.collectMail
+      ? await this.remote
+          .collectMail(association.nodeId, {
+            environmentId: association.resourceId,
+            tabId: delegation.workerTabId,
+          })
+          .catch(() => false)
+      : true;
+    // A report there is no room for keeps its place in the node's outbox and
+    // wakes the coordinator from there, so a new request need not wait for it.
+    const waiting = newRequest && typeof collected === "object" ? collected : null;
+    if (collected !== true && !waiting) return;
     await this.storage.withAgentMailWorkerAdmission(
       `node:${association.nodeId}:${association.resourceId}`,
       async () => {
@@ -1437,12 +1449,16 @@ export class CoordinatorService {
         if (current.delegation?.requestedAt !== delegation.requestedAt) return;
         const decision = await this.decide(current, gathered, {
           asked,
-          backgroundWorkPending: state.backgroundWorkPending === true,
+          backgroundWorkPending: !waiting && state.backgroundWorkPending === true,
         });
         if (decision.action !== "close") return;
         this.remoteSeenWorking.delete(association.id);
         this.remoteAskedAt.delete(association.id);
         await this.closeOnDecision(current, decision);
+        if (waiting)
+          await this.storage.coordinators.markCoordinatorDelegationWoken(association.id, {
+            outboxWaitingThrough: waiting.noRoomThrough,
+          });
       },
     );
   }
@@ -1515,7 +1531,7 @@ export class CoordinatorService {
     association: CoordinatorWorkflowAssociation,
     error: unknown,
   ): Promise<void> {
-    if (wakeHeldByUserState(error)) {
+    if (wakeIsHeld(error)) {
       this.delegationWakeFailures.delete(association.id);
       log.debug("delegation.wake-held", {
         associationId: association.id,
@@ -1540,7 +1556,7 @@ export class CoordinatorService {
     const minMs = this.options.wakeRetireMinMs ?? DELEGATION_WAKE_RETIRE_MIN_MS;
     if (attempts < DELEGATION_WAKE_RETIRE_ATTEMPTS || now - since < minMs) return;
     const retirement = { attempts, kind: logErrorKind(error) };
-    await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
+    const latest = await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
       association.id,
       (current) => {
         if (!current.delegation || current.delegation.wokenAt || current.delegation.wakeRetirement)
@@ -1549,7 +1565,7 @@ export class CoordinatorService {
         return true;
       },
     );
-    await this.retireDelegationWake(association, retirement.attempts, retirement.kind);
+    await this.retireDelegationWake(latest ?? association, retirement.attempts, retirement.kind);
   }
 
   /**
@@ -1575,7 +1591,7 @@ export class CoordinatorService {
     );
     const main = owner ? coordinatorMainConversation(owner) : undefined;
     if (!owner || !main) return;
-    const tabArgs = `{ ${association.nodeId ? `"nodeId": "${association.nodeId}", ` : ""}"environmentId": "${association.resourceId}", "tabId": "${delegation.workerTabId}" }`;
+    const mail = retiredWakeMail(association, delegation, attempts, kind);
     try {
       await this.storage.sendAgentMail(
         {
@@ -1585,37 +1601,19 @@ export class CoordinatorService {
           resourceId: association.resourceId,
         },
         {
-          requestId: `delegation-wake-failed-${association.id}`,
+          ...mail.message,
           toEnvironmentId: coordinatorRuntimeId(owner.id, main.id),
           toTabId: main.tabId,
-          subject: `Worker ${association.resourceId} ${delegation.state}: wake failed`,
-          body:
-            `Worker environment ${association.resourceId} (tab ${delegation.workerTabId}) ended its delegation as ${delegation.state}, but waking you for it failed ${attempts} times (${kind}), so it will not be tried again. ` +
-            `A report it sent, if any, is released as ordinary mail. Read its state yourself before relying on it.` +
-            `\n\nRead more: \`get_tab_transcript ${tabArgs}\`, \`get_tab_state ${tabArgs}\`.`,
         },
-        {
-          notice: {
-            resource: {
-              kind: "agent-tab",
-              id: delegation.workerTabId,
-              environmentId: association.resourceId,
-              tabId: delegation.workerTabId,
-              ...(association.nodeId ? { nodeId: association.nodeId } : {}),
-              label: association.resourceId,
-            },
-            state: delegation.state,
-            tone: "failure",
-          },
-        },
+        { notice: mail.notice },
       );
     } catch (error) {
       // Messaging was turned off while this was failing: hold, as for the wake.
-      if (wakeHeldByUserState(error)) {
+      if (wakeIsHeld(error)) {
         this.delegationWakeFailures.delete(association.id);
         return;
       }
-      if (!(error instanceof AgentMailError && error.code === "idempotency-conflict")) {
+      if (!wasAlreadySent(error)) {
         log.warn("delegation.wake-retire-notice-failed", {
           associationId: association.id,
           kind: logErrorKind(error),
@@ -1635,7 +1633,7 @@ export class CoordinatorService {
   private async deliverDelegationWake(association: CoordinatorWorkflowAssociation): Promise<void> {
     const delegation = association.delegation;
     if (!delegation || !association.conversationId) return;
-    if (delegation.wakeRetirement) {
+    if (delegation.wakeRetirement && !retiredForRoom(delegation.wakeRetirement)) {
       await this.retireDelegationWake(
         association,
         delegation.wakeRetirement.attempts,
@@ -1658,6 +1656,8 @@ export class CoordinatorService {
     // main starts with the default agent and takes this delegation over.
     const { workspace, main: conversation } = await this.ensureMainConversation(owner.projectId);
     const runtimeId = coordinatorRuntimeId(workspace.id, conversation.id);
+    // A report the worker was refused is its wake, in place of the notice.
+    const reported = await sendRefusedReports(this.storage, association);
     // Close uses the same project queue. Keep the open-main check, report
     // lookup and durable kind selection together so a close cannot turn a
     // held report into an apparent silent worker between those operations.
@@ -1693,7 +1693,7 @@ export class CoordinatorService {
         association.resourceId,
         delegation.workerTabId,
       );
-    } else {
+    } else if (!reported) {
       const remote = association.nodeId ? this.remote : null;
       const remoteState =
         remote && association.nodeId
@@ -1831,7 +1831,7 @@ export class CoordinatorService {
           // Placed by an earlier pass whose woken stamp never landed; the
           // excerpt read this time differs, so the store calls it a
           // conflict. The wake was delivered.
-          if (error instanceof AgentMailError && error.code === "idempotency-conflict") return;
+          if (wasAlreadySent(error)) return;
           throw error;
         });
     }
@@ -1844,7 +1844,14 @@ export class CoordinatorService {
       return;
     // The second and last write of the wake, and its one announcement: the
     // close and its wake kind were the first (`closeOnDecision`).
-    await this.storage.coordinators.markCoordinatorDelegationWoken(association.id);
+    const woken = await this.storage.coordinators.markCoordinatorDelegationWoken(association.id, {
+      unlessReportWaits: true,
+    });
+    if (!woken) {
+      // A report was refused and kept during this pass; the next one sends it.
+      this.delegationWakeRerun = true;
+      return;
+    }
     this.unannouncedCloses.delete(association.id);
     // A presentation cue only; the id is fixed, so a client hears one per wake.
     this.storage.notifyCoordinatorWake({
@@ -1948,7 +1955,7 @@ export class CoordinatorService {
         },
       )
       .catch((error: unknown) => {
-        if (error instanceof AgentMailError && error.code === "idempotency-conflict") return;
+        if (wasAlreadySent(error)) return;
         throw error;
       });
   }
@@ -1999,7 +2006,7 @@ export class CoordinatorService {
         },
       )
       .catch((error: unknown) => {
-        if (error instanceof AgentMailError && error.code === "idempotency-conflict") return;
+        if (wasAlreadySent(error)) return;
         throw error;
       });
   }

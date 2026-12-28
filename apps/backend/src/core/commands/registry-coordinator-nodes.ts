@@ -89,6 +89,7 @@ import {
   removeMailAttachmentBatch,
   stageMailAttachments,
 } from "../mail-attachments.js";
+import { assertNoOutstandingDelegation } from "../coordinator/worker-mail.js";
 import type { CommandContext } from "./context.js";
 import { asNonBlankString } from "./helpers.js";
 import type { CommandRegistrar } from "./registry-types.js";
@@ -397,7 +398,8 @@ async function assertNodeDelegationAvailable(
   tabId: string,
   requestId: string,
 ) {
-  const overlapping = (await context.storage.coordinators.listOpenCoordinatorDelegations()).find(
+  await assertNoOutstandingDelegation(
+    context,
     (association) =>
       association.coordinatorId === caller.coordinatorId &&
       association.conversationId === caller.conversationId &&
@@ -407,9 +409,6 @@ async function assertNodeDelegationAvailable(
       association.delegation?.workerTabId === tabId &&
       association.requestId !== `delegation:${requestId}`,
   );
-  if (overlapping) {
-    throw new Error("That worker tab already has an outstanding coordinator delegation");
-  }
 }
 
 export function registerCoordinatorNodeCommands(register: CommandRegistrar): void {

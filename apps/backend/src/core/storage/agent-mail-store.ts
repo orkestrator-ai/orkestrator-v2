@@ -23,10 +23,28 @@ import {
   type AgentMailRowCollection,
   type ParsedMailRow,
 } from "./agent-mail-keyed-rows.js";
+import { hasRoomForMail, makeRoomForBytes } from "./agent-mail-room.js";
 import type { StorageContext } from "./context.js";
 import type { RowSelection } from "./database-queries.js";
 import { StoreTooLargeError, type StorageDatabase } from "./database.js";
 import type { StorageFiles } from "./files.js";
+import { createLogger } from "@orkestrator/protocol/logger";
+
+const log = createLogger("agent-mail");
+
+export function storeFullError(): AgentMailError {
+  return new AgentMailError(
+    "store-full",
+    "Agent mail is full: everything it holds is still needed. Retry later with the same requestId; nothing was sent.",
+  );
+}
+
+/** The queue every mailbox shares, so a full one refuses all waking mail, as a full store does. */
+function assertQueueFits(queue: PersistedAgentMailStore["pendingInject"]): void {
+  if (queue.length > AGENT_MAIL_MAX_PENDING_INJECTS) {
+    throw new AgentMailError("store-full", "Too many messages are awaiting injection");
+  }
+}
 
 export type PersistedMailbox = {
   mailboxId: string;
@@ -79,7 +97,16 @@ type IdempotencyRecord = {
   mailboxId?: string;
   messageId?: string;
   bounce?: AgentMailMessage;
+  /**
+   * The item in another node's outbox this delivered. That node may offer it
+   * again until it is known to have dropped it, however much later, so the
+   * record stays until `settleOutboxRecords` clears this.
+   */
+  outboxItem?: AgentMailOutboxItem;
 };
+
+/** One item of the outbox of the node `nodeId`. */
+export type AgentMailOutboxItem = { nodeId: string; seq: number };
 
 export type PersistedAgentMailStore = {
   version: 1;
@@ -120,7 +147,7 @@ export type PersistedAgentMailStore = {
   counterparts: Record<string, AgentMailMessageSummary>;
   /**
    * Budget epochs of pairs whose one side is a sender on another node, which
-   * has no mailbox here to carry the epoch: keyed by `pairEpochKey`.
+   * has no mailbox here to carry the epoch: keyed by `mailPairKey`.
    */
   pairEpochs?: Record<string, number>;
 };
@@ -164,7 +191,7 @@ export function metadataMessage(message: AgentMailMessage): AgentMailMessageSumm
  * resettable pair budget (`threadDepth`); its transport-independent hop count
  * still bounds a single thread across nodes, independently of budget resets.
  */
-export function exceedsThreadHops(message: AgentMailMessage): boolean {
+export function exceedsThreadHops(message: AgentMailMessageSummary): boolean {
   return (
     (message.hopCount ?? 0) >= AGENT_MAIL_MAX_THREAD_HOPS ||
     (message.autonomousSequence === undefined && message.threadDepth >= AGENT_MAIL_MAX_THREAD_HOPS)
@@ -405,13 +432,54 @@ export class AgentMailStore {
     mailRevision: number;
   } | null = null;
 
+  /**
+   * When mail began to be refused for lack of room, until it works again. In
+   * memory: after a restart the next refused send sets it again.
+   */
+  private refusedSince: string | null = null;
+
   constructor(
     private readonly context: StorageContext,
     private readonly files: StorageFiles,
   ) {}
 
+  get fullSince(): string | null {
+    return this.refusedSince;
+  }
+
+  /** Mail was refused for lack of room. Announced once, not per message. */
+  private noteRefusedForRoom(): void {
+    if (this.refusedSince !== null) return;
+    this.refusedSince = new Date().toISOString();
+    log.warn("store.full");
+    this.context.changes.announceAgentMailSummary();
+  }
+
+  /**
+   * End the refusal once the largest message would fit with room to spare, so
+   * one message getting through does not end it only for the next to start it
+   * again (`hasRoomForMail`).
+   */
+  async checkRoomAgain(): Promise<void> {
+    if (this.refusedSince === null) return;
+    if (!hasRoomForMail(await this.load(), Date.now()) || this.refusedSince === null) return;
+    this.refusedSince = null;
+    log.info("store.has-room");
+    this.context.changes.announceAgentMailSummary();
+  }
+
   enqueue<T>(operation: () => Promise<T>): Promise<T> {
     return this.context.serialize(this.files.agentMailFile(), "agent mail storage", operation);
+  }
+
+  /** {@link enqueue} for sending a message, where a full store means mail was refused. */
+  async enqueueSend<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await this.enqueue(operation);
+    } catch (error) {
+      if (error instanceof AgentMailError && error.code === "store-full") this.noteRefusedForRoom();
+      throw error;
+    }
   }
 
   /**
@@ -654,7 +722,8 @@ export class AgentMailStore {
    * committed one, for a writer that did not read the envelope. Bounded as
    * {@link save} is, except that a change that shrinks the store always
    * commits. `false`, writing nothing, when the store must be saved whole
-   * instead (see `StorageContext.updateStoreRows`): take a copy with
+   * instead (see `StorageContext.updateStoreRows`, or because it is at its
+   * size limit and only {@link save} makes room): take a copy with
    * {@link load} and {@link save} it.
    */
   saveRows(change: {
@@ -670,21 +739,13 @@ export class AgentMailStore {
           committed: PersistedAgentMailStore["pendingInject"],
         ) => PersistedAgentMailStore["pendingInject"]);
   }): boolean {
-    const assertQueueBound = (queue: PersistedAgentMailStore["pendingInject"]) => {
-      if (queue.length > AGENT_MAIL_MAX_PENDING_INJECTS) {
-        throw new AgentMailError(
-          "mailbox-backlog-full",
-          "Too many messages are awaiting injection",
-        );
-      }
-    };
-    if (typeof change.pendingInject !== "function") assertQueueBound(change.pendingInject);
     // Locations are hints a reader verifies, so recording them before the
     // commit is safe even when it fails.
     for (const row of change.rows) {
       if (row.value !== undefined) this.keyed.index(row.collection, row.key, row.value);
     }
     try {
+      if (typeof change.pendingInject !== "function") assertQueueFits(change.pendingInject);
       return this.context.updateStoreRows(this.files.agentMailFile(), change.rows, {
         document: (envelope) => {
           envelope.revision =
@@ -697,7 +758,7 @@ export class AgentMailStore {
                 ? (envelope.pendingInject as PersistedAgentMailStore["pendingInject"])
                 : [],
             );
-            assertQueueBound(queue);
+            assertQueueFits(queue);
             envelope.pendingInject = queue;
           } else {
             envelope.pendingInject = change.pendingInject;
@@ -706,26 +767,59 @@ export class AgentMailStore {
         maxBytes: AGENT_MAIL_MAX_STORE_BYTES,
       });
     } catch (error) {
-      if (!(error instanceof StoreTooLargeError)) throw error;
-      throw new AgentMailError("store-full", "Agent mail store has reached its size limit");
+      if (error instanceof StoreTooLargeError) return false;
+      if (error instanceof AgentMailError) this.noteRefusedForRoom();
+      throw error;
     }
   }
 
+  /**
+   * Commit a whole store. At the size limit it makes room first
+   * (`makeRoomForBytes`, which changes `store`), and refuses with `store-full`
+   * only when what is left does not fit either.
+   */
   async save(store: PersistedAgentMailStore): Promise<void> {
-    if (store.pendingInject.length > AGENT_MAIL_MAX_PENDING_INJECTS) {
-      throw new AgentMailError("mailbox-backlog-full", "Too many messages are awaiting injection");
-    }
     try {
-      // Measured on the serialized rows the write produces anyway, rather
-      // than by serializing the whole store a second time.
-      await this.context.saveSensitiveJson(this.files.agentMailFile(), store, {
-        maxBytes: AGENT_MAIL_MAX_STORE_BYTES,
-      });
+      assertQueueFits(store.pendingInject);
+    } catch (error) {
+      // Not only sends queue mail: a released report or a promoted message does too.
+      this.noteRefusedForRoom();
+      throw error;
+    }
+    let shortened = new Map<string, string>();
+    try {
+      await this.writeWhole(store);
     } catch (error) {
       if (!(error instanceof StoreTooLargeError)) throw error;
-      throw new AgentMailError("store-full", "Agent mail store has reached its size limit");
+      const room = makeRoomForBytes(store, error.bytes, Date.now());
+      if (room.freed <= 0) throw storeFullError();
+      try {
+        await this.writeWhole(store);
+      } catch (again) {
+        if (!(again instanceof StoreTooLargeError)) throw again;
+        throw storeFullError();
+      }
+      shortened = room.mailboxes;
+      log.info("store.room-made", { bytes: room.freed, mailboxes: shortened.size });
     }
     this.indexSaved(store);
+    if (shortened.size === 0) return;
+    for (const [mailboxId, projectId] of shortened) {
+      this.context.changes.announce("agent-mail", mailboxId, projectId);
+    }
+    this.context.changes.announceAgentMailSummary(shortened.values());
+  }
+
+  /**
+   * One attempt at {@link save}'s write, under its caller's lease. A method
+   * rather than a closure in `save`, so the writer guard can follow it to the
+   * lease. Measured on the serialized rows the write produces anyway, rather
+   * than by serializing the whole store a second time.
+   */
+  private async writeWhole(store: PersistedAgentMailStore): Promise<void> {
+    await this.context.saveSensitiveJson(this.files.agentMailFile(), store, {
+      maxBytes: AGENT_MAIL_MAX_STORE_BYTES,
+    });
   }
 
   /**

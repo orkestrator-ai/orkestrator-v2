@@ -65,7 +65,7 @@ stop_helpers() {
 # When a signal hits a subshell of bash that was only just started, it runs the EXIT
 # trap of the shell that started it (fixed in bash 5.3 patch 12). It would clean up
 # under a check that still runs, and up to bash 5.3 patch 9 its `wait` can go on
-# without end. So a trap first looks whether this is the process that set it. dash
+# without end. So finish first looks whether this is the process that set it. dash
 # does not have BASHPID, nor this fault: there both sides are empty.
 # shellcheck disable=SC3028 # See above.
 owner=${BASHPID:-}
@@ -397,8 +397,11 @@ if [ "$part" = endless ]; then
   while :; do echo 'a line that comes again and again, as from a shell that cannot end' || :; done
 fi
 if [ "$part" = inherited ]; then
-  (finish) || :
+  status=0
+  # As if the signal came while a command failed with 3, which must not be lost.
+  (sh -c 'exit 3' || finish) || status=$?
   [ -d "$fixture" ] || { echo 'FAILED: a subshell cleaned up'; exit 1; }
+  [ "$status" = 3 ] || give_up "the subshell exited $status"
   echo 'ok - a subshell leaves the clean-up to its parent'
   exit 0
 fi

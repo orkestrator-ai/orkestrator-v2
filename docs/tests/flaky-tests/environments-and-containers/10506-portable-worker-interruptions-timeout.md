@@ -141,5 +141,20 @@ file was stopped at five minutes, without a verdict.
   command was `bun scripts/test-under-contention.ts --core <n> --burners 6 --
   bun test ./tests/unit/portable-worker<...>.integration.test.ts --parallel=1`.
   `helper-releases` passed 20 of 20 with two busy loops. Not run on the macOS or
-  nightly hosts. These runs had a cap of 240 s and 200 tries in `await`; review
-  changed both afterwards.
+  nightly hosts. These runs had a cap of 240 s and 200 tries in `await`.
+- **Load after review:** commit `770a539f2`, with the 150 s cap and the 45 s of
+  `await`, on the same kind of host (Linux x64, 16 cores). All five files ran
+  together (`bun test <the five files> --parallel=5`) three times beside unpinned
+  busy loops, 24 to 34 at a time, that kept about 52 tasks runnable. No case was
+  stopped by a time limit. Each run had 29 passes and 23 skips: the 22 cases
+  under dash and the ShellCheck one, neither of which is installed there.
+
+  | Run | Load average (1 min) | Duration | Longest check | Longest silence |
+  | --- | --- | --- | --- | --- |
+  | 1 | 45 to 51 | 60 s | 20.3 s | 4.2 s |
+  | 2 | 49 to 53 | 61 s | 20.9 s | 4.5 s |
+  | 3 | 51 to 54 | 59 s | 20.2 s | 4.2 s |
+
+  The longest check was `interruptions-before-updates` under bash each time. The
+  silences are those of the checks that run to their end; the limits are 150 s
+  for a check and 60 s for a silence.

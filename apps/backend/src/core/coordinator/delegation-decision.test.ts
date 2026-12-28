@@ -93,6 +93,24 @@ const TABLE: Row[] = [
     closes("completed"),
   ],
 
+  // A pipeline worker that ended, from its run's record.
+  ...(["sweep", "remote"] as const).flatMap((source): Row[] => [
+    [
+      `${source} pipeline worker ended, inside grace, with a request undelivered`,
+      { ...read(source, "running", "idle"), workerEnded: "completed" },
+      { undeliveredRequest: true, goalRunning: true },
+      FRESH,
+      closes("completed"),
+    ],
+    [
+      `${source} pipeline worker failed, then its environment was deleted`,
+      { ...read(source, "missing", "unknown"), workerEnded: "failed" },
+      {},
+      {},
+      closes("failed"),
+    ],
+  ]),
+
   // The environment can no longer finish.
   ["sweep missing", read("sweep", "missing", "unknown"), {}, {}, closes("stopped")],
   ["sweep deleting", read("sweep", "deleting", "unknown"), {}, {}, closes("stopped")],

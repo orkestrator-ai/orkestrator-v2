@@ -297,7 +297,7 @@ describe("buildCoordinatorContext", () => {
           nextTimerAt: "2026-12-27T13:00:00.000Z",
         }),
       ).toBe(
-        "Waiting on 1 worker: \"fix login\"; 2 build pipelines; 1 Multi Review; 1 followed pull request; 1 subork call; 1 timer (next 2026-12-27T13:00:00.000Z). list_workflows shows each worker's and workflow's state.",
+        "Waiting on 1 worker: \"fix login\"; 2 build pipelines; 1 Multi Review; 1 followed pull request; 1 subork call; 1 timer (next 2026-12-27T13:00:00.000Z). list_workflows with openOnly shows each worker's and workflow's state.",
       );
       // Neither a timer nor a subork is in list_workflows.
       expect(line({ pending: { timers: 2 } })).toBe("Waiting on 2 timers.");
@@ -323,7 +323,7 @@ describe("buildCoordinatorContext", () => {
       expect(
         line({ pending: { builds: 1 }, stopped: { pullRequests: 1 }, quiet: { reviews: 1 } }),
       ).toBe(
-        "Waiting on 1 build pipeline. list_workflows shows each workflow's state. Not a sure wake: 1 followed pull request stopped until someone acts; 1 Multi Review with status wakes off.",
+        "Waiting on 1 build pipeline. list_workflows with openOnly shows each workflow's state. Not a sure wake: 1 followed pull request stopped until someone acts; 1 Multi Review with status wakes off.",
       );
       expect(line({ unsure: { pullRequests: 1 } })).toContain(
         "1 followed pull request that may not report back.",
@@ -589,6 +589,29 @@ describe("coordinatorOpenWorkers", () => {
     expect(worker([{ waiting: { since } }], { waitsReported: false })).toEqual([
       { resourceId: "env-1", needsAnswer: true },
     ]);
+  });
+
+  test("a message to a build's worker takes the name its build recorded", () => {
+    const outcome = (name: string, environmentId?: string) =>
+      ({ name, environmentId }) as CoordinatorWorkflowAssociation["workerOutcome"];
+    const build = (nodeId: string, name: string) =>
+      association(nodeId, undefined, {
+        kind: "build-pipeline",
+        resourceId: "pipeline-1",
+        nodeId,
+        workerOutcome: outcome(name, "env-1"),
+      });
+    const names = (nodeId?: string) =>
+      coordinatorOpenWorkers(
+        [
+          build("node-1", "parser-fix"),
+          build("node-2", "other machine"),
+          association("message", {}, { resourceId: "env-1", ...(nodeId ? { nodeId } : {}) }),
+        ],
+        "coordinator-1",
+      ).map((worker) => worker.recordedName);
+    expect(names("node-1")).toEqual(["parser-fix"]);
+    expect(names()).toEqual([undefined]);
   });
 
   test("carries the name its association recorded", () => {

@@ -2791,8 +2791,12 @@ when the environment is deleted ([work-history.md](work-history.md)). It has
 `list_workflows` carries each worker association's `delegation`: its `state`,
 `bucket` (`needs-you`, `running` or `finished`), `workerTabId`, `requestedAt`,
 `completedAt`, `waitingSince` and `stopRequestedAt`. With `openOnly` it lists only
-the workers still being waited on, filtered before the 200-row cap, so it answers
-"what am I waiting on?" without polling `list_environments` and `list_agents`.
+open work, filtered before the 200-row cap, so it answers "what am I waiting on?"
+without polling `list_environments` and `list_agents`: the workers, builds,
+reviews, pull requests, graph runs and feature plans that the context's
+[pending-work line](#the-pending-work-line) counts, each with its `standing`
+(`pending`, `unsure`, `stopped`, `quiet` or `ready`) and, when its own machine
+gives no name, the name this node knows.
 `coordinatorDelegationBucket` (`packages/protocol/src/coordinator.ts`) is the one
 definition of a delegation's bucket.
 
@@ -3142,13 +3146,15 @@ about to end a turn does not have to guess, also after a compaction has cost it
 its history:
 
 - `Waiting on 5 workers: "a", "b", "c" and 2 more; 1 build pipeline; 2 followed
-  pull requests; 1 timer (next 2026-01-05T13:00:00.000Z). list_workflows shows
-  each worker's and workflow's state.`
+  pull requests; 1 timer (next 2026-01-05T13:00:00.000Z). list_workflows with
+  openOnly shows each worker's and workflow's state.`
 - `No running work or timer will wake this conversation.`
 
 The hint names what `list_workflows` can show, so never a subork call or a timer.
-With only workers open it names `openOnly`, because the full list is long and may
-leave them out. The second sentence speaks of work and timers only: mail is not
+It names `openOnly`, because the full list is long and may leave open work out.
+That filter lists the records counted here and no others: both read their places
+from `coordinator/pending-work.ts` and `coordinatorOpenWorkerRecords`, the list
+through the internal command `list_coordinator_open_work`. The second sentence speaks of work and timers only: mail is not
 read, so a reply owed by another node's coordinator may still wake the
 conversation.
 
@@ -3158,7 +3164,9 @@ pipelines, Multi Reviews, followed pull requests, graph runs, feature plans,
 running `ask_agents` calls and the coordinator's active `remind_me` timers (none
 while scheduling is off, when nothing fires). It counts each worker once and
 reads one environment per name it spells out (never more than
-`COORDINATOR_WAITING_ON_NAMES`).
+`COORDINATOR_WAITING_ON_NAMES`). A worker on another node is named as that node
+last reported it, or as any record of the same environment names it, such as the
+build that created it.
 
 A record that has not ended is not enough to be counted. What does not wake the
 conversation by itself follows under `Not a sure wake:`, and when only such work
@@ -3178,9 +3186,10 @@ is left the line opens with `Nothing pending is sure to wake this conversation.`
   worker on another node; while checks are still running nothing is recorded and
   the pull request counts as a wake;
 - work that "may not report back": a pull request held by checks GitHub requires,
-  which may still pass by themselves, and a Multi Review whose PR session was
+  which may still pass by themselves; a Multi Review whose PR session was
   reported as started, because a tab that ends without a pull request is reported
-  by nothing. Such a review is listed for an hour;
+  by nothing (such a review is listed for an hour); and a build or Multi Review
+  on another node that has not answered for five minutes (below);
 - reviews and pull requests while status wakes are off, which are then not
   reported (a review only when it ends);
 - the coordinator's other schedules, including reminders that wait for an event.
@@ -3189,10 +3198,34 @@ A Multi Review that reported its result and waits for a decision is left out:
 such records stay for weeks. When its pull request has a follow of its own, only
 the review's PR session is left to that follow; the review still counts while it
 addresses new findings. A feature plan whose failure was reported is left out
-until the user retries it. Work on another node is placed by what this node was
-last told about it, without a read over the link. A review there counts again once
+until the user retries it.
+
+**When each kind of work stops being counted:**
+
+| Work | No longer counted once |
+| --- | --- |
+| Worker | its turn ended, or its environment stopped, failed or was deleted. A build pipeline or Multi Review worker: once it or its run ended ([below](#messages-to-pipeline-workers)) |
+| Build pipeline | its record says `complete` or `failed` (a cancel is `failed`), or is gone, whether or not its last notice could be delivered. The notice stays owed and is retried |
+| Multi Review | its result was reported, or its record is gone |
+| Pull request | its merge or close was reported |
+| Graph run, feature plan | its end was reported, or its record is gone |
+| A start that failed, or was replaced by a retry | never counted: its record is still a reservation (`pending`, `pending:<request id>`) |
+
+**Work on another node** is placed by its machine's last answer, without a read
+over the link for the line itself. The status wakes read every followed build and
+review there on each 60 s sweep and on each change that node relays, and
+`CoordinatorWorkReadings` (`coordinator/work-readings.ts`) keeps the answer in
+memory. A build counts while its machine says it runs. When the machine does not
+answer, the last answer stands for `REMOTE_WORK_UNREADABLE_MS`, **five minutes**
+(five missed sweeps); after that the build or review "may not report back" until
+its machine answers. An end never goes stale. The clock of a record not read since
+this backend started runs from its first look, and what the node last reported
+places it until then. A review there counts again once
 this coordinator starts Address Findings on it (`addressingStartedAt`), until its
-next notice; a build resumed after a pause is listed as stopped until then.
+next notice.
+
+Nothing about this is stored, so records left behind by an earlier version need no
+migration: the first repair sweep after an update reads them and they drop out.
 
 When any of this cannot be read the line is left out and
 `context.pending-work-unreadable` is logged. That nothing will wake the
@@ -3594,7 +3627,8 @@ unless one still holds this worker's report. With no main open, or with a report
 waiting for closed-main repair, the wake pass chooses and writes the kind
 separately as above. Otherwise a wake is two coordinator writes, close with kind and then
 `wokenAt`, with the mail write between them and one change announcement after
-the last. A wake that stops short of `wokenAt` (it failed, or is held) announces
+the last. A pipeline worker whose run reports for it needs one write and no mail
+([Messages to pipeline workers](#messages-to-pipeline-workers)). A wake that stops short of `wokenAt` (it failed, or is held) announces
 the close once after its attempt.
 
 A wake that fails 10 passes across at least 10 minutes is given up on. Passes also
@@ -3704,6 +3738,34 @@ default inject policy is. Workers are told to report with `send_message` to
 which resolves to the tab it is waiting on or the environment's agent tab. A
 pipeline environment never resolves that way: each of its workers has its own
 mailbox (see [Pipeline worker mailboxes](#pipeline-worker-mailboxes)).
+
+### Messages to pipeline workers
+
+A coordinator's message to a worker of a build pipeline, or to a Multi Review
+reviewer, opens a delegation like any other. Such a worker has no tab, so no agent
+registry lists it, here or on another node: its run's record is the only thing that
+says whether it still works (`coordinator/pipeline-worker-runs.ts`). The delegation
+closes when
+
+- the worker finished (`completed`), failed (`failed`), was cancelled or was
+  replaced by a restarted step (`stopped`);
+- its pipeline or review ended;
+- its node answers that the run's record is gone (`stopped`).
+
+This does not wait for the environment to be deleted, for the grace period or for
+mail still queued for that worker, which expires. A change of the run settles its
+workers' messages before the run's own notice goes out, so the turn that notice
+starts does not still wait on them; the repair sweep covers a missed change and
+the records an earlier version left open.
+
+The wake follows the usual rules, with one exception. A reply the worker sent is
+released, once, whatever else is true. One that waits in its node's outbox only for
+room in agent mail here does not hold the delegation open and arrives as ordinary
+mail. A worker that ended without a reply while its run goes on gets the ordinary
+notice. When the run itself is over and this coordinator follows it, the run's own
+notice already says so: the close is stamped woken in the same write
+(`noticeCovered`) and no notice about the worker is sent. A coordinator that does not follow the run, or whose run
+notices go to a command node instead, still gets the worker's notice.
 
 ### Pipeline worker mailboxes
 

@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 
+import {
+  pipelineSnapshot,
+  stageSession,
+} from "../build-pipeline/pipeline-worker-mail-test-support.js";
 import { bridgeRemoteCoordinatorEvents, NodeCoordinatorRemote } from "./node-coordinator-remote.js";
 
 function remote(answers: Record<string, unknown | Error>) {
@@ -152,6 +157,53 @@ describe("NodeCoordinatorRemote", () => {
       environment: "stopped",
       tab: "unknown",
       requestPending: true,
+    });
+  });
+
+  test("reads a build pipeline worker from its pipeline, not from the registry", async () => {
+    const build = stageSession("build", { key: "a" });
+    const tab = pipelineWorkerTabId(build.sessionKey);
+    const environment = { id: "e1", projectId: "p", name: "feature", status: "running" };
+    const state = async (pipeline: unknown, over: Record<string, unknown> = {}) => {
+      const { access, calls } = remote({
+        get_environment: environment,
+        get_worker_request_state: { requestPending: true, backgroundWorkPending: false },
+        get_agent_registry: { entries: [] },
+        get_build_pipeline: pipeline,
+        ...over,
+      });
+      const read = await access.workerState("bk_leaf", "e1", tab);
+      expect(calls.map((call) => call.command)).not.toContain("get_agent_registry");
+      return read;
+    };
+    const running = pipelineSnapshot("e1", "p", [build]);
+    expect(await state({ snapshot: running })).toMatchObject({
+      environment: "running",
+      tab: "working",
+      requestPending: true,
+      pipelineWorker: { runState: "active", turn: "working" },
+    });
+    const complete = pipelineSnapshot("e1", "p", [{ ...build, status: "idle" }], {
+      phase: "complete",
+    });
+    const over = { runState: "ended", ended: "completed" };
+    expect(await state({ snapshot: complete })).toMatchObject({
+      tab: "idle",
+      pipelineWorker: over,
+    });
+    expect(await state({ snapshot: complete }, { get_environment: null })).toMatchObject({
+      environment: "missing",
+      pipelineWorker: over,
+    });
+    expect(await state(null)).toMatchObject({
+      pipelineWorker: { runState: "gone", ended: "stopped" },
+    });
+    // No answer, or one this build cannot read, is no news.
+    expect(await state("unknown")).toBe("unavailable");
+    expect(await state({ snapshot: { phase: 4 } })).toBe("unavailable");
+    expect(await state("unknown", { get_environment: null })).toEqual({
+      environment: "missing",
+      tab: "unknown",
     });
   });
 

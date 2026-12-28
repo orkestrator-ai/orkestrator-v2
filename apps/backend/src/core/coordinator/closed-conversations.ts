@@ -160,16 +160,19 @@ async function adoptLiveWork(
  * Choose under the coordinator store lock, before close commits. A report in
  * the current main can be recorded immediately. A report still held by a
  * closed main must first be moved by delivery's repair; retained empty inboxes
- * do not prevent combining the notice kind with the close write.
+ * do not prevent combining the notice kind with the close write. With no main
+ * open the kind is left to delivery, unless `noticeCovered`: that notice is
+ * never sent, so there is no main to wait for.
  */
 export async function closingDelegationWakeKind(
   storage: Pick<StorageService, "hasDelegationHeldAgentMail">,
   association: CoordinatorWorkflowAssociation,
   owner: CoordinatorWorkspace | null,
+  noticeCovered = false,
 ): Promise<"report" | "notice" | undefined> {
   const delegation = association.delegation;
   const main = owner ? coordinatorMainConversation(owner) : undefined;
-  if (!owner || !main || !delegation) return undefined;
+  if (!owner || !delegation || (!main && !noticeCovered)) return undefined;
   const hasReport = (conversation: CoordinatorConversation) =>
     storage.hasDelegationHeldAgentMail(
       association.id,
@@ -179,7 +182,7 @@ export async function closingDelegationWakeKind(
       delegation.workerTabId,
       { includeClosedMailbox: Boolean(conversation.closedAt) },
     );
-  if (await hasReport(main)) return "report";
+  if (main && (await hasReport(main))) return "report";
   for (const conversation of owner.conversations) {
     if (
       ((conversation.role === "main" && conversation.closedAt) || conversation.convertedToSideAt) &&

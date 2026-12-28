@@ -187,6 +187,20 @@ describe("a message to a pipeline worker", () => {
       expect(await told()).toHaveLength(1);
     });
 
+  test("adds no notice when the main conversation was closed meanwhile", async () => {
+    const { world, leaf, sweep, record } = await setup();
+    await world.closeMain();
+    leaf.pipeline = ended();
+    await sweep();
+    expect((await record("message"))?.delegation).toMatchObject({
+      state: "completed",
+      wokenAt: expect.any(String),
+    });
+    // Sending one would have started a new main to receive it.
+    const workspace = await world.storage.coordinators.getCoordinatorWorkspace(world.projectId);
+    expect(workspace!.conversations.filter((item) => !item.closedAt)).toEqual([]);
+  });
+
   test("wakes once when only the worker ended and its pipeline goes on", async () => {
     const { leaf, sweep, waitingOn, told } = await setup();
     leaf.pipeline = reviewing();

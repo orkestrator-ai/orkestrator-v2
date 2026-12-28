@@ -1265,7 +1265,8 @@ export class CoordinatorService {
       new Date().toISOString(),
       decision.backgroundWorkTimeoutMs,
       {
-        wakeKind: (closing, owner) => closingDelegationWakeKind(this.storage, closing, owner),
+        wakeKind: (closing, owner) =>
+          closingDelegationWakeKind(this.storage, closing, owner, noticeCovered),
         noticeCovered,
         announce: false,
       },

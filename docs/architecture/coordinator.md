@@ -3627,7 +3627,8 @@ unless one still holds this worker's report. With no main open, or with a report
 waiting for closed-main repair, the wake pass chooses and writes the kind
 separately as above. Otherwise a wake is two coordinator writes, close with kind and then
 `wokenAt`, with the mail write between them and one change announcement after
-the last. A pipeline worker whose run reports for it needs one write and no mail
+the last. A pipeline worker whose run reports for it needs one write and no mail,
+also with no main open
 ([Messages to pipeline workers](#messages-to-pipeline-workers)). A wake that stops short of `wokenAt` (it failed, or is held) announces
 the close once after its attempt.
 

@@ -262,7 +262,10 @@ The UI counts them separately (`userUnseenCount` vs `agentUnackedCount`).
   mailbox makes room by dropping its oldest settled message, else its oldest
   waiting awareness notice (the ride-along notices under [Node mail](#node-mail)),
   and refuses new mail (`mailbox-backlog-full`) only when neither exists
-- Store 32 MiB, measured as the stored (compact) JSON of the envelope and its rows
+- Store 32 MiB, measured as the stored (compact) JSON of the envelope and its rows.
+  A full store removes its oldest settled messages ([Making room](#making-room))
+- Request records 10 000, growing to at most 20 000 while every one of them is
+  protected. Each is kept for at least 24 hours ([Making room](#making-room))
 - Thread hop limit 8 for unrouted mail; routed mail uses the budgets below
   (default 16 per budget, 40 per pair per hour)
 - Default retention 14 days (1–365)
@@ -275,7 +278,73 @@ images a coordinator sends from its own conversation
 each and 32 MiB together, copied for the recipient before the message exists, and
 stored on it as paths rather than content. One
 `requestId` per sender scope is idempotent; retrying the same id with a
-different body is `idempotency-conflict`.
+different body is `idempotency-conflict`. A retry whose message has since been
+removed is `already-delivered`: it arrived, nothing is sent again, and callers
+treat it as sent (`wasAlreadySent`).
+
+### Making room
+
+A full store makes room for new mail instead of refusing it
+(`apps/backend/src/core/storage/agent-mail-room.ts`). Two limits fill
+independently. Making room costs about one slow send: measured on 2026-12-28 with
+`apps/backend/scripts/agent-mail-room-bench.ts` (600 mailboxes, five runs), the send
+that made room took a median 39 ms at the record limit and 20 ms at the size limit,
+beside 21 to 27 ms for an ordinary send to the same store.
+
+**Request records.** Each accepted `requestId` leaves a record, so a retry is
+recognised as the same message. At 10 000 records the oldest that can no longer
+matter are removed, enough to be 1 000 under the limit, so a busy store does this
+once per 1 000 sends. A record is protected while any of these holds:
+
+- **It is less than 24 hours old** (`AGENT_MAIL_MIN_IDEMPOTENCY_AGE_MS`). A sender
+  retries within its turn. The repair sweep retries every 60 seconds, and
+  a restart resends what a crash left unconfirmed as soon as the backend is back.
+  A day covers all of these with a machine that was switched off overnight.
+- **Its message still waits for delivery**: queued, held, or stored in a mailbox
+  that can still be read.
+- **It answers an item in another node's outbox** (`outboxItem`). A leaf offers an
+  item again until it sees the acknowledgement, which can be weeks later when it
+  was offline, so age proves nothing. The record stays until the leaf's outbox has
+  been read to its end without that item (`settleOutboxRecords`), and retention
+  leaves it alone until then too.
+
+When every record is protected the store grows, to at most 20 000
+(`AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS`), rather than drop one.
+
+**Size.** At 32 MiB the store removes, oldest first and until it is a tenth under
+the limit: settled messages (acknowledged, discarded, undeliverable, bounced or
+expired), then delivered messages nobody acknowledged, then unprotected request
+records. A message still waiting for delivery is never removed, nor is one the
+[wake budgets](#budgets) are counted from. A removed message under 24 hours old
+leaves its body-free summary, so its sender's retry still gets it back.
+
+**When there is still no room**, the send is refused with `store-full`, and the
+summary carries `storeFullSince`. The app then shows one alert (`AgentMailFullNotice`)
+that says what to do: check that delivery is not paused and delete finished
+environments, whose waiting mail then no longer counts. It is announced when mail starts being
+refused and when it works again, not per message. The backend looks for room on
+every accepted send and on the mail drain's sweep, and ends the alert only when the
+largest possible message would fit. The state is kept in memory: after a restart the
+next refused send raises it again. One full mailbox (`mailbox-backlog-full`) raises
+no alert.
+
+**What was refused is sent later**, once, for both `store-full` and
+`mailbox-backlog-full` (`refusedForRoom`):
+
+| Refused | What happens |
+| --- | --- |
+| A finished worker's wake | Stays owed and is never retired for it ([coordinator.md](coordinator.md#delegation-round-trip)) |
+| A worker's report to its coordinator | Kept on the delegation (at most 3) and sent as the worker, under its own `requestId`, in place of the "finished without a report" notice. The tool answers `waiting-for-room` and says not to send it again |
+| A report from another node | Stays in that node's outbox |
+| A status or pull request notice | The sweep retries it |
+| A one-off self-timer | Waits without a deadline ([scheduled-jobs.md](scheduled-jobs.md)) |
+
+A worker with nobody waiting for it, a peer and a person get the refusal itself.
+
+A store that was already full when this version first starts needs no migration: the
+first send or sweep makes room. Records written before `outboxItem` existed carry no
+mark, so an item whose acknowledgement was lost before the update and that is
+offered again more than a day later could be delivered twice.
 
 A tab cannot send to its own mailbox (`policy-denied`). Subagents and
 background tasks inside a tab share that tab's credential and address, so
@@ -438,8 +507,9 @@ has never started receives: it cannot take mail yet. Awareness means a rider, or
 automatic switch's notice from an older build that predates the flag (a `system` sender
 whose `resourceId` starts `account-auto-switch:`; `isAwarenessOnlyMessage`). Without this
 those notices piled up in unused coordinators' mailboxes until each refused all new mail,
-and a leaf's switch notice, which must reach every coordinator, then failed on every
-collect. That mailbox refusal is also never raised to the leaf as a failure to retry.
+and a leaf's switch notice then failed on every collect. That mailbox refusal is also
+never raised to the leaf as a failure to retry. A switch notice goes only to
+coordinators in use ([agent-accounts.md](agent-accounts.md#automatic-switching)).
 
 The transcript does not wait for that delivery. A coordinator tab reads its own mailbox
 (`usePendingAwarenessRows`) and draws each account-switch or pull request rider not yet
@@ -870,6 +940,7 @@ policy is. Mute, explicit Off, pause, hop budget, and `canInject` still apply.
 | Transcript, delivered mail | `MailTile` (`apps/web/src/components/chat/`) | Each injected message is a collapsed tile: an icon for its kind or notice tone, sender, subject and about three clamped lines of the body. The header is a button (`aria-expanded`); clicking it, or the clipped preview, expands the Markdown body, and the choice survives remounts and paging for the session. A batched prompt becomes one tile per message |
 | Transcript, sent and read mail | `MailToolPart` (`apps/web/src/components/chat/`) | `send_message`, `reply_message`, `read_message` and a coordinator's `get_message` calls render as mail tiles, not tool rows, and stay out of the collapsed tool group (`agentMailToolCall`, `apps/web/src/lib/chat/agent-mail-tool-call.ts`). A sent tile shows the recipient and its live delivery state from the recipient's mailbox; a read tile is where pull-only mail enters the transcript |
 | Per-tab banner | `AgentMailBanner` | A floating notice (`components/ui/floating-notice.tsx`) at the top right of environment tabs and coordinator conversations: beside the transcript column when there is room, a pill otherwise. Pending, failed, pull-only, waiting for an agent, budget or hourly-limit held; retry / resume / deliver now / discard |
+| Store full alert | `AgentMailFullNotice` (`apps/web/src/components/agent-mail/`) | One lasting toast while the command node's mail has no room for any message, opening Settings → Messaging; it clears itself when mail works again |
 | Removed | — | The messages panel (`AgentMailPanel`), its title-bar button, the "Messages…" tab-menu and Agent info entries, and the unread-mail counts on sidebar rows were removed on 2026-11-18: mail is read inline. The renderer no longer offers composing mail to a tab or per-mailbox mute and inject overrides; the backend commands (`list_agent_mail_conversations`, `get_agent_mail_conversation`, `mute_agent_mail`, …) remain |
 | Settings | Settings → Messaging | `enabled`, `paused`, `allowCrossProject`, `wakePeers`, `autonomousWakeBudget`, `hourlyWakeLimit`, `coordinatorStatusWakes` (`off` / `settled` / `stages`), `defaultInjectPolicy` (`off` / `idle`), `retentionDays` |
 | Per-mailbox policy | `mute_agent_mail` | `inject`: inherit / off / idle; inbound and outbound mute. Backend command only; no renderer control sets it |
@@ -1117,6 +1188,8 @@ capability row says so.
 | Protocol, flags, reading a carrier back | `packages/protocol/src/agent-mail.ts` |
 | Rendering a carrier | `packages/protocol/src/agent-mail-carrier.ts` |
 | Persist, send, inject policy | `apps/backend/src/core/storage/agent-mail.ts` |
+| Making room, and what is protected | `apps/backend/src/core/storage/agent-mail-room.ts` |
+| Reports and wakes that wait for room | `apps/backend/src/core/coordinator/refused-reports.ts` |
 | Drain, batch, presence cache | `apps/backend/src/core/agent-mail-service.ts` |
 | Native inject / presence | `apps/backend/src/core/native-agent/service.ts` |
 | Tmux inject | `apps/backend/src/core/prompt-queue-drainer.ts` |

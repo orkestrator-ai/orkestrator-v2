@@ -23,10 +23,21 @@ import {
   type AgentMailRowCollection,
   type ParsedMailRow,
 } from "./agent-mail-keyed-rows.js";
+import { hasRoomForMail, makeRoomForBytes } from "./agent-mail-room.js";
 import type { StorageContext } from "./context.js";
 import type { RowSelection } from "./database-queries.js";
 import { StoreTooLargeError, type StorageDatabase } from "./database.js";
 import type { StorageFiles } from "./files.js";
+import { createLogger } from "@orkestrator/protocol/logger";
+
+const log = createLogger("agent-mail");
+
+export function storeFullError(): AgentMailError {
+  return new AgentMailError(
+    "store-full",
+    "Agent mail is full: everything it holds is still needed. Retry later with the same requestId; nothing was sent.",
+  );
+}
 
 export type PersistedMailbox = {
   mailboxId: string;
@@ -79,7 +90,16 @@ type IdempotencyRecord = {
   mailboxId?: string;
   messageId?: string;
   bounce?: AgentMailMessage;
+  /**
+   * The item in another node's outbox this delivered. That node may offer it
+   * again until it is known to have dropped it, however much later, so the
+   * record stays until `settleOutboxRecords` clears this.
+   */
+  outboxItem?: AgentMailOutboxItem;
 };
+
+/** One item of the outbox of the node `nodeId`. */
+export type AgentMailOutboxItem = { nodeId: string; seq: number };
 
 export type PersistedAgentMailStore = {
   version: 1;
@@ -120,7 +140,7 @@ export type PersistedAgentMailStore = {
   counterparts: Record<string, AgentMailMessageSummary>;
   /**
    * Budget epochs of pairs whose one side is a sender on another node, which
-   * has no mailbox here to carry the epoch: keyed by `pairEpochKey`.
+   * has no mailbox here to carry the epoch: keyed by `mailPairKey`.
    */
   pairEpochs?: Record<string, number>;
 };
@@ -405,10 +425,40 @@ export class AgentMailStore {
     mailRevision: number;
   } | null = null;
 
+  /**
+   * When mail began to be refused for lack of room, until it works again. In
+   * memory: after a restart the next refused send sets it again.
+   */
+  private refusedSince: string | null = null;
+
   constructor(
     private readonly context: StorageContext,
     private readonly files: StorageFiles,
   ) {}
+
+  get fullSince(): string | null {
+    return this.refusedSince;
+  }
+
+  /** A send was refused for lack of room. Announced once, not per message. */
+  noteRefusedForRoom(): void {
+    if (this.refusedSince !== null) return;
+    this.refusedSince = new Date().toISOString();
+    log.warn("store.full");
+    this.context.changes.announceAgentMailSummary();
+  }
+
+  /**
+   * End the refusal once the largest message would fit, so one small message
+   * getting through does not end it only for the next to start it again.
+   */
+  async checkRoomAgain(): Promise<void> {
+    if (this.refusedSince === null) return;
+    if (!hasRoomForMail(await this.load(), Date.now()) || this.refusedSince === null) return;
+    this.refusedSince = null;
+    log.info("store.has-room");
+    this.context.changes.announceAgentMailSummary();
+  }
 
   enqueue<T>(operation: () => Promise<T>): Promise<T> {
     return this.context.serialize(this.files.agentMailFile(), "agent mail storage", operation);
@@ -654,7 +704,8 @@ export class AgentMailStore {
    * committed one, for a writer that did not read the envelope. Bounded as
    * {@link save} is, except that a change that shrinks the store always
    * commits. `false`, writing nothing, when the store must be saved whole
-   * instead (see `StorageContext.updateStoreRows`): take a copy with
+   * instead (see `StorageContext.updateStoreRows`, or because it is at its
+   * size limit and only {@link save} makes room): take a copy with
    * {@link load} and {@link save} it.
    */
   saveRows(change: {
@@ -707,25 +758,47 @@ export class AgentMailStore {
       });
     } catch (error) {
       if (!(error instanceof StoreTooLargeError)) throw error;
-      throw new AgentMailError("store-full", "Agent mail store has reached its size limit");
+      return false;
     }
   }
 
+  /**
+   * Commit a whole store. At the size limit it makes room first
+   * (`makeRoomForBytes`, which changes `store`), and refuses with `store-full`
+   * only when what is left does not fit either.
+   */
   async save(store: PersistedAgentMailStore): Promise<void> {
     if (store.pendingInject.length > AGENT_MAIL_MAX_PENDING_INJECTS) {
       throw new AgentMailError("mailbox-backlog-full", "Too many messages are awaiting injection");
     }
-    try {
-      // Measured on the serialized rows the write produces anyway, rather
-      // than by serializing the whole store a second time.
-      await this.context.saveSensitiveJson(this.files.agentMailFile(), store, {
+    // Measured on the serialized rows the write produces anyway, rather
+    // than by serializing the whole store a second time.
+    const write = () =>
+      this.context.saveSensitiveJson(this.files.agentMailFile(), store, {
         maxBytes: AGENT_MAIL_MAX_STORE_BYTES,
       });
+    let shortened = new Map<string, string>();
+    try {
+      await write();
     } catch (error) {
       if (!(error instanceof StoreTooLargeError)) throw error;
-      throw new AgentMailError("store-full", "Agent mail store has reached its size limit");
+      const room = makeRoomForBytes(store, error.bytes, Date.now());
+      if (room.freed <= 0) throw storeFullError();
+      try {
+        await write();
+      } catch (again) {
+        if (!(again instanceof StoreTooLargeError)) throw again;
+        throw storeFullError();
+      }
+      shortened = room.mailboxes;
+      log.info("store.room-made", { bytes: room.freed, mailboxes: shortened.size });
     }
     this.indexSaved(store);
+    if (shortened.size === 0) return;
+    for (const [mailboxId, projectId] of shortened) {
+      this.context.changes.announce("agent-mail", mailboxId, projectId);
+    }
+    this.context.changes.announceAgentMailSummary(shortened.values());
   }
 
   /**

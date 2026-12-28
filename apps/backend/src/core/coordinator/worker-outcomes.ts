@@ -16,6 +16,7 @@
  * association (`workerOutcome`), so it adds no records. It ends at the first
  * merge, close or deletion. A merge or close a live PR follow will report (or
  * already did) ends it silently, so the coordinator hears each outcome once.
+ * A deletion the coordinator itself asked for ends it silently too.
  * First observations of recent associations report terminal outcomes too;
  * only day-old, unobserved associations are backfilled silently.
  */
@@ -25,6 +26,7 @@ import type {
   CoordinatorWorkflowAssociation,
   CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
+import { coordinatorIdFromRuntimeId } from "@orkestrator/protocol/coordinator";
 import type { CoordinatorStatusWakeMode } from "@orkestrator/protocol/agent-mail";
 import { prKeyTag, WORKER_OUTCOME_AWARENESS } from "./pr-status.js";
 import type { CoordinatorRemoteAccess } from "./remote.js";
@@ -225,6 +227,53 @@ function followCovers(
         (!item.terminalNotifiedAt &&
           (!item.pullRequest?.prUrl || item.pullRequest.prUrl === prUrl))),
   );
+}
+
+/**
+ * Run a deletion this coordinator asked for, recorded on its watches of the
+ * worker first, so the deletion is not reported back to it. One that fails is
+ * withdrawn: whatever deletes the worker later is news again. A lost answer
+ * (`mayHaveHappened`) is not a failure.
+ */
+export async function asRequestedDeletion<T>(
+  storage: Pick<StorageService, "coordinators">,
+  requestedBy: { coordinatorEnvironmentId: string },
+  worker: { environmentId: string; nodeId?: string },
+  remove: () => Promise<T>,
+  mayHaveHappened: (error: unknown) => boolean,
+): Promise<T> {
+  const coordinatorId = coordinatorIdFromRuntimeId(requestedBy.coordinatorEnvironmentId);
+  const record = async (deletionRequestedAt: string | undefined) => {
+    const watches = (await storage.coordinators.listAllCoordinatorWorkflowAssociations()).filter(
+      (item) =>
+        item.coordinatorId === coordinatorId &&
+        item.nodeId === worker.nodeId &&
+        canOwn(item) &&
+        (workerOf(item) ?? item.createdEnvironmentId) === worker.environmentId,
+    );
+    await storage.coordinators.updateCoordinatorWorkflowAssociations(
+      watches.map(({ id }) => ({
+        associationId: id,
+        mutate: (current) => {
+          if (current.workerOutcome?.ended) return false;
+          current.workerOutcome = { ...current.workerOutcome, deletionRequestedAt };
+          return true;
+        },
+      })),
+    );
+  };
+  // At worst the coordinator is told what it asked for; the deletion still runs.
+  const recordSafely = (at: string | undefined) =>
+    record(at).catch((error: unknown) => {
+      log.warn("wake.worker-outcomes-failed", { error: formatLogError(error) });
+    });
+  await recordSafely(new Date().toISOString());
+  try {
+    return await remove();
+  } catch (error) {
+    if (!mayHaveHappened(error)) await recordSafely(undefined);
+    throw error;
+  }
 }
 
 /** Watches coordinator-owned workers' outcomes; see the module comment. */
@@ -479,7 +528,8 @@ export class CoordinatorWorkerOutcomes {
         outcome.key !== "deleted" &&
         reading.prUrl !== null &&
         followCovers(workflows, owner, environmentId, outcome.key, reading.prUrl);
-      if (covered || mode === "off") {
+      const askedForIt = outcome.key === "deleted" && watch.deletionRequestedAt !== undefined;
+      if (covered || askedForIt || mode === "off") {
         ended = end(outcome.key, false);
       } else {
         const remote = owner.nodeId ? this.host.remote() : null;
@@ -506,7 +556,8 @@ export class CoordinatorWorkerOutcomes {
         if (current.workerOutcome?.ended) return false;
         // A newer capture owns the whole snapshot, not just its timestamp.
         if (current.workerOutcome?.deletedAt !== watch.deletedAt) return false;
-        current.workerOutcome = next;
+        const { deletionRequestedAt } = current.workerOutcome ?? {};
+        current.workerOutcome = { ...next, deletionRequestedAt };
         return true;
       },
     });

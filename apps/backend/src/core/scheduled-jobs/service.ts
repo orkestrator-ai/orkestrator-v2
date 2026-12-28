@@ -65,6 +65,7 @@ import {
   pauseJob,
   requestManualFire,
   resumeJob,
+  reviveForRoom,
   settleFire,
   ScheduleStateError,
   touchJob,
@@ -214,6 +215,8 @@ export class ScheduledJobService {
   private stopping = false;
   private ticking: Promise<void> | null = null;
   private rerun = false;
+  /** Whether the timers an earlier version lost to a full mail store were looked for. */
+  private revived = false;
   /** The last tick's reading of `enabled`. */
   private enabled = true;
   private readonly inFlight = new Map<string, Promise<void>>();
@@ -288,7 +291,8 @@ export class ScheduledJobService {
     if (!this.enabled) return;
     const now = this.now();
     const feed = this.eventFeed();
-    const jobs = this.options.store.list();
+    let jobs = this.options.store.list();
+    if (this.reviveTimers(jobs, now)) jobs = this.options.store.list();
     this.forgetSeen(jobs);
     this.tellOwners(jobs);
     for (const job of jobs) {
@@ -315,6 +319,26 @@ export class ScheduledJobService {
         this.seenHead.set(job.id, feed.head);
       }
     }
+  }
+
+  /** Once per run: self-timers an earlier version gave up on for lack of room. */
+  private reviveTimers(jobs: readonly ScheduledJob[], now: number): boolean {
+    if (this.revived) return false;
+    this.revived = true;
+    let changed = false;
+    for (const job of jobs) {
+      if (!reviveForRoom(job, now)) continue;
+      try {
+        this.options.store.mutate(job.id, (current) => {
+          const next = current && reviveForRoom(current, now);
+          return next ? { result: undefined, value: next } : { result: undefined };
+        });
+        changed = true;
+      } catch (error) {
+        this.options.log?.({ event: "job.claim-failed", jobId: job.id }, error);
+      }
+    }
+    return changed;
   }
 
   // -------------------------------------------------------------------------

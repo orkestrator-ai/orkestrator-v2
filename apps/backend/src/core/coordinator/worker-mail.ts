@@ -13,6 +13,7 @@ import {
   coordinatorIdFromRuntimeId,
   coordinatorRuntimeId,
   type CoordinatorDelegationRequest,
+  type CoordinatorWorkflowAssociation,
 } from "@orkestrator/protocol/coordinator";
 import {
   PROJECT_HOME_MESSAGE_LIMITS,
@@ -89,6 +90,24 @@ export function projectHomeApprovalRequestId(coordinatorId: string, requestId: s
     .update(`${coordinatorId}\0${requestId}`)
     .digest("hex")
     .slice(0, 24)}`;
+}
+
+/**
+ * Refuse a second request to a worker still answering the first. One whose
+ * turn has ended is settled here instead of refused: its report may be waiting
+ * for room in agent mail, and that must not keep the worker from new work.
+ */
+export async function assertNoOutstandingDelegation(
+  context: CommandContext,
+  overlaps: (association: CoordinatorWorkflowAssociation) => boolean,
+): Promise<void> {
+  const find = async () =>
+    (await context.storage.coordinators.listOpenCoordinatorDelegations()).find(overlaps);
+  const earlier = await find();
+  if (!earlier) return;
+  await context.coordinators?.settleBeforeNewRequest(earlier);
+  if (await find())
+    throw new Error("That worker tab already has an outstanding coordinator delegation");
 }
 
 /**

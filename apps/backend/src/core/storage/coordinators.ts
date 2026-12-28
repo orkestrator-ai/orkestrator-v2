@@ -1429,7 +1429,8 @@ export class CoordinatorsRepository {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.delegation || association.delegation.wokenAt) return;
-      association.delegation = { ...association.delegation, wokenAt: at };
+      const { refusedReports: _sent, ...delegation } = association.delegation;
+      association.delegation = { ...delegation, wokenAt: at };
       await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
     });
@@ -1449,7 +1450,8 @@ export class CoordinatorsRepository {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.delegation || association.delegation.wokenAt) return;
-      association.delegation = { ...association.delegation, wokenAt: at, wakeFailedAt: at };
+      const { refusedReports: _dropped, ...delegation } = association.delegation;
+      association.delegation = { ...delegation, wokenAt: at, wakeFailedAt: at };
       await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
     });

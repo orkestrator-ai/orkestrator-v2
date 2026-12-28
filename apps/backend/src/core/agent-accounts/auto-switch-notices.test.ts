@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { AgentMailError } from "@orkestrator/protocol/agent-mail";
+import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { mailAutoSwitchNotice } from "./auto-switch-notices.js";
 
 const NOTICE = {
@@ -10,19 +11,26 @@ const NOTICE = {
   at: "2026-11-01T12:00:00.000Z",
 };
 
-function storageWith(sendAgentMail: (...args: unknown[]) => Promise<unknown>) {
+const JUST_NOW = new Date().toISOString();
+const DAY = 24 * 60 * 60_000;
+const daysAgo = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+
+function storageWith(
+  sendAgentMail: (...args: unknown[]) => Promise<unknown>,
+  { lastTurn = JUST_NOW, more = [] as object[], workflows = [] as object[] } = {},
+) {
   return {
     sendAgentMail,
     coordinators: {
       getCoordinatorReconciliationState: async () => ({
-        workflows: [],
+        workflows,
         workspaces: [
           {
             id: "coordinator-1",
             projectId: "project-1",
             lifecycleState: "ready",
             conversations: [
-              { id: "main-1", tabId: "main-tab", role: "main" },
+              { id: "main-1", tabId: "main-tab", role: "main", lastTurnStartedAt: lastTurn },
               { id: "side-1", tabId: "side-tab", role: "side" },
             ],
           },
@@ -30,8 +38,11 @@ function storageWith(sendAgentMail: (...args: unknown[]) => Promise<unknown>) {
             id: "coordinator-2",
             projectId: "project-2",
             lifecycleState: "ready",
-            conversations: [{ id: "main-2", tabId: "main-tab-2", role: "main" }],
+            conversations: [
+              { id: "main-2", tabId: "main-tab-2", role: "main", lastTurnStartedAt: lastTurn },
+            ],
           },
+          ...more,
         ],
       }),
     },
@@ -138,6 +149,67 @@ describe("who the notice skips", () => {
         "idempotency-conflict",
         "requestId was already used with different content",
       );
+    });
+    await mailAutoSwitchNotice(storageWith(send), NOTICE, "leaf", { requireDelivery: true });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  test("Orkestrator's own conversation, which refuses every such notice", async () => {
+    const send = mock(async (...args: unknown[]) => {
+      const { toTabId } = args[1] as { toTabId: string };
+      if (toTabId === "home-tab") throw new AgentMailError("policy-denied", "refused");
+      return {};
+    });
+    const home = {
+      id: "home",
+      projectId: ORKESTRATOR_WORKSPACE_ID,
+      lifecycleState: "ready",
+      conversations: [
+        { id: "home-main", tabId: "home-tab", role: "main", lastTurnStartedAt: JUST_NOW },
+      ],
+    };
+    // Raised, it would keep the notice in the leaf's outbox for good.
+    await mailAutoSwitchNotice(storageWith(send, { more: [home] }), NOTICE, "leaf", {
+      requireDelivery: true,
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(send.mock.calls)).not.toContain("home-tab");
+  });
+
+  test("coordinators with no open work and no turn in the last day", async () => {
+    const send = mock(async () => ({}));
+    const running = {
+      coordinatorId: "coordinator-2",
+      kind: "environment",
+      delegation: { state: "running" },
+    };
+    const finished = {
+      coordinatorId: "coordinator-1",
+      kind: "build-pipeline",
+      terminalNotifiedAt: daysAgo(3),
+    };
+    await mailAutoSwitchNotice(
+      storageWith(send, { lastTurn: daysAgo(2), workflows: [running, finished] }),
+      NOTICE,
+      "this machine",
+    );
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(send.mock.calls)).toContain('"main-tab-2"');
+  });
+
+  test("a leaf's switch over a day old: it is no news, and may have been told before", async () => {
+    const send = mock(async () => ({}));
+    const from = { requireDelivery: true, outboxItem: { nodeId: "leaf", seq: 3 } };
+    await mailAutoSwitchNotice(storageWith(send), { ...NOTICE, at: daysAgo(2) }, "leaf", from);
+    expect(send).not.toHaveBeenCalled();
+    await mailAutoSwitchNotice(storageWith(send), { ...NOTICE, at: JUST_NOW }, "leaf", from);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect((send.mock.calls[0] as unknown[])[2]).toMatchObject({ outboxItem: from.outboxItem });
+  });
+
+  test("a switch delivered so long ago that its message is gone, so a retry resolves", async () => {
+    const send = mock(async () => {
+      throw new AgentMailError("already-delivered", "This request was already delivered");
     });
     await mailAutoSwitchNotice(storageWith(send), NOTICE, "leaf", { requireDelivery: true });
     expect(send).toHaveBeenCalledTimes(2);

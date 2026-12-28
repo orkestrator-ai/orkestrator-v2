@@ -117,7 +117,7 @@ import type {
 } from "../native-agent/index.js";
 import type { AgentMailboxDirectory } from "./agent-mail-directory.js";
 import type { PendingAgentMailInject } from "./agent-mail-injects.js";
-import type { AgentMailSender } from "./agent-mail-store.js";
+import type { AgentMailOutboxItem, AgentMailSender } from "./agent-mail-store.js";
 import type { AgentMailRepository } from "./agent-mail.js";
 import type { ConfigRepository } from "./config.js";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
@@ -2327,6 +2327,8 @@ export class StorageService {
       stateReport?: AgentMailStateReport;
       /** A notice a leaf sent up the coordinator hierarchy: no pair budget. */
       relayedNotice?: boolean;
+      /** The item of another node's outbox this delivers; see `settleOutboxRecords`. */
+      outboxItem?: AgentMailOutboxItem;
       /**
        * The coordinator's `deliverNow`: if the message is scheduled for
        * delivery, mark its pending entry `steerRequested`, exactly as Deliver
@@ -2608,6 +2610,10 @@ export class StorageService {
 
   deleteAgentMailByEnvironment(environmentId: string): Promise<void> {
     return this.repos.agentMail.deleteAgentMailByEnvironment(environmentId);
+  }
+
+  settleOutboxRecords(nodeId: string, outstanding: ReadonlySet<number>): Promise<void> {
+    return this.repos.agentMail.settleOutboxRecords(nodeId, outstanding);
   }
 
   pruneAgentMail(retentionDays: number): Promise<void> {

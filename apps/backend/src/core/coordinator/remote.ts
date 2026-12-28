@@ -3,6 +3,9 @@ import type { WorkerPlanView } from "@orkestrator/protocol/worker-plans";
 import type { CoordinatorPrReading } from "./pr-status.js";
 import type { CoordinatorWaiting } from "./status-wakes.js";
 
+/** Whether one sender's mail arrived, or failed only because agent mail here is full. */
+export type MailCollection = boolean | "no-room";
+
 /**
  * How the coordinator reads work it started on another node.
  *
@@ -111,8 +114,12 @@ export interface CoordinatorRemoteAccess {
    * including coalesced follow-ups. With it, true once the outbox was read to
    * its end and none of that sender's mail failed to deliver, whatever else
    * did: one undeliverable item must not hold every delegation on the node.
+   * `no-room` when that sender's mail failed only because mail here is full.
    */
-  collectMail?(nodeId: string, from?: { environmentId: string; tabId: string }): Promise<boolean>;
+  collectMail?(
+    nodeId: string,
+    from?: { environmentId: string; tabId: string },
+  ): Promise<MailCollection>;
   /**
    * Every node this command node still controls. A record naming any other
    * node is released on the sweep (`node-release.ts`). `null` when no node

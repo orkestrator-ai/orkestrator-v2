@@ -1693,7 +1693,9 @@ still end that leaf's pin and change the tick of an account with no email. A
 coordinator's own `switch_provider_account` still needs an approval unless a
 self-timer or the [standing permission](#switching-without-asking) carries it, and
 pins like any other. Each automatic
-switch tells the open main coordinators through the mail store, following
+switch tells the open main coordinators in use through the mail store: those with
+unfinished work or a turn in the last day, never Orkestrator's own conversation, which
+takes no notices. A leaf's notice of a switch over a day old is dropped. It follows
 [Who hears a notice](coordinator.md#who-hears-a-notice): on a leaf the command
 node's coordinators hear it through the leaf's outbox, which keeps it across a link
 drop, and the leaf's only for repositories the command node lacks. The leaf no

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, type mock, spyOn, test } from "bun:test";
+import { AgentMailError } from "@orkestrator/protocol/agent-mail";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import { isCoordinatorWakeAttentionEvent } from "@orkestrator/protocol/environment-attention";
 import type { NativeAgentSlashCommand } from "@orkestrator/protocol/native-agent";
@@ -52,11 +53,13 @@ async function world(catalogue: NativeAgentSlashCommand[] = [command("/review")]
   const repository = await harness.createRepository("coordinated");
   await harness.storage.updateProject(projectId, { localPath: repository.projectPath });
   await harness.storage.patchRepositorySettings(projectId, { coordinatorOtherEnvironments: true });
-  const coordinators = new CoordinatorService(harness.storage, () => ({
-    enabled: true,
-    running: true,
-    error: null,
-  }));
+  let turn: "idle" | "working" | "waiting" = "working";
+  const coordinators = new CoordinatorService(
+    harness.storage,
+    () => ({ enabled: true, running: true, error: null }),
+    undefined,
+    async () => turn,
+  );
   (harness.context as { coordinators?: CoordinatorService }).coordinators = coordinators;
   const snapshot = await coordinators.ensure(projectId);
   const conversation = snapshot.workspace.conversations[0]!;
@@ -78,8 +81,10 @@ async function world(catalogue: NativeAgentSlashCommand[] = [command("/review")]
       { scope, ...args },
       harness.context as CommandContext,
     ) as Promise<T>;
-  const activity = (state: "idle" | "working" | "waiting") =>
+  const activity = (state: "idle" | "working" | "waiting") => {
+    turn = state;
     setActivity(service, "claude", tabId, providerSessionId, state);
+  };
   const coordinatorMail = async () => {
     const address = coordinatorRuntimeId(scope.coordinatorId, scope.conversationId);
     const listed = await harness.storage.getAgentMailMailbox(address, conversation.tabId);
@@ -188,6 +193,53 @@ describe("the wake sound's signal", () => {
     expect(events).toHaveLength(1);
     expect(isCoordinatorWakeAttentionEvent(events[0])).toBe(true);
     expect(JSON.stringify(events[0])).not.toContain("Secret plan");
+  });
+});
+
+describe("a new prompt after a turn whose report could not be sent", () => {
+  test("is accepted once the turn has ended, and the held wake arrives once there is room", async () => {
+    const w = await world();
+    w.activity("working");
+    await w.run("open_coordinator_delegation", {
+      environmentId: "env-1",
+      tabId: w.tabId,
+      requestId: "first",
+    });
+    const next = { environmentId: "env-1", tabId: w.tabId, requestId: "second" };
+    await expect(w.run("assert_coordinator_delegation_available", next)).rejects.toThrow(
+      "outstanding coordinator delegation",
+    );
+
+    const send = w.storage.sendAgentMail.bind(w.storage);
+    let full = true;
+    const room = spyOn(w.storage, "sendAgentMail").mockImplementation((async (
+      ...args: Parameters<typeof send>
+    ) => {
+      if (full) throw new AgentMailError("store-full", "No room");
+      return send(...args);
+    }) as typeof w.storage.sendAgentMail);
+    const clock = spyOn(Date, "now");
+    try {
+      w.activity("idle");
+      // No turn-end event reached the coordinator: only the prompt settles it.
+      const later = Date.now() + 60_000;
+      clock.mockImplementation(() => later);
+      await expect(w.run("assert_coordinator_delegation_available", next)).resolves.toEqual({
+        available: true,
+      });
+      expect(await w.openDelegations()).toHaveLength(0);
+      expect(await w.coordinatorMail()).toHaveLength(0);
+
+      full = false;
+      await w.coordinators.deliverDelegationWakes();
+      await w.coordinators.deliverDelegationWakes();
+      const mail = await w.coordinatorMail();
+      expect(mail).toHaveLength(1);
+      expect(mail[0]!.body).toContain("without sending a report");
+    } finally {
+      clock.mockRestore();
+      room.mockRestore();
+    }
   });
 });
 

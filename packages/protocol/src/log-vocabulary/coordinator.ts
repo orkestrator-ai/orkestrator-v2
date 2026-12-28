@@ -24,6 +24,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
       "delegation.open-failed": "A delegation could not be opened; `source` says for what.",
       "delegation.reconcile-failed":
         "One delegation could not be settled; the rest of the pass still ran and the next one retries.",
+      "delegation.report-unsendable":
+        "A worker report kept while mail was full can no longer be sent; its coordinator gets the ordinary notice.",
       "delegation.wake-failed":
         "One delegation's wake could not be delivered; the rest of the pass still ran and the next one retries.",
       "delegation.wake-held":

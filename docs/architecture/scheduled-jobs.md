@@ -206,6 +206,14 @@ after now.
   `not-ready`, `dispatch-parked`, no main coordinator open) returns the fire
   to `pending` and retries every 30 s for up to 15 minutes from its first
   attempt, then fails. A refusal before admission consumes no request key.
+- **A one-off self-timer waits for room in agent mail.** It is the only wake its
+  owner will get, so when the mail store or the owner's mailbox is full
+  (`store-full`, `mailbox-backlog-full`) it is retried every 60 s with no deadline.
+  A repeating timer fails that fire and goes on with its next. A one-off self-timer
+  that an earlier version gave up on for this reason in the last 7 days is
+  sent once after the update, under its original request key (`reviveForRoom`).
+- **A late timer says so.** A reminder delivered more than 10 minutes after it was
+  due begins with when it was due.
 
 ## Actions
 

@@ -24,6 +24,7 @@ const ON_DEMAND_MODULES = [
   "components/layout/AlertObserver.tsx",
   "components/docker/ContainerHostReachabilityNotice.tsx",
   "components/HostUpdateBanner.tsx",
+  "components/agent-mail/AgentMailFullNotice.tsx",
   "components/BackendVersionReminder.tsx",
   // The approval dialogs read what is pending when they mount.
   "components/federation/ApprovalDialogs.tsx",

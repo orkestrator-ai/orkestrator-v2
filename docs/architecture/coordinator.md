@@ -3610,9 +3610,23 @@ still held is released as ordinary mail on the next sweep, and the delegation
 records `wakeFailedAt` with `wokenAt`, keeping `state` as the
 worker's own outcome. Before retirement is selected, the count is in memory, so a
 restart restarts it. Messaging
-turned off, or no room for a new main under the conversation limit, is a state the
-user can change rather than a fault: such a wake is held, not counted, and goes out
-once that changes.
+turned off, no room for a new main under the conversation limit, or no room in agent
+mail (`store-full`, or `mailbox-backlog-full` for the coordinator's own mailbox) is a
+state that passes rather than a fault (`wakeIsHeld`): such a wake is held, not
+counted, and goes out once that changes. A retirement an earlier version selected
+only for lack of room is ignored, so that wake is delivered too.
+
+A worker's own report that mail had no room for is kept on its delegation
+(`refusedReports`, `coordinator/refused-reports.ts`) and is the wake once it can be
+sent, in place of the notice. It is mail, so clients never read it in the snapshot.
+
+**A new request to a worker whose turn has ended** is not refused because the
+earlier one could not be reported. Before refusing with "already has an outstanding
+coordinator delegation", `assertNoOutstandingDelegation` settles the earlier
+delegation from the worker's current state (`settleBeforeNewRequest`). It closes if
+the turn has ended, and its wake stays owed. On another node, a report that waits in
+the node's outbox only for room here does not hold it open either; the report
+arrives from there later as ordinary mail. A worker still working is refused as before.
 
 Nothing the worker does mid-turn wakes the coordinator. Progress mail is stored
 and readable, held with reason `delegation-running`, and released together with
@@ -4403,6 +4417,13 @@ coordinator will report, or already reported, ends the watch silently, so
 the coordinator hears each outcome once; a follow's own merge and close
 notices name the deletion and carry the same lines. After a merge
 or close the watch is over: a later deletion is not reported.
+
+**A deletion it asked for.** A deletion the same coordinator requested and the user
+approved ends the watch without a notice, because the request's own answer already
+says what was deleted. `asRequestedDeletion` records the request on the watch
+(`deletionRequestedAt`) before deleting. One that fails is withdrawn, so a later
+deletion is news again; a lost answer from another node is not a failure. A merge or
+close is still reported, and so is any deletion another coordinator or the user made.
 
 **Old news.** The first observation of a worker records its state. A worker
 already merged, closed or gone then (one from before this watch existed)

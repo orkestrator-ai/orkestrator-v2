@@ -20,8 +20,8 @@
 import { createHash } from "node:crypto";
 import {
   AGENT_MAIL_MAX_BODY_BYTES,
-  AgentMailError,
   normalizeAgentMessagingSettings,
+  wasAlreadySent,
 } from "@orkestrator/protocol/agent-mail";
 import {
   coordinatorConversationIdFromRuntimeId,
@@ -523,7 +523,7 @@ export class CoordinatorUsageLimitNotices {
         },
       );
     } catch (error) {
-      if (!(error instanceof AgentMailError && error.code === "idempotency-conflict")) throw error;
+      if (!wasAlreadySent(error)) throw error;
     }
     const more = this.update(id, (current) => {
       current.sentStopIds.push(...sending.stopIds);

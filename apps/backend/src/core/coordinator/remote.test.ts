@@ -7,14 +7,22 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import {
   AGENT_MAIL_LOOP_BUDGET_REASON,
+  AgentMailError,
   normalizeAgentMessagingSettings,
 } from "@orkestrator/protocol/agent-mail";
 import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
 
 import { MailWorld } from "../agent-mail-world-test-support.js";
-import type { CoordinatorRemoteAccess, RemoteWorkerState, RemoteWorkflowRecord } from "./remote.js";
+import type { CommandContext } from "../commands/context.js";
+import type {
+  CoordinatorRemoteAccess,
+  MailCollection,
+  RemoteWorkerState,
+  RemoteWorkflowRecord,
+} from "./remote.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
 import { statusOnNode } from "./status-wakes.js";
+import { assertNoOutstandingDelegation } from "./worker-mail.js";
 import { WorkerTabCloseAdmission } from "../worker-tab-close-admission.js";
 
 class FakeRemote implements CoordinatorRemoteAccess {
@@ -43,7 +51,7 @@ class FakeRemote implements CoordinatorRemoteAccess {
   async collectMail(
     nodeId: string,
     _from?: { environmentId: string; tabId: string },
-  ): Promise<boolean> {
+  ): Promise<MailCollection> {
     this.collected.push(nodeId);
     return true;
   }
@@ -493,6 +501,79 @@ describe("remote delegations", () => {
       expect((await delegationState(world, association.id))?.wakeKind).toBe("report");
       expect(world.wakes(main)).toBe(1);
       expect(world.received(main).join(" ")).toContain("Tests pass.");
+    } finally {
+      collector.dispose();
+    }
+  });
+
+  test("a new request is accepted while the worker's report waits for room, and the report wakes once", async () => {
+    const { world, remote, main, association } = await remoteWorld();
+    let full = true;
+    let pending = [
+      {
+        seq: 1,
+        requestId: "report",
+        createdAt: "",
+        fromEnvironmentId: "leaf-env",
+        fromTabId: "startup-agent",
+        body: "Tests pass.",
+        bytes: 11,
+      },
+    ];
+    const collector = new NodeMailCollector({
+      retryDelayMs: 60_000,
+      selfId: async () => "bk_cmd" as never,
+      nodeName: async () => "Build box",
+      link: () => ({
+        connected: true,
+        invoke: async <T>(command: string, args: Record<string, unknown> = {}) => {
+          if (command === "collect_node_outbox") return { items: pending, more: false } as T;
+          const acked = (args.sequences as number[] | undefined) ?? [];
+          pending = pending.filter((entry) => !acked.includes(entry.seq));
+          return {} as T;
+        },
+      }),
+      deliver: async (input) => {
+        if (full) throw new AgentMailError("store-full", "No room");
+        await world.storage.sendAgentMail(
+          { kind: "node", ...input.from, role: "agent", projectId: world.projectId, title: "w" },
+          {
+            requestId: input.requestId,
+            toEnvironmentId: main.environmentId,
+            toTabId: main.tabId,
+            body: input.body,
+          },
+        );
+      },
+    });
+    remote.collectMail = (id, from) =>
+      from ? collector.collectFrom(id as never, from) : collector.collect(id as never);
+    const ask = () =>
+      assertNoOutstandingDelegation(
+        { storage: world.storage, coordinators: world.coordinator } as unknown as CommandContext,
+        (item) => item.id === association.id,
+      );
+    try {
+      await world.coordinator.settleRemoteWorker("bk_leaf", "leaf-env");
+      // Mid-turn, a second request is still refused.
+      await expect(ask()).rejects.toThrow("outstanding coordinator delegation");
+
+      remote.tab = "idle";
+      await world.coordinator.settleRemoteWorker("bk_leaf", "leaf-env");
+      expect((await delegationState(world, association.id))?.state).toBe("running");
+      await ask();
+      expect((await delegationState(world, association.id))?.state).toBe("completed");
+      await world.deliver();
+      expect(world.wakes(main)).toBe(0);
+      expect(pending).toHaveLength(1);
+
+      full = false;
+      await collector.collect("bk_leaf" as never);
+      await world.coordinator.reconcileWorkerDelegations();
+      await world.deliver();
+      expect(pending).toEqual([]);
+      expect(world.received(main)).toHaveLength(1);
+      expect(world.received(main)[0]).toContain("Tests pass.");
     } finally {
       collector.dispose();
     }

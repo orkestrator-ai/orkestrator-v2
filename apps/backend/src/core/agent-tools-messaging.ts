@@ -3,6 +3,7 @@ import {
   AGENT_MAIL_MAX_BODY_BYTES,
   AGENT_MAIL_HOURLY_LIMIT_REASON,
   AGENT_MAIL_LOOP_BUDGET_REASON,
+  refusedForRoom,
   type AgentMailIdentity,
 } from "@orkestrator/protocol/agent-mail";
 import {
@@ -14,6 +15,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import { int, refine, str, toolInput, withDefault } from "./tool-schema.js";
+import { keepRefusedReport } from "./coordinator/index.js";
 import type { StorageService } from "./storage/index.js";
 
 export type AgentMessagingToolScope = {
@@ -126,6 +128,27 @@ export async function assertCallerMailbox(
       tabId: resolvedTabId,
       title: mailbox.descriptor.displayName,
       resolved,
+    },
+  };
+}
+
+/**
+ * What a worker is told when agent mail had no room for its report and the
+ * report was kept for its coordinator. Throws `error` when it was not kept.
+ */
+async function keptForRoom(
+  storage: StorageService,
+  sender: { environmentId: string; tabId: string },
+  outgoing: Parameters<typeof keepRefusedReport>[2],
+  error: unknown,
+): Promise<{ kept: Record<string, unknown> }> {
+  if (!refusedForRoom(error) || !(await keepRefusedReport(storage, sender, outgoing))) throw error;
+  return {
+    kept: {
+      message: { requestId: outgoing.requestId, toEnvironmentId: outgoing.toEnvironmentId },
+      placement: "waiting-for-room",
+      deliveryHint:
+        "agent mail is full, so your report was kept and reaches the coordinator once there is room; do not send it again",
     },
   };
 }
@@ -371,19 +394,21 @@ export function registerAgentMessagingTools(
         }
         // Named by the sender, so it never takes the command node route above.
         const local = input.toEnvironmentId === LOCAL_COORDINATOR_MAIL_ADDRESS;
-        const message = await storage.sendAgentMail(
-          {
-            kind: "tab",
-            environmentId: scope.environmentId,
-            projectId: scope.projectId,
-            tabId: identity.tabId,
-          },
-          {
-            ...input,
-            ...(local ? { toEnvironmentId: COORDINATOR_MAIL_ADDRESS } : {}),
-            toTabId: input.toTabId ?? "",
-          },
-        );
+        const outgoing = {
+          ...input,
+          ...(local ? { toEnvironmentId: COORDINATOR_MAIL_ADDRESS } : {}),
+          toTabId: input.toTabId ?? "",
+        };
+        const sender = {
+          kind: "tab" as const,
+          environmentId: scope.environmentId,
+          projectId: scope.projectId,
+          tabId: identity.tabId,
+        };
+        const message = await storage
+          .sendAgentMail(sender, outgoing)
+          .catch((error: unknown) => keptForRoom(storage, sender, outgoing, error));
+        if ("kept" in message) return result({ identity, ...message.kept });
         const recipient = await storage.getAgentMailMailbox(
           message.toEnvironmentId,
           message.toTabId,
@@ -600,18 +625,36 @@ export function registerAgentMessagingTools(
             deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}`,
           });
         }
-        const message = await storage.replyAgentMail(
-          {
-            kind: "tab",
-            environmentId: scope.environmentId,
-            projectId: scope.projectId,
-            tabId: identity.tabId,
-          },
-          messageId,
-          requestId,
-          body,
-          subject,
-        );
+        const sender = {
+          kind: "tab" as const,
+          environmentId: scope.environmentId,
+          projectId: scope.projectId,
+          tabId: identity.tabId,
+        };
+        const message = await storage
+          .replyAgentMail(sender, messageId, requestId, body, subject)
+          .catch(async (error: unknown) => {
+            if (!refusedForRoom(error)) throw error;
+            const { from } = await storage.getAgentMailMessage(
+              scope.environmentId,
+              identity.tabId,
+              messageId,
+            );
+            if (from.kind !== "coordinator") throw error;
+            const outgoing = {
+              requestId,
+              toEnvironmentId: from.environmentId,
+              toTabId: from.tabId,
+              body,
+              ...(subject !== undefined ? { subject } : {}),
+              replyToMessageId: messageId,
+            };
+            return keptForRoom(storage, sender, outgoing, error);
+          });
+        if ("kept" in message) {
+          await storage.ackAgentMail(scope.environmentId, identity.tabId, messageId);
+          return result({ identity, ...message.kept });
+        }
         await storage.ackAgentMail(scope.environmentId, identity.tabId, messageId);
         return result({ identity, message: { ...message, body: undefined } });
       } catch (error) {

@@ -6,7 +6,20 @@ export const AGENT_MAIL_MAX_SUBJECT_LENGTH = 200;
 export const AGENT_MAIL_MAX_REQUEST_ID_LENGTH = 256;
 export const AGENT_MAIL_MAX_MESSAGES_PER_MAILBOX = 200;
 export const AGENT_MAIL_MAX_MAILBOXES = 2_000;
+/**
+ * Records of past requests (what makes a retry with the same `requestId` the
+ * same message) the store aims to hold. At this many it makes room by removing
+ * the oldest that can no longer matter (`storage/agent-mail-room.ts`).
+ */
 export const AGENT_MAIL_MAX_IDEMPOTENCY_ROWS = 10_000;
+/** Growth allowed while every record is still protected; only at this many is mail refused. */
+export const AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS = 20_000;
+/**
+ * How long every record is kept whatever the store's size. A retry comes from
+ * a repair sweep (each minute), a wake held while mail was refused, or the
+ * restart after a crash or a night switched off; a day covers all of them.
+ */
+export const AGENT_MAIL_MIN_IDEMPOTENCY_AGE_MS = 24 * 60 * 60_000;
 export const AGENT_MAIL_MAX_PENDING_INJECTS = 2_000;
 export const AGENT_MAIL_MAX_STORE_BYTES = 32 * 1024 * 1024;
 export const AGENT_MAIL_DEFAULT_RETENTION_DAYS = 14;
@@ -100,6 +113,7 @@ export const AGENT_MAIL_REFUSAL_CODES = [
   "sender-not-found",
   "idempotency-conflict",
   "message-not-found",
+  "already-delivered",
   "capability-denied",
   "store-full",
 ] as const;
@@ -861,6 +875,8 @@ export function resolveTabDisplayName(input: ResolveTabDisplayNameInput): string
 export interface AgentMailSummarySnapshot {
   revision: number;
   mailboxes: AgentMailSummaryEntry[];
+  /** Since when new mail is refused for lack of room; absent while mail works. */
+  storeFullSince?: string;
 }
 
 export interface AgentMailSendInput {
@@ -884,6 +900,33 @@ export class AgentMailError extends Error {
   ) {
     super(message);
   }
+}
+
+const NO_ROOM_CODES: ReadonlySet<string> = new Set<AgentMailRefusalCode>([
+  "store-full",
+  "mailbox-backlog-full",
+]);
+
+/** Whether `code` says mail was refused only because the store or the mailbox is full. */
+export function isNoRoomCode(code: string): boolean {
+  return NO_ROOM_CODES.has(code);
+}
+
+/** A refusal that ends once there is room, so what was refused is still worth sending. */
+export function refusedForRoom(error: unknown): error is AgentMailError {
+  return error instanceof AgentMailError && isNoRoomCode(error.code);
+}
+
+/**
+ * Whether a refusal says this request id was already carried out: under other
+ * words, or long enough ago that its message is no longer kept. For a sender
+ * whose request id names one event, either means that it was delivered.
+ */
+export function wasAlreadySent(error: unknown): boolean {
+  return (
+    error instanceof AgentMailError &&
+    (error.code === "idempotency-conflict" || error.code === "already-delivered")
+  );
 }
 
 export function agentMailboxId(environmentId: string, tabId: string): string {

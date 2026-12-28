@@ -12,7 +12,11 @@ import { StorageService } from "../storage/service.js";
 import { ScheduledJobExecutor } from "./executor.js";
 import { SCHEDULED_JOB_LIMITS } from "@orkestrator/protocol/scheduled-jobs";
 import { ScheduledJobService } from "./service.js";
-import { COORDINATOR_MAIL_ORIGIN_NOTE } from "@orkestrator/protocol/agent-mail";
+import {
+  AGENT_MAIL_MAX_BODY_BYTES,
+  AgentMailError,
+  COORDINATOR_MAIL_ORIGIN_NOTE,
+} from "@orkestrator/protocol/agent-mail";
 import { createCoordinatorMailOriginPrompt } from "@orkestrator/protocol/review-evidence-frames";
 
 /**
@@ -31,6 +35,8 @@ let service: ScheduledJobService;
 let clock: { now: number };
 const invocations: Array<{ command: string; args: Record<string, unknown> }> = [];
 const mail: Array<{ sender: unknown; input: Record<string, unknown> }> = [];
+/** What agent mail answers instead of taking a message, while set. */
+let mailRefusal: AgentMailError | null = null;
 
 let currentWorkspace: CoordinatorWorkspace;
 let branchTip: string;
@@ -59,6 +65,7 @@ beforeEach(async () => {
   overrides.clear();
   invocations.length = 0;
   mail.length = 0;
+  mailRefusal = null;
   clock = { now: Date.parse("2026-10-25T10:00:00Z") };
   const commands = new Map<
     string,
@@ -147,6 +154,7 @@ beforeEach(async () => {
       invoke,
       storage: {
         async sendAgentMail(sender, input) {
+          if (mailRefusal) throw mailRefusal;
           mail.push({ sender, input });
           return {
             id: `message-${mail.length}`,
@@ -791,5 +799,135 @@ describe("the turn a schedule's fires are framed from (to-do 6080 (retired) task
     setOrigin("mail");
     await call("main", "resume_schedule", { scheduleId: resumedId });
     expect(owner(resumedId)).toMatchObject({ turnOrigin: "mail" });
+  });
+});
+
+describe("a timer agent mail has no room for", () => {
+  const DUE = Date.parse("2026-10-26T03:12:00Z");
+  const DAY = 24 * 60 * 60_000;
+  const wake = async (extra: Record<string, unknown> = { at: "03:12" }, body = "Resume.") => {
+    const created = await call("main", "create_schedule", {
+      requestId: "wake",
+      ...extra,
+      action: { type: "send_message", toEnvironmentId: "coordinator", body },
+    });
+    expect(created.isError).not.toBe(true);
+    return String(created.structuredContent!.scheduleId);
+  };
+  const job = (id: string) => service.get({ kind: "operator" }, id);
+
+  for (const code of ["store-full", "mailbox-backlog-full"] as const) {
+    test(`waits out ${code} however long it lasts, is sent once, and says when it was due`, async () => {
+      const id = await wake();
+      mailRefusal = new AgentMailError(code, "No room");
+      clock.now = DUE;
+      await fire();
+      expect(job(id).fires.at(-1)).toMatchObject({ state: "pending", error: { code } });
+      // Not tried again before its delay, and past every other retry window.
+      await fire();
+      clock.now = DUE + 2 * DAY;
+      await fire();
+      expect(job(id)).toMatchObject({ state: "active" });
+      expect(job(id).fires.at(-1)?.state).toBe("pending");
+
+      mailRefusal = null;
+      clock.now += SCHEDULED_JOB_LIMITS.noRoomRetryDelayMs;
+      await fire();
+      clock.now += DAY;
+      await fire();
+      expect(mail).toHaveLength(1);
+      expect(mail[0]!.input.requestId).toBe(`sched:${id}@${DUE}`);
+      expect(mail[0]!.input.body).toContain("This timer is overdue: it was due at");
+      expect(mail[0]!.input.body).toContain("03:12");
+      expect(mail[0]!.input.body).toContain("Resume.");
+      expect(job(id)).toMatchObject({ state: "completed" });
+    });
+  }
+
+  test("on time it says nothing of being overdue, and a body with no room for the note keeps its text", async () => {
+    await wake();
+    clock.now = DUE;
+    await fire();
+    expect(mail[0]!.input.body).not.toContain("overdue");
+
+    mail.length = 0;
+    const body = "x".repeat(AGENT_MAIL_MAX_BODY_BYTES - 120);
+    await call("main", "create_schedule", {
+      requestId: "long",
+      at: "04:12",
+      name: "Long",
+      action: { type: "send_message", toEnvironmentId: "coordinator", body },
+    });
+    mailRefusal = new AgentMailError("store-full", "No room");
+    clock.now = DUE + 60 * 60_000;
+    await fire();
+    mailRefusal = null;
+    clock.now += DAY;
+    await fire();
+    expect(mail).toHaveLength(1);
+    expect(mail[0]!.input.body).toContain(body);
+    expect(mail[0]!.input.body).not.toContain("overdue");
+  });
+
+  test("a repeating one gives up on that time and fires at the next", async () => {
+    const id = await wake({ everyMinutes: 60 });
+    const first = Date.parse(job(id).nextFireAt!);
+    mailRefusal = new AgentMailError("store-full", "No room");
+    clock.now = first;
+    await fire();
+    expect(job(id).fires.at(-1)).toMatchObject({ state: "failed", error: { code: "store-full" } });
+    mailRefusal = null;
+    clock.now = first + 60 * 60_000;
+    await fire();
+    expect(mail).toHaveLength(1);
+  });
+
+  /** The record a version before this one left when mail was full. */
+  const lostBefore = async (message: string, finishedAt: number) => {
+    const id = await wake();
+    mailRefusal = new AgentMailError("store-full", "No room");
+    clock.now = DUE;
+    await fire();
+    mailRefusal = null;
+    storage.scheduledJobStore().mutate(id, (current) => {
+      const value = structuredClone(current!);
+      const last = value.fires.at(-1)!;
+      delete last.retryAt;
+      Object.assign(last, {
+        state: "failed",
+        finishedAt: new Date(finishedAt).toISOString(),
+        error: { code: "fire-failed", message },
+      });
+      value.state = "completed";
+      return { result: undefined, value };
+    });
+    Object.assign(service, { revived: false });
+    return id;
+  };
+
+  test("one an earlier version gave up on is sent once after the update", async () => {
+    const id = await lostBefore("Agent mail idempotency store is full", DUE);
+    clock.now = DUE + DAY;
+    await fire();
+    clock.now += DAY;
+    await fire();
+    expect(mail).toHaveLength(1);
+    expect(mail[0]!.input.requestId).toBe(`sched:${id}@${DUE}`);
+    expect(mail[0]!.input.body).toContain("This timer is overdue");
+    expect(job(id)).toMatchObject({ state: "completed" });
+  });
+
+  test("one lost long ago, or for another reason, stays as it was", async () => {
+    await lostBefore("Agent mail idempotency store is full", DUE);
+    clock.now = DUE + SCHEDULED_JOB_LIMITS.noRoomRecoveryMs + 1;
+    await fire();
+    expect(mail).toEqual([]);
+  });
+
+  test("a failure that was not about room is not revived", async () => {
+    await lostBefore("The recipient is gone", DUE);
+    clock.now = DUE + DAY;
+    await fire();
+    expect(mail).toEqual([]);
   });
 });

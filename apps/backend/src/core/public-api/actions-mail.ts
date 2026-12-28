@@ -37,6 +37,7 @@ const MAIL_ERRORS: Record<AgentMailRefusalCode, PublicErrorCode> = {
   "sender-not-found": "not-found",
   "idempotency-conflict": "request-conflict",
   "message-not-found": "not-found",
+  "already-delivered": "not-found",
   "capability-denied": "capability-unavailable",
   "store-full": "store-capacity",
 };

@@ -81,6 +81,7 @@ import {
   loadAlertObserver,
   loadApprovalDialogs,
   loadBackendVersionReminder,
+  loadAgentMailFullNotice,
   loadContainerHostReachabilityNotice,
   loadHostUpdateBanner,
 } from "@/lib/window-view-loaders";
@@ -111,6 +112,7 @@ const LazyApprovalDialogs = lazy(() => loadApprovalDialogs());
 const LazyBackendVersionReminder = lazy(loadBackendVersionReminder);
 const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
 const LazyHostUpdateBanner = lazy(loadHostUpdateBanner);
+const LazyAgentMailFullNotice = lazy(loadAgentMailFullNotice);
 
 export const DOCKER_AVAILABILITY_POLL_INTERVAL_MS = 60_000;
 export const DOCKER_STARTUP_CONFIRMATION_DELAY_MS = 1_500;
@@ -1071,6 +1073,7 @@ function ConnectedApp() {
           <LazyLoadBoundary>
             <LazyBackendVersionReminder />
             <LazyHostUpdateBanner />
+            <LazyAgentMailFullNotice />
           </LazyLoadBoundary>
 
           {macOsPermissionsReady && dockerCheckStatus === "error" && dockerAvailable === null && (

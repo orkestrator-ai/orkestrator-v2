@@ -1,4 +1,4 @@
-import { AgentMailError } from "@orkestrator/protocol/agent-mail";
+import { wasAlreadySent } from "@orkestrator/protocol/agent-mail";
 import type {
   CoordinatorNodeRelease,
   CoordinatorWorkflowAssociation,
@@ -218,7 +218,7 @@ export class CoordinatorNodeReleases {
         },
       );
     } catch (error) {
-      if (error instanceof AgentMailError && error.code === "idempotency-conflict") return true;
+      if (wasAlreadySent(error)) return true;
       throw error;
     }
     return true;

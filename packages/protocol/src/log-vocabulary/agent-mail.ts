@@ -14,6 +14,11 @@ export const AGENT_MAIL_LOG_AREAS = defineLogAreas({
       "coordinator.start-failed": "The main coordinator could not be started for a new message.",
       "message.placed":
         "A message was placed in a mailbox. Ids and decisions only, never subjects or bodies.",
+      "store.full": "Mail is being refused: everything the store holds is still needed.",
+      "store.has-room": "Mail that was refused for lack of room is accepted again.",
+      "store.records-removed": "Old request records were removed to make room for new mail.",
+      "store.room-made":
+        "Old settled messages were removed to keep the store under its size limit.",
       "budget.hold-notify-failed": "The coordinator could not be told about held worker mail.",
       "budget.reset-failed": "The mail budget could not be reset for a prompted tab.",
     },

@@ -1,4 +1,5 @@
 import { parseCronExpression, previousCronFire } from "@orkestrator/protocol/schedule-time";
+import { isReminderToSelf } from "./reminders.js";
 import {
   EVENT_JOB_RECORD_VERSION,
   SCHEDULED_JOB_LIMITS,
@@ -298,6 +299,8 @@ export type FireResult =
       error: { code: string; message: string };
       /** The target was busy or not ready; try again shortly. */
       retry?: boolean;
+      /** Agent mail, or the mailbox, is full. A one-off self-timer waits for room. */
+      noRoom?: boolean;
       /** Stop the schedule: its target or its owner's authority is gone. */
       pause?: SchedulePauseReason;
       outcome?: ScheduleFireOutcome;
@@ -305,7 +308,9 @@ export type FireResult =
 
 /**
  * Records a fire's outcome if this backend still holds it. A retryable
- * refusal returns the fire to pending until the busy window closes.
+ * refusal returns the fire to pending until the busy window closes. A one-off
+ * self-timer refused for lack of room has no such window: it is the only wake
+ * its owner will get, so it waits for as long as mail is full.
  */
 export function settleFire(
   job: ScheduledJob,
@@ -333,9 +338,14 @@ export function settleFire(
       Date.parse(fire.startedAt ?? fire.scheduledFor) + SCHEDULED_JOB_LIMITS.busyRetryWindowMs;
     fire.error = result.error;
     if (result.outcome) fire.outcome = { ...fire.outcome, ...result.outcome };
-    if (result.retry && retryAt <= deadline && next.state !== "paused") {
+    const waitsForRoom = result.noRoom === true && isOneOffSelfTimer(next);
+    if (
+      (waitsForRoom || (result.retry && retryAt <= deadline)) &&
+      next.state !== "paused" &&
+      !result.pause
+    ) {
       fire.state = "pending";
-      fire.retryAt = iso(retryAt);
+      fire.retryAt = iso(waitsForRoom ? nowMs + SCHEDULED_JOB_LIMITS.noRoomRetryDelayMs : retryAt);
     } else {
       fire.state = "failed";
       fire.finishedAt = iso(nowMs);
@@ -346,6 +356,43 @@ export function settleFire(
     }
   }
   finishIfDone(next);
+  touch(next, nowMs);
+  return next;
+}
+
+/** Whether this wakes its own owner and nothing later will. */
+function isOneOffSelfTimer(job: ScheduledJob): boolean {
+  if (!isReminderToSelf(job.owner, job.action)) return false;
+  return isEventJob(job) ? job.watch.finished !== undefined : job.nextFireAt === null;
+}
+
+/** How versions before `noRoom` recorded a refusal for lack of room. */
+const NO_ROOM_MESSAGES: ReadonlySet<string> = new Set([
+  "Agent mail idempotency store is full",
+  "Agent mail store has reached its size limit",
+  "Recipient mailbox has too many unsettled messages",
+]);
+
+/**
+ * Returns a one-off self-timer an earlier version gave up on for lack of room
+ * to pending, under the same fire id and so the same request key. Null when
+ * there is none, or it failed too long ago to still mean anything.
+ */
+export function reviveForRoom(job: ScheduledJob, nowMs: number): ScheduledJob | null {
+  const last = job.fires.at(-1);
+  if (
+    job.state === "paused" ||
+    last?.state !== "failed" ||
+    !NO_ROOM_MESSAGES.has(last.error?.message ?? "") ||
+    !(nowMs - Date.parse(last.finishedAt ?? "") <= SCHEDULED_JOB_LIMITS.noRoomRecoveryMs) ||
+    !isOneOffSelfTimer(job)
+  )
+    return null;
+  const next = cloneJob(job);
+  const fire = next.fires.at(-1)!;
+  fire.state = "pending";
+  fire.retryAt = iso(nowMs);
+  delete fire.finishedAt;
   touch(next, nowMs);
   return next;
 }

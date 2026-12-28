@@ -17,6 +17,8 @@ import {
   type PublicActionResponse,
 } from "@orkestrator/protocol/public-api";
 import { PUBLIC_ACTION_INPUTS } from "@orkestrator/protocol/public-api-inputs";
+import { AGENT_MAIL_MAX_BODY_BYTES, refusedForRoom } from "@orkestrator/protocol/agent-mail";
+import { formatInstantInZone } from "@orkestrator/protocol/schedule-time";
 import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import {
   SCHEDULED_JOB_LIMITS,
@@ -973,11 +975,14 @@ export class ScheduledJobExecutor {
     const grantNote = grant
       ? `\n\nThe user asked for this in their own words: "${grant.userInstruction}". This timer carries their permission to switch the active ${grant.platforms.join(" or ")} account${grant.nodeIds?.length ? ` (also on node ${grant.nodeIds.join(", ")})` : ""} without asking again, for ${SCHEDULED_JOB_LIMITS.selfTimerGrantWindowMs / 3_600_000} hours after this reminder was delivered: pass scheduleId ${job.id} to switch_provider_account.`
       : "";
+    const text = `${body}${grantNote}\n\n(Scheduled by you: ${job.name}, schedule ${job.id}.)`;
+    const overdue = `${overdueNote(job, fire)}${text}`;
     return this.sendReminder(
       job,
       fireRequestId(fire),
       subject,
-      `${body}${grantNote}\n\n(Scheduled by you: ${job.name}, schedule ${job.id}.)`,
+      // A reminder that fills the message is delivered without the note, not refused for it.
+      Buffer.byteLength(overdue) <= AGENT_MAIL_MAX_BODY_BYTES ? overdue : text,
     );
   }
 
@@ -1045,6 +1050,15 @@ export class ScheduledJobExecutor {
   }
 }
 
+/** Says when a long overdue timer was due, so its owner does not act as if it were on time. */
+function overdueNote(job: ScheduledJob, fire: ScheduleFire): string {
+  const due = Date.parse(fire.scheduledFor);
+  // Claimed by the service's clock just before this.
+  const now = Date.parse(fire.heartbeatAt ?? "");
+  if (!(now - due > SCHEDULED_JOB_LIMITS.overdueNoteMs)) return "";
+  return `This timer is overdue: it was due at ${formatInstantInZone(due, job.timeZone)} and could not be delivered until now. Check what has changed since.\n\n`;
+}
+
 export class OwnerUnavailableError extends Error {}
 
 const ALREADY_SENT: FireResult = {
@@ -1053,7 +1067,7 @@ const ALREADY_SENT: FireResult = {
 };
 
 /** Refusals that are about the request key. Any other conflict means nothing was sent. */
-const REUSED_KEY_CODES = new Set(["request-conflict", "idempotency-conflict"]);
+const REUSED_KEY_CODES = new Set(["request-conflict", "idempotency-conflict", "already-delivered"]);
 
 /**
  * Whether a refusal means an earlier attempt of this firing went through
@@ -1081,6 +1095,13 @@ function failedFire(error: unknown): FireResult {
       ok: false,
       error: { code: "owner-unavailable", message: errorMessage(error) },
       retry: true,
+    };
+  }
+  if (refusedForRoom(error)) {
+    return {
+      ok: false,
+      error: { code: error.code, message: errorMessage(error) },
+      noRoom: true,
     };
   }
   return { ok: false, error: { code: "fire-failed", message: errorMessage(error) } };

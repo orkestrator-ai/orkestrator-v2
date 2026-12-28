@@ -106,6 +106,19 @@ describe("agentMailStore authoritative adoption", () => {
     ).toHaveLength(1);
   });
 
+  test("follows whether the store has room, which can change without a new revision", () => {
+    const { setSummary, clear } = appCommandStore(agentMailStore).getState();
+    const full = () => appCommandStore(agentMailStore).getState().storeFullSince;
+    expect(full()).toBeNull();
+    setSummary({ revision: 3, mailboxes: [], storeFullSince: "2026-01-01T00:00:00.000Z" });
+    expect(full()).toBe("2026-01-01T00:00:00.000Z");
+    setSummary({ revision: 3, mailboxes: [] });
+    expect(full()).toBeNull();
+    setSummary({ revision: 3, mailboxes: [], storeFullSince: "2026-01-02T00:00:00.000Z" });
+    clear();
+    expect(full()).toBeNull();
+  });
+
   test("invalidates changed bodies and removes caches absent from the summary", () => {
     appCommandStore(agentMailStore).getState().setMailbox(mailbox(1));
     appCommandStore(agentMailStore).setState({ bodies: new Map([["message-1", message(1)]]) });

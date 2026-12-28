@@ -20,6 +20,10 @@ export async function loadHostUpdateBanner() {
   return { default: (await import("@/components/layout/window-observers")).HostUpdateBanner };
 }
 
+export async function loadAgentMailFullNotice() {
+  return { default: (await import("@/components/layout/window-observers")).AgentMailFullNotice };
+}
+
 // Checks the versions when it mounts and on every reconnect; it renders nothing itself.
 export async function loadBackendVersionReminder() {
   return {

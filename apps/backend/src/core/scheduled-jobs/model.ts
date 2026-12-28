@@ -371,6 +371,7 @@ const NO_ROOM_MESSAGES: ReadonlySet<string> = new Set([
   "Agent mail idempotency store is full",
   "Agent mail store has reached its size limit",
   "Recipient mailbox has too many unsettled messages",
+  "Too many messages are awaiting injection",
 ]);
 
 /**
@@ -393,6 +394,8 @@ export function reviveForRoom(job: ScheduledJob, nowMs: number): ScheduledJob | 
   fire.state = "pending";
   fire.retryAt = iso(nowMs);
   delete fire.finishedAt;
+  // It has work again, so it is listed, paused and cancelled like any other.
+  if (next.state === "completed") next.state = "active";
   touch(next, nowMs);
   return next;
 }

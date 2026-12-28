@@ -4,6 +4,7 @@ import {
   AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS,
   AGENT_MAIL_MAX_BODY_BYTES,
   AGENT_MAIL_MAX_IDEMPOTENCY_ROWS,
+  AGENT_MAIL_MAX_PENDING_INJECTS,
   AGENT_MAIL_MAX_STORE_BYTES,
   AGENT_MAIL_MIN_IDEMPOTENCY_AGE_MS,
   agentMailboxId,
@@ -11,6 +12,7 @@ import {
 } from "@orkestrator/protocol/agent-mail";
 import { fixture } from "../agent-mail-storage-test-support.js";
 import {
+  AGENT_MAIL_QUEUE_ROOM,
   AGENT_MAIL_RECORD_ROOM,
   isAwaitingDelivery,
   makeRoomForBytes,
@@ -344,6 +346,69 @@ describe("telling the user agent mail is full", () => {
     await storage.pruneAgentMail(30);
     expect((await storage.getAgentMailSummary()).storeFullSince).toBeUndefined();
     expect((await send("first")).id).toBeString();
+  });
+
+  test("one record going does not end it, only for the next message to start it again", async () => {
+    const { storage, edit, send } = await world();
+    const leave = (count: number) =>
+      edit((store) => {
+        for (const key of Object.keys(store.idempotency).slice(count)) {
+          delete store.idempotency[key];
+        }
+      });
+    edit((store) => fillRecords(store, AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS, HOUR));
+    await expect(send("first")).rejects.toMatchObject({ code: "store-full" });
+    const since = (await storage.getAgentMailSummary()).storeFullSince;
+
+    leave(AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS - 1);
+    await storage.pruneAgentMail(30);
+    await send("first");
+    expect((await storage.getAgentMailSummary()).storeFullSince).toBe(since!);
+    await expect(send("second")).rejects.toMatchObject({ code: "store-full" });
+
+    leave(AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS - AGENT_MAIL_RECORD_ROOM);
+    await storage.pruneAgentMail(30);
+    expect((await storage.getAgentMailSummary()).storeFullSince).toBeUndefined();
+  });
+
+  test("a full delivery queue is the same condition, and ends well under its limit", async () => {
+    const { storage, edit } = await world();
+    const notice = (requestId: string) =>
+      storage.sendAgentMail(
+        { kind: "system", projectId: "p1", source: "workflow", resourceId: requestId },
+        { requestId, toEnvironmentId: "e2", toTabId: "agent", body: "finished" },
+      );
+    const template = await notice("template");
+    expect(template.placement).toBe("pending-inject");
+    const mailboxId = agentMailboxId("e3", "agent");
+    /** `count` messages wait in all: the one just sent, and the rest in another mailbox. */
+    const queue = (count: number) =>
+      edit((store) => {
+        const messages = Array.from({ length: count - 1 }, (_, index) => ({
+          ...template,
+          id: `queued-${index}`,
+          toEnvironmentId: "e3",
+        }));
+        store.mailboxes[mailboxId]!.messages = messages;
+        store.pendingInject = [
+          ...store.pendingInject.filter((entry) => entry.mailboxId !== mailboxId),
+          ...messages.map(({ id }) => ({ mailboxId, messageId: id })),
+        ];
+      });
+
+    queue(AGENT_MAIL_MAX_PENDING_INJECTS);
+    await expect(notice("one-more")).rejects.toMatchObject({ code: "store-full" });
+    const since = (await storage.getAgentMailSummary()).storeFullSince;
+    expect(since).toBeString();
+
+    queue(AGENT_MAIL_MAX_PENDING_INJECTS - 1);
+    await storage.pruneAgentMail(30);
+    expect((await storage.getAgentMailSummary()).storeFullSince).toBe(since!);
+
+    queue(AGENT_MAIL_MAX_PENDING_INJECTS - AGENT_MAIL_QUEUE_ROOM);
+    await storage.pruneAgentMail(30);
+    expect((await storage.getAgentMailSummary()).storeFullSince).toBeUndefined();
+    expect((await notice("one-more")).placement).toBe("pending-inject");
   });
 
   test("a message that gets through ends it", async () => {

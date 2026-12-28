@@ -1435,8 +1435,8 @@ export class CoordinatorService {
       : true;
     // A report there is no room for keeps its place in the node's outbox and
     // wakes the coordinator from there, so a new request need not wait for it.
-    const reportWaits = collected === "no-room" && newRequest;
-    if (collected !== true && !reportWaits) return;
+    const waiting = newRequest && typeof collected === "object" ? collected : null;
+    if (collected !== true && !waiting) return;
     await this.storage.withAgentMailWorkerAdmission(
       `node:${association.nodeId}:${association.resourceId}`,
       async () => {
@@ -1449,14 +1449,16 @@ export class CoordinatorService {
         if (current.delegation?.requestedAt !== delegation.requestedAt) return;
         const decision = await this.decide(current, gathered, {
           asked,
-          backgroundWorkPending: !reportWaits && state.backgroundWorkPending === true,
+          backgroundWorkPending: !waiting && state.backgroundWorkPending === true,
         });
         if (decision.action !== "close") return;
         this.remoteSeenWorking.delete(association.id);
         this.remoteAskedAt.delete(association.id);
         await this.closeOnDecision(current, decision);
-        if (reportWaits)
-          await this.storage.coordinators.markCoordinatorDelegationWoken(association.id);
+        if (waiting)
+          await this.storage.coordinators.markCoordinatorDelegationWoken(association.id, {
+            outboxWaitingThrough: waiting.noRoomThrough,
+          });
       },
     );
   }
@@ -1554,7 +1556,7 @@ export class CoordinatorService {
     const minMs = this.options.wakeRetireMinMs ?? DELEGATION_WAKE_RETIRE_MIN_MS;
     if (attempts < DELEGATION_WAKE_RETIRE_ATTEMPTS || now - since < minMs) return;
     const retirement = { attempts, kind: logErrorKind(error) };
-    await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
+    const latest = await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
       association.id,
       (current) => {
         if (!current.delegation || current.delegation.wokenAt || current.delegation.wakeRetirement)
@@ -1563,7 +1565,7 @@ export class CoordinatorService {
         return true;
       },
     );
-    await this.retireDelegationWake(association, retirement.attempts, retirement.kind);
+    await this.retireDelegationWake(latest ?? association, retirement.attempts, retirement.kind);
   }
 
   /**
@@ -1842,7 +1844,14 @@ export class CoordinatorService {
       return;
     // The second and last write of the wake, and its one announcement: the
     // close and its wake kind were the first (`closeOnDecision`).
-    await this.storage.coordinators.markCoordinatorDelegationWoken(association.id);
+    const woken = await this.storage.coordinators.markCoordinatorDelegationWoken(association.id, {
+      unlessReportWaits: true,
+    });
+    if (!woken) {
+      // A report was refused and kept during this pass; the next one sends it.
+      this.delegationWakeRerun = true;
+      return;
+    }
     this.unannouncedCloses.delete(association.id);
     // A presentation cue only; the id is fixed, so a client hears one per wake.
     this.storage.notifyCoordinatorWake({

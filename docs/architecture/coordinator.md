@@ -3608,7 +3608,8 @@ pass or main. After storing the notice,
 the pass rechecks that the main is still open before stamping retirement. A report
 still held is released as ordinary mail on the next sweep, and the delegation
 records `wakeFailedAt` with `wokenAt`, keeping `state` as the
-worker's own outcome. Before retirement is selected, the count is in memory, so a
+worker's own outcome. A report mail had no room for is dropped with it, and the notice
+says so. Before retirement is selected, the count is in memory, so a
 restart restarts it. Messaging
 turned off, no room for a new main under the conversation limit, or no room in agent
 mail (`store-full`, or `mailbox-backlog-full` for the coordinator's own mailbox) is a
@@ -3619,6 +3620,7 @@ only for lack of room is ignored, so that wake is delivered too.
 A worker's own report that mail had no room for is kept on its delegation
 (`refusedReports`, `coordinator/refused-reports.ts`) and is the wake once it can be
 sent, in place of the notice. It is mail, so clients never read it in the snapshot.
+[agent-messaging.md](agent-messaging.md#making-room) has the rules it follows.
 
 **A new request to a worker whose turn has ended** is not refused because the
 earlier one could not be reported. Before refusing with "already has an outstanding
@@ -3626,7 +3628,7 @@ coordinator delegation", `assertNoOutstandingDelegation` settles the earlier
 delegation from the worker's current state (`settleBeforeNewRequest`). It closes if
 the turn has ended, and its wake stays owed. On another node, a report that waits in
 the node's outbox only for room here does not hold it open either; the report
-arrives from there later as ordinary mail. A worker still working is refused as before.
+arrives from there later as ordinary mail, and is not held for the new request. A worker still working is refused as before.
 
 Nothing the worker does mid-turn wakes the coordinator. Progress mail is stored
 and readable, held with reason `delegation-running`, and released together with

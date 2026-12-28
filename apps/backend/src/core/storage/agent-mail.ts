@@ -96,10 +96,11 @@ function sentByProject(from: AgentMailMessage["from"], projectId: string) {
 }
 
 /** The request was carried out, but its message is gone, so there is none to answer with. */
-function alreadyDelivered(): AgentMailError {
+function alreadyDelivered(messageId: string | undefined): AgentMailError {
   return new AgentMailError(
     "already-delivered",
     "This request was already delivered; its message is no longer kept",
+    messageId,
   );
 }
 
@@ -578,7 +579,7 @@ export class AgentMailRepository {
         if (located) return located.message;
         const counterpart = prior.messageId ? store.counterparts[prior.messageId] : undefined;
         if (counterpart) return { ...counterpart, body: "" };
-        throw alreadyDelivered();
+        throw alreadyDelivered(prior.messageId);
       }
       return null;
     });
@@ -648,6 +649,17 @@ export class AgentMailRepository {
       relayedNotice?: boolean;
       /** The item of another node's outbox this delivers; see `settleOutboxRecords`. */
       outboxItem?: AgentMailOutboxItem;
+      /**
+       * Backend-only: the delegation (association id) this worker's report
+       * answers. Only that one may hold it, so a report sent late is not taken
+       * as the answer to a request the worker got since.
+       */
+      answersDelegation?: string;
+      /**
+       * Backend-only: the message `replyToMessageId` names, kept from when the
+       * reply was first refused for room, in case the store has removed it.
+       */
+      replyParent?: AgentMailMessageSummary;
     } = {},
   ): Promise<AgentMailMessage> {
     const requestId = input.requestId.trim();
@@ -738,7 +750,7 @@ export class AgentMailRepository {
         if (located) return located.message;
         const counterpart = prior.messageId ? store.counterparts[prior.messageId] : undefined;
         if (counterpart) return { ...counterpart, body: "" };
-        throw alreadyDelivered();
+        throw alreadyDelivered(prior.messageId);
       }
       const room = makeRoomForRecord(store, Date.now());
       if (!room.fits) throw storeFullError();
@@ -750,9 +762,11 @@ export class AgentMailRepository {
         throw new AgentMailError("message-not-found", "Merge notice already admitted");
       }
 
-      let parent: AgentMailMessage | undefined;
+      let parent: AgentMailMessageSummary | undefined;
       if (input.replyToMessageId) {
         parent = findMessage(store, input.replyToMessageId)?.message;
+        if (!parent && options.replyParent?.id === input.replyToMessageId)
+          parent = options.replyParent;
         if (!parent) throw new AgentMailError("message-not-found", "Reply parent was not found");
         if (exceedsThreadHops(parent))
           throw new AgentMailError("hop-limit", "Thread hop limit reached");
@@ -942,6 +956,13 @@ export class AgentMailRepository {
                   : association.nodeId === undefined) &&
                 association.resourceId === sender.environmentId &&
                 association.delegation?.workerTabId === sender.tabId &&
+                // A late report for an earlier request is nobody's to hold.
+                (options.answersDelegation === undefined ||
+                  association.id === options.answersDelegation) &&
+                !(
+                  options.outboxItem &&
+                  options.outboxItem.seq <= (association.delegation.earlierOutboxThrough ?? 0)
+                ) &&
                 // The delegation has to belong to *this* conversation. A second
                 // conversation that never asked this worker for anything is not
                 // waiting on it, so holding its mail would silence a message
@@ -1666,6 +1687,15 @@ export class AgentMailRepository {
       });
       if (!saved) await this.store.save(store);
     });
+  }
+
+  /** Every node some record waits on (`settleOutboxRecords`). */
+  async outboxRecordNodeIds(): Promise<string[]> {
+    const ids = new Set<string>();
+    for (const { outboxItem } of Object.values((await this.store.snapshot()).idempotency)) {
+      if (outboxItem) ids.add(outboxItem.nodeId);
+    }
+    return Array.from(ids);
   }
 
   async pruneAgentMail(retentionDays: number): Promise<void> {

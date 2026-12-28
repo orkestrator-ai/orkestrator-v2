@@ -2,6 +2,7 @@ import {
   AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS,
   AGENT_MAIL_MAX_BODY_BYTES,
   AGENT_MAIL_MAX_IDEMPOTENCY_ROWS,
+  AGENT_MAIL_MAX_PENDING_INJECTS,
   AGENT_MAIL_MAX_STORE_BYTES,
   AGENT_MAIL_MIN_IDEMPOTENCY_AGE_MS,
   agentMailboxId,
@@ -24,6 +25,8 @@ import type { PersistedAgentMailStore, PersistedMailbox } from "./agent-mail-sto
 export const AGENT_MAIL_RECORD_ROOM = 1_000;
 /** How far under the size limit making room aims, for the same reason. */
 export const AGENT_MAIL_BYTE_ROOM = Math.floor(AGENT_MAIL_MAX_STORE_BYTES / 10);
+/** How far under its limit the shared delivery queue must be before mail counts as working. */
+export const AGENT_MAIL_QUEUE_ROOM = AGENT_MAIL_MAX_PENDING_INJECTS / 20;
 /** Routed mail this recent counts against its pair's hourly limit. */
 const HOURLY_BUDGET_MS = 60 * 60_000;
 /** The largest message with its record and routing fields, generously. */
@@ -226,11 +229,17 @@ export function makeRoomForBytes(
 }
 
 /**
- * Whether the largest message would be accepted now. Asked only while mail is
+ * Whether the largest message would be accepted now, and more after it: a
+ * limit with one place free fills again at the next few sends, which would end
+ * the user's alert and raise it anew each minute. Asked only while mail is
  * being refused, to decide when to say it works again. Changes `store`.
  */
 export function hasRoomForMail(store: PersistedAgentMailStore, now: number): boolean {
-  if (!makeRoomForRecord(store, now).fits) return false;
+  if (store.pendingInject.length > AGENT_MAIL_MAX_PENDING_INJECTS - AGENT_MAIL_QUEUE_ROOM)
+    return false;
+  makeRoomForRecord(store, now);
+  const records = Object.keys(store.idempotency).length;
+  if (records > AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS - AGENT_MAIL_RECORD_ROOM) return false;
   const bytes = jsonBytes(store) + LARGEST_SEND_BYTES;
   return (
     bytes <= AGENT_MAIL_MAX_STORE_BYTES ||

@@ -1,4 +1,5 @@
 export { coordinatorActionMark, type CoordinatorActionMark } from "./coordinator-actions.js";
+import type { AgentMailMessageSummary } from "./agent-mail.js";
 import { isAgentPlatform, type AgentPlatform } from "./agent-platforms.js";
 
 /** Reserved coordinator owner outside the UUID namespace of registered projects. */
@@ -403,10 +404,21 @@ export interface CoordinatorDelegation {
   request?: CoordinatorDelegationRequest;
   /**
    * What the worker reported while agent mail had no room for it, sent as the
-   * wake once it has. Backend-only: snapshots leave it out, and the wake's
-   * receipt drops it.
+   * wake once it has. Each leaves this list as soon as it is sent, so a later
+   * one that still has to wait never sends it again. Backend-only: snapshots
+   * leave it out, and the wake's receipt drops it.
    */
   refusedReports?: CoordinatorRefusedReport[];
+  /** One of {@link refusedReports} reached the coordinator, so its wake needs no notice. */
+  refusedReportSent?: true;
+  /**
+   * For a worker on another node, set when this closed while its report waited
+   * there only for room here: that worker's items up to this number in the
+   * node's outbox answer this request, not a later one.
+   */
+  outboxWaitingThrough?: number;
+  /** Copied from the request before this one: items up to this number are not its answer. */
+  earlierOutboxThrough?: number;
 }
 
 /** One report exactly as the worker addressed it, so a retry of it is the same request. */
@@ -417,6 +429,12 @@ export interface CoordinatorRefusedReport {
   subject?: string;
   body: string;
   replyToMessageId?: string;
+  /**
+   * The message `replyToMessageId` names, as it was when the reply was refused.
+   * It may be removed before there is room, and the reply still belongs to its
+   * thread.
+   */
+  parent?: AgentMailMessageSummary;
   at: string;
 }
 

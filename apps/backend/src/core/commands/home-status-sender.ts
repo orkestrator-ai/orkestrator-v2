@@ -70,7 +70,7 @@ export async function deliverStatusQuestion(
   const { questionId, projectId } = input;
   if (!isHomeStatusQuestionId(questionId) || !validMailBody(input.question))
     throw new Error("Invalid status question");
-  const { outcome, sent } = await deliverToMainCoordinator(context, {
+  const { outcome, messageId } = await deliverToMainCoordinator(context, {
     controllerId: input.controllerId,
     projectId,
     repositoryKey: input.repositoryKey,
@@ -79,7 +79,7 @@ export async function deliverStatusQuestion(
     subject: "Status question from Orkestrator",
     body: input.question,
   });
-  return { questionId, projectId, outcome, ...(sent ? { messageId: sent.id } : {}) };
+  return { questionId, projectId, outcome, ...(messageId !== undefined ? { messageId } : {}) };
 }
 
 /**

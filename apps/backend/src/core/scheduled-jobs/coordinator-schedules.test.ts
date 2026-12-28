@@ -867,6 +867,10 @@ describe("a timer agent mail has no room for", () => {
     expect(mail).toHaveLength(1);
     expect(mail[0]!.input.body).toContain(body);
     expect(mail[0]!.input.body).not.toContain("overdue");
+    // Its subject says it instead.
+    expect(mail[0]!.input.subject).toMatch(
+      /^Overdue, was due .*04:12.*: Scheduled reminder: Long$/,
+    );
   });
 
   test("a repeating one gives up on that time and fires at the next", async () => {
@@ -905,16 +909,35 @@ describe("a timer agent mail has no room for", () => {
     return id;
   };
 
-  test("one an earlier version gave up on is sent once after the update", async () => {
+  for (const message of [
+    "Agent mail idempotency store is full",
+    "Too many messages are awaiting injection",
+  ])
+    test(`one an earlier version gave up on (${message}) is sent once after the update`, async () => {
+      const id = await lostBefore(message, DUE);
+      clock.now = DUE + DAY;
+      await fire();
+      clock.now += DAY;
+      await fire();
+      expect(mail).toHaveLength(1);
+      expect(mail[0]!.input.requestId).toBe(`sched:${id}@${DUE}`);
+      expect(mail[0]!.input.body).toContain("This timer is overdue");
+      expect(job(id)).toMatchObject({ state: "completed" });
+    });
+
+  test("one brought back while there is still no room is active, and can be paused", async () => {
     const id = await lostBefore("Agent mail idempotency store is full", DUE);
+    mailRefusal = new AgentMailError("store-full", "No room");
     clock.now = DUE + DAY;
     await fire();
+    expect(job(id)).toMatchObject({ state: "active" });
+    expect(job(id).fires.at(-1)?.state).toBe("pending");
+    expect((await call("main", "pause_schedule", { scheduleId: id })).isError).not.toBe(true);
+    mailRefusal = null;
     clock.now += DAY;
     await fire();
-    expect(mail).toHaveLength(1);
-    expect(mail[0]!.input.requestId).toBe(`sched:${id}@${DUE}`);
-    expect(mail[0]!.input.body).toContain("This timer is overdue");
-    expect(job(id)).toMatchObject({ state: "completed" });
+    expect(job(id)).toMatchObject({ state: "paused" });
+    expect(mail).toEqual([]);
   });
 
   test("one lost long ago, or for another reason, stays as it was", async () => {

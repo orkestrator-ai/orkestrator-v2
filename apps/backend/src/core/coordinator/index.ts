@@ -113,7 +113,7 @@ export type {
   RemoteWorkerState,
   RemoteWorkflowRecord,
 } from "./remote.js";
-export { keepRefusedReport } from "./refused-reports.js";
+export { keepRefusedReport, refusedReportIsKept } from "./refused-reports.js";
 export { coordinatorRepairJob } from "./repair-job.js";
 export { CoordinatorRequestFlights } from "./request-flights.js";
 export { coordinatorLocation, orkestratorHomeRules } from "./location.js";

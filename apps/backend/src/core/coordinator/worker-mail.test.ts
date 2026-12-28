@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { AgentMailError } from "@orkestrator/protocol/agent-mail";
 import {
   COORDINATOR_PROJECT_HOME_MESSAGE_WINDOW_MS,
   COORDINATOR_REQUEST_ID_REUSED_ERROR,
@@ -307,6 +308,31 @@ describe("coordinator messages to the project home", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  test("a repeat whose message is no longer kept needs no approval and sends nothing", async () => {
+    const held = await send(homeMessage());
+    await resolveRequest(String(held.approvalRequestId), "approve");
+    const direct = homeMessage({ requestId: "direct" });
+    const sent = await send(direct);
+    const gone = new AgentMailError("already-delivered", "No longer kept", String(sent.id));
+    const spies = [
+      spyOn(storage, "replayAgentMail").mockRejectedValue(gone),
+      spyOn(storage, "sendAgentMail").mockRejectedValue(gone),
+    ];
+    try {
+      expect(await send(direct)).toMatchObject({
+        id: sent.id,
+        placement: "injected",
+        projectHome: true,
+        coordinatorDelegationOpened: false,
+        deliveryNote: expect.stringContaining("nothing was sent again"),
+      });
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+    expect(await pendingRequests()).toEqual([]);
+    expect(await mailTo(homeId)).toHaveLength(2);
   });
 
   test("muted home approval fails without a sent notice or an open window", async () => {

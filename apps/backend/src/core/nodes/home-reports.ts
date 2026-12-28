@@ -1,4 +1,9 @@
-import { AGENT_MAIL_MAX_BODY_BYTES, HOME_REPORT_STATUSES } from "@orkestrator/protocol/agent-mail";
+import {
+  AGENT_MAIL_MAX_BODY_BYTES,
+  HOME_REPORT_STATUSES,
+  wasAlreadyDelivered,
+  type AgentMailMessage,
+} from "@orkestrator/protocol/agent-mail";
 import {
   ORKESTRATOR_WORKSPACE_ID,
   coordinatorMainConversation,
@@ -7,7 +12,7 @@ import {
 import type { BackendId } from "@orkestrator/protocol/federation";
 import type { HomeReport } from "./node-mail.js";
 import { MAX_HOME_OPEN_QUESTIONS } from "@orkestrator/protocol/coordinator-surfaces";
-import type { StorageService } from "../storage/index.js";
+import type { AgentMailOutboxItem, StorageService } from "../storage/index.js";
 
 export function validMailBody(body: string) {
   return (
@@ -53,7 +58,11 @@ export async function receiveHomeReport(
   nodeId: BackendId,
   report: HomeReport,
   body: string,
-  options: { sourceProjectId?: string } = {},
+  options: {
+    sourceProjectId?: string;
+    /** The leaf's outbox item this came as; its record is kept until that item is gone. */
+    outboxItem?: AgentMailOutboxItem;
+  } = {},
 ) {
   const { delegationId, originalMessageId, reportId, status, reporter } = report;
   if (
@@ -124,7 +133,13 @@ export async function receiveHomeReport(
       body,
     };
     // A lost outbox acknowledgement may replay a report long after the answer.
-    const replay = await storage.replayAgentMail(sender, mail);
+    const replay: Pick<AgentMailMessage, "id" | "placement"> | null = await storage
+      .replayAgentMail(sender, mail)
+      .catch((error: unknown) => {
+        // So long after, even, that the message is gone. It was delivered.
+        if (!wasAlreadyDelivered(error) || error.messageId === undefined) throw error;
+        return { id: error.messageId, placement: "injected" as const };
+      });
     const work = receipt.homeWork;
     if (work?.status === "completed" || work?.status === "failed")
       return replay?.placement ?? "already-settled";
@@ -146,6 +161,7 @@ export async function receiveHomeReport(
       replay ??
       (await storage.sendAgentMail(sender, mail, {
         statusBudgetKey: delegationId,
+        ...(options.outboxItem ? { outboxItem: options.outboxItem } : {}),
         notice: {
           resource: { kind: "home-delegation", id: delegationId },
           state: status,

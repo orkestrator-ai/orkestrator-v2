@@ -498,8 +498,8 @@ export class NodeCoordination {
         (await nodes.getNode(nodeId).catch(() => null))?.displayName ?? nodeId,
       deliver: (input) => this.deliverToCoordinator(input),
       settleOutbox: (nodeId, outstanding) => storage.settleOutboxRecords(nodeId, outstanding),
-      deliverHomeReport: (nodeId, report, body) =>
-        receiveCollectedHomeReport(storage, nodeId, report, body),
+      deliverHomeReport: (nodeId, report, body, seq) =>
+        receiveCollectedHomeReport(storage, nodeId, report, body, seq),
       notices: {
         repositoryHints: () => this.repositoryHints(),
         deliver: (item, node) => {

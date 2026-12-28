@@ -211,9 +211,11 @@ after now.
   (`store-full`, `mailbox-backlog-full`) it is retried every 60 s with no deadline.
   A repeating timer fails that fire and goes on with its next. A one-off self-timer
   that an earlier version gave up on for this reason in the last 7 days is
-  sent once after the update, under its original request key (`reviveForRoom`).
+  sent once after the update, under its original request key (`reviveForRoom`). It
+  is active again until then, so it can be paused or cancelled.
 - **A late timer says so.** A reminder delivered more than 10 minutes after it was
-  due begins with when it was due.
+  due begins with when it was due. When its text leaves no room for that, its
+  subject says it.
 
 ## Actions
 

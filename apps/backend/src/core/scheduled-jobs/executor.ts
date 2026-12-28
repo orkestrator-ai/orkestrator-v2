@@ -17,7 +17,11 @@ import {
   type PublicActionResponse,
 } from "@orkestrator/protocol/public-api";
 import { PUBLIC_ACTION_INPUTS } from "@orkestrator/protocol/public-api-inputs";
-import { AGENT_MAIL_MAX_BODY_BYTES, refusedForRoom } from "@orkestrator/protocol/agent-mail";
+import {
+  AGENT_MAIL_MAX_BODY_BYTES,
+  AGENT_MAIL_MAX_SUBJECT_LENGTH,
+  refusedForRoom,
+} from "@orkestrator/protocol/agent-mail";
 import { formatInstantInZone } from "@orkestrator/protocol/schedule-time";
 import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import {
@@ -976,13 +980,20 @@ export class ScheduledJobExecutor {
       ? `\n\nThe user asked for this in their own words: "${grant.userInstruction}". This timer carries their permission to switch the active ${grant.platforms.join(" or ")} account${grant.nodeIds?.length ? ` (also on node ${grant.nodeIds.join(", ")})` : ""} without asking again, for ${SCHEDULED_JOB_LIMITS.selfTimerGrantWindowMs / 3_600_000} hours after this reminder was delivered: pass scheduleId ${job.id} to switch_provider_account.`
       : "";
     const text = `${body}${grantNote}\n\n(Scheduled by you: ${job.name}, schedule ${job.id}.)`;
-    const overdue = `${overdueNote(job, fire)}${text}`;
+    const due = overdueSince(job, fire);
+    if (due === null) return this.sendReminder(job, fireRequestId(fire), subject, text);
+    const overdue = `This timer is overdue: it was due at ${due} and could not be delivered until now. Check what has changed since.\n\n${text}`;
+    if (Buffer.byteLength(overdue) <= AGENT_MAIL_MAX_BODY_BYTES)
+      return this.sendReminder(job, fireRequestId(fire), subject, overdue);
+    // A reminder that fills the message leaves no room for the note, so its subject says it.
+    const late = `Overdue, was due ${due}: ${subject}`;
     return this.sendReminder(
       job,
       fireRequestId(fire),
-      subject,
-      // A reminder that fills the message is delivered without the note, not refused for it.
-      Buffer.byteLength(overdue) <= AGENT_MAIL_MAX_BODY_BYTES ? overdue : text,
+      late.length > AGENT_MAIL_MAX_SUBJECT_LENGTH
+        ? `${late.slice(0, AGENT_MAIL_MAX_SUBJECT_LENGTH - 1)}…`
+        : late,
+      text,
     );
   }
 
@@ -1050,13 +1061,13 @@ export class ScheduledJobExecutor {
   }
 }
 
-/** Says when a long overdue timer was due, so its owner does not act as if it were on time. */
-function overdueNote(job: ScheduledJob, fire: ScheduleFire): string {
+/** When a long overdue timer was due, so its owner does not act as if it were on time. */
+function overdueSince(job: ScheduledJob, fire: ScheduleFire): string | null {
   const due = Date.parse(fire.scheduledFor);
   // Claimed by the service's clock just before this.
   const now = Date.parse(fire.heartbeatAt ?? "");
-  if (!(now - due > SCHEDULED_JOB_LIMITS.overdueNoteMs)) return "";
-  return `This timer is overdue: it was due at ${formatInstantInZone(due, job.timeZone)} and could not be delivered until now. Check what has changed since.\n\n`;
+  if (!(now - due > SCHEDULED_JOB_LIMITS.overdueNoteMs)) return null;
+  return formatInstantInZone(due, job.timeZone);
 }
 
 export class OwnerUnavailableError extends Error {}

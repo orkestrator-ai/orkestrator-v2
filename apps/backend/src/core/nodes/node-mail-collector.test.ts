@@ -382,11 +382,13 @@ describe("mail this node had no room for, or already took", () => {
     world.collector.collectFrom("bk_leaf" as never, sender);
 
   for (const code of ["store-full", "mailbox-backlog-full"] as const) {
-    test(`${code} says the sender's mail waits for room, and keeps it`, async () => {
-      const world = collecting([item(1)], () => new AgentMailError(code, "No room"));
-      expect(await collectFrom(world)).toBe("no-room");
+    test(`${code} says how far the sender's mail waits for room, and keeps it`, async () => {
+      const world = collecting([item(1), item(2), item(3)], (requestId) =>
+        requestId.endsWith(":3") ? undefined : new AgentMailError(code, "No room"),
+      );
+      expect(await collectFrom(world)).toEqual({ noRoomThrough: 2 });
       expect(await world.collector.collect("bk_leaf" as never)).toBe(false);
-      expect(world.pending()).toEqual([1]);
+      expect(world.pending()).toEqual([1, 2]);
       world.collector.dispose();
     });
   }

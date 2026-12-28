@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { AgentMailError } from "@orkestrator/protocol/agent-mail";
 import { receiveHomeStatusReply } from "../nodes/index.js";
 import type { HomeStatusRound } from "../storage/index.js";
 import {
@@ -189,6 +190,28 @@ test("a retried update keeps its first subject and text, and a crash after sendi
   await fleet.later(10_000);
   expect((await newest(fleet)).updatePending).toBeUndefined();
   expect(await inbox()).toHaveLength(1);
+});
+
+test("an update sent so long ago that its message is gone is finished, not retried for ever", async () => {
+  const fleet = await setup();
+  await fleet.addProject("command", "alpha");
+  await fleet.ask({ scope: "named", keys: [fleet.project("alpha").key] });
+  await mute(fleet, true);
+  await fleet.reply("alpha", "Fine");
+  expect((await newest(fleet)).updatePending).toBe(true);
+  await mute(fleet, false);
+  const send = spyOn(fleet.command.storage, "sendAgentMail").mockRejectedValue(
+    new AgentMailError("already-delivered", "No longer kept", "gone"),
+  );
+  try {
+    await fleet.later(10_000);
+  } finally {
+    send.mockRestore();
+  }
+  expect((await newest(fleet)).updatePending).toBeUndefined();
+  await fleet.later(10_000);
+  await fleet.command.deliver();
+  expect(updates(fleet)).toEqual([]);
 });
 
 test("a deleted project's reply leaves the waiting update and never comes back", async () => {

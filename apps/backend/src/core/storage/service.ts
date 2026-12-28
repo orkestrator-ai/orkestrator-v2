@@ -2329,6 +2329,10 @@ export class StorageService {
       relayedNotice?: boolean;
       /** The item of another node's outbox this delivers; see `settleOutboxRecords`. */
       outboxItem?: AgentMailOutboxItem;
+      /** Backend-only: the delegation this worker's late report answers; no other may hold it. */
+      answersDelegation?: string;
+      /** Backend-only: the replied-to message, kept in case the store has removed it. */
+      replyParent?: AgentMailMessageSummary;
       /**
        * The coordinator's `deliverNow`: if the message is scheduled for
        * delivery, mark its pending entry `steerRequested`, exactly as Deliver
@@ -2614,6 +2618,10 @@ export class StorageService {
 
   settleOutboxRecords(nodeId: string, outstanding: ReadonlySet<number>): Promise<void> {
     return this.repos.agentMail.settleOutboxRecords(nodeId, outstanding);
+  }
+
+  outboxRecordNodeIds(): Promise<string[]> {
+    return this.repos.agentMail.outboxRecordNodeIds();
   }
 
   pruneAgentMail(retentionDays: number): Promise<void> {

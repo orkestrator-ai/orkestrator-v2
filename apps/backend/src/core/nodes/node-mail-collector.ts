@@ -42,6 +42,8 @@ export interface CollectorDeps {
     nodeId: BackendId,
     report: HomeReport,
     body: string,
+    /** The item's number in the node's outbox. */
+    seq: number,
   ): Promise<"delivered" | "refused">;
   selfId(): Promise<BackendId>;
   link(nodeId: BackendId): CollectorLink | null;
@@ -101,10 +103,11 @@ interface CollectionResult {
   /** The last pass read the outbox to its end, so every item still in it was seen. */
   drained: boolean;
   /**
-   * Senders (`senderKey`) with an item the last pass failed to deliver, and
-   * whether every such failure was only for lack of room in agent mail here.
+   * Senders (`senderKey`) with an item the last pass failed to deliver: the
+   * last such item when every failure was only for lack of room in agent mail
+   * here, false when one had another cause.
    */
-  failedSenders: ReadonlyMap<string, boolean>;
+  failedSenders: ReadonlyMap<string, number | false>;
 }
 
 const NOT_DRAINED: CollectionResult = { complete: false, drained: false, failedSenders: new Map() };
@@ -184,8 +187,9 @@ export class NodeMailCollector {
   ): Promise<MailCollection> {
     return this.run(nodeId).then((result) => {
       if (!result.drained) return false;
-      const noRoom = result.failedSenders.get(senderKey(sender.environmentId, sender.tabId));
-      return noRoom === undefined || (noRoom && "no-room");
+      const through = result.failedSenders.get(senderKey(sender.environmentId, sender.tabId));
+      if (through === undefined) return true;
+      return through !== false && { noRoomThrough: through };
     });
   }
 
@@ -230,7 +234,7 @@ export class NodeMailCollector {
     let failed = false;
     let deliveredPrefix = 0;
     let deferred = false;
-    const failedSenders = new Map<string, boolean>();
+    const failedSenders = new Map<string, number | false>();
     const seen = new Set<number>();
     const notices = this.deps.notices;
     const repositoryHints = notices ? await notices.repositoryHints() : [];
@@ -256,7 +260,12 @@ export class NodeMailCollector {
           if (item.homeReport) {
             if (!item.fromCoordinator || !this.deps.deliverHomeReport)
               throw new Error("Cannot collect home updates.");
-            const outcome = await this.deps.deliverHomeReport(nodeId, item.homeReport, item.body);
+            const outcome = await this.deps.deliverHomeReport(
+              nodeId,
+              item.homeReport,
+              item.body,
+              item.seq,
+            );
             if (outcome === "refused") log.warn("mail.home-report-refused", { seq: item.seq });
             delivered.push(item.seq);
             if (!failed && !deferred) deliveredPrefix = item.seq;
@@ -314,7 +323,8 @@ export class NodeMailCollector {
           log.warn("mail.delivery-deferred", { error: formatLogError(error, { message: false }) });
           failed = true;
           const sender = senderKey(item.fromEnvironmentId, item.fromTabId);
-          failedSenders.set(sender, refusedForRoom(error) && failedSenders.get(sender) !== false);
+          const onlyRoom = refusedForRoom(error) && failedSenders.get(sender) !== false;
+          failedSenders.set(sender, onlyRoom && item.seq);
         }
       }
       if (delivered.length || declined.length) {

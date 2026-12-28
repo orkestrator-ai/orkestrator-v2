@@ -39,6 +39,13 @@ export function storeFullError(): AgentMailError {
   );
 }
 
+/** The queue every mailbox shares, so a full one refuses all waking mail, as a full store does. */
+function assertQueueFits(queue: PersistedAgentMailStore["pendingInject"]): void {
+  if (queue.length > AGENT_MAIL_MAX_PENDING_INJECTS) {
+    throw new AgentMailError("store-full", "Too many messages are awaiting injection");
+  }
+}
+
 export type PersistedMailbox = {
   mailboxId: string;
   incarnationId: string;
@@ -440,7 +447,7 @@ export class AgentMailStore {
     return this.refusedSince;
   }
 
-  /** A send was refused for lack of room. Announced once, not per message. */
+  /** Mail was refused for lack of room. Announced once, not per message. */
   noteRefusedForRoom(): void {
     if (this.refusedSince !== null) return;
     this.refusedSince = new Date().toISOString();
@@ -449,8 +456,9 @@ export class AgentMailStore {
   }
 
   /**
-   * End the refusal once the largest message would fit, so one small message
-   * getting through does not end it only for the next to start it again.
+   * End the refusal once the largest message would fit with room to spare, so
+   * one message getting through does not end it only for the next to start it
+   * again (`hasRoomForMail`).
    */
   async checkRoomAgain(): Promise<void> {
     if (this.refusedSince === null) return;
@@ -721,21 +729,13 @@ export class AgentMailStore {
           committed: PersistedAgentMailStore["pendingInject"],
         ) => PersistedAgentMailStore["pendingInject"]);
   }): boolean {
-    const assertQueueBound = (queue: PersistedAgentMailStore["pendingInject"]) => {
-      if (queue.length > AGENT_MAIL_MAX_PENDING_INJECTS) {
-        throw new AgentMailError(
-          "mailbox-backlog-full",
-          "Too many messages are awaiting injection",
-        );
-      }
-    };
-    if (typeof change.pendingInject !== "function") assertQueueBound(change.pendingInject);
     // Locations are hints a reader verifies, so recording them before the
     // commit is safe even when it fails.
     for (const row of change.rows) {
       if (row.value !== undefined) this.keyed.index(row.collection, row.key, row.value);
     }
     try {
+      if (typeof change.pendingInject !== "function") assertQueueFits(change.pendingInject);
       return this.context.updateStoreRows(this.files.agentMailFile(), change.rows, {
         document: (envelope) => {
           envelope.revision =
@@ -748,7 +748,7 @@ export class AgentMailStore {
                 ? (envelope.pendingInject as PersistedAgentMailStore["pendingInject"])
                 : [],
             );
-            assertQueueBound(queue);
+            assertQueueFits(queue);
             envelope.pendingInject = queue;
           } else {
             envelope.pendingInject = change.pendingInject;
@@ -757,8 +757,9 @@ export class AgentMailStore {
         maxBytes: AGENT_MAIL_MAX_STORE_BYTES,
       });
     } catch (error) {
-      if (!(error instanceof StoreTooLargeError)) throw error;
-      return false;
+      if (error instanceof StoreTooLargeError) return false;
+      if (error instanceof AgentMailError) this.noteRefusedForRoom();
+      throw error;
     }
   }
 
@@ -768,8 +769,12 @@ export class AgentMailStore {
    * only when what is left does not fit either.
    */
   async save(store: PersistedAgentMailStore): Promise<void> {
-    if (store.pendingInject.length > AGENT_MAIL_MAX_PENDING_INJECTS) {
-      throw new AgentMailError("mailbox-backlog-full", "Too many messages are awaiting injection");
+    try {
+      assertQueueFits(store.pendingInject);
+    } catch (error) {
+      // Not only sends queue mail: a released report or a promoted message does too.
+      this.noteRefusedForRoom();
+      throw error;
     }
     // Measured on the serialized rows the write produces anyway, rather
     // than by serializing the whole store a second time.

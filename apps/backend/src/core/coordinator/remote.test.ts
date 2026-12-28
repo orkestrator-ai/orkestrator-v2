@@ -543,6 +543,7 @@ describe("remote delegations", () => {
             toTabId: main.tabId,
             body: input.body,
           },
+          { outboxItem: { nodeId: input.from.nodeId, seq: input.seq } },
         );
       },
     });
@@ -567,13 +568,39 @@ describe("remote delegations", () => {
       expect(world.wakes(main)).toBe(0);
       expect(pending).toHaveLength(1);
 
+      // The new request is open and running before there is room.
+      const second = await world.storage.coordinators.saveCoordinatorWorkflowAssociation({
+        ...association,
+        id: "remote-second",
+        requestId: "second-request",
+      });
+      await world.storage.coordinators.openCoordinatorDelegation(
+        new WorkerTabCloseAdmission(),
+        second.id,
+        "startup-agent",
+      );
+      expect((await delegationState(world, second.id))?.earlierOutboxThrough).toBe(1);
+      remote.tab = "working";
+
       full = false;
       await collector.collect("bk_leaf" as never);
       await world.coordinator.reconcileWorkerDelegations();
       await world.deliver();
+      // The late report is the first request's wake; it does not wait for the second turn.
       expect(pending).toEqual([]);
       expect(world.received(main)).toHaveLength(1);
       expect(world.received(main)[0]).toContain("Tests pass.");
+      expect((await delegationState(world, second.id))?.state).toBe("running");
+
+      // Nor does it answer the second request, whose silent end is told.
+      await world.finishTurn(main);
+      await world.coordinator.settleRemoteWorker("bk_leaf", "leaf-env");
+      remote.tab = "idle";
+      await world.coordinator.settleRemoteWorker("bk_leaf", "leaf-env");
+      await world.deliver();
+      expect((await delegationState(world, second.id))?.wakeKind).toBe("notice");
+      expect(world.received(main)).toHaveLength(2);
+      expect(world.received(main)[1]).toContain("without sending a report");
     } finally {
       collector.dispose();
     }

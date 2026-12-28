@@ -280,7 +280,11 @@ stored on it as paths rather than content. One
 `requestId` per sender scope is idempotent; retrying the same id with a
 different body is `idempotency-conflict`. A retry whose message has since been
 removed is `already-delivered`: it arrived, nothing is sent again, and callers
-treat it as sent (`wasAlreadySent`).
+treat it as sent. A caller that gives the retry back to an agent or another node
+uses `wasAlreadyDelivered` (the error names the earlier message), because there
+`idempotency-conflict` is still a mistake to report. A notice Orkestrator words
+itself may read differently on a retry, so those callers count both as sent
+(`wasAlreadySent`).
 
 ### Making room
 
@@ -306,7 +310,9 @@ once per 1 000 sends. A record is protected while any of these holds:
   item again until it sees the acknowledgement, which can be weeks later when it
   was offline, so age proves nothing. The record stays until the leaf's outbox has
   been read to its end without that item (`settleOutboxRecords`), and retention
-  leaves it alone until then too.
+  leaves it alone until then too. A leaf's updates for Orkestrator are marked the
+  same way. When a node is forgotten or handed over, its outbox is never read here
+  again, so its records lose the mark (`CoordinatorNodeReleases`).
 
 When every record is protected the store grows, to at most 20 000
 (`AGENT_MAIL_HARD_MAX_IDEMPOTENCY_ROWS`), rather than drop one.
@@ -318,13 +324,17 @@ records. A message still waiting for delivery is never removed, nor is one the
 [wake budgets](#budgets) are counted from. A removed message under 24 hours old
 leaves its body-free summary, so its sender's retry still gets it back.
 
-**When there is still no room**, the send is refused with `store-full`, and the
-summary carries `storeFullSince`. The app then shows one alert (`AgentMailFullNotice`)
+**The delivery queue** all mailboxes share holds 2 000 messages
+(`AGENT_MAIL_MAX_PENDING_INJECTS`). Nothing is removed from it to make room.
+
+**When there is still no room**, at any of these limits, the send is refused with
+`store-full`, and the summary carries `storeFullSince`. The app then shows one alert (`AgentMailFullNotice`)
 that says what to do: check that delivery is not paused and delete finished
 environments, whose waiting mail then no longer counts. It is announced when mail starts being
 refused and when it works again, not per message. The backend looks for room on
-every accepted send and on the mail drain's sweep, and ends the alert only when the
-largest possible message would fit. The state is kept in memory: after a restart the
+every accepted send and on the mail drain's sweep. It ends the alert only when the
+largest possible message would fit with room to spare (1 000 records, 100 queued
+messages), so a store at its limit does not raise and end it over and over. The state is kept in memory: after a restart the
 next refused send raises it again. One full mailbox (`mailbox-backlog-full`) raises
 no alert.
 
@@ -338,6 +348,24 @@ no alert.
 | A report from another node | Stays in that node's outbox |
 | A status or pull request notice | The sweep retries it |
 | A one-off self-timer | Waits without a deadline ([scheduled-jobs.md](scheduled-jobs.md)) |
+
+A kept report behaves as the message it will become:
+
+- **It belongs to the request it was kept for.** Its worker may have been asked
+  something else since. The report is not held for that newer request
+  (`answersDelegation`), whose own end is still told. For a worker on another node,
+  the first request records how far its outbox waited (`outboxWaitingThrough`), and
+  the next one does not hold those items (`earlierOutboxThrough`).
+- **Its `requestId` is taken.** The same report again answers `waiting-for-room`;
+  other content is `idempotency-conflict`, before and after there is room.
+- **A reply keeps its thread**, even when the message it answers is removed before
+  there is room: that message's body-free summary is kept with it.
+- **Each leaves the delegation as soon as it is sent.** A pass that stops halfway
+  repeats nothing, and one kept while the wake is being delivered goes out on the
+  next pass, because the wake is stamped only once none is left.
+- **Only a refusal that can never change drops it** (its tab, thread or addressee is
+  gone), and the ordinary notice is sent then. Any other failure leaves it kept for
+  the wake's retry.
 
 A worker with nobody waiting for it, a peer and a person get the refusal itself.
 

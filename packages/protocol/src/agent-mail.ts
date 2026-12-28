@@ -897,6 +897,8 @@ export class AgentMailError extends Error {
   constructor(
     readonly code: AgentMailRefusalCode,
     message: string,
+    /** On `already-delivered`: the message the request left, which is no longer kept. */
+    readonly messageId?: string,
   ) {
     super(message);
   }
@@ -915,6 +917,15 @@ export function isNoRoomCode(code: string): boolean {
 /** A refusal that ends once there is room, so what was refused is still worth sending. */
 export function refusedForRoom(error: unknown): error is AgentMailError {
   return error instanceof AgentMailError && isNoRoomCode(error.code);
+}
+
+/**
+ * Whether a refusal says exactly this request was carried out long enough ago
+ * that its message is no longer kept. Unlike {@link wasAlreadySent}, never true
+ * for a request id reused with other content.
+ */
+export function wasAlreadyDelivered(error: unknown): error is AgentMailError {
+  return error instanceof AgentMailError && error.code === "already-delivered";
 }
 
 /**

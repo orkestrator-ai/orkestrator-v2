@@ -3,8 +3,11 @@ import type { WorkerPlanView } from "@orkestrator/protocol/worker-plans";
 import type { CoordinatorPrReading } from "./pr-status.js";
 import type { CoordinatorWaiting } from "./status-wakes.js";
 
-/** Whether one sender's mail arrived, or failed only because agent mail here is full. */
-export type MailCollection = boolean | "no-room";
+/**
+ * Whether one sender's mail arrived. When it failed only because agent mail
+ * here is full, the last item of the node's outbox that sender waits with.
+ */
+export type MailCollection = boolean | { noRoomThrough: number };
 
 /**
  * How the coordinator reads work it started on another node.

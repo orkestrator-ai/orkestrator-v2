@@ -48,6 +48,7 @@ import {
   type CoordinatorStore,
   type CoordinatorStoreChange,
 } from "./coordinator-record-rows.js";
+import { earlierOutboxThrough, withoutKeptReports, wokenDelegation } from "./late-reports.js";
 import type { StorageDatabase } from "./database.js";
 import { deepFreeze } from "./frozen-snapshot.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
@@ -1158,6 +1159,7 @@ export class CoordinatorsRepository {
           requestedAt: at,
           workerTabId,
           state: "running",
+          ...earlierOutboxThrough(store.workflows, association, workerTabId),
           ...(boundedRequest ? { request: boundedRequest } : {}),
         };
         await this.saveCoordinatorChange(store, { workflows: [association] });
@@ -1420,19 +1422,21 @@ export class CoordinatorsRepository {
     });
   }
 
-  /** Stamp a delivered wake so a retry after a crash cannot send a second one. */
+  /** Stamp a delivered wake ({@link wokenDelegation}). False when a kept report still has to go. */
   async markCoordinatorDelegationWoken(
     associationId: string,
-    at = new Date().toISOString(),
-  ): Promise<void> {
-    await this.enqueueCoordinatorMutation(async () => {
+    options: Parameters<typeof wokenDelegation>[1] = {},
+  ): Promise<boolean> {
+    return this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
-      if (!association?.delegation || association.delegation.wokenAt) return;
-      const { refusedReports: _sent, ...delegation } = association.delegation;
-      association.delegation = { ...delegation, wokenAt: at };
+      if (!association?.delegation || association.delegation.wokenAt) return true;
+      const woken = wokenDelegation(association.delegation, options);
+      if (!woken) return false;
+      association.delegation = woken;
       await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
+      return true;
     });
   }
 
@@ -1450,7 +1454,7 @@ export class CoordinatorsRepository {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.delegation || association.delegation.wokenAt) return;
-      const { refusedReports: _dropped, ...delegation } = association.delegation;
+      const delegation = withoutKeptReports(association.delegation);
       association.delegation = { ...delegation, wokenAt: at, wakeFailedAt: at };
       await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);

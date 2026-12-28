@@ -15,7 +15,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import { int, refine, str, toolInput, withDefault } from "./tool-schema.js";
-import { keepRefusedReport } from "./coordinator/index.js";
+import { keepRefusedReport, refusedReportIsKept } from "./coordinator/index.js";
 import type { StorageService } from "./storage/index.js";
 
 export type AgentMessagingToolScope = {
@@ -142,14 +142,32 @@ async function keptForRoom(
   outgoing: Parameters<typeof keepRefusedReport>[2],
   error: unknown,
 ): Promise<{ kept: Record<string, unknown> }> {
-  if (!refusedForRoom(error) || !(await keepRefusedReport(storage, sender, outgoing))) throw error;
+  if (!refusedForRoom(error)) throw error;
+  const parent = outgoing.replyToMessageId
+    ? await storage
+        .getAgentMailMessage(sender.environmentId, sender.tabId, outgoing.replyToMessageId)
+        .then(({ body: _body, ...summary }) => summary)
+        .catch(() => undefined)
+    : undefined;
+  if (!(await keepRefusedReport(storage, sender, { ...outgoing, ...(parent ? { parent } : {}) })))
+    throw error;
+  return { kept: waitingForRoom(outgoing) };
+}
+
+function waitingForRoom(outgoing: {
+  requestId: string;
+  toEnvironmentId?: string;
+}): Record<string, unknown> {
   return {
-    kept: {
-      message: { requestId: outgoing.requestId, toEnvironmentId: outgoing.toEnvironmentId },
-      placement: "waiting-for-room",
-      deliveryHint:
-        "agent mail is full, so your report was kept and reaches the coordinator once there is room; do not send it again",
+    message: {
+      requestId: outgoing.requestId,
+      ...(outgoing.toEnvironmentId !== undefined
+        ? { toEnvironmentId: outgoing.toEnvironmentId }
+        : {}),
     },
+    placement: "waiting-for-room",
+    deliveryHint:
+      "agent mail is full, so your report was kept and reaches the coordinator once there is room; do not send it again",
   };
 }
 
@@ -405,6 +423,9 @@ export function registerAgentMessagingTools(
           projectId: scope.projectId,
           tabId: identity.tabId,
         };
+        // Only the kept report knows this request id: the mail store never recorded it.
+        if (await refusedReportIsKept(storage, sender, outgoing))
+          return result({ identity, ...waitingForRoom(outgoing) });
         const message = await storage
           .sendAgentMail(sender, outgoing)
           .catch((error: unknown) => keptForRoom(storage, sender, outgoing, error));
@@ -602,6 +623,23 @@ export function registerAgentMessagingTools(
       consumeRateLimit("send");
       try {
         const { identity } = await assertCallerMailbox(storage, scope, fromTabId);
+        // Asked first: the message it answers may be gone by the time it is retried.
+        const repeated = { requestId, body, subject, replyToMessageId: messageId };
+        if (
+          await refusedReportIsKept(
+            storage,
+            { environmentId: scope.environmentId, tabId: identity.tabId },
+            repeated,
+          )
+        ) {
+          await storage
+            .ackAgentMail(scope.environmentId, identity.tabId, messageId)
+            .catch((error: unknown) => {
+              if (!(error instanceof AgentMailError) || error.code !== "message-not-found")
+                throw error;
+            });
+          return result({ identity, ...waitingForRoom(repeated) });
+        }
         // A reply to a command node's coordinator goes back through the outbox.
         const remote = await storage.nodeMailRouter?.route({
           fromEnvironmentId: scope.environmentId,

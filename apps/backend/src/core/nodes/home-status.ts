@@ -1,7 +1,7 @@
 import {
   AGENT_MAIL_MAX_BODY_BYTES,
-  AgentMailError,
   normalizeAgentMessagingSettings,
+  wasAlreadySent,
 } from "@orkestrator/protocol/agent-mail";
 import {
   ORKESTRATOR_WORKSPACE_ID,
@@ -105,11 +105,13 @@ export async function receiveCollectedHomeReport(
   nodeId: BackendId,
   report: HomeReport,
   body: string,
+  /** The item's number in that node's outbox, which offers it again until it is acknowledged. */
+  seq: number,
 ): Promise<"delivered" | "refused"> {
   try {
     if (isHomeStatusQuestionId(report.delegationId))
       await receiveHomeStatusReply(storage, nodeId, report, body);
-    else await receiveHomeReport(storage, nodeId, report, body);
+    else await receiveHomeReport(storage, nodeId, report, body, { outboxItem: { nodeId, seq } });
     return "delivered";
   } catch (error) {
     if (error instanceof HomeReportRefusedError) return "refused";
@@ -321,8 +323,9 @@ export async function settleHomeStatusRounds(
         ...(sent.placement === "bounced" ? {} : { updateMessageId: sent.id }),
       }));
     } catch (error) {
-      if (error instanceof AgentMailError && error.code === "idempotency-conflict") {
-        // An earlier text was accepted, then rewritten for a deleted project. One is enough.
+      if (wasAlreadySent(error)) {
+        // An earlier text was accepted, then rewritten for a deleted project, or
+        // accepted so long ago that its message is gone. One is enough.
         storage.homeStatusRounds.updateHomeStatusRound(round.id, dropUpdate);
         continue;
       }

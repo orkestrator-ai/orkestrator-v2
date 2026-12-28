@@ -57,6 +57,21 @@ export class ScheduledJobStore {
   }
 
   /**
+   * One owner's active schedules, as wakes: when each timed reminder to itself
+   * is next due, earliest first, and how many others there are (another action,
+   * or an event that may never happen).
+   */
+  selfWakes(ownerKey: string): { timers: string[]; others: number } {
+    const active = this.list({ ownerKey }).filter((job) => job.state === "active");
+    const timers = active
+      .flatMap((job) =>
+        job.nextFireAt && isReminderToSelf(job.owner, job.action) ? [job.nextFireAt] : [],
+      )
+      .sort();
+    return { timers, others: active.length - timers.length };
+  }
+
+  /**
    * One row's read-modify-write. `mutate` sees the committed value (null when
    * absent) and must be synchronous. Inserts are checked against the store
    * and per-owner bounds inside the same transaction.

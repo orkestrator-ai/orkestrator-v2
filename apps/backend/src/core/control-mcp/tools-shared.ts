@@ -3,7 +3,10 @@
  * `createControlMcp` gives them and the delegation helpers more than one
  * of them uses.
  */
-import { coordinatorCallTurnOrigin } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_ASYNC_NEXT_STEP,
+  coordinatorCallTurnOrigin,
+} from "@orkestrator/protocol/coordinator";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { ControlMcpCaller } from "./caller.js";
 import type { createNodeTargets, NodeTarget } from "./nodes.js";
@@ -89,7 +92,7 @@ export function asyncDelegationResult(): JsonRecord {
   return {
     delivery: "async",
     wake: "This conversation will be woken with a message when the worker's turn ends. Progress the worker sends before then is held and delivered with that wake, so silence means it is still working.",
-    nextStep: "Finish your turn now. Do not poll.",
+    nextStep: COORDINATOR_ASYNC_NEXT_STEP,
   };
 }
 

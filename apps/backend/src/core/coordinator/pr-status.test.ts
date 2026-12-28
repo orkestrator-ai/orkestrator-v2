@@ -4,6 +4,7 @@ import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
 import {
   coordinatorPrFields,
   failedRequiredChecksMessage,
+  prHeldReason,
   prKeyTag,
   prReadingFrom,
   pullRequestStatus,
@@ -54,6 +55,29 @@ describe("pull request status", () => {
     expect(end({ prState: "closed" })).toBe("closed");
     expect(end({})).toBeUndefined();
     expect(pullRequestStateFromNotice(undefined)).toBeUndefined();
+  });
+
+  test("an open pull request is held while only a person or a new commit moves it", () => {
+    const pending = { passed: 1, total: 2, pending: 1 };
+    const cases: Array<[Partial<CoordinatorPrReading>, ReturnType<typeof prHeldReason>]> = [
+      [{ mergeability: "blocked" }, "blocked"],
+      [{ mergeability: "blocked", requireChecks: false }, "blocked"],
+      [{ mergeability: "unavailable", checkSummary: pending }, "draft"],
+      [{ mergeability: "behind" }, "behind"],
+      [{ viewerCanMerge: false }, "no-merge-permission"],
+      // Checks still running settle it without anyone.
+      [{ mergeability: "blocked", checkSummary: pending }, null],
+      [{ mergeability: "unstable", checkSummary: pending }, null],
+      // News of its own.
+      [{}, null],
+      [{ mergeability: "dirty" }, null],
+      [{ prState: "merged" }, null],
+      // Inconclusive: what was known stands.
+      [{ confirmed: false }, undefined],
+      [{ hasMergeConflicts: null, mergeability: null }, undefined],
+      [{ prUrl: null }, undefined],
+    ];
+    for (const [change, held] of cases) expect(prHeldReason(reading(change))).toBe(held);
   });
 
   test("wakes once per state change, never for an unknown reading in between", () => {

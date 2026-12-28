@@ -53,7 +53,9 @@ import {
   type CoordinatorStatusWakeMode,
 } from "@orkestrator/protocol/agent-mail";
 import {
+  COORDINATOR_ENDED_NOTICE_RULE,
   COORDINATOR_HANDOFF_RULE,
+  COORDINATOR_PROGRESS_NOTICE_RULE,
   coordinatorMainConversation,
   type CoordinatorWorkflowAssociation,
   type CoordinatorWorkspace,
@@ -73,6 +75,7 @@ import { RequiredChecksWatch } from "./required-checks-watch.js";
 import {
   failedRequiredChecksMessage,
   prCondition,
+  prHeldReason,
   prKeyTag,
   prReadingFrom,
   pullRequestStatus,
@@ -126,7 +129,11 @@ export const COORDINATOR_RESOLVE_START_GRACE_MS = 60_000;
 export const COORDINATOR_RESOLVE_REFRESH_WAIT_MS = 60_000;
 const MAX_LABEL_CHARS = 80;
 
-const MODE_ORDER: Record<CoordinatorStatusWakeMode, number> = { off: 0, settled: 1, stages: 2 };
+export const MODE_ORDER: Record<CoordinatorStatusWakeMode, number> = {
+  off: 0,
+  settled: 1,
+  stages: 2,
+};
 
 /** How often a review-blocked follow asks GitHub whether the change request cleared. */
 const REVIEW_RECHECK_MS = 60_000;
@@ -584,6 +591,21 @@ export function multiReviewStatus(
   return null;
 }
 
+/**
+ * What a notice asks for last. Work that ended is reported and leads to the
+ * next item of the user's request: a build or review with a full handoff, the
+ * rest briefly. A feature plan's reply is an answer to act on, not an ending,
+ * and a PR tab that opened no pull request leaves work to fix and retry.
+ */
+function noticeEnding(resource: CoordinatorStatusResource, status: CoordinatorStatus): string {
+  const ended = status.terminal || status.state === "pr-merged" || status.state === "pr-closed";
+  if (!ended || resource.kind === "feature-plan" || status.state === "pr-not-created")
+    return COORDINATOR_PROGRESS_NOTICE_RULE;
+  return status.terminal && (resource.kind === "build-pipeline" || resource.kind === "multi-review")
+    ? COORDINATOR_HANDOFF_RULE
+    : COORDINATOR_ENDED_NOTICE_RULE;
+}
+
 /** Subject, Markdown body and structured notice for one status, all bounded. */
 export function renderCoordinatorStatusNotice(
   resource: CoordinatorStatusResource,
@@ -617,11 +639,7 @@ export function renderCoordinatorStatusNotice(
     ...status.details.slice(0, MAX_DETAILS).map((detail) => `- ${boundedLine(detail)}`),
     "",
     `Read more: ${status.tools.map((tool) => `\`${tool}\``).join(", ")}.`,
-    // A build or review that has ended is closed with a handoff to the user;
-    // anything else may need nothing at all.
-    status.terminal && (resource.kind === "build-pipeline" || resource.kind === "multi-review")
-      ? `This is a status update for work this conversation started. ${COORDINATOR_HANDOFF_RULE}`
-      : "This is a status update for work this conversation started. Decide whether it needs anything from you; if not, acknowledge it and finish the turn.",
+    `This is a status update for work this conversation started. ${noticeEnding(resource, status)}`,
   ].join("\n");
   return {
     subject,
@@ -1509,6 +1527,19 @@ export class CoordinatorStatusWakes {
         (current) => {
           if (current.pullRequest?.prUrl) return false;
           current.pullRequest = { ...(current.pullRequest ?? { source: "create-pr" }), prUrl };
+          return true;
+        },
+      );
+    }
+    const held = prHeldReason(reading);
+    if (held !== undefined && held !== (follow.heldReason ?? null)) {
+      await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
+        association.id,
+        (current) => {
+          if (!current.pullRequest || (current.pullRequest.heldReason ?? null) === held)
+            return false;
+          const { heldReason: _heldReason, ...rest } = current.pullRequest;
+          current.pullRequest = held ? { ...rest, heldReason: held } : rest;
           return true;
         },
       );

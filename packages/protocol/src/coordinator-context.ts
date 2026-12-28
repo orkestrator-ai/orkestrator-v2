@@ -31,6 +31,7 @@ import {
   COORDINATOR_VALIDATION_RULE,
   COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
   coordinatorDelegationBucket,
+  coordinatorStandingWorkRule,
   type CoordinatorWorkflowAssociation,
 } from "./coordinator.js";
 
@@ -60,15 +61,20 @@ export interface CoordinatorOpenWorker {
   nodeId?: string;
   /** The name recorded on the association, when it has one. */
   recordedName?: string;
+  /** It waits for an answer nobody will be woken for again. */
+  needsAnswer?: true;
 }
 
 /**
  * The workers this coordinator is waiting on, newest request first. An
- * association is one request, so a worker asked twice appears once.
+ * association is one request, so a worker asked twice appears once. A worker
+ * needs an answer when each of its requests waits for one that was already
+ * reported, or that is never reported (`waitsReported` false: status wakes off).
  */
 export function coordinatorOpenWorkers(
   associations: readonly CoordinatorWorkflowAssociation[],
   coordinatorId: string,
+  options: { waitsReported: boolean } = { waitsReported: true },
 ): CoordinatorOpenWorker[] {
   const open = associations
     .filter(
@@ -78,38 +84,140 @@ export function coordinatorOpenWorkers(
         coordinatorDelegationBucket(association.delegation) !== "finished",
     )
     .sort((a, b) => b.delegation!.requestedAt.localeCompare(a.delegation!.requestedAt));
-  const seen = new Set<string>();
-  const workers: CoordinatorOpenWorker[] = [];
+  const seen = new Map<string, CoordinatorOpenWorker>();
   for (const association of open) {
     const key = `${association.nodeId ?? ""}\u0000${association.resourceId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    workers.push({
+    const waiting = association.delegation?.waiting;
+    const needsAnswer = Boolean(waiting && (waiting.notifiedAt || !options.waitsReported));
+    const known = seen.get(key);
+    if (known) {
+      if (!needsAnswer) delete known.needsAnswer;
+      continue;
+    }
+    seen.set(key, {
       resourceId: association.resourceId,
       ...(association.nodeId ? { nodeId: association.nodeId } : {}),
       ...(association.workerOutcome?.name ? { recordedName: association.workerOutcome.name } : {}),
+      ...(needsAnswer ? { needsAnswer: true as const } : {}),
     });
   }
-  return workers;
+  return [...seen.values()];
 }
+
+/** Kinds of pending work besides workers, in the order the line lists them. */
+const PENDING_WORK_NAMES = {
+  builds: ["build pipeline", "build pipelines"],
+  reviews: ["Multi Review", "Multi Reviews"],
+  pullRequests: ["followed pull request", "followed pull requests"],
+  graphRuns: ["graph run", "graph runs"],
+  featurePlans: ["feature plan", "feature plans"],
+  suborks: ["subork call", "subork calls"],
+  timers: ["timer", "timers"],
+} as const;
+
+export type CoordinatorPendingKind = keyof typeof PENDING_WORK_NAMES;
+export type CoordinatorPendingCounts = Partial<Record<CoordinatorPendingKind, number>>;
 
 /** The open work one main coordinator is told about. */
 export interface CoordinatorWaitingOn {
   /** The first {@link COORDINATOR_WAITING_ON_NAMES} are spelled out. */
   names: readonly string[];
-  /** Every open worker, named or not. */
+  /** Every open worker that will report back, named or not. */
   total: number;
+  /** Open workers waiting for an answer, with no further notice to come. */
+  workersNeedingAnswer?: number;
+  /** Everything else that wakes the conversation without anyone acting. */
+  pending?: CoordinatorPendingCounts;
+  /** When the earliest of `pending.timers` fires (ISO). */
+  nextTimerAt?: string;
+  /** Followed pull requests with nothing left but the merge. */
+  readyPullRequests?: number;
+  /** Already reported, and it moves on only when someone acts (paused, conflicting, waiting). */
+  stopped?: CoordinatorPendingCounts;
+  /** Runs, but its updates are off in Settings (status wakes). */
+  quiet?: CoordinatorPendingCounts;
+  /** At work or waiting on checks, but it may end without a notice. */
+  unsure?: CoordinatorPendingCounts;
+  /** Active schedules that are not a timed reminder to this conversation. */
+  otherSchedules?: number;
 }
 
-function waitingOnLine(waitingOn: CoordinatorWaitingOn | null | undefined): string {
-  if (!waitingOn || waitingOn.total <= 0) return "";
-  const names = waitingOn.names
-    .slice(0, COORDINATOR_WAITING_ON_NAMES)
-    .map((name) => JSON.stringify(bounded(name, MAX_LABEL_LENGTH)));
-  const rest = waitingOn.total - names.length;
-  const listed =
-    names.join(", ") + (rest > 0 ? `${names.length > 0 ? " and " : ""}${rest} more` : "");
-  return `Waiting on ${waitingOn.total} ${waitingOn.total === 1 ? "worker" : "workers"}: ${listed}. list_workflows with openOnly shows each one's state.\n`;
+function plural(count: number, [one, many]: readonly [string, string]): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function pendingItems(counts: CoordinatorPendingCounts | undefined): string[] {
+  return (Object.keys(PENDING_WORK_NAMES) as CoordinatorPendingKind[]).flatMap((kind) => {
+    const count = counts?.[kind] ?? 0;
+    return count > 0 ? [plural(count, PENDING_WORK_NAMES[kind])] : [];
+  });
+}
+
+/**
+ * What will wake this conversation, and what will not. Null means the state
+ * could not be read, so nothing is claimed.
+ */
+function waitingOnLine(
+  waitingOn: CoordinatorWaitingOn | null | undefined,
+  autonomousMerge: boolean,
+): string {
+  if (!waitingOn) return "";
+  const { total, pending = {}, readyPullRequests = 0, workersNeedingAnswer = 0 } = waitingOn;
+  const wakes: string[] = [];
+  if (total > 0) {
+    const names = waitingOn.names
+      .slice(0, COORDINATOR_WAITING_ON_NAMES)
+      .map((name) => JSON.stringify(bounded(name, MAX_LABEL_LENGTH)));
+    const rest = total - names.length;
+    const listed =
+      names.join(", ") + (rest > 0 ? `${names.length > 0 ? " and " : ""}${rest} more` : "");
+    wakes.push(`${plural(total, ["worker", "workers"])}: ${listed}`);
+  }
+  const { timers = 0, suborks = 0, ...work } = pending;
+  const workflows = pendingItems(work);
+  // `list_workflows` shows neither suborks nor timers. Its full list is long, so
+  // open workers alone are looked up with its filter.
+  const hint =
+    workflows.length > 0
+      ? ` list_workflows shows each ${total > 0 ? "worker's and " : ""}workflow's state.`
+      : total + workersNeedingAnswer > 0
+        ? " list_workflows with openOnly shows each worker's state."
+        : "";
+  wakes.push(...workflows, ...pendingItems({ suborks }));
+  if (timers > 0)
+    wakes.push(
+      plural(timers, PENDING_WORK_NAMES.timers) +
+        (waitingOn.nextTimerAt ? ` (next ${waitingOn.nextTimerAt})` : ""),
+    );
+  const others = [
+    ...(workersNeedingAnswer > 0
+      ? [`${plural(workersNeedingAnswer, ["worker", "workers"])} waiting for an answer`]
+      : []),
+    ...(readyPullRequests > 0
+      ? [
+          plural(readyPullRequests, ["pull request", "pull requests"]) +
+            (autonomousMerge ? " ready for you to merge" : " waiting only for the user's merge"),
+        ]
+      : []),
+    ...pendingItems(waitingOn.stopped).map((item) => `${item} stopped until someone acts`),
+    ...pendingItems(waitingOn.unsure).map((item) => `${item} that may not report back`),
+    ...pendingItems(waitingOn.quiet).map((item) => `${item} with status wakes off`),
+    ...(waitingOn.otherSchedules
+      ? [plural(waitingOn.otherSchedules, ["other schedule", "other schedules"])]
+      : []),
+  ];
+  // Only running work and timers are read: a message, such as another
+  // coordinator's reply, can still arrive.
+  return (
+    (wakes.length > 0
+      ? `Waiting on ${wakes.join("; ")}.`
+      : others.length > 0
+        ? "Nothing pending is sure to wake this conversation."
+        : "No running work or timer will wake this conversation.") +
+    hint +
+    (others.length > 0 ? ` Not a sure wake: ${others.join("; ")}.` : "") +
+    "\n"
+  );
 }
 
 /** The delegation part of the block; a conversation is exactly one of these. */
@@ -123,6 +231,7 @@ export type CoordinatorContextDelegation =
       baseBranch: string;
       authorizedMerge?: "off" | "on-request" | "autonomous";
       schedulingEnabled: boolean;
+      /** Null or absent when it could not be read; the line is then left out. */
       waitingOn?: CoordinatorWaitingOn | null;
     }
   /** The main coordinator without worker controls, or with no way to be woken. */
@@ -194,10 +303,12 @@ function delegationLines(delegation: CoordinatorContextDelegation): string {
       (delegation.messagingEnabled ? "" : `${COORDINATOR_MESSAGING_OFF_NOTE}\n`)
     );
   }
+  const autonomousMerge = delegation.authorizedMerge === "autonomous";
   return (
     `Main coordinator: every worker in this project reports to you. Side agents may mail you; reach one, or a worker, with send_message to its environment id; toTabId is optional.\n` +
     `${OTHER_PROJECTS_LINE}\n` +
     `Delegation: create workers with the Orkestrator launch_environment tool, and report one as created only after it returns its environment id. Provider sub-agents stay inside this session and are not worker environments.\n` +
+    `${coordinatorStandingWorkRule({ autonomousMerge, schedulingEnabled: delegation.schedulingEnabled })}\n` +
     `${COORDINATOR_ACTION_GUIDANCE}\n` +
     `${COORDINATOR_ROUTING_RULE}\n` +
     `${COORDINATOR_ENVIRONMENT_CHOICE_RULE}\n` +
@@ -296,7 +407,9 @@ export function buildCoordinatorContext(
     `Branch: ${inlineCoordinatorContextText(input.repository.branch ?? "unknown")}\n` +
     `Commit: ${input.repository.headCommit ?? "unknown"}\n` +
     input.checkoutUpdate +
-    (input.delegation.kind === "main" ? waitingOnLine(input.delegation.waitingOn) : "") +
+    (input.delegation.kind === "main"
+      ? waitingOnLine(input.delegation.waitingOn, input.delegation.authorizedMerge === "autonomous")
+      : "") +
     COORDINATOR_CONTEXT_CLOSE_TAG
   );
 }

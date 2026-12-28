@@ -16,6 +16,7 @@ import {
   COORDINATOR_TIMERS_AND_ACCOUNTS_RULE,
   coordinatorDelegationBucket,
   coordinatorDelegationSummary,
+  coordinatorStandingWorkRule,
   stripCoordinatorContext,
   type CoordinatorDelegation,
   type CoordinatorWorkflowAssociation,
@@ -28,6 +29,7 @@ import {
   inlineCoordinatorContextText,
   type CoordinatorContextDelegation,
   type CoordinatorContextInput,
+  type CoordinatorWaitingOn,
 } from "./coordinator-context.js";
 
 const main: CoordinatorContextDelegation = {
@@ -118,6 +120,54 @@ describe("buildCoordinatorContext", () => {
     expect(block).toContain("new unique requestId");
     expect(block).not.toContain("Reuse requestId on retry");
     expect(block).not.toContain("start_multi_review");
+  });
+
+  describe("the standing-work rule", () => {
+    const rule = (over: Partial<Extract<CoordinatorContextDelegation, { kind: "main" }>> = {}) => {
+      const rules = buildCoordinatorRules({ ...main, ...over });
+      return rules.split("\n").find((line) => line.startsWith("Standing work:"))!;
+    };
+
+    test("tells a main coordinator to work through all of it", () => {
+      const text = rule();
+      expect(text).toBe(
+        coordinatorStandingWorkRule({ autonomousMerge: false, schedulingEnabled: true }),
+      );
+      expect(text).toContain("spec, roadmap or set of tickets");
+      expect(text).toContain("finishes, merges or fails, start the next one");
+      expect(text).toContain("take the recommended option, say so and carry on");
+      expect(text).toContain("If an item is blocked, take a later one");
+      expect(text).toContain("A pull request only the user can merge is not such a wake");
+      expect(text).toContain("This adds no permission");
+      expect(text).toContain("A single question or task ends normally");
+    });
+
+    test("offers a timer only while scheduling is on", () => {
+      expect(rule()).toContain("remind_me timer");
+      const off = rule({ schedulingEnabled: false });
+      expect(off).not.toMatch(/timer|remind_me/);
+      expect(off).toContain("If nothing will, start a next step.");
+    });
+
+    test("names Autonomous merge only while it is set, and leaves the merge limits alone", () => {
+      expect(rule({ authorizedMerge: "autonomous" })).toContain("Authorized merge is Autonomous");
+      for (const authorizedMerge of ["off", "on-request"] as const)
+        expect(rule({ authorizedMerge })).not.toContain("Autonomous");
+      expect(buildCoordinatorRules({ ...main, authorizedMerge: "off" })).toContain(
+        "Authorized merge is Off. Never merge a pull request.",
+      );
+      expect(buildCoordinatorRules({ ...main, authorizedMerge: "on-request" })).toContain(
+        "Only merge the specific PR explicitly requested this turn",
+      );
+    });
+
+    test("is not given to a side agent or without worker controls", () => {
+      for (const delegation of [
+        { kind: "side", title: "Side 1", messagingEnabled: true },
+        { kind: "unavailable", messagingEnabled: true },
+      ] satisfies CoordinatorContextDelegation[])
+        expect(buildCoordinatorRules(delegation)).not.toContain("Standing work");
+    });
   });
 
   test("the timers rule follows the scheduling setting", () => {
@@ -215,9 +265,70 @@ describe("buildCoordinatorContext", () => {
     const waiting = (names: string[], total: number) =>
       buildCoordinatorContext(input({ delegation: { ...main, waitingOn: { names, total } } }));
 
-    test("is omitted when nothing is open", () => {
-      expect(buildCoordinatorContext(input())).not.toContain("Waiting on");
-      expect(waiting([], 0)).not.toContain("Waiting on");
+    const line = (waitingOn: Partial<CoordinatorWaitingOn>, authorizedMerge?: "autonomous") =>
+      buildCoordinatorContext(
+        input({
+          delegation: {
+            ...main,
+            authorizedMerge,
+            waitingOn: { names: [], total: 0, ...waitingOn },
+          },
+        }),
+      )
+        .split("\n")
+        .at(-2);
+
+    test("says so when nothing is pending, and claims nothing when that is unknown", () => {
+      // Another coordinator's reply may still come, so it speaks of work and timers only.
+      expect(line({})).toBe("No running work or timer will wake this conversation.");
+      for (const waitingOn of [undefined, null]) {
+        const block = buildCoordinatorContext(input({ delegation: { ...main, waitingOn } }));
+        expect(block).not.toContain("Waiting on");
+        expect(block).not.toContain("wake this conversation.\n");
+      }
+    });
+
+    test("counts everything that will wake the conversation", () => {
+      expect(
+        line({
+          names: ["fix login"],
+          total: 1,
+          pending: { builds: 2, reviews: 1, pullRequests: 1, timers: 1, suborks: 1 },
+          nextTimerAt: "2026-12-27T13:00:00.000Z",
+        }),
+      ).toBe(
+        "Waiting on 1 worker: \"fix login\"; 2 build pipelines; 1 Multi Review; 1 followed pull request; 1 subork call; 1 timer (next 2026-12-27T13:00:00.000Z). list_workflows shows each worker's and workflow's state.",
+      );
+      // Neither a timer nor a subork is in list_workflows.
+      expect(line({ pending: { timers: 2 } })).toBe("Waiting on 2 timers.");
+      expect(line({ pending: { suborks: 1 } })).toBe("Waiting on 1 subork call.");
+    });
+
+    test("looks workers alone up with the filter, not the whole list", () => {
+      expect(line({ names: ["a"], total: 1, pending: { timers: 1 } })).toBe(
+        'Waiting on 1 worker: "a"; 1 timer. list_workflows with openOnly shows each worker\'s state.',
+      );
+      expect(line({ workersNeedingAnswer: 2 })).toBe(
+        "Nothing pending is sure to wake this conversation. list_workflows with openOnly shows each worker's state. Not a sure wake: 2 workers waiting for an answer.",
+      );
+    });
+
+    test("names what is not a sure wake, the user's merges first", () => {
+      expect(line({ readyPullRequests: 2 })).toBe(
+        "Nothing pending is sure to wake this conversation. Not a sure wake: 2 pull requests waiting only for the user's merge.",
+      );
+      expect(line({ readyPullRequests: 1 }, "autonomous")).toContain(
+        "1 pull request ready for you to merge",
+      );
+      expect(
+        line({ pending: { builds: 1 }, stopped: { pullRequests: 1 }, quiet: { reviews: 1 } }),
+      ).toBe(
+        "Waiting on 1 build pipeline. list_workflows shows each workflow's state. Not a sure wake: 1 followed pull request stopped until someone acts; 1 Multi Review with status wakes off.",
+      );
+      expect(line({ unsure: { pullRequests: 1 } })).toContain(
+        "1 followed pull request that may not report back.",
+      );
+      expect(line({ otherSchedules: 1 })).toContain("1 other schedule.");
     });
 
     test("names one worker", () => {
@@ -279,9 +390,28 @@ describe("buildCoordinatorContext", () => {
       delegation: {
         kind: "main",
         baseBranch: "b".repeat(60),
-        authorizedMerge: "on-request",
+        authorizedMerge: "autonomous",
         schedulingEnabled: true,
-        waitingOn: { names: ["w".repeat(100), "x".repeat(100), "y".repeat(100)], total: 99 },
+        waitingOn: {
+          names: ["w".repeat(100), "x".repeat(100), "y".repeat(100)],
+          total: 99,
+          pending: {
+            builds: 99,
+            reviews: 99,
+            pullRequests: 99,
+            graphRuns: 99,
+            featurePlans: 99,
+            suborks: 99,
+            timers: 99,
+          },
+          nextTimerAt: "2026-12-27T13:00:00.000Z",
+          readyPullRequests: 99,
+          workersNeedingAnswer: 99,
+          unsure: { reviews: 99, pullRequests: 99 },
+          stopped: { builds: 99, reviews: 99, pullRequests: 99, graphRuns: 99 },
+          quiet: { reviews: 99, pullRequests: 99 },
+          otherSchedules: 99,
+        },
       },
     });
     // Pattern recognition adds 273 characters; reserve 300 more for that guidance.
@@ -297,7 +427,13 @@ describe("buildCoordinatorContext", () => {
     // The chart fields add about 420 (2026-12-24), here and for a side agent:
     // pointed at create_artifact's description for them, a Codex coordinator did
     // not look and wrote a Chart.js config, which failed to draw.
-    expect(buildCoordinatorContext(longest).length).toBeLessThan(10_200);
+    // The standing-work rule adds 1,068 (2026-12-27), 68 more in the async
+    // contract, and the open-work line up to 513 with every kind of work in it:
+    // 11,815 from 10,192. Coordinators stopped with most of a spec left to build
+    // and nothing due to wake them.
+    // Telling blocked workers and work that may end without a notice apart from
+    // sure wakes adds 156 to that line's longest form: 11,971.
+    expect(buildCoordinatorContext(longest).length).toBeLessThan(11_980);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_250);
   });
@@ -377,7 +513,7 @@ describe("rules in the provider's system channel (network-bytes 3007)", () => {
   // The size a coordinator turn adds to the history once the rules are in the
   // system channel: under 1 KB for a standalone node. A federated node adds
   // its node line, which is state (who controls it, how many nodes it sees).
-  test("stays under 1 KB a turn, against about 9 KB inline", () => {
+  test("stays under 1 KB a turn, against about 10 KB inline", () => {
     const realistic = input({ researchLine: research, delegation: { ...main, waitingOn } });
     const turn = buildCoordinatorContext(realistic, { rules: "system" });
     const inline = buildCoordinatorContext(realistic);
@@ -430,6 +566,29 @@ describe("coordinatorOpenWorkers", () => {
       "coordinator-1",
     );
     expect(workers).toEqual([{ resourceId: "env-1" }, { resourceId: "env-1", nodeId: "node-1" }]);
+  });
+
+  test("needs an answer only when all its requests wait on a reported one", () => {
+    const since = "2026-01-02T00:00:00.000Z";
+    const worker = (
+      delegations: Array<Partial<CoordinatorDelegation>>,
+      options?: { waitsReported: boolean },
+    ) =>
+      coordinatorOpenWorkers(
+        delegations.map((delegation, index) =>
+          association(`a${index}`, delegation, { resourceId: "env-1" }),
+        ),
+        "coordinator-1",
+        options,
+      );
+    const reported = { waiting: { since, notifiedAt: since } };
+    expect(worker([reported])).toEqual([{ resourceId: "env-1", needsAnswer: true }]);
+    expect(worker([reported, {}])).toEqual([{ resourceId: "env-1" }]);
+    expect(worker([{}, reported])).toEqual([{ resourceId: "env-1" }]);
+    expect(worker([{ waiting: { since } }])).toEqual([{ resourceId: "env-1" }]);
+    expect(worker([{ waiting: { since } }], { waitsReported: false })).toEqual([
+      { resourceId: "env-1", needsAnswer: true },
+    ]);
   });
 
   test("carries the name its association recorded", () => {

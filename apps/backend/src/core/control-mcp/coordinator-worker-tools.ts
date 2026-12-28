@@ -1,6 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { AGENT_PLATFORMS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { COORDINATOR_WORKER_PROMPT_FORMAT_RULE } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_ASYNC_NEXT_STEP,
+  COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
+} from "@orkestrator/protocol/coordinator";
 import { ENVIRONMENT_INTERACTION_MODES } from "@orkestrator/protocol/environment-interaction";
 import { Schema } from "effect";
 import { describe, int, list, str, strictObject, toolInput } from "../tool-schema.js";
@@ -50,7 +53,7 @@ function asyncDelegationResult(): JsonRecord {
   return {
     delivery: "async",
     wake: "This conversation will be woken with a message when the fork's turn ends. Progress it sends before then is held and delivered with that wake, so silence means it is still working.",
-    nextStep: "Finish your turn now. Do not poll.",
+    nextStep: COORDINATOR_ASYNC_NEXT_STEP,
   };
 }
 

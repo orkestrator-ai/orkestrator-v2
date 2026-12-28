@@ -9,6 +9,7 @@ import {
 import { coordinatorRoleCapabilities } from "./tools.js";
 import { coordinatorDelegationPresentationFrom } from "../coordinator/delegation-authority.js";
 import {
+  COORDINATOR_ASYNC_NEXT_STEP,
   COORDINATOR_CONTROL_TOOL_NAMES,
   HOME_PROJECT_TOOL_NAMES,
   COORDINATOR_WORKFLOW_STATUS_WAKE,
@@ -451,7 +452,7 @@ describe("Orkestrator control MCP server", () => {
     expect(build.body.result?.structuredContent).toMatchObject({
       delivery: "async",
       wake: COORDINATOR_WORKFLOW_STATUS_WAKE,
-      nextStep: "Finish your turn now. Do not poll.",
+      nextStep: COORDINATOR_ASYNC_NEXT_STEP,
     });
     // The backend-only primitive is not offered to coordinators; launch_multi_review is.
     expect(definitions.some((tool) => tool.name === "start_multi_review")).toBe(false);
@@ -517,7 +518,7 @@ describe("Orkestrator control MCP server", () => {
       outcome: "opened",
       delivery: "async",
       wake: COORDINATOR_WORKFLOW_STATUS_WAKE,
-      nextStep: "Finish your turn now. Do not poll.",
+      nextStep: COORDINATOR_ASYNC_NEXT_STEP,
     });
 
     expect(button.body.result?.structuredContent?.selection).toMatchObject({
@@ -546,7 +547,7 @@ describe("Orkestrator control MCP server", () => {
     expect(defaulted.body.result?.structuredContent).toMatchObject({
       delivery: "async",
       wake: COORDINATOR_WORKFLOW_STATUS_WAKE,
-      nextStep: "Finish your turn now. Do not poll.",
+      nextStep: COORDINATOR_ASYNC_NEXT_STEP,
     });
     expect(defaulted.body.result?.structuredContent?.selection).toEqual({
       reviewers: [{ agent: "claude", model: "default" }],

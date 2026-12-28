@@ -3,7 +3,10 @@ import { Schema } from "effect";
 import { describe, list, str, strictObject, toolInput } from "../tool-schema.js";
 import { coordinatorReplayFields } from "./results.js";
 import type { CoordinatorControlScope, ControlMcpInvoker } from "./server.js";
-import { COORDINATOR_WORKFLOW_STATUS_WAKE } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_ASYNC_NEXT_STEP,
+  COORDINATOR_WORKFLOW_STATUS_WAKE,
+} from "@orkestrator/protocol/coordinator";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import { reviewLensSchema, selectedLens } from "./tool-support.js";
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
@@ -37,7 +40,7 @@ export async function workflowStatusWakeResult(invoke: ControlMcpInvoker) {
   return {
     delivery: "async" as const,
     wake: COORDINATOR_WORKFLOW_STATUS_WAKE,
-    nextStep: "Finish your turn now. Do not poll.",
+    nextStep: COORDINATOR_ASYNC_NEXT_STEP,
   };
 }
 

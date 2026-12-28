@@ -2779,8 +2779,8 @@ checkout, or mint credentials.
 
 Delegation tools return as soon as the resource is reserved and started. Their
 JSON result includes `delivery: "async"`, a wake sentence, and
-`nextStep: "Finish your turn now. Do not poll."` The same contract is the
-exported `COORDINATOR_ASYNC_CONTRACT` used in the coordinator context prompt
+`nextStep: "Start anything else that can run now, then finish your turn. Do not
+poll."` (`COORDINATOR_ASYNC_NEXT_STEP`). The same contract is the exported `COORDINATOR_ASYNC_CONTRACT` used in the coordinator context prompt
 and the mailbox poll guard.
 
 `list_recent_work` lists the project's finished builds and Multi Reviews of the
@@ -3090,19 +3090,19 @@ by the pure `buildCoordinatorContext`
 (`coordinator/context-reads.ts` and the existing helpers) and passes the answers
 in, so a test can check the block's content and size without a service. A test
 holds a main coordinator's whole block, before the research, node and checkout
-lines, under 10,200 characters: where it is sent inline it is paid on every
+lines, under 11,980 characters: where it is sent inline it is paid on every
 turn, so raising that limit is a decision about cost.
 
 Most of the block is fixed rules: role, scope, tools and delegation
-(`buildCoordinatorRules`), about 8.7 KB of a 9.1 KB block. Only the rest
+(`buildCoordinatorRules`), about 10.2 KB of a 10.4 KB block. Only the rest
 changes from turn to turn: the project, the coordinator id, the research and
 node lines, the repository revision, branch and commit, the checkout update
-and "Waiting on". Since network-bytes 3007 the rules go to the Claude bridge
+and the pending-work line. Since network-bytes 3007 the rules go to the Claude bridge
 beside each coordinator prompt (`coordinatorInstructions`). The bridge confirms when its
 system prompt holds the rules. A turn's message then carries only
 the changing lines and a pointer to the rules
 (`buildCoordinatorContext(input, { rules: "system" })`), about 0.7 KB instead
-of 9.1 KB, and the history no longer accumulates a copy of the rules per turn.
+of 10.4 KB, and the history no longer accumulates a copy of the rules per turn.
 The message falls back to the whole block whenever the provider has not
 confirmed that this provider session holds exactly these rules: the first turn
 of a provider session, the first turn after the backend or the bridge
@@ -3129,14 +3129,75 @@ read-only boundary is still the policy and the shell allowlist below.
 
 The block names the project (`Project: <name> at <checkout> (id <id>)`), falling
 back to the id when the project cannot be read. A main coordinator that can
-delegate gets a last line, omitted when nothing is open: `Waiting on 5 workers:
-"a", "b", "c" and 2 more.`. It is what a model that has lost its history through
-compaction has left of what it launched. It counts each worker once, reads one
-environment per name it spells out (never more than
-`COORDINATOR_WAITING_ON_NAMES`), and costs the turn nothing when a read fails.
+delegate gets a last line, the pending-work line, described
+[below](#the-pending-work-line).
 It sits last so the changing line does not disturb the cached text ahead of it.
 Names, paths and titles from outside the backend go through
 `inlineCoordinatorContextText`, so none can add a line or close the block.
+
+### The pending-work line
+
+The block's last line says what will wake this conversation, so a coordinator
+about to end a turn does not have to guess, also after a compaction has cost it
+its history:
+
+- `Waiting on 5 workers: "a", "b", "c" and 2 more; 1 build pipeline; 2 followed
+  pull requests; 1 timer (next 2026-01-05T13:00:00.000Z). list_workflows shows
+  each worker's and workflow's state.`
+- `No running work or timer will wake this conversation.`
+
+The hint names what `list_workflows` can show, so never a subork call or a timer.
+With only workers open it names `openOnly`, because the full list is long and may
+leave them out. The second sentence speaks of work and timers only: mail is not
+read, so a reply owed by another node's coordinator may still wake the
+conversation.
+
+`readCoordinatorWaitingOn` (`coordinator/context-reads.ts`) reads the workers
+and `readCoordinatorPendingWork` (`coordinator/pending-work.ts`) the rest: build
+pipelines, Multi Reviews, followed pull requests, graph runs, feature plans,
+running `ask_agents` calls and the coordinator's active `remind_me` timers (none
+while scheduling is off, when nothing fires). It counts each worker once and
+reads one environment per name it spells out (never more than
+`COORDINATOR_WAITING_ON_NAMES`).
+
+A record that has not ended is not enough to be counted. What does not wake the
+conversation by itself follows under `Not a sure wake:`, and when only such work
+is left the line opens with `Nothing pending is sure to wake this conversation.`:
+
+- workers waiting for an answer that was already reported, or never will be while
+  status wakes are off. A worker with another request still running counts as
+  running;
+- pull requests with nothing left but the merge: "waiting only for the user's
+  merge", or "ready for you to merge" while Authorized merge is Autonomous;
+- work already reported that moves on only when someone acts: a paused build or
+  review, a pull request that conflicts or fails its checks with no Resolve tab
+  at work, a graph run waiting for a person. So is an open pull request held by a
+  missing review, a requested change, its draft state, a base it is behind or a
+  missing merge permission. Status wakes keep that reason on the follow
+  (`heldReason`, from `prHeldReason` in `coordinator/pr-status.ts`), also for a
+  worker on another node; while checks are still running nothing is recorded and
+  the pull request counts as a wake;
+- work that "may not report back": a pull request held by checks GitHub requires,
+  which may still pass by themselves, and a Multi Review whose PR session was
+  reported as started, because a tab that ends without a pull request is reported
+  by nothing. Such a review is listed for an hour;
+- reviews and pull requests while status wakes are off, which are then not
+  reported (a review only when it ends);
+- the coordinator's other schedules, including reminders that wait for an event.
+
+A Multi Review that reported its result and waits for a decision is left out:
+such records stay for weeks. When its pull request has a follow of its own, only
+the review's PR session is left to that follow; the review still counts while it
+addresses new findings. A feature plan whose failure was reported is left out
+until the user retries it. Work on another node is placed by what this node was
+last told about it, without a read over the link. A review there counts again once
+this coordinator starts Address Findings on it (`addressingStartedAt`), until its
+next notice; a build resumed after a pause is listed as stopped until then.
+
+When any of this cannot be read the line is left out and
+`context.pending-work-unreadable` is logged. That nothing will wake the
+conversation is said only when everything was read. A worker's name is the
+exception: an unreadable one is named by its id.
 
 ### Which environments a coordinator may act on
 
@@ -3332,6 +3393,42 @@ which only the backend's scheduler sets, and `send_message`,
 `send_prompt_to_tab` and the launches read it in place of the newest turn. A
 schedule created before the field has no `turnOrigin` and reads the newest turn,
 as it did before.
+
+### Standing work
+
+Asked to build from a spec, a roadmap or a set of tickets, a main coordinator
+works through all of it without being asked again. `coordinatorStandingWorkRule`
+(`packages/protocol/src/coordinator.ts`) is part of the fixed rules of every main
+coordinator that can delegate:
+
+- The request is standing permission for the whole body of work. When an item
+  finishes, merges or fails, the next one that can run starts in the same turn,
+  several at once where they touch different files.
+- A low-importance question never stops work: take the recommended option and
+  say so. Questions only the user can answer are collected while other items go
+  on, and a blocked item gives way to a later one or to research that helps one.
+- Before a turn ends with work left, something has to be due to wake the
+  conversation: running work, or a timer. The
+  [pending-work line](#the-pending-work-line) says whether anything is. A timer
+  is offered only while scheduling is on.
+- It ends when the work is done, the user says stop, or everything left needs
+  the user, and the coordinator says which. A single question or task ends
+  normally.
+
+While Authorized merge is Autonomous the rule names that as a further sign that
+the user wants progress without being asked. It grants nothing new: Authorized
+merge, deletions, account switches and every other approval stay as they are.
+Nothing in the backend enforces the rule or wakes a coordinator that went idle
+with work left.
+
+The async contract, the `nextStep` of delegation results and the
+[status notices](#status-wakes) agree with it: start what else can run, then
+finish the turn. Side agents, which launch nothing, do not get the rule.
+Orkestrator's main conversation gets its own form
+(`ORKESTRATOR_STANDING_WORK_RULE`, `coordinator/location.ts`): it can delegate
+only in a turn the user started and has no timer, so it hands over the whole body
+of work in that turn, asks each project's coordinator to keep going, and on every
+update says what is still running and what needs a new message from the user.
 
 ### Delegation round trip
 
@@ -4090,9 +4187,17 @@ for counts as not checked, and a session without a recorded baseline says
 `criteria` (every criterion with its evidence, failed first, bounded to 48 KiB)
 beside `verificationResult`. A terminal build or Multi Review notice ends with
 `COORDINATOR_HANDOFF_RULE` (`packages/protocol/src/coordinator.ts`) in place of
-"acknowledge it and finish the turn": close the work for the user in one message
+the other notices' endings: report the work to the user briefly
 with Delivered, Criteria (on which commit), Open and Needs you, never letting
-"ready for review", "all criteria verified" and "merged" stand for one another.
+"ready for review", "all criteria verified" and "merged" stand for one another,
+then start the next item if the user's request has work left. Every other notice
+of ended work (a pull request merged or closed, a worker environment deleted, a
+graph run ended) closes with `COORDINATOR_ENDED_NOTICE_RULE`: tell the user
+briefly, then start the next item or finish the turn. A notice about work that
+goes on, a feature plan's reply, and a PR tab that finished without opening a
+pull request close with
+`COORDINATOR_PROGRESS_NOTICE_RULE`: decide whether it needs anything and whether
+other work can start now, else acknowledge it and finish the turn.
 It rides on the wake rather than in the per-turn context block because it
 applies only then, and the block's budget is held by
 `coordinator-context.test.ts`. Criterion text and evidence reach the
@@ -4270,10 +4375,11 @@ and `resolve_conflicts` return `COORDINATOR_PR_STATUS_WAKE`.
 A coordinator also hears when a worker it owns is merged, closed or deleted,
 whoever did it: a pipeline environment's PR the user merged, a PR the user
 raised on a launched worker, Merge and Cleanup, or a plain deletion
-(`apps/backend/src/core/coordinator/worker-outcomes.ts`). The notice is for
-awareness. It says what happened and ends with a line that nothing is
-expected of the coordinator unless it affects work it is tracking: dependent
-tasks, tickets, branches built on the worker, or work it meant to send there.
+(`apps/backend/src/core/coordinator/worker-outcomes.ts`). The notice says what
+happened, asks the coordinator to check whether it affects or frees work it is
+tracking (dependent tasks, tickets, branches built on the worker, or work it
+meant to send there), and ends like every notice of ended work: report it
+briefly and start the next item of the user's request, if any is left.
 
 **Ownership.** The earliest `environment` association (a launch or any
 delegation) or `build-pipeline` association that names the worker, per
@@ -4295,7 +4401,7 @@ A deletion still in progress waits until the record is gone, unless the PR
 already merged or closed. A merge or close that a live PR follow of the same
 coordinator will report, or already reported, ends the watch silently, so
 the coordinator hears each outcome once; a follow's own merge and close
-notices name the deletion and carry the same awareness line. After a merge
+notices name the deletion and carry the same lines. After a merge
 or close the watch is over: a later deletion is not reported.
 
 **Old news.** The first observation of a worker records its state. A worker

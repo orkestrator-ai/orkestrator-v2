@@ -61,6 +61,7 @@ import {
   type ScheduledJobSummary,
 } from "@orkestrator/protocol/scheduled-jobs";
 import {
+  COORDINATOR_ASYNC_NEXT_STEP,
   COORDINATOR_MAIL_ADDRESS,
   coordinatorCallTurnOrigin,
   coordinatorDelegationBucket,
@@ -634,7 +635,7 @@ export function registerCoordinatorWorkflowTools(
             ? {
                 delivery: "async",
                 wake: "This conversation follows the pipeline: it will be woken by the usual status wake when the pipeline completes, fails or pauses for a decision.",
-                nextStep: "The step restarted. Finish your turn now. Do not poll.",
+                nextStep: `The step restarted. ${COORDINATOR_ASYNC_NEXT_STEP}`,
               }
             : {
                 nextStep:

@@ -10,6 +10,7 @@ import {
   coordinatorMultiReviewLaunchHash,
   coordinatorRequestMatch,
   launchDelegationRequest,
+  multiReviewStatus,
   prepareRemoteBuildTicket,
   requireCoordinatorConversation,
   withCoordinatorReceipt,
@@ -1466,12 +1467,42 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
         { workflowId: id, surface, ...extra },
         requestKey,
       );
+    /**
+     * The review is at work again, which its last notice does not say. A
+     * replayed request can find it settled already: then nothing started.
+     */
+    const noteAddressing = async (workflow: unknown) => {
+      if (multiReviewStatus(workflow, id)) return;
+      const addressingStartedAt = new Date().toISOString();
+      const follows = (
+        await context.storage.coordinators.listCoordinatorWorkflowAssociations(caller.projectId)
+      ).filter(
+        (item) =>
+          item.kind === "multi-review" &&
+          item.nodeId === target.nodeId &&
+          item.resourceId === id &&
+          item.coordinatorId === caller.coordinatorId,
+      );
+      await context.storage.coordinators.updateCoordinatorWorkflowAssociations(
+        follows.map((follow) => ({
+          associationId: follow.id,
+          mutate: (association) => {
+            association.addressingStartedAt = addressingStartedAt;
+            return true;
+          },
+        })),
+      );
+    };
     if (surface === "address") await adopt();
-    if (!customAddressFindings)
-      return open(
+    if (!customAddressFindings) {
+      const opened = await open(
         reviewerId ? { reviewerId } : {},
         surface === "address" ? `address:${caller.coordinatorId}:${id}` : undefined,
       );
+      if (surface === "address" && opened.outcome !== "partial")
+        await noteAddressing(opened.workflow);
+      return opened;
+    }
     const { requestId, ...custom } = customAddressFindings;
     // The receipt keeps only the outcome; the workflow is read fresh, so a
     // replay reports where the run is now rather than where it was.
@@ -1494,6 +1525,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
     const latest = await read();
     if (!record(latest) || !isMultiReviewWorkflow(latest.snapshot))
       throw new Error("Multi Review not found in this project on that node");
+    if (outcome.outcome !== "partial") await noteAddressing(latest.snapshot);
     return {
       ...(outcome as unknown as Omit<MultiReviewActionResult, "workflow">),
       workflow: {

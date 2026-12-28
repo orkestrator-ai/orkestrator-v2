@@ -552,6 +552,12 @@ export interface CoordinatorPullRequestFollow {
    * then sent once more so the coordinator can try again.
    */
   reviewBlockedAt?: string;
+  /**
+   * Why the open pull request waits for someone (`PrNotReadyReason`: a draft,
+   * a required review, behind its base), from the last conclusive reading.
+   * Nothing reports it until that changes. Absent while it moves by itself.
+   */
+  heldReason?: string;
   /** The newest `resolve_conflicts` run, reported once when its tab finishes. */
   resolve?: {
     tabId: string;
@@ -663,6 +669,11 @@ export interface CoordinatorWorkflowAssociation {
   pullRequest?: CoordinatorPullRequestFollow;
   /** Present on `feature-plan` associations: the planning exchange this request started. */
   featurePlan?: { operationId: string };
+  /**
+   * `multi-review` on another node: when this coordinator last started Address
+   * Findings there. Newer than `statusNotice`, the review is at work again.
+   */
+  addressingStartedAt?: string;
   /** `environment` and `build-pipeline`: the worker's outcome watch (see `CoordinatorWorkerOutcome`). */
   workerOutcome?: CoordinatorWorkerOutcome;
   /**
@@ -1008,9 +1019,9 @@ export const COORDINATOR_CHECK_EVIDENCE_RULE =
   "Evidence: tell every worker and verifier to report a check as passed only with its output from that session, to run each check the ticket or brief lists or report it as not run with the reason, and to copy items you ask it to list word for word. A verifier you launch reruns at least the tests that cover the changed files.";
 
 /**
- * How a coordinator closes finished work, sent verbatim as the last line of a
- * terminal build pipeline or Multi Review status wake
- * (`renderCoordinatorStatusNotice`).
+ * How a coordinator reports finished work and goes on to the next item, sent
+ * verbatim as the last line of a terminal build pipeline or Multi Review status
+ * wake (`renderCoordinatorStatusNotice`).
  *
  * A finished task otherwise ended with whatever the coordinator happened to
  * write. It rides on the wake rather than in the context block because it
@@ -1021,7 +1032,46 @@ export const COORDINATOR_CHECK_EVIDENCE_RULE =
  * model reports rather than guesses.
  */
 export const COORDINATOR_HANDOFF_RULE =
-  'This work has ended. Close it for the user in one message: Delivered (what changed and where: commits kept, branch pushed, or the PR link); Criteria (for a build: passed, failed and not checked, with the commit Verify judged them on, from this notice or get_build_pipeline; say "commit not recorded" when it was not); Open (failed or unchecked criteria, findings, errors); Needs you (what the user must review, merge or decide). Ready for review, all criteria verified and merged are different claims: never state one for another.';
+  'This work has ended. Report it to the user briefly: Delivered (what changed and where: commits kept, branch pushed, or the PR link); Criteria (for a build: passed, failed and not checked, with the commit Verify judged them on, from this notice or get_build_pipeline; say "commit not recorded" when it was not); Open (failed or unchecked criteria, findings, errors); Needs you (what the user must review, merge or decide). Ready for review, all criteria verified and merged are different claims: never state one for another. Then, if the user\'s request has work left, start the next item that can run in this turn.';
+
+/**
+ * The last line of every other notice that says work is over: a pull request
+ * merged or closed, a worker environment deleted, a graph run ended.
+ */
+export const COORDINATOR_ENDED_NOTICE_RULE =
+  "Tell the user briefly. Then, if their request has work left, start the next item that can run in this turn; if not, finish the turn.";
+
+/** The last line of a notice about work that goes on. */
+export const COORDINATOR_PROGRESS_NOTICE_RULE =
+  "Decide whether it needs anything from you, and whether the user's request has work left that can start now. If neither, acknowledge it and finish the turn.";
+
+/**
+ * Standing permission to work through a body of work, told to every main
+ * coordinator that can delegate.
+ *
+ * Coordinators given a spec or a pile of tickets stopped after the first round,
+ * or over a small question, and nothing was due to wake them. It grants no
+ * permission: every approval rule stands. A timer is offered only while
+ * scheduling is on, and Autonomous merge is named only while it is set.
+ */
+export function coordinatorStandingWorkRule(options: {
+  autonomousMerge: boolean;
+  schedulingEnabled: boolean;
+}): string {
+  const timer = options.schedulingEnabled;
+  return (
+    "Standing work: when the user asks you to build from a spec, roadmap or set of tickets, that is permission to work through all of it. " +
+    (options.autonomousMerge
+      ? "Authorized merge is Autonomous, a further sign that they want progress without being asked. "
+      : "") +
+    "When an item finishes, merges or fails, start the next one that can run in the same turn, several at once where they touch different files. " +
+    "A low-importance question never stops work: take the recommended option, say so and carry on. Collect questions only the user can answer and keep building what does not depend on them. " +
+    "If an item is blocked, take a later one, or research that helps one. " +
+    `Before ending a turn with work left, make sure something will wake this conversation: running work that reports back${timer ? ", or a remind_me timer" : ""}. If nothing will, start a next step${timer ? " or set a timer" : ""}. A pull request only the user can merge is not such a wake. ` +
+    "Stop when the work is done, the user says stop, or everything left needs the user, and say which. " +
+    "This adds no permission: every approval rule still applies. A single question or task ends normally."
+  );
+}
 
 /**
  * Self-timers and provider accounts, told to every main coordinator verbatim.
@@ -1053,7 +1103,11 @@ export const COORDINATOR_DELEGATION_HOLD_REASON = "delegation-running";
  * been given a reason to poll.
  */
 export const COORDINATOR_ASYNC_CONTRACT =
-  "Delegation is asynchronous. After launching a worker, sending it a message, or starting a workflow, finish this turn with a short summary of what you delegated and expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: you will be woken by a message that starts a new turn when the worker has finished. Workers do not send progress updates, so silence means the work is still running.";
+  "Delegation is asynchronous. After launching a worker, sending it a message, or starting a workflow, start whatever else the user's request needs that can run now, then finish this turn with a short summary of what you delegated and expect back. Do not wait, sleep, poll the mailbox, or repeatedly check message status: you will be woken by a message that starts a new turn when the worker has finished. Workers do not send progress updates, so silence means the work is still running.";
+
+/** The contract's short form: the `nextStep` of a tool result that promises a wake. */
+export const COORDINATOR_ASYNC_NEXT_STEP =
+  "Start anything else that can run now, then finish your turn. Do not poll.";
 
 /**
  * What a coordinator is told instead of `COORDINATOR_ASYNC_CONTRACT` while agent

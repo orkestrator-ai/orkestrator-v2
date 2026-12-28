@@ -1,3 +1,4 @@
+import { COORDINATOR_ASYNC_NEXT_STEP } from "@orkestrator/protocol/coordinator";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { PUBLIC_API_LIMITS } from "@orkestrator/protocol/public-api";
 import { Schema } from "effect";
@@ -37,7 +38,7 @@ const nodeId = Schema.optionalKey(
 const ASYNC_COMMAND = {
   delivery: "async",
   wake: "This conversation will be woken with a message when the worker's turn ends. Progress the worker sends before then is held and delivered with that wake, so silence means it is still working.",
-  nextStep: "Finish your turn now. Do not poll.",
+  nextStep: COORDINATOR_ASYNC_NEXT_STEP,
 };
 
 export function registerCoordinatorWorkerTurnTools(
@@ -78,7 +79,7 @@ export function registerCoordinatorWorkerTurnTools(
           ? {
               delivery: "async",
               wake: "You were waiting on this tab's report: you will be woken once with what the worker had sent, and the notice says you stopped the turn.",
-              nextStep: "Finish your turn now. Do not poll.",
+              nextStep: COORDINATOR_ASYNC_NEXT_STEP,
             }
           : {
               nextStep:

@@ -1,3 +1,4 @@
+import { COORDINATOR_ASYNC_NEXT_STEP } from "@orkestrator/protocol/coordinator";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import path from "node:path";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
@@ -201,7 +202,7 @@ test("restarts the failed step here and reopens the coordinator's follow", async
     followed: true,
     delivery: "async",
   });
-  expect(restarted.text).toContain("Finish your turn now");
+  expect(restarted.text).toContain(COORDINATOR_ASYNC_NEXT_STEP);
   expect(restarts).toEqual([
     { node: "local", pipelineId: "pipe-local", stageId: undefined, selection: undefined },
   ]);

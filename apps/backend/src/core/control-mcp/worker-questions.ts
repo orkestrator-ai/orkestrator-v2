@@ -1,3 +1,4 @@
+import { COORDINATOR_ASYNC_NEXT_STEP } from "@orkestrator/protocol/coordinator";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { WORKER_PLAN_COMMENT_MAX_CHARS } from "@orkestrator/protocol/worker-plans";
 import { WORKER_QUESTION_RELAY_LIMITS } from "@orkestrator/protocol/worker-question-relay";
@@ -95,7 +96,7 @@ export function registerWorkerQuestionTools(
                   // A pipeline step says nothing here: its pipeline's own notices wake.
                   result.wakeOwed === false
                     ? "The worker has your answer, but no wake could be arranged: nothing will tell you when it is done or has another plan. Schedule a check with create_schedule, or read the tab with get_tab_state and get_tab_transcript in a later turn."
-                    : "Finish your turn now. Do not poll: you will be woken when the worker is done, or has another plan waiting.",
+                    : `${COORDINATOR_ASYNC_NEXT_STEP} You will be woken when the worker is done, or has another plan waiting.`,
               }
             : {}),
         });
@@ -108,7 +109,7 @@ export function registerWorkerQuestionTools(
         })),
         delivery: "async",
         wake: "You will be woken by mail when the user approves, edits and approves, or declines, or when the question was gone by then. Nothing has been answered yet.",
-        nextStep: "Finish your turn now. Do not poll.",
+        nextStep: COORDINATOR_ASYNC_NEXT_STEP,
       });
     },
   );

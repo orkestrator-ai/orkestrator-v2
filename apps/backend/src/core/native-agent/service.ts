@@ -1701,7 +1701,19 @@ export class NativeAgentService {
               baseBranch,
               authorizedMerge: repositoryConfig?.authorizedMerge,
               schedulingEnabled: await schedulingEnabled(this.storage),
-              waitingOn: await readCoordinatorWaitingOn(this.storage, coordinatorId),
+              waitingOn: await readCoordinatorWaitingOn(this.storage, {
+                coordinatorId,
+                projectId: workspace.projectId,
+                suborks: this.options.suborks
+                  ?.views(
+                    nativeAgentSessionStorageKey(
+                      input.environmentId,
+                      input.agent,
+                      input.logicalSessionKey,
+                    ),
+                  )
+                  ?.filter((call) => call.status === "running").length,
+              }),
             }
           : {
               kind: "unavailable",

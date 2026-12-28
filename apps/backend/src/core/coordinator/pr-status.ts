@@ -17,6 +17,7 @@ import {
   parsePrPipelineResult,
   parseRelayedPrPipelineResult,
   type PrMergeReadiness,
+  type PrNotReadyReason,
   type PrPipelineResult,
 } from "@orkestrator/protocol/pr-merge-readiness";
 import {
@@ -335,6 +336,33 @@ export function prCondition(reading: CoordinatorPrReading): PrCondition {
   return "quiet";
 }
 
+/**
+ * Why an open pull request with nothing to act on waits for a person or a new
+ * commit: no notice comes until one of them moves it. Null while it moves by
+ * itself (checks still running) or its state is news of its own; undefined
+ * when the reading cannot tell, so what was known before still stands.
+ */
+export function prHeldReason(reading: CoordinatorPrReading): PrNotReadyReason | null | undefined {
+  const condition = prCondition(reading);
+  if (condition === "none" || condition === "unknown") return undefined;
+  if (condition !== "quiet" && condition !== "blocked") return null;
+  const readiness = prReadiness(reading);
+  if (readiness.ready) return null;
+  switch (readiness.reason) {
+    case "draft":
+    case "behind":
+    case "no-merge-permission":
+    case "pipeline-failed":
+      return readiness.reason;
+    case "blocked":
+    case "checks-not-passing":
+    case "checks-failing":
+      return (reading.checkSummary?.pending ?? 0) > 0 ? null : readiness.reason;
+    default:
+      return null;
+  }
+}
+
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
@@ -394,11 +422,11 @@ function tools(environmentId: string, conflicts: boolean): string[] {
 }
 
 /**
- * The line every merge, close and deletion notice ends with: the coordinator
- * is told so it can follow up, not because something is expected of it.
+ * The detail line of every merge, close and deletion notice: what it may mean
+ * for other work. The notice's own ending says to start the next item.
  */
 export const WORKER_OUTCOME_AWARENESS =
-  "For awareness only: nothing is expected of you. Act only if it affects work you are tracking (dependent tasks, tickets, branches built on it, or work you meant to send there).";
+  "Check whether it affects or frees work you are tracking (dependent tasks, tickets, branches built on it, or work you meant to send there).";
 
 /** A status recorded on the association without waking anyone. */
 export interface PullRequestStatus {

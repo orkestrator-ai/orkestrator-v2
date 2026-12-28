@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { COORDINATOR_HANDOFF_RULE } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_ENDED_NOTICE_RULE,
+  COORDINATOR_HANDOFF_RULE,
+  COORDINATOR_PROGRESS_NOTICE_RULE,
+} from "@orkestrator/protocol/coordinator";
 import { buildPipelineCriteriaReport, criteriaNoticeLines } from "./criteria-report.js";
 import { buildPipelineStatus } from "../coordinator/build-pipeline-status.js";
 import { renderCoordinatorStatusNotice } from "../coordinator/status-wakes.js";
@@ -239,12 +243,35 @@ describe("build pipeline wakes carry the criteria", () => {
     expect(stage.terminal).toBe(false);
     const progress = renderCoordinatorStatusNotice(resource, stage).body;
     expect(progress).not.toContain(COORDINATOR_HANDOFF_RULE);
-    expect(progress).toContain("acknowledge it and finish the turn");
+    expect(progress).toContain(COORDINATOR_PROGRESS_NOTICE_RULE);
     const worker = renderCoordinatorStatusNotice(
       { kind: "agent-tab", id: "tab-1", environmentId: "env-1" },
       complete,
     ).body;
     expect(worker).not.toContain(COORDINATOR_HANDOFF_RULE);
+  });
+
+  test("every notice of ended work leads to the next item, a merged pull request included", () => {
+    expect(COORDINATOR_HANDOFF_RULE).toContain("Report it to the user briefly");
+    for (const rule of [COORDINATOR_HANDOFF_RULE, COORDINATOR_ENDED_NOTICE_RULE])
+      expect(rule).toContain("start the next item that can run in this turn");
+    const complete = buildPipelineStatus(snapshot(["One"], results.slice(0, 1)), "pipeline-1")!;
+    const ending = (kind: "pull-request" | "environment" | "feature-plan", state: string) =>
+      renderCoordinatorStatusNotice({ kind, id: "env-1" }, { ...complete, key: state, state }).body;
+    expect(ending("pull-request", "pr-merged")).toEndWith(COORDINATOR_ENDED_NOTICE_RULE);
+    expect(ending("pull-request", "pr-merged")).not.toContain("nothing is expected");
+    expect(ending("environment", "deleted")).toEndWith(COORDINATOR_ENDED_NOTICE_RULE);
+    // A PR tab that opened no pull request leaves work to fix and retry.
+    expect(ending("pull-request", "pr-not-created")).toEndWith(COORDINATOR_PROGRESS_NOTICE_RULE);
+    // A planner's reply asks for an answer; nothing ended.
+    expect(ending("feature-plan", "ready")).toEndWith(COORDINATOR_PROGRESS_NOTICE_RULE);
+    // A review reports its own pull request as merged without ending itself.
+    expect(
+      renderCoordinatorStatusNotice(
+        { kind: "multi-review", id: "review-1" },
+        { ...complete, terminal: false, state: "pr-merged" },
+      ).body,
+    ).toEndWith(COORDINATOR_ENDED_NOTICE_RULE);
   });
 });
 

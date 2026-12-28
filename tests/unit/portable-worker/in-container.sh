@@ -10,5 +10,5 @@ exec docker run --rm --init --entrypoint sh -e CI=true -v "$PWD:/repo:ro" -w /re
   ${ORK_SESSION:+--label "orkestrator.agent-session=$ORK_SESSION"} "$image" -c '
   { apt-get update && apt-get install -y --no-install-recommends jq perl procps shellcheck; } >/tmp/apt 2>&1 ||
     { cat /tmp/apt; exit 1; }
-  exec bun test ./tests/unit/portable-worker.integration.test.ts "$@"
+  exec bun test ./tests/unit/portable-worker*.integration.test.ts "$@"
 ' sh "$@"

@@ -47,8 +47,13 @@ kill_holder() {
 }
 if kill_here "$@"; then
   if [ "$left" != 1 ]; then
-    echo "$((left - 1)) $when $only" >killat.new
-    mv killat.new killat
+    if [ -n "${HELPER_ID:-}" ]; then
+      # A helper makes calls side by side, and none may read half a file.
+      echo "$((left - 1)) $when $only" >killat.new
+      mv killat.new killat
+    else
+      echo "$((left - 1)) $when $only" >killat
+    fi
   else
     # The lock names its holder as "<pid>.<nonce>" or "helper.<id>.<nonce>".
     holder=$(readlink .config/ork-worker/lock)
@@ -85,11 +90,24 @@ set_status() {
   echo "$cid $2 $started $image $owner" >"$file.new"
   mv "$file.new" "$file"
 }
-# The release of an image, as "version [full]".
-release() {
-  if [ -f "r.${1##*:}" ]; then cat "r.${1##*:}"; else echo 2.42.0-beta; fi
+# Print a file of one line. The checks make thousands of calls, and a process for
+# every file that one reads would be most of their work.
+show() {
+  IFS= read -r line <"$1"
+  printf '%s\n' "$line"
 }
-full() { case $(release "$1") in *' full') return 0 ;; esac; return 1; }
+# Set $released to the release of an image, as "version [full]".
+release() {
+  released=2.42.0-beta
+  if [ -f "r.${1##*:}" ]; then read -r released <"r.${1##*:}"; fi
+}
+full() {
+  release "$1"
+  case $released in *' full') return 0 ;; esac
+  return 1
+}
+# Set $installed to the release of the backend on the volume.
+backend() { read -r installed <backend; }
 # Nothing may use the volume beside a running worker. The helper has no part
 # in the volume.
 alone() {
@@ -103,18 +121,19 @@ alone() {
 # What the worker does with the volume at each start.
 boot() {
   alone "$1"
-  rm -f inner
   # The runtime directory is in memory.
-  rm -rf runtime
-  mkdir -p runtime
+  rm -rf inner runtime
+  mkdir runtime
   if [ ! -f backend ]; then
-    bundled=$(release "$2")
-    echo "${bundled% full}" >backend
+    release "$2"
+    echo "${released% full}" >backend
   fi
   if full "$2"; then
     if [ -f signin ]; then
       read -r _ _ _ _ _ _ wanted <.config/ork-worker/settings
-      [ "$(cat live-ssh 2>/dev/null || echo false)" = "$wanted" ] || echo "$*" >>exposed
+      live=false
+      if [ -f live-ssh ]; then read -r live <live-ssh; fi
+      [ "$live" = "$wanted" ] || echo "$*" >>exposed
     fi
     if [ ! -f token ]; then
       echo x >>mints
@@ -174,35 +193,43 @@ in_worker() {
   shift
   if ! full "$image"; then [ "$guarded" = yes ] || exit 127; exit 0; fi
   case $1 in
-    backend) echo "backend=$(cat backend)" ;;
+    backend)
+      backend
+      echo "backend=$installed" ;;
     activate)
       if [ -f activatefail ]; then exit 1; fi
-      bundled=$(release "$image")
+      release "$image"
       # Like the real step, it leaves an empty volume to the first boot.
-      if [ ! -f backend ]; then echo "backend=${bundled% full}"; exit 0; fi
+      if [ ! -f backend ]; then echo "backend=${released% full}"; exit 0; fi
       if [ ! -f keepnewer ]; then
-        echo "$2 $(cat backend)" >journal
-        echo "${bundled% full}" >backend
+        backend
+        echo "$2 $installed" >journal
+        echo "${released% full}" >backend
       fi
-      echo "backend=$(cat backend)" ;;
+      backend
+      echo "backend=$installed" ;;
     restore)
       if [ -f journal ]; then
         read -r update from <journal
         if [ "$update" = "$2" ]; then echo "$from" >backend; rm journal; fi
       fi
       # Like the real step, a volume that no boot seeded has no release to name.
-      if [ -f backend ]; then echo "backend=$(cat backend)"; fi ;;
+      if [ -f backend ]; then
+        backend
+        echo "backend=$installed"
+      fi ;;
     ssh)
       [ ! -f sshvolumefail ] || exit 1
       echo "$2" >live-ssh ;;
     ready)
       if [ -f neverready ]; then exit 1; fi
+      backend
       if [ -f readyexit ]; then
         read -r code broken <readyexit
-        if [ "$broken" = "$(cat backend)" ]; then exit "$code"; fi
+        if [ "$broken" = "$installed" ]; then exit "$code"; fi
       fi
-      if [ -f backendfail ] && [ "$(cat backendfail)" = "$(cat backend)" ]; then exit 1; fi
-      [ "$(cat backend)" = "${3:-$(cat backend)}" ] ;;
+      if [ -f backendfail ] && [ "$(cat backendfail)" = "$installed" ]; then exit 1; fi
+      [ "$installed" = "${3:-$installed}" ] ;;
     identity)
       signin=needed pairing=needed
       if [ -f signin ]; then signin=$(cat signin); fi
@@ -303,7 +330,7 @@ case "$1" in
         exit 0 ;;
     esac
     [ -f "c.$5" ] || exit 1
-    cat "c.$5" ;;
+    show "c.$5" ;;
   volume)
     case $2 in
       create)
@@ -311,7 +338,7 @@ case "$1" in
         if [ ! -f "v.$5" ]; then echo "${4#*=}" >"v.$5"; fi ;;
       inspect)
         if [ -f failinspect ]; then rm failinspect; exit 1; fi
-        cat "v.$5" ;;
+        show "v.$5" ;;
       rm) rm "v.$3" ;;
       *) exit 1 ;;
     esac ;;
@@ -359,8 +386,8 @@ case "$1" in
         serve "$cid"
         echo "$cid" ;;
       *'orkestrator/package.json'*)
-        bundled=$(release "$image")
-        echo "${bundled% full}"
+        release "$image"
+        echo "${released% full}"
         if full "$image"; then echo full-updates; fi ;;
       *'cat /usr/local/share/ork-worker-command')
         full "$image" || exit 1
@@ -401,8 +428,12 @@ case "$1" in
             seccomp=*) grep -qF "${image##*:}" "${arg#seccomp=}" || echo "$arg" >>wrongprofile ;;
           esac
         done
-        if [ -f nextid ]; then cid=fedc$(cat nextid); else cid=abcdef; echo 0 >nextid; fi
-        echo $(($(cat nextid) + 1)) >nextid
+        number=0 cid=abcdef
+        if [ -f nextid ]; then
+          read -r number <nextid
+          cid=fedc$number
+        fi
+        echo $((number + 1)) >nextid
         status=running
         if [ -f bootfail ]; then status=exited; fi
         if [ "$status" = running ]; then boot "$cid" "$image"; fi

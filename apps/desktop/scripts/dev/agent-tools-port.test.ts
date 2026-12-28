@@ -108,6 +108,9 @@ describe("dev:test startup with --agent-tools-port", () => {
         seeded: ["claude@test"],
         failed: [],
       }),
+      // The seed above copies nothing, so the real one would download the tools.
+      // `mise run verify:toolchains:live` is what checks the real downloads.
+      spyOn(profileIo, "prefetchAgentToolchains").mockResolvedValue({ downloaded: [] }),
     ];
     const notice = spyOn(console, "log").mockImplementation(() => {});
     /** Starts until the (stubbed) Electron compile, which fails on purpose. */

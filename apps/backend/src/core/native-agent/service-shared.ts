@@ -90,6 +90,7 @@ import type {
   PersistedNativeAgentWaitingSteer,
 } from "../models.js";
 import type { AgentSessionOwner } from "@orkestrator/protocol/coordinator";
+import type { CoordinatorWorkReadings } from "../coordinator/index.js";
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import type { TrustedUserPromptPresentation } from "@orkestrator/protocol/review-evidence-frames";
 import {
@@ -745,6 +746,8 @@ export interface NativeAgentServiceOptions {
   coordinatorDelegationAvailable?: (platform: AgentPlatform) => Promise<boolean>;
   /** The coordinator's machine name and node-role lines (leaf mode or command node), or null. */
   coordinatorNodeContext?: () => Promise<string | null>;
+  /** What coordinator work on other machines last said, for the "Waiting on" line. */
+  coordinatorWorkReadings?: CoordinatorWorkReadings;
   /** Test seam for exercising deterministic detail-cache capacity eviction. */
   toolDetailCacheMaxEntries?: number;
   /** Test seam for exercising deterministic detail-cache byte eviction. */

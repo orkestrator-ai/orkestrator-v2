@@ -64,7 +64,6 @@ import {
   COORDINATOR_ASYNC_NEXT_STEP,
   COORDINATOR_MAIL_ADDRESS,
   coordinatorCallTurnOrigin,
-  coordinatorDelegationBucket,
   coordinatorDelegationSummary,
   coordinatorRuntimeId,
   type CoordinatorDelegation,
@@ -76,6 +75,19 @@ function recordedDelegation(association: JsonRecord): CoordinatorDelegation | nu
   return isRecord(delegation) && typeof delegation.state === "string"
     ? (delegation as unknown as CoordinatorDelegation)
     : null;
+}
+
+/** The records the context's "Waiting on" line counts, by association id. */
+async function openWork(
+  invoke: ControlMcpInvoker,
+  scope: CoordinatorControlScope,
+): Promise<Map<string, JsonRecord>> {
+  const read = await invoke<unknown>("list_coordinator_open_work", {
+    projectId: scope.projectId,
+    coordinatorId: scope.coordinatorId,
+  });
+  if (!isRecord(read)) throw new Error("Open work returned no result");
+  return new Map(asArray(read.items).map((item) => [String(item.associationId), item]));
 }
 
 /**
@@ -166,13 +178,13 @@ export function registerCoordinatorWorkflowTools(
     {
       title: "List coordinator workflows",
       description:
-        "List durable worker, build-pipeline, multi-review, graph-run, feature-plan and pull-request associations for this project with bounded authoritative summaries. A feature-plan association is one launch_feature_plan request: its resource is the plan as get_feature_plan reads it, and its follow says whether the reply was reported. A pull-request association is a worker's pull request this conversation follows for status wakes: its follow (what started it, the PR URL, whether it is still followed, the last state reported, a Resolve tab's progress) and the worker with its PR fields (prHasMergeConflicts, prMergeability, prChecks, prReadyToMerge). A worker association carries its delegation: state, bucket (needs-you, running or finished), workerTabId and waitingSince. To answer \"what am I waiting on?\", call this with openOnly instead of polling list_environments or list_agents.",
+        "List durable worker, build-pipeline, multi-review, graph-run, feature-plan and pull-request associations for this project with bounded authoritative summaries. A feature-plan association is one launch_feature_plan request: its resource is the plan as get_feature_plan reads it, and its follow says whether the reply was reported. A pull-request association is a worker's pull request this conversation follows for status wakes: its follow (what started it, the PR URL, whether it is still followed, the last state reported, a Resolve tab's progress) and the worker with its PR fields (prHasMergeConflicts, prMergeability, prChecks, prReadyToMerge). A worker association carries its delegation: state, bucket (needs-you, running or finished), workerTabId and waitingSince. To answer \"what am I waiting on?\", call this with openOnly instead of polling list_environments or list_agents: it lists the same open work as the Waiting on line of your context, each with its standing: pending (it will wake you), unsure (it may not), stopped (someone must act), quiet (its updates are off) or ready (only the merge is left).",
       inputSchema: toolInput(
         Schema.Struct({
           openOnly: Schema.optionalKey(
             describe(
               Schema.Boolean,
-              "List only the workers this project's coordinator is still waiting on.",
+              "List only open work: the workers, builds, reviews, pull requests, graph runs and feature plans of this coordinator that have not ended.",
             ),
           ),
         }),
@@ -186,13 +198,9 @@ export function registerCoordinatorWorkflowTools(
       const recorded = isRecord(snapshot) ? asArray(snapshot.workflows) : [];
       // Filtered before the cap: rows are one per message, so an open delegation
       // can sit behind 200 newer ones.
+      const open = openOnly ? await openWork(invoke, coordinatorScope) : null;
       const associations = (
-        openOnly
-          ? recorded.filter((association) => {
-              const delegation = recordedDelegation(association);
-              return delegation && coordinatorDelegationBucket(delegation) !== "finished";
-            })
-          : recorded
+        open ? recorded.filter((association) => open.has(String(association.id))) : recorded
       ).slice(-200);
       // One resolution per node, shared by that node's workflows.
       const invokers = new Map<string, Promise<ControlMcpInvoker | null>>();
@@ -269,10 +277,14 @@ export function registerCoordinatorWorkflowTools(
             resource = { id: resourceId, status: "unavailable" };
           }
           const delegation = recordedDelegation(association);
+          const item = open?.get(String(association.id));
           return {
             id: association.id,
             kind,
             resourceId,
+            ...(item ? { standing: item.standing } : {}),
+            // Its machine may not answer, and an id tells the reader nothing.
+            ...(item?.name && !resource?.name ? { name: item.name } : {}),
             ...(nodeId ? { nodeId } : {}),
             requestId: association.requestId,
             baseBranch: association.baseBranch,

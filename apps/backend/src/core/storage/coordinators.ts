@@ -1360,6 +1360,12 @@ export class CoordinatorsRepository {
         owner: CoordinatorWorkspace | null,
       ) => Promise<"report" | "notice" | undefined>;
       /**
+       * Something else tells the coordinator how this worker ended: a close
+       * that would owe only a notice is stamped woken in the same write. A
+       * worker's own report is still released.
+       */
+      noticeCovered?: boolean;
+      /**
        * False leaves the change unannounced, for a caller whose wake's final
        * write announces it (`CoordinatorService`).
        */
@@ -1385,6 +1391,7 @@ export class CoordinatorsRepository {
           ? { backgroundWorkTimeoutMs }
           : {}),
         ...(wakeKind ? { wakeKind } : {}),
+        ...(options.noticeCovered && wakeKind === "notice" ? { wokenAt: at } : {}),
       };
       await this.saveCoordinatorChange(store, { workflows: [association] });
       if (options.announce !== false) {

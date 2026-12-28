@@ -261,6 +261,7 @@ export function workflowListFingerprint(workflows: readonly JsonRecord[]): strin
   return JSON.stringify(
     workflows.map((workflow) => [
       workflow.id,
+      workflow.standing,
       stableState(workflow.delegation),
       stableState(workflow.follow),
       stableState(workflow.resource),

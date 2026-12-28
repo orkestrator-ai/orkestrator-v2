@@ -11,6 +11,7 @@ import {
   ensureProjectCoordinatorCommand,
   fetchProjectGitCommand,
   getCoordinatorCheckoutTurnCommand,
+  listCoordinatorOpenWorkCommand,
   getCoordinatorLaunchEnvironmentCommand,
   getProjectBaseBranchTipCommand,
   getProjectCoordinatorCommand,
@@ -50,6 +51,7 @@ import {
   CoordinatorViewRevisions,
   findCoordinatorCheckoutTurn,
   launchDelegationRequest,
+  listCoordinatorOpenWork,
   registerCoordinatorGraphActions,
   registerCoordinatorReviewActions,
   registerCoordinatorSuborkActions,
@@ -284,6 +286,14 @@ export function registerCoordinatorCommands(
     // A missing project id is still a rejection, as before the definition.
     ASYNC_HANDLER,
   );
+  // What the "Waiting on" line of the coordinator's next turn would count.
+  register(listCoordinatorOpenWorkCommand, async ({ projectId, coordinatorId }, context) => ({
+    items: await listCoordinatorOpenWork(context.storage, {
+      projectId: asNonBlankString(projectId, "projectId"),
+      coordinatorId: asNonBlankString(coordinatorId, "coordinatorId"),
+      readings: context.coordinators?.workReadings,
+    }),
+  }));
   register(
     createCoordinatorConversationCommand,
     async ({ projectId, title, closeUnused }, context) => {

@@ -1753,6 +1753,7 @@ export class OrkestratorBackend {
         },
         artifactLedger,
         artifactDispatch,
+        coordinatorWorkReadings: this.coordinators.workReadings,
         coordinatorNodeContext: async () => {
           const status = await this.nodes.status();
           const [list, profile] = await Promise.all([

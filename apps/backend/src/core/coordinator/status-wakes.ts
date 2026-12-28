@@ -88,6 +88,8 @@ import {
 import { boundedLine, waitingStatus, type CoordinatorWaiting } from "./waiting-status.js";
 import { isStatusBackfill } from "./status-backfill.js";
 import { CoordinatorWorkerOutcomes } from "./worker-outcomes.js";
+import type { PipelineWorkerRun } from "./pipeline-worker-runs.js";
+import type { CoordinatorWorkReadings } from "./work-readings.js";
 import type { Environment } from "../models.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { reviewTestNotice } from "./review-test-status.js";
@@ -717,6 +719,10 @@ export interface CoordinatorStatusWakeOptions {
   unmetRequiredChecks?: (prUrl: string) => Promise<string | null>;
   /** Best-effort PR identity from the host GitHub reader, also for remote workers. */
   pullRequestMetadata?: (url: string) => Promise<AgentMailPullRequest | undefined>;
+  /** Keeps what followed work on other nodes last said, for the pending-work line. */
+  workReadings?: CoordinatorWorkReadings;
+  /** Settle the messages to this run's workers that ended, before its own notice. */
+  settleRunWorkers?: (run: PipelineWorkerRun, nodeId?: string) => Promise<void>;
   timers?: CoordinatorStatusWakeTimers;
   coalesceMs?: number;
   waitingDebounceMs?: number;
@@ -857,7 +863,7 @@ export class CoordinatorStatusWakes {
       key,
       this.timers.setTimeout(() => {
         this.changeTimers.delete(key);
-        void this.observeWorkflow(kind, id, nodeId).catch((error: unknown) => {
+        void this.settleAndObserve(kind, id, nodeId).catch((error: unknown) => {
           log.warn("wake.observe-remote-workflow-failed", { error: formatLogError(error) });
         });
       }, RESOURCE_CHANGE_DEBOUNCE_MS),
@@ -980,7 +986,7 @@ export class CoordinatorStatusWakes {
       key,
       this.timers.setTimeout(() => {
         this.changeTimers.delete(key);
-        void this.observeWorkflow(kind, change.id).catch((error: unknown) => {
+        void this.settleAndObserve(kind, change.id).catch((error: unknown) => {
           log.warn("wake.observe-workflow-failed", { error: formatLogError(error) });
         });
       }, RESOURCE_CHANGE_DEBOUNCE_MS),
@@ -1040,6 +1046,24 @@ export class CoordinatorStatusWakes {
       (await this.storage.loadConfig()).global.agentMessaging,
     );
     return settings.coordinatorStatusWakes;
+  }
+
+  /**
+   * A changed workflow: its ended workers' messages first, then its own state.
+   * The first part stays outside this queue, because it delivers mail itself.
+   */
+  private async settleAndObserve(
+    kind: "multi-review" | "build-pipeline" | "graph-run",
+    resourceId: string,
+    nodeId?: string,
+  ): Promise<void> {
+    if (kind !== "graph-run")
+      await this.options
+        .settleRunWorkers?.({ kind, id: resourceId }, nodeId)
+        .catch((error: unknown) => {
+          log.warn("wake.observe-workflow-failed", { error: formatLogError(error) });
+        });
+    await this.observeWorkflow(kind, resourceId, nodeId);
   }
 
   /** Observe one workflow now (on `nodeId`, or this node). Cheap when no coordinator owns it. */
@@ -1163,6 +1187,7 @@ export class CoordinatorStatusWakes {
     await this.followProjectBuilds(state.workspaces, state.workflows).catch((error: unknown) => {
       log.warn("wake.observe-pull-request-failed", { error: formatLogError(error) });
     });
+    this.options.workReadings?.retain(state.workflows);
     // Follows noted while the store was being read may be missing from it.
     const noted = [...this.recentFollows].filter(([, seq]) => seq > since).map(([key]) => key);
     this.followed = new Set([
@@ -1272,6 +1297,12 @@ export class CoordinatorStatusWakes {
       : kind === "build-pipeline"
         ? await this.storage.getBuildPipeline(association.resourceId)
         : await this.storage.getMultiReviewWorkflow(association.resourceId);
+    if (remote)
+      this.options.workReadings?.note(
+        association,
+        read === "unavailable" ? read : read ? { snapshot: read.snapshot } : null,
+        this.timers.now(),
+      );
     // Reconcile creation even with notices disabled or already delivered.
     if (
       read !== "unavailable" &&

@@ -23,7 +23,7 @@
  * Control MCP tool steps that trust the scope their caller names and that no
  * client sends: `launch_coordinator_environment`,
  * `open_coordinator_delegation`, `start_coordinator_build_pipeline`,
- * `start_coordinator_graph_run`,
+ * `start_coordinator_graph_run`, `list_coordinator_open_work`,
  * `send_coordinator_agent_mail` and `ask_coordinator_suborks`. Every other
  * command is `workspace`.
  * `read` is `isNodeReadCommand(name)`.
@@ -50,6 +50,7 @@ import {
   CoordinatorGraphTemplatesSchema,
   CoordinatorLaunchOverridesSnapshotSchema,
   CoordinatorMailResultSchema,
+  CoordinatorOpenWorkSchema,
   CoordinatorPullRequestWatchSchema,
   CoordinatorSnapshotSchema,
   CoordinatorViewOutcomeSchema,
@@ -219,6 +220,25 @@ export const getCoordinatorCheckoutTurnCommand = defineCommand({
     projectId: Schema.String,
   }),
   result: CoordinatorCheckoutTurnSchema,
+  critical: [],
+});
+
+/**
+ * The open work the coordinator's "Waiting on" line counts, record by record,
+ * for `list_workflows` with `openOnly`. Internal: it trusts the coordinator its
+ * caller names.
+ */
+export const listCoordinatorOpenWorkCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "list_coordinator_open_work",
+  since: 1,
+  access: "internal",
+  read: true,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    coordinatorId: Schema.String,
+  }),
+  result: CoordinatorOpenWorkSchema,
   critical: [],
 });
 
@@ -1264,6 +1284,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   listCoordinatorActivityCommand,
   listCoordinatorLaunchOverridesCommand,
   getCoordinatorCheckoutTurnCommand,
+  listCoordinatorOpenWorkCommand,
   createCoordinatorConversationCommand,
   assignCoordinatorConversationAgentCommand,
   selectCoordinatorConversationCommand,

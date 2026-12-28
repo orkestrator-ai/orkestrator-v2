@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1224,
-    "defined": 1224,
+    "commands": 1225,
+    "defined": 1225,
     "untyped": 0,
     "events": 49
   },
@@ -6261,6 +6261,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:3890ddc719a9f6a71cc550b895cb5920c0b52b83f232680d3ba078c49dd44676"
+    },
+    "list_coordinator_open_work": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:c38b990105f33d1777656642732df30c3db8150e97a8e7b8fb7bdd43bd0adee3",
+      "resultDigest": "sha256:6df68ba23fc2344069e91537c9b6d97a952bbfd23f99949a2000e9d36c7d8a33"
     },
     "list_coordinator_worker_commands": {
       "domain": "coordinator",

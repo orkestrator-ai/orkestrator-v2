@@ -74,7 +74,15 @@ import {
   type DelegationOutcome,
 } from "./delegation-decision.js";
 import { AgentMailError } from "@orkestrator/protocol/agent-mail";
+import {
+  type PipelineWorkerReading,
+  pipelineWorkerRun,
+  type PipelineWorkerRun,
+  readLocalPipelineWorker,
+  runNoticeCovers,
+} from "./pipeline-worker-runs.js";
 import type { CoordinatorRemoteAccess } from "./remote.js";
+import { CoordinatorWorkReadings } from "./work-readings.js";
 import {
   CoordinatorPullRequestWatches,
   type CoordinatorPullRequestWatchOptions,
@@ -175,6 +183,8 @@ export class CoordinatorService {
   readonly pullRequestWatches: CoordinatorPullRequestWatches;
   /** Who hears a notice for a repository; see `notice-router.ts`. */
   readonly noticeRouter: CoordinatorNoticeRouter;
+  /** What work on other nodes last said, for the pending-work line. */
+  readonly workReadings = new CoordinatorWorkReadings();
   /** Reads of work on other nodes; absent until the node services exist. */
   private remote: CoordinatorRemoteAccess | null = null;
   /**
@@ -237,6 +247,8 @@ export class CoordinatorService {
       pullRequestMetadata:
         options.pullRequestMetadata ?? ((url) => this.pullRequestWatches.metadata(url)),
       noticeRouter: this.noticeRouter,
+      workReadings: this.workReadings,
+      settleRunWorkers: (run, nodeId) => this.settleRunWorkers(run, nodeId),
       ...(workerActivity ? { workerActivity } : {}),
     });
     this.pullRequestWatches = new CoordinatorPullRequestWatches({
@@ -1241,7 +1253,15 @@ export class CoordinatorService {
   private async closeOnDecision(
     association: CoordinatorWorkflowAssociation,
     decision: Extract<DelegationDecision, { action: "close" }>,
+    worker?: PipelineWorkerReading | null,
   ): Promise<void> {
+    const noticeCovered =
+      worker?.ended !== undefined &&
+      (await runNoticeCovers(
+        { storage: this.storage, router: this.noticeRouter },
+        association,
+        worker,
+      ));
     const closed = await this.storage.coordinators.closeCoordinatorDelegation(
       association.id,
       decision.state,
@@ -1249,10 +1269,14 @@ export class CoordinatorService {
       decision.backgroundWorkTimeoutMs,
       {
         wakeKind: (closing, owner) => closingDelegationWakeKind(this.storage, closing, owner),
+        noticeCovered,
         announce: false,
       },
     );
-    if (closed) this.unannouncedCloses.set(closed.id, closed.projectId);
+    // No wake follows a covered close, so nothing later announces it.
+    if (closed?.delegation?.wokenAt)
+      this.storage.coordinators.announceCoordinatorChange(closed.projectId);
+    else if (closed) this.unannouncedCloses.set(closed.id, closed.projectId);
     this.backgroundWorkSince.delete(association.id);
   }
 
@@ -1337,6 +1361,7 @@ export class CoordinatorService {
         environment === "running" && this.workerActivity
           ? await this.workerActivity(association.resourceId, delegation.workerTabId)
           : "unknown";
+      const worker = await readLocalPipelineWorker(this.storage, delegation.workerTabId);
       const undeliveredRequest =
         (environment === "stopped" || turn === "idle") &&
         (await this.storage.hasUndeliveredCoordinatorRequest(
@@ -1344,12 +1369,40 @@ export class CoordinatorService {
           delegation.workerTabId,
         ));
       const decision = await this.decide(current, {
-        evidence: { source: "sweep", environment, turn },
+        evidence: {
+          source: "sweep",
+          environment,
+          turn,
+          ...(worker?.ended ? { workerEnded: worker.ended } : {}),
+        },
         undeliveredRequest,
         goalRunning: turn === "idle" && !undeliveredRequest && (await this.goalIsDriving(current)),
       });
-      if (decision.action === "close") await this.closeOnDecision(current, decision);
+      if (decision.action === "close") await this.closeOnDecision(current, decision, worker);
     });
+  }
+
+  /**
+   * A build pipeline or Multi Review changed: settle the messages to its
+   * workers that ended before its own notice goes out, so the turn that notice
+   * starts is not told it still waits on them. The sweep covers a missed change.
+   */
+  private async settleRunWorkers(run: PipelineWorkerRun, nodeId?: string): Promise<void> {
+    const open = (await this.storage.coordinators.listOpenCoordinatorDelegations()).filter(
+      (association) => {
+        const worker = pipelineWorkerRun(association.delegation?.workerTabId ?? "");
+        return association.nodeId === nodeId && worker?.kind === run.kind && worker.id === run.id;
+      },
+    );
+    for (const association of open) {
+      await this.reconcileWorkerDelegation(
+        association,
+        currentOpenDelegation(this.storage.coordinators),
+      ).catch((error: unknown) => {
+        this.noteDelegationReconcileFailure(association.id, error);
+      });
+    }
+    if (open.length > 0) await this.deliverDelegationWakes();
   }
 
   /**
@@ -1395,13 +1448,19 @@ export class CoordinatorService {
       });
     if (state === "unavailable" || this.remoteAskedAt.get(association.id) !== requestGeneration)
       return;
+    this.workReadings.noteWorkerName(association.nodeId, association.resourceId, state.name);
     const askedAt = Math.max(Date.parse(delegation.requestedAt) || 0, requestGeneration?.at ?? 0);
     if (state.tab === "working" || state.tab === "waiting") {
       this.remoteSeenWorking.add(association.id);
     }
     const asked = { at: askedAt, seenWorking: this.remoteSeenWorking.has(association.id) };
     const gathered = {
-      evidence: { source: "remote" as const, environment: state.environment, turn: state.tab },
+      evidence: {
+        source: "remote" as const,
+        environment: state.environment,
+        turn: state.tab,
+        ...(state.pipelineWorker?.ended ? { workerEnded: state.pipelineWorker.ended } : {}),
+      },
       undeliveredRequest: state.requestPending === true,
       goalRunning: state.goalRunning === true,
     };
@@ -1442,7 +1501,7 @@ export class CoordinatorService {
         if (decision.action !== "close") return;
         this.remoteSeenWorking.delete(association.id);
         this.remoteAskedAt.delete(association.id);
-        await this.closeOnDecision(current, decision);
+        await this.closeOnDecision(current, decision, state.pipelineWorker);
       },
     );
   }

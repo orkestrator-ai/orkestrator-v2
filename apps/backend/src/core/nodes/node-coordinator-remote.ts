@@ -8,7 +8,10 @@ import {
   type CoordinatorRemoteAccess,
   type CoordinatorWaiting,
   lastAssistantText,
+  type PipelineWorkerReading,
+  pipelineWorkerRun,
   prReadingFrom,
+  readPipelineWorker,
   type RemotePullRequestReading,
   type RemoteWork,
   type RemoteWorkerState,
@@ -78,7 +81,12 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
       environmentId,
     });
     if (environment === "unavailable") return "unavailable";
-    if (!isRecord(environment)) return { environment: "missing", tab: "unknown" };
+    const run = tabId ? pipelineWorkerRun(tabId) : null;
+    const workflow = run ? await this.workflow(nodeId, run.kind, run.id) : "unavailable";
+    const pipelineWorker: PipelineWorkerReading | null =
+      workflow === "unavailable" ? null : readPipelineWorker(tabId, workflow?.snapshot ?? null);
+    const worker = pipelineWorker ? { pipelineWorker } : {};
+    if (!isRecord(environment)) return { environment: "missing", tab: "unknown", ...worker };
     const name = typeof environment.name === "string" ? environment.name : undefined;
     const lifecycle =
       environment.deletionRequestedAt || environment.lifecycleOperation === "deleting"
@@ -91,8 +99,12 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
               ? "creating"
               : "running";
     if (!tabId || (lifecycle !== "running" && lifecycle !== "stopped")) {
-      return { environment: lifecycle, tab: "unknown", ...(name ? { name } : {}) };
+      return { environment: lifecycle, tab: "unknown", ...(name ? { name } : {}), ...worker };
     }
+    // Its run did not answer, or not in a shape this build reads: no news.
+    if (run && !pipelineWorker) return "unavailable";
+    if (pipelineWorker?.ended)
+      return { environment: lifecycle, tab: "idle", ...(name ? { name } : {}), ...worker };
     const pending = await read<{ requestPending?: unknown; backgroundWorkPending?: unknown }>(
       this.deps,
       nodeId,
@@ -104,6 +116,15 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
     if (lifecycle === "stopped") {
       return { environment: lifecycle, tab: "unknown", ...(name ? { name } : {}), requestPending };
     }
+    // The registry lists tabs, and such a worker has none.
+    if (pipelineWorker)
+      return {
+        environment: lifecycle,
+        tab: pipelineWorker.turn,
+        ...(name ? { name } : {}),
+        requestPending,
+        ...worker,
+      };
     const registry = await read<AgentRegistrySnapshot>(this.deps, nodeId, "get_agent_registry", {
       ...(typeof environment.projectId === "string" ? { projectId: environment.projectId } : {}),
       environmentId,

@@ -55,6 +55,7 @@ export { pendingCheckoutUpdate, renderCheckoutUpdate } from "./checkout-update.j
 export {
   agentMessagingEnabled,
   coordinatorDelegationAvailable,
+  listCoordinatorOpenWork,
   readCoordinatorWaitingOn,
 } from "./context-reads.js";
 export {
@@ -139,6 +140,12 @@ export {
   multiReviewStatus,
   waitingBlocker,
 } from "./status-wakes.js";
+export {
+  type PipelineWorkerReading,
+  pipelineWorkerRun,
+  readPipelineWorker,
+} from "./pipeline-worker-runs.js";
+export type { CoordinatorWorkReadings } from "./work-readings.js";
 export { registerCoordinatorSuborkActions } from "./subork-actions.js";
 export { coordinatorCallerTurnOrigin } from "./turn-origin.js";
 export { CoordinatorUsageLimitNotices } from "./usage-limit-notices.js";

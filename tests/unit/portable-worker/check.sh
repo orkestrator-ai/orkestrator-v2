@@ -19,7 +19,9 @@
 # `broken-host` fail: in a wait that comes after one that makes slow progress, in a
 # command that does not say why, and in such a run of ork-worker. The parts
 # `beside`, `beside-stalled` and `beside-broken` start a run beside this script
-# that makes slow progress, hangs, or fails without a word.
+# that makes slow progress, hangs, or fails without a word. The part `endless`
+# prints without end and cannot be brought to stop, as a shell that hangs in its
+# clean-up. The part `inherited` cleans up in a subshell, which must do nothing.
 set -eu
 fixture=$(mktemp -d)
 checks=$PWD/tests/unit/portable-worker
@@ -60,10 +62,22 @@ stop_helpers() {
   done
   return "$stopped"
 }
+# When a signal hits a subshell of bash that was only just started, it runs the EXIT
+# trap of the shell that started it (fixed in bash 5.3 patch 12). It would clean up
+# under a check that still runs, and up to bash 5.3 patch 9 its `wait` can go on
+# without end. So a trap first looks whether this is the process that set it. dash
+# does not have BASHPID, nor this fault: there both sides are empty.
+# shellcheck disable=SC3028 # See above.
+owner=${BASHPID:-}
 # Leave nothing running, also after a failure. Without the fixture's commands
 # the runs still in the background fail, and can start no other helper.
 finish() {
   status=$?
+  # shellcheck disable=SC3028 # As for owner.
+  if [ "${BASHPID:-}" != "$owner" ]; then
+    trap - EXIT
+    exit "$status"
+  fi
   # Nothing cuts this short, neither a second signal nor a lost reader.
   trap '' HUP INT TERM PIPE
   trap - EXIT
@@ -374,6 +388,18 @@ if [ "$part" = slow ]; then
     /bin/sleep 0.1
   done
   echo 'ok - slow'
+  exit 0
+fi
+if [ "$part" = endless ]; then
+  # With nothing left to stop, the watcher leaves the rest to this shell.
+  trap '' HUP INT TERM PIPE
+  rm -rf "$fixture"
+  while :; do echo 'a line that comes again and again, as from a shell that cannot end' || :; done
+fi
+if [ "$part" = inherited ]; then
+  (finish) || :
+  [ -d "$fixture" ] || { echo 'FAILED: a subshell cleaned up'; exit 1; }
+  echo 'ok - a subshell leaves the clean-up to its parent'
   exit 0
 fi
 if [ "$part" = broken ]; then

@@ -105,7 +105,7 @@ with_helper 2.43.0-beta
 must "$command" helper off
 publish release 2 '2.43.1-beta full'
 touch heldexec
-docker exec "$(cid)" worker-helper 0 - late ready - '' >late 2>&1 &
+docker exec "$(cid)" worker-helper 0 - late ready - '' >answer 2>&1 &
 late=$!
 await [ -f execheld ]
 "$command" update >output 2>&1 || abort 'an open question stopped the update'

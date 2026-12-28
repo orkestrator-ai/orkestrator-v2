@@ -99,6 +99,8 @@ beside() {
   run=$1
   shift
   (
+    # shellcheck disable=SC3028 # As for owner in check.sh.
+    run_owner=${BASHPID:-}
     trap run_ended EXIT
     "$@"
   ) >"$fixture/$run" 2>&1 &
@@ -109,6 +111,8 @@ beside() {
 run_ended() {
   status=$?
   trap - EXIT
+  # shellcheck disable=SC3028 # As for owner in check.sh.
+  [ "${BASHPID:-}" = "$run_owner" ] || exit "$status"
   set +e
   PATH=$host_path
   if [ "$status" != 0 ] && ! grep -q '^FAILED: ' "$fixture/$run"; then unexplained "$status"; fi

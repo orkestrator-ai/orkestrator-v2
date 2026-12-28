@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { cleanup, limit, missing, shells, silence, workerChecks } from "./portable-worker/checks";
+import {
+  cleanup,
+  collector,
+  limit,
+  missing,
+  shells,
+  silence,
+  workerChecks,
+} from "./portable-worker/checks";
 import { startCheck } from "./portable-worker/run-check";
 
 const root = path.resolve(import.meta.dir, "../..");
@@ -143,6 +151,41 @@ for (const shell of shells) {
     silence + cleanup,
   );
 }
+
+for (const shell of shells) {
+  test.skipIf(missing(shell))(
+    `a check under ${shell[0]} that prints without end and does not stop is killed, and says so`,
+    async () => {
+      const checkWorker = workerChecks({ most: 3_000, grace: 1_000 });
+      const error: unknown = await checkWorker("endless", ...shell).catch(
+        (reason: unknown) => reason,
+      );
+      expect(String(error)).toContain("(it did not end when it was stopped, and was killed)");
+      expect(String(error).length).toBeLessThan(5_000_000);
+    },
+    silence + cleanup,
+  );
+}
+
+test("of an output without end, the start and the end are kept", () => {
+  const short = collector(10);
+  for (const text of ["12345", "67890abc", "defghij"]) short.add(text);
+  expect(short.text()).toBe("1234567890abcdefghij");
+  const long = collector(10);
+  long.add("the start, ");
+  for (let n = 0; n < 1_000; n += 1) long.add("and more, ");
+  long.add("the end");
+  expect(long.text()).toMatch(/^the start,\n\.\.\. \d+ characters left out\n.*the end$/);
+  expect(long.text().length).toBeLessThan(80);
+});
+
+// Only bash runs the EXIT trap of its parent in a subshell that a signal hits early.
+const bash = shells[1];
+test.skipIf(missing(bash))(
+  "a subshell under bash that runs the EXIT trap of check.sh leaves everything as it is",
+  () => workerChecks()("inherited", ...bash),
+  limit + cleanup,
+);
 
 /** Runs `use` on a check that is stopped by `stop`, by a time limit, and also when `use` fails. */
 async function withCheck(

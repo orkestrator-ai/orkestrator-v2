@@ -93,4 +93,6 @@ test.skipIf(!shellcheck && !process.env.CI)(
     const findings = await Promise.all([launcher, ...files.map((file) => check(["-x", file]))]);
     expect(findings.join("")).toBe("");
   },
+  // It takes 11 seconds of CPU time, which on a busy core is more than a minute.
+  limit + cleanup,
 );

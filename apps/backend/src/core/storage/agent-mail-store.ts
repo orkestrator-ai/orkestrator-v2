@@ -448,7 +448,7 @@ export class AgentMailStore {
   }
 
   /** Mail was refused for lack of room. Announced once, not per message. */
-  noteRefusedForRoom(): void {
+  private noteRefusedForRoom(): void {
     if (this.refusedSince !== null) return;
     this.refusedSince = new Date().toISOString();
     log.warn("store.full");
@@ -470,6 +470,16 @@ export class AgentMailStore {
 
   enqueue<T>(operation: () => Promise<T>): Promise<T> {
     return this.context.serialize(this.files.agentMailFile(), "agent mail storage", operation);
+  }
+
+  /** {@link enqueue} for sending a message, where a full store means mail was refused. */
+  async enqueueSend<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      return await this.enqueue(operation);
+    } catch (error) {
+      if (error instanceof AgentMailError && error.code === "store-full") this.noteRefusedForRoom();
+      throw error;
+    }
   }
 
   /**
@@ -776,21 +786,15 @@ export class AgentMailStore {
       this.noteRefusedForRoom();
       throw error;
     }
-    // Measured on the serialized rows the write produces anyway, rather
-    // than by serializing the whole store a second time.
-    const write = () =>
-      this.context.saveSensitiveJson(this.files.agentMailFile(), store, {
-        maxBytes: AGENT_MAIL_MAX_STORE_BYTES,
-      });
     let shortened = new Map<string, string>();
     try {
-      await write();
+      await this.writeWhole(store);
     } catch (error) {
       if (!(error instanceof StoreTooLargeError)) throw error;
       const room = makeRoomForBytes(store, error.bytes, Date.now());
       if (room.freed <= 0) throw storeFullError();
       try {
-        await write();
+        await this.writeWhole(store);
       } catch (again) {
         if (!(again instanceof StoreTooLargeError)) throw again;
         throw storeFullError();
@@ -804,6 +808,18 @@ export class AgentMailStore {
       this.context.changes.announce("agent-mail", mailboxId, projectId);
     }
     this.context.changes.announceAgentMailSummary(shortened.values());
+  }
+
+  /**
+   * One attempt at {@link save}'s write, under its caller's lease. A method
+   * rather than a closure in `save`, so the writer guard can follow it to the
+   * lease. Measured on the serialized rows the write produces anyway, rather
+   * than by serializing the whole store a second time.
+   */
+  private async writeWhole(store: PersistedAgentMailStore): Promise<void> {
+    await this.context.saveSensitiveJson(this.files.agentMailFile(), store, {
+      maxBytes: AGENT_MAIL_MAX_STORE_BYTES,
+    });
   }
 
   /**

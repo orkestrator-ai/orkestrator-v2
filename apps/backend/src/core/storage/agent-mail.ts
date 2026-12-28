@@ -725,7 +725,7 @@ export class AgentMailRepository {
     ]);
     const recipientEnvironment = await this.repos.projects.getEnvironment(input.toEnvironmentId);
 
-    const admission = this.store.enqueue(async () => {
+    const placed = await this.store.enqueueSend(async () => {
       const store = await this.store.load();
       if (options.isStillWanted && !options.isStillWanted())
         throw new Error("Mail delivery cancelled");
@@ -1197,11 +1197,6 @@ export class AgentMailRepository {
       this.context.changes.announceAgentMailSummary([recipient.projectId]);
       if (room.removed > 0) log.info("store.records-removed", { records: room.removed });
       return message;
-    });
-    const placed = await admission.catch((error: unknown) => {
-      if (error instanceof AgentMailError && error.code === "store-full")
-        this.store.noteRefusedForRoom();
-      throw error;
     });
     await this.store.checkRoomAgain();
     await this.repos.agentMailBudgets.noticeCoordinatorBudgetHold(placed);

@@ -81,44 +81,55 @@ for lack of CPU. Its fix is in the base of this run.
   | 61 s before the request after an update | failed: `backoff: ... Try again in 3 min` | passed |
   | 3 s before the host's lock is removed | 3 of 3 failed: `waited for: reported one ready` | 3 of 3 passed |
 
-  The limit of `answer_prompt` was not reproduced.
-- **Stress:** Linux arm64, 18 cores, `sh` is dash. All 30 cases under dash of the
-  five files, each file on a core of its own with busy loops:
+- **Reproduced again, with repeats:** the two delays of the recorded failure (0.05 s
+  and 0.1 s) in copies of the scripts under dash. At `536a1a2e9`, 4 of 10 runs of
+  `helper-recovery` failed with `waited for: reported one succeeded`. At
+  `ab37e9987`, 12 of 12 passed.
+- **Stress:** commit `ab37e9987`, on Linux arm64 with 18 cores, where `sh` is dash.
+  Each run was pinned to a core of its own together with its busy loops, at most
+  five runs at a time (load average 50 to 93):
   `bun scripts/test-under-contention.ts --core <n> --burners <k> -- bun test
-  ./tests/unit/portable-worker<...>.integration.test.ts --parallel=1 -t "under dash"`
+  ./tests/unit/portable-worker<...>.integration.test.ts --parallel=1 -t "under <shell>"`
   (without `-t` for `portable-worker.integration.test.ts`, whose cases use `sh`).
-  Six and fourteen busy loops ran at the same time, on ten cores, beside other
-  work on the host (load average up to 121). No case failed or was stopped.
-  `helper-recovery` alone then passed 21 of 21 with six busy loops, in 15 to
-  17 s.
+  Every combination ran twice, and `helper-recovery` under dash with 14 busy loops
+  ten more times, in 30.6 to 33.9 s. No case failed, was skipped or was stopped by a
+  limit. The longest time of each check; the limit is 150 s:
 
-  | Case under dash | Quiet | 6 busy loops | 14 busy loops |
-  | --- | --- | --- | --- |
-  | `helper-recovery` | 2.9 s | 33.2 s | 50.3 s |
-  | `helper` | 3.1 s | 25.4 s | 46.4 s |
-  | `helper-requests` | 7.1 s | 20.2 s | 29.8 s |
-  | `helper-failures` | 3.4 s | 18.6 s | 27.0 s |
-  | `helper-releases` | 4.5 s | 50.3 s | 57.0 s |
-  | `helper-interruptions-before-restart` | 7.3 s | 60.1 s | 95.4 s |
-  | `helper-interruptions-before-host` | 5.7 s | 52.6 s | 79.7 s |
-  | `helper-interruptions-after-restart` | 3.4 s | 36.5 s | 42.3 s |
-  | `helper-interruptions-after-host` | 3.3 s | 22.4 s | 39.0 s |
-  | `interruptions-before-updates` | 5.6 s | 63.9 s | 102.7 s |
-  | `interruptions-before-rest` | 2.8 s | 32.1 s | 55.7 s |
-  | `interruptions-after-updates` | 3.1 s | 33.9 s | 44.1 s |
-  | `interruptions-after-rest` | 1.7 s | 22.6 s | 25.9 s |
-  | `setup` | 2.8 s | 19.4 s | 41.3 s |
-  | `setup-relaxed` | 2.4 s | 23.4 s | 37.8 s |
-  | `setup-options` | 2.1 s | 16.4 s | 21.1 s |
-  | `updates` | 3.2 s | 27.9 s | 46.4 s |
-  | `update-channels` | 2.5 s | 27.1 s | 39.0 s |
-  | `rollbacks` | 1.6 s | 27.2 s | 30.3 s |
-  | `failures` | 1.1 s | 15.6 s | 19.8 s |
-  | the ten of `portable-worker-stopping`, longest | 11.5 s | 15.2 s | 16.0 s |
+  | Check | dash, 6 loops | dash, 14 loops | bash, 6 loops | bash, 14 loops |
+  | --- | --- | --- | --- | --- |
+  | `helper-recovery` | 15.6 s | 33.1 s | 25.9 s | 52.1 s |
+  | `helper` | 11.3 s | 24.4 s | 20.4 s | 46.0 s |
+  | `helper-requests` | 11.7 s | 19.3 s | 15.7 s | 26.2 s |
+  | `helper-failures` | 9.4 s | 18.7 s | 16.0 s | 27.3 s |
+  | `helper-releases` | 25.1 s | 56.7 s | 42.9 s | 83.2 s |
+  | `helper-interruptions-before-restart` | 32.7 s | 65.4 s | 48.3 s | 92.9 s |
+  | `helper-interruptions-before-host` | 31.6 s | 60.0 s | 48.9 s | 93.9 s |
+  | `helper-interruptions-after-restart` | 22.1 s | 41.0 s | 32.4 s | 60.4 s |
+  | `helper-interruptions-after-host` | 20.1 s | 37.2 s | 31.3 s | 59.9 s |
+  | `interruptions-before-updates` | 30.5 s | 59.1 s | 54.6 s | 113.9 s |
+  | `interruptions-before-rest` | 19.1 s | 37.5 s | 36.3 s | 71.6 s |
+  | `interruptions-after-updates` | 19.6 s | 42.3 s | 40.9 s | 79.4 s |
+  | `interruptions-after-rest` | 11.9 s | 26.8 s | 25.6 s | 46.5 s |
+  | `setup` | 9.9 s | 29.1 s | — | — |
+  | `setup-relaxed` | 9.7 s | 21.4 s | — | — |
+  | `setup-options` | 7.6 s | 16.1 s | — | — |
+  | `updates` | 14.2 s | 29.5 s | — | — |
+  | `update-channels` | 19.4 s | 38.9 s | — | — |
+  | `rollbacks` | 14.4 s | 30.3 s | — | — |
+  | `failures` | 10.4 s | 20.0 s | — | — |
+  | the checks of `portable-worker-stopping` | 21.0 s | 22.4 s | 21.2 s | 23.1 s |
 
-  These times are from before the review of this change, which added the lines
-  about progress and the names in a failure, and lengthened the slow progress in
-  the checks of `portable-worker-stopping` from 4 to 16 seconds.
-  The cases under bash passed on a quiet host and were not run under load.
-  ShellCheck is not installed on that host, so its case was skipped. Not run on
-  macOS.
+  The longest silence of a check that runs to its end was 14.9 s, of `helper` under
+  bash. The limit is 60 s. `interruptions-before-updates` under bash is the one
+  closest to a limit: with 14 busy loops it took 109 to 129 s in the runs at this
+  commit and the three before it, of 150 s.
+- **The terminal of `answer_prompt`:** its 45 s do not follow progress, and were left
+  so. The longest of the 25 commands that it waits for took 0.1 s on a quiet host,
+  0.6 s with six busy loops and 1.4 s with 14, in two runs each at `cc4621336`. A
+  check as slow as the 45 s need would long have reached its own 150 s. With the
+  bound at 0 s and each command 3 s longer, `setup`, `setup-relaxed` and `updates`
+  still passed on Linux. Not measured on macOS, whose `script` handles the end of its
+  input in another way.
+- **ShellCheck under load:** its case had the default limit of 60 s. It takes 11 s of
+  CPU time, 45 s with six busy loops and 87 to 91 s with 14, and was stopped at 60 s
+  in 5 of 5 runs with 14. It now has the 180 s of the other cases in its file.

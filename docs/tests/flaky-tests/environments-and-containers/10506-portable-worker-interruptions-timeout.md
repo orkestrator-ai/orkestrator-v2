@@ -165,4 +165,5 @@ file was stopped at five minutes, without a verdict.
 It was not stopped by a limit: a race in the fake engine made an update fail. That
 is [10601](10601-portable-worker-exec-outlives-worker.md). It also changed `await`,
 which now waits for 45 s without progress instead of 45 s in all, and records
-the dash cases under load, which the runs above could not cover.
+the cases under dash and bash under load, at the commit with all of these fixes.
+The 60 s of silence and the 150 s for a check still hold there.

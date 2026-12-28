@@ -37,7 +37,7 @@ mkdir blind
 # No process can have this ID.
 printf '#!/bin/sh\necho 99999999 S 1\n' >blind/ps
 chmod +x blind/ps
-if PATH="$HOME/blind:$PATH" stop-group 99999999 >output 2>&1; then abort 'a surviving group passed as stopped'; fi
+if STOP_TRIES=2 PATH="$HOME/blind:$PATH" stop-group 99999999 >output 2>&1; then abort 'a surviving group passed as stopped'; fi
 has output 'FAILED: process group 99999999 could not be stopped'
 rm -r blind
 echo 'ok - a killed helper stops with everything it started'
@@ -158,138 +158,6 @@ await reported two failed
 lacks calls 'pull '
 lacks calls 'stop '
 echo 'ok - one request updates container, backend, command and helper, and keeps access'
-
-# Only the ID and one bit come from the worker. Its channel decides the rest.
-with_helper 2.43.0-beta
-publish release 3 '2.44.0-alpha full'
-publish latest 2 '2.43.1 full'
-echo stable >channel
-# shellcheck disable=SC2016 # The substitution must stay literal.
-for bad in 'update=x restart=no version=9' 'update=x' 'update=x restart=maybe' 'update=../x restart=no' \
-  "update=x restart=no; touch $HOME/owned" 'pull evil' "$(printf 'update=x restart=no\nupdate=y restart=no')" \
-  "update=$(printf '%0150d' 1) restart=no" "$(printf '%0300d' 0)update=x restart=no" \
-  'update= restart=no' 'update=$(id) restart=no' ' update=x restart=no'; do
-  printf '%s\n' "$bad" | put_request
-  asleep
-  lacks calls 'pull '
-done
-if [ -e owned ] || [ -e "$config/helper-request" ]; then abort 'a malformed request had an effect'; fi
-ask real no
-await reported real ready
-[ "$(sed -n 3p runtime/helper/status)" = 2.43.1 ] || abort 'another release than the channel offers'
-lacks calls 'worker:release'
-lacks calls 'stop '
-# Rapid requests: the next one waits, and only the last is served.
-: >calls
-for n in 1 2 3 4 5 6; do ask "rapid$n" no; asleep; done
-lacks calls 'pull '
-set_clock 60
-await reported rapid6 ready
-[ "$(grep -c '^pull ' calls)" = 1 ] || abort 'rapid requests were all served'
-ask rapid6 yes
-await reported rapid6 succeeded
-await one_helper 2
-# The worker may not restart itself in a loop. The wait doubles.
-: >calls
-set_clock 120
-ask again no
-await reported again failed
-case $(reason) in *'Try again in 4 min, or run ork-worker update'*) ;; *) abort "backoff: $(reason)" ;; esac
-lacks calls 'pull '
-lacks calls 'stop '
-# A valid line that is padded to the size limit and goes on after it. The
-# worker's side cuts it there, so only its real size tells them apart.
-with_helper 2.43.0-beta
-publish release 2 '2.43.1-beta full'
-ask pad no
-await reported pad ready
-: >calls
-line='update=pad restart=yes'
-{ echo "$line"; head -c $((199 - ${#line})) /dev/zero | tr '\0' '\n'; echo version=9; } | put_request
-asleep
-lacks calls 'stop '
-reported pad ready || abort 'a padded request was served'
-on_release 1 2.43.0-beta
-echo 'ok - malformed, oversized, repeated and rapid requests run nothing but the standard update'
-
-with_helper 2.43.0-beta
-ask one no
-await reported one current
-printf '%064d\n' 2 >candidatefail
-publish release 2 '2.43.1-beta full'
-set_clock 60
-ask two no
-await reported two failed
-case $(reason) in *'failed the standard sandbox check (timeout). Keeping your current worker.') ;; *) abort "reason: $(reason)" ;; esac
-lacks calls 'stop '
-rm candidatefail
-echo 2.43.1-beta >backendfail
-set_clock 120
-ask three no
-await reported three ready
-ask three yes
-await reported three failed
-case $(reason) in *'backend did not become ready. Restored the previous worker.') ;; *) abort "reason: $(reason)" ;; esac
-on_release 1 2.43.0-beta
-kept_access
-await one_helper 1
-settled
-rm backendfail
-# Withdrawn before the restart: canceled in Settings, or stopped on the host.
-set_clock 9999
-ask four no
-await reported four ready
-rm runtime/helper/request
-asleep
-on_release 1 2.43.0-beta
-"$command" stop >output 2>&1
-set_clock 99999
-asleep
-has c.ork-worker exited
-echo 'ok - a failed update reports the reason after the previous worker is back, and a withdrawn one does nothing'
-
-# The lock means the same on both sides.
-with_helper 2.43.0-beta
-publish release 2 '2.43.1-beta full'
-ln -s "$$.host" "$config/lock"
-ask one no
-asleep
-[ "$(readlink "$config/lock")" = "$$.host" ] || abort 'the helper broke the lock of the host'
-lacks calls 'pull '
-rm "$config/lock"
-await reported one ready
-# Its step is over once it asks the worker at length again. Until then it
-# rightly clears a lock in its own name.
-: >calls
-await grep -qF 'worker-helper 20 ' calls
-ln -s "helper.$(helper_id).x" "$config/lock"
-if "$command" update >output 2>&1; then abort 'the host ignored the lock of the helper'; fi
-has output 'The update helper is working on this worker.'
-has output 'Another ork-worker run is in progress'
-touch offline
-if "$command" update >output 2>&1; then abort 'the host judged a lock without Docker'; fi
-has output 'Cannot reach Docker'
-rm offline
-[ "$(readlink "$config/lock")" = "helper.$(helper_id).x" ] || abort 'the host broke the lock of the helper'
-# A dead holder is not waited for: the container stopped, or it is gone.
-rm "$config/lock"
-ln -s helper.dead0.x "$config/lock"
-"$command" update >output 2>&1
-await one_helper 2
-settled
-on_release 2 2.43.1-beta
-[ ! -e "$config"/break-helper.dead0.x ] || abort 'a claim on a dead lock was left'
-echo 'ok - neither side takes the active lock of the other, and both clear a dead one'
-
-# Two host runs that find the same dead lock: one proceeds at a time.
-: >calls
-ln -s 99999999 "$config/lock"
-both=
-for n in 1 2 3 4; do ("$command" >"output.$n" 2>&1 || :) & both="$both $!"; done
-for each in $both; do wait "$each"; done
-settled
-rm -f output.?
-echo 'ok - simultaneous runs recover one dead lock'
 
 # shellcheck disable=SC2034 # Read by safe in check.sh.
 names_socket=

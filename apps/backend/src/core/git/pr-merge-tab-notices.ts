@@ -44,6 +44,7 @@ const SKIP_TAB: ReadonlySet<AgentMailRefusalCode> = new Set([
   // Already sent: the same request id with the same content, or a record
   // retention has since pruned.
   "idempotency-conflict",
+  "already-delivered",
   "message-not-found",
 ]);
 

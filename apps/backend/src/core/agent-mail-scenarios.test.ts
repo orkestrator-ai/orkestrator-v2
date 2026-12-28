@@ -445,6 +445,7 @@ describe("agent mail between many actors", () => {
   test("a routine automatic switch notice does not need attention in an unused main", async () => {
     const unused = await MailWorld.create({ unassignedMain: true });
     try {
+      await unused.mainTookTurn();
       await mailAutoSwitchNotice(
         unused.storage,
         {
@@ -487,6 +488,7 @@ describe("agent mail between many actors", () => {
   test("a switch notice filed before the main had an agent still never wakes it", async () => {
     const unused = await MailWorld.create({ unassignedMain: true });
     try {
+      await unused.mainTookTurn();
       await mailAutoSwitchNotice(
         unused.storage,
         {

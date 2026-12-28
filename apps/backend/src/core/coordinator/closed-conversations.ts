@@ -1,6 +1,7 @@
 import {
   coordinatorMainConversation,
   coordinatorRuntimeId,
+  isLiveCoordinatorWork,
   type CoordinatorConversation,
   type CoordinatorWorkflowAssociation,
   type CoordinatorWorkspace,
@@ -25,22 +26,6 @@ type Storage = Pick<
   StorageService,
   "coordinators" | "synchronizeAgentMailboxes" | "moveClosedCoordinatorMail"
 >;
-
-/**
- * Work the main coordinator should own but a different conversation still
- * holds: delegations not yet woken, and workflows not yet reported. Finished
- * history is left where it is, because adopting re-arms its notification.
- */
-function liveWork(association: CoordinatorWorkflowAssociation): boolean {
-  if (association.pending) return false;
-  if (association.kind === "environment") {
-    return Boolean(
-      association.delegation &&
-      (association.delegation.state === "running" || !association.delegation.wokenAt),
-    );
-  }
-  return !association.terminalNotifiedAt;
-}
 
 /**
  * One coordinator's half of the sweep's repair, for a write that needs it
@@ -148,7 +133,7 @@ async function adoptLiveWork(
     if (
       association.coordinatorId !== workspace.id ||
       association.conversationId === main.id ||
-      !liveWork(association) ||
+      !isLiveCoordinatorWork(association) ||
       (closedOnly &&
         workspace.conversations.some(
           (item) =>

@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { AgentMailError } from "@orkestrator/protocol/agent-mail";
 import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import type { BackendId } from "@orkestrator/protocol/federation";
@@ -124,6 +125,38 @@ test("a question whose tracking write failed opens on replay, even after newer p
   await homeCall("answer_home_project_question", { questionId, body: "CSV" });
   await ask();
   expect(await tasks()).toMatchObject([{ status: "progress", questionIds: [] }]);
+});
+
+test("a leaf's report is remembered for as long as its outbox may offer it again", async () => {
+  const world = await setup();
+  await asked(world, true);
+  expect(await world.command.storage.outboxRecordNodeIds()).toEqual(["bk_leaf"]);
+});
+
+test("a question offered again after its message is gone still opens, and is not sent twice", async () => {
+  const { command, send, report, tasks, origin } = await setup();
+  const main = await command.main();
+  const work = await send(localKey, "Add import");
+  await command.finishTurn(main);
+  const tracking = spyOn(command.storage.coordinators, "recordHomeWork").mockImplementationOnce(
+    async () => {
+      throw new Error("disk full");
+    },
+  );
+  const ask = () => report(command, work.messageId, "question", "Which format?", "formats");
+  await expect(Promise.resolve(ask())).rejects.toThrow("disk full");
+  tracking.mockRestore();
+  const replay = spyOn(command.storage, "replayAgentMail").mockRejectedValue(
+    new AgentMailError("already-delivered", "No longer kept", "gone"),
+  );
+  try {
+    await ask();
+  } finally {
+    replay.mockRestore();
+  }
+  expect(await tasks()).toMatchObject([{ status: "question", questionIds: ["gone"] }]);
+  await command.deliver();
+  expect(command.received(origin)).toEqual(["Which format?"]);
 });
 
 test("the open-question cap refuses before anything reaches Orkestrator", async () => {

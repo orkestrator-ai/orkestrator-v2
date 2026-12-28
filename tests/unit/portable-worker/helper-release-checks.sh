@@ -114,17 +114,16 @@ for last in broken working; do
   ask one no
   await reported one ready
   touch commandfail
+  # The helper goes on to replace itself once it has reported. On a busy machine
+  # its successor could have removed it before it is stopped here.
+  touch "badhelper.$(printf '%064d' 2)"
   serving=$(helper_id)
   ask one yes
   await reported one failed
   docker crash "$serving"
   docker stop "$serving"
   # As it was left between the commit and the refresh.
-  if [ -f c.ork-worker-helper-next ]; then
-    read -r value _ <c.ork-worker-helper-next
-    docker rm -f "$value"
-  fi
-  rm -f "$config/lock"
+  rm -f badhelper.* "$config/lock"
   [ -s "$config/refresh" ] || abort 'the command refresh is not owed'
   echo "one finishing 2.43.1-beta $(image 2) " >"$config/helper-request"
   if [ "$last" = working ]; then rm commandfail; fi

@@ -17,6 +17,7 @@ helper_killed() {
   PATH=$host_path cp -R "$HOME" "$HOME.start"
   forward=0 back=0
   while :; do
+    round
     PATH=$host_path find "$HOME" -mindepth 1 -delete
     PATH=$host_path cp -R "$HOME.start/." "$HOME"
     serving=$(helper_id)
@@ -74,6 +75,7 @@ await unlocked
 stop_here
 start=$HOME
 running=
+count_rounds
 # Each run mostly waits, so every one takes a third of the calls.
 shards=3
 # Many helpers run side by side here. Polling less leaves them the processors.
@@ -91,5 +93,6 @@ done
 for run in $running; do
   wait "${run%%:*}" || { cat "$fixture/${run#*:}"; exit 1; }
 done
+stop_counting
 unset HELPER_PAUSE
 echo 'ok - a helper killed around any Docker call of its update leaves one worker and one helper'

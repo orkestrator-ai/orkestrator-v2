@@ -13,29 +13,13 @@ import {
   type PersistedAgentMailStore,
   type PersistedMailbox,
 } from "./agent-mail-store.js";
+import { budgetSenderOf, mailPairKey } from "./agent-mail-pairs.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("agent-mail");
 
 /** Pairs whose epoch the store keeps (`pairEpochs`); the oldest are dropped. */
 const MAX_PAIR_EPOCHS = 2_000;
-
-function pairEpochKey(firstId: string, secondId: string): string {
-  return firstId < secondId ? `${firstId}\n${secondId}` : `${secondId}\n${firstId}`;
-}
-
-/**
- * Who a routed message is budgeted as: the sending tab's mailbox, or for a
- * workflow status notice its resource's stand-in (`statusBudgetKey`).
- */
-function budgetSenderOf(message: AgentMailMessage): string | null {
-  if (message.from.kind === "tab" || message.from.kind === "coordinator") {
-    return agentMailboxId(message.from.environmentId, message.from.tabId);
-  }
-  if (message.statusBudgetKey) return message.statusBudgetKey;
-  if (message.from.kind === "node") return nodeMailSenderKey(message.from);
-  return null;
-}
 
 function sameMailboxPair(
   message: AgentMailMessage,
@@ -60,7 +44,7 @@ export function pairBudgetEpoch(
   return Math.max(
     store.mailboxes[firstMailboxId]?.budgetResetSequence ?? 0,
     store.mailboxes[secondMailboxId]?.budgetResetSequence ?? 0,
-    store.pairEpochs?.[pairEpochKey(firstMailboxId, secondMailboxId)] ?? 0,
+    store.pairEpochs?.[mailPairKey(firstMailboxId, secondMailboxId)] ?? 0,
     ...[firstMailboxId, secondMailboxId].flatMap((id) =>
       (store.mailboxes[id]?.messages ?? [])
         .filter((message) => sameMailboxPair(message, firstMailboxId, secondMailboxId))
@@ -254,7 +238,7 @@ export class AgentMailBudgets {
   ): Promise<void> {
     await this.store.enqueue(async () => {
       const store = await this.store.load();
-      const key = pairEpochKey(
+      const key = mailPairKey(
         agentMailboxId(coordinator.environmentId, coordinator.tabId),
         nodeMailSenderKey(worker),
       );

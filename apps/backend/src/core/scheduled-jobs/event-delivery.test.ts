@@ -259,6 +259,7 @@ describe("repeating an attempt", () => {
     for (const [code, ok] of [
       ["request-conflict", true],
       ["idempotency-conflict", true],
+      ["already-delivered", true],
       ["conflict", false],
       ["revision-conflict", false],
     ] as const) {

@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Sourced by check.sh, which owns the fixture, after update-helpers.sh.
-# shellcheck disable=SC2154 # command, config, phases and host_path are its own.
+# shellcheck disable=SC2154 # command, config, phases, scenarios and host_path are its own.
 
 # Kill ork-worker around every single Docker call, then run it once more.
 interrupted() {
@@ -15,6 +15,7 @@ interrupted() {
   forward=0 back=0
   while :; do
     at=$((at + 1))
+    round
     PATH=$host_path find "$HOME" -mindepth 1 -delete
     PATH=$host_path cp -R "$HOME.start/." "$HOME"
     kill_at "$at" "$when"
@@ -71,7 +72,7 @@ interrupted() {
   [ "$forward$back" = 11 ] || abort "$scenario never both finished and rolled back"
 }
 start=$HOME
-for scenario in full relaxed backend limits reset; do
+for scenario in $scenarios; do
   installed 2.43.0-beta
   publish release 1 '2.43.0-beta full'
   # Each image has its own command and seccomp policy.
@@ -91,7 +92,8 @@ for scenario in full relaxed backend limits reset; do
   for when in $phases; do PATH=$host_path cp -R "$start" "$start-$scenario-$when"; done
 done
 running=
-for scenario in full relaxed backend limits reset; do
+count_rounds
+for scenario in $scenarios; do
   for when in $phases; do
     (interrupted "$scenario" "$when") >"$fixture/$scenario-$when" 2>&1 &
     running="$running $!:$scenario-$when"
@@ -100,4 +102,5 @@ done
 for run in $running; do
   wait "${run%%:*}" || { cat "$fixture/${run#*:}"; exit 1; }
 done
+stop_counting
 echo 'ok - an update, limits change or reset killed around any Docker call recovers to one worker'

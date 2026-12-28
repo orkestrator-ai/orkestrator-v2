@@ -17,6 +17,8 @@ import { appCommandScope } from "@/lib/node-scope-slots";
 export interface AgentMailState {
   revision: number;
   summary: Map<string, AgentMailSummaryEntry>;
+  /** Since when this node's agent mail has had no room for any message, while it has none. */
+  storeFullSince: string | null;
   mailboxes: Map<string, AgentMailMailboxSnapshot>;
   bodies: Map<string, AgentMailMessage>;
   setSummary: (snapshot: AgentMailSummarySnapshot) => void;
@@ -94,6 +96,7 @@ export const agentMailStore = defineScopedStore<AgentMailState>(
     return {
       revision: 0,
       summary: new Map(),
+      storeFullSince: null,
       mailboxes: new Map(),
       bodies: new Map(),
       setSummary: (snapshot) =>
@@ -107,7 +110,13 @@ export const agentMailStore = defineScopedStore<AgentMailState>(
             mailboxes.delete(mailboxId);
             for (const message of mailbox.messages) bodies.delete(message.id);
           }
-          return { revision: snapshot.revision, summary, mailboxes, bodies };
+          return {
+            revision: snapshot.revision,
+            summary,
+            storeFullSince: snapshot.storeFullSince ?? null,
+            mailboxes,
+            bodies,
+          };
         }),
       setMailbox: (snapshot) => set((state) => adoptMailbox(state, snapshot)),
       setMailboxes: (snapshots) =>
@@ -134,7 +143,13 @@ export const agentMailStore = defineScopedStore<AgentMailState>(
         requestedMailboxes.clear();
         pendingMailboxes.clear();
         mailboxGeneration += 1;
-        set({ revision: 0, summary: new Map(), mailboxes: new Map(), bodies: new Map() });
+        set({
+          revision: 0,
+          summary: new Map(),
+          storeFullSince: null,
+          mailboxes: new Map(),
+          bodies: new Map(),
+        });
       },
       refreshSummary: async () => {
         const generation = mailboxGeneration;

@@ -108,11 +108,13 @@ export {
 } from "./providers.js";
 export type {
   CoordinatorRemoteAccess,
+  MailCollection,
   RemotePullRequestReading,
   RemoteWork,
   RemoteWorkerState,
   RemoteWorkflowRecord,
 } from "./remote.js";
+export { keepRefusedReport, refusedReportIsKept } from "./refused-reports.js";
 export { coordinatorRepairJob } from "./repair-job.js";
 export { CoordinatorRequestFlights } from "./request-flights.js";
 export { coordinatorLocation, orkestratorHomeRules } from "./location.js";
@@ -150,6 +152,7 @@ export { registerCoordinatorSuborkActions } from "./subork-actions.js";
 export { coordinatorCallerTurnOrigin } from "./turn-origin.js";
 export { CoordinatorUsageLimitNotices } from "./usage-limit-notices.js";
 export { CoordinatorViewRevisions } from "./view-revisions.js";
+export { asRequestedDeletion } from "./worker-outcomes.js";
 export { WORKER_CHANGES_LIMITS, WORKER_DIFF_SCOPES } from "./worker-changes-limits.js";
 export {
   COORDINATOR_WORKFLOW_CLEANUP_BATCH,

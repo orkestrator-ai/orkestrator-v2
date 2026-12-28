@@ -1,9 +1,10 @@
 # Portable worker interruptions check exceeds its 60 s budget under load
 
 - **ID:** 10506
-- **Status:** open
+- **Status:** resolved
 - **Test:** `ork-worker works against a fake engine: interruptions`
-- **File:** `tests/unit/portable-worker.integration.test.ts`
+- **File:** `tests/unit/portable-worker.integration.test.ts`, since 2026-12-28 also
+  its neighbours `tests/unit/portable-worker-*.integration.test.ts`
 
 ## Observation (2026-12-22)
 
@@ -88,3 +89,72 @@ Load, not a hang. The part runs ten scenarios at once, each killing and
 rerunning the launcher around every Docker call, and used about 117 CPU-seconds
 of shell processes in 32 s. Half the budget is gone on a free host, so a busy
 one can exceed it. Not reproduced under controlled load yet.
+
+## Recurrence (December 2026, nightly full run)
+
+Reported in the ticket for the fix below, without a base commit: the nightly full
+run failed on two of three nights because of this file. In the latest one
+`setup`, `updates`, `failures` and `interruptions-before` under dash and bash
+were stopped at 60 s, at a load average of 9 to 47. Alone, the file passed 38 of
+38 in 477 s, and those five cases took 17 to 36 s. The runner's own rerun of the
+file was stopped at five minutes, without a verdict.
+
+## Resolution (2026-12-28)
+
+- **Root cause:** starved, not hung. Nearly all of the time is CPU spent
+  starting short processes: 5,000 to 6,300 for each of `setup`, `updates` and
+  `failures`, about 23,000 for `interruptions-before`. A fixed 60 s limit from
+  the start therefore measured the host. The rerun could not finish in five
+  minutes because one file held all of the parts, one after the other.
+  Two waits added to that: util-linux `script` waited two seconds for input that
+  nothing read, three times in one run of `setup`, and one check of `helper` waited
+  out all of the 100 tries of `stop-group`.
+- **Fix:** in `tests/unit/portable-worker/` and the test files only.
+  - `setup`, `updates`, `failures`, `helper` and both halves of `interruptions`
+    are split into parts that start from a fixture of their own, in five test
+    files that can run side by side and are rerun one by one.
+  - The fixture's `docker` and the polling for the helper read their files
+    without a process for each, and both waits are gone.
+  - A check is stopped once it has been silent for 60 s, not 60 s after its
+    start (`runCheck` in `checks.ts`). Every step and round prints a line. The
+    cap for one check, whatever it prints, is now 150 s. That is a raised limit,
+    and the measurements below are why. Once a check was stopped, the others of
+    its file get only what is left of 265 s, so that a rerun ends with a verdict
+    before its 300 s, unless healthy checks took over two minutes before it.
+  - `await` in `update-helpers.sh` waits for the helper for 45 s by the clock. It
+    counted 200 tries, which take less time now that a try starts no process.
+  - `check.sh` gives what it stops five seconds by the clock. It counted 50
+    tries, which took over 30 s on the busy macOS host above.
+  - `helper-releases` had a race of its own under load, seen while testing this
+    fix and in 1 of 6 runs of the old script with two busy loops on its core: the
+    helper's successor could remove the helper's container before the check
+    stopped it. The check no longer lets a successor start.
+- **Reproduced:** yes, on Linux x64 (16 cores), each case pinned to one core
+  with six busy loops (`scripts/test-under-contention.ts --burners 6`). Before,
+  `helper-interruptions-before-restart` under bash was stopped at 62.4 s, and
+  `interruptions-before` under bash took 49 s. After, they took 36 s, and 24 s
+  and 19 s for its two parts. With 14 busy loops (load average 57) `helper` under
+  dash took 62 s and `helper-releases` under bash 66 s, and neither was silent
+  for more than 22 s: a fixed limit of 60 s would have stopped both.
+- **Stress:** each of the five files alone on one core with six busy loops, all
+  five at once: 52 of 52 cases passed, and the files took 56 to 125 s. The
+  command was `bun scripts/test-under-contention.ts --core <n> --burners 6 --
+  bun test ./tests/unit/portable-worker<...>.integration.test.ts --parallel=1`.
+  `helper-releases` passed 20 of 20 with two busy loops. Not run on the macOS or
+  nightly hosts. These runs had a cap of 240 s and 200 tries in `await`.
+- **Load after review:** commit `770a539f2`, with the 150 s cap and the 45 s of
+  `await`, on the same kind of host (Linux x64, 16 cores). All five files ran
+  together (`bun test <the five files> --parallel=5`) three times beside unpinned
+  busy loops, 24 to 34 at a time, that kept about 52 tasks runnable. No case was
+  stopped by a time limit. Each run had 29 passes and 23 skips: the 22 cases
+  under dash and the ShellCheck one, neither of which is installed there.
+
+  | Run | Load average (1 min) | Duration | Longest check | Longest silence |
+  | --- | --- | --- | --- | --- |
+  | 1 | 45 to 51 | 60 s | 20.3 s | 4.2 s |
+  | 2 | 49 to 53 | 61 s | 20.9 s | 4.5 s |
+  | 3 | 51 to 54 | 59 s | 20.2 s | 4.2 s |
+
+  The longest check was `interruptions-before-updates` under bash each time. The
+  silences are those of the checks that run to their end; the limits are 150 s
+  for a check and 60 s for a silence.

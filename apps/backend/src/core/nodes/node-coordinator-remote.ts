@@ -8,6 +8,7 @@ import {
   type CoordinatorRemoteAccess,
   type CoordinatorWaiting,
   lastAssistantText,
+  type MailCollection,
   type PipelineWorkerReading,
   pipelineWorkerRun,
   prReadingFrom,
@@ -49,7 +50,10 @@ export interface NodeCoordinatorRemoteDeps {
   }): Promise<{ outcome: string; result?: unknown }>;
   summaries(nodeIds?: string[]): Promise<NodeSummariesResult>;
   /** Collect a node's outbox now (the mail collector); see `CoordinatorRemoteAccess.collectMail`. */
-  collectMail?(nodeId: string, from?: { environmentId: string; tabId: string }): Promise<boolean>;
+  collectMail?(
+    nodeId: string,
+    from?: { environmentId: string; tabId: string },
+  ): Promise<MailCollection>;
   /** The node registry's controlled node ids (`NodeService.registeredNodeIds`). */
   registeredNodeIds?(): Promise<ReadonlySet<string> | null>;
 }
@@ -146,7 +150,7 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
   async collectMail(
     nodeId: string,
     from?: { environmentId: string; tabId: string },
-  ): Promise<boolean> {
+  ): Promise<MailCollection> {
     if (!this.deps.collectMail) return false;
     return from ? this.deps.collectMail(nodeId, from) : this.deps.collectMail(nodeId);
   }

@@ -10,6 +10,8 @@ publish() {
 image() { printf 'sha256:%064d' "$1"; }
 # A worker on image 1 that is signed in and paired, with two environments.
 installed() {
+  # Shows that the checks still make progress.
+  echo "- a worker on $1"
   fresh
   printf '%064d\n' 1 >sha
   echo "$1 full" >"r.$(printf '%064d' 1)"
@@ -65,6 +67,27 @@ kill_at() {
   echo "$1 $2 ${3:-}" >killat.new
   mv killat.new killat
 }
+# Runs that go side by side write to files of their own. Say how many rounds they
+# have done, so that whoever set the time limit can tell slow from stuck.
+round() { echo >>"$fixture/rounds"; }
+count_rounds() {
+  : >"$fixture/rounds"
+  (
+    before=0
+    # finish waits for this one too, and removes bin first.
+    while [ -d "$bin" ]; do
+      /bin/sleep 1 >/dev/null 2>&1
+      now=$(wc -l <"$fixture/rounds") || exit 0
+      [ "$now" = "$before" ] || echo "- $((now)) rounds"
+      before=$now
+    done
+  ) 2>/dev/null &
+  counter=$!
+}
+stop_counting() {
+  kill "$counter"
+  wait "$counter" 2>/dev/null || :
+}
 # The live processes of group $1.
 alive() { ps -A -o pgid= -o stat= -o args= | awk -v group="$1" '$1 == group && $2 !~ /^Z/'; }
 ended() { [ -z "$(alive "$1")" ]; }
@@ -104,23 +127,40 @@ set_clock() {
   echo "$1" >clock.new
   mv -f clock.new clock
 }
-# Wait for the helper, which runs beside this script, for ten seconds.
+# Wait for the helper, which runs beside this script, for 45 seconds by the host's
+# clock: a number of tries says nothing about how far a busy machine let it get.
+# That is less than a check may be silent, so a helper that hangs is named here.
 await() {
   tries=0
+  since=
   until "$@"; do
     tries=$((tries + 1))
-    [ "$tries" -lt 200 ] || { cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :; abort "waited for: $*"; }
+    # Only now and then, as reading the clock takes a process.
+    if [ "$((tries % 20))" = 0 ]; then
+      now=$(/bin/date +%s)
+      : "${since:=$now}"
+      [ "$((now - since))" -lt 45 ] || { cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :; abort "waited for: $*"; }
+    fi
     /bin/sleep 0.05
   done
+  # Several long waits in a row are progress too.
+  [ "$tries" -lt 20 ] || echo "- $* after $tries tries"
 }
-# The state as the backend reads it inside the worker.
-reported() { [ "$(sed -n 1,2p runtime/helper/status 2>/dev/null | tr '\n' ' ')" = "$1 $2 " ]; }
+# The state as the backend reads it inside the worker. Without a process of its
+# own, like one_helper: what waits for the helper must not keep it from running.
+# Byte for byte, as the backend ignores a report whose ID or state is padded.
+reported() {
+  [ -f runtime/helper/status ] || return 1
+  { IFS= read -r id_line && IFS= read -r state_line; } 2>/dev/null <runtime/helper/status || return 1
+  [ "$id_line" = "$1" ] && [ "$state_line" = "$2" ]
+}
 reason() { sed -n 4p runtime/helper/status; }
 helper_id() { read -r value _ <c.ork-worker-helper && echo "$value"; }
 # One helper, of the release that is saved, with nothing half done around it.
 one_helper() {
-  [ ! -e c.ork-worker-helper-next ] && [ -f c.ork-worker-helper ] && [ ! -L "$config/lock" ] &&
-    grep -qF " running " c.ork-worker-helper && grep -qF "$(image "$1") " c.ork-worker-helper
+  if [ -e c.ork-worker-helper-next ] || [ ! -f c.ork-worker-helper ] || [ -L "$config/lock" ]; then return 1; fi
+  { read -r _ helper_state _ helper_image _ <c.ork-worker-helper; } 2>/dev/null || return 1
+  [ "$helper_state" = running ] && [ "$helper_image" = "$repo@$(image "$1")" ]
 }
 no_helper() {
   for each in c.ork-worker-helper c.ork-worker-helper-next "$config/helper"; do

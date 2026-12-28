@@ -17,7 +17,11 @@ import {
   statusOnNode,
   type CoordinatorStatusWakeTimers,
 } from "./status-wakes.js";
-import { CoordinatorWorkerOutcomes, workerOutcomeNotice } from "./worker-outcomes.js";
+import {
+  asRequestedDeletion,
+  CoordinatorWorkerOutcomes,
+  workerOutcomeNotice,
+} from "./worker-outcomes.js";
 import type { Environment } from "../models.js";
 
 class ManualTimers implements CoordinatorStatusWakeTimers {
@@ -393,6 +397,105 @@ describe("worker outcome wakes", () => {
     expect(current.carriers(main).flat()[1]!.subject).toBe(
       "Pull request integration on Build node was merged",
     );
+  });
+
+  describe("a deletion a coordinator asked for", () => {
+    const outcomes = async (current: MailWorld) =>
+      (
+        await current.storage.coordinators.listCoordinatorWorkflowAssociations(current.projectId)
+      ).map((association) => association.workerOutcome);
+
+    test("ends the watch without telling it what it asked for", async () => {
+      const current = await createWorld();
+      const coordinator = await current.main();
+      const worker = await current.addEnvironment("asked-env");
+      await delegated(current, worker, "asked");
+      await settle(current);
+      await asRequestedDeletion(
+        current.storage,
+        { coordinatorEnvironmentId: coordinator.environmentId },
+        worker,
+        () => deleteWorker(current, worker),
+        () => false,
+      );
+      await settle(current);
+      await current.restart();
+      await settle(current);
+      expect(current.wakes(coordinator)).toBe(0);
+      expect((await outcomes(current))[0]?.ended).toMatchObject({
+        key: "deleted",
+        notified: false,
+      });
+    });
+
+    test("is still news when another coordinator asked, or nobody did", async () => {
+      const current = await createWorld();
+      const coordinator = await current.main();
+      const worker = await current.addEnvironment("other-env");
+      const byHand = await current.addEnvironment("by-hand-env");
+      await delegated(current, worker, "other");
+      await delegated(current, byHand, "by-hand");
+      await settle(current);
+      await asRequestedDeletion(
+        current.storage,
+        { coordinatorEnvironmentId: "coordinator:another:main" },
+        worker,
+        () => deleteWorker(current, worker),
+        () => false,
+      );
+      await deleteWorker(current, byHand);
+      await settle(current);
+      expect(states(current, coordinator)).toEqual(["deleted", "deleted"]);
+    });
+
+    test("that failed is withdrawn, so a later deletion is news", async () => {
+      const current = await createWorld();
+      const coordinator = await current.main();
+      const worker = await current.addEnvironment("failed-env");
+      await delegated(current, worker, "failed");
+      await settle(current);
+      const refuse = (mayHaveHappened: boolean) =>
+        asRequestedDeletion(
+          current.storage,
+          { coordinatorEnvironmentId: coordinator.environmentId },
+          worker,
+          async () => {
+            throw new Error("Merge in progress");
+          },
+          () => mayHaveHappened,
+        );
+      // A lost answer may still have deleted it.
+      await expect(refuse(true)).rejects.toThrow("Merge in progress");
+      expect((await outcomes(current))[0]?.deletionRequestedAt).toBeString();
+      await expect(refuse(false)).rejects.toThrow("Merge in progress");
+      expect((await outcomes(current))[0]?.deletionRequestedAt).toBeUndefined();
+      await deleteWorker(current, worker);
+      await settle(current);
+      expect(states(current, coordinator)).toEqual(["deleted"]);
+    });
+
+    test("does not hide a merge that came first", async () => {
+      const current = await createWorld();
+      const coordinator = await current.main();
+      const worker = await current.addEnvironment("merged-first");
+      await delegated(current, worker, "merged-first");
+      await settle(current);
+      await asRequestedDeletion(
+        current.storage,
+        { coordinatorEnvironmentId: coordinator.environmentId },
+        worker,
+        async () => {
+          await current.storage.updateEnvironment(worker.environmentId, {
+            prUrl: PR_URL,
+            prState: "merged",
+          });
+          await deleteWorker(current, worker);
+        },
+        () => false,
+      );
+      await settle(current);
+      expect(states(current, coordinator)).toEqual(["pr-merged"]);
+    });
   });
 
   test("an outcome on a day-old unobserved association is old news", async () => {

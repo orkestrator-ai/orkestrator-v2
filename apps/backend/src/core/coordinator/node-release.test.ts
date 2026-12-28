@@ -232,6 +232,53 @@ test("a report held before release is delivered as ordinary mail", async () => {
   expect(world.received(main).join("\n")).toContain("Report before release.");
 });
 
+describe("agent mail's records of a released node's outbox", () => {
+  const collected = (world: MailWorld, to: { environmentId: string; tabId: string }, seq: number) =>
+    world.storage.sendAgentMail(
+      {
+        kind: "node",
+        nodeId: "bk_leaf",
+        nodeName: "Build box",
+        role: "agent",
+        projectId: world.projectId,
+        environmentId: "leaf-env",
+        tabId: "startup-agent",
+        title: "worker",
+      },
+      {
+        requestId: `node:bk_leaf:${seq}`,
+        toEnvironmentId: to.environmentId,
+        toTabId: to.tabId,
+        body: "A report.",
+      },
+      { outboxItem: { nodeId: "bk_leaf", seq } },
+    );
+
+  test("are let go of with the node, or by the sweep when that failed", async () => {
+    const { world, remote, main } = await remoteWorld();
+    remote.registered = new Set(["bk_leaf"]);
+    await collected(world, main, 1);
+    await world.coordinator.reconcileWorkerDelegations();
+    expect(await world.storage.outboxRecordNodeIds()).toEqual(["bk_leaf"]);
+
+    const failing = spyOn(world.storage, "settleOutboxRecords").mockRejectedValue(
+      new Error("disk full"),
+    );
+    await world.coordinator.nodesReleased([{ nodeId: "bk_leaf" }], "forgotten");
+    failing.mockRestore();
+    expect((await record(world, "remote-delegation"))?.delegation?.state).toBe("stopped");
+    expect(await world.storage.outboxRecordNodeIds()).toEqual(["bk_leaf"]);
+
+    remote.registered = new Set();
+    await world.coordinator.reconcileWorkerDelegations();
+    expect(await world.storage.outboxRecordNodeIds()).toEqual([]);
+
+    await collected(world, main, 2);
+    await world.coordinator.nodesReleased([{ nodeId: "bk_leaf" }], "handed-over");
+    expect(await world.storage.outboxRecordNodeIds()).toEqual([]);
+  });
+});
+
 test("a portable worker never reads the command registry during delegation sweeps", async () => {
   const { world, remote } = await remoteWorld();
   const registry = spyOn(remote, "registeredNodeIds");

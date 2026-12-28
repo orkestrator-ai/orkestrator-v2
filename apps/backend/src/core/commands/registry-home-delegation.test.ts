@@ -1,6 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
-import { readAgentMailCarriers } from "@orkestrator/protocol/agent-mail";
+import { AgentMailError, readAgentMailCarriers } from "@orkestrator/protocol/agent-mail";
 import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import {
   ORKESTRATOR_WORKSPACE_ID,
@@ -452,6 +452,27 @@ test("an attempt a backend exit cut short is told from what its machine can prov
   });
   await leaf.finishTurn(main);
   expect(leaf.received(main)).toEqual(["First", "Second", "Third"]);
+});
+
+test("a repeated request whose message is no longer kept is confirmed, not sent again", async () => {
+  const { leaf, send, exitBeforeSaving } = await setup();
+  const main = await leaf.main();
+  const first = await send(remoteKey, "Build", "first");
+  await leaf.finishTurn(main);
+  await exitBeforeSaving(first.delegationId);
+  const replay = spyOn(leaf.storage, "replayAgentMail").mockRejectedValue(
+    new AgentMailError("already-delivered", "No longer kept", String(first.messageId)),
+  );
+  try {
+    expect(await send(remoteKey, "Build", "first")).toMatchObject({
+      status: "delivered",
+      messageId: first.messageId,
+    });
+  } finally {
+    replay.mockRestore();
+  }
+  await leaf.finishTurn(main);
+  expect(leaf.received(main)).toEqual(["Build"]);
 });
 
 test("a cut-short attempt that never arrived delivers once its machine is back", async () => {

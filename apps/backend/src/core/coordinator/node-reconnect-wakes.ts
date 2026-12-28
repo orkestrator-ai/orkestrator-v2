@@ -1,4 +1,4 @@
-import { AgentMailError } from "@orkestrator/protocol/agent-mail";
+import { wasAlreadySent } from "@orkestrator/protocol/agent-mail";
 import { createLogger, logErrorKind } from "@orkestrator/protocol/logger";
 import type { StorageService } from "../storage/index.js";
 
@@ -161,7 +161,7 @@ export class CoordinatorNodeReconnectWakes {
         },
       );
     } catch (error) {
-      if (error instanceof AgentMailError && error.code === "idempotency-conflict") return;
+      if (wasAlreadySent(error)) return;
       throw error;
     }
   }

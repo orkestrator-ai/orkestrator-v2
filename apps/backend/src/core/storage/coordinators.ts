@@ -48,6 +48,7 @@ import {
   type CoordinatorStore,
   type CoordinatorStoreChange,
 } from "./coordinator-record-rows.js";
+import { earlierOutboxThrough, withoutKeptReports, wokenDelegation } from "./late-reports.js";
 import type { StorageDatabase } from "./database.js";
 import { deepFreeze } from "./frozen-snapshot.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
@@ -1158,6 +1159,7 @@ export class CoordinatorsRepository {
           requestedAt: at,
           workerTabId,
           state: "running",
+          ...earlierOutboxThrough(store.workflows, association, workerTabId),
           ...(boundedRequest ? { request: boundedRequest } : {}),
         };
         await this.saveCoordinatorChange(store, { workflows: [association] });
@@ -1362,7 +1364,7 @@ export class CoordinatorsRepository {
       /**
        * Something else tells the coordinator how this worker ended: a close
        * that would owe only a notice is stamped woken in the same write. A
-       * worker's own report is still released.
+       * worker's own report, held or kept for lack of room, is still sent.
        */
       noticeCovered?: boolean;
       /**
@@ -1391,8 +1393,11 @@ export class CoordinatorsRepository {
           ? { backgroundWorkTimeoutMs }
           : {}),
         ...(wakeKind ? { wakeKind } : {}),
-        ...(options.noticeCovered && wakeKind === "notice" ? { wokenAt: at } : {}),
       };
+      if (options.noticeCovered && wakeKind === "notice")
+        association.delegation =
+          wokenDelegation(association.delegation, { unlessReportWaits: true }) ??
+          association.delegation;
       await this.saveCoordinatorChange(store, { workflows: [association] });
       if (options.announce !== false) {
         this.context.changes.announce("coordinator", association.projectId, association.projectId);
@@ -1427,18 +1432,21 @@ export class CoordinatorsRepository {
     });
   }
 
-  /** Stamp a delivered wake so a retry after a crash cannot send a second one. */
+  /** Stamp a delivered wake ({@link wokenDelegation}). False when a kept report still has to go. */
   async markCoordinatorDelegationWoken(
     associationId: string,
-    at = new Date().toISOString(),
-  ): Promise<void> {
-    await this.enqueueCoordinatorMutation(async () => {
+    options: Parameters<typeof wokenDelegation>[1] = {},
+  ): Promise<boolean> {
+    return this.enqueueCoordinatorMutation(async () => {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
-      if (!association?.delegation || association.delegation.wokenAt) return;
-      association.delegation = { ...association.delegation, wokenAt: at };
+      if (!association?.delegation || association.delegation.wokenAt) return true;
+      const woken = wokenDelegation(association.delegation, options);
+      if (!woken) return false;
+      association.delegation = woken;
       await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
+      return true;
     });
   }
 
@@ -1456,7 +1464,8 @@ export class CoordinatorsRepository {
       const store = await this.loadCoordinatorStore();
       const association = store.workflows.find((item) => item.id === associationId);
       if (!association?.delegation || association.delegation.wokenAt) return;
-      association.delegation = { ...association.delegation, wokenAt: at, wakeFailedAt: at };
+      const delegation = withoutKeptReports(association.delegation);
+      association.delegation = { ...delegation, wokenAt: at, wakeFailedAt: at };
       await this.saveCoordinatorChange(store, { workflows: [association] });
       this.context.changes.announce("coordinator", association.projectId, association.projectId);
     });

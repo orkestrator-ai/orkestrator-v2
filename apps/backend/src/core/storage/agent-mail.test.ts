@@ -3,7 +3,6 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   DEFAULT_AGENT_MESSAGING_SETTINGS,
-  AGENT_MAIL_MAX_IDEMPOTENCY_ROWS,
   AGENT_MAIL_MAX_THREAD_HOPS,
   AGENT_MAIL_MAX_STORE_BYTES,
 } from "@orkestrator/protocol/agent-mail";
@@ -1387,30 +1386,10 @@ describe("StorageService agent mail", () => {
     }
   });
 
-  test("refuses writes at the idempotency-row and serialized-store bounds", async () => {
+  test("refuses a write nothing in the store can make room for", async () => {
     const { storage, dataDir } = await fixture();
     try {
       const store = readStoredValue<Record<string, unknown>>(dataDir, "agent-mail.json")!;
-      store.idempotency = Object.fromEntries(
-        Array.from({ length: AGENT_MAIL_MAX_IDEMPOTENCY_ROWS }, (_, index) => [
-          `row-${index}`,
-          {
-            senderScope: "test",
-            requestId: String(index),
-            fingerprint: "fingerprint",
-            createdAt: new Date(0).toISOString(),
-          },
-        ]),
-      );
-      seedStore(dataDir, "agent-mail.json", store);
-      await expect(
-        storage.sendAgentMail(
-          { kind: "tab", environmentId: "e1", projectId: "p1", tabId: "agent" },
-          { requestId: "over-rows", toEnvironmentId: "e2", toTabId: "agent", body: "hello" },
-        ),
-      ).rejects.toMatchObject({ code: "store-full" });
-
-      store.idempotency = {};
       store.padding = "x".repeat(AGENT_MAIL_MAX_STORE_BYTES);
       seedStore(dataDir, "agent-mail.json", store);
       await expect(

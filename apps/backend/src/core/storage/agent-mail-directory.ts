@@ -985,10 +985,17 @@ export class AgentMailboxDirectory {
     };
   }
 
+  /** When the whole store last ran out of room, while it still has none. */
+  private storeFullSince(): Pick<AgentMailSummarySnapshot, "storeFullSince"> {
+    const { fullSince } = this.store;
+    return fullSince !== null ? { storeFullSince: fullSince } : {};
+  }
+
   async getAgentMailSummary(): Promise<AgentMailSummarySnapshot> {
     const store = await this.store.snapshot();
     return {
       revision: store.revision,
+      ...this.storeFullSince(),
       mailboxes: Object.values(store.mailboxes).map((mailbox) => ({
         mailboxId: mailbox.mailboxId,
         projectId: mailbox.projectId,
@@ -1138,6 +1145,7 @@ export class AgentMailboxDirectory {
       mailboxes,
       summary: {
         revision: store.revision,
+        ...this.storeFullSince(),
         mailboxes: mailboxes.map(({ descriptor, messages, revision }) => ({
           mailboxId: descriptor.mailboxId,
           projectId: descriptor.projectId,

@@ -252,8 +252,8 @@ export async function setupStatusFleet() {
     deliver: async () => {
       throw new Error("Unexpected ordinary project mail");
     },
-    deliverHomeReport: (nodeId, report, body) =>
-      receiveCollectedHomeReport(command.storage, nodeId, report, body),
+    deliverHomeReport: (nodeId, report, body, seq) =>
+      receiveCollectedHomeReport(command.storage, nodeId, report, body, seq),
   });
   cleanup.push(() => collector.dispose());
 

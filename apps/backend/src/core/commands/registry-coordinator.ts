@@ -62,6 +62,7 @@ import { registerCoordinatorGoalActions } from "../coordinator/goal-actions.js";
 import { registerCoordinatorPipelineStepActions } from "../coordinator/pipeline-step-actions.js";
 import { registerCoordinatorSurfaceActions } from "../coordinator/surface-actions.js";
 import {
+  assertNoOutstandingDelegation,
   openWorkerDelegation,
   registerCoordinatorWorkerMailCommands,
 } from "../coordinator/worker-mail.js";
@@ -115,7 +116,8 @@ async function assertWorkerDelegationAvailable(
   requestId: string,
 ): Promise<void> {
   const idempotencyKey = `delegation:${requestId}`;
-  const overlapping = (await context.storage.coordinators.listOpenCoordinatorDelegations()).find(
+  await assertNoOutstandingDelegation(
+    context,
     (association) =>
       association.coordinatorId === scope.coordinatorId &&
       association.conversationId === scope.conversationId &&
@@ -125,9 +127,6 @@ async function assertWorkerDelegationAvailable(
       association.delegation?.workerTabId === workerTabId &&
       association.requestId !== idempotencyKey,
   );
-  if (overlapping) {
-    throw new Error("That worker tab already has an outstanding coordinator delegation");
-  }
 }
 
 const log = createLogger("coordinator");

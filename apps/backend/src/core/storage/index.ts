@@ -45,7 +45,7 @@
 // the patterns allow.
 export { storageActivityMetrics } from "./activity-metrics.js";
 export { AGENT_MAIL_MAX_VERIFY_ATTEMPTS, isRideAlongMessage } from "./agent-mail-injects.js";
-export type { AgentMailSender } from "./agent-mail-store.js";
+export type { AgentMailOutboxItem, AgentMailSender } from "./agent-mail-store.js";
 export { readTopTables, snapshotBeforeMigration, summarizeStorageSnapshots } from "./backups.js";
 export type { BugReportRecord, BugReportsStorage } from "./bug-reports.js";
 export type { BuildPipelineStanding } from "./build-pipelines.js";

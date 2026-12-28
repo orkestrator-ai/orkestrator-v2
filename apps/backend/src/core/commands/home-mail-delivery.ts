@@ -1,6 +1,7 @@
 import {
   AgentMailError,
   normalizeAgentMessagingSettings,
+  wasAlreadyDelivered,
   type AgentMailMessage,
   type AgentMailSystemSource,
 } from "@orkestrator/protocol/agent-mail";
@@ -49,7 +50,8 @@ export function sentNothing(answer: { outcome: HomeMailOutcome; messageId?: stri
  * Sends Orkestrator's mail to a project's main coordinator, starting it if
  * needed. Runs on the owning backend. The mail injector owns the only prompt
  * dispatch, including the cold start. Never send a separate startup prompt.
- * `sent` is absent only for an outcome that sent nothing.
+ * `messageId` is absent only for an outcome that sent nothing; `sent` also when
+ * an earlier attempt delivered a message that is no longer kept.
  */
 export async function deliverToMainCoordinator(
   context: CommandContext,
@@ -64,7 +66,19 @@ export async function deliverToMainCoordinator(
     body: string;
     homeReports?: true;
   },
-): Promise<{ outcome: HomeMailOutcome; sent?: AgentMailMessage }> {
+): Promise<{ outcome: HomeMailOutcome; messageId?: string; sent?: AgentMailMessage }> {
+  const { outcome, sent, messageId = sent?.id } = await deliverOnce(context, input);
+  return {
+    outcome,
+    ...(messageId !== undefined ? { messageId } : {}),
+    ...(sent ? { sent } : {}),
+  };
+}
+
+async function deliverOnce(
+  context: CommandContext,
+  input: Parameters<typeof deliverToMainCoordinator>[1],
+): Promise<{ outcome: HomeMailOutcome; messageId?: string; sent?: AgentMailMessage }> {
   const { projectId, repositoryKey } = input;
   const { storage, coordinators } = context;
   const project =
@@ -88,7 +102,17 @@ export async function deliverToMainCoordinator(
     body: input.body,
   };
   // A retried node write must not even reopen a main the user has since closed.
-  let sent = await storage.replayAgentMail(sender, mail);
+  let sent: AgentMailMessage | null;
+  try {
+    sent = await storage.replayAgentMail(sender, mail);
+  } catch (error) {
+    // Handed over long enough ago that only its record is left.
+    if (!wasAlreadyDelivered(error)) throw error;
+    return {
+      outcome: "delivered",
+      ...(error.messageId !== undefined ? { messageId: error.messageId } : {}),
+    };
+  }
   if (!sent) {
     // The command node resolved the key from cached summaries. A project whose
     // repository changed in place under the same id is not the one it named.

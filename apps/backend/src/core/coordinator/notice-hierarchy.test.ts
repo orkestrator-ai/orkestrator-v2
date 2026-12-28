@@ -159,6 +159,9 @@ async function fleet(
       gitUrl: "https://example.invalid/acme/other.git",
     });
   }
+  // A switch concerns only coordinators in use.
+  await leaf.mainTookTurn();
+  await command.mainTookTurn();
   const store = memoryStore();
   let now = Date.parse("2030-01-01T10:00:00.000Z");
   let lastContactAt = new Date(now).toISOString();
@@ -1660,6 +1663,7 @@ test("automatic switch reaches the other selected controller exactly once", asyn
   const a = await world();
   const b = await world();
   for (const w of [leaf, b]) await w.storage.updateProject(w.projectId, { gitUrl: GIT_URL });
+  for (const w of [leaf, a, b]) await w.mainTookTurn();
   await a.storage.updateProject(a.projectId, { gitUrl: "https://example.invalid/acme/other.git" });
   const queued: Array<{ controller: string; item: Partial<OutboxItem> }> = [];
   leaf.coordinator.noticeRouter.setOutbox({

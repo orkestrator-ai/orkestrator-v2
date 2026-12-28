@@ -13,12 +13,14 @@ import {
   coordinatorIdFromRuntimeId,
   coordinatorRuntimeId,
   type CoordinatorDelegationRequest,
+  type CoordinatorWorkflowAssociation,
 } from "@orkestrator/protocol/coordinator";
 import {
   PROJECT_HOME_MESSAGE_LIMITS,
   parseProjectHomeMessage,
   type ProjectHomeMessage,
 } from "@orkestrator/protocol/project-home-message";
+import { wasAlreadyDelivered } from "@orkestrator/protocol/agent-mail";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { coordinatorDelegationNotOpenedNote } from "./workflow-retention.js";
 import {
@@ -89,6 +91,24 @@ export function projectHomeApprovalRequestId(coordinatorId: string, requestId: s
     .update(`${coordinatorId}\0${requestId}`)
     .digest("hex")
     .slice(0, 24)}`;
+}
+
+/**
+ * Refuse a second request to a worker still answering the first. One whose
+ * turn has ended is settled here instead of refused: its report may be waiting
+ * for room in agent mail, and that must not keep the worker from new work.
+ */
+export async function assertNoOutstandingDelegation(
+  context: CommandContext,
+  overlaps: (association: CoordinatorWorkflowAssociation) => boolean,
+): Promise<void> {
+  const find = async () =>
+    (await context.storage.coordinators.listOpenCoordinatorDelegations()).find(overlaps);
+  const earlier = await find();
+  if (!earlier) return;
+  await context.coordinators?.settleBeforeNewRequest(earlier);
+  if (await find())
+    throw new Error("That worker tab already has an outstanding coordinator delegation");
 }
 
 /**
@@ -251,7 +271,23 @@ async function sendCoordinatorWorkerMail(
       ...(deliveryNote ? { deliveryNote } : {}),
       ...(delegationNote ? { delegationNote } : {}),
     };
+  }).catch((error: unknown) => {
+    if (!wasAlreadyDelivered(error)) throw error;
+    return { alreadyDelivered: true as const, id: error.messageId };
   });
+  if ("alreadyDelivered" in admitted) {
+    // What the first attempt answered went with the message; nothing is sent or opened again.
+    return {
+      ...(admitted.id !== undefined ? { id: admitted.id } : {}),
+      requestId,
+      toEnvironmentId: destination.id,
+      ...(requestedTabId ? { toTabId: requestedTabId } : {}),
+      placement: "injected",
+      coordinatorDelegationOpened: false,
+      deliveryNote:
+        "An earlier call with this requestId already delivered this message. It is no longer kept, and nothing was sent again.",
+    };
+  }
   // Outside the admission lock: the delivery pass may need it.
   if (!steer) return admitted;
   return {
@@ -272,6 +308,20 @@ async function projectHomeWindowOpen(
   return (
     latest !== null && Date.now() - Date.parse(latest) < COORDINATOR_PROJECT_HOME_MESSAGE_WINDOW_MS
   );
+}
+
+/** Whether an earlier call sent exactly this, even if its message is no longer kept. */
+async function wasSentBefore(
+  context: CommandContext,
+  sender: CoordinatorSender,
+  mail: Parameters<CommandContext["storage"]["replayAgentMail"]>[1],
+): Promise<boolean> {
+  try {
+    return (await context.storage.replayAgentMail(sender, mail)) !== null;
+  } catch (error) {
+    if (wasAlreadyDelivered(error)) return true;
+    throw error;
+  }
 }
 
 /** What a coordinator is told about a held message, by the request's state. */
@@ -334,7 +384,7 @@ export function registerCoordinatorWorkerMailCommands(
     // the mail store also refuses a changed payload under the same request id.
     if (
       !existing &&
-      (await context.storage.replayAgentMail(sender, {
+      (await wasSentBefore(context, sender, {
         requestId: mail.requestId,
         toEnvironmentId: home.id,
         toTabId: mail.toTabId,

@@ -8,16 +8,21 @@ import { startCheck } from "./run-check";
  */
 export const silence = 60_000;
 /**
- * No check goes on longer than this, whatever it prints. With `cleanup` it stays
- * below the five minutes after which the test runner stops a file that it runs
- * again alone, so that such a run still ends with a verdict.
+ * No check goes on longer than this, whatever it prints. The longest one took 66
+ * seconds at a load average of 57.
  */
-export const limit = 240_000;
+export const limit = 150_000;
 /**
  * After its limit, check.sh gets this long to stop what it started. Helpers
  * that outlive it would slow every later test.
  */
 export const cleanup = 30_000;
+/**
+ * The test runner gives a file that it runs again alone five minutes, and no
+ * verdict after that (`RERUN_FILE_TIMEOUT_MS` in scripts/test-all.ts). Once one
+ * check of a file was stopped, the others get only what is left of this.
+ */
+const fileLimit = 5 * 60_000 - cleanup - 5_000;
 
 // sh is dash on Debian, Ubuntu and in the worker image, and bash on macOS and
 // Arch, so what kills processes, where shells differ, runs under both on every
@@ -26,15 +31,13 @@ export const shells = [["dash"], ["bash", "--posix"]] as const;
 export const missing = ([shell]: readonly string[]) => !Bun.which(shell!) && !process.env.CI;
 
 /** Runs one part of check.sh to its end, for as long as it makes progress. */
-export async function runCheck(part: string, shell: readonly string[], quiet = silence) {
+async function runCheck(part: string, shell: readonly string[], quiet: number, most: number) {
   const stuck = new AbortController();
-  const child = startCheck(
-    part,
-    shell,
-    AbortSignal.any([stuck.signal, AbortSignal.timeout(limit)]),
-  );
+  const stop = AbortSignal.any([stuck.signal, AbortSignal.timeout(most)]);
+  const child = startCheck(part, shell, stop);
   const giveUp = () => stuck.abort();
-  let timer = setTimeout(giveUp, quiet);
+  // Building the fixture prints nothing, so a shorter `quiet` starts after it.
+  let timer = setTimeout(giveUp, silence);
   const read = async (stream: ReadableStream<Uint8Array>) => {
     const decoder = new TextDecoder();
     let text = "";
@@ -47,13 +50,31 @@ export async function runCheck(part: string, shell: readonly string[], quiet = s
   };
   try {
     const [stdout, stderr] = await Promise.all([read(child.stdout), read(child.stderr)]);
-    return { exitCode: await child.exited, output: stdout + stderr };
+    const exitCode = await child.exited;
+    return { exitCode, output: stdout + stderr, stopped: stop.aborted };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function checkWorker(part: string, ...shell: string[]) {
-  const { exitCode, output } = await runCheck(part, shell);
-  expect(exitCode, output).toBe(0);
+/**
+ * What runs the checks of one test file. Each file makes its own, because files
+ * that run in one process share this module.
+ *
+ * As long as no check is stopped, the file may take as long as it needs: on a
+ * busy machine, healthy checks add up to minutes. After one was stopped, the file
+ * has failed, and what matters is that it says so in time.
+ */
+export function workerChecks({ quiet = silence, file = fileLimit } = {}) {
+  const began = performance.now();
+  let failed = false;
+  return async (part: string, ...shell: string[]) => {
+    const left = failed ? Math.ceil(file - (performance.now() - began)) : limit;
+    if (left <= 0) {
+      throw new Error(`${part} did not run: an earlier check was stopped and the time is up`);
+    }
+    const { exitCode, output, stopped } = await runCheck(part, shell, quiet, Math.min(limit, left));
+    failed ||= stopped;
+    expect(exitCode, output).toBe(0);
+  };
 }

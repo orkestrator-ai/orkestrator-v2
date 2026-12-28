@@ -1,5 +1,7 @@
 import { test } from "bun:test";
-import { checkWorker, cleanup, limit, missing, shells } from "./portable-worker/checks";
+import { cleanup, limit, missing, shells, workerChecks } from "./portable-worker/checks";
+
+const checkWorker = workerChecks();
 
 // The update helper killed around every single Docker call of an update. Each
 // call is a round that starts over, which makes these the longest parts.

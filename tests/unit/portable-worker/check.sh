@@ -14,7 +14,8 @@
 # is stopped. The parts `hang`, `hang-background` and `hang-stubborn` only hang,
 # for the tests of that: in a command that outlives the first signal, in one like
 # it that is waited for in the background, and in one that ignores the signal.
-# The part `slow` takes four seconds and prints all the while, for the same tests.
+# The part `slow` starts with four silent seconds, as on a busy machine, and then
+# prints for four more, for the same tests.
 set -eu
 fixture=$(mktemp -d)
 checks=$PWD/tests/unit/portable-worker
@@ -318,6 +319,7 @@ worker_login() {
 # shellcheck source=tests/unit/portable-worker/update-helpers.sh
 . "$checks/update-helpers.sh"
 if [ "$part" = slow ]; then
+  /bin/sleep 4
   tries=0
   while [ "$tries" -lt 40 ]; do
     tries=$((tries + 1))

@@ -1,5 +1,7 @@
 import { test } from "bun:test";
-import { checkWorker, cleanup, limit, missing, shells } from "./portable-worker/checks";
+import { cleanup, limit, missing, shells, workerChecks } from "./portable-worker/checks";
+
+const checkWorker = workerChecks();
 
 // The update helper: a second ork-worker that really runs beside the checks, and
 // is killed, restarted and replaced by them.

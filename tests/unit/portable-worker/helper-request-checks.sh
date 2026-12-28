@@ -6,6 +6,16 @@
 # the socket in Docker calls on purpose.
 # shellcheck disable=SC2034 # Read by safe in check.sh.
 names_socket=yes
+# What the checks below take for a report must be one that the backend accepts.
+fresh
+mkdir -p runtime/helper
+printf '%s\n' one ready - - >runtime/helper/status
+reported one ready || abort 'a report was not read'
+for padded in 'one |ready' ' one|ready' 'one|ready ' 'one| ready'; do
+  printf '%s\n' "${padded%|*}" "${padded#*|}" - - >runtime/helper/status
+  if reported one ready; then abort "a padded report was accepted: $padded"; fi
+done
+echo 'ok - a report of the helper counts only without padding'
 # Only the ID and one bit come from the worker. Its channel decides the rest.
 with_helper 2.43.0-beta
 publish release 3 '2.44.0-alpha full'

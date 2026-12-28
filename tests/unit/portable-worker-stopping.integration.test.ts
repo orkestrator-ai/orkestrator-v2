@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { cleanup, missing, runCheck, shells, silence } from "./portable-worker/checks";
+import { cleanup, limit, missing, shells, silence, workerChecks } from "./portable-worker/checks";
 import { startCheck } from "./portable-worker/run-check";
 
 const root = path.resolve(import.meta.dir, "../..");
@@ -61,17 +61,15 @@ for (const shell of shells) {
   test.skipIf(missing(shell))(
     `a check under ${shell[0]} is stopped once it is silent, not while it makes progress`,
     async () => {
-      // Four seconds of steps in all, so longer than it may be silent.
-      const [slow, stuck] = await Promise.all([
-        runCheck("slow", shell, 3_000),
-        runCheck("hang", shell, 3_000),
-      ]);
-      expect(slow.exitCode, slow.output).toBe(0);
-      expect(slow.output).toContain("ok - slow");
-      expect(stuck.exitCode, stuck.output).toBe(1);
-      expect(stuck.output).toContain("FAILED: stopped by a signal");
+      // The time of this file is up from the start, which only counts after a
+      // check was stopped.
+      const checkWorker = workerChecks({ quiet: 3_000, file: 0 });
+      // Its start and its steps both take longer than it may be silent.
+      await checkWorker("slow", ...shell);
+      await expect(checkWorker("hang", ...shell)).rejects.toThrow("FAILED: stopped by a signal");
+      await expect(checkWorker("slow", ...shell)).rejects.toThrow("slow did not run");
     },
-    silence + cleanup,
+    limit + cleanup,
   );
 
   test.skipIf(missing(shell)).each(hangs)(

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { checkWorker, cleanup, limit } from "./portable-worker/checks";
+import { cleanup, limit, workerChecks } from "./portable-worker/checks";
 
 const root = path.resolve(import.meta.dir, "../..");
+const checkWorker = workerChecks();
 
 // Exercise curl | sh with a controlling terminal of its own making. The fixture
 // owns PATH, HOME and every Docker response. The PTYs and shell processes put

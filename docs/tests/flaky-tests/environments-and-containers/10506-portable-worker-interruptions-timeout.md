@@ -117,8 +117,12 @@ file was stopped at five minutes, without a verdict.
     without a process for each, and both waits are gone.
   - A check is stopped once it has been silent for 60 s, not 60 s after its
     start (`runCheck` in `checks.ts`). Every step and round prints a line. The
-    cap for one check, whatever it prints, is now 240 s. That is a raised limit,
-    and the measurements below are why.
+    cap for one check, whatever it prints, is now 150 s. That is a raised limit,
+    and the measurements below are why. Once a check was stopped, the others of
+    its file get only what is left of 265 s, so that a rerun ends with a verdict
+    before its 300 s, unless healthy checks took over two minutes before it.
+  - `await` in `update-helpers.sh` waits for the helper for 45 s by the clock. It
+    counted 200 tries, which take less time now that a try starts no process.
   - `check.sh` gives what it stops five seconds by the clock. It counted 50
     tries, which took over 30 s on the busy macOS host above.
   - `helper-releases` had a race of its own under load, seen while testing this
@@ -137,4 +141,5 @@ file was stopped at five minutes, without a verdict.
   command was `bun scripts/test-under-contention.ts --core <n> --burners 6 --
   bun test ./tests/unit/portable-worker<...>.integration.test.ts --parallel=1`.
   `helper-releases` passed 20 of 20 with two busy loops. Not run on the macOS or
-  nightly hosts.
+  nightly hosts. These runs had a cap of 240 s and 200 tries in `await`; review
+  changed both afterwards.

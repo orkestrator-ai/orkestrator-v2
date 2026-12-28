@@ -127,21 +127,32 @@ set_clock() {
   echo "$1" >clock.new
   mv -f clock.new clock
 }
-# Wait for the helper, which runs beside this script, for ten seconds.
+# Wait for the helper, which runs beside this script, for 45 seconds by the host's
+# clock: a number of tries says nothing about how far a busy machine let it get.
+# That is less than a check may be silent, so a helper that hangs is named here.
 await() {
   tries=0
+  since=
   until "$@"; do
     tries=$((tries + 1))
-    [ "$tries" -lt 200 ] || { cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :; abort "waited for: $*"; }
+    # Only now and then, as reading the clock takes a process.
+    if [ "$((tries % 20))" = 0 ]; then
+      now=$(/bin/date +%s)
+      : "${since:=$now}"
+      [ "$((now - since))" -lt 45 ] || { cat helper-log "$config/helper-request" runtime/helper/status 2>/dev/null || :; abort "waited for: $*"; }
+    fi
     /bin/sleep 0.05
   done
+  # Several long waits in a row are progress too.
+  [ "$tries" -lt 20 ] || echo "- $* after $tries tries"
 }
 # The state as the backend reads it inside the worker. Without a process of its
 # own, like one_helper: what waits for the helper must not keep it from running.
+# Byte for byte, as the backend ignores a report whose ID or state is padded.
 reported() {
   [ -f runtime/helper/status ] || return 1
-  { read -r id_line && read -r state_line; } 2>/dev/null <runtime/helper/status || return 1
-  [ "$id_line $state_line" = "$1 $2" ]
+  { IFS= read -r id_line && IFS= read -r state_line; } 2>/dev/null <runtime/helper/status || return 1
+  [ "$id_line" = "$1" ] && [ "$state_line" = "$2" ]
 }
 reason() { sed -n 4p runtime/helper/status; }
 helper_id() { read -r value _ <c.ork-worker-helper && echo "$value"; }

@@ -27,7 +27,7 @@ function repository(): { root: string; base: string } {
 }
 
 describe("the scan for a change's tests", () => {
-  test("finds the tests that use a changed file directly, and no further", () => {
+  test("finds the tests that use a changed file directly, apart from those one file away", () => {
     const { root } = repository();
     commit(root, { "app/src/core.ts": "export const core = 2;\n" });
     const found = scan(root);
@@ -43,7 +43,13 @@ describe("the scan for a change's tests", () => {
       untested: [],
       incomplete: false,
     });
-    expect(found.files).toEqual([{ file: "app/src/core.test.ts", package: "app", runner: "bun" }]);
+    expect(found.nearby).toMatchObject([
+      { file: "app/src/feature.test.ts", via: "app/src/core.ts", through: "app/src/feature.ts" },
+    ]);
+    expect(found.files).toEqual([
+      { file: "app/src/core.test.ts", package: "app", runner: "bun" },
+      { file: "app/src/feature.test.ts", package: "app", runner: "bun" },
+    ]);
   });
 
   test("finds edited tests, tests that name a changed data file, and code no test uses", () => {

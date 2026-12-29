@@ -25,6 +25,7 @@ import {
 } from "./cleanup-ledger.js";
 import {
   cleanupEnvironmentBranch,
+  pendingCleanupFolders,
   redactCleanupError,
   runEnvironmentCleanupStep,
   type CleanupCommandRunner,
@@ -100,18 +101,11 @@ async function reportExhausted(
   measure: typeof measureOccupiedSpace,
 ): Promise<void> {
   warnExhaustedOnce(entry);
-  const left = [
-    ...(entry.pending.includes("worktree") && entry.worktreePath ? [entry.worktreePath] : []),
-    ...(entry.pending.includes("state-dirs") ? entry.stateDirectories : []),
-  ];
+  const ledger = environmentCleanupLedger(context.storage.getDataDir());
   try {
-    const remaining = left.length > 0 ? await measure(left) : null;
-    if (remaining) {
-      await environmentCleanupLedger(context.storage.getDataDir()).noteRemaining(
-        entry.environmentId,
-        remaining,
-      );
-    }
+    const left = await pendingCleanupFolders(entry, context);
+    const remaining = left?.length ? await measure(left) : null;
+    if (remaining) await ledger.noteRemaining(entry.environmentId, remaining);
   } catch (error) {
     log.warn("cleanup.record-failed", {
       environmentId: entry.environmentId,
@@ -119,6 +113,7 @@ async function reportExhausted(
       error: formatLogError(error, { message: false }),
     });
   }
+  ledger.endLastAttempt(entry.environmentId);
   context.storage.announceUnfinishedDeletions(entry.environmentId);
 }
 
@@ -180,6 +175,9 @@ export async function reconcileEnvironmentCleanup(
       await enqueueEnvironmentLifecycleOperation(entry.environmentId, context, async () => {
         const current = await ledger.get(entry.environmentId);
         if (!current) return;
+        // Counting it makes the entry look given up on while it is still tried.
+        if (isEnvironmentCleanupExhausted({ attempts: current.attempts + 1 }))
+          ledger.beginLastAttempt(current.environmentId);
         await ledger.noteAttempt(current.environmentId, now(), backendVersion);
         let worktreeDone = !current.pending.includes("worktree");
         for (const step of ENVIRONMENT_CLEANUP_STEPS) {
@@ -206,15 +204,22 @@ export async function reconcileEnvironmentCleanup(
         error: formatLogError(error, { message: false }),
       });
     }
-    const remaining = await ledger.get(entry.environmentId);
-    if (!remaining && entry.worktreePath) {
-      context.runtime.diffStats.service.completeRemoval({ worktreePath: entry.worktreePath });
-    }
-    if (remaining && isEnvironmentCleanupExhausted(remaining)) {
-      await reportExhausted(context, remaining, options.measure ?? measureOccupiedSpace);
-    } else if (remaining) {
-      const due = retryDueAt(remaining);
-      nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
+    try {
+      const remaining = await ledger.get(entry.environmentId);
+      if (!remaining && entry.worktreePath) {
+        context.runtime.diffStats.service.completeRemoval({ worktreePath: entry.worktreePath });
+      }
+      if (remaining && isEnvironmentCleanupExhausted(remaining)) {
+        await reportExhausted(context, remaining, options.measure ?? measureOccupiedSpace);
+      } else if (remaining) {
+        const due = retryDueAt(remaining);
+        nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
+      } else if (ledger.isOnLastAttempt(entry.environmentId)) {
+        // Another backend on this data directory may have listed it meanwhile.
+        context.storage.announceUnfinishedDeletions(entry.environmentId);
+      }
+    } finally {
+      ledger.endLastAttempt(entry.environmentId);
     }
   }
   return { attempted, nextDueAt };

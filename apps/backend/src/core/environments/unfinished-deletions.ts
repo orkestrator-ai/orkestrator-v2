@@ -12,6 +12,8 @@ import {
   isEnvironmentCleanupExhausted,
   isEnvironmentCleanupRetryableByVersion,
   type EnvironmentCleanupEntry,
+  type EnvironmentCleanupFailure,
+  type EnvironmentCleanupStep,
 } from "./cleanup-ledger.js";
 
 /**
@@ -22,7 +24,6 @@ import {
 
 export type UnfinishedDeletion = ResultOf<typeof listUnfinishedDeletionsCommand>[number];
 
-const MAX_UNFINISHED_DELETIONS = 100;
 const MAX_NAME_CHARS = 120;
 
 /** Only what a removal or its Docker and git commands can really answer. */
@@ -41,24 +42,40 @@ const REASON_TEXT: Partial<Record<CommandFailureReason, string>> = {
   "network-in-use": "Its network is still in use",
 };
 
-/**
- * Why it failed. Steps run in order and later ones wait for earlier ones, so
- * the first pending step that failed is the cause.
- */
-export function unfinishedDeletionReason(
-  entry: Pick<EnvironmentCleanupEntry, "pending" | "failures">,
-): string {
-  const step = ENVIRONMENT_CLEANUP_STEPS.find(
-    (candidate) => entry.pending.includes(candidate) && entry.failures?.[candidate],
-  );
-  const failure = step && entry.failures?.[step];
-  if (!failure) return "Unknown reason";
-  const text = REASON_TEXT[failure.reason];
+/** Steps that wait for another one, whose failure is then theirs too. */
+const WAITS_FOR: Partial<Record<EnvironmentCleanupStep, EnvironmentCleanupStep>> = {
+  volumes: "container",
+  network: "container",
+  branch: "worktree",
+};
+
+function reasonText(failure: EnvironmentCleanupFailure): string {
+  // The network step refuses in its own words when Docker does not answer.
+  const text =
+    REASON_TEXT[failure.summary === "docker unreachable" ? "daemon-unavailable" : failure.reason];
   if (text) return text;
   // A refusal's fixed sentence reads as it is; a code or exit status does not.
   return /^[a-z]+(?: [a-z]+)+$/.test(failure.summary)
     ? failure.summary[0]!.toUpperCase() + failure.summary.slice(1)
     : `Unknown reason (${failure.summary})`;
+}
+
+/**
+ * Why it failed: each cause once, in step order. A step that only waits for
+ * another pending one is not a cause of its own.
+ */
+export function unfinishedDeletionReason(
+  entry: Pick<EnvironmentCleanupEntry, "pending" | "failures">,
+): string {
+  const causes = new Set<string>();
+  for (const step of ENVIRONMENT_CLEANUP_STEPS) {
+    const failure = entry.failures?.[step];
+    const awaited = WAITS_FOR[step];
+    if (!failure || !entry.pending.includes(step)) continue;
+    if (awaited && entry.pending.includes(awaited)) continue;
+    causes.add(reasonText(failure));
+  }
+  return causes.size > 0 ? [...causes].join("; ") : "Unknown reason";
 }
 
 function displayName(entry: EnvironmentCleanupEntry): string {
@@ -70,15 +87,20 @@ function displayName(entry: EnvironmentCleanupEntry): string {
   return Array.from(name).slice(0, MAX_NAME_CHARS).join("");
 }
 
-/** Newest first. An entry this version is about to try again is not listed. */
+/**
+ * Newest first, all of them: the ledger's own bound is the limit. An entry on
+ * its last attempt, or that this version is about to try again, is not listed.
+ */
 export async function listUnfinishedDeletions(
   context: Pick<CommandContext, "storage">,
   backendVersion: string = APP_VERSION,
 ): Promise<UnfinishedDeletion[]> {
   const { storage } = context;
-  const entries = (await environmentCleanupLedger(storage.getDataDir()).list()).filter(
+  const ledger = environmentCleanupLedger(storage.getDataDir());
+  const entries = (await ledger.list()).filter(
     (entry) =>
       isEnvironmentCleanupExhausted(entry) &&
+      !ledger.isOnLastAttempt(entry.environmentId) &&
       !isEnvironmentCleanupRetryableByVersion(entry, backendVersion),
   );
   if (entries.length === 0) return [];
@@ -107,6 +129,5 @@ export async function listUnfinishedDeletions(
         failedAt: entry.lastAttemptAt ?? entry.recordedAt,
       };
     })
-    .sort((left, right) => right.failedAt.localeCompare(left.failedAt))
-    .slice(0, MAX_UNFINISHED_DELETIONS);
+    .sort((left, right) => right.failedAt.localeCompare(left.failedAt));
 }

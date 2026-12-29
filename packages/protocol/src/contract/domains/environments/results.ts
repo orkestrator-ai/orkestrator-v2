@@ -285,7 +285,6 @@ export const FinalEnvironmentPrSchema = Schema.Struct({
   finalPrState: Schema.Literal(true),
 });
 
-/** Always `{ completed: true }` once the teardown finished. */
 /** One deletion whose cleanup ran out of attempts, as the user is told about it. */
 export const UnfinishedDeletionSchema = Schema.Struct({
   environmentId: Schema.String,
@@ -303,6 +302,7 @@ export const UnfinishedDeletionSchema = Schema.Struct({
   failedAt: Schema.String,
 });
 
+/** Always `{ completed: true }` once the teardown finished. */
 export const TabTeardownResultSchema = Schema.Struct({ completed: Schema.Boolean });
 
 export const TabTeardownReconcileResultSchema = Schema.Struct({ completed: Schema.Finite });

@@ -1,5 +1,5 @@
 import { canonicalWorktreePath } from "@orkestrator/protocol/node/worktree-paths";
-import { readFile, readdir } from "node:fs/promises";
+import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import type {
@@ -122,13 +122,23 @@ export async function measureOccupiedSpace(
   paths: string[],
 ): Promise<{ bytes: number; partial: boolean } | null> {
   const present: string[] = [];
-  for (const target of paths) if (await pathExists(target)) present.push(target);
+  let unreadable = false;
+  for (const target of paths) {
+    try {
+      await lstat(target);
+      present.push(target);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Only a path known to be gone holds nothing; any other is still counted on.
+      if (code !== "ENOENT" && code !== "ENOTDIR") unreadable = true;
+    }
+  }
   if (present.length === 0) return null;
   try {
     const { stdout, partial } = await limited(() => duOutput(["-s", "-k", "-x", ...present]));
     const sizes = [...parseDuOutput(stdout).values()];
     if (sizes.length === 0) return null;
-    return { bytes: sizes.reduce((sum, size) => sum + size, 0), partial };
+    return { bytes: sizes.reduce((sum, size) => sum + size, 0), partial: partial || unreadable };
   } catch {
     return null;
   }

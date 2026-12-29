@@ -324,6 +324,11 @@ export function closeEnvironmentCleanupStorage(dataDir?: string): void {
  */
 export class EnvironmentCleanupLedger {
   private readonly dataDir: string;
+  /**
+   * Entries on their last attempt. In memory on purpose: a backend that stops
+   * during one has made it, and the entry then reads as given up on.
+   */
+  private readonly lastAttempts = new Set<string>();
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
@@ -460,6 +465,19 @@ export class EnvironmentCleanupLedger {
         entry.attemptedVersions = [...versions, backendVersion].slice(-MAX_ATTEMPTED_VERSIONS);
       }
     });
+  }
+
+  /** The attempt about to be counted is the entry's last, and is still running. */
+  beginLastAttempt(environmentId: string): void {
+    this.lastAttempts.add(environmentId);
+  }
+
+  endLastAttempt(environmentId: string): void {
+    this.lastAttempts.delete(environmentId);
+  }
+
+  isOnLastAttempt(environmentId: string): boolean {
+    return this.lastAttempts.has(environmentId);
   }
 
   /**

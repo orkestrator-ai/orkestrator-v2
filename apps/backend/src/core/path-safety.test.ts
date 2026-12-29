@@ -597,6 +597,106 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
     });
   }
 
+  /** Makes the helper take its macOS path; `process.platform` is read when it runs. */
+  const AS_MACOS = 'Object.defineProperty(process, "platform", { value: "darwin" });';
+  /** Resolves `/.vol/<device>/<inode>` among the names beside it, as macOS does. */
+  const WITH_VOLFS = `const chmod = fs.chmodSync; fs.chmodSync = (target, mode) => {
+    const [, volume, dev, ino] = target.split("/");
+    if (volume !== ".vol") throw new Error("changed by name");
+    const name = fs.readdirSync(".").find((entry) => { const at = fs.lstatSync(entry); return String(at.dev) === dev && String(at.ino) === ino; });
+    if (!name) throw Object.assign(new Error(), { code: "ENOENT" });
+    chmod(name, mode);
+  };`;
+
+  for (const [platform, stand, mode] of [
+    ["this platform", "", 0o500],
+    ["macOS", AS_MACOS, 0o500],
+    ["macOS, for a folder that cannot be read", AS_MACOS + WITH_VOLFS, 0],
+  ] as const) {
+    deniedTest(
+      deniedName(`never changes a hard link or a real folder swapped in, on ${platform}`),
+      async () => {
+        for (const swapped of ["file", "folder"]) {
+          const root = await createWorktree();
+          const outside = await createWorktree();
+          const shared = path.join(outside, "shared");
+          const folder = path.join(outside, "folder");
+          await fs.writeFile(shared, "shared", { mode: 0o440 });
+          await fs.mkdir(folder);
+          await fs.writeFile(path.join(folder, "kept"), "kept");
+          const inside = path.join(root, "tree/inside");
+          const moved = path.join(root, "tree/moved");
+          await fs.mkdir(inside, { recursive: true });
+          await fs.writeFile(path.join(inside, "file"), "x");
+          await lock(inside, mode);
+          locked.push(moved);
+          // A locked folder cannot move to another parent, so it is locked on arrival.
+          const swap =
+            swapped === "file"
+              ? `fs.linkSync(${JSON.stringify(shared)}, ${JSON.stringify(inside)});`
+              : `fs.renameSync(${JSON.stringify(folder)}, ${JSON.stringify(inside)}); fs.chmodSync(${JSON.stringify(inside)}, 0o500);`;
+          await instrumentHelper(
+            "if ((found.mode & 0o700) !== 0o700)",
+            `if (name === "inside") { fs.renameSync(${JSON.stringify(inside)}, ${JSON.stringify(moved)}); ${swap} ${stand} }`,
+          );
+
+          await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+            code: expect.stringMatching(/^(PATH_REPLACED|ENOTDIR)$/),
+          });
+
+          expect(await modeOf(shared)).toBe(0o440);
+          if (swapped === "folder") {
+            expect(await modeOf(inside)).toBe(0o500);
+            expect(await fs.readFile(path.join(inside, "kept"), "utf8")).toBe("kept");
+          }
+          process.execPath = realExecPath;
+        }
+      },
+    );
+
+    deniedTest(deniedName(`opens up a blocked folder on ${platform}`), async () => {
+      const root = await createWorktree();
+      const inside = path.join(root, "tree/inside");
+      await fs.mkdir(inside, { recursive: true });
+      await fs.writeFile(path.join(inside, "file"), "x");
+      await lock(inside, mode);
+      await instrumentHelper("restoreOwnerAccess(target", stand);
+      await removeConfinedDirectory(root, "tree");
+      expect(await fs.readdir(root)).toEqual([]);
+    });
+  }
+
+  deniedTest(
+    deniedName("never changes a folder that took the target's place after the first removal"),
+    async () => {
+      const root = await createWorktree();
+      const target = path.join(root, "tree");
+      const other = path.join(root, "other");
+      const moved = path.join(root, "moved");
+      for (const directory of [target, other]) {
+        await fs.mkdir(path.join(directory, "nested"), { recursive: true });
+        await fs.writeFile(path.join(directory, "nested/kept"), "kept");
+        await lock(path.join(directory, "nested"), 0o500);
+        await lock(directory, 0o500);
+      }
+      locked.push(moved, path.join(moved, "nested"));
+      await instrumentHelper(
+        "restoreOwnerAccess(target",
+        `fs.renameSync(${JSON.stringify(target)}, ${JSON.stringify(moved)}); fs.renameSync(${JSON.stringify(other)}, ${JSON.stringify(target)});`,
+      );
+
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+        code: "PATH_REPLACED",
+      });
+
+      for (const directory of [target, moved]) {
+        expect(await modeOf(directory)).toBe(0o500);
+        expect(await modeOf(path.join(directory, "nested"))).toBe(0o500);
+      }
+      expect(await fs.readFile(path.join(target, "nested/kept"), "utf8")).toBe("kept");
+    },
+  );
+
   // No test can own a folder as another user or mount a filesystem, so these
   // stand in for what the kernel answers.
   deniedTest(
@@ -607,7 +707,7 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
       await fs.writeFile(path.join(root, "tree/inside/file"), "x");
       await lock(path.join(root, "tree/inside"), 0o555);
       await instrumentHelper(
-        'if (process.platform === "linux")',
+        "const linux = process.platform",
         'throw Object.assign(new Error(), { code: "EPERM" });',
       );
       await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code: "EPERM" });
@@ -615,18 +715,56 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
     },
   );
 
-  deniedTest(deniedName("never changes a folder on another filesystem"), async () => {
-    const root = await createWorktree();
-    await fs.mkdir(path.join(root, "tree/mounted"), { recursive: true });
-    await fs.writeFile(path.join(root, "tree/mounted/file"), "x");
-    await lock(path.join(root, "tree/mounted"), 0o555);
-    await instrumentHelper(
-      "if (!found || found.isSymbolicLink()",
-      'if (name === "mounted") found.dev += 1;',
-    );
-    await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code: "EACCES" });
-    expect(await modeOf(path.join(root, "tree/mounted"))).toBe(0o555);
-  });
+  deniedTest(
+    deniedName("removes nothing from another filesystem that a blocked folder was hiding"),
+    async () => {
+      const root = await createWorktree();
+      const hiding = path.join(root, "tree/hiding");
+      const mounted = path.join(hiding, "mounted");
+      await fs.mkdir(path.join(mounted, "locked"), { recursive: true });
+      // Writable, so only the helper's own refusal keeps what is in it.
+      await fs.writeFile(path.join(mounted, "kept"), "kept");
+      await fs.chmod(mounted, 0o755);
+      await lock(path.join(mounted, "locked"), 0o555);
+      await lock(hiding, 0);
+      await instrumentHelper(
+        "if (!found || found.isSymbolicLink()",
+        'if (name === "mounted") found.dev += 1;',
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code: "EBUSY" });
+      expect(await fs.readFile(path.join(mounted, "kept"), "utf8")).toBe("kept");
+      expect(await modeOf(mounted)).toBe(0o755);
+      expect(await modeOf(path.join(mounted, "locked"))).toBe(0o555);
+    },
+  );
+
+  test.skipIf(process.platform !== "linux")(
+    "removes nothing while something is mounted inside, on the same device too",
+    async () => {
+      const root = await createWorktree();
+      const mounted = path.join(root, "tree/mounted here");
+      await fs.mkdir(mounted, { recursive: true });
+      await fs.writeFile(path.join(mounted, "kept"), "kept");
+      await fs.writeFile(path.join(root, "tree/file"), "x");
+      const mounts = (point: string) =>
+        `const read = fs.readFileSync; fs.readFileSync = (file, ...rest) => file === "/proc/self/mountinfo" ? ${JSON.stringify(
+          `36 25 0:31 /source ${point.replaceAll(" ", "\\040")} rw - btrfs /dev/sda rw\n`,
+        )} : read(file, ...rest);`;
+      await instrumentHelper("const folder = process.cwd()", mounts(mounted));
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code: "EBUSY" });
+      expect(await fs.readFile(path.join(mounted, "kept"), "utf8")).toBe("kept");
+      expect(await exists(path.join(root, "tree/file"))).toBe(true);
+
+      // A mount beside the tree is none of its business.
+      process.execPath = realExecPath;
+      await instrumentHelper(
+        "const folder = process.cwd()",
+        mounts(path.join(root, "tree-beside")),
+      );
+      await removeConfinedDirectory(root, "tree");
+      expect(await exists(path.join(root, "tree"))).toBe(false);
+    },
+  );
 
   for (const code of ["EBUSY", "EROFS", "ENOTEMPTY"]) {
     test(`passes ${code} out without trying again`, async () => {

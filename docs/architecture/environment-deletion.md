@@ -510,13 +510,31 @@ first one. `removeConfinedDirectory` (`path-safety.ts`) handles them:
    them, and removes once more. Top down, because a folder must be opened before
    what is inside it can be seen.
 
-Only real directories inside the confined root change. Each is read without
-following links, opened, and compared with what was read before its mode is
-changed, so a folder swapped meanwhile is refused. Links are removed, never
-followed, and a file's mode is never changed: it is not needed to delete the
-file, and a hard link would carry the change outside. A folder on another
-filesystem is not entered. The target's identity is checked again before the
-second removal. A folder above the target is not changed either.
+Only real directories inside the confined root change. The mode is changed on
+the directory that was checked, not on whatever has its name by then, so a
+folder, link or hard link swapped in meanwhile is refused and left as it is:
+
+- **Linux** opens the folder (`O_PATH`, which needs no permission on it),
+  compares it with what was read, and changes it through that handle.
+- **macOS** does the same with an ordinary open where the owner may read the
+  folder. It cannot open one the owner may not read, so it names that one by
+  device and inode (`/.vol/<device>/<inode>`). The system turns that into a path
+  itself, so a swap within that one call is not ruled out; one before it is.
+  On a volume without such names the folder is refused.
+
+Links are removed, never followed, and a file's mode is never changed: it is not
+needed to delete the file, and a hard link would carry the change outside. The
+target's device, inode and creation time are compared with those from before the
+first removal, once before anything in it is changed and again before the second
+removal. A folder above the target is not changed either.
+
+What is mounted inside the tree is not the tree's to delete, and a recursive
+removal would empty it before failing on the mount point. On Linux the helper
+looks for mounts at or below the target before each removal, bind mounts of the
+same device included, and refuses with `EBUSY` before it removes anything. The
+permission walk refuses a folder on another device the same way on every
+platform, so nothing a blocked folder was hiding is lost. On macOS the first
+removal, before any permission changes, has no such check.
 
 What still fails is reported, not forced: a folder that belongs to another user
 answers `EPERM`. The helper runs in its own process and says why through its exit
@@ -585,13 +603,17 @@ environment creation or shutdown draining.
 ### Telling the user
 
 When the last attempt fails, the reconciler measures what is left with `du` and
-announces an `unfinished-deletion` change. `list_unfinished_deletions`
+announces an `unfinished-deletion` change. It measures only folders the cleanup
+steps may remove: if one lies outside its root or is reached through a link, the
+size is unknown. `list_unfinished_deletions`
 (`environments/unfinished-deletions.ts`) then answers each exhausted entry with
 the environment's and project's names, a reason in fixed words, the space left
-when known, and the time of the last attempt. The reason is that of the first
-pending step that failed, because later steps wait for earlier ones. It leaves
-out an entry whose environment record still exists, which shows its own failed
-deletion, and one the running version is about to try again.
+when known, and the time of the last attempt. The reason names each cause once
+("Docker is unavailable; Permission denied") and leaves out a step that only
+waits for another pending one: volumes and network for the container, the branch
+for the worktree. It leaves out an entry whose environment record still exists,
+which shows its own failed deletion, one whose last attempt is still running, and
+one the running version is about to try again.
 
 Every window lists them in the alerts pane under Failures, where a failed
 deletion is shown while its record exists

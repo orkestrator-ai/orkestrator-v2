@@ -479,6 +479,7 @@ function useAttentionReads(
       if (starting && node.loadedAt === null) {
         environments.loading = true;
         accounts.loading = true;
+        deletions.loading = true;
       } else if (
         node.transport !== "connected" ||
         node.freshness === "stale" ||
@@ -490,7 +491,10 @@ function useAttentionReads(
           disabled: node.transport === "disabled",
         });
       if (node.truncated) environments.partial.push(node.name);
-      if (node.transport === "connected") account(node.backendId, node.name);
+      if (node.transport === "connected") {
+        account(node.backendId, node.name);
+        if (!deletionReads[node.backendId]) deletions.loading = true;
+      }
     }
     return { environments, accounts, automations, deletions, unavailable };
   }, [

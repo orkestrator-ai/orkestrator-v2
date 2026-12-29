@@ -184,6 +184,55 @@ async function canonicalExisting(target: string): Promise<string> {
   return path.join(await realpath(path.dirname(target)), path.basename(target));
 }
 
+/**
+ * The folder an entry's worktree is confined to. A recorded one is one the user
+ * chose (or the default at the time) and was validated when the environment was
+ * created; older entries use the startup root every environment was created
+ * under before it was recorded.
+ */
+function worktreeRootOf(
+  entry: Pick<EnvironmentCleanupEntry, "worktreeRoot">,
+  context: EnvironmentCleanupContext,
+): string {
+  return entry.worktreeRoot ? path.resolve(entry.worktreeRoot) : getWorktreeBaseDir(context);
+}
+
+/**
+ * The folders an entry still has to remove, for measuring them. Null when one
+ * is not where its step may remove it (outside its root, or reached through a
+ * link) or that cannot be told: what is there is not known to be the
+ * environment's, so it must not be read or counted.
+ */
+export async function pendingCleanupFolders(
+  entry: EnvironmentCleanupEntry,
+  context: EnvironmentCleanupContext,
+): Promise<string[] | null> {
+  const pending: Array<[root: string, target: string]> = [];
+  if (entry.pending.includes("worktree") && entry.worktreePath) {
+    pending.push([worktreeRootOf(entry, context), entry.worktreePath]);
+  }
+  if (entry.pending.includes("state-dirs")) {
+    const dataDir = context.storage.getDataDir();
+    for (const directory of entry.stateDirectories) pending.push([dataDir, directory]);
+  }
+  const folders: string[] = [];
+  for (const [root, target] of pending) {
+    const relative = confinedRelativePath(root, target);
+    if (!relative) return null;
+    try {
+      const canonicalRoot = await realpath(root);
+      const folder = path.join(await realpath(path.dirname(target)), path.basename(target));
+      // The same place below the root by both readings, so no link leads there.
+      if (confinedRelativePath(canonicalRoot, folder) !== relative) return null;
+      folders.push(folder);
+    } catch (error) {
+      // Already gone, so it holds nothing.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
+  }
+  return folders;
+}
+
 async function cleanupContainer(
   entry: EnvironmentCleanupEntry,
   context: EnvironmentCleanupContext,
@@ -290,12 +339,7 @@ async function cleanupWorktree(
   // Once this path is gone, a new environment may be allocated the same one.
   // A late retry must leave it alone.
   const resolved = path.resolve(worktreePath);
-  // A recorded folder is one the user chose (or the default at the time) and
-  // was validated when the environment was created; older entries use the
-  // startup root every environment was created under before it existed.
-  const baseDir = entry.worktreeRoot
-    ? path.resolve(entry.worktreeRoot)
-    : getWorktreeBaseDir(context);
+  const baseDir = worktreeRootOf(entry, context);
   const relative = confinedRelativePath(baseDir, worktreePath);
   if (!relative) throw new CleanupRefusedError("worktree is outside the workspaces root");
   if (await directoryExists(worktreePath)) {

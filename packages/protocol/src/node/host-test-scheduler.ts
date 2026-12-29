@@ -119,6 +119,8 @@ export function createHostTestScheduler(
     platform?: NodeJS.Platform;
     /** Tests: how long one step waits for another process's write (250 ms by default). */
     lockWaitMs?: number;
+    /** Tests: the steady clock those waits are measured on, and the pause between two tries. */
+    lockClock?: { now: () => number; pause: (ms: number) => void };
     /**
      * How long opening the queue may wait for another process before it says that
      * the queue is busy (15 s by default). It blocks the process, so a caller
@@ -373,9 +375,12 @@ export function createHostTestScheduler(
     );
   };
   const isBusy = (error: unknown) => (error as { queueBusy?: boolean } | null)?.queueBusy === true;
-  const pause = (ms: number) => {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-  };
+  const steadyNow = options.lockClock?.now ?? (() => performance.now());
+  const pause =
+    options.lockClock?.pause ??
+    ((ms: number) => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    });
   const guarded = <T>(run: () => T): T => {
     try {
       return run();
@@ -391,15 +396,15 @@ export function createHostTestScheduler(
    * that those who ask at the same moment do not all ask again at the same one.
    */
   const lock = (waitMs: number) => {
-    const givesUpAt = performance.now() + waitMs;
+    const givesUpAt = steadyNow() + waitMs;
     for (let tries = 0; ; tries++) {
       try {
         db.exec("BEGIN IMMEDIATE");
         return;
       } catch (error) {
-        const left = givesUpAt - performance.now();
+        const left = givesUpAt - steadyNow();
         if (!isLocked(error) || left <= 0) throw error;
-        pause(Math.min(left, 1 + Math.random() * Math.min(16, 2 << tries)));
+        pause(Math.min(left, 1 + Math.random() * (2 << Math.min(tries, 3))));
       }
     }
   };
@@ -503,12 +508,12 @@ export function createHostTestScheduler(
    * the same moment.
    */
   const whenFree = (step: () => void) => {
-    const givesUpAt = performance.now() + (options.openWaitMs ?? 15_000);
+    const givesUpAt = steadyNow() + (options.openWaitMs ?? 15_000);
     while (true) {
       try {
         return guarded(step);
       } catch (error) {
-        if (!isBusy(error) || performance.now() >= givesUpAt) {
+        if (!isBusy(error) || steadyNow() >= givesUpAt) {
           db.close();
           throw error;
         }
@@ -544,7 +549,10 @@ export function createHostTestScheduler(
       // Drain that exact registered group before lending its capacity again.
       if (job.child && alive(process.platform === "win32" ? job.child : -job.child)) {
         const leader = alive(job.child) ? inspect([job.child]).get(job.child) : undefined;
-        if (alive(job.child)) {
+        // A group of which only ended processes are left holds nothing, whoever
+        // they are.
+        const runs = (leader && !leader.ended) || groupRuns(job.child);
+        if (runs && alive(job.child)) {
           const child = compareBirths(job.childBorn, leader?.born);
           // If identity is uncertain, retain capacity. If the PID was reused,
           // the old group is gone; never signal the unrelated replacement.
@@ -554,8 +562,7 @@ export function createHostTestScheduler(
             continue;
           }
         }
-        // A group of which only ended processes are left holds nothing.
-        if ((leader && !leader.ended) || groupRuns(job.child)) {
+        if (runs) {
           try {
             process.kill(process.platform === "win32" ? job.child : -job.child, "SIGKILL");
           } catch {}
@@ -1195,6 +1202,8 @@ export function createHostTestScheduler(
       state: job.state as "queued" | "running",
       /** Slots held once running; the preferred size while queued. */
       workers: job.workers,
+      /** Whether it started with its smallest size because the machine had room. */
+      selfStarted: job.selfStarted !== null,
       queuedMs: (job.admitted ?? now()) - job.queued,
       queueReason:
         job.state === "queued"
@@ -1541,6 +1550,18 @@ export function createHostTestScheduler(
       seen.delete(id);
       owe(() => {
         db.query("UPDATE jobs SET state='draining' WHERE id=? AND pid=?").run(id, process.pid);
+        admit();
+      });
+    },
+    /**
+     * Gives back what another process holds here for one workspace. For a worker
+     * whose work was given away: it can stay frozen for ever, and its tickets
+     * would stay with it. A command of it that still runs keeps its place until
+     * it has ended, like any other whose ticket was released.
+     */
+    releaseWorker(owner: string, pid: number) {
+      transaction(() => {
+        db.query("UPDATE jobs SET state='draining' WHERE owner=? AND pid=?").run(owner, pid);
         admit();
       });
     },

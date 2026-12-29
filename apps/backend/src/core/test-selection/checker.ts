@@ -32,10 +32,11 @@ import {
   type ChangeTestItem,
   type ChangeTestSource,
   type ChangeTestState,
+  type LeftOutTest,
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
 import { recordGap } from "./gaps.js";
-import { MISSING_TOOL_LIMITATION } from "./missing-tool.js";
+import { MISSED_GROUPS_LIMITATION, MISSING_TOOL_LIMITATION } from "./missing-tool.js";
 import {
   CHANGE_TEST_RULES_FILE,
   commandRunnerFor,
@@ -158,6 +159,15 @@ function carryResults(
     ) {
       return item;
     }
+    // Its time was cut short for its own failure, and Fix had its look at that.
+    if (
+      item.headRef === scan.head &&
+      item.status === "failed" &&
+      item.fixAsked === true &&
+      item.detail?.includes(MISSED_GROUPS_LIMITATION)
+    ) {
+      return again("Parts of it had not run when it was ended for its failure.");
+    }
     if (item.status === "unfinished") return again(`It did not finish at ${short(item.headRef)}.`);
     if (item.status === "failed" && !isPreExistingChangeTestFailure(item)) {
       return item.headRef === scan.head
@@ -240,6 +250,7 @@ export function listedTestFiles(state: ChangeTestState): string[] {
   return [
     ...new Set([
       ...state.items.filter((item) => item.kind === "file").map((item) => item.target),
+      ...(state.leftOut ?? []).map(({ target }) => target),
       ...(state.handovers ?? []).flatMap(({ list }) =>
         list.tests.filter((test) => test.kind === "file").map((test) => test.target),
       ),
@@ -413,12 +424,20 @@ export function checkTestList(input: {
   const described = new Map(scan.files.map((file) => [file.file, file]));
   // What a step named as a test although no runner of the project takes it for
   // one. Run with the others it would fail their whole command.
-  const notTests = new Set<string>();
-  const isNoTest = (file: string, addedBy: ChangeTestSource): boolean => {
+  const notTests = new Map<string, LeftOutTest>();
+  // One with the name of a test that ran was one then. A change that empties it
+  // does not answer for its result.
+  const ran = new Set(
+    input.state.items
+      .filter((item) => item.kind === "file" && item.headRef !== undefined)
+      .map((item) => item.target),
+  );
+  const isNoTest = (file: string, addedBy: ChangeTestSource, reason: string): boolean => {
     if (!isChangeTestHandoverStep(addedBy) || described.get(file)?.notATest !== true) return false;
     // The project's own rules say how to run it, so it is one.
     if (commandRunnerFor(file, config)) return false;
-    notTests.add(file);
+    if (ran.has(file) && described.get(file)!.runner !== "other") return false;
+    notTests.set(file, { target: file, addedBy, reason: clip(reason, limits.reason) });
     return true;
   };
   // Suites whose failed file goes off the list without a pass of its own.
@@ -428,7 +447,9 @@ export function checkTestList(input: {
       dropNote(item.target, "was deleted by the change");
       return false;
     }
-    if (item.kind === "file" && isNoTest(item.target, item.addedBy)) return false;
+    if (item.kind === "file" && isNoTest(item.target, item.addedBy, item.reason)) {
+      return false;
+    }
     // The way out for a file that skips itself on this machine: the project's
     // rules now say so. A file that ever ran here stays.
     const why = isSkippedTestFile(item) ? unrunnableReason(item.target) : undefined;
@@ -591,7 +612,7 @@ export function checkTestList(input: {
     return runnable(file) && !(waived && waivedBefore);
   };
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
-    if (isNoTest(file, addedBy)) return;
+    if (isNoTest(file, addedBy, reason)) return;
     const forbidden = unrunnableReason(file);
     if (forbidden) {
       cannotRun(file, forbidden);
@@ -874,6 +895,12 @@ export function checkTestList(input: {
       item.reason = clip(`${TICKET_REASON} ${item.reason}`.trim(), limits.reason);
     }
   }
+  // What an earlier check left out stays named, until the file is gone or a rule
+  // or an edit makes a test of it.
+  for (const { target, addedBy, reason } of input.state.leftOut ?? []) {
+    if (!described.has(target) || isNoTest(target, addedBy, reason)) continue;
+    if (!documentationOnly || strict) addFile(target, addedBy, reason);
+  }
   if (!documentationOnly || strict) {
     const directories = new Map(scan.directories.map((entry) => [entry.path, entry.files]));
     for (const { by, list } of handovers) {
@@ -1077,7 +1104,7 @@ export function checkTestList(input: {
   const leftOutNote =
     notTests.size === 0
       ? undefined
-      : `Left out: ${names([...notTests])}. A step named ${notTests.size === 1 ? "it as a test, but it is" : "them as tests, but they are"} none that the project's test runner accepts. If that is wrong, say how to run ${notTests.size === 1 ? "it" : "them"} under \`runners\` in \`${CHANGE_TEST_RULES_FILE}\`.`;
+      : `Left out: ${names([...notTests.keys()])}. A step named ${notTests.size === 1 ? "it as a test, but it is" : "them as tests, but they are"} none that the project's test runner accepts. If that is wrong, say how to run ${notTests.size === 1 ? "it" : "them"} under \`runners\` in \`${CHANGE_TEST_RULES_FILE}\`.`;
   if (leftOutNote) notCovered.unshift(leftOutNote);
   notCovered.unshift(
     ...(ticket?.notRunnable ?? []).map(
@@ -1218,6 +1245,7 @@ export function checkTestList(input: {
     listAsked: _asked,
     listProblem,
     suiteFiles: _size,
+    leftOut: _leftOut,
     ...rest
   } = input.state;
   const state: ChangeTestState = {
@@ -1234,6 +1262,10 @@ export function checkTestList(input: {
     submission,
     ...(noTestsReason ? { noTestsReason } : {}),
     ...(listGap ? { listGap } : {}),
+    // The next list names only what is to run, so the note would go with it.
+    ...(notTests.size > 0
+      ? { leftOut: [...notTests.values()].slice(0, limits.requestedItems) }
+      : {}),
     // Kept until a step names a test, so the correction is asked for once.
     ...(strict
       ? asked && correctionOpen

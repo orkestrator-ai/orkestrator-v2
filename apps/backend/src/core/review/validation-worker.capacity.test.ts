@@ -540,6 +540,44 @@ test("a declared command never reserves more than it declares, or gets more than
   }
 });
 
+test("a command that starts early runs only the workers there was room for", async () => {
+  const shell = 'printf %s "$ORKESTRATOR_VALIDATION_GRANTED_WORKERS"';
+  const { root, run } = await fixture([command("suite", shell)]);
+  await writeFile(
+    path.join(root, ".orkestrator-test-scheduler.json"),
+    JSON.stringify({ version: 1, cooperativeCommands: [], commandProfiles: { [shell]: RANGE } }),
+  );
+  const scheduler = schedulerFor(root, 8);
+  const key = createHash("sha256")
+    .update(`${realpathSync(path.join(root, ".git"))}\0.\0${shell}`)
+    .digest("hex");
+  // It used so little that it reserves its smallest size, though it runs eight workers.
+  scheduler.recordUsage(key, 2);
+  const holder = scheduler.enqueue({ owner: "b".repeat(64), workers: 8, memoryMiB: 1 });
+  // Room for three more workers at 80% of eight processors, and for no fourth.
+  const load = "{ busyCores: 3, cores: 8, freeMemoryMiB: 32768, totalMemoryMiB: 65536 }";
+  const worker = REVIEW_VALIDATION_WORKER.replace(
+    "createScheduler({ openWaitMs: QUEUE_OPEN_WAIT_MS })",
+    `createScheduler({ openWaitMs: QUEUE_OPEN_WAIT_MS, readLoad: () => (${load}) })`,
+  );
+  expect(worker).not.toBe(REVIEW_VALIDATION_WORKER);
+  try {
+    await control(root, run, "start", {}, undefined, worker);
+    await observeUntil(root, run, (next) => next.results[0]!.queueReason !== undefined, 10_000);
+    const queue = new Database(path.join(schedulerDirectory(root), "queue.sqlite"));
+    queue.exec("PRAGMA busy_timeout=5000");
+    // As if both had been there for eleven minutes.
+    queue.exec("UPDATE jobs SET queued=queued-660000, admitted=admitted-660000");
+    queue.close();
+    const done = await observeUntil(root, run, (next) => next.status === "completed", 20_000);
+    expect(done.results[0]!.reservedWorkers).toBe(3);
+    expect(await readFile(path.join(root, done.results[0]!.stdoutPath!), "utf8")).toBe("3");
+  } finally {
+    scheduler.release(holder);
+    scheduler.close();
+  }
+});
+
 test("a cooperative runner that gives up waiting is a wait, not a failed run", async () => {
   const { root, run } = await cooperativeSuite();
   const scheduler = schedulerFor(root);

@@ -56,6 +56,13 @@ export interface ReviewValidationPlan {
      * or let a wider suite stand for it: the ticket or a step asks for it by name.
      */
     always?: true;
+    /**
+     * Somebody repairs a failure of this suite while it still runs. So one that
+     * asks for room for each of its groups is ended once a group failed and the
+     * others only wait. Left out where nobody would, because the others would
+     * then never run.
+     */
+    endsForFailure?: true;
   }>;
   limitations: string[];
 }
@@ -289,7 +296,8 @@ export function isReviewValidationPlan(value: unknown): value is ReviewValidatio
       (cmd.timeoutMs as number) > REVIEW_VALIDATION_MAX_TIMEOUT_MS ||
       (cmd.scope !== undefined &&
         !REVIEW_VALIDATION_SCOPES.includes(cmd.scope as ReviewValidationScope)) ||
-      (cmd.always !== undefined && cmd.always !== true)
+      (cmd.always !== undefined && cmd.always !== true) ||
+      (cmd.endsForFailure !== undefined && cmd.endsForFailure !== true)
     )
       return false;
     ids.add(cmd.id);

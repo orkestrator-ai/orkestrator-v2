@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
+import { startUncollectedProcess } from "@orkestrator/protocol/testing/uncollected-process";
 import { reviewValidationRunOptions } from "../../../../../tests/playwright-review-validation.js";
 import {
   endSilentWorker,
@@ -18,7 +19,10 @@ import {
   stoppedAtItsLimit,
   workerIdentity,
   workerIsGone,
+  workerLeftNothing,
 } from "./validation-worker-ends.js";
+import { COMMAND_GUARD } from "./validation-worker.js";
+import type { WorkerProcesses } from "./validation-worker-record.js";
 
 const runtimeRequire = createRequire(import.meta.url);
 
@@ -99,25 +103,80 @@ test("what a control says of a lost worker can be read back", () => {
 
 test("a process that ended counts as gone, although nobody collected it", async () => {
   if (process.platform === "win32") return;
-  // Its parent goes on without ever asking for it.
-  const parent = spawn("bash", ["-c", "true >/dev/null & echo $!; exec sleep 60"], {
-    stdio: ["ignore", "pipe", "ignore"],
-  });
+  const { pid, parent, stop } = await startUncollectedProcess();
   try {
-    const pid = await new Promise<number>((resolve) =>
-      parent.stdout.once("data", (data) => resolve(Number(String(data)))),
-    );
-    const deadline = Date.now() + 10_000;
-    while (processIsAlive(runtimeRequire, pid) && Date.now() < deadline) await Bun.sleep(10);
     expect(processIsAlive(runtimeRequire, pid)).toBe(false);
     expect(process.kill(pid, 0)).toBe(true);
-    expect(processIsAlive(runtimeRequire, parent.pid!)).toBe(true);
+    expect(processIsAlive(runtimeRequire, parent)).toBe(true);
     const listed = listProcesses(runtimeRequire)!;
-    expect(listed.some((entry) => entry.pid === parent.pid)).toBe(true);
+    expect(listed.find((entry) => entry.pid === parent)?.identity).toBe(
+      workerIdentity(runtimeRequire, parent),
+    );
     expect(listed.some((entry) => entry.pid === pid)).toBe(false);
   } finally {
-    parent.kill("SIGKILL");
+    stop();
   }
+});
+
+test.skipIf(process.platform === "win32")(
+  "a command ends once its worker did, although nobody collected the worker and no mark was left",
+  async () => {
+    const { pid, parent, stop } = await startUncollectedProcess();
+    // Bounded by itself, should the guard fail.
+    const guarded = (worker: number) =>
+      spawn(
+        "bash",
+        ["-c", `${COMMAND_GUARD} sleep 30`, "guarded", "", String(worker), "", "/no/such/mark"],
+        { detached: true, stdio: "ignore" },
+      );
+    const [orphan, kept] = [guarded(pid), guarded(parent)];
+    try {
+      const signal = await new Promise((resolve) => orphan.once("exit", (_c, by) => resolve(by)));
+      expect(signal).toBe("SIGKILL");
+      expect(kept.exitCode ?? kept.signalCode).toBeNull();
+    } finally {
+      for (const shell of [orphan, kept]) {
+        if (shell.exitCode === null && shell.signalCode === null)
+          process.kill(-shell.pid!, "SIGKILL");
+      }
+      stop();
+    }
+  },
+);
+
+/** Linux's record of processes, with files that cannot be read. */
+function procfs(stats: Record<string, string | { code: string; uid?: number }>) {
+  const fail = (code: string) => {
+    throw Object.assign(new Error(code), { code });
+  };
+  return ((name: string) => {
+    if (name !== "node:fs") return runtimeRequire(name);
+    return {
+      readdirSync: () => ["self", ...Object.keys(stats)],
+      readFileSync: (file: string) => {
+        if (file.endsWith("boot_id")) return "boot\n";
+        const found = stats[file.split("/")[2]!]!;
+        return typeof found === "string" ? found : fail(found.code);
+      },
+      statSync: (file: string) => ({
+        uid: (stats[file.split("/")[2]!] as { uid?: number }).uid ?? process.getuid?.(),
+      }),
+    };
+  }) as unknown as NodeJS.Require;
+}
+const statLine = (parent: number, group: number, state = "S") =>
+  `7 (a) b) ${state} ${parent} ${group} ${Array(16).fill(0).join(" ")} 4711 0`;
+
+test("on Linux a process that cannot be read makes the list unknown, unless it ended or is another user's", () => {
+  const listed = [{ pid: 7, parent: 1, group: 7, identity: "boot:4711" }];
+  const others = { "8": statLine(1, 8, "Z"), "9": { code: "ENOENT" }, "10": { code: "ESRCH" } };
+  const list = (more: Parameters<typeof procfs>[0]) =>
+    listProcesses(procfs({ "7": statLine(1, 7), ...others, ...more }), "linux");
+  expect(list({})).toEqual(listed);
+  expect(list({ "11": { code: "EIO" } })).toBeNull();
+  if (process.platform === "win32") return;
+  expect(list({ "11": { code: "EACCES" } })).toBeNull();
+  expect(list({ "11": { code: "EACCES", uid: process.getuid!() + 1 } })).toEqual(listed);
 });
 
 /** A made-up system: its processes, and every signal it was sent. */
@@ -147,6 +206,13 @@ function system(processes: ListedProcess[]) {
       }
     },
     wait: () => {},
+    /** What it was told to keep, each time before anything was ended. */
+    remembered: [] as WorkerProcesses[],
+    remember: (left: WorkerProcesses) => {
+      expect(sent.some(([, signal]) => signal === "SIGKILL")).toBe(false);
+      fake.remembered.push(left);
+    },
+    startedAt: (_pid: number): number | null => 0,
   };
   return fake;
 }
@@ -222,6 +288,57 @@ test("it never ends itself, an unknown process or one it cannot see the end of",
   expect(endSilentWorker(mine, { ...host, list: () => null })).toBe(false);
   const stuck = system([worker]);
   expect(endSilentWorker(mine, { ...stuck, signal: () => {} })).toBe(false);
+});
+
+test("what a worker leaves behind is on record before it ends, and holds its work until it ended", () => {
+  const named = ({ pid }: ListedProcess) => ({ pid, identity: `born-${pid}` });
+  const [first, second, other] = [shell, child, stray].map((entry) => ({
+    ...entry,
+    identity: `born-${entry.pid}`,
+  })) as [ListedProcess, ListedProcess, ListedProcess];
+  const host = system([worker, first, second, other]);
+  const { signal } = host;
+  // The command cannot be ended yet, as one that waits for a disk.
+  host.signal = (target, kind) => {
+    if (kind !== "SIGKILL" || target === WORKER) signal(target, kind);
+  };
+  expect(endSilentWorker(mine, host)).toBe(false);
+  expect(host.table.has(WORKER)).toBe(false);
+  expect(host.remembered).toEqual([{ groups: [named(shell)], processes: [named(child)] }]);
+  // The worker is gone now, but its command is not.
+  const record = { ...host.remembered[0]!, at: 1 };
+  expect(workerLeftNothing(record, host)).toBe(false);
+  expect(workerLeftNothing(record, { ...host, list: () => null })).toBe(false);
+  host.table.delete(SHELL);
+  expect(workerLeftNothing(record, host)).toBe(false);
+  host.table.delete(CHILD);
+  expect(workerLeftNothing(record, host)).toBe(true);
+  // Another process that got one of the ids is not the command.
+  host.table.set(SHELL, { ...shell, identity: "born-later" });
+  host.table.set(CHILD, { ...child, group: STRAY, identity: "born-later" });
+  expect(workerLeftNothing(record, host)).toBe(true);
+});
+
+test("nothing is ended when what is left could not be put on record", () => {
+  const host = system([worker, shell, child]);
+  host.remember = () => {
+    throw new Error("The disk is full");
+  };
+  expect(endSilentWorker(mine, host)).toBe(false);
+  expect(host.table.size).toBe(3);
+  expect(host.held.size).toBe(0);
+});
+
+test("a command whose shell ended, and its watchdog with it, is ended when it is the recorded one", () => {
+  const record = { groups: [{ pid: SHELL, identity: "x" }], processes: [], at: 1_000 };
+  const host = system([child]);
+  host.startedAt = () => 1_001;
+  expect(workerLeftNothing(record, host)).toBe(false);
+  expect(host.sent).toEqual([]);
+  host.startedAt = () => 1_000;
+  expect(workerLeftNothing(record, host)).toBe(false);
+  expect(host.sent).toEqual([[-SHELL, "SIGKILL"]]);
+  expect(workerLeftNothing(record, host)).toBe(true);
 });
 
 test("a worker keeps its identity when the system's time zone changes", () => {

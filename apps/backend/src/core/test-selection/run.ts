@@ -33,6 +33,7 @@ import {
   clearCapacityStop,
   isPaused,
   pauseUnstarted,
+  stopConcerns,
   stopForCapacity,
 } from "./capacity.js";
 import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
@@ -52,10 +53,13 @@ import {
 
 /**
  * The pause before a run whose worker may be gone is asked about again, doubled
- * each time up to the limit.
+ * each time up to the limit. A run that did not obey a stop is told again after
+ * the same pauses.
  */
 const LOST_RETRY_MS = 30_000;
 const MAX_LOST_RETRY_MS = 10 * 60_000;
+const retryPause = (tries: number): number =>
+  Math.min(MAX_LOST_RETRY_MS, LOST_RETRY_MS * 2 ** Math.min(tries - 1, 10));
 
 /** The parts of a workflow's record the runner reads and writes. */
 export interface ChangeTestSubject {
@@ -86,6 +90,13 @@ export interface ChangeTestSubject {
   readonly asksForList?: boolean;
   /** What the change's ticket asks to run, for a workflow that has a ticket. */
   readonly ticketChecks?: TicketChecks;
+  /** False when no Fix starts on a failure, so no suite is ended early for one. */
+  readonly fixFollows?: boolean;
+  /**
+   * The id of the one entry to run now, whatever else is on the list. The others
+   * stay as they are, and what they wait for ends or holds nothing meanwhile.
+   */
+  readonly only?: string;
 }
 
 export interface ChangeTestRunIo {
@@ -198,8 +209,9 @@ export async function advanceChangeTests(
   const started = run && state.runs.find((entry) => entry.runId === run.id);
   if (run && started && !started.completedAt) return advanceRun(subject, io, state, run);
   // Those that wait run again anyway once Fix changed the code.
-  if (state.status === "running" && hasFailuresBesideWaiting(state)) return { kind: "failures" };
-  if (state.capacityStop) {
+  if (state.status === "running" && hasFailuresBesideWaiting(subject, state))
+    return { kind: "failures" };
+  if (state.capacityStop && stopConcerns(state, subject.only)) {
     if (!capacityRetryDue(state, clock(io))) return noCapacity(state.capacityStop);
     clearCapacityStop(state);
   }
@@ -210,9 +222,13 @@ export async function advanceChangeTests(
 }
 
 /** Whether Fix can start on a failure while everything else open waits for the machine. */
-function hasFailuresBesideWaiting(state: ChangeTestState): boolean {
+function hasFailuresBesideWaiting(
+  { only }: Pick<ChangeTestSubject, "only">,
+  state: ChangeTestState,
+): boolean {
   const waiting = runnableItems(state);
   return (
+    only === undefined &&
     waiting.length > 0 &&
     waiting.every((item) => item.capacityWaitMs !== undefined || item.unstarted !== undefined) &&
     changeTestFailuresForFix(state).length > 0
@@ -268,7 +284,11 @@ async function startRun(
     }
     ({ state, config } = checked);
   }
-  if (runnableItems(state).length === 0) return { kind: "settled" };
+  const { only } = subject;
+  if (runnableItems(state, only).length === 0) return { kind: "settled" };
+  // Run by itself it answers for itself, not for the suite that includes it.
+  if (only !== undefined)
+    for (const item of state.items) if (item.id === only) delete item.coveredBy;
 
   const runId = `${TEST_RUN_PREFIX}${randomUUID()}`;
   const planned = planTestRun({
@@ -276,6 +296,8 @@ async function startRun(
     scan,
     config,
     listDirectory: `.orkestrator/review-artifacts/${runId}-files`,
+    only,
+    fixFollows: subject.fixFollows,
   })!;
   for (const file of planned.listFiles) {
     await io.writeArtifact(environmentId, file.path, Buffer.from(file.contents));
@@ -320,7 +342,7 @@ async function advanceRun(
     run = next;
     subject.run = run;
     if (changed) await subject.save();
-    if (isActive(run) && onlyWaitsBesideFailure(state, run)) {
+    if (isActive(run) && onlyWaitsBesideFailure(subject, state, run, clock(io))) {
       run = await endForFailure(subject, io, state, run);
     }
     if (isActive(run)) return { kind: "waiting" };
@@ -346,19 +368,20 @@ async function advanceRun(
     throw new Error(run.error ?? "The test runner stopped before any listed test finished");
   }
   requeueUnfinished(state);
-  const stopped = stopForCapacity(state, clock(io));
+  const { only } = subject;
+  const stopped = stopForCapacity(state, clock(io), only);
   if (stopped) {
     io.log.info("test-step.no-capacity", {
       ...io.logFields,
       runId: run.id,
-      waiting: runnableItems(state).length,
+      waiting: runnableItems(state, only).length,
       cause: state.capacityStop!.cause ?? "no-room",
     });
   } else pauseUnstarted(state, clock(io));
   await subject.save();
-  if (hasFailuresBesideWaiting(state)) return { kind: "failures" };
+  if (hasFailuresBesideWaiting(subject, state)) return { kind: "failures" };
   if (stopped) return noCapacity(state.capacityStop!);
-  return runnableItems(state).length === 0 ? { kind: "settled" } : { kind: "waiting" };
+  return runnableItems(state, only).length === 0 ? { kind: "settled" } : { kind: "waiting" };
 }
 
 const runEntry = (state: ChangeTestState, run: ReviewValidationRun) =>
@@ -367,16 +390,26 @@ const endedEarly = (state: ChangeTestState, run: ReviewValidationRun): boolean =
   runEntry(state, run)?.endedEarly === true;
 
 /**
- * Whether a command of this run failed and everything left in it has only waited
- * for the machine for a while. That can go on for hours.
+ * Whether a command of this run, or of one before it, failed and everything left
+ * in this one has only waited for the machine for a while. That can go on for
+ * hours. A run that was told to end for it already and still waits like that is
+ * told again, after a pause.
  */
-function onlyWaitsBesideFailure(state: ChangeTestState, run: ReviewValidationRun): boolean {
-  if (!requiresChangeTests(state) || endedEarly(state, run)) return false;
+function onlyWaitsBesideFailure(
+  { only }: Pick<ChangeTestSubject, "only">,
+  state: ChangeTestState,
+  run: ReviewValidationRun,
+  now: number,
+): boolean {
+  if (!requiresChangeTests(state) || only !== undefined) return false;
+  const left = Date.parse(runEntry(state, run)?.endAgain?.at ?? "") - now;
+  if (left > 0 && left <= MAX_LOST_RETRY_MS) return false;
   const open = run.results.filter((result) =>
     ["pending", "queued", "running"].includes(result.status),
   );
   return (
-    run.results.some((result) => result.status === "failed") &&
+    (run.results.some((result) => result.status === "failed") ||
+      changeTestFailuresForFix(state).length > 0) &&
     open.some((result) => (result.capacityWaitMs ?? 0) >= FAILURE_WAIT_MS) &&
     open.every((result) => result.status !== "running") &&
     // One that has only just asked the machine may still get its turn.
@@ -394,7 +427,15 @@ async function endForFailure(
   const entry = runEntry(state, run);
   if (!entry) return run;
   // On the record first: the run may end only after the answer to this was lost.
+  // By then nothing says any more that a suite only waited for its next group.
   entry.endedEarly = true;
+  entry.stillQueued = run.results.flatMap(({ id, status, capacityWaitMs }) =>
+    status === "queued" || status === "pending"
+      ? [{ commandId: id, waitedMs: Math.round(capacityWaitMs ?? 0) }]
+      : [],
+  );
+  const tries = (entry.endAgain?.tries ?? 0) + 1;
+  entry.endAgain = { tries, at: new Date(clock(io) + retryPause(tries)).toISOString() };
   await subject.save();
   let next = run;
   try {
@@ -404,8 +445,10 @@ async function endForFailure(
     });
     if (isReviewValidationRun(ended)) next = ended;
   } catch {
-    // It still obeys the stop, or turns out to be lost; both show on a later pass.
+    // It still obeys the stop, turns out to be lost, or never heard of it. All
+    // three show on a later pass, and the last one is told again.
   }
+  if (!isActive(next)) delete entry.endAgain;
   subject.run = next;
   return next;
 }
@@ -449,7 +492,7 @@ async function followRun(
     );
     if (!lost) return next;
     // One that reports again may still obey a cancel it was sent meanwhile.
-    if (!isActive(next)) return lost.tries > 0 ? lostRun(next, true) : next;
+    if (!isActive(next)) return lost.tries > 0 ? lostRun(next, lost.hung) : next;
     if (entry && (lost.since || lost.tries === 0)) {
       // It answers again.
       if (lost.tries === 0) delete entry.lost;
@@ -463,24 +506,33 @@ async function followRun(
     const now = clock(io);
     const note = readLostWorkerNote(message);
     const hangs = note !== undefined && !note.processEnded;
+    // What was seen when it was told to end stays the reason: a process that hung
+    // ends because of that, and one that had ended was never silent for long.
+    const hung = lost?.hung === true || hangs;
     // Since when a reader is told that it does not answer.
     const since = note?.since ?? lost?.since;
-    const wait = async (tries: number, pause: number): Promise<ReviewValidationRun> => {
+    const wait = async (
+      tries: number,
+      pause: number,
+      told = false,
+    ): Promise<ReviewValidationRun> => {
       if (entry) {
         entry.lost = {
           tries,
           retryAt: new Date(now + pause).toISOString(),
           ...(since ? { since } : {}),
+          ...(note?.processEnded ? { ended: true as const } : {}),
+          ...(told && hung ? { hung: true as const } : {}),
         };
       }
       await subject.save();
       return run;
     };
     // A clock that was set back does not prolong the pause, and neither does it
-    // outlast a process that ended meanwhile.
+    // outlast a process that ended meanwhile, once.
     const left = Date.parse(lost?.retryAt ?? "") - now;
-    const ended = note?.processEnded === true && lost?.tries === 0;
-    if (left > 0 && left <= MAX_LOST_RETRY_MS && !ended) return run;
+    const justEnded = note?.processEnded === true && lost?.ended !== true;
+    if (left > 0 && left <= MAX_LOST_RETRY_MS && !justEnded) return run;
     if (hangs && lost?.since !== note.since) {
       const silentMs = Math.max(0, now - Date.parse(note.since));
       io.log.warn("test-step.worker-uncertain", { ...io.logFields, runId: run.id });
@@ -493,7 +545,7 @@ async function followRun(
         failure = reason;
         return undefined;
       });
-    if (isReviewValidationRun(settled) && !isActive(settled)) return lostRun(settled, hangs);
+    if (isReviewValidationRun(settled) && !isActive(settled)) return lostRun(settled, hung);
     const tries = (lost?.tries ?? 0) + 1;
     if (tries === 1) {
       io.log.warn("test-step.worker-uncertain", {
@@ -502,7 +554,7 @@ async function followRun(
         ...(failure === undefined ? {} : { error: formatLogError(failure) }),
       });
     }
-    return wait(tries, Math.min(MAX_LOST_RETRY_MS, LOST_RETRY_MS * 2 ** Math.min(tries - 1, 10)));
+    return wait(tries, retryPause(tries), true);
   }
 }
 

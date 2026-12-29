@@ -246,17 +246,33 @@ own runner would not take it:
 
 - `bun test` goes by the name alone, so in a project with no other runner a file
   needs a test's name.
-- Where a file loads a test runner itself (Playwright, `node:test` and others), or
-  the project uses one that takes any name, it has to register a test. In the
+- A browser test may have any name. It counts as one when the Playwright or Cypress
+  settings take it (`testDir`, `testMatch`, `testIgnore`, `specPattern`), or when it
+  registers a test and loads the browser runner itself or through up to three files
+  of the project, such as a shared fixture.
+- Where a file loads another test runner itself (`node:test` and others), or the
+  project uses one that takes any name, it has to register a test. In the
   second case a file in a test folder counts too, unless it lies in a folder for
   fixtures, mocks or helpers.
+- **The name of a test is not enough.** A file such as `orders.spec.ts` that only
+  exports something and registers no test is none when it loads nothing, lies in a
+  folder for samples or fixtures, or is left out by the settings of its own package
+  (`bunfig.toml`, Vitest, Jest).
 - A Python file needs a test function or class. Data, prose and styles are never
   tests.
 
-Such a file is left off the list, and "Not covered" says so and how to change it: a
-`runners` rule of the [project](#project-rules) that names the file makes it a test.
-Only what a step named is judged, never what the scan or a rule found. A list that
-held nothing else counts as empty, and its correction is told why.
+Where the text does not settle it (`unsure`), the file runs, but in a command of its
+own: a file with the name of a test that shows none, for example because a helper
+registers them, and one with tests that the package's settings leave out. So it
+cannot fail the others. `test-kinds.ts` decides all of this.
+
+A file that is no test is left off the list, and "Not covered" says so and how to
+change it: a `runners` rule of the [project](#project-rules) that names the file
+makes it a test. The note stays when a later step hands over a list without the file
+(`leftOut`), until the file is gone, a rule names it or it became a test. Only what a
+step named is reported; sample data the scan comes across is passed over. A test that
+already ran keeps its entry when a later change empties it, so its failure stands. A
+list that held nothing else counts as empty, and its correction is told why.
 
 ### What a result settles
 
@@ -594,23 +610,35 @@ one of these has to hold before a new run starts:
 
 1. **A mark comes first.** The file `fenced` in the run's folder tells the old
    worker, and each command it started, that their work was given away. The worker
-   looks for it before it starts or records anything, each command's shell before
-   the command begins, and the shell's watchdog every second while it runs. So one
-   that wakes later ends itself and changes nothing.
-2. **Only a proven worker is signalled.** The process must have the recorded id and
-   the recorded start time (on Linux also the boot). It is held first (`SIGSTOP`)
-   and looked at again, then everything it started is held, until a look finds
-   nothing new. Only then is all of it killed (`endSilentWorker`).
-3. **It is confirmed that nothing is left.** Until then nothing starts.
+   looks for it before it starts or records anything, and once more right before a
+   record takes effect. Each command's shell looks before the command begins, and
+   the shell's watchdog every second while it runs. So one that wakes later ends
+   itself and changes nothing. The mark is also left where the worker had already
+   ended, for commands that outlived it.
+2. **Only a proven worker is signalled.** A worker writes down its own process id,
+   its start time (on Linux also the boot) and the process groups of its commands.
+   That record lies in a private folder of the user's temporary directory
+   (`validation-worker-record.ts`) and not in the workspace, where a branch under
+   test could write another process into it. The process must match it. It is held
+   first (`SIGSTOP`) and looked at again, then everything it started is held, until
+   a look finds nothing new. What was found is added to the record, and only then
+   is all of it killed (`endSilentWorker`).
+3. **It is confirmed that nothing is left**, also of what was only in the record.
+   A list of processes that could not be read counts as "something is left". Until
+   then nothing starts.
+4. **Its places in the machine's queue are given back** (`releaseWorker`), so that
+   the new run does not wait behind the old one's commands.
 
-Where the process cannot be proven to be the worker, it gets no signal. The mark
-ends its commands, and the run is given up once no process is left under it. A
-worker of an older version does not know the mark, so then the step goes on
-waiting.
+Without such a record, as with a worker of an older version or after the
+temporary directory was cleaned, no process gets a signal. The mark ends the
+commands of a worker that knows it, and the run is given up once no process is
+left under it. Otherwise the step goes on waiting.
 
 While it is not certain that nothing still runs, the step keeps its run and starts
 nothing. It asks again after 30 seconds, then ever later, up to 10 minutes, also
-when ending the old worker failed.
+when ending the old worker failed. When the old worker's process turns out to have
+ended meanwhile, it asks at once. The reason shown is the one that was seen first: a
+process that had ended is not reported as one that hung.
 
 **Restart tests**, **Pause** and **Stop** work on a worker that hangs: they take
 about 10 seconds longer. A run that waits for the workspace ends a hanging worker
@@ -642,7 +670,8 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   runner's own group whose workers cannot be reduced needs all of it. Such starts
   come one at a time, at least a minute apart, and hold at most a quarter of the
   processors' number in commands at once. The minute also counts after the command
-  that started has ended.
+  that started has ended. The command is told the size it got, so it does not use
+  more workers than it was started with.
 - **Slots given back** are lent up to the processors that are not busy, counting
   what started within the last minute as busy, if the memory fits. While other
   programs fill the machine, or its load cannot be read, they count as taken.
@@ -670,11 +699,24 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   as a run that could not start. Any other exit 75 keeps its meaning.
 - **A failure goes to Fix while others wait.** Once a test has failed and
   everything left in the run has waited for the machine for a minute
-  (`FAILURE_WAIT_MS`), the run ends and Fix starts on the failure. What waited
-  goes back in the queue with its hours and runs against the repaired code. The
-  same holds for the groups inside one command. Nothing but Fix, or a stop for the
-  failure itself, can follow: the build reaches Verify only once the others ran. A
-  merge check runs the failure again alone in the meantime.
+  (`FAILURE_WAIT_MS`), the run ends and Fix starts on the failure. It does not
+  matter whether this run or an earlier one of the step found the failure. A run
+  that did not hear that it should end is told again after a pause. What waited
+  goes back in the queue and runs against the repaired code. It keeps its hours
+  through the repair, a suite that had already run a part included
+  (`resumeCapacityWait`), because the 12 hours are for all of its waiting. A person
+  who starts the tests again starts them afresh. Nothing but Fix, or a stop for the
+  failure itself, can follow: the build reaches Verify only once the others ran.
+- **The same holds for the groups inside one command**, but only where a Fix is
+  about to look at its failure (`endsForFailure` in the plan). Everywhere else the
+  other groups would never run, so the command goes on waiting for them: in a merge
+  check, for a failure the target branch has too, and once Fix has had its look. A
+  suite that was cut short and whose failure Fix left alone therefore runs once
+  more in full.
+- **A merge check runs the failure again alone meanwhile.** That run holds nothing
+  else, and what waits neither delays nor ends it. If its runner is lost or the
+  machine has no room for it, the check keeps waiting for it instead of judging it.
+  The others go on afterwards, and the check passes only once they ran.
 - **A group that failed is a failure**, also when another group of the same
   command never got room. The command counts as failed with its output. Files it
   named no result for stay queued, and a suite with such a failure is not

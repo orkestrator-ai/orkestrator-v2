@@ -50,6 +50,8 @@ interface FileGroup {
   cwd: string;
   /** The command runs a whole package, however many of its files are listed. */
   whole: boolean;
+  /** The scan is not sure that these are tests, so none of them runs with another. */
+  unsure: boolean;
   /** The words that name a file to the command. */
   words: (file: string) => string[];
   items: ChangeTestItem[];
@@ -89,13 +91,15 @@ function groupFiles(
     const command = template ?? run?.command ?? "bun test {files}";
     const whole =
       run !== undefined && run.byDefault && wholePackages.has(packageOf(item.target) ?? "");
-    const key = `${command}\0${cwd}\0${whole}`;
+    const unsure = !whole && file?.unsure === true;
+    const key = `${command}\0${cwd}\0${whole}\0${unsure}`;
     let group = groups.get(key);
     if (!group) {
       group = {
         template: command,
         cwd,
         whole,
+        unsure,
         words: whole
           ? () => []
           : template
@@ -113,9 +117,12 @@ function groupFiles(
   return [...groups.values()];
 }
 
-/** The entries a run started now would settle. */
-export function runnableItems(state: ChangeTestState): ChangeTestItem[] {
-  return state.items.filter((item) => item.status === "pending" && !item.coveredBy);
+/** The entries a run started now would settle; with `only` that one entry, whatever covers it. */
+export function runnableItems(state: ChangeTestState, only?: string): ChangeTestItem[] {
+  return state.items.filter(
+    (item) =>
+      item.status === "pending" && (only === undefined ? !item.coveredBy : item.id === only),
+  );
 }
 
 export function planTestRun(input: {
@@ -124,9 +131,13 @@ export function planTestRun(input: {
   config: ChangeTestConfig;
   /** Where list files go, relative to the workspace root. */
   listDirectory: string;
+  /** The id of the one entry to run. */
+  only?: string;
+  /** False when no Fix starts on a failure, so nothing is ended early for one. */
+  fixFollows?: boolean;
 }): PlannedTestRun | null {
   const { state, scan, config } = input;
-  const items = runnableItems(state);
+  const items = runnableItems(state, input.only);
   if (items.length === 0) return null;
   const commands: ReviewValidationPlan["commands"] = [];
   const itemsByCommand = new Map<string, string[]>();
@@ -137,6 +148,12 @@ export function planTestRun(input: {
   const always = (item: ChangeTestItem): boolean =>
     item.ticket === true ||
     (strict && item.kind !== "file" && isChangeTestHandoverStep(item.addedBy));
+  // Fix had its one look at an entry it was asked for, and leaves a failure of
+  // the target branch alone. What else such a suite holds has to run.
+  const endsForFailure = (settles: ChangeTestItem[]): boolean =>
+    strict &&
+    input.fixFollows !== false &&
+    !settles.some((item) => item.fixAsked === true || item.knownBroken === true);
   let deferred = 0;
   let bytes = 0;
   const push = (
@@ -154,6 +171,7 @@ export function planTestRun(input: {
       resources: [],
       ...options,
       ...(settles.some(always) ? { always: true } : {}),
+      ...(endsForFailure(settles) ? { endsForFailure: true } : {}),
     };
     const size = Buffer.byteLength(JSON.stringify(planned));
     if (
@@ -189,11 +207,16 @@ export function planTestRun(input: {
   }
   const files = items.filter((entry) => entry.kind === "file");
   const groups = groupFiles(files, scan, config, state.submission?.testFilesCommand ?? null);
+  // A runner that finds no test in one file fails for all of them. Only a long
+  // list of doubtful files shares its commands, away from the others.
+  const runsAlone = (group: FileGroup): boolean =>
+    group.unsure && group.items.length <= FILES_PER_COMMAND;
   // Each group may end in one part-full command.
-  const room = Math.max(1, MAX_PLAN_COMMANDS - commands.length - groups.length);
+  const taken = groups.reduce((sum, group) => sum + (runsAlone(group) ? group.items.length : 1), 0);
+  const room = Math.max(1, MAX_PLAN_COMMANDS - commands.length - taken);
   const size = Math.max(FILES_PER_COMMAND, Math.ceil(files.length / room));
   for (const group of groups) {
-    const step = group.whole ? group.items.length : size;
+    const step = group.whole ? group.items.length : runsAlone(group) ? 1 : size;
     for (let start = 0; start < group.items.length; start += step) {
       const batch = group.items.slice(start, start + step);
       // Files of one integration test name the same target.

@@ -696,10 +696,15 @@ describe("a build whose machine is full", () => {
       // It has neither a result nor a gap: it runs against the repaired code.
       expect(item(fixing, "bun run lint")).toMatchObject({ status: "pending" });
       expect(item(fixing, "bun run lint")!.gap).toBeUndefined();
+      expect(item(fixing, "bun run lint")!.capacityWaitMs).toBe(repo.waitedMs);
       expect(runs(repo, "bun run lint")).toBe(1);
 
       repo.outcomes.delete("src/app.test.ts");
-      await build.until((value) => item(value, "src/app.test.ts")?.status === "passed");
+      const repaired = await build.until(
+        (value) => item(value, "src/app.test.ts")?.status === "passed",
+      );
+      // The repair does not start its wait afresh: the limit is for all of it.
+      expect(item(repaired, "bun run lint")!.capacityWaitMs).toBe(2 * repo.waitedMs);
       for (let count = 0; count < 5; count += 1) await build.pass();
       expect(stages(await build.read())).not.toContain("verify");
       repo.outcomes.clear();

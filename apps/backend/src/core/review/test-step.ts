@@ -45,6 +45,7 @@ import {
   nameItems,
   recordTestGaps,
   requeueForRetry,
+  resumeCapacityWait,
 } from "../test-selection/index.js";
 import {
   advanceChangeTests,
@@ -163,7 +164,7 @@ export function beginTestStep(workflow: MultiReviewWorkflow): void {
   const state = (testing.tests ??= newChangeTestState());
   state.attempts = 0;
   state.status = "listed";
-  clearCapacityStop(state);
+  resumeCapacityWait(state);
   testing.active = true;
   testing.startedAt = new Date().toISOString();
   withoutVerdict(testing);
@@ -398,8 +399,8 @@ export class MultiReviewTestStep {
     const forGaps = required.length === 0 && open.length > 0;
     if (open.length + broken.length > 0 && !unchanged && this.mayRepair(workflow, forGaps)) {
       recordRepair(state, [...open, ...broken]);
-      // Tests that waited for the machine are queued afresh after the repair.
-      if (waiting) clearCapacityStop(state);
+      // Tests that waited for the machine keep that time, and wait on after the repair.
+      if (waiting) resumeCapacityWait(state);
       await this.returnToFix(workflow, forGaps);
       return;
     }
@@ -422,7 +423,7 @@ export class MultiReviewTestStep {
         : "";
     // The next start is not held to this turn's commit.
     delete state.repair;
-    if (waiting) clearCapacityStop(state);
+    if (waiting) resumeCapacityWait(state);
     await this.block(
       workflow,
       `${required.length} listed ${required.length === 1 ? "entry" : "entries"} failed or gave no result: ${nameItems(required, 5)}.${why}`,

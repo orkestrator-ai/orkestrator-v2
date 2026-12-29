@@ -1,9 +1,13 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import path from "node:path";
+import { handOverTests, newChangeTestState } from "@orkestrator/protocol/change-tests";
+import { checkTestList } from "./checker.js";
+import { planTestRun } from "./planner.js";
 import { CHANGE_TEST_SCAN_SCRIPT } from "./scanner.js";
 import { commit, git, removeRepositories, repositoryOf, scan } from "./scan-test-support.js";
 import { isChangeTestScan, scanPayload } from "./scan-service.js";
+import { list } from "./test-selection-test-support.js";
 
 afterAll(removeRepositories);
 
@@ -31,6 +35,24 @@ const notTests = (root: string, listed: string[]) =>
     .files.filter((file) => file.notATest)
     .map((file) => file.file)
     .sort();
+
+/** What runs of the files a step names, by the scan, the check of its list and the plan. */
+function plannedFor(root: string, files: string[], testFilesCommand: string) {
+  const found = scan(root, { listed: files });
+  const { state, config } = checkTestList({
+    state: handOverTests(
+      newChangeTestState("required"),
+      "build",
+      list(files, { checks: [], testFilesCommand }),
+    ),
+    scan: found,
+  });
+  const planned = planTestRun({ state, scan: found, config, listDirectory: "lists" })!;
+  return {
+    commands: planned.plan.commands.map(({ command }) => command),
+    leftOut: (state.leftOut ?? []).map(({ target }) => target),
+  };
+}
 
 describe("a listed file that is not a test", () => {
   test("is told apart by what the project's runners take", () => {
@@ -81,6 +103,130 @@ describe("a listed file that is not a test", () => {
         "checks/orders.py",
       ]),
     ).toEqual(["checks/orders.py", "src/orders.js", "test/fixtures/orders.js"]);
+  });
+});
+
+describe("a test the project runs under a name of its own", () => {
+  const PLAYWRIGHT = `import { defineConfig } from "@playwright/test";
+export default defineConfig({
+  testDir: "./browser",
+  testMatch: [/.*\\.flow\\.ts$/, "**/*.journey.ts"],
+  testIgnore: "**/drafts/**",
+});
+`;
+  /** The file, and how the scan describes it. */
+  const describedAs = (root: string, listed: string[]) =>
+    Object.fromEntries(
+      scan(root, { listed }).files.map(({ file, runner, notATest, unsure }) => [
+        file,
+        `${runner}${notATest ? " none" : unsure ? " unsure" : ""}`,
+      ]),
+    );
+
+  test("is known by its fixture or by the runner's settings, and reaches the plan", () => {
+    const { root } = repository();
+    commit(root, {
+      "playwright.config.ts": PLAYWRIGHT,
+      // Its `test` comes through two files of the project.
+      "e2e/base.ts": 'export { test } from "./app-under-test";\n',
+      "e2e/app-under-test.ts":
+        'import { test as base } from "@playwright/test";\nexport const test = base.extend({});\n',
+      "e2e/pay.e2e.ts": 'import { test } from "./base";\ntest("pays", () => {});\n',
+      "browser/buy.flow.ts": 'import { flow } from "../e2e/base";\nflow("buys");\n',
+      "browser/sell.journey.ts": 'test("sells", () => {});\n',
+      "browser/drafts/later.journey.ts": 'test("later", () => {});\n',
+      "app/src/notes.flow.ts": 'test("no browser here", () => {});\n',
+    });
+    expect(
+      describedAs(root, [
+        "e2e/pay.e2e.ts",
+        "e2e/base.ts",
+        "browser/buy.flow.ts",
+        "browser/sell.journey.ts",
+        "browser/drafts/later.journey.ts",
+        "app/src/notes.flow.ts",
+      ]),
+    ).toEqual({
+      "e2e/pay.e2e.ts": "browser",
+      "e2e/base.ts": "other none",
+      // It is one by its name, but its text does not show a test.
+      "browser/buy.flow.ts": "browser unsure",
+      "browser/sell.journey.ts": "browser",
+      "browser/drafts/later.journey.ts": "other none",
+      "app/src/notes.flow.ts": "other none",
+    });
+    const file = "e2e/pay.e2e.ts";
+    const planned = plannedFor(root, [file, "app/src/core.test.ts"], "bun run tests {files}");
+    expect(planned.leftOut).toEqual([]);
+    expect(planned.commands.join()).toContain(file);
+  });
+
+  test("sample data with the name of a test never runs beside a real one", () => {
+    const { root } = repository();
+    commit(root, {
+      "app/bunfig.toml": '[test]\npathIgnorePatterns = ["src/samples-*/**"]\n',
+      "app/src/orders.spec.ts": "export const orders = [{ id: 1 }];\n",
+      "app/src/samples-a/fixture.spec.ts":
+        'import { core } from "../core";\nexport const fixture = { core };\n',
+      // The settings leave this one out as well, but it does hold a test.
+      "app/src/samples-a/kept.spec.ts": 'test("kept", () => {});\n',
+      "app/src/contract.test.ts": 'import { contract } from "./core";\ncontract("bun");\n',
+      "app/src/core.test.ts": 'import { core } from "./core";\ntest("core", () => [core]);\n',
+    });
+    const data = ["app/src/orders.spec.ts", "app/src/samples-a/fixture.spec.ts"];
+    expect(
+      describedAs(root, [
+        ...data,
+        "app/src/samples-a/kept.spec.ts",
+        "app/src/contract.test.ts",
+        "app/src/core.test.ts",
+      ]),
+    ).toEqual({
+      "app/src/orders.spec.ts": "bun none",
+      "app/src/samples-a/fixture.spec.ts": "bun none",
+      "app/src/samples-a/kept.spec.ts": "bun unsure",
+      "app/src/contract.test.ts": "bun unsure",
+      "app/src/core.test.ts": "bun",
+    });
+    // The change adds them, which does not make tests of them either.
+    expect(scan(root).direct.map(({ file }) => file)).not.toContain(data[0]);
+    const { commands, leftOut } = plannedFor(
+      root,
+      [...data, "app/src/core.test.ts"],
+      "bun run tests {files}",
+    );
+    expect(leftOut.sort()).toEqual(data);
+    for (const file of data) expect(commands.join()).not.toContain(file);
+    const real = commands.find((one) => one.includes("app/src/core.test.ts"))!;
+    for (const file of ["app/src/samples-a/kept.spec.ts", "app/src/contract.test.ts"]) {
+      expect(real).not.toContain(file);
+    }
+  });
+
+  test("holds for Python as well", () => {
+    const { root } = repositoryOf({
+      "pyproject.toml": '[project]\nname = "pay"\n',
+      "tests/test_pay.py": "def test_pays():\n    pass\n",
+      "tests/test_orders.py": "ORDERS = []\n",
+      "tests/fixtures/test_rows.py": "import datetime\n\nROWS = [datetime.date.today()]\n",
+      "tests/test_shared.py": "from contract import *\n",
+      "tests/test_checks.py": "class Checks(Base):\n    pass\n",
+    });
+    expect(
+      describedAs(root, [
+        "tests/test_pay.py",
+        "tests/test_orders.py",
+        "tests/fixtures/test_rows.py",
+        "tests/test_shared.py",
+        "tests/test_checks.py",
+      ]),
+    ).toEqual({
+      "tests/test_pay.py": "python",
+      "tests/test_orders.py": "python none",
+      "tests/fixtures/test_rows.py": "python none",
+      "tests/test_shared.py": "python unsure",
+      "tests/test_checks.py": "python unsure",
+    });
   });
 });
 

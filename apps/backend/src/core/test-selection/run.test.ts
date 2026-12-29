@@ -39,6 +39,10 @@ function change(rules: ChangeTestRules = "required") {
     silentSince: 0,
     /** Whether a cancel can end what is there. */
     ends: true,
+    /** What the commands say once a cancel ended them. */
+    cut: {} as Record<string, Partial<ReviewValidationResult>>,
+    /** The worker obeyed a cancel whose answer was lost. */
+    cancelled: false,
     results: {} as Record<string, Partial<ReviewValidationResult>>,
     calls: [] as string[],
     saves: 0,
@@ -88,8 +92,10 @@ function change(rules: ChangeTestRules = "required") {
     if (command === "cancel_review_validation") {
       if (!host.ends) throw new Error("Validation cancellation has not settled");
       host.worker = "answers";
+      Object.assign(host.results, host.cut);
       return { ...now(run), status: "cancelled" };
     }
+    if (host.cancelled) return { ...now(run), status: "cancelled" };
     if (host.worker === "answers") {
       const next = now(run);
       const open = next.results.some((result) =>
@@ -221,6 +227,49 @@ describe("a test runner that hangs", () => {
     expect(cancels()).toBe(1);
     expect(entry(state(), FAST).unstarted!.reason).toBe(LOST_WORKER);
   });
+
+  test("is asked again at once when its process ends after a cancel that failed", async () => {
+    const { host, pass, breaks, cancels, state } = change();
+    await pass();
+    await pass();
+    host.ends = false;
+    breaks("hangs");
+    await pass();
+    await pass(120);
+    expect(cancels()).toBe(1);
+    // The pause has 29 seconds left, and the end of the process makes it pointless.
+    breaks("ended", 152);
+    await pass(1);
+    expect(cancels()).toBe(2);
+    expect(isChangeTestState(JSON.parse(JSON.stringify(state())))).toBe(true);
+    // Once: what else stands in the way does not go away faster by asking.
+    await pass(1);
+    expect(cancels()).toBe(2);
+    host.ends = true;
+    await pass(60);
+    expect(cancels()).toBe(3);
+    // It ended because it was told to, after it had hung.
+    expect(entry(state(), FAST).unstarted!.reason).toBe(SILENT_WORKER);
+  });
+
+  test("keeps the reason that was seen when only the answer to its cancel was lost", async () => {
+    for (const [worker, reason] of [
+      ["ended", LOST_WORKER],
+      ["hangs", SILENT_WORKER],
+    ] as const) {
+      const { host, pass, breaks, cancels, state } = change();
+      await pass();
+      await pass();
+      host.ends = false;
+      breaks(worker);
+      await pass();
+      if (worker === "hangs") await pass(120);
+      expect(cancels()).toBe(1);
+      host.cancelled = true;
+      await pass(1);
+      expect(entry(state(), FAST).unstarted).toMatchObject({ reason, cause: "runner-lost" });
+    }
+  });
 });
 
 describe("a runner that was lost after its tests had waited for hours", () => {
@@ -278,6 +327,72 @@ describe("a failure beside a test that still waits for room", () => {
     // Still so on the next look, without another run before Fix had its turn.
     expect(await pass(60)).toEqual({ kind: "failures" });
     expect(host.calls.filter((call) => call === "start_review_validation")).toHaveLength(1);
+  });
+
+  test("tells the run again when it did not hear that it should end", async () => {
+    const { host, pass, cancels, state } = change();
+    await pass();
+    host.results = { [FAST]: failed, [SLOW]: queued(FAILURE_WAIT_MS) };
+    host.ends = false;
+    expect(await pass()).toEqual({ kind: "waiting" });
+    expect(cancels()).toBe(1);
+    expect(isChangeTestState(JSON.parse(JSON.stringify(state())))).toBe(true);
+    expect(await pass(5)).toEqual({ kind: "waiting" });
+    expect(cancels()).toBe(1);
+    await pass(30);
+    expect(cancels()).toBe(2);
+    host.ends = true;
+    expect(await pass(60)).toEqual({ kind: "failures" });
+    expect(cancels()).toBe(3);
+    expect(entry(state(), SLOW)).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  test("keeps the wait of a suite that was between two of its groups", async () => {
+    const { host, pass, state } = change();
+    await pass();
+    const started = { startedAt: failed.startedAt, durationMs: 40 * SECOND };
+    host.results = { [FAST]: failed, [SLOW]: queued(FAILURE_WAIT_MS, started) };
+    // Once it ended nothing of its result says that it had been waiting.
+    host.cut = {
+      [SLOW]: { ...started, status: "incomplete", limitation: "Validation was cancelled" },
+    };
+    expect(await pass()).toEqual({ kind: "failures" });
+    expect(entry(state(), SLOW)).toMatchObject({
+      status: "pending",
+      attempts: 0,
+      capacityWaitMs: FAILURE_WAIT_MS,
+    });
+    expect(entry(state(), SLOW).machineProblem).toBeUndefined();
+  });
+
+  test("counts as well when an earlier run recorded it and the later one only waits", async () => {
+    const { host, subject, pass, breaks, cancels, state } = change();
+    await pass();
+    // The suite was cut off with its runner, so it runs once more by itself.
+    host.results = {
+      [FAST]: failed,
+      [SLOW]: {
+        status: "incomplete",
+        startedAt: failed.startedAt,
+        durationMs: 5 * SECOND,
+        limitation: "Validation was cancelled",
+      },
+    };
+    breaks("ended", 60);
+    expect(await pass()).toEqual({ kind: "waiting" });
+    expect(entry(state(), FAST)).toMatchObject({ status: "failed" });
+    await pass();
+    expect(subject.run!.plan.commands.map(({ command }) => command)).toEqual([SLOW]);
+    host.results = { [SLOW]: queued(FAILURE_WAIT_MS - 1) };
+    expect(await pass()).toEqual({ kind: "waiting" });
+    expect(cancels()).toBe(1);
+    host.results = { [SLOW]: queued(FAILURE_WAIT_MS) };
+    expect(await pass(1)).toEqual({ kind: "failures" });
+    expect(cancels()).toBe(2);
+    expect(entry(state(), SLOW)).toMatchObject({
+      status: "pending",
+      capacityWaitMs: FAILURE_WAIT_MS,
+    });
   });
 
   test("goes on while something runs, or has only just asked for its turn", async () => {

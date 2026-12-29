@@ -4,6 +4,7 @@ import { createPythonTracer, type TestFileRun } from "./python-tracing.js";
 import { createRustTracer } from "./rust-tracing.js";
 import { createSettingsReader } from "./settings-change.js";
 import { createSourceSearch } from "./source-search.js";
+import { createTestKinds } from "./test-kinds.js";
 
 /**
  * Environment-side scan behind a change's test list: which files the change
@@ -139,10 +140,15 @@ export interface ChangeTestScan {
     /** How to run a file whose language has a runner of its own. */
     run?: TestFileRun;
     /**
-     * Neither its name nor its content is that of a test of the project's own
-     * runners. Absent also where the scan cannot tell.
+     * No runner of the project takes a test from it, whatever its name says.
+     * Absent also where the scan cannot tell.
      */
     notATest?: true;
+    /**
+     * Its text shows no test, or the project's settings leave it out. It runs
+     * apart from the others, whose command it may fail.
+     */
+    unsure?: true;
   }>;
   /** Listed files that are not in the checkout. */
   missing: string[];
@@ -174,6 +180,7 @@ export function scanChangeTests(
   rustTracer = createRustTracer,
   settingsReader = createSettingsReader,
   sourceSearch = createSourceSearch,
+  testKinds = createTestKinds,
 ): ChangeTestScan {
   const fs = req("node:fs");
   const path = req("node:path");
@@ -601,7 +608,7 @@ export function scanChangeTests(
     }
   }
   const setup: NonNullable<ChangeTestScan["setup"]> = [];
-  const isBrowserSpec = (test: string): boolean => describe(test).runner === "browser";
+  const isBrowserSpec = (test: string): boolean => describeRunner(test).runner === "browser";
   const PYTHON_SETTING = /\.(?:ini|cfg|py)$|(?:^|\/)(?:pyproject\.toml|Pipfile)$/;
   const RUST_SETTING = /(?:^|\/)(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?|\.cargo\/[^/]+)$/;
   /** Whether a test starts with what a setting in one of these folders decides. */
@@ -657,7 +664,9 @@ export function scanChangeTests(
           continue;
         }
         tests += all.length;
-        const candidates = (browserSetup || others.length === 0 ? specs : others).filter(canRun);
+        const candidates = (browserSetup || others.length === 0 ? specs : others).filter(
+          (test) => canRun(test) && kinds.kindOf(test) !== "none",
+        );
         if (candidates.length === 0) {
           unread.push(
             `No test of ${directory === "." ? "the root package" : directory} can run here to stand for it, so nothing there checks the change to ${change.file}.`,
@@ -885,66 +894,20 @@ export function scanChangeTests(
     return { headRef, ancestor, changedFiles: later, globalChanges, affected };
   });
 
-  // A spec may take its test function from a shared fixture, so its own
-  // helpers count; any other test file has to name the browser driver itself.
-  const BROWSER_DRIVER = /["'](?:@playwright\/test|playwright|cypress)["']/;
-  function drivesBrowser(file: string): boolean {
-    if (BROWSER_DRIVER.test(textOf(file))) return true;
-    return (
-      /\.spec\.[cm]?[jt]sx?$/.test(file) &&
-      ownFilesOf(file).some((own) => BROWSER_DRIVER.test(textOf(own)))
-    );
-  }
-  // A runner given a file it does not take for a test fails the whole group it is in.
-  const NAMES_A_RUNNER =
-    /["'](?:node:test|vitest|@jest\/globals|mocha|ava|tape|tap|uvu|jasmine|@playwright\/test|playwright\/test|cypress)["']/;
-  const registersTests = (text: string): boolean =>
-    /(?:^|[^\w.$])(?:test|it|describe|suite|specify|context|scenario|fixture)(?:\.\w+)*\s*[(`]/m.test(
-      text,
-    );
-  let onlyBun: boolean | undefined;
-  /** Whether nothing but `bun test` runs the project's tests, which goes by the name alone. */
-  const runsOnlyBunTests = (): boolean =>
-    (onlyBun ??=
-      tracer.repositoryFiles.some((file) => /(?:^|\/)(?:bun\.lockb?|bunfig\.toml)$/.test(file)) &&
-      !tracer.repositoryFiles.some(
-        (file) =>
-          /(?:^|\/)package\.json$/.test(file) &&
-          /"(?:vitest|jest|mocha|ava|tape|tap|uvu|jasmine)"\s*:/.test(textOf(file)),
-      ));
-  /** Whether a file is certainly none of the project's tests, whoever says it is one. */
-  function isNoTest(file: string, browser: boolean): boolean {
-    if (isTestFile(file)) return false;
-    // Data, prose and styles, which no test runner takes.
-    if (/\.(?:json|jsonc|md|mdx|txt|snap|css|scss|lock|png|jpe?g|gif|svg|webp)$/.test(file))
-      return true;
-    if (isPython(file)) {
-      // pytest runs a file it is given by name as well, as long as that holds a test.
-      return !/^\s*(?:async\s+)?def test|^\s*class \w*(?:Test\w*\b|\w*\(.*Test(?:Case)?\b)/m.test(
-        textOf(file),
-      );
-    }
-    if (!/\.[cm]?[jt]sx?$/.test(file) || /[._](?:test|spec)\.[cm]?[jt]sx?$/.test(file))
-      return false;
-    const text = textOf(file);
-    if (/["']bun:test["']/.test(text)) return true;
-    if (NAMES_A_RUNNER.test(text)) return !registersTests(text);
-    // Browser specs often get their `test` from a file of their own.
-    if (runsOnlyBunTests()) return !(browser && registersTests(text));
-    if (registersTests(text)) return false;
-    // Some suites register their tests through a helper, so the usual places count.
-    const usual =
-      /(?:^|\/)(?:__tests__|tests?|specs?|cypress)\/|(?:^|\/)(?:test|spec)[-_.][^/]*$|[-_.](?:test|spec|cy)\.[^/]+$/;
-    const aside =
-      /(?:^|\/)(?:__fixtures__|fixtures?|__mocks__|mocks?|helpers?|support|utils?|testdata)\//;
-    return !usual.test(file) || aside.test(file);
-  }
+  const kinds = testKinds({
+    tracer,
+    posix: path.posix,
+    textOf,
+    ownFilesOf,
+    isPython,
+    isTestFile,
+  });
   const packages = new Set<string>(tracer.packageDirectories.values());
   function describe(file: string): ChangeTestScan["files"][number] {
     const described = describeRunner(file);
-    return isNoTest(file, described.runner === "browser")
-      ? { ...described, notATest: true }
-      : described;
+    const kind = kinds.kindOf(file);
+    if (kind === "none") return { ...described, notATest: true };
+    return kind === "unsure" ? { ...described, unsure: true } : described;
   }
   function describeRunner(file: string): ChangeTestScan["files"][number] {
     let directory = path.posix.dirname(file);
@@ -956,7 +919,7 @@ export function scanChangeTests(
     }
     const cargo = rust.runOf(file);
     if (cargo) return { file, package: cargo.cwd, runner: "cargo", run: cargo };
-    const runner = !isTestFile(file) ? "other" : drivesBrowser(file) ? "browser" : "bun";
+    const runner = kinds.drivesBrowser(file) ? "browser" : isTestFile(file) ? "bun" : "other";
     return { file, package: directory, runner };
   }
   const ruleText = (name: string): string | null => {
@@ -987,7 +950,10 @@ export function scanChangeTests(
     const first = sorted.find((use) => !["setup", "dependency"].includes(use.reason)) ?? sorted[0]!;
     return { file, via: first.via, reason: first.reason, uses: sorted };
   });
-  const isBrowserTest = (file: string): boolean => describe(file).runner === "browser";
+  /** Whether a found file really is a test. Sample data can have the name of one. */
+  const isRealTest = ({ file }: { file: string }): boolean =>
+    described.has(file) && described.get(file)!.notATest !== true;
+  const isBrowserTest = (file: string): boolean => describeRunner(file).runner === "browser";
   const missing: string[] = [];
   const directories: ChangeTestScan["directories"] = [];
   const listed: string[] = [];
@@ -1121,8 +1087,8 @@ export function scanChangeTests(
     bunProject: tracer.repositoryFiles.some((file) =>
       /(?:^|\/)(?:bun\.lockb?|bunfig\.toml)$/.test(file),
     ),
-    direct: direct.filter((entry) => described.has(entry.file)),
-    ...(nearby.length > 0 ? { nearby: nearby.filter((entry) => described.has(entry.file)) } : {}),
+    direct: direct.filter(isRealTest),
+    ...(nearby.length > 0 ? { nearby: nearby.filter(isRealTest) } : {}),
     untested,
     files: [...described.values()],
     missing,
@@ -1140,6 +1106,7 @@ const scanSource = `(input, req) => (${scanChangeTests.toString()})(input, req, 
   createRustTracer,
   createSettingsReader,
   createSourceSearch,
+  createTestKinds,
 ]
   .map((part) => `(${part.toString()})`)
   .join(", ")})`;

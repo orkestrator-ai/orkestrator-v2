@@ -14,6 +14,7 @@ export {
   clearCapacityStop,
   forgetSilentRunner,
   MAX_CAPACITY_WAIT_MS,
+  resumeCapacityWait,
 } from "./capacity.js";
 export {
   checkTestList,

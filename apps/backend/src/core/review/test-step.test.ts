@@ -85,11 +85,18 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
     await review(repo, AUTO, async (r) => {
       const repairing = await r.until((value) => value.testing?.tests?.repair !== undefined);
       expect(repairing.testing!.tests!.repair!.targets).toEqual(["src/app.test.ts"]);
-      expect(item(repairing, "bun run lint")).toMatchObject({ status: "pending" });
+      expect(item(repairing, "bun run lint")).toMatchObject({
+        status: "pending",
+        capacityWaitMs: repo.waitedMs,
+      });
       expect(runs(repo, "bun run lint")).toBe(1);
 
       repo.outcomes.delete("src/app.test.ts");
-      await r.until((value) => item(value, "src/app.test.ts")?.status === "passed");
+      const repaired = await r.until(
+        (value) => item(value, "src/app.test.ts")?.status === "passed",
+      );
+      // The repair does not start its wait afresh: the limit is for all of it.
+      expect(item(repaired, "bun run lint")!.capacityWaitMs).toBe(2 * repo.waitedMs);
       for (let count = 0; count < 5; count += 1) await r.pass();
       expect(r.prs).toEqual([]);
       repo.outcomes.clear();

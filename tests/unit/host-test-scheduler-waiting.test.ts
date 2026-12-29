@@ -11,6 +11,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
+import { startUncollectedProcess } from "@orkestrator/protocol/testing/uncollected-process";
 import {
   createHostTestScheduler,
   HOST_TEST_QUEUE_BROKEN,
@@ -111,6 +112,52 @@ describe("a queue another process keeps locked", () => {
     free();
     expect(scheduler.poll(scheduler.enqueue(request("c"))).state).toBe("queued");
     expect(scheduler.forceAdmit(waiting)).toBe(true);
+    expect(scheduler.poll(waiting).state).toBe("running");
+  });
+
+  test("gives up after the time one step may wait, however the pauses fall", () => {
+    const { open, lock, request } = queue();
+    open().enqueue(request("a"));
+    const steady = { at: 0, pauses: [] as number[] };
+    const scheduler = open({
+      lockWaitMs: 250,
+      lockClock: {
+        now: () => steady.at,
+        pause: (ms) => {
+          steady.pauses.push(ms);
+          steady.at += ms;
+        },
+      },
+    });
+    const free = lock();
+    steady.at = 0;
+    steady.pauses = [];
+    expect(hostTestQueueRetryReason(errorOf(() => scheduler.enqueue(request("b"))))).toBe(BUSY);
+    expect(steady.at).toBeCloseTo(250, 6);
+    expect(Math.min(...steady.pauses)).toBeGreaterThan(0);
+    // Each pause is short, so the lock is found soon after it is free again.
+    expect(Math.max(...steady.pauses)).toBeLessThanOrEqual(17);
+    expect(steady.pauses.length).toBeGreaterThanOrEqual(15);
+    free();
+    expect(scheduler.poll(scheduler.enqueue(request("b"))).state).toBe("queued");
+  });
+
+  test("gets back what a worker holds whose work was given away", () => {
+    const { open, sql, request } = queue();
+    const scheduler = open();
+    // The worker is there, but frozen: a process of its own that never ends here.
+    const frozen = spawn("sleep", ["60"], { stdio: "ignore" });
+    cleanups.push(() => frozen.kill("SIGKILL"));
+    const ids = ["a", "a", "c"].map((owner) => scheduler.enqueue(request(owner, 2)));
+    sql((db) => db.query("UPDATE jobs SET pid=?, pidBorn=NULL").run(frozen.pid!));
+    const waiting = scheduler.enqueue(request("b", 8));
+    expect(scheduler.poll(waiting).state).toBe("queued");
+    scheduler.releaseWorker("a".repeat(64), frozen.pid!);
+    // Another workspace's ticket is not touched, whoever holds it.
+    expect(
+      sql((db) => db.query("SELECT id FROM jobs WHERE id != ? ORDER BY sequence").all(waiting)),
+    ).toEqual([{ id: ids[2] }]);
+    scheduler.releaseWorker("c".repeat(64), frozen.pid!);
     expect(scheduler.poll(waiting).state).toBe("running");
   });
 
@@ -357,21 +404,9 @@ describe("the cost of waiting", () => {
 });
 
 describe.skipIf(process.platform === "win32")("a process that ended but was not collected", () => {
-  /** Its parent goes on without ever asking for it; it leads a process group of its own. */
   async function uncollected() {
-    const parent = spawn("bash", ["-c", "set -m; true >/dev/null 2>&1 & echo $!; exec sleep 60"], {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    cleanups.push(() => parent.kill("SIGKILL"));
-    const pid = await new Promise<number>((resolve) =>
-      parent.stdout!.once("data", (data) => resolve(Number(String(data).trim()))),
-    );
-    const look = () => spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
-    let found = look();
-    while (!found.error && !/^\s*Z/.test(found.stdout)) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      found = look();
-    }
+    const { pid, stop } = await startUncollectedProcess();
+    cleanups.push(stop);
     return pid;
   }
   const insert = (db: Database, row: { pid: number; state: string; child?: number }) =>
@@ -403,6 +438,27 @@ describe.skipIf(process.platform === "win32")("a process that ended but was not 
     recorder.release(id);
     open();
     expect(sql(left)).toEqual([]);
+  });
+
+  test("holds no slots either when its start could not be read", async () => {
+    const { open, sql } = queue();
+    const pid = await uncollected();
+    open();
+    sql((db) => insert(db, { pid: fakePid(1), child: pid, state: "draining" }));
+    open();
+    expect(sql(left)).toEqual([]);
+  });
+
+  test("while one that still runs keeps them, and gets no signal", () => {
+    const { open, sql } = queue();
+    const child = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
+    cleanups.push(() => child.kill("SIGKILL"));
+    open();
+    sql((db) => insert(db, { pid: fakePid(1), child: child.pid!, state: "draining" }));
+    open();
+    expect(sql(left)).toEqual([{ id: "old" }]);
+    expect(process.kill(child.pid!, 0)).toBe(true);
+    expect(child.signalCode).toBeNull();
   });
 });
 

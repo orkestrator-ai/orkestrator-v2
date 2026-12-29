@@ -161,10 +161,13 @@ export function hoursText(ms: number): string {
  * Ends the step as not completed when an entry has waited for the overall
  * limit, or could not start in {@link MAX_UNSTARTED_RUNS} runs in a row. An
  * entry whose last run ended for another reason than room, such as a lost
- * runner, did not lack room, however long it had waited before.
+ * runner, did not lack room, however long it had waited before. With `only` the
+ * step runs that one entry and the others do not matter.
  */
-export function stopForCapacity(state: ChangeTestState, now: number): boolean {
-  const open = state.items.filter((item) => item.status === "pending");
+export function stopForCapacity(state: ChangeTestState, now: number, only?: string): boolean {
+  const open = state.items.filter(
+    (item) => item.status === "pending" && (only === undefined || item.id === only),
+  );
   const waited = open.filter((item) => (item.capacityWaitMs ?? 0) >= MAX_CAPACITY_WAIT_MS);
   const longest = Math.max(0, ...waited.map((item) => item.capacityWaitMs!));
   const unstarted =
@@ -191,6 +194,19 @@ export function stopForCapacity(state: ChangeTestState, now: number): boolean {
   return true;
 }
 
+/**
+ * Whether the step's stop is about the one entry that runs now. The others may
+ * have waited for as long as they can while this one has not even asked for room.
+ */
+export function stopConcerns(state: ChangeTestState, only: string | undefined): boolean {
+  if (only === undefined) return true;
+  const item = state.items.find((candidate) => candidate.id === only);
+  return (
+    (item?.capacityWaitMs ?? 0) >= MAX_CAPACITY_WAIT_MS ||
+    (item?.unstarted?.runs ?? 0) >= MAX_UNSTARTED_RUNS
+  );
+}
+
 /** Whether a step that ended for lack of room is due to queue its tests again. */
 export function capacityRetryDue(state: ChangeTestState | undefined, now: number): boolean {
   return state?.capacityStop !== undefined && Date.parse(state.capacityStop.retryAt) <= now;
@@ -199,6 +215,21 @@ export function capacityRetryDue(state: ChangeTestState | undefined, now: number
 /** For a run that a person stopped: nobody waits for its runner's answer any more. */
 export function forgetSilentRunner(state: ChangeTestState | undefined): void {
   delete state?.runs.at(-1)?.lost;
+}
+
+/**
+ * Lets the step start again after a repair. An entry that waited for room keeps
+ * that time: it still has no result, and the limit is for all its waiting. After
+ * a stop at that limit the wait starts afresh.
+ */
+export function resumeCapacityWait(state: ChangeTestState | undefined): void {
+  if (!state) return;
+  if (state.capacityStop) {
+    clearCapacityStop(state);
+    return;
+  }
+  delete state.startAfter;
+  for (const item of state.items) delete item.unstarted;
 }
 
 /** Starts the wait afresh, for the next attempt or a person's own. */

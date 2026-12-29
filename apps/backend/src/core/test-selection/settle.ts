@@ -12,6 +12,7 @@ import {
   requiresChangeTests,
   splitSuiteDetail,
   type ChangeTestItem,
+  type ChangeTestRun,
   type ChangeTestState,
   type ChangeTestStopCause,
 } from "@orkestrator/protocol/change-tests";
@@ -116,6 +117,8 @@ function settle(
   ) {
     delete item.caused;
   }
+  if (outcome.alreadyBroken) item.knownBroken = true;
+  else if (outcome.status === "passed" || outcome.status === "failed") delete item.knownBroken;
   // A pass ends what was tried for an earlier problem of the machine.
   if (outcome.status === "passed") delete item.machineRetried;
   delete item.capacityWaitMs;
@@ -546,6 +549,7 @@ function splitSuiteFailure(
     status: "passed",
     detail: splitSuiteDetail(failures.size),
   });
+  if (files.some((item) => item.alreadyBroken)) suite.knownBroken = true;
   if (files.length <= CHANGE_TEST_LIMITS.splitFiles) {
     suite.failedFiles = files.map((item) => item.target);
   }
@@ -694,12 +698,17 @@ function hadNotStarted(result: ReviewValidationResult, lost: boolean): boolean {
 /**
  * The result of a command that still waited when its run was ended for another
  * one's failure. It goes on waiting, with the time it waited for the machine.
+ * `queued` holds those that waited then: a suite can have run a part before.
  */
 function stillWaiting(
   result: ReviewValidationResult,
   run: ReviewValidationRun,
+  queued: ChangeTestRun["stillQueued"] = [],
 ): ReviewValidationResult | undefined {
   const source = widerResult(result, run) ?? result;
+  const known = queued.find((entry) => entry.commandId === source.id);
+  if (known && ["pending", "queued", "running", "incomplete"].includes(source.status))
+    return { ...source, capacityWaitMs: Math.max(known.waitedMs, source.capacityWaitMs ?? 0) };
   return hadNotStarted(source, true)
     ? { ...source, capacityWaitMs: source.capacityWaitMs ?? 0 }
     : undefined;
@@ -761,7 +770,8 @@ export function settleTestRun(
     const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
     if (own.length === 0) continue;
     const expired =
-      capacityWaitOf(result, run) ?? (endedEarly ? stillWaiting(result, run) : undefined);
+      capacityWaitOf(result, run) ??
+      (endedEarly ? stillWaiting(result, run, entry.stillQueued) : undefined);
     // What never started costs no try, however often that happens:
     // `stopForCapacity` ends the step when it keeps happening.
     const unstarted = expired ? undefined : unstartedOf(result, run);

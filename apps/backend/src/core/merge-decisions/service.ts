@@ -40,7 +40,7 @@ import {
   type ChangeTestRunIo,
   type ChangeTestSubject,
 } from "../test-selection/run.js";
-import { nameItems, recordGap } from "../test-selection/index.js";
+import { nameItems, recordGap, runnableItems } from "../test-selection/index.js";
 import { withdrawnRequest } from "./authorization.js";
 import { mergeGapLine, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
 import { MergeLanes } from "./lane.js";
@@ -709,12 +709,18 @@ export class MergeDecisionService {
    * Settles what failed with evidence: each failure runs once more alone. One
    * that then passes is unreliable and only reported; one that fails again
    * holds the merge, unless the target branch fails it too. What only lacks a
-   * pass is a test gap, which holds nothing. While others still wait for the
-   * machine (`waiting`), a check without a failure left goes on waiting for them.
+   * pass is a test gap, which holds nothing. Others can still wait for the
+   * machine meanwhile (`waiting`): the rerun leaves them alone, and a check
+   * without a failure left goes on with them before it can pass.
    */
   private async settleFailures(record: MergeCheckRecord, waiting = false): Promise<number | null> {
     const tests = record.tests!;
     const alone = tests.items.find((item) => item.id === record.aloneId);
+    // It has not run yet, so it says nothing.
+    if (alone?.status === "pending") {
+      this.save(record);
+      return MERGE_CHECK_POLL_MS;
+    }
     delete record.aloneId;
     if (alone) {
       const others = blockingChangeTestFailures(tests).some(
@@ -737,7 +743,7 @@ export class MergeDecisionService {
     }
     recordMergeGaps(record);
     const open = blockingChangeTestFailures(tests);
-    if (open.length === 0 && waiting) {
+    if (open.length === 0 && (waiting || runnableItems(tests).length > 0)) {
       this.save(record);
       return 0;
     }
@@ -816,6 +822,10 @@ export class MergeDecisionService {
       round: record.round,
       withoutList: record.withoutList,
       asksForList: false,
+      fixFollows: false,
+      get only() {
+        return record.aloneId;
+      },
       ...(record.ticketChecks ? { ticketChecks: record.ticketChecks } : {}),
       get tests() {
         return record.tests;

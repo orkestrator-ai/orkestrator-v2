@@ -57,10 +57,10 @@ import {
 import { parseReviewPackageReference } from "../review/index.js";
 import {
   buildTicketChecks,
-  clearCapacityStop,
   nameItems,
   recordTestGaps,
   requeueForRetry,
+  resumeCapacityWait,
 } from "../test-selection/index.js";
 import {
   advanceChangeTests,
@@ -250,7 +250,7 @@ export class BuildPipelineTestStep {
     const state = pipeline.changeTests ?? newChangeTestState(pipeline.testRules);
     state.attempts = 0;
     state.status = "listed";
-    clearCapacityStop(state);
+    resumeCapacityWait(state);
     pipeline.changeTests = state;
     pipeline.phase = "preparing-package";
     delete pipeline.stallWarning;
@@ -523,9 +523,9 @@ export class BuildPipelineTestStep {
         ...new Set([...(state.repair?.targets ?? []), ...items.map((item) => item.target)]),
       ].slice(-1_000),
     };
-    // Tests that waited for the machine are queued afresh after the repair.
+    // Tests that waited for the machine keep that time, and wait on after the repair.
     state.status = "finished";
-    clearCapacityStop(state);
+    resumeCapacityWait(state);
     archiveValidationRun(pipeline);
     // The Fix prompt reads these to tell a rejected verdict from failed tests.
     delete pipeline.verificationResult;

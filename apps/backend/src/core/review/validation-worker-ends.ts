@@ -2,6 +2,7 @@
  * How the validation worker tells apart ends that look the same from outside.
  * Each function is self-contained: the worker and its control embed the source.
  */
+import type { NamedProcess, WorkerProcesses } from "./validation-worker-record.js";
 
 /**
  * Whether a command ended itself because its time was up. The review browser
@@ -221,9 +222,15 @@ export interface ListedProcess {
   pid: number;
   parent: number;
   group: number;
+  /** As {@link workerIdentity} says it; null when the system does not. */
+  identity?: string | null;
 }
 
-/** Every process that has not ended, or null when the system does not say. */
+/**
+ * Every process that has not ended, or null when the system does not say. One
+ * that is there but cannot be read makes the whole answer unknown: it could be
+ * the last of a command that still runs. Another user's process cannot be.
+ */
 export function listProcesses(
   runtimeRequire: NodeJS.Require,
   platform: NodeJS.Platform = process.platform,
@@ -231,38 +238,119 @@ export function listProcesses(
   try {
     if (platform === "linux") {
       const fs = runtimeRequire("node:fs") as typeof import("node:fs");
+      const hasEnded = (error: unknown) =>
+        ["ENOENT", "ESRCH"].includes(String((error as NodeJS.ErrnoException).code));
+      let boot = "";
+      try {
+        boot = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+      } catch {
+        // The identities stay unknown.
+      }
       return fs.readdirSync("/proc").flatMap((name) => {
         if (!/^\d+$/.test(name)) return [];
+        let stat: string;
         try {
-          const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
-          const [state, parent, group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-          if (/^[ZX]/.test(state ?? "Z")) return [];
-          return [{ pid: Number(name), parent: Number(parent), group: Number(group) }];
-        } catch {
-          // It ended meanwhile.
-          return [];
+          stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+        } catch (error) {
+          if (hasEnded(error)) return [];
+          if (["EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code))) {
+            try {
+              if (fs.statSync(`/proc/${name}`).uid !== process.getuid?.()) return [];
+            } catch (reason) {
+              if (hasEnded(reason)) return [];
+            }
+          }
+          throw error;
         }
+        const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        if (/^[ZX]/.test(fields[0] ?? "")) return [];
+        return [
+          {
+            pid: Number(name),
+            parent: Number(fields[1]),
+            group: Number(fields[2]),
+            identity: boot && fields[19] ? `${boot}:${fields[19]}` : null,
+          },
+        ];
       });
     }
     const { spawnSync } = runtimeRequire(
       "node:child_process",
     ) as typeof import("node:child_process");
-    const result = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], {
+    const result = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="], {
       encoding: "utf8",
       timeout: 5000,
       maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
     });
     if (result.status !== 0) return null;
     const listed = result.stdout.split("\n").flatMap((line) => {
-      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([^\sZ])/.exec(line);
+      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+[^\sZ]\S*(?:\s+(.*\S))?\s*$/.exec(line);
       return match
-        ? [{ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]) }]
+        ? [
+            {
+              pid: Number(match[1]),
+              parent: Number(match[2]),
+              group: Number(match[3]),
+              identity: match[4] ?? null,
+            },
+          ]
         : [];
     });
     return listed.length > 0 ? listed : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether everything that a worker had running has ended, once the worker itself
+ * is gone or can do nothing more. Its processes are on record because they no
+ * longer hang under it when it is gone.
+ *
+ * Each command's own watchdog ends it, unless the shell that leads the command
+ * ended first: that takes the watchdog along. Then what is left of the group is
+ * ended here. It is still the recorded one when a member of it was there before
+ * the record was written, because no other group can get its id until it is empty.
+ */
+export function workerLeftNothing(
+  record: WorkerProcesses & { at: number },
+  system: {
+    list: () => ListedProcess[] | null;
+    startedAt: (pid: number) => number | null;
+    signal: (pid: number, signal: "SIGKILL") => void;
+  },
+): boolean {
+  if (record.groups.length === 0 && record.processes.length === 0) return true;
+  const all = system.list();
+  if (!all) return false;
+  const byId = new Map(all.map((entry) => [entry.pid, entry]));
+  // What is not known counts as the same one: a second start could run twice.
+  const isSame = (named: NamedProcess, entry: ListedProcess): boolean =>
+    !named.identity || !entry.identity || named.identity === entry.identity;
+  let left = record.processes.some((named) => {
+    const entry = byId.get(named.pid);
+    return entry !== undefined && isSame(named, entry);
+  });
+  for (const named of record.groups) {
+    const leader = byId.get(named.pid);
+    if (leader && !isSame(named, leader)) continue;
+    const members = all.filter((entry) => entry.group === named.pid);
+    if (members.length === 0) continue;
+    left = true;
+    if (leader) continue;
+    const isOnRecord = members.some((entry) => {
+      const startedAt = system.startedAt(entry.pid);
+      return startedAt !== null && startedAt <= record.at;
+    });
+    if (!isOnRecord) continue;
+    try {
+      system.signal(-named.pid, "SIGKILL");
+    } catch {
+      // It ended meanwhile.
+    }
+  }
+  return !left;
 }
 
 /**
@@ -276,6 +364,10 @@ export function listProcesses(
  * finds no new one. What cannot be proven to be the worker is left alone: the
  * mark its caller wrote (`fenced`) keeps it and its commands from going on, and
  * the answer is true once it has no process left under it.
+ *
+ * Everything it is about to end is remembered first. When that takes longer than
+ * this waits, the worker is gone afterwards and its processes hang under nobody,
+ * so only that record still tells the next caller to go on waiting for them.
  */
 export function endSilentWorker(
   record: { pid?: number; identity?: string | null; fenced?: number },
@@ -287,6 +379,8 @@ export function endSilentWorker(
     /** Signals a process, or with a negative id a process group. */
     signal: (pid: number, signal: "SIGSTOP" | "SIGCONT" | "SIGKILL") => void;
     wait: (ms: number) => void;
+    /** Keeps what is about to be ended. When it throws, nothing is ended. */
+    remember: (left: WorkerProcesses) => void;
   },
 ): boolean {
   const { pid } = record;
@@ -329,6 +423,7 @@ export function endSilentWorker(
     return false;
   }
   const pids = new Set([pid]);
+  const seen: ListedProcess[] = [];
   // A group is ours when a process of ours leads it.
   const groups = new Set<number>();
   const alone = new Set([pid]);
@@ -342,6 +437,7 @@ export function endSilentWorker(
     const added = found.filter((entry) => !pids.has(entry.pid));
     if (added.length === 0) break;
     for (const entry of added) pids.add(entry.pid);
+    seen.push(...added);
     for (const entry of added) {
       if (entry.group === entry.pid) {
         groups.add(entry.pid);
@@ -351,6 +447,21 @@ export function endSilentWorker(
         send(entry.pid, "SIGSTOP");
       }
     }
+  }
+  const named = (entry: ListedProcess): NamedProcess => ({
+    pid: entry.pid,
+    identity: entry.identity ?? null,
+  });
+  try {
+    system.remember({
+      groups: seen.filter((entry) => groups.has(entry.pid)).map(named),
+      processes: seen.filter((entry) => !groups.has(entry.pid)).map(named),
+    });
+  } catch {
+    // Its commands end by the mark, as those of an unproven one do.
+    for (const target of alone) send(target, "SIGCONT");
+    for (const group of groups) send(-group, "SIGCONT");
+    return false;
   }
   // Each is held until its one end, so none of these ids can change hands first.
   for (const target of alone) send(target, "SIGKILL");

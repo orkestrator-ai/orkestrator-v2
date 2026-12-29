@@ -26,7 +26,12 @@ export function createWorkspaceLock(
     /** The run that asks. */
     runId: string;
     /** Whether the worker behind this unfinished state is certainly gone. */
-    isGone: (record: LockHolder) => boolean;
+    isGone: (record: LockHolder, directory: string) => boolean;
+    /**
+     * Whether nothing that a worker which is gone had running is left. It also
+     * makes sure that whatever is left ends.
+     */
+    leftNothing?: (directory: string) => boolean;
     /**
      * Ends a worker that has given no sign of life for long although its process
      * is still there. True once nothing of it is left.
@@ -70,33 +75,41 @@ export function createWorkspaceLock(
     }
   };
   const ownerIsGone = (owner: string): boolean => {
-    const statePath = path.join(artifacts, owner, "state.json");
+    const directory = path.join(artifacts, owner);
+    const statePath = path.join(directory, "state.json");
+    let record: LockHolder & { run: { id: string; status: string; results?: unknown[] } };
     try {
       const stat = fs.lstatSync(statePath);
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid validation state");
-      const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      record = JSON.parse(fs.readFileSync(statePath, "utf8"));
       if (record?.run?.id !== owner || !Number.isFinite(record.heartbeat))
         throw new Error("Invalid validation state");
+    } catch {
+      return (ageOf(statePath) ?? ageOf(lockPath) ?? 0) > UNREADABLE_MS;
+    }
+    // A state that can be read says who the owner is. Whatever goes wrong from
+    // here on leaves it unknown whether that one still works, so it keeps the lock.
+    try {
       // It ended, and had time enough since then to give the lock back.
       if (!["planned", "running"].includes(record.run.status))
         return Date.now() - record.heartbeat > 3000;
-      if (options.isGone(record)) {
-        const leftRunning = (record.run.results ?? []).some(
-          (result: { status?: string; startedAt?: string }) =>
+      if (options.isGone(record, directory)) {
+        const leftRunning = (
+          (record.run.results ?? []) as Array<{ status?: string; startedAt?: string }>
+        ).some(
+          (result) =>
             result.startedAt !== undefined && ["queued", "running"].includes(result.status ?? ""),
         );
-        return !leftRunning || ++gone >= GONE_LOOKS;
+        const waited = !leftRunning || ++gone >= GONE_LOOKS;
+        return options.leftNothing?.(directory) !== false && waited;
       }
       silent = {
         heartbeat: record.heartbeat,
         looks: record.heartbeat === silent.heartbeat ? silent.looks + 1 : 1,
       };
-      return (
-        silent.looks >= SILENT_LOOKS &&
-        options.endSilent?.(record, path.join(artifacts, owner)) === true
-      );
+      return silent.looks >= SILENT_LOOKS && options.endSilent?.(record, directory) === true;
     } catch {
-      return (ageOf(statePath) ?? ageOf(lockPath) ?? 0) > UNREADABLE_MS;
+      return false;
     }
   };
   /** Moves the lock to `target`, which fails once another worker did the same. */

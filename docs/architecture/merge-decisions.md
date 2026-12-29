@@ -116,6 +116,11 @@ record.
    cause stays one; one that now fails because of the change holds the merge.
    So does a test the change broke that gives no result afterwards.
 
+Tests that still wait for the machine when another one failed are left out of the
+lone run and go on after it. The check passes only once they ran. A lone run that
+could not start, or whose runner was lost, says nothing about the test and is asked
+for again ([when the machine is full](test-step.md#when-the-machine-is-full)).
+
 A check that ended `failed` stays so until the pull request gets a new commit
 or its workflow new results.
 

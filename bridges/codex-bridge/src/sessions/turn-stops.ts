@@ -8,15 +8,26 @@
  * settles it. Keyed by thread, not by tab session, so a conversation reopened
  * from the history list finds it too.
  *
- * One JSON line per record, appended; the last line for a turn wins.
+ * One JSON line per record, appended; the first cause written for a turn wins,
+ * so nothing that happens to a stopped or lost turn afterwards can rewrite it.
  */
-import { appendFile, mkdir, open } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { NativeAgentInterruptionSource } from "@orkestrator/protocol/native-agent";
 import { codexBridgeStateDir } from "../bridge-state-dir.js";
 
 /** `restart`: nobody stopped it; its Codex process or its bridge went away. */
 export type TurnStopCause = NativeAgentInterruptionSource | "restart";
+
+export interface TurnStop {
+  by: TurnStopCause;
+  /**
+   * The turn really ended by this cause; false while a stop was only asked for,
+   * which the turn may have outrun by finishing or failing first.
+   */
+  settled: boolean;
+}
 
 const CAUSES: ReadonlySet<unknown> = new Set<TurnStopCause>([
   "user",
@@ -27,8 +38,14 @@ const CAUSES: ReadonlySet<unknown> = new Set<TurnStopCause>([
 ]);
 
 const MAX_TURN_ID_CHARS = 2_048;
-/** Newest bytes read back: thousands of stops, and a bound on a damaged file. */
-export const MAX_TURN_STOPS_READ_BYTES = 256 * 1024;
+/** Room for the longest id with every character escaped; a longer line is damage. */
+const MAX_LINE_CHARS = 16 * 1024;
+/**
+ * Turns remembered from one file, the oldest dropped first. The whole file is
+ * read, because a replay covers the whole rollout; this only bounds the memory a
+ * damaged file can take, far above the stops any conversation collects.
+ */
+const MAX_STOPPED_TURNS = 100_000;
 
 export function turnStopsPath(codexHome: string, threadId: string): string | undefined {
   const safe = threadId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 200);
@@ -52,8 +69,8 @@ async function append(path: string, lines: string): Promise<void> {
 }
 
 // The leading newline ends a line a crash cut short, so it spoils only itself.
-function recordLine(turnId: string, by: TurnStopCause): string {
-  return `\n${JSON.stringify({ turnId, by })}\n`;
+function recordLine(turnId: string, { by, settled }: TurnStop): string {
+  return `\n${JSON.stringify({ turnId, by, ...(settled ? { settled } : {}) })}\n`;
 }
 
 /** Never rejects: a lost record costs a row its cause, never the turn. */
@@ -61,49 +78,53 @@ export async function recordTurnStop(
   codexHome: string,
   threadId: string,
   turnId: string,
-  by: TurnStopCause,
+  stop: TurnStop,
 ): Promise<void> {
   const path = turnStopsPath(codexHome, threadId);
   if (!path || !turnId || turnId.length > MAX_TURN_ID_CHARS) return;
-  await append(path, recordLine(turnId, by));
+  await append(path, recordLine(turnId, stop));
 }
 
 /** Every recorded stop of a thread, by turn id; empty when there are none. */
 export async function readTurnStops(
   codexHome: string,
   threadId: string,
-): Promise<Map<string, TurnStopCause>> {
-  const stops = new Map<string, TurnStopCause>();
+): Promise<Map<string, TurnStop>> {
+  const stops = new Map<string, TurnStop>();
   const path = turnStopsPath(codexHome, threadId);
   if (!path) return stops;
   await writes.get(path);
-  let contents: string;
   try {
-    const file = await open(path, "r");
-    try {
-      const { size } = await file.stat();
-      const length = Math.min(size, MAX_TURN_STOPS_READ_BYTES);
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await file.read(buffer, 0, length, size - length);
-      contents = buffer.subarray(0, bytesRead).toString("utf8");
-    } finally {
-      await file.close();
+    let rest = "";
+    for await (const chunk of createReadStream(path, { encoding: "utf8" })) {
+      const lines = (rest + String(chunk)).split("\n");
+      // One character over the limit still marks the line as too long.
+      rest = lines.pop()!.slice(0, MAX_LINE_CHARS + 1);
+      for (const line of lines) noteLine(stops, line);
     }
+    noteLine(stops, rest);
   } catch {
     // Most threads never had a stop.
-    return stops;
-  }
-  for (const line of contents.split("\n")) {
-    if (!line) continue;
-    try {
-      const { turnId, by } = JSON.parse(line) as Record<string, unknown>;
-      if (typeof turnId !== "string" || !turnId || turnId.length > MAX_TURN_ID_CHARS) continue;
-      if (CAUSES.has(by)) stops.set(turnId, by as TurnStopCause);
-    } catch {
-      // A torn or foreign line says nothing about any other turn.
-    }
   }
   return stops;
+}
+
+function noteLine(stops: Map<string, TurnStop>, line: string): void {
+  if (!line || line.length > MAX_LINE_CHARS) return;
+  try {
+    const { turnId, by, settled } = JSON.parse(line) as Record<string, unknown>;
+    if (typeof turnId !== "string" || !turnId || turnId.length > MAX_TURN_ID_CHARS) return;
+    if (!CAUSES.has(by)) return;
+    const known = stops.get(turnId);
+    if (known) {
+      if (settled === true) known.settled = true;
+      return;
+    }
+    stops.set(turnId, { by: by as TurnStopCause, settled: settled === true });
+    if (stops.size > MAX_STOPPED_TURNS) stops.delete(stops.keys().next().value!);
+  } catch {
+    // A torn or foreign line says nothing about any other turn.
+  }
 }
 
 /** A fork's rollout copies its parent's turns, ids and all. */
@@ -116,5 +137,5 @@ export async function inheritTurnStops(
   if (!path || parentThreadId === forkThreadId) return;
   const stops = await readTurnStops(codexHome, parentThreadId);
   if (stops.size === 0) return;
-  await append(path, Array.from(stops, ([turnId, by]) => recordLine(turnId, by)).join(""));
+  await append(path, Array.from(stops, ([turnId, stop]) => recordLine(turnId, stop)).join(""));
 }

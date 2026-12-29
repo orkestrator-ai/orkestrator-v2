@@ -1859,17 +1859,19 @@ async function replayPersistedRollout(
       if (row) ensureAssistantMessage(timestamp).parts.push(row);
     }
     // A turn that failed keeps its error on `task_complete`; show it where the
-    // live turn did (`messages/turn-failure.ts`).
+    // live turn did (`messages/turn-failure.ts`), unless a stop ended it instead.
     if (record.type === "event_msg" && record.payload?.type === "task_complete") {
       commandSettlement.settle();
-      turnStops.ended(currentTurnId);
       const error = record.payload.error as { message?: unknown } | null | undefined;
-      if (error && typeof error === "object" && typeof error.message === "string") {
-        ensureAssistantMessage(timestamp).parts.push({
-          type: "status",
-          severity: "error",
-          content: turnFailureText(error.message),
-        });
+      const failure =
+        error && typeof error === "object" && typeof error.message === "string"
+          ? error.message
+          : undefined;
+      const stopped = turnStops.completed(currentTurnId, failure !== undefined);
+      if (failure !== undefined) {
+        ensureAssistantMessage(timestamp).parts.push(
+          stopped ?? { type: "status", severity: "error", content: turnFailureText(failure) },
+        );
       }
       return;
     }

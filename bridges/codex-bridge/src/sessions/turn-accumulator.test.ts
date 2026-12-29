@@ -742,8 +742,9 @@ describe("turn lifecycle", () => {
     expect(stopped()).toBe("provider");
     const first = accumulator();
     first.markRunning();
-    first.markCancelling("session");
-    first.markCancelling("user");
+    expect(first.markCancelling("session")).toBe("session");
+    // The later ask is told whose stop it joined.
+    expect(first.markCancelling("user")).toBe("session");
     first.complete("interrupted");
     expect(first.interruptionSource).toBe("session");
     const completed = accumulator();
@@ -754,7 +755,7 @@ describe("turn lifecycle", () => {
   test("cancelling cannot resurrect a finished turn", () => {
     const turn = accumulator();
     turn.complete("completed");
-    turn.markCancelling();
+    expect(turn.markCancelling()).toBeUndefined();
 
     expect(turn.phase).toBe("completed");
     expect(turn.cancelRequested).toBe(false);

@@ -438,13 +438,16 @@ export class TurnAccumulator {
   /**
    * `source` is who asked: the user's Stop (`user`) or a tab closing the
    * session that owned the turn (`session`). See {@link interruptionSource}.
+   * Answers whose stop is in force, which is the first one asked for; undefined
+   * when the turn had already ended, so this stop stopped nothing.
    */
-  markCancelling(source: "user" | "session" = "user"): void {
+  markCancelling(source: "user" | "session" = "user"): "user" | "session" | undefined {
     // Only a live turn can enter cancelling; a terminal turn stays terminal.
-    if (this.isTerminal()) return;
+    if (this.isTerminal()) return undefined;
     this.phase = "cancelling";
     this.cancelRequested = true;
     this.cancelSource ??= source;
+    return this.cancelSource;
   }
 
   /**

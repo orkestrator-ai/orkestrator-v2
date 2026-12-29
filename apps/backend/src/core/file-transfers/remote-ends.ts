@@ -10,6 +10,7 @@ import {
 import type {
   Begun,
   Block,
+  BlockWindow,
   Bundle,
   Committed,
   DigestAnswer,
@@ -21,7 +22,7 @@ import type {
 import { asTransferError, isTransferFailureKind, transient, TransferError } from "./errors.js";
 import { encodeFrameHeader, frame, MAX_FRAME_HEADER_BYTES, parseFrame } from "./frame.js";
 import type { SourceFile } from "./files.js";
-import { MAX_BUNDLE_WIRE_BYTES } from "./limits.js";
+import { BLOCK_BYTES, BUNDLE_BYTES, MAX_BUNDLE_WIRE_BYTES, REQUEST_STALL_MS } from "./limits.js";
 import { publicKeyOf, signedBy, type IssuedPass, type TransferKeys } from "./passes.js";
 
 /** Where a serving machine is and how it proves itself. */
@@ -37,10 +38,25 @@ export interface RouteTarget {
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
-/** No sign of life on a route with requests under way for this long: ask. */
-const QUIET_MS = 10_000;
-/** Without an answer to that within this long, its requests are given up. */
-const PING_MS = 8_000;
+export interface LinkTiming {
+  /** No sign of life on a route with requests under way for this long: ask. */
+  quietMs: number;
+  /** Without an answer to that within this long, its requests are given up. */
+  pingMs: number;
+  /**
+   * One request may be silent this long, and the time its bytes need, before
+   * it alone is given up. Every answer that takes no time for its bytes comes
+   * within half of it: 20 s for a long step and 10 s for a turn.
+   */
+  stallMs: number;
+}
+
+const TIMING: LinkTiming = { quietMs: 10_000, pingMs: 8_000, stallMs: REQUEST_STALL_MS };
+/** What one request is taken to carry, in bytes per second, before one was timed. */
+const FIRST_RATE = 64 * 1024;
+const LOWEST_RATE = 1024;
+/** A request may get this much slower than those before, as more share the link. */
+const SLOWER = 4;
 const MAX_ANSWER_BYTES = 4 + MAX_FRAME_HEADER_BYTES + MAX_BUNDLE_WIRE_BYTES;
 
 /** Only encrypted routes; a loopback address is this machine's end of an SSH tunnel. */
@@ -78,7 +94,7 @@ async function post(
   headers: Record<string, string>,
   body: Buffer,
   signal: AbortSignal,
-  onActivity?: () => void,
+  onActivity?: (bytes: number) => void,
 ): Promise<ReturnType<typeof parseFrame>> {
   let response: Response;
   let answer: Buffer;
@@ -93,7 +109,7 @@ async function post(
       decompress: false,
     };
     response = await fetcher(address, init);
-    onActivity?.();
+    onActivity?.(0);
     const length = Number(response.headers.get("content-length"));
     if (response.type === "opaqueredirect" || !(length >= 4 && length <= MAX_ANSWER_BYTES)) {
       await response.body?.cancel().catch(() => undefined);
@@ -120,12 +136,12 @@ async function post(
 async function readAnswer(
   response: Response,
   length: number,
-  onActivity?: () => void,
+  onActivity?: (bytes: number) => void,
 ): Promise<Buffer> {
   const answer = Buffer.allocUnsafe(length);
   let at = 0;
   for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    onActivity?.();
+    onActivity?.(chunk.length);
     if (at + chunk.length > length) break;
     answer.set(chunk, at);
     at += chunk.length;
@@ -170,17 +186,37 @@ export interface RemoteOptions {
   /** This machine's keys for the transfer; the pass was issued to them. */
   keys: TransferKeys;
   fetcher?: Fetch;
+  timing?: Partial<LinkTiming>;
+  /** Bytes of answers as they come in, whole or not. */
+  onArrived?: (bytes: number) => void;
 }
 
-/** Signed requests to one serving end, given up together when it goes silent. */
+interface Request {
+  stop: AbortController;
+  /** File data it carries, either way. */
+  bytes: number;
+  heardAt: number;
+}
+
+/** File data an answer may bring. */
+const ANSWERS: Readonly<Record<string, number>> = { block: BLOCK_BYTES, bundle: BUNDLE_BYTES };
+
+/**
+ * Signed requests to one serving end. They are given up together when it goes
+ * silent, and one by one when their own connection is dead while others work.
+ */
 export class RemoteLink {
   private readonly address: string;
-  private readonly requests = new Set<AbortController>();
+  private readonly timing: LinkTiming;
+  private readonly requests = new Set<Request>();
   private heardAt = 0;
+  /** Bytes per second one request carried lately; 0 while none was timed. */
+  private rate = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private readonly options: RemoteOptions) {
-    const { target } = options;
+    const { target, timing } = options;
+    this.timing = { ...TIMING, ...timing };
     this.address = `${safeRouteUrl(target.url)}${TRANSFER_ROUTE_PREFIX}${target.transferId}/`;
   }
 
@@ -196,11 +232,14 @@ export class RemoteLink {
     const abort = () => stop.abort(transient("stopped", "The transfer was stopped."));
     if (signal.aborted) abort();
     signal.addEventListener("abort", abort);
-    if (this.requests.size === 0) this.heardAt = Date.now();
-    this.requests.add(stop);
+    const started = Date.now();
+    if (this.requests.size === 0) this.heardAt = started;
+    const bytes = Math.max(data?.length ?? 0, ANSWERS[op] ?? 0);
+    const request: Request = { stop, bytes, heardAt: started };
+    this.requests.add(request);
     this.watch();
     try {
-      return await post(
+      const answer = await post(
         fetcher,
         `${this.address}${op}`,
         {
@@ -214,13 +253,16 @@ export class RemoteLink {
         },
         frame(json, data),
         stop.signal,
-        () => {
-          this.heardAt = Date.now();
+        (arrived) => {
+          request.heardAt = this.heardAt = Date.now();
+          if (arrived > 0) this.options.onArrived?.(arrived);
         },
       );
+      this.timed(Math.max(data?.length ?? 0, answer.data.length), Date.now() - started);
+      return answer;
     } finally {
       signal.removeEventListener("abort", abort);
-      this.requests.delete(stop);
+      this.requests.delete(request);
       if (this.requests.size === 0 && this.timer) {
         clearTimeout(this.timer);
         this.timer = null;
@@ -230,25 +272,49 @@ export class RemoteLink {
 
   /** A connection can die without a word. A quiet route is asked for a sign of life. */
   private watch(): void {
+    const { quietMs, pingMs } = this.timing;
     this.timer ??= setTimeout(
       () => {
         this.timer = null;
+        this.dropSilent();
         if (this.requests.size === 0) return;
-        if (Date.now() - this.heardAt < QUIET_MS) return this.watch();
-        void proveIdentity(this.options.target, AbortSignal.timeout(PING_MS), this.options.fetcher)
+        if (Date.now() - this.heardAt < quietMs) return this.watch();
+        void proveIdentity(this.options.target, AbortSignal.timeout(pingMs), this.options.fetcher)
           .then(() => {
             this.heardAt = Date.now();
           })
           .catch((error: unknown) => {
             const reason = asTransferError(error);
-            for (const request of this.requests) request.abort(reason);
+            for (const { stop } of this.requests) stop.abort(reason);
           })
           .finally(() => {
             if (this.requests.size > 0) this.watch();
           });
       },
-      Math.max(1_000, QUIET_MS - (Date.now() - this.heardAt)),
+      // Often enough to notice a single silent request among busy ones.
+      Math.min(quietMs, Math.max(1_000, quietMs - (Date.now() - this.heardAt))),
     );
+  }
+
+  private timed(bytes: number, ms: number): void {
+    // A small answer says more about the round trip than about the link.
+    if (bytes < 64 * 1024) return;
+    const rate = Math.max(LOWEST_RATE, (bytes * 1000) / Math.max(1, ms));
+    this.rate = this.rate === 0 ? rate : this.rate * 0.7 + rate * 0.3;
+  }
+
+  /**
+   * After a network change old connections can be dead while new ones work:
+   * the machine answers, and these requests never will. Each is given up once
+   * it was silent for longer than its answer and its bytes can take.
+   */
+  private dropSilent(): void {
+    const now = Date.now();
+    for (const { stop, bytes, heardAt } of this.requests) {
+      const carrying = (bytes * SLOWER * 1000) / (this.rate || FIRST_RATE);
+      if (now - heardAt > this.timing.stallMs + carrying)
+        stop.abort(transient("stalled", "A connection to the other machine went silent."));
+    }
   }
 }
 
@@ -348,7 +414,18 @@ export class RemoteDestination implements TransferDestination {
 
   async begin(file: number, info: SourceFile, signal: AbortSignal): Promise<Begun> {
     const { header, data } = await this.link.call("begin", { ...info, file }, signal);
-    return header.state === "open" ? { state: "open", have: data } : { state: "settled" };
+    if (header.state === "open") return { state: "open", at: size(header.at), have: data };
+    return { state: header.state === "working" ? "working" : "settled" };
+  }
+
+  async window(
+    file: number,
+    version: string,
+    from: number,
+    signal: AbortSignal,
+  ): Promise<BlockWindow> {
+    const { header, data } = await this.link.call("window", { file, version, from }, signal);
+    return { at: size(header.at), have: data };
   }
 
   async write(
@@ -380,7 +457,7 @@ export class RemoteDestination implements TransferDestination {
     const { state } = header;
     if (state !== "settled" && state !== "incomplete" && state !== "hashing")
       throw transient("protocol", "The other machine's answer was not understood.");
-    return { state };
+    return { state, ...(header.at === undefined ? {} : { at: size(header.at) }) };
   }
 
   async gone(file: number, signal: AbortSignal): Promise<void> {

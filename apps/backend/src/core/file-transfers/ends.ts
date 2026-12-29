@@ -56,10 +56,21 @@ export interface PendingFile {
   size: number;
 }
 
+/**
+ * The state of up to `WINDOW_BLOCKS` blocks from `at` on, a multiple of that:
+ * one bit each, set for those verified already.
+ */
+export interface BlockWindow {
+  at: number;
+  have: Uint8Array;
+}
+
 export type Begun =
   | { state: "settled" }
-  /** `have`: one bit per block, set for those verified already. */
-  | { state: "open"; have: Uint8Array };
+  /** Not ready within the time an answer may take: ask again. */
+  | { state: "working" }
+  /** With the first window that misses a block, as `window` answers. */
+  | ({ state: "open" } & BlockWindow);
 
 export type Committed = { state: "settled" | "incomplete" | "hashing"; at?: number };
 
@@ -67,6 +78,11 @@ export interface TransferDestination {
   /** Files after `after` that are not settled, in order. */
   pending(after: number, signal: AbortSignal): Promise<PendingFile[]>;
   begin(file: number, info: SourceFile, signal: AbortSignal): Promise<Begun>;
+  /**
+   * The first window of an open file from block `from` on that misses a
+   * block; an empty one, after the last block, when none does.
+   */
+  window(file: number, version: string, from: number, signal: AbortSignal): Promise<BlockWindow>;
   write(
     file: number,
     version: string,

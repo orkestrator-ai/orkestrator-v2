@@ -55,6 +55,11 @@ export function changed(path: string): TransferError {
   return new TransferError("changed", "source-changed", `${path} changed while it was being sent.`);
 }
 
+/** Another program wrote to a temporary file: what was verified in it counts no more. */
+export function stagedChanged(): TransferError {
+  return transient("staged-changed", "Another program changed the temporary file.");
+}
+
 const DISK_CODES: Readonly<Record<string, string>> = {
   ENOSPC: "insufficient-space",
   EDQUOT: "insufficient-space",

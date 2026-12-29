@@ -78,6 +78,8 @@ export const openTransferEndCommand = defineCommand({
   result: answer({
     publicKey: optionalString,
     sealed: Schema.optionalKey(Schema.Boolean),
+    /** The list the source built, or the one the destination was given. */
+    listing: optionalString,
     page: Schema.optionalKey(PageSchema),
   }),
 });
@@ -98,6 +100,8 @@ export const addTransferEndFilesCommand = defineCommand({
   read: false,
   args: Schema.Struct({
     transferId: Schema.String,
+    /** The source's list this page is of; another one replaces the list there. */
+    listing: optionalString,
     files: optionalUnknown,
     last: Schema.optionalKey(Schema.Boolean),
   }),

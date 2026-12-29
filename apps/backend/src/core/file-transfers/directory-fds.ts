@@ -66,6 +66,14 @@ export const libc = () => (operations ??= loadOperations());
 
 export type FileStamp = BigIntStats;
 
+/**
+ * Whether nothing was written to a file of this transfer in between. Its
+ * change time is left out: a mark or a second name changes that alone.
+ */
+export function sameContent(a: FileStamp, b: FileStamp): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs;
+}
+
 export function sameVersion(a: FileStamp, b: FileStamp): boolean {
   return (
     a.dev === b.dev &&
@@ -125,6 +133,20 @@ export class PinnedFolder {
       closeSync(fd);
       throw error;
     }
+  }
+
+  /** Whether this folder is what `segments` below `root` mean. */
+  leadsFrom(root: string, segments: readonly string[]): boolean {
+    return (
+      this.root === root &&
+      this.segments.length === segments.length &&
+      this.segments.every((segment, index) => segment === segments[index])
+    );
+  }
+
+  /** Hands the descriptor to the caller, who closes it. */
+  detach(): number {
+    return this.fd;
   }
 
   /** Whether the folder is still the one its path names. */

@@ -26,6 +26,7 @@ export interface Answer {
 }
 
 interface Pending {
+  /** What comes before the last answer. Its error ends this call alone. */
   part?: (header: Header) => void;
   resolve(answer: Answer): void;
   reject(error: unknown): void;
@@ -55,6 +56,17 @@ export function outdatedImage(): TransferError {
     "image-outdated",
     "This environment's image lacks what file transfers need. Update the Orkestrator base image and recreate the environment.",
   );
+}
+
+function headerOf(json: string): Header | null {
+  try {
+    const header: unknown = JSON.parse(json);
+    return typeof header === "object" && header !== null && !Array.isArray(header)
+      ? (header as Header)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 class Helper {
@@ -138,21 +150,29 @@ class Helper {
       const rest = data.subarray(needed);
       this.chunks = rest.length > 0 ? [rest] : [];
       this.held = rest.length;
-      let header: Header;
-      try {
-        header = JSON.parse(data.toString("utf8", 8, 8 + headerBytes)) as Header;
-      } catch {
-        return this.garbled();
-      }
+      const header = headerOf(data.toString("utf8", 8, 8 + headerBytes));
+      if (!header) return this.garbled();
       this.answered = true;
-      const waiting = this.pending.get(Number(header.id));
-      if (!waiting) continue;
-      if (header.done !== true) {
-        waiting.part?.(header);
-        continue;
-      }
-      this.pending.delete(Number(header.id));
-      waiting.resolve({ header, body: data.subarray(8 + headerBytes, needed) });
+      this.answer(header, data.subarray(8 + headerBytes, needed));
+    }
+  }
+
+  private answer(header: Header, body: Uint8Array): void {
+    const id = Number(header.id);
+    const waiting = this.pending.get(id);
+    if (!waiting) return;
+    if (header.done === true) {
+      this.pending.delete(id);
+      waiting.resolve({ header, body });
+      return;
+    }
+    try {
+      waiting.part?.(header);
+    } catch (error) {
+      // Nothing may be thrown at the process that delivers the output.
+      this.pending.delete(id);
+      waiting.reject(error);
+      void this.call({ op: "cancel", list: id }).catch(() => undefined);
     }
   }
 
@@ -178,6 +198,8 @@ export class ContainerChannel {
   private current: Helper | null = null;
   /** Grows with every helper: a handle of an earlier one means nothing to the next. */
   generation = 0;
+  /** The container of the helper started last. */
+  private containerId = "";
   private closed = false;
 
   constructor(private readonly workspace: ContainerWorkspace) {}
@@ -211,8 +233,15 @@ export class ContainerChannel {
       throw transient("closed", "The transfer was closed.");
     }
     this.generation += 1;
+    this.containerId = containerId;
     this.current = helper;
     return helper;
+  }
+
+  /** The container a question asked now is answered by. */
+  async container(): Promise<string> {
+    await this.connect();
+    return this.containerId;
   }
 
   /** One question; `part` gets what the helper answers before the end. */

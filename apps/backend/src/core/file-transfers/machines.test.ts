@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 
-import { MIB, noise, sha256 } from "./engine-test-support.js";
+import { MIB, noise, sha256, withMethods } from "./engine-test-support.js";
 import { stopHashing } from "./hashing.js";
 import { BLOCK_BYTES } from "./limits.js";
 import { World } from "./machines-test-support.js";
@@ -107,6 +107,43 @@ describe("routes", () => {
     expect(world.command.bytes).toBeLessThan(2 * LARGE);
   }, 30_000);
 
+  test("a direct route that fails only for data gives way to the relay", async () => {
+    world = await World.of("command", "north", "south");
+    // The source has to send, and something on the way refuses its blocks.
+    world.blocked.add("south>north");
+    let refused = 0;
+    world.interfere = (from, to, op) => {
+      if (from !== "north" || to !== "south" || !op.startsWith("write")) return;
+      refused += 1;
+      throw Object.assign(new Error("too large"), { code: "ECONNRESET" });
+    };
+    const large = put("north", "large", 5 * MIB);
+    const id = world.transfer("north", "south", ["large"]);
+    const record = await world.manager.wait(id);
+    expect(record).toMatchObject({ status: "completed", route: { kind: "relay" } });
+    expect(refused).toBeGreaterThan(0);
+    expect(got("south", "large")).toBe(large);
+  }, 30_000);
+
+  test("connections that went silent are given up one by one while others work", async () => {
+    world = await World.of("command", "north", "south");
+    for (const id of ["north", "south"])
+      Object.assign(world.machine(id).linkTiming, { quietMs: 200, stallMs: 400 });
+    let blocks = 0;
+    // The first ones tell how fast the link is; then a few never get an answer.
+    world.interfere = async (_from, _to, op) => {
+      if (op !== "block" && op !== "write") return;
+      blocks += 1;
+      if (blocks > 4 && blocks <= 8) await new Promise(() => undefined);
+    };
+    const large = put("north", "large", LARGE);
+    const id = world.transfer("north", "south", ["large"]);
+    const record = await world.manager.wait(id);
+    expect(record).toMatchObject({ status: "completed", route: { kind: "direct" } });
+    expect(blocks).toBeGreaterThanOrEqual(LARGE / BLOCK_BYTES + 4);
+    expect(got("south", "large")).toBe(large);
+  }, 30_000);
+
   test("an address of another machine, or without encryption, gets nothing", async () => {
     world = await World.of("command", "north", "south", "stranger");
     const { port } = world.machine("stranger");
@@ -174,6 +211,113 @@ describe("recovery", () => {
     expect(got("south", "large")).toBe(large);
   }, 30_000);
 
+  test.each([
+    ["to", "command", "north"],
+    ["from", "north", "command"],
+  ])(
+    "data %s a machine whose link comes back at another port goes on",
+    async (_name, from, to) => {
+      world = await World.of("command", "north");
+      slowly("command", "north");
+      const large = put(from, "large", LARGE);
+      const id = world.transfer(from, to, ["large"]);
+      await arrived(id, 3 * BLOCK_BYTES);
+      const before = world.machine("north").port;
+      await world.machine("north").moveAddress();
+      expect(world.machine("north").port).not.toBe(before);
+      expect((await world.manager.wait(id)).status).toBe("completed");
+      expect(got(to, "large")).toBe(large);
+    },
+    30_000,
+  );
+
+  test("a list built anew never mixes up the files, and keeps what was put in place", async () => {
+    world = await World.of("command", "north", "south");
+    slowly("north", "south");
+    const north = world.machine("north");
+    mkdirSync(north.file("tree"));
+    const hashes = new Map<string, string>();
+    const add = (name: string, size: number) => hashes.set(name, put("north", name, size));
+    for (let index = 0; index < 8; index += 1) add(`tree/m${index}`, 3 * MIB + index);
+    // As a source lists it, in an order of the test's own.
+    const listed: string[][] = [];
+    north.wrapSource = (files) =>
+      withMethods(files, {
+        list: async (_paths, page) => {
+          const names = Array.from(hashes.keys()).toSorted();
+          listed.push(names);
+          page(
+            names.map((name) => ({
+              path: name,
+              size: statSync(north.file(name)).size,
+              executable: false,
+              found: true,
+            })),
+          );
+        },
+      });
+    await north.restart();
+    slowly("north");
+    const id = world.transfer("north", "south", ["tree"]);
+    await arrived(id, 4 * BLOCK_BYTES);
+    while ((world.manager.get(id).progress?.filesDone ?? 0) === 0) await Bun.sleep(20);
+    await world.manager.cancel(id);
+    const inPlace = readdirSync(world.machine("south").file("tree")).filter(
+      (name) => !name.startsWith("."),
+    );
+    expect(inPlace.length).toBeGreaterThan(0);
+
+    // What the source knew of the transfer is gone, and every number moves by one.
+    north.ends.journal.removeEnd(id, "source");
+    add("tree/a", 3 * MIB + 100);
+    await world.manager.retry(id);
+    const record = await world.manager.wait(id);
+    expect(record.failure).toBeUndefined();
+    expect(record).toMatchObject({ status: "completed", progress: { files: 9, filesDone: 9 } });
+    expect(listed).toHaveLength(2);
+    for (const [name, hash] of hashes) expect([name, got("south", name)]).toEqual([name, hash]);
+    expect(readdirSync(world.machine("south").file("tree"))).toHaveLength(9);
+  }, 60_000);
+
+  test("a source that restarts while it lists starts its list over at both ends", async () => {
+    world = await World.of("command", "north", "south");
+    const north = world.machine("north");
+    const hashes = new Map(["b", "c", "a"].map((name) => [name, put("north", name, 300 * 1024)]));
+    const entry = (name: string) => ({
+      path: name,
+      size: 300 * 1024,
+      executable: false,
+      found: true,
+    });
+    let lists = 0;
+    north.wrapSource = (files) =>
+      withMethods(files, {
+        list: async (_paths, page, _omit, signal) => {
+          lists += 1;
+          if (lists > 1) {
+            page(["a", "b", "c"].map(entry));
+            return;
+          }
+          page(["b", "c"].map(entry));
+          await new Promise((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason as Error));
+          });
+        },
+      });
+    await north.restart();
+    const id = world.transfer("north", "south", ["."]);
+    const { journal } = world.machine("south").ends;
+    const deadline = Date.now() + 15_000;
+    while (journal.filesAfter(id, "destination", -1, 10).length === 0) {
+      if (Date.now() > deadline) throw new Error("The first page did not arrive.");
+      await Bun.sleep(10);
+    }
+    await north.restart();
+    expect((await world.manager.wait(id)).status).toBe("completed");
+    expect(lists).toBe(2);
+    for (const [name, hash] of hashes) expect([name, got("south", name)]).toEqual([name, hash]);
+  }, 30_000);
+
   test("a machine that is away is waited for, and one that was removed is not", async () => {
     world = await World.of("command", "north", "south");
     put("north", "a", 10);
@@ -208,6 +352,113 @@ describe("recovery", () => {
 });
 
 describe("results", () => {
+  test("a large folder is copied within one machine at the first attempt", async () => {
+    world = await World.of("command", "north");
+    const north = world.machine("north");
+    mkdirSync(north.file("tree"));
+    for (let index = 0; index < 1_200; index += 1)
+      writeFileSync(north.file(`tree/${index}`), String(index));
+    const opened: string[] = [];
+    const { ends } = north;
+    const open = ends.open.bind(ends);
+    ends.open = (input) => {
+      opened.push(input.role);
+      return open(input);
+    };
+    const id = world.transfer("north", "north", ["tree"], { toDirectory: "copy" });
+    const record = await world.manager.wait(id);
+    expect(record).toMatchObject({
+      status: "completed",
+      route: { kind: "local" },
+      progress: { files: 1_200, filesDone: 1_200 },
+    });
+    expect(readdirSync(north.file("copy/tree"))).toHaveLength(1_200);
+    expect(readFileSync(north.file("copy/tree/1199"), "utf8")).toBe("1199");
+    // An end that lost what the other one kept is opened again.
+    expect(opened.toSorted()).toEqual(["destination", "source"]);
+  }, 30_000);
+
+  test("a slow list is handed on once, page by page", async () => {
+    world = await World.of("command", "north", "south");
+    const [north, south] = [world.machine("north"), world.machine("south")];
+    for (const name of ["a", "b"]) put("north", name, 10);
+    north.wrapSource = (files) =>
+      withMethods(files, {
+        list: async (_paths, page) => {
+          for (const name of ["a", "b"]) {
+            page([{ path: name, size: 10, executable: false, found: true }]);
+            await Bun.sleep(300);
+          }
+        },
+      });
+    await north.restart();
+    // Answers with an empty page long before the next one is ready.
+    const page = north.ends.files.bind(north.ends);
+    let empty = 0;
+    north.ends.files = async (id, after) => {
+      const answer = await page(id, after, 50);
+      if (answer.files.length === 0 && !answer.done) empty += 1;
+      return answer;
+    };
+    const added: number[] = [];
+    const add = south.ends.addFiles.bind(south.ends);
+    south.ends.addFiles = (id, listing, files) => {
+      added.push(...files.map(({ file }) => file));
+      return add(id, listing, files);
+    };
+    const record = await world.manager.wait(world.transfer("north", "south", ["."]));
+    expect(record).toMatchObject({ status: "completed", progress: { filesDone: 2 } });
+    expect(empty).toBeGreaterThan(0);
+    expect(added).toEqual([0, 1]);
+  });
+
+  test("someone waiting is answered when nothing moves, although the run goes on", async () => {
+    world = await World.of("command", "north", "south");
+    put("north", "large", 5 * MIB);
+    world.interfere = async (_from, _to, op) => {
+      if (op === "block" || op === "write") await new Promise(() => undefined);
+    };
+    const id = world.transfer("north", "south", ["large"], { patienceMs: 1_500 });
+    const record = await world.manager.wait(id, 15_000);
+    expect(record.status).toBe("failed");
+    expect(existsSync(world.machine("south").file("large"))).toBe(false);
+  }, 30_000);
+
+  test("a full history loses hidden and finished transfers before one to continue", async () => {
+    world = await World.of("command");
+    const cancelled = "00000000-0000-4000-8000-000000000000";
+    const record = (transferId: string, createdAt: number, change: object) =>
+      world.command.ends.journal.saveRecord(transferId, createdAt, {
+        transferId,
+        createdAt,
+        from: { nodeId: "command", scope: {} },
+        to: { nodeId: "command", scope: {} },
+        paths: ["a"],
+        existing: "fail",
+        actor: "test",
+        status: "completed",
+        sealed: true,
+        restarted: 0,
+        omissions: { count: 0, named: [] },
+        ...change,
+      });
+    record(cancelled, 1, { status: "cancelled", parkedAt: 1 });
+    record("visible", 2, {});
+    for (let index = 0; index < 198; index += 1)
+      record(`hidden-${index}`, 3 + index, { hidden: true });
+    put("command", "a", 10);
+    for (let index = 0; index < 5; index += 1)
+      await world.manager.wait(
+        world.transfer("command", "command", ["a"], {
+          toDirectory: `copy-${index}`,
+          hidden: true,
+        }),
+      );
+    expect(world.manager.get(cancelled)).toMatchObject({ status: "cancelled" });
+    expect(world.manager.get("visible")).toMatchObject({ status: "completed" });
+    expect(() => world.manager.get("hidden-0")).toThrow("not known");
+  });
+
   test("a folder arrives under another one, with what was left out", async () => {
     world = await World.of("command", "north", "south");
     const north = world.machine("north");

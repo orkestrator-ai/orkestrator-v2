@@ -9,9 +9,14 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-import { validateRelativeFilePath } from "../path-safety.js";
-import { PinnedFolder, sameVersion, versionOf, type FileStamp } from "./directory-fds.js";
-import { changed, fatal, type TransferError } from "./errors.js";
+import {
+  PinnedFolder,
+  sameContent,
+  sameVersion,
+  versionOf,
+  type FileStamp,
+} from "./directory-fds.js";
+import { changed, fatal, stagedChanged, type TransferError } from "./errors.js";
 import {
   volumeOf,
   type DestinationFiles,
@@ -25,8 +30,10 @@ import {
   type SpaceReading,
   type WriteRules,
 } from "./files.js";
+import { walkFolder } from "./folder-walk.js";
 import { followFile, type FileFollower } from "./hashing.js";
-import { PAGE_FILES, UPLOAD_PREFIX } from "./limits.js";
+import { PAGE_FILES } from "./limits.js";
+import { inside, scopePath } from "./scope-paths.js";
 
 /**
  * A folder of this machine as one end of a transfer. Each path is resolved
@@ -44,30 +51,6 @@ export interface FolderScope {
   published?(relativePath: string): Promise<void>;
 }
 
-function isGitPath(relativePath: string): boolean {
-  return relativePath.split(/[\\/]/).some((part) => part.toLowerCase() === ".git");
-}
-
-/** A path inside the scope, with `/` between its parts. */
-export function scopePath(value: string): string {
-  let safe: string;
-  try {
-    safe = validateRelativeFilePath(value.replace(/\/+$/, ""), "file path");
-  } catch (error) {
-    throw fatal("invalid-path", error instanceof Error ? error.message : "Invalid file path.");
-  }
-  if (isGitPath(safe)) throw fatal("git-metadata", "Git metadata cannot be transferred.");
-  return safe.split(path.sep).join("/");
-}
-
-function inside(root: string, target: string): string[] {
-  const relative = path.relative(root, target);
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
-    throw fatal("outside-scope", "The file path leaves its scope.");
-  if (isGitPath(relative)) throw fatal("git-metadata", "Git metadata cannot be transferred.");
-  return relative.split(path.sep).filter(Boolean);
-}
-
 async function realRoot(scope: FolderScope, create: boolean): Promise<string> {
   const root = await scope.root({ create });
   return fs.realpath(root).catch(() => {
@@ -77,26 +60,13 @@ async function realRoot(scope: FolderScope, create: boolean): Promise<string> {
 
 const NOT_THERE = new Set(["ENOENT", "ENOTDIR"]);
 
-/** The folder and name a path of the scope leads to, through links that stay inside it. */
-async function pin(
+/** Where a path of the scope would be written: its folder, through links that stay inside. */
+async function resolveTarget(
   scope: FolderScope,
-  relativePath: string,
-  forWrite: boolean,
-): Promise<{ folder: PinnedFolder; name: string }> {
-  const safe = scopePath(relativePath);
-  if (forWrite && scope.reserved?.(safe)) throw fatal("reserved", "That file cannot be written.");
-  const root = await realRoot(scope, forWrite);
-  if (!forWrite) {
-    const real = await fs.realpath(path.join(root, safe)).catch((error: NodeJS.ErrnoException) => {
-      throw NOT_THERE.has(error.code ?? "")
-        ? fatal("not-found", `${safe} does not exist at the source.`)
-        : fatal("unreadable", `${safe} could not be opened at the source.`);
-    });
-    const segments = inside(root, real);
-    const name = segments.pop();
-    if (!name) throw fatal("not-regular", "Only files can be transferred.");
-    return { folder: PinnedFolder.open(root, segments, false), name };
-  }
+  safe: string,
+  create: boolean,
+): Promise<{ root: string; segments: string[]; name: string }> {
+  const root = await realRoot(scope, create);
   const parts = safe.split("/");
   const name = parts.pop()!;
   // Links inside the scope may lead to another folder inside it, as before.
@@ -117,7 +87,48 @@ async function pin(
     existing = next;
   }
   const segments = [...inside(root, existing), ...parts.slice(parts.length - missing)];
-  return { folder: PinnedFolder.open(root, segments, true), name };
+  return { root, segments, name };
+}
+
+/** The folder and name a path of the scope leads to, through links that stay inside it. */
+async function pin(
+  scope: FolderScope,
+  relativePath: string,
+  forWrite: boolean,
+): Promise<{ folder: PinnedFolder; name: string }> {
+  const safe = scopePath(relativePath);
+  if (forWrite) {
+    if (scope.reserved?.(safe)) throw fatal("reserved", "That file cannot be written.");
+    const { root, segments, name } = await resolveTarget(scope, safe, true);
+    return { folder: PinnedFolder.open(root, segments, true), name };
+  }
+  const root = await realRoot(scope, false);
+  const real = await fs.realpath(path.join(root, safe)).catch((error: NodeJS.ErrnoException) => {
+    throw NOT_THERE.has(error.code ?? "")
+      ? fatal("not-found", `${safe} does not exist at the source.`)
+      : fatal("unreadable", `${safe} could not be opened at the source.`);
+  });
+  const segments = inside(root, real);
+  const name = segments.pop();
+  if (!name) throw fatal("not-regular", "Only files can be transferred.");
+  return { folder: PinnedFolder.open(root, segments, false), name };
+}
+
+/** The free space where a file in this folder of the scope would be stored. */
+async function spaceIn(root: string, folder: string): Promise<SpaceReading> {
+  let location = path.join(root, folder);
+  for (;;) {
+    try {
+      const real = await fs.realpath(location);
+      inside(root, real);
+      const space = await fs.statfs(real);
+      return volumeOf(space.bavail * space.bsize, space.blocks * space.bsize);
+    } catch (error) {
+      if (location === root || !NOT_THERE.has((error as NodeJS.ErrnoException).code ?? ""))
+        throw error;
+      location = path.dirname(location);
+    }
+  }
 }
 
 const stampOf = (fd: number): FileStamp => fstatSync(fd, { bigint: true });
@@ -210,7 +221,7 @@ export class FolderSource implements SourceFiles {
             throw fatal("not-found", `${safe} does not exist at the source.`);
           })
         : root;
-      inside(root, real);
+      const segments = inside(root, real);
       const stats = await fs.lstat(real);
       if (stats.isFile()) {
         ready.push({ path: safe, size: stats.size, executable: (stats.mode & 0o111) !== 0 });
@@ -219,71 +230,19 @@ export class FolderSource implements SourceFiles {
       }
       if (!stats.isDirectory())
         throw fatal("not-regular", `${safe} is not a regular file or folder.`);
-      await this.walk(
-        real,
-        safe,
-        (file) => {
+      await walkFolder({
+        root,
+        segments,
+        prefix: safe,
+        add: (file) => {
           ready.push(file);
           if (ready.length >= PAGE_FILES) flush();
         },
         omit,
         signal,
-      );
+      });
     }
     flush();
-  }
-
-  private async walk(
-    start: string,
-    prefix: string,
-    add: (file: ListedFile) => void,
-    omit: (path: string, reason: OmittedReason) => void,
-    signal: AbortSignal,
-  ): Promise<void> {
-    const pending = [{ absolute: start, relative: prefix }];
-    while (pending.length > 0) {
-      signal.throwIfAborted();
-      const folder = pending.pop()!;
-      const entries = await fs
-        .realpath(folder.absolute)
-        .then((real) =>
-          real === folder.absolute ? fs.readdir(real, { withFileTypes: true }) : null,
-        )
-        .catch(() => null);
-      if (!entries) {
-        omit(folder.relative, "unreadable");
-        continue;
-      }
-      entries.sort((a, b) => (a.name < b.name ? -1 : 1));
-      const folders: typeof pending = [];
-      for (let at = 0; at < entries.length; at += 64) {
-        const files = await Promise.all(
-          entries.slice(at, at + 64).map(async (entry) => {
-            const relative = folder.relative ? `${folder.relative}/${entry.name}` : entry.name;
-            const absolute = path.join(folder.absolute, entry.name);
-            if (entry.name.toLowerCase() === ".git") omit(relative, "git");
-            else if (entry.isSymbolicLink()) omit(relative, "link");
-            else if (entry.isDirectory()) folders.push({ absolute, relative });
-            else if (!entry.isFile()) omit(relative, "special");
-            else if (entry.name.startsWith(UPLOAD_PREFIX)) omit(relative, "temporary");
-            else {
-              const stats = await fs.lstat(absolute).catch(() => null);
-              if (stats?.isFile() && !/[\0\r\n\\]/.test(entry.name))
-                return {
-                  path: relative,
-                  size: stats.size,
-                  executable: (stats.mode & 0o111) !== 0,
-                  found: true,
-                };
-              omit(relative, "unreadable");
-            }
-            return null;
-          }),
-        );
-        for (const file of files) if (file) add(file);
-      }
-      pending.push(...folders.reverse());
-    }
   }
 
   async open(relativePath: string): Promise<SourceFile> {
@@ -390,6 +349,10 @@ interface OpenDestination {
   name: string;
   temp: string;
   fd: number;
+  /** As this transfer left it; null once another program has written to it. */
+  stamp: FileStamp | null;
+  /** The last write asked for. */
+  turn: Promise<unknown>;
   follower?: FileFollower;
   digest?: Digest;
 }
@@ -406,10 +369,17 @@ export class FolderDestination implements DestinationFiles {
     private readonly hooks: { beforePublish?: (relativePath: string) => Promise<void> } = {},
   ) {}
 
-  async space(): Promise<SpaceReading> {
+  async space(paths: readonly string[]): Promise<SpaceReading[]> {
     const root = await realRoot(this.scope, true);
-    const space = await fs.statfs(root);
-    return volumeOf(space.bavail * space.bsize, space.blocks * space.bsize);
+    const readings = new Map<string, Promise<SpaceReading>>();
+    return Promise.all(
+      paths.map((entry) => {
+        const folder = path.dirname(scopePath(entry));
+        const reading = readings.get(folder) ?? spaceIn(root, folder);
+        readings.set(folder, reading);
+        return reading;
+      }),
+    );
   }
 
   async occupied(paths: readonly string[]): Promise<boolean[]> {
@@ -458,7 +428,7 @@ export class FolderDestination implements DestinationFiles {
     temp: string,
     size: number,
     rules: WriteRules,
-  ): Promise<{ state: "exists" } | { state: "open"; resumed: boolean }> {
+  ): Promise<{ state: "exists" } | { state: "open"; length: number }> {
     await this.release(relativePath);
     const { folder, name } = await pin(this.scope, relativePath, true);
     let fd: number | null = null;
@@ -469,7 +439,6 @@ export class FolderDestination implements DestinationFiles {
         return { state: "exists" };
       }
       fd = folder.openFile(temp, "write");
-      let resumed = fd !== null;
       if (fd !== null) {
         const stats = fstatSync(fd);
         // Only this transfer's own private file may be continued.
@@ -477,12 +446,12 @@ export class FolderDestination implements DestinationFiles {
           closeSync(fd);
           fd = null;
           folder.remove(temp);
-          resumed = false;
         }
       }
       fd ??= folder.createFile(temp);
-      this.files.set(relativePath, { folder, name, temp, fd });
-      return { state: "open", resumed };
+      const stamp = stampOf(fd);
+      this.files.set(relativePath, { folder, name, temp, fd, stamp, turn: Promise.resolve() });
+      return { state: "open", length: Number(stamp.size) };
     } catch (error) {
       if (fd !== null) closeSync(fd);
       folder.close();
@@ -496,8 +465,19 @@ export class FolderDestination implements DestinationFiles {
     return file;
   }
 
+  /**
+   * One write after another: the file must still be as the last one left it,
+   * or what was read of it for the whole file's hash may be there no more.
+   */
   async write(relativePath: string, offset: number, data: Uint8Array): Promise<void> {
-    await writeAll(this.opened(relativePath).fd, data, offset);
+    const file = this.opened(relativePath);
+    const writing = file.turn.then(async () => {
+      if (file.stamp && !sameContent(file.stamp, stampOf(file.fd))) file.stamp = null;
+      await writeAll(file.fd, data, offset);
+      if (file.stamp) file.stamp = stampOf(file.fd);
+    });
+    file.turn = writing.catch(() => undefined);
+    await writing;
   }
 
   async sync(relativePath: string): Promise<void> {
@@ -522,18 +502,19 @@ export class FolderDestination implements DestinationFiles {
     rules: WriteRules,
   ): Promise<"published" | "exists"> {
     const file = this.opened(relativePath);
+    await file.turn;
     await file.follower?.close();
     file.follower = undefined;
     file.digest = undefined;
     const outcome = await this.putInPlace(relativePath, file, size, rules);
     await this.release(relativePath);
-    if (outcome === "published") await this.scope.published?.(scopePath(relativePath));
+    if (outcome === "published") await this.announce(relativePath);
     return outcome;
   }
 
   private async putInPlace(
     relativePath: string,
-    file: Pick<OpenDestination, "folder" | "name" | "temp" | "fd">,
+    file: Pick<OpenDestination, "folder" | "name" | "temp" | "fd" | "stamp">,
     size: number,
     rules: WriteRules,
   ): Promise<"published" | "exists"> {
@@ -544,12 +525,17 @@ export class FolderDestination implements DestinationFiles {
       overwrite: true,
     });
     await this.hooks.beforePublish?.(relativePath);
-    // The scope may have moved or gone while the data arrived.
-    await realRoot(this.scope, false);
+    // The scope, or a folder on the way, may lead elsewhere since the file was opened.
+    const now = await resolveTarget(this.scope, scopePath(relativePath), false);
+    if (!folder.leadsFrom(now.root, now.segments))
+      throw fatal("path-changed", "The destination folder changed during the transfer.");
+    // From here to the end nothing is awaited.
     folder.assertInPlace();
     const staged = stampOf(fd);
-    if (this.stampOfName(folder, temp)?.ino !== staged.ino || Number(staged.size) !== size)
+    if (this.stampOfName(folder, temp)?.ino !== staged.ino)
       throw fatal("path-changed", "The temporary file was replaced.");
+    if (!file.stamp || !sameContent(file.stamp, staged) || Number(staged.size) !== size)
+      throw stagedChanged();
 
     const previous = folder.occupied(name) ? this.stampOfName(folder, name) : null;
     if (rules.expectedSha256 !== undefined) {
@@ -603,10 +589,15 @@ export class FolderDestination implements DestinationFiles {
     }
   }
 
+  async announce(relativePath: string): Promise<void> {
+    await this.scope.published?.(scopePath(relativePath));
+  }
+
   async release(relativePath: string): Promise<void> {
     const file = this.files.get(relativePath);
     if (!file) return;
     this.files.delete(relativePath);
+    await file.turn;
     await file.follower?.close();
     closeSync(file.fd);
     file.folder.close();
@@ -655,12 +646,12 @@ export class FolderDestination implements DestinationFiles {
       await datasync(fd);
       const outcome = await this.putInPlace(
         file.path,
-        { folder, name, temp: file.temp, fd },
+        { folder, name, temp: file.temp, fd, stamp: stampOf(fd) },
         file.data.length,
         file.rules,
       );
       if (outcome === "exists") return { status: "exists" };
-      await this.scope.published?.(scopePath(file.path));
+      await this.announce(file.path);
       return { status: "written" };
     } catch (error) {
       folder.remove(file.temp);

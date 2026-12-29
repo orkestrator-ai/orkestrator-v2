@@ -11,7 +11,7 @@ export type { ContainerWorkspace } from "./container-channel.js";
 export { ContainerDestination, ContainerSource } from "./container-files.js";
 export { asTransferError, fatal, transient, TransferError } from "./errors.js";
 export type { DestinationFiles, SourceFiles } from "./files.js";
-export { FolderDestination, FolderSource, scopePath, type FolderScope } from "./folder-files.js";
+export { FolderDestination, FolderSource, type FolderScope } from "./folder-files.js";
 export type { TransferMachines } from "./routes.js";
 export {
   TransferEnds,

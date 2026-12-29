@@ -35,6 +35,9 @@ export const ROUTE_PROBE_MS = 2_500;
 /** A direct route may stay broken this long before the relay takes over. */
 export const DIRECT_PATIENCE_MS = 5_000;
 
+/** One request may stay silent this long while its machine answers others. */
+export const REQUEST_STALL_MS = 60_000;
+
 /** Times a file starts again because its source changed. */
 export const MAX_SOURCE_RESTARTS = 3;
 /** Times one block may arrive damaged before the route counts as broken. */
@@ -45,6 +48,11 @@ export const START_LANES = 4;
 export const MAX_LANES = 16;
 /** Data requests one machine serves at once, over all transfers. */
 export const MAX_SERVED_REQUESTS = 32;
+
+/** Blocks one answer tells the state of: 8 KiB, for 128 GiB of a file. */
+export const WINDOW_BLOCKS = 65_536;
+/** Bytes that may arrive without one accepted block and still count as progress. */
+export const ARRIVAL_CREDIT_BYTES = MAX_LANES * BUNDLE_BYTES;
 
 /** Files in one page of a listing. */
 export const PAGE_FILES = 500;

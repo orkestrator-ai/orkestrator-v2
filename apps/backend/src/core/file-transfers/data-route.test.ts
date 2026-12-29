@@ -10,6 +10,7 @@ import type { TransferDestination } from "./ends.js";
 import { MIB, noise, sha256, TransferFixture } from "./engine-test-support.js";
 import { TransferError } from "./errors.js";
 import { FairGate } from "./fair-gate.js";
+import { encodeFrameHeader, frame, parseFrame } from "./frame.js";
 import { stopHashing } from "./hashing.js";
 import { PASS_TTL_MS } from "./limits.js";
 import { Passes, TransferKeys } from "./passes.js";
@@ -136,7 +137,7 @@ describe("data over the route", () => {
     expect(slow.coding).toBe("zstd");
     expect(slow.data.length).toBeLessThan(slow.size / 4);
     const { destination } = local;
-    await destination.begin(0, info);
+    expect(await destination.begin(0, info)).toMatchObject({ state: "open", at: 0 });
     await destination.write(0, info.version, 0, slow);
     expect(destination.progress().bytesOpen).toBe(2 * MIB);
     expect((await link.block(0, info.version, 1, 0, never)).coding).toBe("identity");
@@ -201,15 +202,57 @@ describe("passes", () => {
     await renewed.open(0, never);
   });
 
-  test("a page in a browser is refused, whatever it sends", async () => {
+  test("each refusal has the status and code the guide gives", async () => {
     await served();
     const { issued } = options("source");
-    const response = await fetch(`${url}/__orkestrator/transfer/v1/${ID}/open`, {
-      method: "POST",
-      headers: { origin: "https://example.test", authorization: `Bearer ${issued.pass}` },
-      body: "{}",
+    const authorization = `Bearer ${issued.pass}`;
+    const other = randomUUID();
+    const base = "/__orkestrator/transfer/v1";
+    const body = frame(encodeFrameHeader({ file: 0 })) as Uint8Array<ArrayBuffer>;
+    const ask = async (address: string, init: RequestInit = {}) => {
+      const response = await fetch(`${url}${address}`, { method: "POST", body, ...init });
+      const answer = Buffer.from(await response.arrayBuffer());
+      const error = answer.length > 0 ? parseFrame(answer).header.error : null;
+      return [response.status, (error as { code: string } | null)?.code ?? null];
+    };
+    const allowed = { headers: { authorization } };
+    // Not an address of the route, or a browser: nothing is said.
+    const nothing = [404, null];
+    const browser = { headers: { authorization, origin: "https://example.test" } };
+    expect(await ask(`${base}/${ID}/open`, browser)).toEqual(nothing);
+    expect(await ask(`${base}/${ID}/open?file=0`, allowed)).toEqual(nothing);
+    expect(await ask(`${base}/not-a-transfer/open`, allowed)).toEqual(nothing);
+    expect(await ask(`${base}/${ID}/open`, { ...allowed, method: "GET", body: undefined })).toEqual(
+      nothing,
+    );
+    // The rest does not tell an unknown transfer from a wrong pass.
+    const refusedPass = [401, "pass-refused"];
+    expect(await ask(`${base}/${ID}/open`)).toEqual(refusedPass);
+    expect(await ask(`${base}/${other}/open`, allowed)).toEqual(refusedPass);
+    // The right pass without the key it was issued to.
+    expect(await ask(`${base}/${ID}/open`, allowed)).toEqual(refusedPass);
+    for (const id of [ID, other])
+      expect(await ask(`${base}/${id}/remove`, allowed)).toEqual([422, "unknown-operation"]);
+  });
+
+  test("only the greeting tells whether a transfer is open, to who knows its ID", async () => {
+    await served();
+    const greet = async (id: string) => {
+      const response = await fetch(`${url}/__orkestrator/transfer/v1/${id}/hello`, {
+        method: "POST",
+        body: frame(encodeFrameHeader({ nonce: "n" })) as Uint8Array<ArrayBuffer>,
+      });
+      expect(response.status).toBe(200);
+      return parseFrame(Buffer.from(await response.arrayBuffer())).header;
+    };
+    expect(await greet(ID)).toEqual({
+      installationId: "serving-machine",
+      signature: expect.any(String),
     });
-    expect(response.status).toBe(404);
+    expect(await greet(randomUUID())).toEqual({
+      installationId: "serving-machine",
+      signature: null,
+    });
   });
 });
 

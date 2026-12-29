@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { DestinationEnd, type ExistingFiles } from "./destination-end.js";
+import { TransferError } from "./errors.js";
 import type { DestinationFiles, SourceFiles } from "./files.js";
 import { FolderDestination, FolderSource } from "./folder-files.js";
 import { TransferJournal, type NewJournalFile } from "./journal.js";
@@ -27,6 +28,29 @@ export async function fileSha256(file: string): Promise<string> {
 /** Bytes that do not compress. */
 export function noise(size: number): Buffer {
   return randomBytes(size);
+}
+
+/** Replaces some methods of an object whose methods live on its prototype. */
+export function withMethods<T extends object>(target: T, methods: Partial<T>): T {
+  return new Proxy(target, {
+    get(object, key) {
+      const replaced = Reflect.get(methods, key) as unknown;
+      if (replaced !== undefined) return replaced;
+      const value = Reflect.get(object, key) as unknown;
+      return typeof value === "function" ? (value.bind(object) as unknown) : value;
+    },
+  });
+}
+
+/** The error a step ends with, which has to be a {@link TransferError}. */
+export async function failure(run: Promise<unknown>): Promise<TransferError> {
+  try {
+    await run;
+  } catch (error) {
+    if (error instanceof TransferError) return error;
+    throw error;
+  }
+  throw new Error("Expected a failure.");
 }
 
 export class TransferFixture {
@@ -56,7 +80,7 @@ export class TransferFixture {
     } = {},
   ) {
     const { journal, from, to } = this;
-    const known = journal.readEnd("t", "destination") as { sealed?: boolean } | null;
+    const known = journal.readEnd("t", "destination") as { place?: string } | null;
     if (!known) {
       journal.saveEnd("t", "source", {}, 0);
       journal.saveEnd("t", "destination", {}, 0);
@@ -90,7 +114,11 @@ export class TransferFixture {
       journal,
       options.destination?.(destinationFiles) ?? destinationFiles,
       options.space ?? new SpaceBook({ reserve: 0 }),
-      { existing: options.existing ?? "fail" },
+      {
+        existing: options.existing ?? "fail",
+        ...(known?.place ? { place: known.place } : {}),
+        onPlace: (place) => this.journal.saveEnd("t", "destination", { place }, 0),
+      },
     );
     this.ends.push(destination);
     if (options.seal !== false) await destination.seal();

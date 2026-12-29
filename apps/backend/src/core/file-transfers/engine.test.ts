@@ -2,8 +2,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import {
   appendFileSync,
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -12,13 +14,23 @@ import {
   symlinkSync,
   truncateSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import path from "node:path";
 
 import type { TransferDestination } from "./ends.js";
-import { MIB, fileSha256, noise, sha256, TransferFixture } from "./engine-test-support.js";
-import { TransferError, transient } from "./errors.js";
+import {
+  failure,
+  fileSha256,
+  MIB,
+  noise,
+  sha256,
+  TransferFixture,
+  withMethods,
+} from "./engine-test-support.js";
+import { transient } from "./errors.js";
 import type { DestinationFiles } from "./files.js";
+import { FolderDestination } from "./folder-files.js";
 import { stopHashing } from "./hashing.js";
 import { BLOCK_BYTES } from "./limits.js";
 import { pump } from "./pump.js";
@@ -36,28 +48,6 @@ afterAll(stopHashing);
 
 const from = (name: string) => path.join(fixture.from, name);
 const to = (name: string) => path.join(fixture.to, name);
-
-/** Replaces some methods of an object whose methods live on its prototype. */
-function withMethods<T extends object>(target: T, methods: Partial<T>): T {
-  return new Proxy(target, {
-    get(object, key) {
-      const replaced = Reflect.get(methods, key) as unknown;
-      if (replaced !== undefined) return replaced;
-      const value = Reflect.get(object, key) as unknown;
-      return typeof value === "function" ? (value.bind(object) as unknown) : value;
-    },
-  });
-}
-
-async function failure(run: Promise<unknown>): Promise<TransferError> {
-  try {
-    await run;
-  } catch (error) {
-    if (error instanceof TransferError) return error;
-    throw error;
-  }
-  throw new Error("Expected a failure.");
-}
 
 function temporaries(folder: string): string[] {
   return readdirSync(folder, { recursive: true, encoding: "utf8" }).filter((name) =>
@@ -117,9 +107,10 @@ describe("copying", () => {
     const ends = await fixture.ends_(["huge"]);
     await pump({ ...ends, signal: never });
     expect(statSync(to("huge")).size).toBe(size + 3);
-    expect(fixture.journal.file("t", "destination", 0)?.sha256).toBe(
-      await fileSha256(from("huge")),
-    );
+    // What is in place, read back: damage past 4 GiB would keep the size.
+    const sent = await fileSha256(from("huge"));
+    expect(await fileSha256(to("huge"))).toBe(sent);
+    expect(fixture.journal.file("t", "destination", 0)?.sha256).toBe(sent);
   }, 120_000);
 
   test("nothing is written when a file is there and may not be replaced", async () => {
@@ -251,9 +242,34 @@ describe("paths", () => {
     expect(readdirSync(outside)).toEqual([]);
   });
 
+  test("a scope that leads elsewhere during the transfer gets nothing written there", async () => {
+    writeFileSync(from("a"), noise(3 * MIB));
+    const elsewhere = path.join(fixture.root, "elsewhere");
+    mkdirSync(elsewhere);
+    let root = fixture.to;
+    const ends = await fixture.ends_(["a"], {
+      destination: () =>
+        new FolderDestination(
+          { root: async () => root },
+          {
+            beforePublish: async () => {
+              root = elsewhere;
+            },
+          },
+        ),
+    });
+    expect(await failure(pump({ ...ends, signal: never }))).toMatchObject({
+      kind: "fatal",
+      code: "path-changed",
+    });
+    expect(readdirSync(elsewhere)).toEqual([]);
+    expect(existsSync(to("a"))).toBe(false);
+  });
+
   test("named paths lose repeats and what a named folder covers", () => {
     expect(outermost(["a/b", "./a/", "a", "ab", "c/d/e", "c/d"])).toEqual(["a", "ab", "c/d"]);
     expect(outermost(["a", "."])).toEqual(["."]);
+    expect(outermost(["a//b", "a/./b/", "a\\b"])).toEqual(["a/b"]);
   });
 });
 
@@ -382,6 +398,146 @@ describe("recovery", () => {
     expect(sha256(readFileSync(to("a")))).toBe(sha256(data));
   });
 
+  test("a temporary file cut short on disk gets everything past its end again", async () => {
+    const data = noise(BLOCKS * BLOCK_BYTES);
+    writeFileSync(from("a"), data);
+    const first = await fixture.ends_(["a"]);
+    await failure(
+      pump({ source: first.source, destination: cutAfter(first.destination, 8), signal: never }),
+    );
+    await fixture.restart();
+    const [temp] = temporaries(fixture.to);
+    truncateSync(to(temp!), 3.5 * BLOCK_BYTES);
+    const held = fixture.journal.blocks("t", 0, 0, 3);
+
+    const second = await fixture.ends_(["a"]);
+    const sent: number[] = [];
+    await pump({
+      source: withMethods(second.source, {
+        block: (file, version, block) => {
+          sent.push(block);
+          return second.source.block(file, version, block);
+        },
+      }),
+      destination: second.destination,
+      signal: never,
+    });
+    const missing = Array.from({ length: BLOCKS }, (_, block) => block).filter(
+      (block) => !held.includes(block),
+    );
+    expect(sent.toSorted((a, b) => a - b)).toEqual(missing);
+    expect(sha256(readFileSync(to("a")))).toBe(sha256(data));
+  });
+
+  test("a byte changed after the hash and before publishing never appears", async () => {
+    const data = noise(3 * BLOCK_BYTES);
+    writeFileSync(from("a"), data);
+    let changes = 0;
+    const { source, destination } = await fixture.ends_(["a"], {
+      destination: () =>
+        new FolderDestination(
+          { root: async () => fixture.to },
+          {
+            beforePublish: async () => {
+              if (changes++ > 0) return;
+              // Later than the last block, also where file times are coarse.
+              await Bun.sleep(20);
+              const [temp] = temporaries(fixture.to);
+              const file = openSync(to(temp!), "r+");
+              writeSync(file, Buffer.from([data[BLOCK_BYTES + 9]! ^ 1]), 0, 1, BLOCK_BYTES + 9);
+              closeSync(file);
+            },
+          },
+        ),
+    });
+    const sent: number[] = [];
+    await pump({
+      source: withMethods(source, {
+        block: (file, version, block) => {
+          sent.push(block);
+          return source.block(file, version, block);
+        },
+      }),
+      destination,
+      signal: never,
+    });
+    expect(changes).toBe(2);
+    // Only the block with that byte went again.
+    expect(sent.toSorted((a, b) => a - b)).toEqual([0, 1, 1, 2]);
+    expect(sha256(readFileSync(to("a")))).toBe(sha256(data));
+    expect(temporaries(fixture.to)).toEqual([]);
+  });
+
+  test("a name taken while a kept file was half sent stays with its owner", async () => {
+    writeFileSync(from("a"), noise(BLOCKS * BLOCK_BYTES));
+    const keep = { existing: "keep" as const };
+    const first = await fixture.ends_(["a"], keep);
+    await failure(
+      pump({ source: first.source, destination: cutAfter(first.destination, 5), signal: never }),
+    );
+    await fixture.restart();
+    writeFileSync(to("a"), "mine");
+    const second = await fixture.ends_(["a"], keep);
+    await pump({ ...second, signal: never });
+    expect(readFileSync(to("a"), "utf8")).toBe("mine");
+    expect(second.destination.progress()).toMatchObject({
+      filesKept: 1,
+      filesDone: 0,
+      bytesOpen: 0,
+    });
+    expect(temporaries(fixture.to)).toEqual([]);
+  });
+
+  test("what follows a file being put in place is made up for after a crash", async () => {
+    writeFileSync(from("a"), noise(3 * MIB));
+    const told: string[] = [];
+    const telling = {
+      destination: () =>
+        new FolderDestination({
+          root: async () => fixture.to,
+          published: async (name) => {
+            told.push(name);
+            if (told.length === 1) throw transient("crash", "crash");
+          },
+        }),
+    };
+    const first = await fixture.ends_(["a"], telling);
+    await failure(pump({ ...first, signal: never }));
+    expect(statSync(to("a")).size).toBe(3 * MIB);
+    expect(told).toEqual(["a"]);
+    await fixture.restart();
+    const second = await fixture.ends_(["a"], telling);
+    await pump({ ...second, signal: never });
+    expect(told).toEqual(["a", "a"]);
+    expect(second.destination.progress()).toMatchObject({ filesDone: 1, filesKept: 0 });
+  });
+
+  test("a publish whose answer was lost is recognised by the same open transfer", async () => {
+    writeFileSync(from("large"), noise(3 * MIB));
+    writeFileSync(from("small"), "small");
+    const lost = new Set(["publish", "small"]);
+    const { source, destination } = await fixture.ends_(["large", "small"], {
+      destination: (files) =>
+        withMethods(files, {
+          publish: async (...args) => {
+            const outcome = await files.publish(...args);
+            if (lost.delete("publish")) throw transient("lost", "gone");
+            return outcome;
+          },
+          writeSmall: async (small) => {
+            const results = await files.writeSmall(small);
+            if (lost.delete("small")) throw transient("lost", "gone");
+            return results;
+          },
+        }),
+    });
+    // The file is closed after the failure, so the run starts again once.
+    await pump({ source, destination, signal: never }).catch(() => undefined);
+    await pump({ source, destination, signal: never });
+    expect(lost.size).toBe(0);
+    expect(destination.progress()).toMatchObject({ filesDone: 2, filesKept: 0 });
+  });
+
   test("a source that changes is sent as one version, never a mix", async () => {
     writeFileSync(from("a"), noise(8 * BLOCK_BYTES));
     const later = noise(7 * BLOCK_BYTES + 11);
@@ -465,7 +621,9 @@ describe("recovery", () => {
 
 describe("free space", () => {
   const free = (bytes: () => number) => (files: DestinationFiles) =>
-    withMethods(files, { space: async () => ({ free: bytes(), volume: "v" }) });
+    withMethods(files, {
+      space: async (paths) => paths.map(() => ({ free: bytes(), volume: "v" })),
+    });
 
   test("a transfer that does not fit is refused before any data, with both sizes", async () => {
     writeFileSync(from("a"), "");
@@ -512,10 +670,45 @@ describe("free space", () => {
 
   test("transfers into one file system count each other's room", async () => {
     const space = new SpaceBook({ reserve: 0 });
-    const files = { space: async () => ({ free: 10, volume: "v" }) } as unknown as DestinationFiles;
-    await space.claim("one", files, () => 7);
-    expect((await failure(space.claim("two", files, () => 4))).code).toBe("insufficient-space");
+    const claim = async (id: string, bytes: number, volume = "v") =>
+      space.claim(id, [{ free: 10, volume, remaining: () => bytes }]);
+    await claim("one", 7);
+    expect((await failure(claim("two", 4))).code).toBe("insufficient-space");
+    await claim("two", 4, "another disk");
     space.release("one");
-    await space.claim("two", files, () => 4);
+    await claim("two", 4);
+  });
+
+  test("a folder on another disk has to have the room itself", async () => {
+    mkdirSync(from("tree/disk"), { recursive: true });
+    writeFileSync(from("tree/disk/large"), noise(3 * MIB));
+    writeFileSync(from("tree/small"), "small");
+    let onDisk = MIB;
+    const mounted = (files: DestinationFiles) =>
+      withMethods(files, {
+        space: async (paths) =>
+          paths.map((name) =>
+            name.startsWith("tree/disk/")
+              ? { free: onDisk, volume: "disk" }
+              : { free: 1024 * MIB, volume: "v" },
+          ),
+      });
+    const refused = await failure(fixture.ends_(["tree"], { destination: mounted }));
+    expect(refused.code).toBe("insufficient-space");
+    expect(refused.message).toContain("needs 3.0 MiB, and 1.0 MiB is available");
+    expect(readdirSync(fixture.to)).toEqual([]);
+    await fixture.restart();
+    onDisk = 4 * MIB;
+    const ends = await fixture.ends_(["tree"], { destination: mounted });
+    await pump({ ...ends, signal: never });
+    expect(statSync(to("tree/disk/large")).size).toBe(3 * MIB);
+  });
+
+  test("a folder that does not exist yet is on the disk of the one above", async () => {
+    const files = new FolderDestination({ root: async () => fixture.to });
+    const [here, below] = await files.space(["a", "not/yet/there/a"]);
+    expect(here!.free).toBeGreaterThan(0);
+    expect(below!.volume).toBe(here!.volume);
+    expect(existsSync(to("not"))).toBe(false);
   });
 });

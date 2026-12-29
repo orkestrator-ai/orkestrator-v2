@@ -2,6 +2,8 @@ import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { Database } from "bun:sqlite";
 
+import { fatal } from "./errors.js";
+
 /**
  * What survives a restart: for each transfer this machine takes part in, its
  * files and the blocks of the open ones that were verified and written; on
@@ -88,6 +90,10 @@ CREATE TABLE IF NOT EXISTS files (
   version TEXT, sha256 TEXT, restarts INTEGER NOT NULL DEFAULT 0,
   found INTEGER NOT NULL DEFAULT 0, expected TEXT,
   PRIMARY KEY (id, role, file)) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS files_by_path ON files (id, role, path);
+CREATE TABLE IF NOT EXISTS published (
+  id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+  PRIMARY KEY (id, path)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS blocks (
   id TEXT NOT NULL, file INTEGER NOT NULL, block INTEGER NOT NULL, hash BLOB NOT NULL,
   PRIMARY KEY (id, file, block)) WITHOUT ROWID;
@@ -158,8 +164,10 @@ export class TransferJournal {
     this.db.transaction(() => {
       this.db.query("DELETE FROM ends WHERE id = ? AND role = ?").run(id, role);
       this.db.query("DELETE FROM files WHERE id = ? AND role = ?").run(id, role);
-      if (role === "destination") this.db.query("DELETE FROM blocks WHERE id = ?").run(id);
-      else this.db.query("DELETE FROM omitted WHERE id = ?").run(id);
+      if (role === "destination") {
+        this.db.query("DELETE FROM blocks WHERE id = ?").run(id);
+        this.db.query("DELETE FROM published WHERE id = ?").run(id);
+      } else this.db.query("DELETE FROM omitted WHERE id = ?").run(id);
     })();
   }
 
@@ -167,24 +175,35 @@ export class TransferJournal {
    * Files
    */
 
+  /**
+   * Adds a page of the list. A page that is there already changes nothing;
+   * another path under a known number, or a path twice, is refused.
+   */
   addFiles(id: string, role: EndRole, files: readonly NewJournalFile[]): void {
     const insert = this.db.query(
-      `INSERT OR IGNORE INTO files (id, role, file, path, size, executable, found, expected)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO files (id, role, file, path, size, executable, found, expected)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS
+         (SELECT 1 FROM files WHERE id = ?1 AND role = ?2 AND file = ?3 AND path = ?4)`,
     );
-    this.db.transaction(() => {
-      for (const file of files)
-        insert.run(
-          id,
-          role,
-          file.file,
-          file.path,
-          file.size,
-          file.executable ? 1 : 0,
-          file.found ? 1 : 0,
-          file.expected ?? null,
-        );
-    })();
+    try {
+      this.db.transaction(() => {
+        for (const file of files)
+          insert.run(
+            id,
+            role,
+            file.file,
+            file.path,
+            file.size,
+            file.executable ? 1 : 0,
+            file.found ? 1 : 0,
+            file.expected ?? null,
+          );
+      })();
+    } catch (error) {
+      if (String((error as { code?: unknown }).code).startsWith("SQLITE_CONSTRAINT"))
+        throw fatal("ambiguous-list", "The list of files names one of them twice.");
+      throw error;
+    }
   }
 
   clearFiles(id: string, role: EndRole): void {
@@ -194,6 +213,43 @@ export class TransferJournal {
       this.db.query("DELETE FROM omitted WHERE id = ?").run(id);
       this.db.query("UPDATE ends SET omitted = 0 WHERE id = ? AND role = ?").run(id, role);
     })();
+  }
+
+  /**
+   * The source built its list anew, so the numbers of this one mean nothing
+   * any more. Files that were put in place are remembered by their path.
+   */
+  forgetList(id: string): void {
+    this.db.transaction(() => {
+      this.db
+        .query(
+          `INSERT OR REPLACE INTO published (id, path, size, sha256)
+           SELECT id, path, size, sha256 FROM files
+           WHERE id = ? AND role = 'destination' AND status IN (?, ?) AND sha256 IS NOT NULL`,
+        )
+        .run(id, FILE_PUBLISHING, FILE_DONE);
+      this.db.query("DELETE FROM files WHERE id = ? AND role = 'destination'").run(id);
+      this.db.query("DELETE FROM blocks WHERE id = ?").run(id);
+    })();
+  }
+
+  /** What an earlier list of this transfer put in place, among these paths. */
+  publishedAmong(
+    id: string,
+    paths: readonly string[],
+  ): Array<{ path: string; size: number; sha256: string }> {
+    const any = this.db
+      .query<{ path: string }, [string]>("SELECT path FROM published WHERE id = ? LIMIT 1")
+      .get(id);
+    if (!any) return [];
+    const one = this.db.query<{ path: string; size: number; sha256: string }, [string, string]>(
+      "SELECT path, size, sha256 FROM published WHERE id = ? AND path = ?",
+    );
+    return paths.flatMap((each) => one.get(id, each) ?? []);
+  }
+
+  forgetPublished(id: string, path: string): void {
+    this.db.query("DELETE FROM published WHERE id = ? AND path = ?").run(id, path);
   }
 
   file(id: string, role: EndRole, file: number): JournalFile | null {
@@ -221,6 +277,18 @@ export class TransferJournal {
          ORDER BY file LIMIT ?`,
       )
       .all(id, role, after, unfinished ? FILE_DONE : FILE_GONE + 1, limit)
+      .map(fileOf);
+  }
+
+  /** Files after `after` that are in place or were left alone, in order. */
+  presentAfter(id: string, after: number, limit: number): JournalFile[] {
+    return this.db
+      .query<FileRow, [string, number, number, number, number]>(
+        `SELECT ${COLUMNS}
+         FROM files WHERE id = ? AND role = 'destination' AND file > ? AND status IN (?, ?)
+         ORDER BY file LIMIT ?`,
+      )
+      .all(id, after, FILE_DONE, FILE_KEPT, limit)
       .map(fileOf);
   }
 
@@ -325,13 +393,31 @@ export class TransferJournal {
     })();
   }
 
-  blocks(id: string, file: number): number[] {
+  /** The recorded blocks from `from` to before `to`. */
+  blocks(id: string, file: number, from: number, to: number): number[] {
     return this.db
-      .query<{ block: number }, [string, number]>(
-        "SELECT block FROM blocks WHERE id = ? AND file = ? ORDER BY block",
+      .query<{ block: number }, [string, number, number, number]>(
+        `SELECT block FROM blocks WHERE id = ? AND file = ? AND block >= ? AND block < ?
+         ORDER BY block`,
       )
-      .all(id, file)
+      .all(id, file, from, to)
       .map((row) => row.block);
+  }
+
+  countBlocks(id: string, file: number, from: number, to: number): number {
+    return this.db
+      .query<{ blocks: number }, [string, number, number, number]>(
+        `SELECT COUNT(*) AS blocks FROM blocks
+         WHERE id = ? AND file = ? AND block >= ? AND block < ?`,
+      )
+      .get(id, file, from, to)!.blocks;
+  }
+
+  /** Forgets every block from `from` on. */
+  dropBlocksFrom(id: string, file: number, from: number): void {
+    this.db
+      .query("DELETE FROM blocks WHERE id = ? AND file = ? AND block >= ?")
+      .run(id, file, from);
   }
 
   blockHash(id: string, file: number, block: number): string | null {

@@ -5,8 +5,8 @@ import path from "node:path";
 import type { ContainerWorkspace } from "./container-channel.js";
 import { ContainerDestination, ContainerSource } from "./container-files.js";
 import type { TransferDestination } from "./ends.js";
-import { MIB, noise, sha256, TransferFixture } from "./engine-test-support.js";
-import { asTransferError } from "./errors.js";
+import { MIB, noise, sha256, TransferFixture, withMethods } from "./engine-test-support.js";
+import { asTransferError, transient } from "./errors.js";
 import type { DestinationFiles } from "./files.js";
 import { stopHashing } from "./hashing.js";
 import { BLOCK_BYTES } from "./limits.js";
@@ -25,18 +25,6 @@ export interface TestContainer {
 }
 
 const never = new AbortController().signal;
-
-/** Replaces some methods of an object whose methods live on its prototype. */
-function withMethods<T extends object>(target: T, methods: Partial<T>): T {
-  return new Proxy(target, {
-    get(object, key) {
-      const replaced = Reflect.get(methods, key) as unknown;
-      if (replaced !== undefined) return replaced;
-      const value = Reflect.get(object, key) as unknown;
-      return typeof value === "function" ? (value.bind(object) as unknown) : value;
-    },
-  });
-}
 
 /** Runs to the end the way `run.ts` does: a lost connection starts it again. */
 async function toTheEnd(ends: Parameters<typeof pump>[0]): Promise<void> {
@@ -205,6 +193,73 @@ export function containerFilesSuite(
       expect(await hashOf("a")).toBe(sha256(data));
       expect(written.length).toBeGreaterThan(20);
     }, 90_000);
+
+    test("a new workspace also gets the files that were in the one before", async () => {
+      const [first, second] = [noise(3 * MIB), noise(20 * BLOCK_BYTES)];
+      writeFileSync(from("first"), first);
+      writeFileSync(from("second"), second);
+      writeFileSync(from("small"), "small");
+      const { source, destination } = await fixture.ends_(["small", "first", "second"], into());
+      let settled = 0;
+      const wrapped = withMethods(destination, {
+        commit: async (...args) => {
+          const committed = await destination.commit(...args);
+          if (committed.state === "settled" && ++settled === 1) await container.replace();
+          return committed;
+        },
+      });
+      await toTheEnd({ source, destination: wrapped, signal: never });
+      expect(await hashOf("first")).toBe(sha256(first));
+      expect(await hashOf("second")).toBe(sha256(second));
+      expect(await container.sh("cat small")).toBe("small");
+      expect(destination.progress()).toMatchObject({ files: 3, filesDone: 3, filesKept: 0 });
+    }, 90_000);
+
+    test("a publish whose answer was lost is recognised, not taken for another's file", async () => {
+      const data = noise(3 * MIB);
+      writeFileSync(from("a"), data);
+      let lost = false;
+      const { source, destination } = await fixture.ends_(
+        ["a"],
+        into((files) =>
+          withMethods(files, {
+            publish: async (...args) => {
+              const outcome = await files.publish(...args);
+              if (lost) return outcome;
+              lost = true;
+              throw transient("not-open", "The environment's container stopped or restarted.");
+            },
+          }),
+        ),
+      );
+      await toTheEnd({ source, destination, signal: never });
+      expect(lost).toBe(true);
+      expect(await hashOf("a")).toBe(sha256(data));
+      expect(destination.progress()).toMatchObject({ filesDone: 1, filesKept: 0 });
+    }, 60_000);
+
+    test("bytes changed after the hash and before publishing never appear", async () => {
+      const data = noise(3 * BLOCK_BYTES);
+      writeFileSync(from("a"), data);
+      let publishes = 0;
+      const { source, destination } = await fixture.ends_(
+        ["a"],
+        into((files) =>
+          withMethods(files, {
+            publish: async (...args) => {
+              if (publishes++ === 0)
+                await container.sh(
+                  "printf changed-by-another | dd of=$(ls .orkestrator-upload-*) bs=1 seek=99 conv=notrunc",
+                );
+              return files.publish(...args);
+            },
+          }),
+        ),
+      );
+      await toTheEnd({ source, destination, signal: never });
+      expect(publishes).toBe(2);
+      expect(await hashOf("a")).toBe(sha256(data));
+    }, 60_000);
 
     test("a source in it survives a restart too", async () => {
       await container.sh("head -c 41943040 /dev/urandom > big");

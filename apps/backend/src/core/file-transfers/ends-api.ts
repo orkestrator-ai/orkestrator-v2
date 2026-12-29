@@ -1,5 +1,6 @@
 import { isTransferFailureKind, TransferError } from "./errors.js";
-import type { EndRole, JournalTotals } from "./journal.js";
+import type { DestinationProgress } from "./destination-end.js";
+import type { EndRole } from "./journal.js";
 import type { IssuedPass } from "./passes.js";
 import type { RouteTarget } from "./remote-ends.js";
 import type { SourcePage } from "./source-end.js";
@@ -10,6 +11,7 @@ import {
   type EndResult,
   type EndStatus,
   type Omissions,
+  type OpenedEnd,
   type OpenEndInput,
   type PeerEnd,
   type TransferEnds,
@@ -22,17 +24,16 @@ import {
  */
 export interface EndsApi {
   /** `page` asks for the first page of a source's list in the same answer. */
-  open(
-    input: OpenEndInput,
-    page: boolean,
-  ): Promise<{ publicKey: string; sealed: boolean; page?: ListPage }>;
+  open(input: OpenEndInput, page: boolean): Promise<OpenedEnd & { page?: ListPage }>;
   page(transferId: string, after: number): Promise<ListPage>;
   /**
-   * `last` seals the list: the destination then checks it and its free space,
-   * and answers with the first files it needs.
+   * Adds a page of the source's list `listing`. `last` seals the list: the
+   * destination then checks it and its free space, and answers with the first
+   * files it needs.
    */
   add(
     transferId: string,
+    listing: string | undefined,
     files: readonly EndFile[],
     last: boolean,
   ): Promise<{ progress?: EndStatus["progress"]; pending?: PendingFile[] }>;
@@ -61,7 +62,7 @@ export type ProbeAnswer =
   { url: string } | { failure: { kind: string; code: string; message: string } };
 
 export interface FinishedEnd {
-  progress?: JournalTotals & { bytesOpen: number };
+  progress?: DestinationProgress;
   /** The first files, for a receipt. */
   results?: EndResult[];
   omissions?: Omissions;
@@ -81,8 +82,8 @@ export function localEndsApi(ends: TransferEnds): EndsApi {
       return { ...opened, page: await pageOf(input.transferId, -1, FIRST_PAGE_MS) };
     },
     page: (transferId, after) => pageOf(transferId, after),
-    async add(transferId, files, last) {
-      ends.addFiles(transferId, files);
+    async add(transferId, listing, files, last) {
+      await ends.addFiles(transferId, listing, files);
       if (!last) return {};
       await ends.seal(transferId);
       return {

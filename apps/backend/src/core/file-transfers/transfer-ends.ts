@@ -1,15 +1,16 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 import { DataRoute, type ServedEnd } from "./data-route.js";
-import { DestinationEnd, type ExistingFiles } from "./destination-end.js";
+import { DestinationEnd, type DestinationProgress, type ExistingFiles } from "./destination-end.js";
 import { within, type PendingFile, type TransferDestination, type TransferSource } from "./ends.js";
 import { asTransferError, transient, type TransferError } from "./errors.js";
 import type { DestinationFiles, OmittedReason, SourceFiles } from "./files.js";
 import { FILE_DONE, FILE_KEPT, TransferJournal, type EndRole } from "./journal.js";
-import type { JournalTotals, NewJournalFile } from "./journal.js";
+import type { NewJournalFile } from "./journal.js";
 import { KEEP_UNFINISHED_MS, PAGE_FILES, ROUTE_PROBE_MS } from "./limits.js";
 import { Passes, TransferKeys, type IssuedPass } from "./passes.js";
 import {
@@ -18,6 +19,7 @@ import {
   RemoteLink,
   RemoteSource,
   type Fetch,
+  type LinkTiming,
   type RouteTarget,
 } from "./remote-ends.js";
 import { TransferRun, type RunState } from "./run.js";
@@ -81,10 +83,22 @@ export interface EndStatus {
   sealed: boolean;
   run: RunState | null;
   /** Destination only. */
-  progress?: JournalTotals & { bytesOpen: number };
+  progress?: DestinationProgress;
   restarted?: number;
   /** Once a destination's own run has finished: the first files, for a receipt. */
   results?: EndResult[];
+}
+
+/** What a machine answers when it opened an end. */
+export interface OpenedEnd {
+  publicKey: string;
+  /** Destination: its list is complete and checked. */
+  sealed: boolean;
+  /**
+   * Which list this is: the one the source built, or the one the destination
+   * was given. A file's number means something only within one list.
+   */
+  listing?: string;
 }
 
 export interface Omissions {
@@ -98,10 +112,16 @@ interface EndMeta {
   paths?: string[];
   expected?: Record<string, string>;
   existing?: ExistingFiles;
+  /** Source: names the list, a new one each time it is built. Destination: whose list this is. */
+  listing?: string;
   listed?: boolean;
   sealed?: boolean;
+  /** Destination: the workspace that has the files put in place so far. */
+  place?: string;
   /** Set when the command node closed a transfer that may be continued. */
   parked?: boolean;
+  /** Over for good, but its temporary files could not be reached yet. */
+  abandoned?: boolean;
 }
 
 /** Files one answer names; a larger transfer is only counted. */
@@ -127,6 +147,7 @@ export interface TransferEndsOptions {
   sourceFiles(scope: unknown): Promise<SourceFiles>;
   destinationFiles(scope: unknown): Promise<DestinationFiles>;
   fetcher?: Fetch;
+  linkTiming?: Partial<LinkTiming>;
   now?: () => number;
   space?: SpaceBook;
   /** Bytes that crossed this machine's network for a transfer. */
@@ -143,9 +164,11 @@ export class TransferEnds {
   readonly route: DataRoute;
   private journal_: TransferJournal | null = null;
   private readonly live = new Map<string, LiveTransfer>();
-  private readonly opening = new Map<string, Promise<unknown>>();
+  /** The last opening or closing of each transfer. */
+  private readonly turns = new Map<string, Promise<unknown>>();
   private readonly space: SpaceBook;
   private sweeper: ReturnType<typeof setTimeout> | null = null;
+  private stopping = false;
   private disposed = false;
 
   constructor(private readonly options: TransferEndsOptions) {
@@ -157,6 +180,7 @@ export class TransferEnds {
       passes: this.passes,
       speedLimit: this.speedLimit,
       onBytes: options.onBytes,
+      onArrived: (id, bytes) => this.live.get(id)?.destination?.arrived(bytes),
     });
     // Nothing is read at startup. What an earlier run left is cleaned later.
     if (existsSync(path.join(options.dataDir, "node-transfers", "journal.sqlite")))
@@ -193,69 +217,138 @@ export class TransferEnds {
     this.journal.saveEnd(transferId, role, meta, this.now());
   }
 
+  /**
+   * One opening or closing of a transfer after another. Both of its ends may
+   * be on this machine, and they share what is kept for it here.
+   */
+  private inTurn<T>(transferId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.turns.get(transferId) ?? Promise.resolve();
+    const turn = previous.then(run, run);
+    this.turns.set(transferId, turn);
+    const forget = () => {
+      if (this.turns.get(transferId) === turn) this.turns.delete(transferId);
+    };
+    turn.then(forget, forget);
+    return turn;
+  }
+
   /** Opens an end, or opens again the one an earlier run left. */
-  async open(input: OpenEndInput): Promise<{ publicKey: string; sealed: boolean }> {
-    const key = `${input.transferId}/${input.role}`;
-    const before = this.opening.get(key);
-    if (before) await before.catch(() => undefined);
-    const opening = this.openNow(input);
-    this.opening.set(key, opening);
-    try {
-      return await opening;
-    } finally {
-      if (this.opening.get(key) === opening) this.opening.delete(key);
-    }
+  open(input: OpenEndInput): Promise<OpenedEnd> {
+    return this.inTurn(input.transferId, () => this.openNow(input));
   }
 
-  private async openNow(input: OpenEndInput): Promise<{ publicKey: string; sealed: boolean }> {
+  private async openNow(input: OpenEndInput): Promise<OpenedEnd> {
     const { transferId, role } = input;
-    const known = this.meta(transferId, role);
-    const live = this.live.get(transferId) ?? { keys: new TransferKeys() };
-    if (!live[role]) {
-      if (this.live.size >= MAX_LIVE_TRANSFERS && !this.live.has(transferId))
+    let live = this.live.get(transferId);
+    if (!live) {
+      if (this.live.size >= MAX_LIVE_TRANSFERS)
         throw transient("busy", "Too many transfers are open on that machine.");
-      if (role === "source") {
-        const files = await this.options.sourceFiles(input.scope);
-        const end = new SourceEnd(transferId, this.journal, files);
-        this.saveMeta(transferId, role, {
-          controllerId: input.controllerId,
-          scope: input.scope,
-          paths: input.paths,
-          expected: input.expected,
-          parked: false,
-        });
-        end.start(input.paths ?? [], {
-          listed: known?.listed === true,
-          expected: input.expected,
-          onListed: () => this.saveMeta(transferId, role, { listed: true }),
-        });
-        live.source = end;
-      } else {
-        const files = await this.options.destinationFiles(input.scope);
-        const existing = input.existing ?? "fail";
-        if (!known?.sealed) this.journal.clearFiles(transferId, role);
-        this.saveMeta(transferId, role, {
-          controllerId: input.controllerId,
-          scope: input.scope,
-          existing,
-          parked: false,
-        });
-        live.destination = new DestinationEnd(transferId, this.journal, files, this.space, {
-          existing,
-          now: this.options.now,
-        });
-        if (known?.sealed) await live.destination.seal();
-      }
-      this.live.set(transferId, live);
-      this.sweepLater(SWEEP_MS);
+      this.live.set(transferId, (live = { keys: new TransferKeys() }));
     }
-    return { publicKey: live.keys.publicKey, sealed: known?.sealed === true };
+    try {
+      if (role === "source") await this.openSource(live, input);
+      else await this.openDestination(live, input);
+    } catch (error) {
+      this.forgetUnused(transferId, live);
+      throw error;
+    }
+    this.sweepLater(SWEEP_MS);
+    const { sealed, listing } = this.meta(transferId, role) ?? {};
+    return {
+      publicKey: live.keys.publicKey,
+      sealed: sealed === true,
+      ...(listing ? { listing } : {}),
+    };
   }
 
-  /** Destination: a page of the files to receive, in the order of their numbers. */
-  addFiles(transferId: string, files: readonly EndFile[]): void {
+  private forgetUnused(transferId: string, live: LiveTransfer): void {
+    if (!live.source && !live.destination && this.live.get(transferId) === live)
+      this.live.delete(transferId);
+  }
+
+  private assertRunning(): void {
+    if (this.stopping) throw transient("closed", "File transfers have stopped on this machine.");
+  }
+
+  private async openSource(live: LiveTransfer, input: OpenEndInput): Promise<void> {
+    const { transferId, controllerId, scope, expected } = input;
+    // A list that could not be finished for a passing reason is built anew.
+    if (live.source && live.source.failure?.kind !== "transient") return;
+    const known = this.meta(transferId, "source");
+    const listed = !live.source && known?.listed === true && known.listing !== undefined;
+    const files = live.source ? null : await this.options.sourceFiles(scope);
+    try {
+      this.assertRunning();
+      const end = live.source ?? new SourceEnd(transferId, this.journal, files!);
+      this.saveMeta(transferId, "source", {
+        controllerId,
+        scope,
+        paths: input.paths,
+        expected,
+        listing: listed ? known.listing : randomUUID(),
+        listed,
+        parked: false,
+      });
+      end.start(input.paths ?? [], {
+        listed,
+        expected,
+        onListed: () => this.saveMeta(transferId, "source", { listed: true }),
+      });
+      live.source = end;
+    } catch (error) {
+      await files?.close();
+      throw error;
+    }
+  }
+
+  private async openDestination(live: LiveTransfer, input: OpenEndInput): Promise<void> {
+    if (live.destination) return;
+    const { transferId, controllerId, scope, existing = "fail" } = input;
+    const known = this.meta(transferId, "destination");
+    const files = await this.options.destinationFiles(scope);
+    try {
+      this.assertRunning();
+      if (!known?.sealed) this.journal.clearFiles(transferId, "destination");
+      this.saveMeta(transferId, "destination", {
+        controllerId,
+        scope,
+        existing,
+        parked: false,
+        abandoned: false,
+      });
+      const end = new DestinationEnd(transferId, this.journal, files, this.space, {
+        existing,
+        now: this.options.now,
+        ...(known?.place ? { place: known.place } : {}),
+        onPlace: (place) => this.saveMeta(transferId, "destination", { place }),
+      });
+      live.destination = end;
+      if (known?.sealed) await end.seal();
+    } catch (error) {
+      const end = live.destination;
+      live.destination = undefined;
+      await (end ?? files).close();
+      throw error;
+    }
+  }
+
+  /**
+   * Destination: a page of the files to receive, in the order of their
+   * numbers, from the source's list `listing`. The first page of another list
+   * replaces the one before: its numbers mean other files.
+   */
+  async addFiles(
+    transferId: string,
+    listing: string | undefined,
+    files: readonly EndFile[],
+  ): Promise<void> {
     const { destination } = this.transfer(transferId);
     if (!destination) throw transient("not-open", "The transfer is not open on that machine.");
+    const known = this.meta(transferId, "destination");
+    if (known?.listing !== listing) {
+      if (known?.listing !== undefined || known?.sealed) await destination.forgetList();
+      this.saveMeta(transferId, "destination", { listing, sealed: false });
+    }
     this.journal.addFiles(
       transferId,
       "destination",
@@ -373,7 +466,7 @@ export class TransferEnds {
     const { keys } = live;
     const targets: RouteTarget[] = [];
     const { probing } = live;
-    const link = (peer: PeerEnd) => {
+    const link = (peer: PeerEnd, onArrived?: (bytes: number) => void) => {
       const { url, installationId, publicKey, pass, session } = peer;
       const target = { url, installationId, publicKey, transferId };
       if (!peer.proven) targets.push(target);
@@ -382,6 +475,8 @@ export class TransferEnds {
         issued: { pass, session },
         keys,
         fetcher: this.options.fetcher,
+        timing: this.options.linkTiming,
+        ...(onArrived ? { onArrived } : {}),
       });
     };
     const here = <T>(end: T | undefined): T => {
@@ -389,7 +484,7 @@ export class TransferEnds {
       return end;
     };
     const source: TransferSource = ends.source
-      ? new RemoteSource(link(ends.source))
+      ? new RemoteSource(link(ends.source, (bytes) => live.destination?.arrived(bytes)))
       : here(live.source);
     const destination: TransferDestination = ends.destination
       ? new RemoteDestination(
@@ -464,35 +559,57 @@ export class TransferEnds {
    * Ends a transfer here. `parked` keeps what arrived, so that it can be
    * continued; otherwise the temporary files go.
    */
-  async close(transferId: string, role: EndRole | "relay", parked: boolean): Promise<void> {
+  close(transferId: string, role: EndRole | "relay", parked: boolean): Promise<void> {
+    return this.inTurn(transferId, () => this.closeNow(transferId, role, parked));
+  }
+
+  private async closeNow(
+    transferId: string,
+    role: EndRole | "relay",
+    parked: boolean,
+  ): Promise<void> {
     const live = this.live.get(transferId);
     await live?.run?.stop();
     if (role !== "relay") {
       this.passes.revoke(transferId, role);
-      if (role === "destination") {
-        if (parked) await live?.destination?.close();
-        else await this.discard(transferId, live?.destination);
-      } else await live?.source?.close();
       if (parked) {
+        await live?.[role]?.close();
         if (this.meta(transferId, role)) this.saveMeta(transferId, role, { parked: true });
         if (role === "destination") this.journal.forgetRestarts(transferId);
-      } else this.journal.removeEnd(transferId, role);
+      } else if (role === "source" || (await this.discard(transferId, live?.destination))) {
+        if (role === "source") await live?.source?.close();
+        this.journal.removeEnd(transferId, role);
+      } else {
+        // Its journal is the only trace of the temporary files: the sweep goes on trying.
+        this.saveMeta(transferId, role, { abandoned: true });
+        this.sweepLater(SWEEP_MS);
+      }
     }
     if (!live) return;
-    if (role === "source") live.source = undefined;
-    if (role === "destination") live.destination = undefined;
+    if (role !== "relay") live[role] = undefined;
     if (!live.source && !live.destination) this.live.delete(transferId);
   }
 
-  /** Removes temporary files, also of an end nobody opened since a restart. */
-  private async discard(transferId: string, live?: DestinationEnd): Promise<void> {
-    if (live) return live.discard();
-    const meta = this.meta(transferId, "destination");
-    if (!meta || this.journal.openFiles(transferId).length === 0) return;
-    const files = await this.options.destinationFiles(meta.scope);
-    await new DestinationEnd(transferId, this.journal, files, this.space, {
-      existing: "keep",
-    }).discard();
+  /**
+   * Removes temporary files, also of an end nobody opened since a restart.
+   * False when some cannot be reached now, as in a stopped container; a
+   * workspace that is gone took them with it.
+   */
+  private async discard(transferId: string, live?: DestinationEnd): Promise<boolean> {
+    try {
+      if (live) await live.discard();
+      else {
+        const meta = this.meta(transferId, "destination");
+        if (!meta || this.journal.openFiles(transferId).length === 0) return true;
+        const files = await this.options.destinationFiles(meta.scope);
+        await new DestinationEnd(transferId, this.journal, files, this.space, {
+          existing: "keep",
+        }).discard();
+      }
+      return true;
+    } catch (error) {
+      return asTransferError(error).kind !== "transient";
+    }
   }
 
   /** A command node is no longer attached: nothing it arranged goes on here. */
@@ -528,19 +645,15 @@ export class TransferEnds {
   /** Removes what nobody continued in time, with its temporary files. */
   async sweep(): Promise<number> {
     let removed = 0;
-    for (const { id, role, updatedAt } of this.journal.listEnds()) {
+    for (const { id, role, meta, updatedAt } of this.journal.listEnds()) {
       if (this.live.get(id)?.[role]) continue;
       const keep = role === "destination" ? KEEP_UNFINISHED_MS : KEEP_UNFINISHED_MS + SWEEP_MS;
-      if (this.now() - updatedAt < keep) continue;
+      if (!(meta as EndMeta).abandoned && this.now() - updatedAt < keep) continue;
       try {
         await this.close(id, role, false);
-        removed += 1;
+        if (!this.journal.readEnd(id, role)) removed += 1;
       } catch (error) {
-        // A stopped container keeps its files until it can be reached; a
-        // workspace that is gone took them with it.
-        if (asTransferError(error).kind === "transient") continue;
-        this.journal.removeEnd(id, role);
-        removed += 1;
+        log.warn("sweep.failed", { error: formatLogError(error, { message: false }) });
       }
     }
     if (removed > 0) log.info("sweep.removed", { ends: removed });
@@ -548,6 +661,7 @@ export class TransferEnds {
   }
 
   async dispose(): Promise<void> {
+    this.stopping = true;
     if (this.sweeper) clearTimeout(this.sweeper);
     this.sweeper = null;
     for (const live of Array.from(this.live.values())) {

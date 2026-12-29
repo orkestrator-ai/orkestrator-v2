@@ -303,6 +303,7 @@ export class NodeTransfers {
       const files = Array.isArray(args.files) ? args.files : [];
       return api.add(
         transferIdOf(args.transferId),
+        args.listing === undefined ? undefined : listingOf(args.listing),
         files.map((entry: Args): EndFile => {
           const { expected } = entry;
           if (expected !== undefined && expected !== "") hashOf(expected);
@@ -405,6 +406,7 @@ export function remoteEnds(commands: () => TransferEndsApi): EndsApi {
       const {
         publicKey,
         sealed,
+        listing,
         page: first,
       } = await ask((api) =>
         api.open({ ...rest, ...(controllerId ? { controllerId } : {}), page }),
@@ -413,6 +415,7 @@ export function remoteEnds(commands: () => TransferEndsApi): EndsApi {
       return {
         publicKey,
         sealed: sealed === true,
+        ...(listing ? { listing } : {}),
         ...(first ? { page: first as unknown as ListPage } : {}),
       };
     },
@@ -421,8 +424,10 @@ export function remoteEnds(commands: () => TransferEndsApi): EndsApi {
       if (!page) throw incomplete();
       return page as unknown as ListPage;
     },
-    async add(transferId, files, last) {
-      const answer = await ask((api) => api.add({ transferId, files, last }));
+    async add(transferId, listing, files, last) {
+      const answer = await ask((api) =>
+        api.add({ transferId, files, last, ...(listing ? { listing } : {}) }),
+      );
       return answer as Awaited<ReturnType<EndsApi["add"]>>;
     },
     async pass(transferId, role, peerKey) {
@@ -460,6 +465,11 @@ function transferIdOf(value: unknown): string {
   // It becomes part of temporary file names.
   if (typeof value !== "string" || !/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value))
     throw invalid("transferId");
+  return value;
+}
+
+function listingOf(value: unknown): string {
+  if (typeof value !== "string" || !value || value.length > 100) throw invalid("a listing");
   return value;
 }
 

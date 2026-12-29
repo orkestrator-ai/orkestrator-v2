@@ -8,11 +8,11 @@ import {
   type NodeTransferView,
 } from "@orkestrator/protocol/node-transfers";
 
-import type { ExistingFiles } from "./destination-end.js";
+import type { DestinationProgress, ExistingFiles } from "./destination-end.js";
 import type { EndsApi, FinishedEnd } from "./ends-api.js";
 import type { PendingFile } from "./ends.js";
 import { asTransferError, fatal, transient, TransferError } from "./errors.js";
-import type { EndRole, JournalTotals } from "./journal.js";
+import type { EndRole } from "./journal.js";
 import { DIRECT_PATIENCE_MS, NO_PROGRESS_LIMIT_MS } from "./limits.js";
 import {
   TransferRoutes,
@@ -84,7 +84,7 @@ export interface TransferRecord extends StartTransfer {
   route?: NodeTransferRoute;
   /** The node that moves the data of the present run. */
   active?: { nodeId: string; role: EndRole | "relay" };
-  progress?: JournalTotals & { bytesOpen: number };
+  progress?: DestinationProgress;
   restarted: number;
   omissions: Omissions;
   results?: EndResult[];
@@ -104,8 +104,11 @@ interface Driven {
   /** Settles a wait early: a machine is back. */
   wake: (() => void) | null;
   samples: Array<{ at: number; bytes: number }>;
-  /** The most bytes seen at the destination, and when that last grew. */
+  /** The most bytes seen at the destination. */
   furthest: number;
+  /** Signs of work counted by the present run and the destination. */
+  work: number;
+  /** When either last grew. */
   progressAt: number;
 }
 
@@ -339,13 +342,20 @@ export class TransferManager {
     if (!record.hidden) this.options.changed();
   }
 
+  /**
+   * Keeps the history short. What nobody sees goes first, then what is over
+   * for good, and last what could still be continued.
+   */
   private trim(): void {
     const all = this.all();
-    for (const [id, record] of all) {
+    const ended = Array.from(all.values()).filter(
+      (record) => !nodeTransferActive(record) && !record.toClose,
+    );
+    const rank = ({ hidden, parkedAt }: TransferRecord) => (hidden ? 0 : parkedAt ? 2 : 1);
+    for (const { transferId } of ended.toSorted((a, b) => rank(a) - rank(b))) {
       if (all.size <= HISTORY) return;
-      if (nodeTransferActive(record) || record.toClose) continue;
-      all.delete(id);
-      this.options.store.remove(id);
+      all.delete(transferId);
+      this.options.store.remove(transferId);
     }
   }
 
@@ -371,6 +381,7 @@ export class TransferManager {
       wake: null,
       samples: [],
       furthest: -1,
+      work: 0,
       progressAt: this.now(),
     };
     this.driven.set(record.transferId, driven);
@@ -507,17 +518,21 @@ export class TransferManager {
     ]);
     signal.throwIfAborted();
     const keys = { source: openSource.publicKey, destination: openDestination.publicKey };
+    const { listing } = openSource;
+    // A file's number means nothing outside the list the source has now.
+    const listed = openDestination.sealed && openDestination.listing === listing;
 
     let slot: (() => void) | null = null;
     // The route is looked for while the list is on its way.
     let early: Promise<PreparedRun> | null = null;
     try {
-      const adopted = openDestination.sealed ? await this.adopt(driven) : null;
-      if (!openDestination.sealed) {
+      const adopted = listed ? await this.adopt(driven) : null;
+      if (!listed) {
         record.sealed = false;
         early = quiet(this.routes.prepare(record, keys, signal));
-        const pending = await this.copyList(driven, source, destination, openSource.page);
+        const pending = await this.copyList(driven, source, destination, openSource);
         early = quiet(early.then((prepared) => this.routes.withPending(prepared, pending)));
+        driven.progressAt = this.now();
       } else if (!record.progress) {
         record.progress = (await destination.status(transferId, "destination", 0)).progress;
       }
@@ -542,6 +557,10 @@ export class TransferManager {
   private async adopt({ record }: Driven): Promise<ChosenRoute | null> {
     const { active, route } = record;
     if (!active || !route || active.role === "relay") return null;
+    // A run here goes on asking at the address its link had: after an SSH
+    // tunnel came back on another port nobody answers there.
+    if (active.nodeId === this.options.machines.selfId && this.routes.linkChanged(record))
+      return null;
     const { run } = await this.api(active.nodeId).status(record.transferId, active.role, 0);
     if (run?.state !== "running" && run?.state !== "waiting" && run?.state !== "finished")
       return null;
@@ -553,12 +572,13 @@ export class TransferManager {
     driven: Driven,
     source: EndsApi,
     destination: EndsApi,
-    first: Awaited<ReturnType<EndsApi["open"]>>["page"],
+    { listing, page: first }: Awaited<ReturnType<EndsApi["open"]>>,
   ): Promise<PendingFile[]> {
     const { record, stop } = driven;
     const { transferId, toDirectory, expectedDestinationSha256: expected } = record;
     const prefix = toDirectory ? `${toDirectory.replace(/\/+$/, "")}/` : "";
     let page = first ?? (await source.page(transferId, -1));
+    let after = -1;
     for (;;) {
       stop.signal.throwIfAborted();
       const files = page.files.map((file): EndFile => ({
@@ -568,10 +588,12 @@ export class TransferManager {
           ? { expected: expected[file.path] ?? "" }
           : {}),
       }));
-      const after = page.files.at(-1)?.file ?? -1;
+      // A slow listing answers with a page that is empty and not the last.
+      after = page.files.at(-1)?.file ?? after;
       const { done } = page;
       const next = done ? null : quiet(source.page(transferId, after));
-      const { progress, pending } = await destination.add(transferId, files, done);
+      const { progress, pending } =
+        files.length > 0 || done ? await destination.add(transferId, listing, files, done) : {};
       if (progress) record.progress = progress;
       if (page.omissions) record.omissions = page.omissions;
       if (!next) return pending ?? [];
@@ -673,8 +695,11 @@ export class TransferManager {
     });
     while (samples.length > 2 && now - samples[0]!.at > SPEED_WINDOW_MS) samples.shift();
     this.progressed(driven);
-    // The end of a large file is checked without another byte arriving.
-    if (record.patienceMs && status.run?.state === "running") driven.progressAt = now;
+    // The end of a large file is checked without another byte arriving. That
+    // it runs says nothing: its request may never be answered.
+    const work = (status.run?.work ?? 0) + (progress?.work ?? 0);
+    if (work > driven.work) driven.progressAt = now;
+    driven.work = work;
     if (status.run?.state === "running" && record.status !== "running") {
       record.status = "running";
       delete record.waitingFor;

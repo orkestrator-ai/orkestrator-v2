@@ -7,7 +7,7 @@ import type {
   TransferSource,
 } from "./ends.js";
 import { LONG_ANSWER_MS, within } from "./ends.js";
-import { asTransferError, changed, fatal, TransferError } from "./errors.js";
+import { asTransferError, changed, fatal, transient, TransferError } from "./errors.js";
 import type { OmittedReason, SourceFiles } from "./files.js";
 import { hashBlock } from "./hashing.js";
 import { FILE_GONE, type JournalFile, type TransferJournal } from "./journal.js";
@@ -35,7 +35,9 @@ export interface SourcePage {
 export class SourceEnd implements TransferSource {
   private listing: Promise<void> | null = null;
   private listed = false;
-  private failure: TransferError | null = null;
+  private closed = false;
+  /** Why the list could not be built. */
+  failure: TransferError | null = null;
   private wake: Array<() => void> = [];
   private next = 0;
   private readonly stop = new AbortController();
@@ -60,12 +62,16 @@ export class SourceEnd implements TransferSource {
       this.listed = true;
       return;
     }
-    if (this.listing) return;
+    if (this.listing && !this.failure) return;
+    this.failure = null;
+    this.next = 0;
     this.journal.clearFiles(this.id, "source");
     this.listing = this.files
       .list(
         outermost(paths),
         (page) => {
+          // A list nobody waits for any more must not write into the next one.
+          this.stop.signal.throwIfAborted();
           this.journal.addFiles(
             this.id,
             "source",
@@ -80,15 +86,16 @@ export class SourceEnd implements TransferSource {
         (path, reason) => this.omit(path, reason),
         this.stop.signal,
       )
-      .then(
-        () => {
-          this.listed = true;
-          options.onListed();
-        },
-        (error: unknown) => {
-          this.failure = asTransferError(error);
-        },
-      )
+      .then(() => {
+        this.stop.signal.throwIfAborted();
+        this.listed = true;
+        options.onListed();
+      })
+      .catch((error: unknown) => {
+        this.failure = this.closed
+          ? transient("closed", "The transfer was closed.")
+          : asTransferError(error);
+      })
       .finally(() => this.notify());
   }
 
@@ -241,6 +248,7 @@ export class SourceEnd implements TransferSource {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.stop.abort();
     this.notify();
     await this.listing;
@@ -255,7 +263,16 @@ function comparedChanged(path: string): TransferError {
 /** Without repeats and without what another named folder already covers. */
 export function outermost(paths: readonly string[]): string[] {
   const clean = Array.from(
-    new Set(paths.map((entry) => entry.replace(/^(\.\/+)+/, "").replace(/\/+$/, "") || ".")),
+    new Set(
+      paths.map(
+        (entry) =>
+          entry
+            .replaceAll("\\", "/")
+            .replace(/\/(?:\.?\/)+/g, "/")
+            .replace(/^(\.\/)+/, "")
+            .replace(/(?:\/\.?)+$/, "") || ".",
+      ),
+    ),
   );
   if (clean.includes(".")) return ["."];
   const named = new Set(clean);

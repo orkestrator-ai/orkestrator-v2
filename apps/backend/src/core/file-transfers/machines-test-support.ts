@@ -8,6 +8,7 @@ import { localEndsApi, failureAnswer, unwrapAnswer, type EndsApi } from "./ends-
 import { asTransferError } from "./errors.js";
 import type { DestinationFiles, SourceFiles } from "./files.js";
 import { FolderDestination, FolderSource } from "./folder-files.js";
+import type { LinkTiming } from "./remote-ends.js";
 import type { TransferMachines } from "./routes.js";
 import { SpaceBook } from "./space.js";
 import { TransferEnds } from "./transfer-ends.js";
@@ -32,6 +33,8 @@ export class Machine {
   wrapSource: (files: SourceFiles) => SourceFiles = (files) => files;
   wrapDestination: (files: DestinationFiles) => DestinationFiles = (files) => files;
   space: SpaceBook | undefined;
+  /** Read when a run starts. */
+  readonly linkTiming: Partial<LinkTiming> = {};
 
   constructor(
     private readonly world: World,
@@ -55,15 +58,19 @@ export class Machine {
       destinationFiles: async () => this.wrapDestination(new FolderDestination(scope)),
       space: this.space ?? new SpaceBook({ reserve: 0 }),
       fetcher: (url, init) => this.world.fetch(this, url, init),
+      linkTiming: this.linkTiming,
       onBytes: (_id, bytes) => {
         this.bytes += bytes;
       },
     });
-    const { route } = this.ends;
+    await this.listen();
+  }
+
+  private async listen(): Promise<void> {
     this.server = createServer((request, response) => {
       const url = new URL(request.url ?? "/", "http://local");
       this.requests.push(url.pathname.split("/").at(-1) ?? "");
-      void route.handle(request, response, url).then((handled) => {
+      void this.ends.route.handle(request, response, url).then((handled) => {
         if (!handled) response.writeHead(404).end();
       });
     });
@@ -77,6 +84,17 @@ export class Machine {
     this.server.closeAllConnections();
     await new Promise((resolve) => this.server.close(resolve));
     await this.ends.dispose();
+  }
+
+  /** It is reached at another port from now on, as when an SSH tunnel comes back. */
+  async moveAddress(): Promise<void> {
+    const old = this.server;
+    this.port = 0;
+    // The new one listens first, so that it cannot get the port of the old one.
+    await this.listen();
+    old.closeAllConnections();
+    await new Promise((resolve) => old.close(resolve));
+    this.world.announce(this.id);
   }
 
   async restart(): Promise<void> {
@@ -100,6 +118,11 @@ export class World {
   /** Milliseconds each control call takes. */
   controlDelay = 0;
   private readonly listeners = new Set<(id: string) => void>();
+  /**
+   * Comes before every request for data, `op` being its operation: throws to
+   * fail it, and never settles to have it go silent.
+   */
+  interfere: ((from: string, to: string, op: string) => Promise<void> | void) | null = null;
   /** An address others are given instead of the machine's own. */
   readonly addresses = new Map<string, string>();
 
@@ -130,6 +153,16 @@ export class World {
     );
     if (target && this.blocked.has(`${from.id}>${target.id}`))
       throw Object.assign(new Error("blocked"), { code: "ConnectionRefused" });
+    if (target && this.interfere) {
+      const op = new URL(address).pathname.split("/").at(-1) ?? "";
+      const { signal } = init;
+      signal?.throwIfAborted();
+      const interfering = (async () => this.interfere?.(from.id, target.id, op))();
+      const givenUp = new Promise<never>((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason as Error), { once: true });
+      });
+      await Promise.race([interfering, givenUp]);
+    }
     return fetch(address, init);
   }
 

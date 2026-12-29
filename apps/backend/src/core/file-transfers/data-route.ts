@@ -42,6 +42,7 @@ const OPERATIONS: Readonly<Record<string, EndRole>> = {
   digest: "source",
   pending: "destination",
   begin: "destination",
+  window: "destination",
   write: "destination",
   "write-bundle": "destination",
   commit: "destination",
@@ -71,6 +72,8 @@ export interface DataRouteOptions {
   speedLimit: SpeedLimit;
   /** Bytes this route sent or received, for tests and measurements. */
   onBytes?: (transferId: string, bytes: number) => void;
+  /** Bytes of requests to a destination open here as they come in, whole or not. */
+  onArrived?: (transferId: string, bytes: number) => void;
 }
 
 const never = new AbortController().signal;
@@ -175,6 +178,7 @@ export class DataRoute {
       const body = await readBody(
         request,
         op === "write" || op === "write-bundle" ? MAX_REQUEST_BYTES : 4 + MAX_FRAME_HEADER_BYTES,
+        role === "destination" ? (bytes) => this.options.onArrived?.(transferId, bytes) : undefined,
       );
       const { json, header, data } = parseFrame(body);
       this.options.passes.check({
@@ -263,8 +267,12 @@ export class DataRoute {
       };
       const begun = await destination.begin(file, info, never);
       return begun.state === "open"
-        ? { header: { state: "open" }, data: begun.have }
-        : { header: { state: "settled" } };
+        ? { header: { state: "open", at: begun.at }, data: begun.have }
+        : { header: { state: begun.state } };
+    }
+    if (op === "window") {
+      const { at, have } = await destination.window(file, version, wholeNumber(header.from), never);
+      return { header: { at }, data: have };
     }
     if (op === "commit")
       return { header: await destination.commit(file, version, hash(header.sha256), never) };
@@ -292,7 +300,11 @@ function passRefused(): TransferError {
 }
 
 /** The whole body, whose length the caller announced, into one buffer. */
-function readBody(request: IncomingMessage, max: number): Promise<Buffer> {
+function readBody(
+  request: IncomingMessage,
+  max: number,
+  onArrived?: (bytes: number) => void,
+): Promise<Buffer> {
   const length = Number(request.headers["content-length"]);
   if (!Number.isSafeInteger(length) || length < 4 || length > max)
     return Promise.reject(fatal("invalid-request", "Invalid transfer request."));
@@ -313,6 +325,7 @@ function readBody(request: IncomingMessage, max: number): Promise<Buffer> {
       if (at + chunk.length > length) return finish(fatal("invalid-request", "Too much data."));
       chunk.copy(body, at);
       at += chunk.length;
+      onArrived?.(chunk.length);
     });
     request.on("end", () =>
       finish(at === length ? undefined : fatal("invalid-request", "Too little data.")),

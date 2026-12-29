@@ -36,6 +36,11 @@ function send(header, body) {
   head.writeUInt32BE(length, 4);
   process.stdout.write(length ? Buffer.concat([head, json, body]) : Buffer.concat([head, json]));
 }
+/** Once what was sent has left, so that a slow reader slows a long answer down. */
+async function sent() {
+  while (process.stdout.writableNeedDrain)
+    await new Promise((resolve) => process.stdout.once("drain", resolve));
+}
 
 const at = (dir, name) => "/proc/self/fd/" + dir + "/" + name;
 function split(relative) {
@@ -104,6 +109,8 @@ function openFile(dir, name, flags) {
 const stamp = (fd) => fs.fstatSync(fd, { bigint: true });
 /** Without the device: a container that restarts may see its disk under another number. */
 const version = (s) => [s.ino, s.size, s.mtimeNs, s.ctimeNs].join(".");
+/** Whether nothing was written to a temporary file in between; a mark or a link is no write. */
+const content = (s) => [s.dev, s.ino, s.size, s.mtimeNs].join(".");
 function occupied(dir, name) {
   try {
     return fs.lstatSync(at(dir, name), { bigint: true });
@@ -204,7 +211,7 @@ function assertTemp(name) {
     throw refuse("invalid-path");
 }
 async function putInPlace(file, size, rules) {
-  const { parts, dir, name, temp, fd } = file;
+  const { parts, dir, name, temp, fd, left } = file;
   const { current } = await checkRules(dir, name, { ...rules, overwrite: true });
   // From here to the end nothing is awaited.
   const again = openFolder(parts, false);
@@ -217,8 +224,8 @@ async function putInPlace(file, size, rules) {
   }
   const staged = stamp(fd);
   const named = occupied(dir, temp);
-  if (!named || named.ino !== staged.ino || Number(staged.size) !== size)
-    throw refuse("path-changed");
+  if (!named || named.ino !== staged.ino) throw refuse("path-changed");
+  if (left !== content(staged) || Number(staged.size) !== size) throw refuse("staged-changed");
   const previous = occupied(dir, name);
   if (rules.expected !== undefined) {
     const now = previous && version(previous);
@@ -246,14 +253,41 @@ async function putInPlace(file, size, rules) {
   return published ? "published" : "exists";
 }
 
+function spaceIn(parts) {
+  for (let depth = parts.length; ; depth -= 1) {
+    let dir;
+    try {
+      dir = openFolder(parts.slice(0, depth), false);
+    } catch (error) {
+      if (depth > 0 && error.refusal === "not-found") continue;
+      throw error;
+    }
+    try {
+      const space = fs.statfsSync("/proc/self/fd/" + dir);
+      return [space.bavail * space.bsize, space.blocks * space.bsize];
+    } finally {
+      close(dir);
+    }
+  }
+}
+
 const cancelled = new Set();
 const operations = {
   hello() {
     return { ok: typeof fs.statfsSync === "function" && fs.existsSync("/proc/self/fd") };
   },
-  space() {
-    const space = fs.statfsSync(ROOT);
-    return { free: space.bavail * space.bsize, total: space.blocks * space.bsize };
+  /** For each path, what is free where its nearest existing folder is. */
+  space({ paths }) {
+    const known = new Map();
+    return {
+      spaces: paths.map((path) => {
+        const parts = split(path);
+        parts.pop();
+        const folder = parts.join("/");
+        if (!known.has(folder)) known.set(folder, spaceIn(parts));
+        return known.get(folder);
+      }),
+    };
   },
   async list({ id, paths, page }) {
     let found = [];
@@ -267,42 +301,66 @@ const operations = {
       list.push(entry);
       if (found.length + left.length >= page) flush();
     };
+    // Depth first with the folders on the way down open, read a few entries at
+    // a time: memory follows the depth of the tree and never its width.
     const walk = async (parts, prefix) => {
-      const pending = [{ parts, prefix }];
-      while (pending.length > 0) {
-        const folder = pending.pop();
-        if (cancelled.has(id)) throw refuse("cancelled");
-        await new Promise((resolve) => setImmediate(resolve));
+      const open = [];
+      const enter = (parts, prefix) => {
         let dir;
-        let entries;
         try {
-          dir = openFolder(folder.parts, false);
-          entries = fs.readdirSync("/proc/self/fd/" + dir, { withFileTypes: true });
+          dir = openFolder(parts, false);
+          const entries = fs.opendirSync("/proc/self/fd/" + dir, { bufferSize: 64 });
+          open.push({ parts, prefix, dir, entries });
         } catch {
           if (dir !== undefined) close(dir);
-          add(left, [folder.prefix, "unreadable"]);
-          continue;
+          add(left, [prefix, "unreadable"]);
         }
-        entries.sort((a, b) => (a.name < b.name ? -1 : 1));
-        const folders = [];
-        for (const entry of entries) {
-          const relative = folder.prefix ? folder.prefix + "/" + entry.name : entry.name;
-          if (entry.name.toLowerCase() === ".git") add(left, [relative, "git"]);
-          else if (entry.isSymbolicLink()) add(left, [relative, "link"]);
-          else if (entry.isDirectory())
-            folders.push({ parts: [...folder.parts, entry.name], prefix: relative });
-          else if (!entry.isFile()) add(left, [relative, "special"]);
-          else if (entry.name.startsWith(TEMP)) add(left, [relative, "temporary"]);
+      };
+      const leave = ({ dir, entries }) => {
+        try { entries.closeSync(); } catch {}
+        close(dir);
+      };
+      try {
+        enter(parts, prefix);
+        for (let count = 1; open.length > 0; count += 1) {
+          if (count % 256 === 0) {
+            await sent();
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+          if (cancelled.has(id)) throw refuse("cancelled");
+          const folder = open[open.length - 1];
+          let entry = null;
+          try {
+            entry = folder.entries.readSync();
+          } catch {
+            add(left, [folder.prefix, "unreadable"]);
+          }
+          if (!entry) {
+            leave(open.pop());
+            continue;
+          }
+          const { name } = entry;
+          const relative = folder.prefix ? folder.prefix + "/" + name : name;
+          let kind = entry;
+          if (![entry.isFile(), entry.isDirectory(), entry.isSymbolicLink()].includes(true))
+            // Some file systems do not say what an entry is.
+            try { kind = fs.lstatSync(at(folder.dir, name)); } catch {}
+          if (name.toLowerCase() === ".git") add(left, [relative, "git"]);
+          else if (kind.isSymbolicLink()) add(left, [relative, "link"]);
+          else if (/[\0\r\n\\]/.test(name)) add(left, [relative, "unreadable"]);
+          else if (kind.isDirectory()) enter([...folder.parts, name], relative);
+          else if (!kind.isFile()) add(left, [relative, "special"]);
+          else if (name.startsWith(TEMP)) add(left, [relative, "temporary"]);
           else {
             let stats = null;
-            try { stats = fs.lstatSync(at(dir, entry.name)); } catch {}
-            if (stats && stats.isFile() && !/[\0\r\n\\]/.test(entry.name))
+            try { stats = fs.lstatSync(at(folder.dir, name)); } catch {}
+            if (stats && stats.isFile())
               add(found, [relative, stats.size, (stats.mode & 0o111) !== 0, true]);
             else add(left, [relative, "unreadable"]);
           }
         }
-        close(dir);
-        pending.push(...folders.reverse());
+      } finally {
+        for (const folder of open) leave(folder);
       }
     };
     for (const requested of paths) {
@@ -368,7 +426,7 @@ const operations = {
     while (file.hashed < limit) {
       const count = await read(file.fd, piece, 0, Math.min(PIECE, limit - file.hashed), file.hashed);
       opened(handle);
-      if (count === 0) throw refuse(file.version ? "source-changed" : "path-changed");
+      if (count === 0) throw refuse(file.version ? "source-changed" : "short");
       file.hash.update(piece.subarray(0, count));
       file.hashed += count;
     }
@@ -410,7 +468,6 @@ const operations = {
         close(dir);
         return { state: "exists" };
       }
-      let resumed = true;
       try {
         fd = openFile(dir, temp, C.O_RDWR | C.O_NOFOLLOW | C.O_NONBLOCK);
       } catch (error) {
@@ -427,18 +484,28 @@ const operations = {
         }
       }
       if (fd === null) {
-        resumed = false;
         fd = fs.openSync(at(dir, temp), C.O_RDWR | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
       }
-      return { state: "open", resumed, handle: keep({ parts, dir, name, temp, fd }) };
+      const now = stamp(fd);
+      const file = { parts, dir, name, temp, fd, left: content(now), turn: Promise.resolve() };
+      return { state: "open", length: Number(now.size), handle: keep(file) };
     } catch (error) {
       if (fd !== null) close(fd);
       close(dir);
       throw error;
     }
   },
+  /** One after another: the file must still be as the last write left it. */
   async write({ handle, offset }, body) {
-    await writeFully(opened(handle).fd, body, offset);
+    const file = opened(handle);
+    const writing = file.turn.then(async () => {
+      const { fd } = opened(handle);
+      const mine = file.left === content(stamp(fd));
+      await writeFully(fd, body, offset);
+      file.left = mine ? content(stamp(fd)) : "";
+    });
+    file.turn = writing.catch(() => {});
+    await writing;
     return {};
   },
   async sync({ handle }) {
@@ -446,7 +513,9 @@ const operations = {
     return {};
   },
   async publish({ handle, size, rules }) {
-    const outcome = await putInPlace(opened(handle), size, rules);
+    const file = opened(handle);
+    await file.turn;
+    const outcome = await putInPlace(file, size, rules);
     drop(handle);
     return { outcome };
   },
@@ -498,9 +567,10 @@ const operations = {
         }
         remove(dir, temp);
         fd = fs.openSync(at(dir, temp), C.O_RDWR | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW, 0o600);
-        fs.writeSync(fd, data, 0, data.length, 0);
+        await writeFully(fd, data, 0);
         await datasync(fd);
-        const outcome = await putInPlace({ parts, dir, name, temp, fd }, size, rules);
+        const staged = { parts, dir, name, temp, fd, left: content(stamp(fd)) };
+        const outcome = await putInPlace(staged, size, rules);
         results.push(outcome === "published" ? "written" : "exists");
       } catch (error) {
         remove(dir, temp);

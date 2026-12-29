@@ -1,6 +1,7 @@
 import { ContainerChannel, type Answer, type ContainerWorkspace } from "./container-channel.js";
-import { changed, fatal, transient, type TransferError } from "./errors.js";
+import { changed, fatal, stagedChanged, transient, type TransferError } from "./errors.js";
 import {
+  OMITTED_REASONS,
   volumeOf,
   type DestinationFiles,
   type Digest,
@@ -13,8 +14,8 @@ import {
   type SpaceReading,
   type WriteRules,
 } from "./files.js";
-import { scopePath } from "./folder-files.js";
 import { BUNDLE_FILE_BYTES, PAGE_FILES } from "./limits.js";
+import { scopePath, transferable } from "./scope-paths.js";
 
 /**
  * The workspace of a container on this machine as one end of a transfer. The
@@ -24,6 +25,8 @@ import { BUNDLE_FILE_BYTES, PAGE_FILES } from "./limits.js";
 
 const REASONS: Readonly<Record<string, (path: string) => TransferError>> = {
   "source-changed": changed,
+  "staged-changed": stagedChanged,
+  short: () => transient("hash-failed", "The temporary file is shorter than expected."),
   "not-open": () => transient("not-open", "The environment's container was restarted."),
   "not-found": (path) => fatal("not-found", `${path} does not exist at the source.`),
   "not-regular": (path) => fatal("not-regular", `${path} is not a regular file.`),
@@ -59,6 +62,60 @@ const rulesOf = ({ overwrite, executable, expectedSha256 }: WriteRules) => ({
   executable,
   ...(expectedSha256 === undefined ? {} : { expected: expectedSha256 }),
 });
+
+/** The longest path the host takes from a container; Linux allows no longer one. */
+const MAX_PATH = 4_096;
+
+const pathsOf = (value: unknown): unknown[][] => {
+  if (value === undefined) return [];
+  if (Array.isArray(value) && value.every((entry) => Array.isArray(entry)))
+    return value as unknown[][];
+  throw unexpectedList();
+};
+
+function unexpectedList(): TransferError {
+  return fatal("unexpected-list", "The environment listed something that was not asked for.");
+}
+
+/**
+ * A page of a list the container made. It decides what is written at the
+ * destination, so nothing passes that is not one of the `wanted` paths or
+ * below one of them.
+ */
+function pageOf(
+  header: Record<string, unknown>,
+  wanted: ReadonlySet<string>,
+): { files: ListedFile[]; left: Array<[path: string, reason: OmittedReason]> } {
+  const asked = (value: unknown): string => {
+    if (typeof value !== "string" || value.length > MAX_PATH) throw unexpectedList();
+    if (wanted.has("") || wanted.has(value)) return value;
+    for (let at = value.lastIndexOf("/"); at > 0; at = value.lastIndexOf("/", at - 1))
+      if (wanted.has(value.slice(0, at))) return value;
+    throw unexpectedList();
+  };
+  const files: ListedFile[] = [];
+  const left: Array<[string, OmittedReason]> = [];
+  for (const [path, size, executable, found] of pathsOf(header.files)) {
+    const file = asked(path);
+    if (!Number.isSafeInteger(size) || (size as number) < 0) throw unexpectedList();
+    if (!transferable(file)) {
+      left.push([file, "unreadable"]);
+      continue;
+    }
+    files.push({
+      path: file,
+      size: size as number,
+      executable: executable === true,
+      ...(found === true ? { found: true } : {}),
+    });
+  }
+  for (const [path, reason] of pathsOf(header.left)) {
+    const known = OMITTED_REASONS.find((each) => each === reason);
+    if (!known) throw unexpectedList();
+    left.push([asked(path), known]);
+  }
+  return { files, left };
+}
 
 /** Lets the helper hash a file as it grows, one request at a time. */
 class ContainerDigest implements Digest {
@@ -130,21 +187,14 @@ export class ContainerSource implements SourceFiles {
     signal: AbortSignal,
   ): Promise<void> {
     const wanted = paths.map((entry) => (entry === "." || entry === "./" ? "" : scopePath(entry)));
+    const asked = new Set(wanted);
     const answer = await this.channel.cancellable(
       { op: "list", paths: wanted, page: PAGE_FILES },
       signal,
       (header) => {
-        const files = (Array.isArray(header.files) ? header.files : []) as unknown[][];
-        const left = (Array.isArray(header.left) ? header.left : []) as unknown[][];
-        page(
-          files.map(([path, size, executable, found]) => ({
-            path: scopePath(String(path)),
-            size: count(size),
-            executable: executable === true,
-            ...(found === true ? { found: true } : {}),
-          })),
-        );
-        for (const [path, reason] of left) omit(String(path), reason as OmittedReason);
+        const { files, left } = pageOf(header, asked);
+        page(files);
+        for (const [path, reason] of left) omit(path, reason);
       },
     );
     check(answer, wanted.length === 1 ? wanted[0] || "The workspace" : "One of the paths");
@@ -286,9 +336,22 @@ export class ContainerDestination implements DestinationFiles {
     this.channel = new ContainerChannel(workspace);
   }
 
-  async space(): Promise<SpaceReading> {
-    const { header } = check(await this.channel.call({ op: "space" }), "The workspace");
-    return volumeOf(count(header.free), count(header.total));
+  async space(paths: readonly string[]): Promise<SpaceReading[]> {
+    const wanted = paths.map(scopePath);
+    const { header } = check(
+      await this.channel.call({ op: "space", paths: wanted }),
+      "The workspace",
+    );
+    const spaces = (Array.isArray(header.spaces) ? header.spaces : []) as unknown[];
+    return wanted.map((_, index) => {
+      const reading = spaces[index];
+      const [free, total] = (Array.isArray(reading) ? reading : []) as unknown[];
+      return volumeOf(count(free), count(total));
+    });
+  }
+
+  place(): Promise<string> {
+    return this.channel.container();
   }
 
   async occupied(paths: readonly string[]): Promise<boolean[]> {
@@ -306,7 +369,7 @@ export class ContainerDestination implements DestinationFiles {
     temp: string,
     size: number,
     rules: WriteRules,
-  ): Promise<{ state: "exists" } | { state: "open"; resumed: boolean }> {
+  ): Promise<{ state: "exists" } | { state: "open"; length: number }> {
     await this.release(path);
     const safe = scopePath(path);
     const { header } = check(
@@ -318,7 +381,7 @@ export class ContainerDestination implements DestinationFiles {
       handle: count(header.handle),
       generation: this.channel.generation,
     });
-    return { state: "open", resumed: header.resumed === true };
+    return { state: "open", length: count(header.length) };
   }
 
   private async on(

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "digest": "sha256:ce8f763446b7e98865f1ec1614215446ff35d5daf44015622b5c71d426573a47",
+  "digest": "sha256:154fcf881e2b95190872caf46a120658de20e62c0cf9a790ef3906db595c7e5f",
   "document": {
     "definitions": {},
     "dialect": "draft-2020-12",
@@ -10,6 +10,9 @@
         "files": {},
         "last": {
           "type": "boolean"
+        },
+        "listing": {
+          "type": "string"
         },
         "transferId": {
           "type": "string"

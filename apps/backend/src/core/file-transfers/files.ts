@@ -23,7 +23,15 @@ export interface ListedFile {
   found?: boolean;
 }
 
-export type OmittedReason = "git" | "link" | "special" | "unreadable" | "temporary" | "gone";
+export const OMITTED_REASONS = [
+  "git",
+  "link",
+  "special",
+  "unreadable",
+  "temporary",
+  "gone",
+] as const;
+export type OmittedReason = (typeof OMITTED_REASONS)[number];
 
 export interface SourceFiles {
   /**
@@ -88,19 +96,30 @@ export interface SmallFile {
 export type SmallFileResult = { status: "written" | "exists" };
 
 export interface DestinationFiles {
-  space(): Promise<SpaceReading>;
+  /**
+   * What is free for each of these paths: on the file system of its nearest
+   * existing folder, where its temporary file will be. A folder of the scope
+   * may be another disk's mount.
+   */
+  space(paths: readonly string[]): Promise<SpaceReading[]>;
+  /**
+   * Names the workspace the files are in now. Another name means that another
+   * workspace took its place, perhaps without what was put in place before.
+   * Left out where that cannot happen.
+   */
+  place?(): Promise<string>;
   /** Which of these paths hold something already. */
   occupied(paths: readonly string[]): Promise<boolean[]>;
   /**
    * Opens the temporary file beside `path`, creating folders. `exists` when
-   * the rules keep what is there. `resumed` is false for a new, empty file.
+   * the rules keep what is there. `length` is what the file holds already.
    */
   prepare(
     path: string,
     temp: string,
     size: number,
     rules: WriteRules,
-  ): Promise<{ state: "exists" } | { state: "open"; resumed: boolean }>;
+  ): Promise<{ state: "exists" } | { state: "open"; length: number }>;
   write(path: string, offset: number, data: Uint8Array): Promise<void>;
   /** Everything written so far survives a power loss once this resolves. */
   sync(path: string): Promise<void>;
@@ -109,11 +128,17 @@ export interface DestinationFiles {
   read(path: string, offset: number, length: number): Promise<Uint8Array>;
   /**
    * Checks the paths and rules again and puts the file in place in one step.
-   * `sha256` was already verified against the temporary file.
+   * Its hash was verified already. A `staged-changed` error, with the file
+   * left open, when another program wrote to it since it was opened.
    */
   publish(path: string, size: number, rules: WriteRules): Promise<"published" | "exists">;
   /** Whether `path` holds exactly this file: an earlier publish that went unrecorded. */
   holds(path: string, size: number, sha256: string): Promise<boolean>;
+  /**
+   * Repeats what follows a file being put in place, for a publish whose end
+   * was not recorded. May run twice for one file.
+   */
+  announce?(path: string): Promise<void>;
   /** Closes the temporary file and keeps it. */
   release(path: string): Promise<void>;
   /** Removes a temporary file, open or not. */

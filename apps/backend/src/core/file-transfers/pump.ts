@@ -1,7 +1,8 @@
 import {
   hasBit,
-  setBit,
+  type Begun,
   type Block,
+  type BlockWindow,
   type PendingFile,
   type TransferDestination,
   type TransferSource,
@@ -17,6 +18,7 @@ import {
   BUNDLE_FILE_BYTES,
   BUNDLE_FILES,
   MAX_DAMAGED_BLOCKS,
+  WINDOW_BLOCKS,
 } from "./limits.js";
 import { sleep } from "./sleep.js";
 import type { SpeedLimit } from "./speed-limit.js";
@@ -34,7 +36,10 @@ type Task = () => Promise<void>;
 interface Job {
   file: number;
   info: SourceFile | null;
-  have: Uint8Array;
+  /** The blocks whose state is known; those before it were all sent or there. */
+  window: BlockWindow;
+  /** The next window is being asked for. */
+  loading: boolean;
   next: number;
   again: number[];
   active: number;
@@ -50,8 +55,13 @@ export interface PumpOptions {
   signal: AbortSignal;
   /** This machine's own limit; left out for a copy that stays on it. */
   speedLimit?: SpeedLimit;
-  /** Bytes that moved over the link, as sent. */
+  /** Bytes the destination accepted, as sent. */
   onBytes?: (bytes: number) => void;
+  /**
+   * Something that no byte tells was achieved: a file is settled, or the hash
+   * of `file` has reached `at`.
+   */
+  onWork?: (file: number, at?: number) => void;
 }
 
 /**
@@ -176,7 +186,8 @@ class Pump {
       const job: Job = {
         file: this.large.shift()!,
         info: null,
-        have: new Uint8Array(),
+        window: { at: 0, have: new Uint8Array() },
+        loading: false,
         next: 0,
         again: [],
         active: 0,
@@ -225,7 +236,7 @@ class Pump {
     // What cannot be bundled any more travels, or fails, on its own.
     const alone = files.filter((file) => !sent.has(file));
     if (bundle.entries.length > 0) {
-      await this.moved(bundle.data.length);
+      await this.options.speedLimit?.take(bundle.data.length, this.signal);
       try {
         await destination.bundle(bundle, this.lanes.rate, this.signal);
       } catch (error) {
@@ -234,20 +245,21 @@ class Pump {
         this.bundles.push(() => this.persist(() => this.bundle(files, damaged + 1)));
         return;
       }
-      this.lanes.moved(bundle.data.length);
+      this.moved(bundle.data.length);
     }
     this.large.push(...alone);
   }
 
-  private async moved(bytes: number): Promise<void> {
-    await this.options.speedLimit?.take(bytes, this.signal);
+  /** Only what the destination has accepted counts: a route that loses it all is broken. */
+  private moved(bytes: number): void {
+    this.lanes.moved(bytes);
     this.options.onBytes?.(bytes);
   }
 
   private takeBlock(job: Job): Task | null {
     if (job.state !== "open" || !job.info) return null;
-    const block = job.again.pop() ?? this.nextBlock(job, job.info.size);
-    const { version } = job.info;
+    const { size, version } = job.info;
+    const block = job.again.pop() ?? this.nextBlock(job);
     if (block !== null) {
       job.active += 1;
       return async () => {
@@ -263,18 +275,57 @@ class Pump {
         }
       };
     }
+    if (job.loading) return null;
+    if (job.next < blockCount(size, BLOCK_BYTES)) {
+      job.loading = true;
+      return () => this.nextWindow(job, version);
+    }
     if (job.active > 0) return null;
     job.state = "finishing";
     return () => this.finish(job);
   }
 
-  private nextBlock(job: Job, size: number): number | null {
-    const count = blockCount(size, BLOCK_BYTES);
-    while (job.next < count) {
+  /** The next missing block of the window; null once there is none in it. */
+  private nextBlock(job: Job): number | null {
+    const { at, have } = job.window;
+    const end = Math.min(at + have.length * 8, blockCount(job.info!.size, BLOCK_BYTES));
+    while (job.next < end) {
       const block = job.next++;
-      if (!hasBit(job.have, block)) return block;
+      if (!hasBit(have, block - at)) return block;
     }
     return null;
+  }
+
+  private async nextWindow(job: Job, version: string): Promise<void> {
+    const { destination } = this.options;
+    try {
+      const window = await this.persist(() =>
+        destination.window(job.file, version, job.next, this.signal),
+      );
+      // The file may have started again meanwhile, with a window of its own.
+      if (job.state !== "open" || job.info?.version !== version) return;
+      this.show(job, window, job.next);
+    } catch (error) {
+      if (job.state === "open" && job.info?.version === version) throw error;
+    } finally {
+      job.loading = false;
+    }
+  }
+
+  /** Goes on with a window the destination answered, at or after block `from`. */
+  private show(job: Job, window: BlockWindow, from: number): void {
+    const { at, have } = window;
+    const count = blockCount(job.info!.size, BLOCK_BYTES);
+    const known =
+      at === count
+        ? have.length === 0
+        : at >= from &&
+          at < count &&
+          at % WINDOW_BLOCKS === 0 &&
+          have.length === Math.ceil(Math.min(WINDOW_BLOCKS, count - at) / 8);
+    if (!known) throw fatal("protocol", "The destination answered with an unknown list of blocks.");
+    job.window = window;
+    job.next = at;
   }
 
   private async open(job: Job): Promise<void> {
@@ -285,21 +336,23 @@ class Pump {
       this.done(job);
       return;
     }
-    const begun = await destination.begin(job.file, info, this.signal);
+    let begun: Begun;
+    do {
+      begun = await destination.begin(job.file, info, this.signal);
+      this.signal.throwIfAborted();
+    } while (begun.state === "working");
     if (begun.state === "settled") {
       this.done(job);
       return;
     }
-    if (begun.have.length !== Math.ceil(blockCount(info.size, BLOCK_BYTES) / 8))
-      throw fatal("protocol", "The destination answered with an unknown list of blocks.");
     job.info = info;
-    job.have = begun.have;
-    job.next = 0;
+    this.show(job, begun, 0);
     job.again = [];
     job.state = "open";
   }
 
   private done(job: Job): void {
+    this.options.onWork?.(job.file);
     this.jobs.splice(this.jobs.indexOf(job), 1);
   }
 
@@ -311,7 +364,7 @@ class Pump {
       data = await source.block(job.file, version, block, this.lanes.rate, this.signal);
       if (data.size !== blockLength(job.info.size, BLOCK_BYTES, block))
         throw transient("protocol", "A block had another size than announced.");
-      await this.moved(data.data.length);
+      await this.options.speedLimit?.take(data.data.length, this.signal);
       await destination.write(job.file, version, block, data, this.lanes.rate, this.signal);
     } catch (error) {
       const known = asTransferError(error);
@@ -328,8 +381,7 @@ class Pump {
       job.again.push(block);
       return;
     }
-    if (job.info.version === version && job.have.length > 0) setBit(job.have, block);
-    this.lanes.moved(data.data.length);
+    this.moved(data.data.length);
   }
 
   private async finish(job: Job): Promise<void> {
@@ -348,17 +400,23 @@ class Pump {
     const { version } = job.info!;
     let sha256: string | undefined;
     try {
-      while (sha256 === undefined)
-        ({ sha256 } = await source.digest(job.file, version, this.signal));
+      while (sha256 === undefined) {
+        const answer = await source.digest(job.file, version, this.signal);
+        ({ sha256 } = answer);
+        this.options.onWork?.(job.file, answer.at);
+      }
     } catch (error) {
       if (asTransferError(error).kind === "changed") return false;
       throw error;
     }
     for (;;) {
-      const { state } = await destination.commit(job.file, version, sha256, this.signal);
+      const { state, at = 0 } = await destination.commit(job.file, version, sha256, this.signal);
       this.signal.throwIfAborted();
       if (state === "settled") return true;
-      if (state === "hashing") continue;
+      if (state === "hashing") {
+        this.options.onWork?.(job.file, at);
+        continue;
+      }
       job.damaged += 1;
       if (job.damaged > MAX_DAMAGED_BLOCKS) throw brokenRoute();
       return false;

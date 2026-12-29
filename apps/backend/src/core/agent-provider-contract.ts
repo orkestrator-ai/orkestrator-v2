@@ -48,6 +48,7 @@ import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/s
 import type { NativeAgentBridgeCommandInvocation } from "@orkestrator/protocol/agent-command-catalogue";
 import type { NativeAgentCommandRefreshOutcome } from "@orkestrator/protocol/native-agent";
 import type { WorkflowResultTurnSlot } from "@orkestrator/protocol/workflow-results";
+import type { ProviderCompactionNotes } from "./agent-provider-compaction-notes.js";
 import type { PromptAttachment } from "./prompt-attachments.js";
 
 export type ProviderStatus = "running" | "blocked" | "idle" | "error" | "missing";
@@ -593,6 +594,13 @@ export interface ProviderWorkerMail {
 }
 
 export interface ProviderSendOptions {
+  /**
+   * The project whose notes this session's agent follows. The provider keeps
+   * them ready for a compaction (`native-agent/compaction-notes.ts`); the
+   * prompt itself carries them or not as its sender decided. Absent for an
+   * agent that gets none: a subork, a goal check, the top-level coordinator.
+   */
+  notesProjectId?: string;
   /** Keep this automated Build request from switching to a plan approval. */
   preventPlanMode?: boolean;
   /** Per-turn mutation boundary; independent of plan/build response semantics. */
@@ -927,7 +935,7 @@ export type ProviderTranscriptDetail =
 export type ProviderSessionStateSnapshot = Omit<ProviderInteractiveSnapshot, "messages">;
 
 /** Provider operations shared by workflows and interactive native-agent tabs. */
-export interface AgentSessionProvider {
+export interface AgentSessionProvider extends ProviderCompactionNotes {
   readonly agent: ProviderAgent;
   /** Whether the switcher already classified this request and returned "wait". */
   hasPendingLimitStop?(requestId: string): boolean;

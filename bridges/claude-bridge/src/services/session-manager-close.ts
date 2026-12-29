@@ -21,6 +21,7 @@ import {
   turnOutcomeRecorded,
 } from "./session-manager-turn-interruption.js";
 import { createLogger } from "@orkestrator/protocol/logger";
+import { compactionNotes } from "./compaction-notes.js";
 import { eventEmitter } from "./event-emitter.js";
 
 const log = createLogger("bridge.claude");
@@ -120,6 +121,7 @@ export function closeSessionRetainingHistory(
     // reads the file.
     await turnOutcomeRecorded(session, Math.max(0, deadline - Date.now()));
     if (sessions.get(sessionId) === session) sessions.delete(sessionId);
+    compactionNotes.forget(sessionId);
     return "closed";
   })();
   closesInFlight.set(sessionId, operation);

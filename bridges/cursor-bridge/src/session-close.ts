@@ -26,6 +26,7 @@ import { denyApprovals } from "./approvals.js";
  */
 import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
 import { CLOSE_ACK_TIMEOUT_MS } from "./config.js";
+import { compactionNotes } from "./compaction-notes.js";
 import { detachAgent } from "./agent-session.js";
 import { persistBarrier, schedulePersist } from "./persistence.js";
 import { sessionChanged, sessionRemoved, stateChanged } from "./state-revision.js";
@@ -79,6 +80,7 @@ async function runClose(state: SessionState): Promise<void> {
   await persistBarrier();
   if (sessions.get(state.id) === state) {
     sessions.delete(state.id);
+    compactionNotes.forget(state.id);
     sessionRemoved(state);
   }
   if (state.clientSessionKey && clientSessionKeys.get(state.clientSessionKey) === state.id) {

@@ -2,6 +2,7 @@ import { chmod, mkdtemp, mkdir, readdir, readFile, rm, stat } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
+import { compactionNotes } from "../compaction-notes.js";
 import {
   PROVIDER_RECORD_CONFIRM_ENV,
   PROVIDER_RECORD_DIR_ENV,
@@ -97,6 +98,20 @@ describe("provider replay recorder", () => {
     ]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("RECORDING pi provider traffic");
+    await recorder.close();
+  });
+
+  test("leaves the notes added after a compaction out, wherever a frame holds them", async () => {
+    const { recorder, files } = memoryRecorder();
+    const { text } = compactionNotes({ content: "Run the linter.", revision: 3 })!;
+    recorder.frame("a", { type: "message_start", message: { content: text } });
+    recorder.frame("a", { messages: [{ content: [{ type: "text", text: `Kept ${text}` }] }] });
+    recorder.action("a", "terminal", { result: { steps: [text] } });
+    await recorder.flush();
+    const [written] = [...files.values()];
+    expect(written).not.toContain("Run the linter.");
+    expect(written).toContain("message_start");
+    expect(written).toContain("Kept ");
     await recorder.close();
   });
 

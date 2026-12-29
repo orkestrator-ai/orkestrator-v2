@@ -179,6 +179,7 @@ export class BuildPipelinePromptDispatch {
           : attempt.prompt,
         {
           requestId: attempt.requestId,
+          notesProjectId: pipeline.projectId,
           images: attempt.useTaskImages ? pipeline.taskSnapshot.images : [],
           schema: attempt.resultTransport === "tool-v1" ? undefined : schema,
           mode,

@@ -255,6 +255,7 @@ export interface GraphAgentHostInput {
 /** One activation's branch, as the shared runner sees it. */
 export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> {
   readonly workflowId: string;
+  readonly notesProjectId: string;
   readonly sessionPhase: string;
   /** The shared runner logs this activation's lines under the graph prefix. */
   readonly logOwner = "graph-agent";
@@ -283,6 +284,7 @@ export class GraphAgentBranchHost implements AgentBranchHost<AgentBranchRecord> 
   ) {
     const { context, state } = input;
     this.workflowId = context.run.id;
+    this.notesProjectId = context.run.projectId;
     const readOnly = state.turnMode === "read-only";
     this.sessionPhase = readOnly ? "review" : "build";
     this.mode = readOnly ? "plan" : "build";

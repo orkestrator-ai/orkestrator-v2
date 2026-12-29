@@ -21,6 +21,9 @@
  * prompt, file content and absolute path verbatim, and Bun loads `.env` files
  * on its own, so it needs both `ORKESTRATOR_PROVIDER_RECORD_DIR=<dir>` and
  * `ORKESTRATOR_PROVIDER_RECORD_CONFIRM=1`, and a live recorder keeps saying so.
+ *
+ * The project notes a bridge adds after a compaction are Orkestrator's, not
+ * traffic a fixture needs, and are left out of every frame and action.
  */
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -36,6 +39,7 @@ import {
 import { lstat, mkdir, open } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { withoutCompactionNotes } from "../compaction-notes.js";
 import { createLogger, formatLogError } from "../logger.js";
 
 const log = createLogger("bridge.lifecycle");
@@ -96,6 +100,11 @@ function notice(message: string): void {
 const MAX_VERSION_JSON_BYTES = 96;
 const MAX_QUEUED_LINES = 65_536;
 const CAP_NOTICE = JSON.stringify({ __recorderNotice: "recording stopped: max bytes reached" });
+
+/** A `JSON.stringify` replacer. */
+function leaveOutNotes(_key: string, value: unknown): unknown {
+  return typeof value === "string" ? withoutCompactionNotes(value) : value;
+}
 
 function assertPrivate(stat: { uid: number; mode: number }, expectedKind: boolean): void {
   if (!expectedKind || (process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o077))) {
@@ -218,7 +227,7 @@ export class ProviderReplayRecorder {
   }
 
   frame(sessionKey: string, frame: unknown): void {
-    this.record(sessionKey, () => JSON.stringify({ frame }));
+    this.record(sessionKey, () => JSON.stringify({ frame }, leaveOutNotes));
   }
 
   /** Keep the wire representation distinct from a structured JSON string. */
@@ -232,7 +241,7 @@ export class ProviderReplayRecorder {
   }
 
   action(sessionKey: string, action: string, args: Record<string, unknown>): void {
-    this.record(sessionKey, () => JSON.stringify({ ...args, action }));
+    this.record(sessionKey, () => JSON.stringify({ ...args, action }, leaveOutNotes));
   }
 
   private record(sessionKey: string, serialize: () => string): void {

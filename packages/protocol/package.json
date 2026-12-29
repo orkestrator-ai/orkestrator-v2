@@ -68,6 +68,7 @@
     "./log-vocabulary": "./src/log-vocabulary/index.ts",
     "./log-vocabulary/renderer": "./src/log-vocabulary/renderer.ts",
     "./context-generation": "./src/context-generation.ts",
+    "./compaction-notes": "./src/compaction-notes.ts",
     "./contract": "./src/contract/index.ts",
     "./contract/client": "./src/contract/client.ts",
     "./contract/client-adapters": "./src/contract/client-adapters.ts",

@@ -157,6 +157,8 @@ export interface AgentBranchHost<B extends AgentBranchRecord = AgentBranchRecord
   provider(branch: B): Promise<BuildPipelineProvider>;
   /** The environment its turns run in, which a stopped turn's account is read from. */
   readonly environmentId?: string;
+  /** `ProviderSendOptions.notesProjectId` of every branch; absent: its agents get no project notes. */
+  readonly notesProjectId?: string;
   /** See `ReviewFanoutHost.providerUnavailable`. */
   providerUnavailable?(branch: B, provider: BuildPipelineProvider): Promise<void>;
   /** Trusted policy for the branch's session, never provider defaults. */

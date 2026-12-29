@@ -7,7 +7,7 @@ import {
   ProviderDispatchPreparationError,
 } from "../build-pipeline/provider.js";
 import { projectMultiReviewGraphRun } from "../review/graph-projection.js";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { GraphRun, NodeActivation } from "@orkestrator/protocol/graphs/run";
 import {
   AGENT_TEST_BASE_COMMIT,
@@ -52,8 +52,13 @@ async function launched(
 describe("graph agent node executor", () => {
   test("completes when every required port is accepted, with lineage and the workspace commit", async () => {
     const { world, run } = await launched();
+    const deliver = spyOn(world.provider, "deliver");
     const done = await world.drive(run.id);
     expect(done.status).toBe("complete");
+    // Whose notes its agent gets again after a compaction.
+    expect(deliver.mock.calls.map(([, turn]) => turn.options.notesProjectId)).toEqual([
+      run.projectId,
+    ]);
     const activation = activationOf(done);
     expect(activation.state).toBe("complete");
     // The optional decision was not submitted; the required description was.

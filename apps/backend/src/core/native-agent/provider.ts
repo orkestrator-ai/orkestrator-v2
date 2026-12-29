@@ -19,6 +19,7 @@ import {
   readCodexBridgeLoginModels,
   resolveCodexBridgeDefaultModel,
 } from "../session-held-model.js";
+import { followProjectNotes, type CompactionNotesSource } from "./compaction-notes.js";
 import type { UsageLimitStops } from "./usage-limit-resend.js";
 import type { WorkflowResultReader } from "../workflows/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -93,6 +94,8 @@ export type ProviderDependencies = HttpBridgeProviderDependencies &
     bridgeEnvironmentId?: string;
     /** Resolve the bridge before a new workflow turn; local startup preserves busy bridges. */
     refreshConnection?: () => Promise<BridgeConnection>;
+    /** Project notes kept ready for the compactions of the sessions it prompts. */
+    compactionNotes?: CompactionNotesSource;
     /** Platform-specific dependencies are derived from this; explicit ones win. */
     environment?: NativeAgentProviderEnvironment;
     /** Automatic account switching, which turns a workflow's weekly-limit stop into a resend. */
@@ -276,6 +279,7 @@ export function createNativeAgentProvider(
           undefined,
           claudeDefaultModel && (() => claudeDefaultModel(environmentId)),
         );
+  if (dependencies.compactionNotes) followProjectNotes(provider, dependencies.compactionNotes);
   const platform = connection.agent;
   const tracksTurns =
     isAgentAccountPlatform(platform) &&

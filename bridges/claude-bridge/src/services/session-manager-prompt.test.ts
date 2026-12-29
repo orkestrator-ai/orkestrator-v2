@@ -5091,7 +5091,7 @@ describe("sendPrompt", () => {
         }),
       );
       expect(call.options.hooks).toMatchObject({
-        PreCompact: [{ hooks: [expect.any(Function)] }],
+        PreCompact: [{ hooks: [expect.any(Function), expect.any(Function)] }],
         PostCompact: [{ hooks: [expect.any(Function)] }],
       });
       // A system subtype with no branch is a diagnostic, not transcript

@@ -44,6 +44,7 @@ import {
 import { streamSSE } from "hono/streaming";
 import { registerMcpReloadRoute } from "./mcp-reload-route.js";
 import { registerSessionCloseRoute } from "./session-close-route.js";
+import { registerCompactionNotesRoute } from "./compaction-notes.js";
 import {
   registerSessionActivityBatchRoute,
   sessionActivityAnswer,
@@ -1665,6 +1666,7 @@ app.get("/session/:id/mcp", async (c) => {
 
 registerMcpReloadRoute(app, appServerRuntime);
 registerSessionCloseRoute(app, appServerRuntime);
+registerCompactionNotesRoute(app);
 
 app.post("/session/:id/mcp/:name/:action", async (c) => {
   const action = c.req.param("action");

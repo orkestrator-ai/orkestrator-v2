@@ -12,6 +12,7 @@ import {
   agentSystemInstructions,
   gitHubRepositoryInstruction,
 } from "@orkestrator/protocol/agent-system-instructions";
+import { noteSummarizeRun } from "./compaction-notes.js";
 import type { GitHubRepositoryRef } from "@orkestrator/protocol/github-repository";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { boundedWaitOrThrow } from "@orkestrator/protocol/node/bounded-wait";
@@ -337,6 +338,7 @@ export async function dispatchCompaction(
     throw error;
   });
   diagnostics?.sent(run.id);
+  noteSummarizeRun(run);
   applyInteractionUpdate(state, { type: "summary-started" });
   return followStartedRun(
     state,

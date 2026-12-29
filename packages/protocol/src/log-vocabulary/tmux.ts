@@ -10,6 +10,10 @@ export const TMUX_LOG_AREAS = defineLogAreas({
       "poll.drain-pending-failed": "Delivering pending hook events failed; the next tick retries.",
       "poll.drain-timeouts-failed": "Delivering hook timeouts failed; the next tick retries.",
       "poll.tail-failed": "Reading new transcript lines failed; the next tick retries.",
+      "project-notes.stage-failed":
+        "The notes a Claude tab gets after a compaction could not be written; its next prompt carries them.",
+      "project-notes.state-failed":
+        "What a Claude tab holds of the project notes could not be read or written; it may get them once more.",
       "cleanup.session-stop-failed":
         "A tmux session could not be stopped while cleaning up an environment.",
       "cleanup.skipped":

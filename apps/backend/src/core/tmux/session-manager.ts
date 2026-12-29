@@ -17,9 +17,11 @@ import { CLAUDE_PINNED_RUNTIME_ENV } from "@orkestrator/protocol/terminal-agent-
 import * as shared from "./shared.js";
 import { claudeCliReasoningSelection } from "@orkestrator/protocol/claude-model-catalog";
 import { readClaudeDefaultModel } from "../claude-default-model.js";
-import { withPastedNotes } from "../terminal-project-notes.js";
+import { storedCompactionNotes } from "../native-agent/index.js";
+import { withNotesFrame, type NotesStorage } from "../terminal-project-notes.js";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
 import * as hooks from "./hooks.js";
+import { TmuxProjectNotes } from "./project-notes.js";
 import { stopFailureCause } from "./stop-failure.js";
 import {
   AsyncMutex,
@@ -154,6 +156,9 @@ export type TmuxSessionTimingOptions = {
 
 const log = createLogger("tmux");
 
+/** Claude's commands that start an empty conversation in the same pane. */
+const CLEARING_COMMAND = /^\/(?:clear|new|reset)(?:\s|$)/;
+
 /** Upper bound on stop() waiting for input already in flight. */
 const INPUT_DRAIN_TIMEOUT_MS = 10_000;
 
@@ -167,8 +172,8 @@ export class TmuxSession {
   readonly workspace: string;
   readonly resumed: boolean;
   private firstPromptClaimed: boolean;
-  /** This conversation's first prompt, which carries the project's notes, is still to come. */
-  private projectNotesDue: boolean;
+  /** What this conversation holds of the project's notes. */
+  private readonly projectNotes: TmuxProjectNotes;
   private readonly tmuxCommand = "tmux";
   private readonly claudeCommand: string;
   private readonly startedAtUnix: number;
@@ -266,7 +271,6 @@ export class TmuxSession {
     // A resumed provider session already has authoritative conversation state,
     // even if its transcript has not been discovered by this backend yet.
     this.firstPromptClaimed = this.resumed;
-    this.projectNotesDue = !this.resumed;
     this.sessionId = resumeSessionId ?? randomUUID();
     this.transcript = new TmuxTranscriptReader(backend, this.sessionId);
     this.tmuxSession = tmuxSessionName(environmentId, tabId);
@@ -278,6 +282,11 @@ export class TmuxSession {
       this.workspace,
     );
     this.sessionHookPaths = sessionHookPaths(this.workspaceHookPaths, this.sessionId);
+    this.projectNotes = new TmuxProjectNotes(
+      backend,
+      this.sessionHookPaths.sessionDir,
+      environmentId,
+    );
     this.claudeCommand = claudeCommand ?? "claude";
     this.startedAtUnix = Math.max(0, Math.floor(Date.now() / 1000) - 5);
   }
@@ -322,22 +331,30 @@ export class TmuxSession {
   }
 
   /**
-   * `submit` for a prompt that may open the conversation: the first one
-   * carries the project's notes. A slash command parses its whole text, so it
-   * goes as it is and the next prompt carries them.
+   * `submit` for a prompt: it carries the project's notes when this
+   * conversation does not hold the current ones. A slash command parses its
+   * whole text, so it goes as it is and the next prompt carries them.
    */
   async submitWithProjectNotes(
-    storage: Parameters<typeof withPastedNotes>[0],
+    storage: NotesStorage,
     text: string,
     stillEligible?: () => boolean,
   ): Promise<void> {
     // One lock over the question, the read and the send: a prompt sent
     // meanwhile waits its turn and finds the notes delivered.
     await this.inputMutex.runExclusive(async () => {
-      const carries = this.projectNotesDue && !!text.trim() && !text.trimStart().startsWith("/");
-      const prompt = carries ? await withPastedNotes(storage, this.environmentId, text) : text;
-      await this.submitTurnUnlocked(prompt, stillEligible);
-      if (carries) this.projectNotesDue = false;
+      const prompt = text.trim();
+      if (!prompt || prompt.startsWith("/")) {
+        await this.submitTurnUnlocked(text, stillEligible);
+        if (CLEARING_COMMAND.test(prompt)) await this.projectNotes.cleared();
+        return;
+      }
+      const notes = await this.projectNotes.plan(storage);
+      await this.submitTurnUnlocked(
+        notes.section ? withNotesFrame(text, notes.section) : text,
+        stillEligible,
+      );
+      await notes.sent();
     });
   }
 
@@ -443,8 +460,6 @@ export class TmuxSession {
 
     const alive = await this.tmuxAlive();
     const launchedNew = !alive;
-    // Claude is already running here, so its first prompt may be long past.
-    if (!launchedNew) this.projectNotesDue = false;
     const preserveResumedFastMode = this.resumed && fastMode === undefined;
     const requestedFastMode = fastMode ?? false;
     const launchFastMode = requestedFastMode && helpText.includes("--settings");
@@ -582,6 +597,8 @@ export class TmuxSession {
     }
 
     this.spawnPollLoop(context);
+    // Claude kept running without this backend: the notes may have changed.
+    if (!launchedNew) void this.projectNotes.stage(context.storage);
     context.emit(claudeTmuxEvent, {
       kind: "started",
       tab_id: this.tabId,
@@ -682,7 +699,7 @@ export class TmuxSession {
   private async sendInitialPromptWhenReady(
     prompt: string,
     launchedNew: boolean,
-    storage: Parameters<typeof withPastedNotes>[0],
+    storage: NotesStorage,
   ): Promise<void> {
     if (launchedNew) await this.sleep(800);
     await this.waitForTuiInputReady();
@@ -817,6 +834,10 @@ export class TmuxSession {
     // Widened: runTick sets it, which narrowing at the loop cannot see.
     let lifecycleRing = "unarmed" as "unarmed" | "armed" | "refused";
     let knownHookFiles = new Set<string>();
+    // A running turn may be compacted at any time, so its hooks are kept the
+    // newest notes. The turn itself is left alone.
+    const stageNotes = () => void this.projectNotes.stage(context.storage);
+    const stopFollowingNotes = storedCompactionNotes(context.storage)?.onChange(stageNotes);
     /** Rings counted when a safety read found a hook file no ring had announced. */
     let unannouncedAtRings: number | undefined;
 
@@ -1081,6 +1102,7 @@ export class TmuxSession {
         this.wakeLoop = undefined;
         this.livenessWatched = false;
         doorbell?.release();
+        stopFollowingNotes?.();
       }
     })();
   }
@@ -1668,6 +1690,7 @@ export class TmuxSession {
       const mode = await this.capturePanePermissionMode();
       if (mode === "plan") await this.switchPlanModeUnlocked(false, context);
       else if (mode !== "bypassPermissions") throw new Error("Cannot confirm Claude mode");
+      const notes = await this.projectNotes.plan(context.storage);
       await check();
       if ((await this.capturePanePermissionMode()) !== "bypassPermissions")
         throw new Error("Claude mode changed");
@@ -1681,8 +1704,9 @@ export class TmuxSession {
         context.runtime.tmux.sessions.get(this.environmentId, this.tabId) !== this
       )
         throw new Error("The review changed");
-      await this.submitUnlocked(prompt);
+      await this.submitUnlocked(notes.section ? withNotesFrame(prompt, notes.section) : prompt);
       this.setBusyState(true);
+      await notes.sent();
     });
   }
 

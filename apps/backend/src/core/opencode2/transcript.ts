@@ -48,6 +48,7 @@ import {
   openCode2BackgroundSubagentLaunch,
   openCode2ToolPart,
 } from "./transcript-tools.js";
+import { openCode2NotesRevision } from "./compaction-notes.js";
 import type { OpenCode2Message } from "./types.js";
 
 const UNKNOWN_CREATED_AT = "1970-01-01T00:00:00.000Z";
@@ -626,6 +627,8 @@ export function normalizeOpenCode2Group(
       }
       return [];
     case "synthetic": {
+      // Orkestrator's own text for the model (`compaction-notes.ts`).
+      if (openCode2NotesRevision(row.metadata) !== undefined) return [];
       const report = openCode2SubagentReport(row);
       if (report) return [subagentReportRow(id, createdAt, report)];
       const description = nonEmptyString(row.description);

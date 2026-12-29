@@ -42,12 +42,12 @@ agents may not.
 | Stored state: any backend store, record shape or migration (`core/storage/`) | [storage.md](docs/architecture/storage.md#storage-rules) |
 | Backend commands (`commands/registry*.ts`, `packages/protocol/src/contract/**`): adding, converting or changing a command or domain | [version-compatibility.md](docs/architecture/version-compatibility.md#domain-contracts) |
 | How projects or environments are listed or displayed (`components/sidebar/`, `EnvironmentItem*`, `components/federation/`, `lib/federation/aggregate.ts`, `node-summaries.ts`) | [federation.md](docs/architecture/federation.md#one-presentation-for-both-paths) |
+| File transfers (`core/file-transfers/`, `nodes/node-transfers.ts`) | [file-transfers.md](docs/architecture/file-transfers.md) |
 | Another node's workspace in the window, node scopes, their tiers, budgets and snapshots (`lib/node-scope/`, `InTreeWorkspace`, `RemoteWorkspaceRegion`, `lib/federation/in-tree-scopes.ts`) | [federation.md](docs/architecture/federation.md#node-scopes-one-scope-per-node-in-the-windows-tree); store recipe in [node-scopes.md](docs/development/node-scopes.md) |
 | Settings fields, sections or their search (`components/settings/`, `lib/settings-catalog/`) | [settings-search.md](docs/architecture/settings-search.md) |
 | Rich interactions (`rich-interactions/`, `components/chat/interactions/`, `rich_interaction_*` commands, the interaction agent tools, frame `result-candidate`) | [rich-interactions.md](docs/architecture/rich-interactions.md) |
 | The renderer's Content Security Policy, the preload sandbox, renderer permissions | [renderer-security.md](docs/architecture/renderer-security.md) |
 | Logging, `createLogger`, log areas and events, the Electron relay, live logging settings | [logging.md](docs/architecture/logging.md) |
-| File transfers (`core/file-transfers/`, `nodes/node-transfers.ts`) | [file-transfers.md](docs/architecture/file-transfers.md) |
 | Unread marks: what an environment's failure or finish mark holds and what clears it (`storage/unread-work.ts`, `completionOutcome`) | [unread-attention.md](docs/architecture/unread-attention.md) |
 | The `/goal` loop (`native-agent/goal*`, `report_goal`) | [goals.md](docs/architecture/goals.md) |
 | The record a finished build or Multi Review leaves (`core/work-history/`, `storage/work-history.ts`, `list_recent_work`) | [work-history.md](docs/architecture/work-history.md) |

@@ -48,6 +48,36 @@ describe("interruption row", () => {
     expect(screen.queryByText("provider specific words") === null).toBe(true);
   });
 
+  // Pi and Cursor write the row this way: the same words in `content` and in
+  // its only part, on an assistant row.
+  test("a stopped turn's own row says so once", () => {
+    const content = "Interrupted by user";
+    const row: MessageRow = {
+      id: "stop",
+      role: "assistant",
+      content,
+      createdAt: "2026-12-29T10:00:00.000Z",
+      parts: [{ type: "status", severity: "info", content, interruption: { source: "user" } }],
+    };
+    const { container } = renderInAppCommandScope(<NativeMessage message={row} />);
+    expect(screen.getAllByText(content)).toHaveLength(1);
+    expect(container.querySelector("[data-interruption-source='user']")).toBeTruthy();
+    expect(container.querySelector("[data-provider-failure]") === null).toBe(true);
+  });
+
+  test("content a row's status line does not say is still shown", () => {
+    const row: MessageRow = {
+      id: "partial",
+      role: "assistant",
+      content: "Half an answer",
+      createdAt: "2026-12-29T10:00:00.000Z",
+      parts: [{ type: "status", content: "Interrupted by user", interruption: { source: "user" } }],
+    };
+    renderInAppCommandScope(<NativeMessage message={row} />);
+    expect(screen.getByText("Half an answer")).toBeTruthy();
+    expect(screen.getAllByText("Interrupted by user")).toHaveLength(1);
+  });
+
   test("a status row without the field reads as before", () => {
     render(<StatusPart part={{ type: "status", content: "Interrupted by user" }} />);
     expect(screen.getByText("Interrupted by user")).toBeTruthy();

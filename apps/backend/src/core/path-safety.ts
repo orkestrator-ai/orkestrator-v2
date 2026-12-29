@@ -8,6 +8,7 @@ import { dlopen, FFIType, ptr, read, type Pointer } from "bun:ffi";
 import { FILE_WRITE_CONFLICT_MESSAGE } from "@orkestrator/protocol/file-write-precondition";
 import { CommandFailedError, runCommandBuffer } from "./command-capture.js";
 import { APP_SLUG } from "./constants.js";
+import { hasMacosMountWithin, macosMountPoints } from "./macos-mounts.js";
 import { assertNoNestedRepositories } from "./workspace-removal-preflight.js";
 
 export const MAX_BINARY_FILE_BYTES = 10 * 1024 * 1024;
@@ -757,18 +758,36 @@ const REMOVE_ERROR_CODES = [
 const REMOVE_ERROR_EXIT_BASE = 90;
 /** The removal helper found another folder where a checked one had been. */
 const REMOVE_REPLACED_EXIT = 73;
+/**
+ * How often one removal goes back into folders that were not empty when it came to
+ * remove them, over the whole tree. A total, not a count per folder, so that a
+ * process that keeps adding folders cannot extend it. One writer that never pauses
+ * took up to 256.
+ */
+const REMOVE_RELISTS = 500;
+/**
+ * How long one folder is gone back into. Writers that add files faster than they
+ * are removed make every listing longer, so a count alone would take very long.
+ */
+const REMOVE_RELIST_MS = 5_000;
+/**
+ * How long after the first folder that was not empty any folder is still gone back
+ * into. Without it, a writer that moves from folder to folder gets the time of one
+ * folder in each.
+ */
+const REMOVE_RELIST_TOTAL_MS = 15_000;
 
 /**
- * Whether a mount list in Linux's `mountinfo` format has one at or below `folder`.
- * Self-contained, because the removal helper embeds its source.
+ * Whether a mount list in Linux's `mountinfo` format has one at or below `folder`,
+ * or only at it. Self-contained, because the removal helper embeds its source.
  */
-export function listsMountWithin(mountinfo: string, folder: string): boolean {
+export function listsMountWithin(mountinfo: string, folder: string, below = true): boolean {
   // Spaces and the like are written as an octal code.
   return mountinfo.split("\n").some((line) => {
     const point = (line.split(" ")[4] ?? "").replace(/\\([0-7]{3})/g, (_, octal: string) =>
       String.fromCharCode(Number.parseInt(octal, 8)),
     );
-    return point === folder || point.startsWith(`${folder}/`);
+    return point === folder || (below && point.startsWith(`${folder}/`));
   });
 }
 
@@ -792,13 +811,17 @@ export function listsMountWithin(mountinfo: string, folder: string): boolean {
  * removal would empty it before failing on the mount point. Linux names every
  * mount, a bind mount on the same device included, so there the helper refuses
  * before each pass, and the walk compares each folder's mount. The walk also
- * refuses a folder on another device, on every platform.
+ * refuses a folder on another device, on every platform. A target that lies in a
+ * mount itself, because something is mounted on the way to it, is refused as well.
  *
  * On Linux the first removal is Bun's recursive one, which names its cause. On
  * macOS that one would empty a mount, and often answers ENOTEMPTY for an entry it
  * was denied. The walk stops at the first entry the system refuses, with the
  * system's reason (a mode, an access list, an immutable flag), and ENOTEMPTY then
- * means only that a folder it had emptied was no longer empty.
+ * means only that a folder it had emptied was no longer empty. It then enters that
+ * folder again, with every check of a first visit, because a running process may
+ * still be adding files. `REMOVE_RELISTS`, `REMOVE_RELIST_MS` and
+ * `REMOVE_RELIST_TOTAL_MS` end that.
  *
  * `process.chdir` fails with ERANGE once the whole path passes the system's
  * limit, because Bun reads it back. The system call has no such limit, so the walk
@@ -891,7 +914,7 @@ const walk = (top, expected, visit) => {
     if (open.length === 0) return;
     if (!same(above(open.length - 1), open[0].found) || !same(above(open.length), parent)) replaced();
   };
-  const enter = ({ name, folder }) => {
+  const enter = ({ name, folder, since }) => {
     assertInside();
     if (!folder) return visit.other(name);
     const found = find(name);
@@ -902,7 +925,7 @@ const walk = (top, expected, visit) => {
     changeFolder(name);
     if (!same(fs.statSync("."), found)) replaced();
     const entries = [];
-    open.push({ name, found, entries });
+    open.push({ name, found, entries, since });
     if (mountHere() !== mount) throw mounted();
     assertInside();
     for (const child of fs.readdirSync(".", "buffer")) {
@@ -923,7 +946,9 @@ const walk = (top, expected, visit) => {
       if (entry) { enter(entry); continue; }
       const left = leave();
       assertInside();
-      visit.after(left);
+      // Not empty since then: entered again, as if for the first time.
+      const since = visit.after(left);
+      if (since !== undefined) enter({ name: left.name, folder: left.found, since });
     }
   } catch (error) {
     // What was just checked is gone, or is of another kind.
@@ -946,6 +971,8 @@ const restoreOwnerAccess = (top, expected) => {
   });
   return seen;
 };
+let relists = ${REMOVE_RELISTS};
+let firstRelist;
 // Neither call follows a link, and rmdir takes only a folder that is empty.
 const removeEach = (top, expected, seen) => walk(top, expected, {
   before: (name, found) => {
@@ -954,24 +981,36 @@ const removeEach = (top, expected, seen) => walk(top, expected, {
   other: (name) => {
     try { fs.unlinkSync(name); } catch (error) { if (error.code !== "ENOENT") throw error; }
   },
-  after: ({ name, found }) => {
+  after: ({ name, found, since }) => {
     const now = find(name);
     if (!now || !sameFolder(now, found)) replaced();
-    fs.rmdirSync(name);
+    try { fs.rmdirSync(name); } catch (error) {
+      if (error.code !== "ENOTEMPTY" || relists === 0) throw error;
+      const time = performance.now();
+      since ??= time;
+      firstRelist ??= time;
+      if (time - since >= ${REMOVE_RELIST_MS} || time - firstRelist >= ${REMOVE_RELIST_TOTAL_MS}) throw error;
+      relists -= 1;
+      return since;
+    }
   },
 });
 try {
   const root = fs.statSync(".");
   if (String(root.dev) !== expectedDev || String(root.ino) !== expectedIno) replaced();
   const segments = relativePath.split("/"), target = segments.pop();
+  const rootMount = mountHere();
+  let crossed = false;
   for (const segment of segments) {
     const stat = find(segment);
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) process.exit(0);
     process.chdir(segment);
     if (!same(fs.statSync("."), stat)) replaced();
+    if (onLinux() ? mountHere() !== rootMount : stat.dev !== root.dev) crossed = true;
   }
   const final = find(target);
   if (!final || final.isSymbolicLink() || !final.isDirectory()) process.exit(0);
+  if (crossed) throw mounted();
   if (childDev && (String(final.dev) !== childDev || String(final.ino) !== childIno)) replaced();
   if (childBirthtimeMs && String(final.birthtimeMs) !== childBirthtimeMs) replaced();
   const removeFirst = () => {
@@ -997,23 +1036,61 @@ try {
 `;
 
 /**
- * Whether something is mounted at `folder`, or on Linux anywhere below it, so what
- * is there may not be the folder's own. True when that cannot be told. `folder`
- * is a canonical path; one that does not exist holds no mount.
+ * Whether something is mounted at `folder` or anywhere below it, so what is there
+ * may not be the folder's own. True when that cannot be told. `folder` is a
+ * canonical path; one that does not exist holds no mount.
  */
 export async function holdsMount(folder: string): Promise<boolean> {
+  let ownDevice: boolean;
   try {
     const [own, above] = await Promise.all([fs.lstat(folder), fs.lstat(path.dirname(folder))]);
-    if (own.dev !== above.dev) return true;
+    ownDevice = own.dev !== above.dev;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
-  // Only Linux can mount a folder of the same device; its list names every mount.
-  if (process.platform !== "linux") return false;
   try {
-    return listsMountWithin(await fs.readFile("/proc/self/mountinfo", "utf8"), folder);
+    // Linux's list names every mount. A device of its own is not one there: a Btrfs
+    // subvolume has one and is part of the tree.
+    if (process.platform === "linux") {
+      return listsMountWithin(await fs.readFile("/proc/self/mountinfo", "utf8"), folder);
+    }
+    if (ownDevice || process.platform !== "darwin") return ownDevice;
+    return hasMacosMountWithin(macosMountPoints(), folder);
   } catch {
     return true;
+  }
+}
+
+/**
+ * Whether something is mounted on the way from `root` down to `relativePath`, that
+ * path included, so what is there is on another volume than `root`. A mount at
+ * `root` itself does not count. What does not exist crosses nothing, and neither
+ * does a link: nothing is mounted at one. True when it cannot be told.
+ */
+export async function crossesMount(root: string, relativePath: string): Promise<boolean> {
+  // A device of its own is no mount on Linux; see `holdsMount`.
+  let mountinfo: string | null = null;
+  try {
+    if (process.platform === "linux") {
+      mountinfo = await fs.readFile("/proc/self/mountinfo", "utf8");
+    }
+  } catch {
+    return true;
+  }
+  try {
+    let folder = await fs.realpath(root);
+    const { dev } = await fs.lstat(folder);
+    for (const segment of relativePath.split("/")) {
+      folder = path.join(folder, segment);
+      const found = await fs.lstat(folder);
+      if (found.isSymbolicLink()) return false;
+      if (mountinfo === null ? found.dev !== dev : listsMountWithin(mountinfo, folder, false)) {
+        return true;
+      }
+    }
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
 }
 

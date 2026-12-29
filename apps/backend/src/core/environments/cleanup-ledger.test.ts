@@ -125,6 +125,18 @@ describe("environment cleanup ledger", () => {
     });
   });
 
+  test("a retried deletion keeps every graph run an earlier attempt still owed", async () => {
+    const { ledger } = await ledgerInTempDir();
+    await ledger.record(entry({ graphRuns: ["run-1"], pending: ["graph-runs"] }));
+    await ledger.record(entry({ graphRuns: ["run-2", "run-1"], pending: ["graph-runs"] }));
+    expect((await ledger.get("e1"))?.graphRuns).toEqual(["run-2", "run-1"]);
+    await ledger.record(entry({ pending: ["worktree"] }));
+    expect(await ledger.get("e1")).toMatchObject({
+      graphRuns: ["run-2", "run-1"],
+      pending: ["worktree", "graph-runs"],
+    });
+  });
+
   test("tolerates an unreadable ledger instead of blocking new records", async () => {
     const { ledger, dataDir } = await ledgerInTempDir();
     seedUnreadableStore(dataDir, LEDGER, "{ torn");

@@ -13,6 +13,8 @@ import {
 import { changeEvidencePositionField } from "@orkestrator/protocol/node/change-tracking/evidence-spool";
 import { claudeChangeEvidence } from "../services/change-evidence.js";
 import { eventEmitter } from "../services/event-emitter.js";
+import { sessions } from "../services/session-manager-core.js";
+import { turnOutcomeRecorded } from "../services/session-manager-turn-interruption.js";
 import { readTranscriptVersion } from "../services/transcript-revision.js";
 import {
   contextGenerationToken,
@@ -42,6 +44,8 @@ export async function readSessionActivityObservation(sessionId: string): Promise
   changeEvidence?: { epoch: string; cursor: number; gap?: true };
   contextGeneration?: string;
 }> {
+  // `turnFailed` and the idle edge must not outrun their durable record.
+  await turnOutcomeRecorded(sessions.get(sessionId));
   const activity = await getSessionActivity(sessionId);
   const resident = peekSession(sessionId);
   const completionPending = resident ? sessionCompletionPending(resident) : undefined;

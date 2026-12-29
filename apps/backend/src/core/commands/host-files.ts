@@ -38,6 +38,12 @@ export type HostDirectoryListing = {
   entries: HostDirectoryEntry[];
   /** True when the directory held more than MAX_HOST_DIRECTORY_ENTRIES visible entries. */
   truncated: boolean;
+  /**
+   * Whether a clone could go straight into `path`, by the rules of
+   * `inspectProjectPath` (`projects.ts`): a directory, not a link to one, with
+   * no entry at all. Hidden entries and broken links count, listed or not.
+   */
+  emptyDirectory: boolean;
 };
 
 function expandHome(requested: string): string {
@@ -157,6 +163,12 @@ export async function listHostDirectory(
         a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
     );
 
+  const emptyDirectory =
+    dirents.length === 0 &&
+    (await fs.lstat(directory).then(
+      (stats) => stats.isDirectory(),
+      () => false,
+    ));
   const parent = path.dirname(directory);
   return {
     path: directory,
@@ -166,6 +178,7 @@ export async function listHostDirectory(
     roots: await listHostDirectoryRoots(),
     entries: entries.slice(0, MAX_HOST_DIRECTORY_ENTRIES),
     truncated: entries.length > MAX_HOST_DIRECTORY_ENTRIES,
+    emptyDirectory,
   };
 }
 

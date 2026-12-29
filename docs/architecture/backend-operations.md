@@ -287,6 +287,14 @@ of their text, and the prompt goes out as it was written.
   them again.
 - A shell launch reads them once more just before its line is typed. If that
   fails too, the prompt does not name the file, and the file is left as it is.
+  A startup launch that is tried again is the same launch whether or not its line
+  names the file, so notes that come, go or become readable in between do not
+  stop the retry. A line that only the reference makes longer than a launch may
+  be goes out without it.
+- A session whose notes are kept ready for a compaction keeps the text it was
+  handed. This read logs the same warning, the only one for a Multi Review,
+  whose prompts carry no notes. A provider that did not take the text is
+  `project-notes.hand-over-failed` instead.
 - No agent is told that the notes were removed. Damaged notes read as none on
   the Notes page, but as a failure here (`unreadable: "throw"`).
 

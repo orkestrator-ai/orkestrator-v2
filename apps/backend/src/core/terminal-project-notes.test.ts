@@ -9,6 +9,7 @@ import type { CommandContext } from "./commands/index.js";
 import { EnvironmentMutationFence } from "./environments/index.js";
 import { runCommand } from "./shell.js";
 import { StorageService } from "./storage/service.js";
+import { seedStore } from "./storage/test-support.js";
 import {
   PROJECT_NOTES_FILE,
   stageShellLaunchNotes,
@@ -59,6 +60,12 @@ function breakNotes() {
   const read = spyOn(storage.kanban, "getProjectNotes");
   read.mockRejectedValue(new Error("disk I/O error"));
   return () => read.mockRestore();
+}
+
+/** Replaces the stored notes of project-1 from outside; without a text they are damaged. */
+function storeNotes(notes: { content?: string; revision: number }) {
+  const row = { projectId: "project-1", updatedAt: new Date(0).toISOString(), ...notes };
+  seedStore(path.join(dataDir, "data"), "project-notes.json", [row]);
 }
 
 describe("an agent a shell command starts", () => {
@@ -300,6 +307,20 @@ describe("a tmux tab", () => {
     expect(await next("Still")).toBe("Still");
     storage.kanban.commitNotes("project-1", "Use spaces", 1);
     expect(await next("Changed")).toContain("| Use spaces");
+  });
+
+  test("is not told that damaged notes were removed, and gets them once they are repaired", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, sent } = session();
+    await instance.submitWithProjectNotes(storage, "Hello");
+    expect(sent()[0]).toContain("| Use tabs");
+    storeNotes({ revision: 2 });
+    await instance.submitWithProjectNotes(storage, "Again");
+    expect(sent()[1]).toBe("Again");
+    storeNotes({ content: "Use spaces", revision: 3 });
+    await instance.submitWithProjectNotes(storage, "More");
+    expect(sent()[2]).toContain("| Use spaces");
+    expect(stripSystemInstructions(sent()[2]!)).toBe("More");
   });
 
   test("a resumed conversation gets them once, and a restarted backend knows it did", async () => {

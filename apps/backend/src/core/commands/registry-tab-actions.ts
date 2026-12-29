@@ -21,7 +21,7 @@ import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js"
 import { forkDestination, tabOperation, type Advance } from "../public-api/index.js";
 import type { PublicOperationRecord } from "../public-api/index.js";
 import { reviewedSource, sendReviewedPrompt } from "../reviewed-prompt.js";
-import { withShellLaunchNotes } from "../terminal-project-notes.js";
+import { withoutNotesReference, withShellLaunchNotes } from "../terminal-project-notes.js";
 import type { CommandContext, CommandRegistrar, RegistryDependencies } from "./index.js";
 import { launchTerminalJob } from "./terminal-job-launch.js";
 
@@ -189,9 +189,11 @@ export function registerTabActions(register: CommandRegistrar, dependencies: Reg
                   (await command.storage.getEnvironment(environmentId))?.interactionMode,
                 ),
               });
+      // `launchTerminalJob` leaves out project notes that make the line too long.
+      const own = data && tabType !== "plain" ? withoutNotesReference(data) : data;
       if (
         !(tabType === "claude-tmux" ? initialPrompt : data)?.trim() ||
-        (data ?? initialPrompt)!.length >= 500000
+        (own ?? initialPrompt)!.length >= 500000
       )
         throw new Error("Invalid launch");
       await advance("waiting-ready");

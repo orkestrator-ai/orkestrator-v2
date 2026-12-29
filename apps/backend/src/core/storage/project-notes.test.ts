@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import path from "node:path";
 import { PROJECT_NOTES_LIMITS } from "@orkestrator/protocol/project-notes";
 import { projectNotesDigest } from "./project-notes.js";
-import { withTemporaryStorage } from "./test-support.js";
+import { seedStore, withTemporaryStorage } from "./test-support.js";
 
 const remote = (content: string, revision = 1) => ({
   nodeId: "bk_leaf",
@@ -30,6 +30,16 @@ describe("damaged project notes", () => {
       });
     },
   );
+
+  test("a store whose value does not fit its layout does not pass for a project without notes", async () => {
+    await withTemporaryStorage(async ({ kanban }, dataDir) => {
+      seedStore(dataDir, "project-notes.json", { notes: [{ projectId: "p1", content: "one" }] });
+      expect((await kanban.getProjectNotes("p1")).content).toBe("");
+      await expect(kanban.getProjectNotes("p1", { unreadable: "throw" })).rejects.toThrow(
+        "unreadable",
+      );
+    });
+  });
 
   test("a project without notes is not damaged", async () => {
     await withTemporaryStorage(async ({ kanban }) => {

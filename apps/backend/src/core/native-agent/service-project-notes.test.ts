@@ -18,6 +18,7 @@ import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protoco
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import { createProject, StorageService } from "../storage/service.js";
+import { seedStore } from "../storage/test-support.js";
 import { NOTES_REFRESH_TURNS, planProjectNotes } from "./project-notes-delivery.js";
 import type { NativeAgentRuntimeProvider } from "./provider.js";
 import { NativeAgentService, nativeAgentSessionStorageKey } from "./service.js";
@@ -162,6 +163,11 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
       read.mockRejectedValue(new Error("disk I/O error"));
       return () => read.mockRestore();
     },
+    /** Replaces the stored notes from outside; without a text they are damaged. */
+    storeNotes: (notes: { content?: string; revision: number }) =>
+      seedStore(dataDir, "project-notes.json", [
+        { projectId: project.id, updatedAt: now, ...notes },
+      ]),
     sent,
     followed,
     coordinator: (text: string, id = "main") => send(coordinatorIdentity(id), text),
@@ -245,6 +251,21 @@ describe("notes that cannot be read", () => {
       save("Run the tests.");
       expect(await send("Five")).toContain("| Run the tests.");
       expect(sent).toHaveLength(5);
+    },
+  );
+
+  test.each(["coordinator", "worker"] as const)(
+    "because they are damaged do not count as removed for a %s that holds them",
+    async (kind) => {
+      const { save, storeNotes, [kind]: send } = await fixture({});
+      save("Run the linter.");
+      expect(await send("One")).toContain("| Run the linter.");
+      storeNotes({ revision: 2 });
+      const second = await send("Two");
+      expect(second).toContain("Two");
+      expect(second).not.toContain("roject notes");
+      storeNotes({ content: "Run the tests.", revision: 3 });
+      expect(await send("Three")).toContain("| Run the tests.");
     },
   );
 });

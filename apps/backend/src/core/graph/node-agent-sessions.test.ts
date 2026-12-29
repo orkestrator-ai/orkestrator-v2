@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { compile } from "@orkestrator/protocol/graphs/compile";
 import type { GraphRun, NodeActivation } from "@orkestrator/protocol/graphs/run";
 import type { GraphTemplateV1 } from "@orkestrator/protocol/graphs/template";
@@ -285,6 +285,32 @@ describe("built-in prompts", () => {
     const prompt = world.provider.turns()[0]!.prompt;
     expect(prompt).toContain("system step");
     expect(prompt).not.toMatch(/\bgh pr (create|edit)\b(?![^.]*not)/);
+  });
+
+  test("build carries the project notes, and is sent without them when they cannot be read", async () => {
+    world = await graphAgentWorld({ script: submittingScript() });
+    world.start();
+    const template = agentTestTemplate({
+      promptBuiltIn: "build",
+      profile: "builder",
+      ticketRender: "markdown",
+    });
+    const inputs = { ticket: TEST_TICKET, target: TEST_WORKSPACE };
+    const prompt = () => world!.provider.turns().at(-1)!.prompt;
+    const readable = await world.launch(template, inputs);
+    world.storage.kanban.commitNotes(readable.projectId, "Use tabs", 0);
+    await world.drive(readable.id);
+    expect(prompt()).toContain("| Use tabs");
+    const read = spyOn(world.storage.kanban, "getProjectNotes");
+    read.mockRejectedValue(new Error("disk I/O error"));
+    try {
+      await world.drive((await world.launch(template, inputs)).id);
+    } finally {
+      read.mockRestore();
+    }
+    expect(world.provider.turns()).toHaveLength(2);
+    expect(prompt()).toContain(TEST_TICKET.title);
+    expect(prompt()).not.toContain("Use tabs");
   });
 });
 

@@ -12,6 +12,9 @@ import { asNonBlankString, asOptionalString, asString } from "./helpers.js";
 import type { RegistryDependencies } from "./registry-types.js";
 import { createGitEnvironmentCommandRunner, writeEnvironmentReviewArtifact } from "./review.js";
 
+/** The longest line one launch types, its newline included. */
+const MAX_LAUNCH_CHARS = 500_000;
+
 /** Another launch, or the user, already owns the live process on this tab. */
 export class TerminalLaunchConflictError extends Error {
   constructor() {
@@ -59,15 +62,20 @@ export async function launchTerminalJob(
   // an existing launched tab a new shell once the backend that owned its old
   // one has restarted: the renderer must not create a PTY for these tabs
   // itself, and running the original command again is not what was asked.
-  const data =
+  const requested =
     tabType === "claude-tmux" || args.data === undefined ? undefined : asString(args.data, "data");
-  if (data !== undefined && !data.trim()) throw new Error("data must not be blank");
-  if (tabType !== "claude-tmux" && data === undefined && !requestedTabId) {
+  // Without the project notes, which only a line for an agent can name.
+  const ownData =
+    requested === undefined || tabType === "plain" ? requested : withoutNotesReference(requested);
+  if (ownData !== undefined && !ownData.trim()) throw new Error("data must not be blank");
+  if (tabType !== "claude-tmux" && ownData === undefined && !requestedTabId) {
     throw new Error("data is required for a new terminal job");
   }
-  if (data !== undefined && data.length > 500_000) {
-    throw new Error("data must be at most 500000 characters");
+  if (ownData !== undefined && ownData.length > MAX_LAUNCH_CHARS) {
+    throw new Error(`data must be at most ${MAX_LAUNCH_CHARS} characters`);
   }
+  // The notes never cost the user a launch: a line they make too long does not name them.
+  const data = requested !== undefined && requested.length > MAX_LAUNCH_CHARS ? ownData : requested;
   const environment = await context.storage.getEnvironment(environmentId);
   if (!environment) throw new Error(`Environment not found: ${environmentId}`);
   if (environment.deletionRequestedAt || environment.lifecycleOperation === "deleting") {
@@ -255,7 +263,17 @@ export async function launchTerminalJob(
   const { namespace, installationId } = await op.read(requestId);
   let conflict = false;
   const receipt = await op.start(
-    { ...args, environmentId, tabId, requestId, installationId, namespace },
+    {
+      ...args,
+      // The caller builds the line again for a retry, and by then the notes may
+      // have come, gone or become readable. It is the same launch all the same.
+      ...(ownData === undefined ? {} : { data: ownData }),
+      environmentId,
+      tabId,
+      requestId,
+      installationId,
+      namespace,
+    },
     async (_, advance) => {
       try {
         // The record reaches "launching" only immediately before the effect,

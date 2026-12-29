@@ -18,6 +18,12 @@ export const COMMAND_FAILURE_REASONS = {
   "network-failed": "The command could not reach a remote host or lost the connection.",
   "disk-full": "The filesystem or quota had no room for what the command wrote.",
   "permission-denied": "The operating system refused access to a file or directory.",
+  "read-only-filesystem": "The filesystem is mounted read-only, so nothing on it can be changed.",
+  "path-in-use": "Another process, or a mount, still uses the file or directory.",
+  "path-replaced":
+    "Another folder took the place of the one that was checked, so it was left alone.",
+  "directory-not-empty": "Something was added to the directory while it was being removed.",
+  "io-error": "The disk or filesystem reported a read or write error.",
   "path-not-found": "A file or directory the command needed does not exist.",
   "port-in-use": "The port the command wanted to bind is already taken.",
   "invalid-usage": "The tool rejected its arguments, which usually means a bug in the caller.",

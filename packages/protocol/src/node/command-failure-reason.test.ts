@@ -50,6 +50,11 @@ const SAMPLES: Readonly<Record<CommandFailureReason, Sample>> = {
   ],
   "disk-full": [failure("write error: No space left on device")],
   "permission-denied": [failure("error: could not write config file: Permission denied")],
+  "read-only-filesystem": [failure("rm: cannot remove 'x': Read-only file system")],
+  "path-in-use": [failure("removal failed", { code: "EBUSY" })],
+  "path-replaced": [failure("removal failed", { code: "PATH_REPLACED" })],
+  "directory-not-empty": [failure("removal failed", { code: "ENOTEMPTY" })],
+  "io-error": [failure("removal failed", { code: "EIO" })],
   "path-not-found": [failure("fatal: cannot change to '/x': No such file or directory")],
   "port-in-use": [failure("Bind for 0.0.0.0:80 failed: port is already allocated"), docker],
   "invalid-usage": [failure("usage: git branch [<options>]", { exitCode: 129 }), git],
@@ -274,6 +279,22 @@ describe("classifyCommandFailure", () => {
     expect(classifyCommandFailure(failure("odd", { exitCode: 3, signal: null }))).toEqual({
       reason: "unclassified",
       exitCode: 3,
+      signal: null,
+    });
+  });
+
+  test.each([
+    ["EACCES", "permission-denied"],
+    ["EPERM", "permission-denied"],
+    ["EROFS", "read-only-filesystem"],
+    ["ETXTBSY", "path-in-use"],
+    ["ENOSPC", "disk-full"],
+    ["ENOENT", "path-not-found"],
+    ["PRIVATE_CODE", "unclassified"],
+  ] as const)("a bare %s code is classified", (code, reason) => {
+    expect(classifyCommandFailure(failure("removal failed", { code, exitCode: null }))).toEqual({
+      reason,
+      exitCode: null,
       signal: null,
     });
   });

@@ -29,6 +29,8 @@ import { parseContainerLifecycle } from "@orkestrator/protocol/container-lifecyc
 import { DOCKER_LABEL_ENVIRONMENT_ID, DOCKER_LABEL_OWNER } from "../constants.js";
 import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 
+const log = createLogger("environment");
+
 export type EnvironmentCleanupContext = Pick<
   CommandContext,
   "storage" | "strictDockerOwner" | "worktreeDir"
@@ -109,6 +111,8 @@ export function buildEnvironmentCleanupEntry(
   return {
     version: 1,
     environmentId: environment.id,
+    environmentName: environment.name,
+    projectId: environment.projectId,
     recordedAt: now.toISOString(),
     projectPath,
     worktreePath,
@@ -169,6 +173,15 @@ async function directoryExists(target: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+}
+
+/**
+ * The canonical form of an existing path. A real folder is named through its
+ * parent, because one its owner may not open cannot be resolved everywhere.
+ */
+async function canonicalExisting(target: string): Promise<string> {
+  if ((await lstat(target)).isSymbolicLink()) return realpath(target);
+  return path.join(await realpath(path.dirname(target)), path.basename(target));
 }
 
 async function cleanupContainer(
@@ -287,7 +300,7 @@ async function cleanupWorktree(
   if (!relative) throw new CleanupRefusedError("worktree is outside the workspaces root");
   if (await directoryExists(worktreePath)) {
     const canonicalRoot = await realpath(baseDir);
-    const canonicalWorktree = await realpath(worktreePath);
+    const canonicalWorktree = await canonicalExisting(worktreePath);
     if (!confinedRelativePath(canonicalRoot, canonicalWorktree)) {
       throw new CleanupRefusedError("worktree is outside the workspaces root");
     }
@@ -314,7 +327,13 @@ async function cleanupWorktree(
   if (projectPath && (await directoryExists(worktreePath))) {
     await run("git", ["-C", projectPath, "worktree", "remove", "--force", worktreePath], {
       timeoutMs: 120_000,
-    }).catch(() => undefined);
+    }).catch((error: unknown) => {
+      // Not the step's failure: whatever git left is removed below.
+      log.debug("cleanup.git-remove-failed", {
+        environmentId: entry.environmentId,
+        ...classifyCommandFailure(error, { tools: ["git"] }),
+      });
+    });
   }
   throwIfStopped(signal);
   if (await directoryExists(worktreePath)) {
@@ -519,8 +538,6 @@ async function cleanupStateDirectories(
   }
 }
 
-const log = createLogger("environment");
-
 /**
  * Runs one step and records the outcome in the ledger. Never throws: a failed
  * step stays pending for the reconciler, which is what makes it safe for
@@ -580,18 +597,21 @@ export async function runEnvironmentCleanupStep(
     } else await cleanupStateDirectories(entry, context);
   } catch (error) {
     const summary = redactCleanupError(error);
+    const failure = classifyCommandFailure(error, { tools: ["docker", "git"] });
     log.warn("cleanup.step-failed", {
       environmentId: entry.environmentId,
       step,
       summary,
-      ...classifyCommandFailure(error, { tools: ["docker", "git"] }),
+      ...failure,
       error: formatLogError(error, { message: false }),
     });
-    await ledger.fail(entry.environmentId, step, summary).catch(() => undefined);
+    await ledger.fail(entry.environmentId, step, summary, failure.reason).catch(() => undefined);
     return false;
   }
   if (signal?.aborted) {
-    await ledger.fail(entry.environmentId, step, "deletion deadline passed").catch(() => undefined);
+    await ledger
+      .fail(entry.environmentId, step, "deletion deadline passed", "timed-out")
+      .catch(() => undefined);
     return false;
   }
   await ledger.complete(entry.environmentId, step).catch((error: unknown) => {

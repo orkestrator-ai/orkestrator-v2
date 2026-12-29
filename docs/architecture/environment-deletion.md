@@ -21,6 +21,7 @@ Paths below are relative to `apps/backend/src/core/`.
 | `commands/servers.ts` | `deleteEnvironment` and `deleteEnvironmentTask` (the queued entry point, also used by merge cleanup) |
 | `environments/cleanup-ledger.ts` | `EnvironmentCleanupLedger`, `ENVIRONMENT_CLEANUP_STEPS`, sweep state |
 | `environments/cleanup.ts` | `buildEnvironmentCleanupEntry`, step runners, `cleanupEnvironmentBranch`, error redaction |
+| `environments/unfinished-deletions.ts` | `listUnfinishedDeletions`: exhausted entries as the user is told about them |
 | `environments/cleanup-reconciler.ts` | Reconciler, retry scheduling and every orphan sweep |
 | `environments/state-paths.ts` | The per-environment data-directory roots and their key scheme |
 | `commands/terminal.ts`, `pty.ts` | `terminateTerminalSessionsForEnvironment` and the PTY handle's `terminate()` |
@@ -458,6 +459,9 @@ mutation. An entry records:
 | `stateDirectories` | Absolute paths from `environmentStateDirectories` |
 | `pending` | Steps still owed, from `ENVIRONMENT_CLEANUP_STEPS`: `container`, `volumes`, `network`, `worktree`, `branch`, `state-dirs` |
 | `attempts`, `lastAttemptAt`, `lastError` | Retry state; `lastError` is redacted to an errno code, exit status or fixed refusal text, never a path, command output or credential |
+| `failures` | For each pending step that failed, the same redacted text and a reason from the [failure vocabulary](logging.md); absent until a step fails |
+| `environmentName`, `projectId` | So the user can be told which deletion did not finish; absent in older entries, which use the branch or folder name and match the project by `projectPath` |
+| `remaining` | What the worktree and state directories still occupy, measured when the attempts ran out; `partial` when some of it could not be read. Dropped when the entry is re-armed |
 | `attemptedVersions` | Backend versions ordered by most recent attempt, newest last, at most 16; least-recently seen versions are evicted; absent in older entries |
 
 - `buildEnvironmentCleanupEntry` schedules only what applies: `container`
@@ -486,9 +490,44 @@ Every step is idempotent and confined:
   root for entries that predate it). Skipped if another live environment now
   uses the same path. `git worktree remove --force`, then
   `removeConfinedDirectory` for anything git did not remove, then
-  `git worktree prune`. Fails if the directory still exists.
+  `git worktree prune`. Fails if the directory still exists. A failed
+  `git worktree remove` is not the step's failure (it stops at a folder it may
+  not change, having already unregistered the worktree); it is logged at debug
+  level with its reason.
 - **State directories.** Refused unless inside the data directory; removed
   with `removeConfinedDirectory`, so a symlink cannot redirect the removal.
+
+### Folders with blocked permissions
+
+Agents leave folders their owner may not open, search or change (modes such as
+`0555`, `0500`, `0600` and `0000`), and a plain recursive removal stops at the
+first one. `removeConfinedDirectory` (`path-safety.ts`) handles them:
+
+1. It removes the tree as usual. An ordinary tree is never walked for
+   permissions, so it costs what it did.
+2. Only on `EACCES` or `EPERM`, it goes through the tree from the top down, gives
+   the owner read, write and search permission on each folder that lacks one of
+   them, and removes once more. Top down, because a folder must be opened before
+   what is inside it can be seen.
+
+Only real directories inside the confined root change. Each is read without
+following links, opened, and compared with what was read before its mode is
+changed, so a folder swapped meanwhile is refused. Links are removed, never
+followed, and a file's mode is never changed: it is not needed to delete the
+file, and a hard link would carry the change outside. A folder on another
+filesystem is not entered. The target's identity is checked again before the
+second removal. A folder above the target is not changed either.
+
+What still fails is reported, not forced: a folder that belongs to another user
+answers `EPERM`. The helper runs in its own process and says why through its exit
+status alone, as an errno code from a fixed list, so no path or content can
+leave it. `command-failure-reason.ts` turns the code into a reason:
+`permission-denied`, `path-in-use`, `read-only-filesystem`,
+`directory-not-empty`, `path-replaced`, `io-error` or `disk-full`.
+
+Every caller of `removeConfinedDirectory` gets this, not only the ledger's
+steps: moving an environment, the orphaned state and stray workspace sweeps, Git
+mirrors, workflow run folders and the terminal's staged files.
 
 ## Branch policy
 
@@ -522,9 +561,10 @@ environment creation or shutdown draining.
   checked out.
 - Retries back off by attempt count (`environmentCleanupRetryDelayMs`): 1
   minute, doubling, capped at 6 hours.
-- After `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8) passes the entry is kept for
-  inspection, no longer retried, and logged once per process with its pending
-  steps and redacted error.
+- After `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8) passes, about four hours, the
+  entry is kept, no longer retried, and logged once per process with its pending
+  steps and redacted error. The user is told, too
+  ([below](#telling-the-user)).
 - An exhausted entry gets one more cycle of attempts from a backend version
   that has never attempted it (`rearmForVersion` resets `attempts` and
   records the version at once, so a version re-arms an entry at most once,
@@ -541,6 +581,24 @@ environment creation or shutdown draining.
 - `scheduleEnvironmentCleanupReconcile` runs one pass at a time per data
   directory and re-arms an unreferenced timer for the earliest deferred retry.
   It runs at startup and after each successful deletion.
+
+### Telling the user
+
+When the last attempt fails, the reconciler measures what is left with `du` and
+announces an `unfinished-deletion` change. `list_unfinished_deletions`
+(`environments/unfinished-deletions.ts`) then answers each exhausted entry with
+the environment's and project's names, a reason in fixed words, the space left
+when known, and the time of the last attempt. The reason is that of the first
+pending step that failed, because later steps wait for earlier ones. It leaves
+out an entry whose environment record still exists, which shows its own failed
+deletion, and one the running version is about to try again.
+
+Every window lists them in the alerts pane under Failures, where a failed
+deletion is shown while its record exists
+(`UnfinishedDeletionAlertObserver.tsx`), and `list_waiting_on_user` lists them
+for a coordinator. A row leaves when the cleanup finishes or is re-armed. One
+that fails again after an update is a new alert, even if the earlier one was
+dismissed.
 
 ## Sweeps without a ledger
 

@@ -438,6 +438,231 @@ describe("removeConfinedDirectory", () => {
   });
 });
 
+/** Root ignores permission bits, so nothing here would be denied. Named in the skipped test. */
+const isAdministrator = process.getuid?.() === 0;
+const deniedTest = test.skipIf(isAdministrator);
+const deniedName = (name: string) =>
+  isAdministrator ? `${name} (skipped: an administrator is never denied)` : name;
+
+describe("removeConfinedDirectory with blocked folders", () => {
+  const realExecPath = process.execPath;
+  const locked: string[] = [];
+
+  /** Locks a folder and unlocks it after the test, whatever the test left. */
+  async function lock(directory: string, mode: number): Promise<void> {
+    locked.push(directory);
+    await fs.chmod(directory, mode);
+  }
+
+  // Outermost first: a folder is reachable only once those above it are open.
+  afterEach(async () => {
+    process.execPath = realExecPath;
+    for (const directory of locked.splice(0).sort((a, b) => a.length - b.length)) {
+      await fs.chmod(directory, 0o700).catch(() => undefined);
+    }
+  });
+
+  async function exists(target: string): Promise<boolean> {
+    return fs.lstat(target).then(
+      () => true,
+      () => false,
+    );
+  }
+
+  const modeOf = async (target: string) => (await fs.stat(target)).mode & 0o777;
+
+  for (const mode of [0o555, 0o500, 0o600, 0o400, 0o200, 0o100, 0]) {
+    deniedTest(
+      deniedName(`removes folders of mode ${mode.toString(8).padStart(3, "0")} at every depth`),
+      async () => {
+        const root = await createWorktree();
+        const levels = ["tree", "tree/a", "tree/a/b", "tree/a/b/c"].map((level) =>
+          path.join(root, level),
+        );
+        await fs.mkdir(levels.at(-1)!, { recursive: true });
+        for (const level of levels) {
+          await fs.writeFile(path.join(level, "file"), "x");
+          await fs.mkdir(path.join(level, "sibling"));
+          await fs.writeFile(path.join(level, "sibling/read-only"), "x", { mode: 0o400 });
+        }
+        for (const level of levels.toReversed()) {
+          await lock(path.join(level, "sibling"), mode);
+          await lock(level, mode);
+        }
+        await removeConfinedDirectory(root, "tree");
+        expect(await fs.readdir(root)).toEqual([]);
+      },
+    );
+  }
+
+  deniedTest(
+    deniedName("leaves what a link or a hard link inside points to unchanged"),
+    async () => {
+      const root = await createWorktree();
+      const outside = await createWorktree();
+      await fs.mkdir(path.join(outside, "folder"));
+      await fs.writeFile(path.join(outside, "folder/kept"), "kept");
+      await fs.writeFile(path.join(outside, "shared"), "shared", { mode: 0o440 });
+      const inside = path.join(root, "tree/inside");
+      await fs.mkdir(inside, { recursive: true });
+      await fs.symlink(path.join(outside, "folder"), path.join(inside, "link"));
+      await fs.symlink(path.join(outside, "shared"), path.join(inside, "file-link"));
+      await fs.link(path.join(outside, "shared"), path.join(inside, "hard-link"));
+      await lock(path.join(outside, "folder"), 0o555);
+      await lock(inside, 0o500);
+
+      await removeConfinedDirectory(root, "tree");
+
+      expect(await exists(path.join(root, "tree"))).toBe(false);
+      expect(await modeOf(path.join(outside, "folder"))).toBe(0o555);
+      expect(await fs.readFile(path.join(outside, "folder/kept"), "utf8")).toBe("kept");
+      expect(await modeOf(path.join(outside, "shared"))).toBe(0o440);
+      expect(await fs.readFile(path.join(outside, "shared"), "utf8")).toBe("shared");
+    },
+  );
+
+  deniedTest(
+    deniedName("reports a code and no path when the folder above may not be changed"),
+    async () => {
+      const root = await createWorktree();
+      await fs.mkdir(path.join(root, "parent/private-name"), { recursive: true });
+      await lock(path.join(root, "parent"), 0o555);
+      const error = await removeConfinedDirectory(root, "parent/private-name").then(
+        () => null,
+        (failure: Error & { code?: string }) => failure,
+      );
+      expect(error?.code).toBe("EACCES");
+      expect(error?.message).toBe("Confined directory cleanup failed (EACCES)");
+      // Only the tree being removed is ever opened up, never what holds it.
+      expect(await modeOf(path.join(root, "parent"))).toBe(0o555);
+    },
+  );
+
+  deniedTest(deniedName("does not read a folder it may not search as already gone"), async () => {
+    const root = await createWorktree();
+    await fs.mkdir(path.join(root, "parent/tree"), { recursive: true });
+    await lock(path.join(root, "parent"), 0o600);
+    await expect(removeConfinedDirectory(root, "parent/tree")).rejects.toMatchObject({
+      code: "EACCES",
+    });
+  });
+
+  /** Runs the real helper with `body` inserted before `marker`, to act inside a race. */
+  async function instrumentHelper(marker: string, body: string): Promise<void> {
+    const wrapper = path.join(await createWorktree(), "race-helper");
+    await fs.writeFile(
+      wrapper,
+      `#!${realExecPath}
+const args = process.argv.slice(2);
+if (!args[1].includes(${JSON.stringify(marker)})) process.exit(99);
+args[1] = args[1].replace(${JSON.stringify(marker)}, (found) => ${JSON.stringify(body)} + found);
+process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: ["ignore", "inherit", "inherit"] }).exitCode);
+`,
+      { mode: 0o755 },
+    );
+    process.execPath = wrapper;
+  }
+
+  for (const [when, marker] of [
+    ["before its permissions are restored", "if ((found.mode & 0o700) !== 0o700)"],
+    ["before it is entered", "process.chdir(name);"],
+  ] as const) {
+    deniedTest(deniedName(`never changes a folder swapped in ${when}`), async () => {
+      const root = await createWorktree();
+      const outside = path.join(await createWorktree(), "outside");
+      await fs.mkdir(path.join(outside, "nested"), { recursive: true });
+      await fs.writeFile(path.join(outside, "nested/kept"), "kept");
+      const inside = path.join(root, "tree/inside");
+      // The same parent: a folder without write access cannot move to another one.
+      const moved = path.join(root, "tree/moved");
+      await fs.mkdir(inside, { recursive: true });
+      await fs.writeFile(path.join(inside, "file"), "x");
+      await lock(path.join(outside, "nested"), 0o500);
+      await lock(outside, 0o500);
+      await lock(inside, 0o500);
+      locked.push(moved);
+      await instrumentHelper(
+        marker,
+        `if (name === "inside") { fs.renameSync(${JSON.stringify(inside)}, ${JSON.stringify(moved)}); fs.symlinkSync(${JSON.stringify(outside)}, ${JSON.stringify(inside)}); }`,
+      );
+
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toThrow(
+        "Confined directory cleanup failed",
+      );
+
+      expect((await fs.lstat(inside)).isSymbolicLink()).toBe(true);
+      expect(await modeOf(outside)).toBe(0o500);
+      expect(await modeOf(path.join(outside, "nested"))).toBe(0o500);
+      expect(await fs.readFile(path.join(outside, "nested/kept"), "utf8")).toBe("kept");
+    });
+  }
+
+  // No test can own a folder as another user or mount a filesystem, so these
+  // stand in for what the kernel answers.
+  deniedTest(
+    deniedName("stops when a folder's permissions may not be restored, as another user's"),
+    async () => {
+      const root = await createWorktree();
+      await fs.mkdir(path.join(root, "tree/inside"), { recursive: true });
+      await fs.writeFile(path.join(root, "tree/inside/file"), "x");
+      await lock(path.join(root, "tree/inside"), 0o555);
+      await instrumentHelper(
+        'if (process.platform === "linux")',
+        'throw Object.assign(new Error(), { code: "EPERM" });',
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code: "EPERM" });
+      expect(await modeOf(path.join(root, "tree/inside"))).toBe(0o555);
+    },
+  );
+
+  deniedTest(deniedName("never changes a folder on another filesystem"), async () => {
+    const root = await createWorktree();
+    await fs.mkdir(path.join(root, "tree/mounted"), { recursive: true });
+    await fs.writeFile(path.join(root, "tree/mounted/file"), "x");
+    await lock(path.join(root, "tree/mounted"), 0o555);
+    await instrumentHelper(
+      "if (!found || found.isSymbolicLink()",
+      'if (name === "mounted") found.dev += 1;',
+    );
+    await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code: "EACCES" });
+    expect(await modeOf(path.join(root, "tree/mounted"))).toBe(0o555);
+  });
+
+  for (const code of ["EBUSY", "EROFS", "ENOTEMPTY"]) {
+    test(`passes ${code} out without trying again`, async () => {
+      const root = await createWorktree();
+      await fs.mkdir(path.join(root, "tree"));
+      await instrumentHelper(
+        "fs.rmSync(target",
+        `throw Object.assign(new Error("/private/path"), { code: "${code}" });`,
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+        code,
+        message: `Confined directory cleanup failed (${code})`,
+      });
+    });
+  }
+
+  test("an ordinary tree is removed without looking at its permissions", async () => {
+    const root = await createWorktree();
+    await fs.mkdir(path.join(root, "tree/nested"), { recursive: true });
+    await fs.writeFile(path.join(root, "tree/nested/read-only"), "x", { mode: 0o400 });
+    await instrumentHelper("const parent = fs.statSync", "process.exit(98);");
+    await removeConfinedDirectory(root, "tree");
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+
+  test("an unknown failure keeps its exit status", async () => {
+    const root = await createWorktree();
+    await fs.mkdir(path.join(root, "tree"));
+    await instrumentHelper("fs.rmSync(target", 'throw new Error("/private/path");');
+    await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+      exitCode: 1,
+      message: "Confined directory cleanup failed (exit 1)",
+    });
+  });
+});
+
 describe("writeConfinedFile helper capture", () => {
   const realExecPath = process.execPath;
 

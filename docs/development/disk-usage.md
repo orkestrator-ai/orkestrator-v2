@@ -19,8 +19,8 @@ measured through `docker system df` rather than walked.
 
 The `environment cleanup ledger` row counts deletions whose cleanup is still
 owed: `retrying` entries are retried with backoff, and `stopped retrying`
-entries reached `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8) and are kept for
-inspection. For those it lists the pending steps, the redacted last errors (a
+entries reached `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8), are kept for
+inspection and are listed in the app's alerts pane. For those it lists the pending steps, the redacted last errors (a
 step and an error code) and the first environment ids. Entries whose
 environment record still exists are left to interrupted-deletion recovery and
 not counted. To clear a stuck entry, remove what that environment's deletion

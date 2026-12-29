@@ -1,7 +1,25 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { APP_VERSION } from "../constants.js";
+import {
+  closeEnvironmentCleanupStorage,
+  environmentCleanupLedger,
+  MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+} from "../environments/cleanup-ledger.js";
 import type { CommandContext } from "./context.js";
 import { WAITING_SINCE_UNKNOWN, listWaitingOnUser } from "./waiting-on-user.js";
+
+let dataDir: string;
+beforeAll(async () => {
+  dataDir = await mkdtemp(path.join(os.tmpdir(), "ork-waiting-"));
+});
+afterAll(async () => {
+  closeEnvironmentCleanupStorage();
+  await rm(dataDir, { recursive: true, force: true });
+});
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 9, minute)).toISOString();
 const ms = (minute: number) => Date.UTC(2026, 11, 1, 9, minute);
@@ -80,6 +98,7 @@ function world(options: {
   const reads: string[] = [];
   const context = {
     storage: {
+      getDataDir: () => dataDir,
       loadProjects: async () => [
         { id: "app", name: "App", gitUrl: "https://github.com/team/app.git" },
         { id: "quiet", name: "Quiet" },
@@ -205,6 +224,47 @@ describe("what waits on the user on one machine", () => {
         unreadable: [],
       },
     ]);
+  });
+
+  test("a deleted environment whose files could not be removed is listed until it is gone", async () => {
+    const ledger = environmentCleanupLedger(dataDir);
+    await ledger.record({
+      version: 1,
+      environmentId: "gone",
+      environmentName: "Env gone",
+      projectId: "app",
+      recordedAt: at(1),
+      projectPath: null,
+      worktreePath: "/work/private-folder",
+      branch: null,
+      prMerged: false,
+      createdFromCommit: null,
+      baseBranches: [],
+      containerId: null,
+      retainedContainers: [],
+      volumes: [],
+      stateDirectories: [],
+      pending: ["state-dirs"],
+      attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+      attemptedVersions: [APP_VERSION],
+      lastAttemptAt: at(7),
+      lastError: null,
+    });
+    await ledger.fail("gone", "state-dirs", "EACCES", "permission-denied");
+    const { read } = world({});
+    const answer = await read();
+    expect(answer.items).toEqual([
+      {
+        id: "unfinished-deletion:gone",
+        projectId: "app",
+        kind: "error",
+        title: 'Environment "Env gone" was not fully deleted: Permission denied',
+        since: at(7),
+      },
+    ]);
+    expect((await read({ projectIds: ["quiet"] })).items).toEqual([]);
+    await ledger.complete("gone", "state-dirs");
+    expect((await read()).items).toEqual([]);
   });
 
   test("a waiting agent whose request cannot be read is still listed, and an unobserved one is unreadable", async () => {

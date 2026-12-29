@@ -1,5 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import {
+  COMMAND_FAILURE_REASONS,
+  type CommandFailureReason,
+} from "@orkestrator/protocol/log-vocabulary";
 import { StoreCorruptError, type StorageDatabase } from "../storage/index.js";
 import { openBackendDatabase } from "../storage/stores.js";
 
@@ -18,6 +22,18 @@ export const ENVIRONMENT_CLEANUP_STEPS = [
 
 export type EnvironmentCleanupStep = (typeof ENVIRONMENT_CLEANUP_STEPS)[number];
 
+/** Why a step last failed: fixed wording and a fixed-list reason, never a path or output. */
+export interface EnvironmentCleanupFailure {
+  summary: string;
+  reason: CommandFailureReason;
+}
+
+/** What an unfinished deletion still occupies; `partial` when some of it could not be read. */
+export interface EnvironmentCleanupRemaining {
+  bytes: number;
+  partial: boolean;
+}
+
 /**
  * What one environment deletion still owes the host. Written before the first
  * destructive step, so a failure, crash, or swallowed error after the
@@ -27,6 +43,9 @@ export type EnvironmentCleanupStep = (typeof ENVIRONMENT_CLEANUP_STEPS)[number];
 export interface EnvironmentCleanupEntry {
   version: 1;
   environmentId: string;
+  /** For telling the user which deletion did not finish; absent in older entries. */
+  environmentName?: string;
+  projectId?: string;
   recordedAt: string;
   /** The project checkout that owns the worktree and branch, when local. */
   projectPath: string | null;
@@ -70,6 +89,10 @@ export interface EnvironmentCleanupEntry {
   attemptedVersions?: string[];
   /** Redacted failure summary: no paths, command output, or credentials. */
   lastError: string | null;
+  /** The last failure of each step still pending; absent until one fails. */
+  failures?: Partial<Record<EnvironmentCleanupStep, EnvironmentCleanupFailure>>;
+  /** Measured when the attempts ran out; absent before that or when it could not be. */
+  remaining?: EnvironmentCleanupRemaining;
 }
 
 interface EnvironmentCleanupLedgerFile {
@@ -129,6 +152,28 @@ function stringOrNull(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+function parseFailures(value: unknown): EnvironmentCleanupEntry["failures"] {
+  if (!value || typeof value !== "object") return undefined;
+  const failures: NonNullable<EnvironmentCleanupEntry["failures"]> = {};
+  for (const [step, raw] of Object.entries(value)) {
+    const { summary, reason } = (raw ?? {}) as { summary?: unknown; reason?: unknown };
+    if (!isStep(step) || typeof summary !== "string" || typeof reason !== "string") continue;
+    failures[step] = {
+      summary,
+      reason: Object.hasOwn(COMMAND_FAILURE_REASONS, reason)
+        ? (reason as CommandFailureReason)
+        : "unclassified",
+    };
+  }
+  return Object.keys(failures).length > 0 ? failures : undefined;
+}
+
+function parseRemaining(value: unknown): EnvironmentCleanupRemaining | undefined {
+  const { bytes, partial } = (value ?? {}) as { bytes?: unknown; partial?: unknown };
+  if (typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes < 0) return undefined;
+  return { bytes, partial: partial === true };
+}
+
 function parseEntry(value: unknown): EnvironmentCleanupEntry | null {
   if (!value || typeof value !== "object") return null;
   const record = value as Record<string, unknown>;
@@ -138,9 +183,17 @@ function parseEntry(value: unknown): EnvironmentCleanupEntry | null {
     Array.isArray(items)
       ? items.filter((item): item is string => typeof item === "string" && item.length > 0)
       : [];
+  const environmentName = stringOrNull(record.environmentName);
+  const projectId = stringOrNull(record.projectId);
+  const failures = parseFailures(record.failures);
+  const remaining = parseRemaining(record.remaining);
   return {
     version: 1,
     environmentId,
+    ...(environmentName ? { environmentName } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(failures ? { failures } : {}),
+    ...(remaining ? { remaining } : {}),
     recordedAt: stringOrNull(record.recordedAt) ?? new Date(0).toISOString(),
     projectPath: stringOrNull(record.projectPath),
     worktreePath: stringOrNull(record.worktreePath),
@@ -347,6 +400,7 @@ export class EnvironmentCleanupLedger {
             attempts: existing.attempts,
             attemptedVersions: existing.attemptedVersions ?? [],
             recordedAt: existing.recordedAt,
+            ...(existing.failures ? { failures: existing.failures } : {}),
           }
         : entry;
       trimLedger(ledger);
@@ -359,15 +413,33 @@ export class EnvironmentCleanupLedger {
       const entry = ledger.entries[environmentId];
       if (!entry) return;
       entry.pending = entry.pending.filter((pending) => pending !== step);
+      if (entry.failures) delete entry.failures[step];
       if (entry.pending.length === 0) delete ledger.entries[environmentId];
     });
   }
 
-  async fail(environmentId: string, step: EnvironmentCleanupStep, error: string): Promise<void> {
+  async fail(
+    environmentId: string,
+    step: EnvironmentCleanupStep,
+    error: string,
+    reason: CommandFailureReason = "unclassified",
+  ): Promise<void> {
     this.mutate((ledger) => {
       const entry = ledger.entries[environmentId];
       if (!entry) return;
       entry.lastError = `${step}: ${error}`;
+      entry.failures = { ...entry.failures, [step]: { summary: error, reason } };
+    });
+  }
+
+  /** Records what an entry whose attempts ran out still occupies. */
+  async noteRemaining(
+    environmentId: string,
+    remaining: EnvironmentCleanupRemaining,
+  ): Promise<void> {
+    this.mutate((ledger) => {
+      const entry = ledger.entries[environmentId];
+      if (entry) entry.remaining = remaining;
     });
   }
 
@@ -402,6 +474,7 @@ export class EnvironmentCleanupLedger {
       if (!entry || !isEnvironmentCleanupExhausted(entry)) return;
       if (!isEnvironmentCleanupRetryableByVersion(entry, backendVersion)) return;
       entry.attempts = 0;
+      delete entry.remaining;
       entry.attemptedVersions = [...(entry.attemptedVersions ?? []), backendVersion].slice(
         -MAX_ATTEMPTED_VERSIONS,
       );

@@ -128,6 +128,12 @@ export const RESOURCE_KINDS = [
    * OpenCode). A hint only: every picker reads the list when it opens.
    */
   "model-catalog",
+  /**
+   * A deleted environment's cleanup ran out of attempts, or is being tried
+   * again after an update. The id is the deleted environment's; clients
+   * re-read `list_unfinished_deletions`. A hint only.
+   */
+  "unfinished-deletion",
 ] as const;
 
 export type ResourceKind = (typeof RESOURCE_KINDS)[number];

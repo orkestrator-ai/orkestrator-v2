@@ -128,7 +128,8 @@ const SHARED_RULES: readonly Rule[] = [
     /error connecting to (?:https?:\/\/)?[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d+)?(?:[\s/:]|$)/i,
   ],
   ["port-in-use", /port is already allocated|address already in use/i],
-  ["permission-denied", /permission denied|operation not permitted|read-only file system/i],
+  ["read-only-filesystem", /read-only file system/i],
+  ["permission-denied", /permission denied|operation not permitted/i],
   ["command-not-found", /command not found/i],
   ["path-not-found", /no such file or directory/i],
   ["invalid-usage", /^usage: |unknown (?:option|flag|command|shorthand flag)|invalid option/im],
@@ -151,6 +152,24 @@ const SHARED_EXIT_CODES: Readonly<Record<number, CommandFailureReason>> = {
   137: "killed",
   143: "killed",
 };
+
+/**
+ * Error codes of a filesystem call, for an error whose text says nothing: a
+ * helper that answers with a code alone, never with a message or a path.
+ */
+const ERROR_CODES: ReadonlyMap<unknown, CommandFailureReason> = new Map([
+  ["EACCES", "permission-denied"],
+  ["EPERM", "permission-denied"],
+  ["EROFS", "read-only-filesystem"],
+  ["EBUSY", "path-in-use"],
+  ["ETXTBSY", "path-in-use"],
+  ["PATH_REPLACED", "path-replaced"],
+  ["ENOTEMPTY", "directory-not-empty"],
+  ["EIO", "io-error"],
+  ["ENOSPC", "disk-full"],
+  ["EDQUOT", "disk-full"],
+  ["ENOENT", "path-not-found"],
+]);
 
 function read(target: object, key: string): unknown {
   return (target as Record<string, unknown>)[key];
@@ -224,7 +243,7 @@ function classifiedReason(
     const reason = SHARED_EXIT_CODES[exitCode];
     if (reason) return reason;
   }
-  return "unclassified";
+  return ERROR_CODES.get(read(error, "code")) ?? "unclassified";
 }
 
 function numericExitCode(error: object): number | null {

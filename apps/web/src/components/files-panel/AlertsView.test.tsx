@@ -201,6 +201,7 @@ test("an empty filter names its kind, and loading or failed reads never look emp
         environments: { loading: false, failed: ["app"], partial: [] },
         accounts: { loading: false, failed: ["this machine"] },
         automations: { loading: false, failed: ["this machine"] },
+        deletions: { loading: false, failed: ["this machine"] },
         unavailable: [],
       }),
     );

@@ -729,25 +729,152 @@ process.stdin.on("end", () => {
 });
 `;
 
+/**
+ * What the removal helper can say went wrong. It answers with an exit status
+ * (`REMOVE_ERROR_EXIT_BASE` plus the index here) and writes nothing, so no path
+ * or file name can leave it. Keep the range clear of 124 and above, which
+ * shells and `timeout(1)` use.
+ */
+const REMOVE_ERROR_CODES = [
+  "EACCES",
+  "EPERM",
+  "EBUSY",
+  "EROFS",
+  "ENOTEMPTY",
+  "EIO",
+  "ENOSPC",
+  "EDQUOT",
+  "EMFILE",
+  "ENFILE",
+  "ETXTBSY",
+  "ENAMETOOLONG",
+  "ELOOP",
+  "ENOTDIR",
+  "EINVAL",
+  "ENOMEM",
+] as const;
+const REMOVE_ERROR_EXIT_BASE = 90;
+/** The removal helper found another folder where a checked one had been. */
+const REMOVE_REPLACED_EXIT = 73;
+
+/**
+ * Removes one directory below its pinned cwd. When that fails on permissions
+ * it gives the owner back rwx on the directories of the tree and tries once
+ * more. The walk is top-down (a folder must be opened before its children can
+ * be seen) and holds each directory as its cwd, checked by identity on the way
+ * in and out, so a swapped folder stops it. It never changes a file, because a
+ * hard link may share it, never follows a link and never enters another
+ * filesystem. The first folder it may not change ends it.
+ */
 const PINNED_CWD_REMOVE_DIRECTORY_HELPER = String.raw`
 const fs = require("node:fs");
+const codes = ${JSON.stringify(REMOVE_ERROR_CODES)};
 const [relativePath, expectedDev, expectedIno, childDev, childIno, childBirthtimeMs] = process.argv.slice(1);
-const root = fs.statSync(".");
-if (String(root.dev) !== expectedDev || String(root.ino) !== expectedIno) process.exit(73);
-const segments = relativePath.split("/"), target = segments.pop();
-for (const segment of segments) {
-  let stat; try { stat = fs.lstatSync(segment); } catch { process.exit(0); }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) process.exit(0);
-  process.chdir(segment);
-  const pinned = fs.statSync(".");
-  if (pinned.dev !== stat.dev || pinned.ino !== stat.ino) process.exit(73);
-}
-let final; try { final = fs.lstatSync(target); } catch { process.exit(0); }
-if (final.isSymbolicLink() || !final.isDirectory()) process.exit(0);
-if (childDev && (String(final.dev) !== childDev || String(final.ino) !== childIno)) process.exit(73);
-if (childBirthtimeMs && String(final.birthtimeMs) !== childBirthtimeMs) process.exit(73);
-fs.rmSync(target, { recursive: true, force: true });
+const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
+const fail = (error) => {
+  const index = codes.indexOf(error && error.code);
+  process.exit(index < 0 ? 1 : ${REMOVE_ERROR_EXIT_BASE} + index);
+};
+const find = (name) => {
+  try { return fs.lstatSync(name); } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+};
+// Changes the directory that was checked, whatever its name means by now.
+const setMode = (name, found, mode) => {
+  if (process.platform === "linux") {
+    // O_PATH needs no permission on the directory itself.
+    const O_PATH = 0o10000000;
+    const fd = fs.openSync(name, O_PATH | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    try {
+      if (!same(fs.fstatSync(fd), found)) process.exit(${REMOVE_REPLACED_EXIT});
+      fs.chmodSync("/proc/self/fd/" + fd, mode);
+    } finally { fs.closeSync(fd); }
+    return;
+  }
+  // lchmod changes a link swapped in here, never what the link points to.
+  if (typeof fs.lchmodSync === "function") return fs.lchmodSync(name, mode);
+  const { dlopen, FFIType, ptr } = require("bun:ffi");
+  const libc = dlopen("libSystem.B.dylib", { lchmod: { args: [FFIType.ptr, FFIType.u32], returns: FFIType.i32 } });
+  if (libc.symbols.lchmod(ptr(Buffer.concat([Buffer.from(name), Buffer.alloc(1)])), mode) !== 0) {
+    throw Object.assign(new Error("lchmod"), { code: "EPERM" });
+  }
+};
+const restoreOwnerAccess = (top, filesystem) => {
+  const parent = fs.statSync(".");
+  const open = [];
+  const enter = (name) => {
+    const found = find(name);
+    if (!found || found.isSymbolicLink() || !found.isDirectory() || found.dev !== filesystem) return;
+    if ((found.mode & 0o700) !== 0o700) setMode(name, found, (found.mode & 0o7777) | 0o700);
+    process.chdir(name);
+    if (!same(fs.statSync("."), found)) process.exit(${REMOVE_REPLACED_EXIT});
+    const names = fs.readdirSync(".", { withFileTypes: true })
+      .filter((entry) => !entry.isFile() && !entry.isSymbolicLink())
+      .map((entry) => entry.name);
+    open.push({ found, names });
+  };
+  enter(top);
+  while (open.length > 0) {
+    const name = open[open.length - 1].names.pop();
+    if (name !== undefined) { enter(name); continue; }
+    open.pop();
+    process.chdir("..");
+    const above = open.length > 0 ? open[open.length - 1].found : parent;
+    if (!same(fs.statSync("."), above)) process.exit(${REMOVE_REPLACED_EXIT});
+  }
+};
+try {
+  const root = fs.statSync(".");
+  if (String(root.dev) !== expectedDev || String(root.ino) !== expectedIno) process.exit(${REMOVE_REPLACED_EXIT});
+  const segments = relativePath.split("/"), target = segments.pop();
+  for (const segment of segments) {
+    const stat = find(segment);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) process.exit(0);
+    process.chdir(segment);
+    if (!same(fs.statSync("."), stat)) process.exit(${REMOVE_REPLACED_EXIT});
+  }
+  const final = find(target);
+  if (!final || final.isSymbolicLink() || !final.isDirectory()) process.exit(0);
+  if (childDev && (String(final.dev) !== childDev || String(final.ino) !== childIno)) process.exit(${REMOVE_REPLACED_EXIT});
+  if (childBirthtimeMs && String(final.birthtimeMs) !== childBirthtimeMs) process.exit(${REMOVE_REPLACED_EXIT});
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch (error) {
+    if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
+    restoreOwnerAccess(target, root.dev);
+    const again = find(target);
+    if (!again) process.exit(0);
+    if (!same(again, final)) process.exit(${REMOVE_REPLACED_EXIT});
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+} catch (error) { fail(error); }
 `;
+
+/**
+ * Why a confined removal failed. `code` is one of a fixed list (an errno, or
+ * `PATH_REPLACED` when the folder was swapped); otherwise the helper's exit
+ * status or the signal that ended it is what is known.
+ */
+function confinedRemovalFailure(exitCode: number | null, signal: string | null): Error {
+  const code =
+    exitCode === REMOVE_REPLACED_EXIT
+      ? "PATH_REPLACED"
+      : exitCode === null
+        ? undefined
+        : REMOVE_ERROR_CODES[exitCode - REMOVE_ERROR_EXIT_BASE];
+  const detail = code ?? (exitCode === null ? (signal ?? "no exit status") : `exit ${exitCode}`);
+  return Object.assign(
+    new Error(`Confined directory cleanup failed (${detail})`),
+    code ? { code } : { exitCode, signal },
+  );
+}
+
+/** `aborted` is what the failure classifier reads. */
+function confinedRemovalStopped(): Error {
+  return Object.assign(new Error("Confined directory cleanup stopped"), { aborted: true });
+}
 
 const MAX_HELPER_DIAGNOSTIC_CHARS = 1_024;
 const READY_TOKEN = "ORK_WRITE_READY";
@@ -855,7 +982,11 @@ async function writeFromPinnedRoot(
   }
 }
 
-/** Removes one directory tree relative to a root-pinned child cwd. */
+/**
+ * Removes one directory tree relative to a root-pinned child cwd, including one
+ * whose directories deny their owner access. A failure carries a `code` that is
+ * safe to store and log; see `confinedRemovalFailure`.
+ */
 export async function removeConfinedDirectory(
   rootPath: string,
   relativePath: string,
@@ -873,7 +1004,7 @@ export async function removeConfinedDirectory(
   const rootStats = await fs.lstat(canonicalRoot);
   if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) return;
   const { signal } = options;
-  if (signal?.aborted) throw new Error("Confined directory cleanup stopped");
+  if (signal?.aborted) throw confinedRemovalStopped();
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -895,11 +1026,11 @@ export async function removeConfinedDirectory(
       signal?.removeEventListener("abort", stop);
       reject(error);
     });
-    child.once("exit", (code) => {
+    child.once("exit", (code, exitSignal) => {
       signal?.removeEventListener("abort", stop);
       if (code === 0) resolve();
-      else if (signal?.aborted) reject(new Error("Confined directory cleanup stopped"));
-      else reject(new Error(`Confined directory cleanup failed (exit ${code})`));
+      else if (signal?.aborted) reject(confinedRemovalStopped());
+      else reject(confinedRemovalFailure(code, exitSignal));
     });
   });
 }

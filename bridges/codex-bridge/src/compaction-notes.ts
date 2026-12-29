@@ -24,13 +24,17 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type { AppServerEngine } from "./engine/app-server-engine.js";
+import type { EngineEvent } from "./engine/types.js";
 import type { ThreadContext } from "./sessions/thread-registry.js";
 
 const log = createLogger("bridge.codex");
 
 export const compactionNotes = new CompactionNotesHolder();
 
-/** The injection of the thread's latest compaction, kept until its turn ends. */
+/**
+ * The injection of the thread's latest compaction, kept until the next one: an
+ * answer that comes after a later compaction's must not stand in for it.
+ */
 export interface CompactionNotesInjection {
   turnId: string;
   /** The turn did not finish, so the model may never have read the notes. */
@@ -59,7 +63,7 @@ export function injectCompactionNotes(
   context.compactionNotes = injection;
   void engine.injectDeveloperText(context.threadId, notes.text).then(
     () => {
-      if (injection.lost) return;
+      if (injection.lost || context.compactionNotes !== injection) return;
       for (const id of sessionIds) {
         if (context.bridgeSessionIds.has(id)) {
           compactionNotes.recordGiven(id, { revision: notes.revision, contextGeneration });
@@ -76,6 +80,23 @@ export function injectCompactionNotes(
   );
 }
 
+/**
+ * The events of a turn that began before the bridge knew it were applied. A
+ * compaction among them was reported while no turn could take the notes. One
+ * injection does for several: the text goes after the latest.
+ */
+export function injectParkedCompactionNotes(
+  engine: Pick<AppServerEngine, "injectDeveloperText">,
+  context: ThreadContext,
+  turnId: string,
+  events: readonly EngineEvent[],
+): void {
+  if (events.some((event) => event.kind === "turn.completed")) return;
+  if (events.some((event) => event.kind === "item.completed" && event.item.type === "compaction")) {
+    injectCompactionNotes(engine, context, turnId);
+  }
+}
+
 /** A turn ended. One that did not complete may have dropped what was still queued for it. */
 export function settleCompactionNotes(
   context: ThreadContext,
@@ -83,9 +104,7 @@ export function settleCompactionNotes(
   completed: boolean,
 ): void {
   const injection = context.compactionNotes;
-  if (injection?.turnId !== turnId) return;
-  context.compactionNotes = undefined;
-  if (completed) return;
+  if (completed || injection?.turnId !== turnId) return;
   injection.lost = true;
   for (const id of context.bridgeSessionIds) compactionNotes.withdrawGiven(id);
 }

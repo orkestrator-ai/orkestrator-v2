@@ -20,7 +20,11 @@ import {
   projectNotesPromptSection,
   type ProjectNotesPromptInput,
 } from "./project-notes.js";
-import { wrapSystemInstructions } from "./review-evidence-frames.js";
+import {
+  SYSTEM_INSTRUCTIONS_FRAME_CLOSE,
+  SYSTEM_INSTRUCTIONS_FRAME_OPEN,
+  wrapSystemInstructions,
+} from "./review-evidence-frames.js";
 
 /** The last part of `/session/:id/project-notes`. */
 export const COMPACTION_NOTES_ACTION = "project-notes";
@@ -49,6 +53,9 @@ export interface CompactionNotesGiven {
   contextGeneration: string;
 }
 
+/** How the text of every one of them begins, and what it is recognised by. */
+const NOTES_LEAD = "Your context was compacted. These are the current project notes";
+
 /**
  * The text for notes given after a compaction, or null for a project without
  * notes. Framed as system instructions, so no transcript shows it as the
@@ -60,9 +67,28 @@ export function compactionNotes(input: ProjectNotesPromptInput): CompactionNotes
   return {
     revision: input.revision,
     text: wrapSystemInstructions(
-      `Your context was compacted. These are the current project notes, given to you by Orkestrator. This is not a message from the user: do not answer it or mention it. Go on with what you were doing.\n\n${projectNotesPromptSection(input)}`,
+      `${NOTES_LEAD}, given to you by Orkestrator. This is not a message from the user: do not answer it or mention it. Go on with what you were doing.\n\n${projectNotesPromptSection(input)}`,
     ),
   };
+}
+
+/**
+ * A text without the notes {@link compactionNotes} framed in it, for whatever
+ * writes provider traffic to disk. A frame cut off before its end goes to the
+ * end: the notes' own text cannot hold the closing marker.
+ */
+export function withoutCompactionNotes(text: string): string {
+  const open = `${SYSTEM_INSTRUCTIONS_FRAME_OPEN}\n${NOTES_LEAD}`;
+  let kept = "";
+  let from = 0;
+  for (;;) {
+    const at = text.indexOf(open, from);
+    if (at < 0) return from === 0 ? text : kept + text.slice(from);
+    kept += text.slice(from, at);
+    const close = text.indexOf(SYSTEM_INSTRUCTIONS_FRAME_CLOSE, at);
+    if (close < 0) return kept;
+    from = close + SYSTEM_INSTRUCTIONS_FRAME_CLOSE.length;
+  }
 }
 
 /**
@@ -153,7 +179,8 @@ function parseCompactionNotes(value: unknown): CompactionNotes | null | undefine
 
 /** The texts one bridge (or OpenCode provider) holds, by session. */
 export class CompactionNotesHolder {
-  private readonly held = new Map<string, CompactionNotes>();
+  /** Null: the session was told that its project has none. */
+  private readonly held = new Map<string, CompactionNotes | null>();
   private readonly lastGiven = new Map<string, CompactionNotesGiven>();
 
   constructor(private readonly maxSessions: number = COMPACTION_NOTES_LIMITS.maxSessions) {}
@@ -162,12 +189,17 @@ export class CompactionNotesHolder {
   hold(sessionId: string, notes: CompactionNotes | null): void {
     // Re-inserted, so the map stays in the order the texts were last given.
     this.held.delete(sessionId);
-    if (notes) this.held.set(sessionId, notes);
+    this.held.set(sessionId, notes);
     this.trim(this.held);
   }
 
   /** What to add after a compaction of this session; undefined: nothing. */
   heldFor(sessionId: string): CompactionNotes | undefined {
+    return this.held.get(sessionId) ?? undefined;
+  }
+
+  /** The same, with null for a session told there are none; undefined: never told. */
+  toldFor(sessionId: string): CompactionNotes | null | undefined {
     return this.held.get(sessionId);
   }
 

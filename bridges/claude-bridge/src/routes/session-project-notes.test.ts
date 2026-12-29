@@ -40,6 +40,13 @@ async function runningTurn() {
     session,
     call,
     matcher: entry!.matcher,
+    /** Claude is about to compact. */
+    begin: async (input: Record<string, unknown> = {}) => {
+      const [before] = (call.options.hooks as Record<string, Array<{ hooks: Hook[] }>>).PreCompact!;
+      for (const hook of before!.hooks) {
+        await hook({ hook_event_name: "PreCompact", trigger: "auto", ...input });
+      }
+    },
     /** What Claude is given when it runs its hooks for one compaction. */
     hooks: async (input: Record<string, unknown> = {}) =>
       (
@@ -111,6 +118,30 @@ describe("project notes after a Claude compaction", () => {
     }
     const contextGeneration = await turn.boundary();
     expect(await given(id)).toEqual({ revision: 5, contextGeneration });
+    await turn.finish();
+  });
+
+  test("one that was cut off leaves nothing of its text for the next", async () => {
+    const turn = await runningTurn();
+    const { id } = turn.session;
+    await hold(id, NOTES);
+    await turn.begin();
+    expect(await turn.hooks()).toEqual([NOTES.text]);
+    // No boundary comes. The notes change, and it compacts again.
+    const current = notesText({ content: "Run the tests.", revision: 4 })!;
+    await hold(id, current);
+    await turn.begin({ agent_id: "child" });
+    expect(await turn.hooks()).toEqual([NOTES.text]);
+    await turn.begin();
+    expect(await turn.hooks()).toEqual([current.text]);
+    const contextGeneration = await turn.boundary();
+    expect(await given(id)).toEqual({ revision: 4, contextGeneration });
+    // The same after the user removed them.
+    await turn.begin();
+    await turn.hooks();
+    await hold(id, null);
+    await turn.begin();
+    expect(await turn.hooks()).toEqual([]);
     await turn.finish();
   });
 

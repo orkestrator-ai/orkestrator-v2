@@ -1,5 +1,10 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { TmuxBackend } from "./backend.js";
+import { TmuxProjectNotes } from "./project-notes.js";
 import {
   paneHasSelectionPrompt,
   TmuxSession,
@@ -139,7 +144,12 @@ describe("reviewed tmux input", () => {
     const hooks = spyOn(instance, "pendingHooks").mockResolvedValue([]);
     const send = mock(async (_text: string) => {});
     instance["submitUnlocked"] = send;
+    const notes = { content: "", revision: 0 };
     const context = {
+      storage: {
+        getEnvironment: async () => ({ projectId: "project-1" }),
+        kanban: { getProjectNotes: async () => notes },
+      },
       runtime: { tmux: { sessions: { get: () => instance } } },
     } as unknown as Parameters<TmuxSession["submitReviewed"]>[0];
     const record = mock(async () => {});
@@ -150,6 +160,7 @@ describe("reviewed tmux input", () => {
       hooks,
       capture,
       page,
+      notes,
       submit: (beforeSend: () => Promise<void> = record) =>
         instance.submitReviewed(context, "review", "address all", beforeSend),
     };
@@ -178,6 +189,25 @@ describe("reviewed tmux input", () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledWith("address all");
     expect(record.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0]!);
+  });
+  test("carries changed project notes once, like any other prompt", async () => {
+    const { instance, notes, send, submit } = reviewed();
+    const hookDirectory = await mkdtemp(path.join(tmpdir(), "ork-reviewed-notes-"));
+    try {
+      const own = new TmuxProjectNotes(TmuxBackend.local(hookDirectory), hookDirectory, "env");
+      Object.assign(instance, { projectNotes: own });
+      Object.assign(notes, { content: "Run the linter.", revision: 2 });
+      await submit();
+      instance["busy"] = false;
+      await submit();
+      const [first, second] = send.mock.calls.map(([text]) => text);
+      expect(first).toStartWith("address all\n\n");
+      expect(first).toContain("Project notes (revision 2)");
+      expect(stripSystemInstructions(first!)).toBe("address all");
+      expect(second).toBe("address all");
+    } finally {
+      await rm(hookDirectory, { recursive: true, force: true });
+    }
   });
   test("slash-command and tool-result lines after the reviewed reply do not change the review", async () => {
     const { page, send, submit } = reviewed();

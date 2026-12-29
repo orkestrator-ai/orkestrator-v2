@@ -111,6 +111,61 @@ describe("project notes after an OpenCode compaction", () => {
     expect(await native.compactionNotesGiven(id)).toBeUndefined();
   });
 
+  test("a compaction that failed does not keep the next one from adding them", async () => {
+    const { fake, native, id, start, end, read } = await running();
+    await native.holdCompactionNotes(id, NOTES);
+    start();
+    await until(() => posted(fake).length === 1);
+    // It never ends; the run goes on and takes what was posted for it.
+    fake.stepBoundary(id);
+    fake.emitEvent(id, "session.step.started");
+    start();
+    await until(() => posted(fake).length === 2);
+    end();
+    await read();
+    expect(posted(fake)).toHaveLength(2);
+    expect((await native.compactionNotesGiven(id))?.revision).toBe(3);
+  });
+
+  test("notes a stopped run left waiting go to the next one only while they are current", async () => {
+    for (const change of ["none", "edited", "removed"] as const) {
+      const { fake, native, id, start, end } = await running();
+      await native.holdCompactionNotes(id, NOTES);
+      start();
+      await until(() => posted(fake).length === 1);
+      end();
+      await native.abort(id);
+      const session = fake.sessions.get(id)!;
+      expect(session.inbox.map((item) => item.type)).toEqual(["synthetic"]);
+      if (change === "edited") {
+        const edited = compactionNotes({ content: "Run the tests.", revision: 4 })!;
+        await native.holdCompactionNotes(id, edited);
+      }
+      if (change === "removed") await native.holdCompactionNotes(id, null);
+      const runs = session.rows.filter((row) => row.type === "idle").length;
+      await native.send(id, "more", { requestId: "r-2" });
+      expect(JSON.stringify(session.rows).includes("Run the linter.")).toBe(change === "none");
+      expect(fake.withdrawals).toHaveLength(change === "none" ? 0 : 1);
+      // Only the prompt started a run.
+      expect(session.rows.filter((row) => row.type === "idle")).toHaveLength(runs);
+      expect(session.running).toBe(true);
+      await native.dispose();
+      fake.stop();
+    }
+  });
+
+  test("notes that cannot be withdrawn do not hold up the prompt", async () => {
+    const { fake, native, id, start } = await running();
+    await native.holdCompactionNotes(id, NOTES);
+    start();
+    await until(() => posted(fake).length === 1);
+    await native.abort(id);
+    await native.holdCompactionNotes(id, null);
+    fake.failNextWithdraw = 500;
+    await native.send(id, "more", { requestId: "r-2" });
+    expect(fake.sessions.get(id)!.running).toBe(true);
+  });
+
   test("/compact on an idle session adds nothing; in a run it does", async () => {
     const { fake, native, id, start, end, read } = await running();
     await native.holdCompactionNotes(id, NOTES);

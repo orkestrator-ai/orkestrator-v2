@@ -75,6 +75,8 @@ export function followProjectNotes(
         const notes = compactionNotes({ content, revision });
         // Told once: a bridge can outlive the backend that gave it a text.
         if (!notes && session.empty) return;
+        // Not known until it answers: a hand-over that fails may have arrived.
+        session.empty = false;
         await hold(sessionId, notes);
         session.empty = !notes;
       } catch (error) {

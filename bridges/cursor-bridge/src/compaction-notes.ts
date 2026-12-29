@@ -65,8 +65,10 @@ export function steerCompactionNotes(state: SessionState): void {
     .then(() => run.steer!(notes.text))
     .then(
       (outcome) => {
+        // Any other answer means that the run did not take them: too late, or
+        // (cloud runs only) queued as the follow-up that starts the next run.
         // A later compaction dropped them again and was given its own.
-        if (outcome === "revert_to_followup" || state.compactionNotes !== steer) return;
+        if (outcome !== "complete_delivered" || state.compactionNotes !== steer) return;
         steer.delivered = true;
         recordGiven(state, steer.revision);
         log.debug("project-notes.given-after-compaction", { revision: steer.revision });

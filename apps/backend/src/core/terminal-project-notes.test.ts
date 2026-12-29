@@ -294,32 +294,38 @@ describe("a compacted tmux tab", () => {
     const settings = JSON.parse(
       await readFile(path.join(worktree, ".claude/settings.local.json"), "utf8"),
     ) as {
-      hooks: { SessionStart: Array<{ matcher?: string; hooks: Array<{ command: string }> }> };
+      hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>>;
     };
-    const commands = settings.hooks.SessionStart.find(
-      (entry) => entry.matcher === "compact",
-    )!.hooks.map((hook) => hook.command);
+    const before = settings.hooks.PreCompact!.flatMap((entry) => entry.hooks);
+    const parts = settings.hooks.SessionStart!.find((entry) => entry.matcher === "compact")!.hooks;
+    const run = async (command: string, extra: Record<string, unknown> = {}) => {
+      const hook = Bun.spawn(["bash", "-c", command], {
+        stdin: new Blob([JSON.stringify({ session_id: SESSION, source: "compact", ...extra })]),
+        stdout: "pipe",
+      });
+      const [text, status] = await Promise.all([new Response(hook.stdout).text(), hook.exited]);
+      expect(status).toBe(0);
+      return (JSON.parse(text) as { hookSpecificOutput?: { additionalContext: string } })
+        .hookSpecificOutput?.additionalContext;
+    };
+    /** Claude is about to compact. */
+    const begin = async (extra?: Record<string, unknown>) => {
+      for (const { command } of before) expect(await run(command, extra)).toBeUndefined();
+    };
+    /** One part, as its own hook gives it. */
+    const part = (number: number, extra?: Record<string, unknown>) =>
+      run(parts[number - 1]!.command, extra);
     /** Every part Claude is given by one compaction. */
     const compact = async () => {
-      const payload = JSON.stringify({ session_id: SESSION, source: "compact" });
-      const answers = await Promise.all(
-        commands.map(async (command) => {
-          const run = Bun.spawn(["bash", "-c", command], {
-            stdin: new Blob([payload]),
-            stdout: "pipe",
-          });
-          const [text, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
-          expect(status).toBe(0);
-          return JSON.parse(text) as { hookSpecificOutput?: { additionalContext: string } };
-        }),
-      );
-      return answers.flatMap((answer) => answer.hookSpecificOutput?.additionalContext ?? []);
+      await begin();
+      const answers = await Promise.all(parts.map((_, index) => part(index + 1)));
+      return answers.filter((answer) => answer !== undefined);
     };
     const prompt = async (text: string) => {
       await instance.submitWithProjectNotes(storage, text);
       return submit.mock.calls.at(-1)![0];
     };
-    return { instance, compact, prompt };
+    return { instance, begin, part, parts: parts.length, compact, prompt };
   }
 
   test("is given the current notes by the hook, and its next prompt does not repeat them", async () => {
@@ -350,6 +356,61 @@ describe("a compacted tmux tab", () => {
     expect(parts.length).toBeGreaterThan(1);
     for (const part of parts) expect(part.length).toBeLessThanOrEqual(10_000);
     for (const line of lines) expect(parts.join("\n")).toContain(`| ${line}`);
+  });
+
+  const long = (rule: string) =>
+    Array.from({ length: 1_500 }, (_, index) => `${rule} ${index}`).join("\n");
+
+  test("is given every part from one text, though it changed between the hooks", async () => {
+    await storage.kanban.saveProjectNotes("project-1", long("Old rule"));
+    const { instance, begin, part, parts, prompt } = await compactable();
+    await prompt("Hello");
+    await begin();
+    const given = [await part(1)];
+    storage.kanban.commitNotes("project-1", long("New rule"), 1);
+    await instance["projectNotes"].stage(storage);
+    for (let number = 2; number <= parts; number += 1) given.push(await part(number));
+    const text = given.filter((answer) => answer !== undefined).join("\n");
+    expect(text).toContain("| Old rule 1499");
+    expect(text).not.toContain("New rule");
+    // The receipt is of what was given, so the next prompt has the change.
+    expect(await prompt("Again")).toContain("| New rule 1499");
+    expect(await prompt("More")).toBe("More");
+  });
+
+  test("that was not given every part does not count as holding them", async () => {
+    await storage.kanban.saveProjectNotes("project-1", long("Rule"));
+    const { begin, part, prompt } = await compactable();
+    await prompt("Hello");
+    await begin();
+    expect(await part(1)).toBeDefined();
+    expect(await prompt("Again")).toContain("| Rule 1499");
+    expect(await prompt("More")).toBe("More");
+  });
+
+  test("a sub-agent's own compaction is not the conversation's", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { begin, part, prompt } = await compactable();
+    await prompt("Hello");
+    await begin({ agent_id: "child" });
+    expect(await part(1, { agent_id: "child" })).toBeUndefined();
+    expect(await prompt("Again")).toBe("Again");
+  });
+
+  test("is told once that they were removed, though it was compacted before its next prompt", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, compact, prompt } = await compactable();
+    await prompt("Hello");
+    storage.kanban.commitNotes("project-1", "", 1);
+    await instance["projectNotes"].stage(storage);
+    expect(await compact()).toEqual([]);
+    expect(await compact()).toEqual([]);
+    const told = await prompt("Gone");
+    expect(told).toContain("The user removed the project notes");
+    expect(stripSystemInstructions(told)).toBe("Gone");
+    expect(await prompt("After")).toBe("After");
+    expect(await compact()).toEqual([]);
+    expect(await prompt("And after that")).toBe("And after that");
   });
 
   test("whose hook had no notes to give gets them with its next prompt", async () => {

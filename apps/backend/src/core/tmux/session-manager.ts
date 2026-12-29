@@ -1690,6 +1690,7 @@ export class TmuxSession {
       const mode = await this.capturePanePermissionMode();
       if (mode === "plan") await this.switchPlanModeUnlocked(false, context);
       else if (mode !== "bypassPermissions") throw new Error("Cannot confirm Claude mode");
+      const notes = await this.projectNotes.plan(context.storage);
       await check();
       if ((await this.capturePanePermissionMode()) !== "bypassPermissions")
         throw new Error("Claude mode changed");
@@ -1703,8 +1704,9 @@ export class TmuxSession {
         context.runtime.tmux.sessions.get(this.environmentId, this.tabId) !== this
       )
         throw new Error("The review changed");
-      await this.submitUnlocked(prompt);
+      await this.submitUnlocked(notes.section ? withNotesFrame(prompt, notes.section) : prompt);
       this.setBusyState(true);
+      await notes.sent();
     });
   }
 

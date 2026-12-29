@@ -100,6 +100,28 @@ describe("notes kept ready for a compaction", () => {
     expect(log).toEqual(["hold s-1 1", "send s-1 go", "hold s-1 1", "send s-1 more"]);
   });
 
+  test("one whose answer was lost may have arrived, so a removal still follows it", async () => {
+    let lose = false;
+    let holds: CompactionNotes | null | undefined;
+    const { log, save, send } = await fixture((_sessionId, notes) => {
+      holds = notes;
+      if (lose) throw new Error("response lost");
+    });
+    await send("s-1", "go");
+    expect(log).toEqual(["hold s-1 none", "send s-1 go"]);
+    lose = true;
+    save("One");
+    await settle();
+    expect(holds?.revision).toBe(1);
+    lose = false;
+    save("");
+    await settle();
+    expect(holds).toBeNull();
+    // Known again: it is not told a second time.
+    await send("s-1", "more");
+    expect(log.slice(2)).toEqual(["hold s-1 1", "hold s-1 none", "send s-1 more"]);
+  });
+
   test("a hand-over still under way is followed by the newest text, never overtaken", async () => {
     let release!: () => void;
     const first = new Promise<void>((resolve) => {

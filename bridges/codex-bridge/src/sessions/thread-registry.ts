@@ -1,4 +1,8 @@
-import type { CompactionAttempt, PendingCompactionRow } from "../app-server-runtime-compaction.js";
+import type {
+  CompactionAttempt,
+  CompactionSignals,
+  PendingCompactionRow,
+} from "../app-server-runtime-compaction.js";
 /**
  * Two-layer session model for the app-server engine.
  *
@@ -311,6 +315,8 @@ export interface ThreadContext {
   compactionAttempt?: CompactionAttempt;
   /** Recent standalone turn IDs, with the transcript position for legacy-first delivery. */
   recentCompactionTurns?: Map<string, PendingCompactionRow | null>;
+  /** What each recent turn reported of its compactions, so that each counts once. */
+  compactionSignals?: Map<string, CompactionSignals>;
   /** Released operations whose turn ID has yet to be observed. */
   unidentifiedCompactions?: number;
   name?: string | null;

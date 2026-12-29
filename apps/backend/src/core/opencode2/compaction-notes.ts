@@ -10,6 +10,10 @@
  * compaction ends it would come one request late, and a run that was about to
  * finish would take one more step for it.
  *
+ * One that a stopped or failed run left waiting goes to the next run, ahead of
+ * its prompt. When the notes changed in between it would pass for the current
+ * text, so it is withdrawn before that prompt.
+ *
  * What was given is read back from the history, so it survives a restart of
  * the backend.
  */
@@ -26,6 +30,9 @@ import { mintOpenCode2InputId } from "./steer.js";
 import type { OpenCode2InboxItem, OpenCode2Message } from "./types.js";
 
 const log = createLogger("native-agent.opencode2");
+
+/** A prompt never waits longer than this for obsolete notes to be withdrawn. */
+const WITHDRAW_TIMEOUT_MS = 5_000;
 
 /** The notes revision a row or inbox item of ours carries; undefined for any other. */
 export function openCode2NotesRevision(metadata: unknown): number | undefined {
@@ -65,11 +72,15 @@ export class OpenCode2CompactionNotes {
   private readonly holder = new CompactionNotesHolder();
   /** Sessions whose current run has begun a step: a manual compaction in one is mid-turn. */
   private readonly stepping = new Set<string>();
-  /** Posted for a compaction that has not completed; a failed one is not posted for again. */
-  private readonly outstanding = new Set<string>();
+  /**
+   * The input posted for a compaction that has not completed. A compaction
+   * OpenCode tries again posts no second one; once a step has begun, the run
+   * has taken it, and the next compaction needs its own.
+   */
+  private readonly outstanding = new Map<string, string>();
 
   constructor(
-    private readonly client: Pick<OpenCode2Client, "addSynthetic">,
+    private readonly client: Pick<OpenCode2Client, "addSynthetic" | "listInbox" | "withdrawInput">,
     private readonly now: () => number,
   ) {}
 
@@ -83,6 +94,7 @@ export class OpenCode2CompactionNotes {
       this.stepping.delete(sessionId);
     } else if (event.type === "session.step.started") {
       this.stepping.add(sessionId);
+      this.outstanding.delete(sessionId);
     } else if (event.type === "session.compaction.ended") {
       this.outstanding.delete(sessionId);
     } else if (event.type === "session.compaction.started") {
@@ -91,6 +103,33 @@ export class OpenCode2CompactionNotes {
       if (asRecord(event.data)?.reason === "auto" || this.stepping.has(sessionId)) {
         this.add(sessionId);
       }
+    }
+  }
+
+  /**
+   * Take back notes still waiting for a run that are not the current ones.
+   * Called before a prompt, under the session's dispatch lock; starts no run.
+   * Best effort: a prompt that follows a change says itself what holds now.
+   */
+  async withdrawObsolete(sessionId: string): Promise<void> {
+    const current = this.holder.toldFor(sessionId);
+    // Not a session whose notes are followed, or not known: leave it alone.
+    if (current === undefined) return;
+    const signal = AbortSignal.timeout(WITHDRAW_TIMEOUT_MS);
+    const failed = (error: unknown) =>
+      log.warn("project-notes.withdraw-failed", {
+        error: formatLogError(error, { message: false, stack: false }),
+      });
+    const inbox = await this.client.listInbox(sessionId, signal).catch((error: unknown) => {
+      failed(error);
+      return [];
+    });
+    for (const item of inbox) {
+      const revision = openCode2NotesRevision(item.payload?.metadata);
+      if (revision === undefined || revision === current?.revision) continue;
+      await this.client.withdrawInput(sessionId, item.id, signal).then(() => {
+        if (this.outstanding.get(sessionId) === item.id) this.outstanding.delete(sessionId);
+      }, failed);
     }
   }
 
@@ -109,10 +148,11 @@ export class OpenCode2CompactionNotes {
   private add(sessionId: string): void {
     const notes = this.holder.heldFor(sessionId);
     if (!notes || this.outstanding.has(sessionId)) return;
-    this.outstanding.add(sessionId);
+    const id = mintOpenCode2InputId(this.now());
+    this.outstanding.set(sessionId, id);
     this.client
       .addSynthetic(sessionId, {
-        id: mintOpenCode2InputId(this.now()),
+        id,
         text: notes.text,
         description: "Project notes",
         delivery: "steer",
@@ -121,11 +161,13 @@ export class OpenCode2CompactionNotes {
       })
       .then(
         () => log.debug("project-notes.given-after-compaction", { revision: notes.revision }),
-        (error: unknown) =>
+        (error: unknown) => {
+          if (this.outstanding.get(sessionId) === id) this.outstanding.delete(sessionId);
           log.warn("project-notes.add-failed", {
             revision: notes.revision,
             error: formatLogError(error, { message: false, stack: false }),
-          }),
+          });
+        },
       );
   }
 }

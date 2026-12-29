@@ -2,6 +2,7 @@ import {
   COORDINATOR_CONTEXT_CLOSE_TAG,
   ORKESTRATOR_WORKSPACE_ID,
 } from "@orkestrator/protocol/coordinator";
+import { contextRewrittenSinceStart } from "@orkestrator/protocol/context-generation";
 import {
   hasProjectNotes,
   projectNotesPromptSection,
@@ -86,9 +87,14 @@ function stillHeld(
   if (held.contextGeneration !== undefined && held.contextGeneration !== generation) {
     return undefined;
   }
+  // Codex has no generation before its first turn made the thread, and that turn
+  // may have been compacted already: what the provider added then decides.
+  if (held.contextGeneration === undefined && contextRewrittenSinceStart(generation)) {
+    return undefined;
+  }
   if (held.contextGeneration === generation && !held.turns) return {};
-  // The first generation reported since the notes went out (Codex has none
-  // before its first turn made the thread) is what later ones are compared with.
+  // The first generation reported since the notes went out is what later ones
+  // are compared with.
   const { turns: _turns, ...rest } = held;
   return { delivery: { ...rest, contextGeneration: generation } };
 }
@@ -192,14 +198,17 @@ export async function planProjectNotes(
     /** The turn runs a provider command rather than a prompt. */
     command: boolean;
     goalCarrier: boolean;
+    /** The prompt only tells the agent to go on with a turn that was cut off. */
+    recovery?: boolean;
   },
 ): Promise<ProjectNotesPlan> {
   const { input, session } = turn;
   const projectId = followedProject(input, session, turn.environment);
   if (!projectId) return {};
-  // A prompt sent again after a sign-in still carries what it carried, and a
-  // provider command parses its whole prompt: the next ordinary one has room.
-  if (input.signInResendOf || turn.command) return { projectId };
+  // A prompt sent again after a sign-in still carries what it carried, one that
+  // continues a cut-off turn is kept to that, and a provider command parses its
+  // whole prompt: the next ordinary one has room.
+  if (input.signInResendOf || turn.recovery || turn.command) return { projectId };
   const coordinator = input.owner?.kind === "coordinator";
   if (coordinator && !input.prompt.includes(COORDINATOR_CONTEXT_CLOSE_TAG)) return { projectId };
   const plan = await planForSession(

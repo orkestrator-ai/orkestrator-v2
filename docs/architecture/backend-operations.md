@@ -292,7 +292,7 @@ transcript shows it.
 | Provider | How a compaction is noticed | How the notes get in during a turn | Limits |
 | --- | --- | --- | --- |
 | Claude (native) | The `SessionStart` hook with source `compact`; the `compact_boundary` frame confirms it | The hook's `additionalContext`, in the first request after the compaction. Claude Code keeps only 2 KB of a hook's text over 10,000 characters, so longer notes go out in numbered parts, one hook each (`claudeHookParts`) | None known |
-| Claude in tmux | The same hook, from the workspace's hook script | The same, from the file the backend keeps in the session's hook directory | A tab started by an older version has no such hook until it is started again |
+| Claude in tmux | The same hook, from the workspace's hook script | The same, from the file the backend keeps in the session's hook directory. `PreCompact` copies it, so every part and the receipt are of one text, and the receipt is written once all parts were given | A tab started by an older version has no such hook until it is started again |
 | Codex | The completed `contextCompaction` item | `thread/inject_items` with a developer message | It arrives one request after the compaction. If the first answer after it would have ended the turn, the model is asked once more in the same turn. After `/compact` the next prompt carries them |
 | OpenCode | `session.compaction.started` | A `synthetic` message with `delivery: "steer"` and `resume: false` | A very quick compaction can put it one step later. After `/compact` on an idle session the next prompt carries them |
 | Pi | The SDK's `compaction_end` event | A custom message with `display: false`: steered into a run that goes on, else appended without starting one | None known |
@@ -300,11 +300,21 @@ transcript shows it.
 | Grok, Antigravity | Not reported | None | The next prompt after 20 turns |
 
 - Rules for a bridge that serves the route: both methods answer for an unknown
-  session (`POST` holds the notes for it), are signed, and never touch, hydrate or
-  start anything. Only 404 or 405 means that the bridge has no such route.
-- At most once per compaction. An addition that failed, or whose turn was
+  session (`POST` holds the notes for it), and never touch, hydrate or start
+  anything. `POST` is signed; `GET`, like every read, is not
+  (`bridgeRequestNeedsAuthority`). Only 404 or 405 means that the bridge has no
+  such route.
+- At most once per compaction, also when Codex reports one twice or with both
+  its item and `thread/compacted`. An addition that failed, or whose turn was
   stopped before the model can have read it (Codex), does not count: the next
   prompt carries the notes.
+- Notes a stopped OpenCode run left waiting in its inbox are withdrawn before the
+  next prompt when they are not the current ones.
+- The short prompt that continues a turn after a provider error or a usage limit
+  carries no notes, but names their project, so a compaction in the continued
+  turn is covered too.
+- Provider recordings (`ORKESTRATOR_PROVIDER_RECORD_DIR`) leave the added text
+  out (`withoutCompactionNotes`).
 - Each compaction adds the notes and about 430 characters around them, plus two
   for every line. With notes at the 32 KiB limit that is about 34,000
   characters, and at most about 66,000 when every line is one letter.

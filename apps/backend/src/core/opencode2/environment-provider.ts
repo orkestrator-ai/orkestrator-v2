@@ -671,8 +671,8 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
     };
     for (const sessionId of this.liveSessions) {
       provider.registerSession(sessionId);
-      const notes = this.compactionNotes.heldFor(sessionId);
-      if (notes) void provider.holdCompactionNotes(sessionId, notes);
+      const notes = this.compactionNotes.toldFor(sessionId);
+      if (notes !== undefined) void provider.holdCompactionNotes(sessionId, notes);
     }
     if (previous) {
       void Promise.resolve(previous.provider.dispose()).catch((error: unknown) => {

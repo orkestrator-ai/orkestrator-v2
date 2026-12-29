@@ -141,6 +141,8 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
         "The project notes were added for a compaction. Their revision only.",
       "project-notes.add-failed":
         "The 2.x server did not take the project notes for a compaction; the next prompt carries them. Revision and error class only.",
+      "project-notes.withdraw-failed":
+        "Project notes a stopped run left in a 2.x inbox are not the current ones and could not be withdrawn, so the next run reads them before its prompt. Error class only.",
       "events.dropped":
         "The 2.x event stream ended or failed, so reads go to the server until it reconnects. Error class only.",
       "monitor.silent":

@@ -47,6 +47,8 @@ const log = createLogger("tmux");
 
 /** The hook script's own event: one part of the project notes after a compaction. */
 export const PROJECT_NOTES_HOOK_KIND = "ProjectNotes";
+/** And the one before it, that fixes which text the parts come from. */
+export const PROJECT_NOTES_PIN_HOOK_KIND = "ProjectNotesPin";
 type CommandContext = shared.CommandContext;
 type AgentToolConnection = shared.AgentToolConnection;
 type Environment = shared.Environment;
@@ -363,22 +365,55 @@ fi
 
 SESSION_DIR="$SESSIONS_DIR/$SESSION_ID"
 
-# One part of the project notes, after a compaction (project-notes.ts). Its
-# own process and no pending file: Claude waits for it, nobody else does.
+# The project notes a compaction gives back (project-notes.ts). Claude waits for
+# these, nobody else does, so they leave no pending file. A sub-agent's own
+# compaction is not the conversation's.
+if [ "$EVENT_KIND" = "${PROJECT_NOTES_PIN_HOOK_KIND}" ] || [ "$EVENT_KIND" = "${PROJECT_NOTES_HOOK_KIND}" ]; then
+  case "$PAYLOAD" in *'"agent_id"'*) printf '{}\n'; exit 0 ;; esac
+  NOTES_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.staged}"
+  PINNED_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.pinned}"
+  DONE_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.done}"
+  GIVEN_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.given}"
+  COMPACTION="$(date +%s)-$$-\${RANDOM}-\${RANDOM}"
+  # A reader sees the whole of an earlier receipt or the whole of this one.
+  write_given() {
+    printf '%s %s\n' "$1" "$2" > "$GIVEN_FILE.$$" 2>/dev/null && mv -f "$GIVEN_FILE.$$" "$GIVEN_FILE"
+  }
+fi
+
+# Before the compaction: one copy for all of its parts. The staged file is only
+# ever replaced whole, so one read of it is one revision.
+if [ "$EVENT_KIND" = "${PROJECT_NOTES_PIN_HOOK_KIND}" ]; then
+  rm -f "$PINNED_FILE" "$DONE_FILE" 2>/dev/null
+  if [ -f "$NOTES_FILE" ]; then
+    sed "1s/^/$COMPACTION /" "$NOTES_FILE" > "$PINNED_FILE.$$" 2>/dev/null &&
+      mv -f "$PINNED_FILE.$$" "$PINNED_FILE"
+  fi
+  printf '{}\n'
+  exit 0
+fi
+
+# After it: one part each, all at the same time.
 if [ "$EVENT_KIND" = "${PROJECT_NOTES_HOOK_KIND}" ]; then
   PART="$(printf '%s' "\${2:-1}" | tr -cd '0-9')"
-  NOTES_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.staged}"
-  ANSWER="$(sed -n "$((\${PART:-1} + 1))p" "$NOTES_FILE" 2>/dev/null)"
-  if [ "\${PART:-1}" = "1" ]; then
-    REVISION="$(sed -n 1p "$NOTES_FILE" 2>/dev/null | tr -cd '0-9')"
-    if [ -z "$ANSWER" ]; then REVISION=""; fi
-    GIVEN_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.given}"
+  PART="\${PART:-1}"
+  REVISION=""
+  read -r PINNED REVISION 2>/dev/null < "$PINNED_FILE" && COMPACTION="$PINNED"
+  ANSWER="$(sed -n "$((PART + 1))p" "$PINNED_FILE" 2>/dev/null)"
+  if [ "$PART" = "1" ]; then
     mkdir -p "$SESSION_DIR" 2>/dev/null || true
-    printf '%s %s\n' "$(date +%s)-$$-\${RANDOM}-\${RANDOM}" "\${REVISION:-${NO_NOTES_GIVEN}}" > "$GIVEN_FILE.$$" 2>/dev/null &&
-      mv -f "$GIVEN_FILE.$$" "$GIVEN_FILE"
+    write_given "$COMPACTION" "${NO_NOTES_GIVEN}"
   fi
-  if [ -z "$ANSWER" ]; then ANSWER="{}"; fi
-  printf '%s\n' "$ANSWER"
+  if [ -z "$ANSWER" ]; then
+    printf '{}\n'
+    exit 0
+  fi
+  # Counted only once Claude has it. Whichever part is last finds them all
+  # there and writes the receipt; the first one's "none" came before its count.
+  printf '%s\n' "$ANSWER" && printf '%s %s\n' "$COMPACTION" "$PART" >> "$DONE_FILE" 2>/dev/null
+  PARTS="$(($(wc -l < "$PINNED_FILE") - 1))"
+  GIVEN="$(($(grep -F "$COMPACTION " "$DONE_FILE" 2>/dev/null | sort -u | wc -l)))"
+  if [ -n "$REVISION" ] && [ "$GIVEN" -eq "$PARTS" ]; then write_given "$COMPACTION" "$REVISION"; fi
   exit 0
 fi
 
@@ -583,6 +618,8 @@ export function hooksBlock(hookScriptPath: string): unknown {
     StopFailure: [hook("StopFailure")],
     SubagentStop: [hook("SubagentStop")],
     Notification: [hook("Notification")],
+    // The text the notes hooks below give, held still for one compaction.
+    PreCompact: [hook(PROJECT_NOTES_PIN_HOOK_KIND)],
     SessionStart: [
       hook("SessionStart"),
       // The project notes, back in the context a compaction just rewrote.

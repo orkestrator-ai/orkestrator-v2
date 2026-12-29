@@ -390,10 +390,12 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     await this.workflow.dispatch(
       sessionId,
       options,
-      () =>
-        prepared.kind === "command"
+      async () => {
+        await this.compactionNotes.withdrawObsolete(sessionId);
+        await (prepared.kind === "command"
           ? this.dispatchCommand(sessionId, prepared, options)
-          : this.dispatchPrompt(sessionId, text, options, prepared.files),
+          : this.dispatchPrompt(sessionId, text, options, prepared.files));
+      },
       () => this.rememberRefusal(options.requestId),
     );
   }

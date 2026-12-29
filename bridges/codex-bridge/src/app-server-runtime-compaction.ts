@@ -21,6 +21,49 @@ export interface PendingCompactionRow {
 }
 
 const MAX_RECENT_COMPACTION_TURNS = 32;
+const MAX_COMPACTION_ITEMS_PER_TURN = 64;
+
+/** What one turn has reported of its compactions; see {@link noteCompleted}. */
+export interface CompactionSignals {
+  itemIds: Set<string>;
+  /** Completed items no legacy notification has come for. */
+  loneItems: number;
+  /** A legacy notification came whose item has not. */
+  loneNotice: boolean;
+}
+
+/**
+ * Records a finished compaction and moves the context generation, once for
+ * each: app-server can report an item twice, and a version between the two
+ * ways of reporting sends the item and `thread/compacted`, in either order.
+ * True for an item seen for the first time.
+ */
+function noteCompleted(context: ThreadContext, turnId: string, itemId?: string): boolean {
+  const turns = (context.compactionSignals ??= new Map());
+  let signals = turns.get(turnId);
+  if (!signals) {
+    if (turns.size >= MAX_RECENT_COMPACTION_TURNS) turns.delete(turns.keys().next().value!);
+    signals = { itemIds: new Set(), loneItems: 0, loneNotice: false };
+    turns.set(turnId, signals);
+  }
+  let counted: boolean;
+  if (itemId === undefined) {
+    counted = signals.loneItems > 0;
+    if (counted) signals.loneItems -= 1;
+    else signals.loneNotice = true;
+  } else {
+    if (signals.itemIds.has(itemId)) return false;
+    if (signals.itemIds.size >= MAX_COMPACTION_ITEMS_PER_TURN) {
+      signals.itemIds.delete(signals.itemIds.values().next().value!);
+    }
+    signals.itemIds.add(itemId);
+    counted = signals.loneNotice;
+    if (counted) signals.loneNotice = false;
+    else signals.loneItems += 1;
+  }
+  if (!counted) noteContextRewritten((context.contextGeneration ??= newContextGeneration()));
+  return itemId !== undefined;
+}
 
 export function rememberCompactionTurn(
   context: ThreadContext,
@@ -56,15 +99,13 @@ export function handleCompactionEvent(
   if (!legacy && !turnStarted && !item) return false;
   // A finished compaction rewrote the model's context, whichever turn it
   // belongs to: the goal loop resends its full carrier after one
-  // (network-bytes 2032). A legacy notification beside its item counts
-  // twice, which only ever makes the loop resend.
-  if (legacy || (item && event.kind === "item.completed")) {
-    noteContextRewritten((context.contextGeneration ??= newContextGeneration()));
-  }
-
+  // (network-bytes 2032).
   const turnId = "turnId" in event ? event.turnId : undefined;
-  if (turnId && item && event.kind === "item.completed") {
-    injectCompactionNotes(ctx.options.engine, context, turnId);
+  if (legacy || (item && event.kind === "item.completed")) {
+    const first = noteCompleted(context, turnId ?? "", item?.id);
+    // A turn not registered yet gets them once its parked events are applied
+    // (`drainPendingEvents`).
+    if (first && turnId) injectCompactionNotes(ctx.options.engine, context, turnId);
   }
   if (!turnId || context.activeTurn?.turnId === turnId) return legacy;
 

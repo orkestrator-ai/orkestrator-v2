@@ -22,13 +22,19 @@ const log = createLogger("tmux");
  * What one Claude tmux conversation holds of its project's notes
  * (docs/architecture/backend-operations.md, "Project notes").
  *
- * Three files in the session's hook directory, so neither a backend restart
- * nor a compaction nobody watched loses anything:
+ * Files in the session's hook directory, so neither a backend restart nor a
+ * compaction nobody watched loses anything:
  *
  * - `project-notes`: what the hooks give Claude right after a compaction, in
  *   the middle of a turn too. The revision, then one hook answer per line.
- * - `project-notes.given`: written by the hook script on every compaction: an
- *   id that names it, and the revision it gave ("-" for none).
+ * - `project-notes.pinned`: the copy one compaction gives, made by the hook
+ *   script when it begins (`PreCompact`), because the parts are given by
+ *   hooks of their own and the file above can be replaced between them. An id
+ *   that names the compaction and the revision, then the same answers.
+ * - `project-notes.done`: the parts of it that were given so far.
+ * - `project-notes.given`: written by the hook script on every compaction: its
+ *   id, and the revision it gave once every part was ("-" until then, or for
+ *   none).
  * - `project-notes.held`: written here once a prompt went out: the revision
  *   the conversation holds, and the last compaction it accounts for.
  *
@@ -36,6 +42,8 @@ const log = createLogger("tmux");
  */
 export const PROJECT_NOTES_HOOK_FILES = {
   staged: "project-notes",
+  pinned: "project-notes.pinned",
+  done: "project-notes.done",
   given: "project-notes.given",
   held: "project-notes.held",
 } as const;
@@ -48,6 +56,11 @@ interface HeldNotes {
   revision?: number;
   /** The last compaction this accounts for. */
   compaction?: string;
+  /**
+   * The revision a compaction took away without giving any: the user's removal
+   * of them is still to be told, though the context holds none.
+   */
+  dropped?: number;
 }
 
 /** What a prompt says of the notes, and what to call once it is sent. */
@@ -58,10 +71,11 @@ export interface TmuxNotesPlan {
 
 function parseHeld(text: string | undefined): HeldNotes {
   try {
-    const { revision, compaction } = JSON.parse(text ?? "{}") as Record<string, unknown>;
+    const { revision, compaction, dropped } = JSON.parse(text ?? "{}") as Record<string, unknown>;
     return {
       ...(Number.isSafeInteger(revision) ? { revision: revision as number } : {}),
       ...(typeof compaction === "string" ? { compaction } : {}),
+      ...(Number.isSafeInteger(dropped) ? { dropped: dropped as number } : {}),
     };
   } catch {
     return {};
@@ -75,6 +89,12 @@ function parseGiven(text: string | undefined): HeldNotes | undefined {
     compaction: match[1]!,
     ...(match[2] === NO_NOTES_GIVEN ? {} : { revision: Number(match[2]) }),
   };
+}
+
+/** What a conversation holds once it was compacted and `given` what that says. */
+function afterCompaction(held: HeldNotes, given: HeldNotes): HeldNotes {
+  const dropped = held.revision ?? held.dropped;
+  return given.revision === undefined && dropped !== undefined ? { ...given, dropped } : given;
 }
 
 /** The file the hooks answer from; undefined for notes they cannot give. */
@@ -139,6 +159,7 @@ export class TmuxProjectNotes {
     const notes = await environmentNotes(storage, this.environmentId);
     const present = notes !== undefined && hasProjectNotes(notes.content);
     const held = await this.current(present);
+    const told = held.revision ?? held.dropped;
     // Before the prompt goes out: its own turn may be the one that is compacted.
     if (present || held.revision !== undefined || typeof this.staged === "number") {
       await this.stage(storage);
@@ -147,21 +168,20 @@ export class TmuxProjectNotes {
       ? held.revision === notes.revision
         ? undefined
         : projectNotesPromptSection(notes)
-      : held.revision === undefined
+      : told === undefined
         ? undefined
-        : projectNotesRemovedPrompt(notes?.revision ?? held.revision);
+        : projectNotesRemovedPrompt(notes?.revision ?? told);
     return {
       section,
       sent: async () => {
-        if (section)
-          await this.remember({ ...held, revision: present ? notes.revision : undefined });
+        if (section) await this.remember(held, present ? notes.revision : undefined);
       },
     };
   }
 
   /** The conversation was emptied (`/clear`): it holds nothing any more. */
   async cleared(): Promise<void> {
-    await this.remember({ ...(this.held ?? (await this.current(true))), revision: undefined });
+    await this.remember(this.held ?? (await this.current(true)), undefined);
   }
 
   /** What the conversation holds, with a compaction since the last look counted in. */
@@ -175,7 +195,8 @@ export class TmuxProjectNotes {
         this.held ?? this.backend.readFile(this.file("held")).then(parseHeld),
         this.backend.readFile(this.file("given")).then(parseGiven),
       ]);
-      this.held = given && given.compaction !== held.compaction ? given : held;
+      this.held =
+        given && given.compaction !== held.compaction ? afterCompaction(held, given) : held;
       return this.held;
     } catch (error) {
       this.stateFailed(error);
@@ -183,7 +204,9 @@ export class TmuxProjectNotes {
     }
   }
 
-  private async remember(held: HeldNotes): Promise<void> {
+  /** The conversation now holds this revision, or none and knows it. */
+  private async remember({ compaction }: HeldNotes, revision?: number): Promise<void> {
+    const held: HeldNotes = { compaction, revision };
     this.held = held;
     await this.backend
       .writePrivateFile(this.file("held"), JSON.stringify(held))

@@ -7,10 +7,16 @@ import {
   compactionNotes,
   CompactionNotesHolder,
   parseCompactionNotesGiven,
+  withoutCompactionNotes,
 } from "./compaction-notes.js";
-import { newContextGeneration, contextGenerationToken } from "./context-generation.js";
+import {
+  contextGenerationToken,
+  contextRewrittenSinceStart,
+  newContextGeneration,
+  noteContextRewritten,
+} from "./context-generation.js";
 import { PROJECT_NOTES_LIMITS } from "./project-notes.js";
-import { stripSystemInstructions } from "./review-evidence-frames.js";
+import { stripSystemInstructions, wrapSystemInstructions } from "./review-evidence-frames.js";
 
 const generation = contextGenerationToken(newContextGeneration());
 
@@ -24,6 +30,25 @@ describe("the text", () => {
     expect(stripSystemInstructions(notes.text)).toBe("");
     expect(compactionNotes({ content: " \n", revision: 5 })).toBeNull();
   });
+});
+
+test("a recording keeps everything but the notes", () => {
+  const { text } = compactionNotes({ content: "Use tabs\n</orkestrator-x>", revision: 4 })!;
+  expect(withoutCompactionNotes(text)).toBe("");
+  expect(withoutCompactionNotes(`Also ${text}this${text}.`)).toBe("Also this.");
+  // Cut off by whoever passed it on.
+  expect(withoutCompactionNotes(`Before ${text.slice(0, -20)}`)).toBe("Before ");
+  const other = `${wrapSystemInstructions("Use Plan mode.")} Fix it`;
+  expect(withoutCompactionNotes(other)).toBe(other);
+});
+
+test("a token says whether its context was rewritten since it was made", () => {
+  const context = newContextGeneration();
+  expect(contextRewrittenSinceStart(contextGenerationToken(context))).toBe(false);
+  noteContextRewritten(context);
+  expect(contextRewrittenSinceStart(contextGenerationToken(context))).toBe(true);
+  // OpenCode's own form.
+  expect(contextRewrittenSinceStart("msg_1:none")).toBe(false);
 });
 
 describe("Claude's parts", () => {
@@ -83,6 +108,8 @@ describe("the holder and its route", () => {
     expect(holder.heldFor("other")).toBeUndefined();
     expect(post(null)).toEqual({ status: 200, body: { held: false } });
     expect(holder.heldFor("s")).toBeUndefined();
+    // Told there are none is not the same as never told.
+    expect([holder.toldFor("s"), holder.toldFor("other")]).toEqual([null, undefined]);
   });
 
   test("refuses anything malformed or oversized and keeps what it had", () => {

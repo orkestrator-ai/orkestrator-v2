@@ -36,6 +36,16 @@ export function contextGenerationToken(generation: ContextGeneration): string {
   return `${generation.nonce}.${generation.rewrites}`;
 }
 
+/**
+ * Whether a bridge's token says that its session object saw the context
+ * rewritten since it was made. For a reader that sent something before there
+ * was a token to compare with (Codex has none until its first turn made the
+ * thread). False for a token of any other form.
+ */
+export function contextRewrittenSinceStart(token: string): boolean {
+  return /\.[1-9]\d*$/.test(token);
+}
+
 /** Leniently read a reported token: anything malformed is `undefined`. */
 export function parseContextGeneration(value: unknown): string | undefined {
   return typeof value === "string" &&

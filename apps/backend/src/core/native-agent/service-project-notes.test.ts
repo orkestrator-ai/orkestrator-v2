@@ -161,6 +161,20 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
     coordinator: (text: string, id = "main") => send(coordinatorIdentity(id), text),
     worker: (text: string, extra: Record<string, unknown> = {}) =>
       send({ environmentId: "env-1", logicalSessionKey: "env-env-1:tab-1", ...extra }, text),
+    /** Orkestrator continues a turn that a provider error or a usage limit cut off. */
+    recover: async (text: string, coordinator?: string) => {
+      const identity = coordinator
+        ? coordinatorIdentity(coordinator)
+        : { environmentId: "env-1", logicalSessionKey: "env-env-1:tab-1" };
+      await service["dispatchPromptInternal"](
+        { agent: "claude", requestId: `request-${++turn}`, prompt: text, ...identity },
+        undefined,
+        false,
+        false,
+        true,
+      );
+      return sent.at(-1)!;
+    },
     /** The first turn of a worker launched with a file, as the launch reconciler sends it. */
     startWithFile: async (text: string, file: string) => {
       await service["dispatchPromptInternal"](
@@ -385,6 +399,20 @@ describe("an agent in an environment", () => {
     expect(await worker("Five")).toContain("| Run the linter twice.");
   });
 
+  test("a first turn that was already compacted is made up for, unless the provider added them", async () => {
+    for (const added of [false, true]) {
+      const { save, worker, setGeneration, setGiven } = await fixture();
+      save("Run the linter.");
+      // Codex reports none until its first turn has made the thread.
+      setGeneration(undefined);
+      expect(await worker("One")).toContain(HEADING);
+      setGeneration("thread.1");
+      if (added) setGiven({ revision: 1, contextGeneration: "thread.1" });
+      expect((await worker("Two")).includes(HEADING)).toBe(!added);
+      expect(await worker("Three")).toBe("Three");
+    }
+  });
+
   test("on a provider that reports no compaction it gets them again now and then", async () => {
     const { save, worker, setGeneration } = await fixture();
     setGeneration(undefined);
@@ -489,6 +517,20 @@ describe("an agent in an environment", () => {
     await coordinator("What is open?");
     await coordinator("Hello", "side");
     expect(followed).toEqual([projectId, projectId, projectId, projectId]);
+  });
+
+  test("a prompt that continues a cut-off turn names it too, and carries nothing", async () => {
+    const { projectId, save, worker, coordinator, recover, setGeneration, followed } =
+      await fixture({});
+    save("Run the linter.");
+    await worker("Fix the bug");
+    await coordinator("What is open?");
+    setGeneration("g2");
+    expect(await recover("Continue.")).not.toContain(HEADING);
+    expect(await recover("Continue.", "main")).not.toContain(HEADING);
+    expect(followed).toEqual([projectId, projectId, projectId, projectId]);
+    // The next ordinary prompt has room for them.
+    expect(await worker("And this one")).toContain("| Run the linter.");
   });
 
   test("the fix tab of a review is an agent tab like any other", async () => {

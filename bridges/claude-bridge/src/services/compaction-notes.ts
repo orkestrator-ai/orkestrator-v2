@@ -10,8 +10,9 @@
  *
  * One hook adds at most 10,000 characters whole, so longer notes come in parts.
  *
- * The hooks run before the `compact_boundary` frame that moves the context
- * generation, so what was given is recorded at the frame.
+ * `PreCompact` clears what a cut-off compaction left. The `SessionStart` hooks
+ * run before the `compact_boundary` frame that moves the context generation,
+ * so what was given is recorded at the frame.
  */
 import type { HookCallback, HookInput, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -74,6 +75,20 @@ export function compactionNotesHooks(session: CompactionNotesSession): HookCallb
     { length: CLAUDE_HOOK_LIMITS.maxParts },
     (_, part) => async (input) => compactionNotesHookOutput(session, input, part),
   );
+}
+
+/**
+ * A `PreCompact` hook: a compaction begins. One that was cut off after its
+ * hooks ran and before its boundary frame left its text here, which may not be
+ * the current one any more.
+ */
+export function compactionNotesStartHook(session: CompactionNotesSession): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name === "PreCompact" && input.agent_id === undefined) {
+      session.compactionNotesAdded = undefined;
+    }
+    return {};
+  };
 }
 
 /** The compaction is complete and `generation` names the context it left. */

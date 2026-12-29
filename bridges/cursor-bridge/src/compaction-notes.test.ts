@@ -102,6 +102,8 @@ describe("project notes after a Cursor compaction", () => {
   test("a steer that came too late or failed does not count and sends nothing else", async () => {
     for (const steer of [
       async () => "revert_to_followup",
+      // Cloud runs only: queued as the follow-up that starts the next run.
+      async () => ({ outcome: "queued" }),
       async () => {
         throw new Error("run is over");
       },

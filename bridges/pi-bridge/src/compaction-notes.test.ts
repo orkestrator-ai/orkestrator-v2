@@ -4,7 +4,7 @@
  * place of the provider. No credential, network call or billed turn.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,10 @@ import {
   compactionNotes as notesText,
   type CompactionNotesGiven,
 } from "@orkestrator/protocol/compaction-notes";
+import {
+  PROVIDER_RECORD_CONFIRM_ENV,
+  PROVIDER_RECORD_DIR_ENV,
+} from "@orkestrator/protocol/node/provider-replay-recorder";
 
 // `config.ts` reads its environment once, at import; see `http.test.ts`.
 process.env.PORT = "0";
@@ -22,6 +26,18 @@ delete process.env.PI_BRIDGE_STATE_DIR;
 const previousCwd = process.env.CWD;
 const projectDirectory = await mkdtemp(join(tmpdir(), "pi-notes-project-"));
 process.env.CWD = projectDirectory;
+// Recording is on, to see that the notes are left out of it. Read once, too.
+const recordings = await mkdtemp(join(tmpdir(), "pi-notes-recordings-"));
+const previousRecording = [PROVIDER_RECORD_DIR_ENV, PROVIDER_RECORD_CONFIRM_ENV].map(
+  (key) => [key, process.env[key]] as const,
+);
+process.env[PROVIDER_RECORD_DIR_ENV] = recordings;
+process.env[PROVIDER_RECORD_CONFIRM_ENV] = "1";
+const { replayRecorder } = await import("./replay-recorder.js");
+for (const [key, value] of previousRecording) {
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+}
 
 const { server, start, shutdown } = await import("./server.js");
 const { authToken: TOKEN } = await import("./config.js");
@@ -51,6 +67,7 @@ afterAll(async () => {
   if (previousCwd === undefined) delete process.env.CWD;
   else process.env.CWD = previousCwd;
   await rm(projectDirectory, { recursive: true, force: true });
+  await rm(recordings, { recursive: true, force: true });
 });
 
 function call(path: string, body?: unknown): Promise<Response> {
@@ -73,6 +90,8 @@ interface Engine {
   /** Every request the model got: a summary, or how often it held the notes. */
   calls: Array<"summary" | number>;
   prompt(text: string): Promise<void>;
+  /** The provider refuses the next request because the context is full. */
+  refuseNext(): void;
   given(): Promise<CompactionNotesGiven | undefined>;
   generation(): Promise<string | undefined>;
 }
@@ -99,6 +118,7 @@ async function withEngine(
       models: [{ id: "faux-1", name: "Faux 1", contextWindow: 32_000 }],
     });
     let left = reads;
+    let refuse = false;
     const respond: FauxResponseFactory = async (context) => {
       faux.appendResponses([respond]);
       if (textOf(context.messages[0]?.content).includes("context summarization assistant")) {
@@ -108,6 +128,13 @@ async function withEngine(
       calls.push(
         context.messages.filter((message) => textOf(message.content).includes(`| ${RULE}`)).length,
       );
+      if (refuse) {
+        refuse = false;
+        return fauxAssistantMessage("", {
+          stopReason: "error",
+          errorMessage: "prompt is too long: 40000 tokens > 32000 maximum",
+        });
+      }
       if (left > 0) {
         left -= 1;
         return fauxAssistantMessage([fauxToolCall("read", { path: "file.txt" })], {
@@ -136,6 +163,9 @@ async function withEngine(
     await body({
       state: current,
       calls,
+      refuseNext: () => {
+        refuse = true;
+      },
       prompt: async (text) => {
         expect((await call(`/session/${current.id}/prompt`, { prompt: text })).status).toBe(202);
         await waitFor(
@@ -186,6 +216,8 @@ const hold = async (state: SessionState) =>
 
 // A threshold every response crosses; see `compaction-controls.test.ts`.
 const LOW_THRESHOLD = { compaction: { reserveTokens: 31_000, keepRecentTokens: 1 } };
+// Never crossed: only a refused request compacts.
+const OVERFLOW_ONLY = { compaction: { reserveTokens: 1_000, keepRecentTokens: 1 } };
 const MANUAL_ONLY = { compaction: { enabled: false, keepRecentTokens: 1 } };
 
 describe("project notes after a Pi compaction", () => {
@@ -207,6 +239,32 @@ describe("project notes after a Pi compaction", () => {
       });
       expect(JSON.stringify(engine.state.messages)).not.toContain(RULE);
       expect(engine.state.messages.filter((row) => row.role === "user")).toHaveLength(1);
+    });
+    await replayRecorder!.flush();
+    const recorded = await Promise.all(
+      (await readdir(recordings)).map((name) => readFile(join(recordings, name), "utf8")),
+    );
+    // Its message was recorded, and the end of the run that lists it, without the text.
+    expect(recorded.join("")).toContain("orkestrator-project-notes");
+    expect(recorded.join("")).toContain("agent_end");
+    expect(recorded.join("")).not.toContain(RULE);
+  }, 30_000);
+
+  test("a request refused for a full context holds them when Pi sends it again", async () => {
+    await withEngine("notes-overflow", OVERFLOW_ONLY, 0, async (engine) => {
+      await engine.prompt("first question");
+      await hold(engine.state);
+      engine.refuseNext();
+      await engine.prompt("second question");
+      expect(engine.calls).toEqual([0, 0, "summary", 1]);
+      expect(await engine.given()).toEqual({
+        revision: 3,
+        contextGeneration: (await engine.generation())!,
+      });
+      expect(JSON.stringify(engine.state.messages)).not.toContain(RULE);
+      // One copy, not a second that was only waiting for the turn's end.
+      await engine.prompt("third question");
+      expect(engine.calls.at(-1)).toBe(1);
     });
   }, 30_000);
 

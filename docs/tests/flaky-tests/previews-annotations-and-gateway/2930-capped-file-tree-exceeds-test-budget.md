@@ -107,6 +107,12 @@ side by side. `Could not load folder.` was not visible within 30 s at
 the same host. The page showed host CPU at 79%, and its `.turbo` folder already
 listed `hidden.o` instead of the injected error. The case was not rerun alone.
 
+A second build that day, base `dd53e5cd7`, branch
+`lost-turn-error-675c4304a228-r1` at `9701a2e98`, changes no file-tree, renderer
+or gateway code either. Its Test step ran the same command once and failed at the
+same line with the same symptom: `.turbo` listed `hidden.o` and no error. The page
+showed host CPU at 58%. The case was not rerun alone.
+
 ## Second recurrence on 2026-12-29
 
 macOS, base `dd53e5cd7e`, branch `claude-tab-error-6845c625a4b4-r1` at

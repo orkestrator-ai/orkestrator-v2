@@ -303,17 +303,6 @@ describe("what the tab says about the turn's end", () => {
     expect(tabCase("bridge-kill", "local")).toBe("bridge-kill");
   });
 
-  test("Codex's known false stop row is let through only beside a lost turn's error", () => {
-    expect(wrongTabOutcome("restart", [stopped, lost], "codex")).toBeUndefined();
-    expect(wrongTabOutcome("restart", [stopped], "codex")).toBe("a failed turn shows no error");
-    expect(wrongTabOutcome("refused", [stopped, lost], "codex")).toBe(
-      "a failed turn says the user stopped it",
-    );
-    expect(wrongTabOutcome("restart", [stopped, lost], "claude")).toBe(
-      "a failed turn says the user stopped it",
-    );
-  });
-
   test("a stopped turn says so and shows no error", () => {
     expect(wrongTabOutcome("stop", [stopped])).toBeUndefined();
     expect(wrongTabOutcome("stop", [text("Interrupted by user")])).toBeUndefined();

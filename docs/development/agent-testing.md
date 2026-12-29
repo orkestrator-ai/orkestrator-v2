@@ -392,10 +392,8 @@ that the user stopped the turn. A container's `restart` (below) loses no turn, s
 its tab must show the refusal's error instead (`tabCase`). A refused Claude turn
 must show the sign-in failure, not a generic "Turn failed". `stop` must say once
 that the user stopped it and show no error, and `restart` reads the stopped turn
-again when both cases run. Two known gaps are let through: a lost Codex turn also
-shows "Interrupted by user" above its error
-([8403](../todo/agent-engines/8403-codex-lost-turn-says-user-stopped.md)), and a
-stopped OpenCode turn says so in two rows
+again when both cases run. One known gap is let through: a stopped OpenCode turn
+says so in two rows
 ([8407](../todo/agent-engines/8407-opencode-stopped-turn-says-so-twice.md)).
 
 ```bash

@@ -233,13 +233,6 @@ export const LOST_TURN_REASON = /before this turn finished/;
 export const STOPPED_TURN_TEXT = /(?:stopped|interrupted) by user/i;
 
 /**
- * Codex writes a turn it loses with its bridge down as stopped, so its tab shows
- * "Interrupted by user" above the right error (to-do 8403). Only that row is let
- * through, only here; remove this with the fix.
- */
-export const FALSE_STOP_PLATFORM: BellPlatform = "codex";
-
-/**
  * OpenCode says a stop in two rows, "Interrupted by user" and "Query stopped by
  * user." (to-do 8407). Let through only here; remove this with the fix.
  */
@@ -279,8 +272,7 @@ export function wrongTabOutcome(
     return stopped ? undefined : "a turn the user stopped does not say so";
   }
   if (!failures.length) return "a failed turn shows no error";
-  const knownFalseStop = kind !== "refused" && platform === FALSE_STOP_PLATFORM;
-  if (stopped && !knownFalseStop) return "a failed turn says the user stopped it";
+  if (stopped) return "a failed turn says the user stopped it";
   if (kind === "refused") {
     if (platform !== SIGN_IN_REFUSAL_PLATFORM) return undefined;
     const other = failures.find((row) => row.failure !== "authentication");

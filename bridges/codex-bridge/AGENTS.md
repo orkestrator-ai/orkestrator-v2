@@ -118,12 +118,12 @@ reported (`getAccountLoginKind`); a kind that arrives after the refusal
 rewords it in place through `account.loginKind`, keeping its occurrence.
 
 A turn that ends interrupted ends with one `status` row carrying
-`interruption: { source }` (`TurnAccumulator.recordInterruption`, from
-`finalizeTurn`; `user` for Stop, `session` for a closing tab, `provider` when
-nobody here asked). The reload writes it from the rollout's `turn_aborted`
-(`interrupted` → `user`, `replaced` → `session`, else `provider`, keeping the
-reason). Both use `interruptionNoticeText`, and the live row's id is the
-turn's, so a turn never shows two. A reply Codex hides or blocks
+`interruption: { source }` (`user` for Stop, `session` for a closing tab,
+`provider` when nobody here asked). A reload takes it from the bridge's record
+(`sessions/turn-stops.ts`), else from the rollout's `turn_aborted`: Codex
+writes `interrupted` for a Stop and for a turn lost with its process alike, and
+a lost turn gets no row, only its error. New recovery paths must record it too.
+A turn never shows two. A reply Codex hides or blocks
 (`agentMessage.moderation.display`, 0.173.0) never keeps its text: the item
 adapter, the accumulator (which drops streamed deltas once moderation is
 known), the reload (`history/rollout-moderation.ts`) and sub-agent cards put

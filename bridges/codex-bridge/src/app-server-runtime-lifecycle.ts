@@ -43,7 +43,7 @@ import {
   type ThreadAuthNotice,
   type ThreadContext,
 } from "./sessions/thread-registry.js";
-import { TurnAccumulator } from "./sessions/turn-accumulator.js";
+import { TurnAccumulator, unconfirmedTurnId } from "./sessions/turn-accumulator.js";
 import {
   isRefusedLoginError,
   nextThreadAuthNotice,
@@ -52,6 +52,7 @@ import {
 } from "./sessions/auth-recovery-notice.js";
 import { RefusedCellTail, reportsRefusal, type RefusedCell } from "./sessions/refused-cell-tail.js";
 import { compareDispatchRecordsNewestFirst, DispatchJournal } from "./sessions/dispatch-journal.js";
+import { readTurnStops, recordTurnStop, type TurnStop } from "./sessions/turn-stops.js";
 import { adoptLoginBridgeState } from "./login-state-adoption.js";
 
 import {
@@ -413,6 +414,17 @@ export class CodexRuntimeLifecycle {
             return;
           }
 
+          // A stop asked for before `turn/start` answered was recorded under
+          // the turn's provisional id.
+          const stops = await readTurnStops(this.ctx.options.codexHome, threadId);
+          const stop =
+            (record.turnId ? stops.get(record.turnId) : undefined) ??
+            stops.get(unconfirmedTurnId(record.providerRequestId ?? record.requestId));
+          const stoppedBy = stop?.by === "user" || stop?.by === "session" ? stop.by : undefined;
+          // Before the host row is chosen: a turn lost before it said anything
+          // replays as a row holding nothing but the rollout's interruption.
+          this.withdrawReplayedInterruption(context, record.turnId);
+
           // The recovered turn renders from an empty accumulator, and a render
           // replaces its row's parts. Only an empty assistant row may host it:
           // a replayed row holds the interrupted turn's work up to the crash,
@@ -455,6 +467,7 @@ export class CodexRuntimeLifecycle {
             assistantMessage.id,
             {
               forgetIfAbsent: record.state === "prepared",
+              ...(stoppedBy ? { stoppedBy } : {}),
             },
           );
           this.emitStatus(context);
@@ -2048,6 +2061,7 @@ export class CodexRuntimeLifecycle {
             context.threadId,
             turn.turnId,
           );
+          await this.finalizations.get(turn);
           if (reviewOutcome.result === "terminal") {
             this.completeRecoveredTurn(turn, reviewOutcome.status);
             await this.runFinalization(context, turn);
@@ -2059,6 +2073,12 @@ export class CodexRuntimeLifecycle {
             continue;
           }
           context.activeTurn = null;
+          if (!turn.cancelRequested) {
+            await this.recordTurnStop(context.threadId, turn.turnId, {
+              by: "restart",
+              settled: true,
+            });
+          }
           this.ctx.registry.setPhase(
             context,
             "failed",
@@ -2074,6 +2094,7 @@ export class CodexRuntimeLifecycle {
           context.threadId,
           turn.providerRequestId ?? turn.requestId,
         );
+        await this.finalizations.get(turn);
         // An ambiguous coordinator follow-up held since its dispatch is proven
         // either way now, which settles whether it supersedes earlier questions.
         this.ctx.registry.settleCoordinatorPrompt(
@@ -2124,6 +2145,13 @@ export class CodexRuntimeLifecycle {
         // later prompt may dispatch.
         context.unsubscribed = true;
         if (turn) {
+          // A turn recovered at startup still has a provisional id when no read
+          // got through. Its rollout knows the one the journal accepted, so that
+          // is the id its end must be recorded under.
+          if (turn.isUnconfirmed() && turn.requestId) {
+            turn.turnId = this.ctx.journal.get(turn.requestId)?.turnId ?? turn.turnId;
+          }
+          turn.lostWithProcess = !turn.cancelRequested;
           turn.complete("failed", { message, retryable: true });
           await this.runFinalization(context, turn);
         } else {
@@ -2148,6 +2176,7 @@ export class CodexRuntimeLifecycle {
    */
   completeRecoveredTurn(turn: TurnAccumulator, status: EngineTurnStatus): void {
     if (status === "interrupted" && !turn.cancelRequested) {
+      turn.lostWithProcess = true;
       turn.complete("failed", {
         message: CODEX_RESTARTED_MID_TURN_MESSAGE,
         code: "app-server-restarted",
@@ -2157,8 +2186,52 @@ export class CodexRuntimeLifecycle {
     turn.complete(status);
   }
 
+  /**
+   * Notes who stopped a turn, for reloads whose rollout cannot say
+   * (`sessions/turn-stops.ts`). Never rejects; shutdown waits for the write.
+   */
+  async recordTurnStop(threadId: string, turnId: string, stop: TurnStop): Promise<void> {
+    const write = recordTurnStop(this.ctx.options.codexHome, threadId, turnId, stop);
+    this.ctx.pendingSessionWrites.add(write);
+    await write;
+    this.ctx.pendingSessionWrites.delete(write);
+  }
+
+  /**
+   * Takes back the interruption row a replay gave a turn whose end this process
+   * is still settling. The rollout says `interrupted` whether the user stopped
+   * the turn or its process died, and settling it writes the right row, or none.
+   */
+  private withdrawReplayedInterruption(context: ThreadContext, turnId: string | undefined): void {
+    if (!turnId) return;
+    const changed = context.messages.filter(
+      (message) =>
+        message.turnId === turnId &&
+        message.role === "assistant" &&
+        message.parts.some((part) => part.interruption),
+    );
+    if (changed.length === 0) return;
+    for (const message of changed) {
+      message.parts = message.parts.filter((part) => !part.interruption);
+      message.revision = (message.revision ?? 0) + 1;
+    }
+    this.ctx.callbacks.bumpMessageRevision(context, changed);
+    for (const message of changed) {
+      for (const sessionId of context.bridgeSessionIds) {
+        this.ctx.options.emit({ type: "message.updated", sessionId, data: { message } });
+      }
+    }
+  }
+
   async finalizeTurn(context: ThreadContext, turn: TurnAccumulator): Promise<void> {
     this.capacityRetry.discard(turn);
+    const stopCause = turn.lostWithProcess ? "restart" : turn.interruptionSource;
+    if (stopCause) {
+      this.withdrawReplayedInterruption(context, turn.turnId);
+      // Before the journal calls the turn ended: until then a crash here is
+      // recovered again, and after it nothing else would correct the rollout.
+      await this.recordTurnStop(context.threadId, turn.turnId, { by: stopCause, settled: true });
+    }
     turn.recordInterruption();
     const state = this.stateFor(context.threadId);
     const structuredResult = turn.expectsStructuredOutput
@@ -2269,15 +2342,24 @@ export class CodexRuntimeLifecycle {
     }
   }
 
+  /**
+   * Each turn's latest finalization; never rejects. A stop Codex ignored restarts
+   * it, so the stop and the recovery can settle one turn at the same time.
+   * Recovery waits here: a finalization that ended after recovery's verdict would
+   * replace it with `idle` and mark a request terminal that may be sent again.
+   */
+  private readonly finalizations = new WeakMap<TurnAccumulator, Promise<void>>();
+
   runFinalization(context: ThreadContext, turn: TurnAccumulator): Promise<void> {
     // A turn settled by recovery rather than `turn/completed` stops its tail here.
     this.takeRefusedCellTail(context.threadId, turn)?.close();
     const work = this.ctx.callbacks.finalizeTurn(context, turn);
     this.ctx.pendingFinalizations.add(work);
-    work.then(
-      () => this.ctx.pendingFinalizations.delete(work),
-      () => this.ctx.pendingFinalizations.delete(work),
+    const settled = work.then(
+      () => void this.ctx.pendingFinalizations.delete(work),
+      () => void this.ctx.pendingFinalizations.delete(work),
     );
+    this.finalizations.set(turn, settled);
     return work;
   }
 

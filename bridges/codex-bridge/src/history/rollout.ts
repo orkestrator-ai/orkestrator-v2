@@ -47,6 +47,8 @@ import {
   typedPromptFor,
   type TypedPromptRecord,
 } from "../sessions/typed-prompts.js";
+import { readTurnStops } from "../sessions/turn-stops.js";
+import { ReplayTurnStops } from "./rollout-turn-stops.js";
 import { stripPlanModePreamble } from "../prompts/slash-commands.js";
 import { cellOutputText, codeModeCellOutcome } from "../sessions/refused-cell-tail.js";
 import { isShellCallRecord, ShellCells } from "../shell-cells.js";
@@ -93,7 +95,7 @@ import {
   requestedSpawnPath,
   validAgentPath,
 } from "../subagent-spawn.js";
-import { interruptionStatusPart, turnFailureText } from "../messages/turn-failure.js";
+import { turnFailureText } from "../messages/turn-failure.js";
 import {
   capacityRetryStartedText,
   parseCapacityRetryContinuation,
@@ -1449,6 +1451,7 @@ async function replayPersistedRollout(
     Array<{ message: NormalizedMessage; partIndex: number }>
   >();
   const messages: NormalizedMessage[] = [];
+  const turnStops = new ReplayTurnStops(await readTurnStops(codexHome, threadId));
   const moderations = new RolloutModerations();
   const toolPartsByCallId = new Map<
     string,
@@ -1852,19 +1855,23 @@ async function replayPersistedRollout(
 
     if (record.type === "event_msg" && record.payload?.type === "turn_aborted") {
       commandSettlement.settle();
-      ensureAssistantMessage(timestamp).parts.push(interruptionStatusPart(record.payload.reason));
+      const row = turnStops.aborted(currentTurnId, record.payload.reason);
+      if (row) ensureAssistantMessage(timestamp).parts.push(row);
     }
     // A turn that failed keeps its error on `task_complete`; show it where the
-    // live turn did (`messages/turn-failure.ts`).
+    // live turn did (`messages/turn-failure.ts`), unless a stop ended it instead.
     if (record.type === "event_msg" && record.payload?.type === "task_complete") {
       commandSettlement.settle();
       const error = record.payload.error as { message?: unknown } | null | undefined;
-      if (error && typeof error === "object" && typeof error.message === "string") {
-        ensureAssistantMessage(timestamp).parts.push({
-          type: "status",
-          severity: "error",
-          content: turnFailureText(error.message),
-        });
+      const failure =
+        error && typeof error === "object" && typeof error.message === "string"
+          ? error.message
+          : undefined;
+      const stopped = turnStops.completed(currentTurnId, failure !== undefined);
+      if (failure !== undefined) {
+        ensureAssistantMessage(timestamp).parts.push(
+          stopped ?? { type: "status", severity: "error", content: turnFailureText(failure) },
+        );
       }
       return;
     }
@@ -2062,6 +2069,9 @@ async function replayPersistedRollout(
   for (const message of messagesWithDroppedParts) {
     message.parts = message.parts.filter((part) => !droppedParts.has(part));
   }
+  turnStops.addUnwritten(messages, (turnId) =>
+    replayedRowId(threadId, turnId, "assistant", rowOrdinals.get(`assistant\0${turnId}`) ?? 0),
+  );
   // Shell rows' measured line changes are the bridge's own record; the rollout
   // never had them.
   overlayCommandChanges(messages, await readCommandChanges(getCodexHomeDir(), threadId));

@@ -25,9 +25,7 @@ import { isPrMergeability, parsePrPipelineResult } from "@orkestrator/protocol/p
 import { parseEnvironmentDiffBaseOverride } from "@orkestrator/protocol/diff-stats";
 import {
   isEnvironmentAttentionReason,
-  isFinishedAttentionReason,
   isInputNeededAttentionReason,
-  preferredUnreadReason,
 } from "@orkestrator/protocol/environment-attention";
 import { MAX_USER_REQUESTS, isEnvironmentDeletionStep } from "@orkestrator/protocol/node-summaries";
 import type { AgentActivityCompletionOutcome, EnvironmentUnreadReason } from "../models.js";
@@ -56,6 +54,18 @@ import {
   readAgentActivitySources,
   readFrontendAgentActivityObservers,
 } from "./shared.js";
+import {
+  MAX_UNREAD_SESSION_KEYS,
+  MAX_UNREAD_SESSION_KEY_LENGTH,
+  acknowledgeUnreadWork,
+  attributeUnreadWork,
+  clearUnreadWork,
+  isUnreadSessionKey,
+  replaceProvenFailures,
+  unreadEnvironmentReason,
+  type CompletedWork,
+  type ProvenFailures,
+} from "./unread-work.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("storage");
@@ -371,114 +381,6 @@ function raisesAttention(
 ): boolean {
   if (!unreadBefore) return true;
   return isInputNeededAttentionReason(reasonAfter) && !isInputNeededAttentionReason(reasonBefore);
-}
-
-/** At most this many sessions are attributed to one unread badge. */
-const MAX_UNREAD_SESSION_KEYS = 32;
-/** A logical session key longer than this is not attributed. */
-const MAX_UNREAD_SESSION_KEY_LENGTH = 2_048;
-
-function isUnreadSessionKey(value: unknown): value is string {
-  return (
-    typeof value === "string" && value.length > 0 && value.length <= MAX_UNREAD_SESSION_KEY_LENGTH
-  );
-}
-
-type UnreadSessionEntry = NonNullable<Environment["unreadSessionEntries"]>[number];
-
-function unreadSessions(environment: Environment): UnreadSessionEntry[] {
-  if (!environment.hasUnreadWork) return [];
-  return (
-    environment.unreadSessionEntries ??
-    (environment.unreadSessionKeys ?? []).filter(isUnreadSessionKey).map((sessionKey) => ({
-      sessionKey,
-      reason: environment.unreadReason ?? "agent_finished",
-      activityAt: environment.lastActivityAt ?? new Date(0).toISOString(),
-    }))
-  );
-}
-
-function unreadEnvironmentReason(environment: Environment): EnvironmentUnreadReason | undefined {
-  if (!environment.hasUnreadWork) return undefined;
-  return (
-    environment.unreadEnvironmentReason ??
-    (environment.unreadSessionKeys?.length || environment.unreadSessionOverflow
-      ? undefined
-      : (environment.unreadReason ?? "marked_unread"))
-  );
-}
-
-/** Publish the compatibility fields and the entries in the same durable write. */
-function writeUnreadWork(
-  environment: Environment,
-  sessions: UnreadSessionEntry[],
-  environmentReason: EnvironmentUnreadReason | undefined,
-  overflow = false,
-): void {
-  environment.unreadRevision = (environment.unreadRevision ?? 0) + 1;
-  environment.hasUnreadWork = sessions.length > 0 || environmentReason !== undefined || overflow;
-  if (sessions.length) {
-    environment.unreadSessionEntries = sessions;
-    environment.unreadSessionKeys = sessions.map(({ sessionKey }) => sessionKey);
-  } else {
-    delete environment.unreadSessionEntries;
-    delete environment.unreadSessionKeys;
-  }
-  if (environmentReason) environment.unreadEnvironmentReason = environmentReason;
-  else delete environment.unreadEnvironmentReason;
-  if (environmentReason !== "agent_failed") {
-    delete environment.unreadEnvironmentFailureAt;
-    delete environment.unreadEnvironmentFailureSource;
-  }
-  if (!isFinishedAttentionReason(environmentReason)) delete environment.unreadEnvironmentFinishedAt;
-  if (overflow) environment.unreadSessionOverflow = true;
-  else delete environment.unreadSessionOverflow;
-  const reason = preferredUnreadReason(environmentReason, sessions, overflow);
-  if (reason) environment.unreadReason = reason;
-  else delete environment.unreadReason;
-}
-
-function attributeUnreadWork(
-  environment: Environment,
-  reason: EnvironmentUnreadReason,
-  sessionKey?: string,
-  source?: "build-pipeline",
-): void {
-  const sessions = unreadSessions(environment);
-  const environmentReason = unreadEnvironmentReason(environment);
-  const overflow = environment.unreadSessionOverflow === true;
-  if (!isUnreadSessionKey(sessionKey)) {
-    // The environment-wide entry represents the latest work in that source.
-    // Retain a failure over a generic agent success from an aggregate edge.
-    const next =
-      reason === "agent_finished" && environmentReason === "agent_failed"
-        ? environmentReason
-        : reason;
-    writeUnreadWork(environment, sessions, next, overflow);
-    // Each recorded one is its own occurrence; a retained failure keeps its time.
-    const recordedAt = environment.lastActivityAt ?? new Date().toISOString();
-    if (reason === "agent_failed") {
-      environment.unreadEnvironmentFailureAt = recordedAt;
-      if (source) environment.unreadEnvironmentFailureSource = source;
-      else delete environment.unreadEnvironmentFailureSource;
-    } else if (isFinishedAttentionReason(next)) {
-      environment.unreadEnvironmentFinishedAt = recordedAt;
-    }
-    return;
-  }
-  const remaining = sessions.filter((entry) => entry.sessionKey !== sessionKey);
-  if (remaining.length >= MAX_UNREAD_SESSION_KEYS) {
-    writeUnreadWork(environment, sessions, environmentReason, true);
-    return;
-  }
-  const previous = sessions.find((entry) => entry.sessionKey === sessionKey);
-  remaining.push({
-    sessionKey,
-    reason:
-      reason === "agent_finished" && previous?.reason === "agent_failed" ? previous.reason : reason,
-    activityAt: environment.lastActivityAt ?? new Date(0).toISOString(),
-  });
-  writeUnreadWork(environment, remaining, environmentReason, overflow);
 }
 
 /** A project still owns environments; removal would orphan them. */
@@ -1667,12 +1569,12 @@ export class ProjectsRepository {
 
       if (updates.hasUnreadWork === true) {
         if (!unreadEnvironmentReason(environment))
-          attributeUnreadWork(environment, "marked_unread");
+          attributeUnreadWork(environment, { reason: "marked_unread" });
       } else if (
         "hasUnreadWork" in updates &&
         (updates.hasUnreadWork === false || updates.hasUnreadWork == null)
       ) {
-        writeUnreadWork(environment, [], undefined);
+        clearUnreadWork(environment);
       }
       if ("setupScriptsComplete" in updates) {
         if (updates.setupScriptsComplete == null) environment.setupScriptsComplete = false;
@@ -2255,6 +2157,8 @@ export class ProjectsRepository {
     options: {
       completionAttention?: boolean;
       completionOutcome?: AgentActivityCompletionOutcome;
+      /** The source's work that ended well: the failures of the tabs it ran are replaced. */
+      completedWork?: readonly string[];
       hasWaitingNativeTab?: boolean;
     } = {},
   ): Promise<Environment> {
@@ -2380,7 +2284,7 @@ export class ProjectsRepository {
       const successfulEnd =
         previousSource?.state === "working" &&
         state === "idle" &&
-        options.completionOutcome === undefined;
+        (options.completionOutcome === undefined || options.completionOutcome === "succeeded");
       const completionTransition =
         options.completionAttention !== false &&
         (successfulEnd ||
@@ -2400,18 +2304,18 @@ export class ProjectsRepository {
       }
       const unreadBefore = environment.hasUnreadWork === true;
       const reasonBefore = environment.unreadReason;
-      if (failedEnd)
-        attributeUnreadWork(
-          environment,
-          "agent_failed",
-          undefined,
-          source === "build-pipeline" ? source : undefined,
-        );
-      else if (completionTransition) {
-        attributeUnreadWork(
-          environment,
-          nextAggregate === "waiting" ? "agent_waiting" : "agent_finished",
-        );
+      const completed: CompletedWork = {
+        source,
+        work: options.completedWork ?? [],
+        settled: successfulEnd && options.completionOutcome === "succeeded",
+      };
+      if (failedEnd) {
+        attributeUnreadWork(environment, { reason: "agent_failed", source, completed });
+      } else if (completionTransition) {
+        attributeUnreadWork(environment, {
+          reason: nextAggregate === "waiting" ? "agent_waiting" : "agent_finished",
+          completed,
+        });
       }
       // The lease itself must persist: its expiry is enforced from disk.
       this.saveEnvironment(environment);
@@ -2533,7 +2437,8 @@ export class ProjectsRepository {
 
       const unreadBefore = environment.hasUnreadWork === true;
       environment.lastActivityAt = normalizedActivityAt;
-      attributeUnreadWork(environment, "terminal_finished");
+      // Any terminal of the environment may have finished, so no failure is its own.
+      attributeUnreadWork(environment, { reason: "terminal_finished" });
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       if (!unreadBefore) this.notifyAttention(environment);
@@ -2619,6 +2524,10 @@ export class ProjectsRepository {
    * `sessionKey` is the logical session key of the session that completed,
    * when the caller knows it; the badge is then acknowledged by viewing that
    * session rather than the environment (`attributeUnreadWork`).
+   *
+   * A finish replaces that session's own failure, unless `options.stopped` says
+   * someone stopped the turn. Without a session key it replaces only what
+   * `options.completed` names.
    */
   async recordEnvironmentSessionCompletion(
     environmentId: string,
@@ -2629,6 +2538,7 @@ export class ProjectsRepository {
     > = "agent_finished",
     completionKey?: string,
     sessionKey?: string,
+    options: { stopped?: boolean; completed?: CompletedWork } = {},
   ): Promise<Environment> {
     if (!isAgentActivityTimestamp(occurredAt)) {
       throw new Error("occurredAt must be a valid ISO timestamp");
@@ -2660,12 +2570,14 @@ export class ProjectsRepository {
       ).toISOString();
       const unreadBefore = environment.hasUnreadWork === true;
       const reasonBefore = environment.unreadReason;
-      attributeUnreadWork(
-        environment,
+      attributeUnreadWork(environment, {
         reason,
         sessionKey,
-        completionKey?.startsWith("build-pipeline:") ? "build-pipeline" : undefined,
-      );
+        ...(completionKey?.startsWith("build-pipeline:")
+          ? { source: "build-pipeline" as const }
+          : {}),
+        ...options,
+      });
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       // Every failure is its own event, even under a badge that is already lit.
@@ -2729,7 +2641,7 @@ export class ProjectsRepository {
       environment.lastActivityAt = new Date(acceptedTime).toISOString();
       const unreadBefore = environment.hasUnreadWork === true;
       const reasonBefore = environment.unreadReason;
-      attributeUnreadWork(environment, reason, sessionKey);
+      attributeUnreadWork(environment, { reason, sessionKey });
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       if (
@@ -2814,32 +2726,56 @@ export class ProjectsRepository {
       }
       if (unread) {
         if (unreadEnvironmentReason(environment)) return environment;
-        attributeUnreadWork(environment, "marked_unread");
+        attributeUnreadWork(environment, { reason: "marked_unread" });
       } else {
         if (environment.hasUnreadWork === false) return environment;
         if (sessionKeys === undefined && expectedLastActivityAt === undefined) {
-          writeUnreadWork(environment, [], undefined);
-        } else {
-          const sessions = unreadSessions(environment);
-          const environmentReason = unreadEnvironmentReason(environment);
-          const acknowledged = new Set(sessionKeys);
-          const remaining = sessions.filter((entry) => !acknowledged.has(entry.sessionKey));
-          const remainingReason = sessionKeys?.length ? environmentReason : undefined;
-          if (remaining.length === sessions.length && remainingReason === environmentReason) {
-            return environment;
-          }
-          writeUnreadWork(
-            environment,
-            remaining,
-            remainingReason,
-            environment.unreadSessionOverflow,
-          );
+          clearUnreadWork(environment);
+        } else if (!acknowledgeUnreadWork(environment, sessionKeys)) {
+          return environment;
         }
       }
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       return environment;
     });
+  }
+
+  /**
+   * Turns the failures `proven` names into the ordinary unread finish their
+   * later success should have left: a completion no activity edge announces
+   * (`graph/run-attention.ts`), or one an older backend did not apply
+   * (`environments/stored-failure-correction.ts`).
+   * One that was recorded again since is kept. Rings nothing and leaves the
+   * last-activity time alone. Answers whether anything changed.
+   */
+  async replaceProvenEnvironmentFailures(
+    environmentId: string,
+    proven: ProvenFailures,
+  ): Promise<boolean> {
+    return this.enqueueEnvironmentMutation(async () => {
+      const environment = await this.getEnvironment(environmentId);
+      if (!environment || !replaceProvenFailures(environment, proven)) return false;
+      this.saveEnvironment(environment);
+      this.context.changes.announce("environment", environmentId, environment.projectId);
+      return true;
+    });
+  }
+
+  private environmentCorrectionsFile(): string {
+    return this.context.file("environment-corrections.json");
+  }
+
+  /** Whether the one-time correction `name` of stored environments has finished. */
+  isEnvironmentCorrectionDone(name: string): boolean {
+    return this.context.loadStoreRow(this.environmentCorrectionsFile(), name) !== undefined;
+  }
+
+  recordEnvironmentCorrectionDone(name: string): void {
+    this.context.updateStoreRow<void>(this.environmentCorrectionsFile(), name, () => ({
+      result: undefined,
+      value: { completedAt: shared.nowIso() },
+    }));
   }
 
   async reorderEnvironments(

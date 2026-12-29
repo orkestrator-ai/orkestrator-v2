@@ -96,6 +96,7 @@ const mockRestart = mock(async () => {});
 const mockListen = listen as ReturnType<typeof mock>;
 type AppEventCallback = (event: { payload: any }) => void;
 let appEventCallbacks = new Map<string, AppEventCallback>();
+let appEventListeners = new Map<string, Set<AppEventCallback>>();
 const mockAppUnlisten = mock(() => {});
 
 const mockConfig: AppConfig = {
@@ -438,6 +439,7 @@ mock.module("@/lib/backend", () => ({
   getEnvironment: mockGetEnvironment,
   prepareEnvironmentAgentLaunch: mockPrepareEnvironmentAgentLaunch,
   listBuildPipelines: mockListBuildPipelines,
+  listUnfinishedDeletions: async () => [],
   listMultiReviewWorkflows: mockListMultiReviewWorkflows,
   getMultiReviewWorkflowConditional: mockGetMultiReviewWorkflowConditional,
   listPromptQueues: mockListPromptQueues,
@@ -681,10 +683,19 @@ function resetAppMocks() {
   mockToastError.mockClear();
   mockAppUnlisten.mockClear();
   appEventCallbacks = new Map();
+  appEventListeners = new Map();
   mockListen.mockClear();
   mockListen.mockImplementation((eventName: string, callback: AppEventCallback) => {
-    appEventCallbacks.set(eventName, callback);
-    return Promise.resolve(mockAppUnlisten);
+    // Several views listen to one event; each of them hears it, as in the app.
+    const listeners = appEventListeners.get(eventName) ?? new Set();
+    appEventListeners.set(eventName, listeners.add(callback));
+    appEventCallbacks.set(eventName, (event) => {
+      for (const listener of Array.from(listeners)) listener(event);
+    });
+    return Promise.resolve(() => {
+      listeners.delete(callback);
+      mockAppUnlisten();
+    });
   });
   document.documentElement.style.zoom = "";
 }

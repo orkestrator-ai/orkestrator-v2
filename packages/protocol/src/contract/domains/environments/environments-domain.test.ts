@@ -58,6 +58,7 @@ const ENVIRONMENTS_COMMAND_NAMES = [
   "launch_environment",
   "list_environment_work",
   "list_recovery_copies",
+  "list_unfinished_deletions",
   "move_environment",
   "override_environment_setup",
   "prepare_environment_first_prompt",
@@ -138,6 +139,7 @@ describe("environments commands", () => {
           "get_environment_work",
           "launch_environment",
           "list_environment_work",
+          "list_unfinished_deletions",
           "run_environment_lifecycle",
         ].includes(command.name)
           ? 2

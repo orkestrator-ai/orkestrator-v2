@@ -8,14 +8,16 @@
 // lifecycle task admission and drain (`lifecycle-tasks.ts`), deletion and
 // its durable cleanup (`delete.ts`, `deletion-steps.ts`, `cleanup.ts`,
 // `cleanup-ledger.ts`, `cleanup-reconciler.ts`; see
-// docs/architecture/environment-deletion.md), moving an environment's
+// docs/architecture/environment-deletion.md) and what it could not finish
+// (`unfinished-deletions.ts`), moving an environment's
 // checkout (`move.ts`, `move-sessions.ts`), local environment isolation
 // (`isolation.ts`, `port-probe.ts`; see
 // docs/architecture/environment-isolation.md), per-environment data
 // directories (`state-paths.ts`), process usage (`process-usage.ts`), the
 // in-environment agent-skills scanner (`agent-skills.ts`), generated names
 // (`name.ts`), start failure remedies (`start-remedy.ts`) and what agents have
-// left with the user (`pending-requests.ts`). The environment
+// left with the user (`pending-requests.ts`) and the one-time correction of
+// failure marks an older backend kept (`stored-failure-correction.ts`). The environment
 // command handlers (`commands/environment*.ts`,
 // `commands/registry-environments.ts`), `project-home-environment.ts` and the
 // storage layer's `storage/environment-*.ts` stay with their own groups.
@@ -87,3 +89,5 @@ export { environmentPortBlockAvailable } from "./port-probe.js";
 export { BackendRestartingError, EnvironmentMutationFence } from "./replacement-fence.js";
 export { startFailureRemedy } from "./start-remedy.js";
 export { environmentStateDirectory } from "./state-paths.js";
+export { StoredFailureCorrection } from "./stored-failure-correction.js";
+export { listUnfinishedDeletions, type UnfinishedDeletion } from "./unfinished-deletions.js";

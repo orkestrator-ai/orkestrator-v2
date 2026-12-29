@@ -687,8 +687,8 @@ on the idle edge the backend reads the request's run boundary
 (`turnTerminalError`); while the run has none the read is retried. A run that
 stays without one for `OPENCODE2_UNSETTLED_RUN_GRACE_MS` (60 s) while the
 server reads idle belonged to a server that died (killed, or replaced by the
-backend), and is recorded as cut short, so the bell rings "Agent stopped with
-an error" instead of the tab reading working for good (to-do 5160 (retired), measured
+backend), and is recorded as cut short, so the bell rings "Agent
+failed" instead of the tab reading working for good (to-do 5160 (retired), measured
 live at 80 s from the kill). The verdict is kept for the request, so a later
 turn-outcome read (the CLI, a pipeline) gets the same answer at once rather
 than starting a second grace; a boundary row or a busy read replaces it.
@@ -851,7 +851,7 @@ working directory: every character that is not an ASCII letter or digit becomes
 environment move both use). Until 2026-11-16 the tmux code replaced only `/`, so
 a host tab whose worktree path held a space, a dot or an underscore (every macOS
 worktree, under `Application Support`) never found its transcript: a failed turn
-rang "Agent stopped with an error" while the tab showed only "Waiting for
+rang "Agent failed" while the tab showed only "Waiting for
 Claude…" (to-do 5160 (retired) task 7). A reopen reads one bounded page from the tail, and
 earlier history pages in on request, in one `docker exec` per page in a container.
 The file is read from its start only by the poll loop's tail, once per session in
@@ -2622,7 +2622,7 @@ session, under a fresh request id and result slot
   before the restart still counts. Otherwise the turn gets one
   `workflowRestartContinuationPrompt` (`restartContinuationSent`), which asks
   the model to continue rather than resubmit, and a second interruption fails
-  it. Two bridges report one:
+  it. These report one:
   - **Codex**, on `/session/:id/status` beside `phase: "failed"`, when an
     app-server restart stopped the turn.
   - **Claude**, on `GET /session/:id`, in two cases
@@ -2638,11 +2638,29 @@ session, under a fresh request id and result slot
     that error (`errorClass: "process_killed_by_signal"`, pinned in
     `sdk-compatibility.test.ts`). A non-zero exit is not a restart, because it
     is as likely a launch or sign-in fault.
+  - **Pi**, on `/session/:id/status`, when its bridge process died under the
+    turn. The bridge writes the turn into its state file while it runs
+    (`lostTurn` in `persistence.ts`), and the next process reports it failed.
+    A turn someone had asked to stop is not written as lost, so a restart is
+    never blamed for a stop. A cancel therefore persists when it is requested,
+    before Pi has accepted the prompt or finished aborting. The state file
+    records who stopped the turn (`stoppedTurn`), and the next process writes
+    the interruption row the turn did not reach.
+  - **OpenCode**, from the provider, when the server died under the run
+    (`opencode2/restart-cut.ts`).
 
-  Both bridges also name the request the restart cut short
+  A tab shows the same failure as any other: the shared "Turn failed" card,
+  with the reason in its details. For Pi and OpenCode that reason is
+  `agentConnectionLostMessage` (`@orkestrator/protocol/provider-failures`),
+  fixed text with no prompt, path or raw error. OpenCode's session record keeps
+  the outcome of the run *before* a cut one, so its state read must take the
+  cut first, or the tab says "Query stopped by user." about the wrong turn.
+
+  All four also name the request the restart cut short
   (`interruptedRequestId`): Codex from its dispatch journal record for the
   interrupted turn, Claude from the request id the `turnInFlight` mark (or the
-  killed turn) carries. Status is per session, so until the continuation's
+  killed turn) carries, Pi from its own prompt journal, OpenCode from the cut
+  run's newest input. Status is per session, so until the continuation's
   turn starts the notice still describes the earlier request; given the
   watched request id, `readProviderStatus` reads a notice that names another
   request, while the provider's dispatch journal reports the watched one

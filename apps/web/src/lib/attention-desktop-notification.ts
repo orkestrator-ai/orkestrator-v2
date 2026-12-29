@@ -1,9 +1,13 @@
+import { unreadFailures, type UnreadFailure } from "@orkestrator/protocol/attention-list";
 import {
   isFinishedAttentionReason,
   isInputNeededAttentionReason,
   type EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { recordUnreadFailures } from "@orkestrator/protocol/node-summaries";
+import { unreadFailureWords, unreadWords } from "@/lib/attention-words";
+import { portalStore } from "@/lib/portal/portal-store";
 import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { uiStore } from "@/stores/uiStore";
@@ -43,6 +47,73 @@ export async function requestDesktopNotificationPermission(): Promise<DesktopNot
   }
 }
 
+/**
+ * How long a failure whose event names no tab waits for its record, which says
+ * whether a build failed. The event and the record are announced together, so
+ * it is normally there at once.
+ */
+const FAILURE_RECORD_WAIT_MS = 1_500;
+const recordWaits = new Set<() => void>();
+
+/** What a failure's event is about, with what its owner recorded at the event's own time. */
+function notifiedFailure(input: AttentionNotification): UnreadFailure {
+  const { environmentId, occurredAt, remote } = input;
+  const tabId = input.tabId ?? listedTab(input);
+  if (tabId) return { tabId, at: occurredAt };
+  const summary = portalStore.store
+    .getState()
+    .nodes.find(({ nodeId }) => nodeId === remote?.nodeId)
+    ?.environments.find(({ ref }) => ref.environmentId === environmentId);
+  const record = remote
+    ? undefined
+    : appCommandScope().store(environmentStore).getState().getEnvironmentById(environmentId);
+  const recorded = record
+    ? recordUnreadFailures(record as unknown as Record<string, unknown>)
+    : summary?.hasUnreadWork
+      ? unreadFailures(summary)
+      : [];
+  return recorded.find(({ at }) => at === occurredAt) ?? { at: occurredAt };
+}
+
+const attributed = ({ tabId, source }: UnreadFailure): boolean => !!tabId || !!source;
+
+/**
+ * Settles once the notification can say what failed, or after a short wait:
+ * then it says only that something did. At once for anything but a failure
+ * without a tab. `cancelNotificationWaits` ends every wait.
+ */
+export function notificationReady(input: AttentionNotification): Promise<void> {
+  const known = () =>
+    isInputNeededAttentionReason(input.reason) ||
+    isFinishedAttentionReason(input.reason) ||
+    attributed(notifiedFailure(input));
+  if (known()) return Promise.resolve();
+  return new Promise((resolve) => {
+    const stop = () => {
+      clearTimeout(timer);
+      for (const off of subscriptions) off();
+      recordWaits.delete(stop);
+      resolve();
+    };
+    const check = () => {
+      if (known()) stop();
+    };
+    const timer = setTimeout(stop, FAILURE_RECORD_WAIT_MS);
+    const subscriptions = [
+      useAlertsStore.subscribe(check),
+      input.remote
+        ? portalStore.store.subscribe(check)
+        : appCommandScope().store(environmentStore).subscribe(check),
+    ];
+    recordWaits.add(stop);
+  });
+}
+
+/** Ends every wait of `notificationReady`; its notification then shows as it is. */
+export function cancelNotificationWaits(): void {
+  for (const stop of Array.from(recordWaits)) stop();
+}
+
 interface NotificationCopy {
   /** Its own per kind, so a finish never replaces a question still unanswered. */
   tag: "question" | "failure" | "finished";
@@ -50,24 +121,25 @@ interface NotificationCopy {
   body: (label: string | null) => string;
 }
 
-function copyFor(reason: EnvironmentAttentionEvent["reason"]): NotificationCopy {
+function copyFor(input: AttentionNotification): NotificationCopy {
+  const { reason } = input;
   if (isInputNeededAttentionReason(reason))
     return {
       tag: "question",
-      title: reason === "agent_question" ? "Agent asked a question" : "Agent needs your input",
+      title: unreadWords(reason).title,
       body: (label) =>
         label ? `${label}: waiting for your answer.` : "An agent is waiting for your answer.",
     };
   return isFinishedAttentionReason(reason)
     ? {
         tag: "finished",
-        title: "Agent finished",
+        title: unreadWords("agent_finished").title,
         body: (label) => label ?? "An agent finished its work.",
       }
     : {
         tag: "failure",
-        title: "Agent failed",
-        body: (label) => label ?? "An agent stopped with a failure.",
+        title: unreadFailureWords(notifiedFailure(input)),
+        body: (label) => label ?? "Something stopped on an error.",
       };
 }
 
@@ -122,7 +194,11 @@ function listedTab(input: AttentionNotification): string | undefined {
 }
 
 /** Opens the environment at the agent's tab, on whichever node it is. */
-function openNotified(input: AttentionNotification, label: string | null): void {
+function openNotified(
+  input: AttentionNotification,
+  label: string | null,
+  shown: UnreadFailure | undefined,
+): void {
   const { projectId, environmentId, remote } = input;
   let home = remote?.home ?? false;
   if (!remote) {
@@ -133,11 +209,14 @@ function openNotified(input: AttentionNotification, label: string | null): void 
       .getState()
       .environments.some((env) => env.id === environmentId && env.projectHome);
   }
+  // The record may have been read since, or the failure cleared since.
+  const now = shown && notifiedFailure(input);
+  const failure = now && attributed(now) ? now : shown;
   openAttentionWork({
     nodeId: remote?.nodeId ?? null,
     projectId,
     environmentId,
-    tabId: input.tabId ?? listedTab(input),
+    ...(failure ? { failure } : { tabId: input.tabId ?? listedTab(input) }),
     home,
     title: label ?? (remote ? "Machine" : "Environment"),
   });
@@ -155,7 +234,8 @@ export function showAttentionDesktopNotification(input: AttentionNotification): 
   if (!api || api.permission !== "granted") return false;
   const { remote } = input;
   const label = remote ? remote.label : environmentLabel(input.environmentId, input.projectId);
-  const copy = copyFor(input.reason);
+  const copy = copyFor(input);
+  const failure = copy.tag === "failure" ? notifiedFailure(input) : undefined;
   try {
     const notification = new api(copy.title, {
       body: copy.body(label),
@@ -176,7 +256,7 @@ export function showAttentionDesktopNotification(input: AttentionNotification): 
     notification.addEventListener("click", () => {
       release();
       window.focus();
-      openNotified(input, label);
+      openNotified(input, label, failure);
       notification.close();
     });
     return true;
@@ -191,6 +271,7 @@ export const __testing = {
     return open.size;
   },
   reset(): void {
+    cancelNotificationWaits();
     open.clear();
   },
 };

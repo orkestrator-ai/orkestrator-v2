@@ -22,6 +22,7 @@ import { asRecord, nonEmptyString } from "../agent-provider-runtime.js";
 import { OpenCode2RequestError, type OpenCode2Client } from "./client.js";
 import type { OpenCode2Event } from "./events.js";
 import { OpenCode2InteractionAdapter } from "./interactions.js";
+import type { OpenCode2CutRun } from "./restart-cut.js";
 import {
   hydrateOpenCode2Subagents,
   openCode2RunBoundary,
@@ -121,6 +122,7 @@ export class OpenCode2SessionReads {
     status: ProviderStatus,
     runBoundary?: OpenCode2RunBoundary,
     round?: OpenCode2SessionRound,
+    cut?: OpenCode2CutRun,
   ): Promise<OpenCode2SessionState> {
     return openCode2SessionState(
       this.client,
@@ -130,6 +132,7 @@ export class OpenCode2SessionReads {
       runBoundary,
       this.backgroundTasks,
       round ? () => round.session() : undefined,
+      cut,
     );
   }
 
@@ -138,6 +141,7 @@ export class OpenCode2SessionReads {
     sessionId: string,
     status: ProviderStatus,
     runBoundary?: OpenCode2RunBoundary,
+    cut?: OpenCode2CutRun,
   ): Promise<
     OpenCode2SessionState & { messages: Record<string, unknown>[]; messagesComplete: boolean }
   > {
@@ -151,6 +155,8 @@ export class OpenCode2SessionReads {
       window,
       runBoundary,
       this.backgroundTasks,
+      undefined,
+      cut,
     );
     const context = await openCode2HeadContext(window, this.liveSessions);
     const messages = await hydrateOpenCode2Subagents(

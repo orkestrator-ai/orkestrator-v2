@@ -49,8 +49,8 @@ import { invokeRequestBody } from "./invoke-request";
  * `ORKESTRATOR_AGENT_TEST_CLAUDE_TERMINAL_FAILED_TURN=1` (fake API only) adds
  * a third turn in the background that the fake refuses with a 401, as a wrong
  * key would be (to-do 5160 (retired) task 4): the sidebar must leave working, the
- * environment must ring `agent_failed` and opening it must show "Agent
- * stopped with an error". The fixture then removes its settings API token
+ * environment must ring `agent_failed` and opening it must show "Failed", since
+ * the signal names no tab. The fixture then removes its settings API token
  * and opens a fresh signed-out CLI in the same container, deliberately omitting
  * StopFailure to qualify fallback recovery. Its prompt must
  * leave working: the CLI refuses it locally with no end hook, and the backend
@@ -559,7 +559,9 @@ test("Docker fixture live terminal Claude turn rings the state signal within bud
         unreadReason: "agent_failed",
       };
       await containerItem.click();
-      await expect(page.getByText("Agent stopped with an error", { exact: true })).toBeVisible({
+      await expect(
+        page.locator("[data-sonner-toast]").getByText("Failed", { exact: true }),
+      ).toBeVisible({
         timeout: 10_000,
       });
       await page.waitForTimeout(800);

@@ -50,7 +50,11 @@ import {
   type ScopedResourceRevisionManifest,
   type ResourceRevisionMap,
 } from "@orkestrator/protocol/resource-events";
-import { environmentsClient } from "@orkestrator/protocol/contract/domains/environments";
+import {
+  environmentsClient,
+  type listUnfinishedDeletionsCommand,
+} from "@orkestrator/protocol/contract/domains/environments";
+import type { ResultOf } from "@orkestrator/protocol/contract/command";
 import { commandBackendClient, type BackendClient, machineBackendClient } from "./client";
 import { domainApi } from "@/lib/node-scope/domains/domain-api";
 /** PR detection result containing URL, state, and merge conflict status */
@@ -107,6 +111,8 @@ function createEnvironmentLaunchArgs(launch: CreateEnvironmentLaunch | undefined
       : {}),
   };
 }
+
+export type UnfinishedDeletion = ResultOf<typeof listUnfinishedDeletionsCommand>[number];
 
 export interface RecreateEnvironmentOptions {
   /**
@@ -691,6 +697,11 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     return environmentsOn(machine).getContainerLifecycleSnapshot({ environmentId });
   }
 
+  /** Deleted environments whose files could not all be removed, on `machine`. */
+  function listUnfinishedDeletions(machine?: AccountMachine): Promise<UnfinishedDeletion[]> {
+    return environmentsOn(machine).listUnfinishedDeletions({});
+  }
+
   /** What a preserving rebuild would keep, and whether it is possible now. */
   async function getRebuildPreview(
     environmentId: string,
@@ -858,6 +869,7 @@ export function createProjectsEnvironmentsApi(client: BackendClient) {
     discardRecoveryCopy,
     restoreRecoveryCopy,
     getContainerLifecycleSnapshot,
+    listUnfinishedDeletions,
     getRebuildPreview,
     cancelContainerOperation,
     recreateEnvironment,
@@ -922,6 +934,7 @@ export const {
   discardRecoveryCopy,
   restoreRecoveryCopy,
   getContainerLifecycleSnapshot,
+  listUnfinishedDeletions,
   getRebuildPreview,
   cancelContainerOperation,
   recreateEnvironment,

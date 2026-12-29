@@ -331,6 +331,29 @@
       "reason": "It searches the contract's modules and the interface's types"
     },
     {
+      "when": ["packages/protocol/src/contract/domains/**/*.ts"],
+      "files": [
+        "apps/backend/src/core/commands/registry-agent-servers-contract.test.ts",
+        "apps/backend/src/core/commands/registry-coordinator-contract.test.ts",
+        "apps/backend/src/core/commands/registry-coordinator-controller-contract.test.ts",
+        "apps/backend/src/core/commands/registry-git-pull-requests-contract.test.ts",
+        "apps/backend/src/core/commands/registry-native-sessions-contract.test.ts",
+        "apps/backend/src/core/commands/registry-nodes-contract.test.ts",
+        "apps/backend/src/core/commands/registry-previews-contract.test.ts",
+        "apps/backend/src/core/commands/registry-projects-config-contract.test.ts",
+        "apps/backend/src/core/commands/registry-system-contract.test.ts",
+        "apps/backend/src/core/control-mcp/github-tools.test.ts",
+        "apps/web/src/lib/portal/machine-scope.test.ts",
+        "apps/web/src/test/environments-results.test.ts",
+        "packages/protocol/src/contract/domains/git-pull-requests.test.ts",
+        "packages/protocol/src/contract/domains/pilot-domains.test.ts",
+        "packages/protocol/src/contract/domains/pipelines/pipelines-multi-review.test.ts",
+        "packages/protocol/src/contract/domains/projects-config.test.ts",
+        "packages/protocol/src/contract/domains/terminals-files-tmux.test.ts"
+      ],
+      "reason": "It checks every command of a contract domain, through the domain's index"
+    },
+    {
       "when": ["e2e/agent-testing/*.ts"],
       "files": [
         "e2e/agent-testing/browser-test.test.ts",

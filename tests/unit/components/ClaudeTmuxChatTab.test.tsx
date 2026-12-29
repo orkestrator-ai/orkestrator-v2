@@ -59,6 +59,7 @@ import {
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
 import { createTmuxPromptTransferBackend } from "../../mocks/tmux-prompt-transfer";
 import { appCommandScope } from "@/lib/node-scope-slots";
+import { errorViewStore, requestErrorView } from "@/lib/native-interaction-navigation";
 import { useNoReactActOrTimerWarnings } from "@/test/react-warning-guard";
 
 const realTmuxClientSnapshot = { ...realTmuxClient };
@@ -1000,6 +1001,41 @@ describe("ClaudeTmuxChatTab", () => {
         { top: 10_000_000, behavior: "auto" },
       ]);
     });
+  });
+
+  test("scrolls a reader who had scrolled up to the error a clicked failure asks for", async () => {
+    getTranscriptMock.mockImplementation(async () => [
+      {
+        type: "user",
+        uuid: "prompt",
+        timestamp: "2026-11-05T10:00:00.000Z",
+        message: { role: "user", content: "Run the audit now" },
+      },
+    ]);
+    mockRunningTmuxStatus();
+    renderInAppCommandScope(
+      <ClaudeTmuxChatTab
+        tabId="tab-1"
+        data={{ environmentId: "env-1", containerId: "container-1" }}
+        isActive
+      />,
+    );
+    await screen.findByText("Run the audit now");
+    act(() => {
+      screen
+        .getByTestId("virtuoso-mock")
+        .dispatchEvent(new WheelEvent("wheel", { deltaY: -20, bubbles: true }));
+    });
+    virtuosoScrollToIndexMock.mockClear();
+
+    act(() => requestErrorView(appCommandScope(), { environmentId: "env-1", tabId: "tab-1" }));
+
+    await waitFor(() =>
+      expect(virtuosoScrollToIndexMock).toHaveBeenCalledWith(
+        expect.objectContaining({ index: "LAST" }),
+      ),
+    );
+    expect(appCommandStore(errorViewStore).getState().target).toBeNull();
   });
 
   test("never starts a session from a tab's opening prompt; the backend owns it", async () => {

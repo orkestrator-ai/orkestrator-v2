@@ -3,7 +3,18 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { ReactElement } from "react";
 import type { Environment } from "@/types";
 import { mockToast, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
-import { describeUnreadReason, showEnvironmentUnreadToast } from "./environmentUnreadToast";
+import { unreadWords } from "@/lib/attention-words";
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { SHOWN_FAILURE_LIMIT, useShownFailureStore } from "@/stores/shownFailureStore";
+import { appCommandStore } from "@/test/app-command-store";
+import {
+  showEnvironmentUnreadToast as showToast,
+  showFailedTabClosedToast,
+} from "./environmentUnreadToast";
+
+const showEnvironmentUnreadToast = (shown: Environment) => showToast(shown, appCommandScope());
 
 function environment(overrides: Partial<Environment> = {}): Environment {
   return {
@@ -27,6 +38,10 @@ function lastToast(): { title: unknown; options: ToastOptions } {
 afterEach(() => {
   cleanup();
   resetSonnerMocks();
+  useShownFailureStore.setState({ shown: {} });
+  useShownFailureStore.persist.clearStorage();
+  appCommandStore(paneLayoutStore).setState(appCommandStore(paneLayoutStore).getInitialState());
+  appCommandStore(nativeAgentProjectionStore).setState({ projections: new Map() });
 });
 
 describe("showEnvironmentUnreadToast", () => {
@@ -55,13 +70,107 @@ describe("showEnvironmentUnreadToast", () => {
     );
   });
 
-  test("a failed turn is not announced as completed work", () => {
-    showEnvironmentUnreadToast(environment({ unreadReason: "agent_failed" }));
+  const at = "2026-12-20T10:00:00.000Z";
+  const failed = (tabId: string, activityAt = at) =>
+    environment({
+      unreadReason: "agent_failed",
+      lastActivityAt: activityAt,
+      unreadSessionEntries: [
+        { sessionKey: `env-env-1:${tabId}`, reason: "agent_failed", activityAt },
+      ],
+    });
+  const layout = () =>
+    appCommandStore(paneLayoutStore)
+      .getState()
+      .finishHydration("env-1", {
+        root: {
+          kind: "leaf",
+          id: "pane",
+          activeTabId: "other",
+          tabs: [
+            { type: "plain", id: "other" },
+            {
+              type: "agent-native",
+              id: "worker",
+              displayTitle: "Fix the login",
+              nativeAgentData: { environmentId: "env-1", platform: "codex" },
+            },
+          ],
+        },
+        activePaneId: "pane",
+        containerId: null,
+      });
 
-    expect(lastToast().title).toBe("Agent stopped with an error");
+  test("a failure names the tab it happened in, as the tab strip does", () => {
+    layout();
+    showEnvironmentUnreadToast(failed("worker"));
+    expect(lastToast().title).toBe("Agent failed");
     expect(lastToast().options.description).toBe(
-      "Review: The agent's turn failed before it finished. Open the tab to see the error.",
+      "Review: “Codex 2 · Fix the login” stopped on an error. Open that tab to see it.",
     );
+  });
+
+  test("a failure in a tab it cannot name, a build's and an unattributed one still say so", () => {
+    showEnvironmentUnreadToast(failed("elsewhere"));
+    expect(lastToast()).toMatchObject({
+      title: "Agent failed",
+      options: { description: "Review: The agent stopped on an error. Open its tab to see it." },
+    });
+    const wide = (id: string, source?: "build-pipeline") =>
+      environment({
+        id,
+        unreadReason: "agent_failed",
+        unreadEnvironmentReason: "agent_failed",
+        unreadEnvironmentFailureAt: at,
+        ...(source ? { unreadEnvironmentFailureSource: source } : {}),
+      });
+    showEnvironmentUnreadToast(wide("env-2", "build-pipeline"));
+    expect(lastToast().title).toBe("Build failed");
+    showEnvironmentUnreadToast(wide("env-3"));
+    expect(lastToast().title).toBe("Failed");
+  });
+
+  test("a failure is told once, and a later one again", () => {
+    showEnvironmentUnreadToast(failed("worker"));
+    showEnvironmentUnreadToast(failed("worker"));
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    showEnvironmentUnreadToast(failed("worker", "2026-12-20T11:00:00.000Z"));
+    expect(mockToast).toHaveBeenCalledTimes(2);
+    // Another environment's failure is its own, and what is remembered is bounded.
+    for (let index = 0; index < SHOWN_FAILURE_LIMIT + 5; index++)
+      showEnvironmentUnreadToast({ ...failed("worker"), id: `other-${index}` });
+    expect(Object.keys(useShownFailureStore.getState().shown)).toHaveLength(SHOWN_FAILURE_LIMIT);
+  });
+
+  test("a newer failure in a review's session is not told as an older tab's", () => {
+    layout();
+    const later = "2026-12-20T11:00:00.000Z";
+    const both = failed("worker");
+    both.lastActivityAt = later;
+    both.unreadSessionEntries!.push({
+      sessionKey: "multi-review:review-1:interactive",
+      reason: "agent_failed",
+      activityAt: later,
+    });
+    showEnvironmentUnreadToast(both);
+    expect(lastToast()).toMatchObject({
+      title: "Failed",
+      options: { description: "Review: Something here stopped on an error." },
+    });
+  });
+
+  test("a closed tab is said to be closed, and opening does not say otherwise after it", () => {
+    const shown = failed("gone");
+    showFailedTabClosedToast(shown, [{ tabId: "gone", at }], at, appCommandScope());
+    expect(lastToast()).toMatchObject({
+      title: "Agent failed",
+      options: {
+        id: "environment-unread:env-1",
+        description: "Review: The tab that failed was closed.",
+      },
+    });
+    showEnvironmentUnreadToast(shown);
+    expect(mockToast).toHaveBeenCalledTimes(1);
   });
 
   test("shows the same amber bell as the environment list", () => {
@@ -88,7 +197,7 @@ describe("showEnvironmentUnreadToast", () => {
   });
 });
 
-describe("describeUnreadReason", () => {
+describe("unreadWords", () => {
   test("gives every reason its own title", () => {
     const titles = (
       [
@@ -100,8 +209,20 @@ describe("describeUnreadReason", () => {
         "terminal_finished",
         "marked_unread",
       ] as const
-    ).map((reason) => describeUnreadReason(reason).title);
+    ).map((reason) => unreadWords(reason).title);
     expect(new Set(titles).size).toBe(titles.length);
-    expect(titles).not.toContain(describeUnreadReason(undefined).title);
+    expect(titles).not.toContain(unreadWords(undefined).title);
+  });
+
+  test("no row line repeats what the bell says", () => {
+    for (const reason of [
+      "agent_failed",
+      "agent_ready",
+      "agent_waiting",
+      "agent_question",
+      "setup_approval",
+      undefined,
+    ] as const)
+      expect(unreadWords(reason).line).not.toMatch(/unread/i);
   });
 });

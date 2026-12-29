@@ -1,5 +1,5 @@
 /**
- * Failed native turns ring "Agent stopped with an error", live (to-do 5160 (retired)
+ * Failed native turns ring "Agent failed", live (to-do 5160 (retired)
  * task 4). Opt-in (`ORKESTRATOR_AGENT_TEST_LIVE_FAILED_TURN_BELL=1`) against a
  * running credential-free agent-test profile. No login and nothing billed:
  * the profile's own Claude settings, Codex config, Pi `models.json` and
@@ -44,10 +44,17 @@
  * container traffic to the profile needs the `docker:disposable
  * --host-loopback` daemon, as `container-claude-terminal-signal.spec.ts` does.
  *
+ * Every case then opens the tab and reads what it shows below the case's
+ * prompt: a failed or lost turn its error, and a lost one its reason ("Turn
+ * failed", never "stopped by user"); a stopped turn that it was stopped, and
+ * no error (`wrongTabOutcome`). A container's `restart` loses no turn, so its
+ * tab is read as a refused one (`tabCase`).
+ *
  * Only processes under this profile's backend are signalled, after their
  * command line is checked. Each platform writes
  * `output/agent-testing/<run>/failed-turn-bell/<platform>.json`, and the
- * toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`.
+ * toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`,
+ * with the tab in `…-<case>-tab.png`.
  */
 import { expect, test, type Page } from "./browser-test";
 import type { Route } from "@playwright/test";
@@ -87,9 +94,13 @@ import {
   loggedBridgePid,
   parseProcessRows,
   removeEnvironments,
+  rowsAfterPrompt,
+  tabCase,
   TOAST_TITLES,
+  wrongTabOutcome,
   type BellCase,
   type BellPlatform,
+  type TabRow,
 } from "./failed-turn-bell-support";
 import { invokeRequestBody } from "./invoke-request";
 
@@ -125,6 +136,8 @@ type CaseRecord = {
   turnPhase?: string;
   turnError?: string;
   toast?: boolean;
+  /** What the opened tab shows below the case's prompt. */
+  tab?: TabRow[];
   bridge?: string;
   /** The environment's activity states sampled for 6 s while the model held the turn. */
   activityWhileHeld?: string[];
@@ -378,7 +391,9 @@ async function viewUnreadCodexResult(
     const result = panes.getByRole("tab", { name: /codex bell/ });
     await expect(other).toHaveAttribute("aria-selected", "true");
     expect(await unread()).toBe("agent_failed");
-    await expect(page.getByText(TOAST_TITLES.agent_failed, { exact: true })).toBeVisible();
+    await expect(
+      page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.agent_failed, { exact: true }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Open projects and environments", exact: true }).click();
     await capture("mobile-unseen");
     await page
@@ -404,6 +419,18 @@ async function viewUnreadCodexResult(
     release();
     await page.unroute(gateway, delayResult);
   }
+}
+
+/** The open tab's transcript items, in order, with each failure card's hidden details. */
+async function tabRows(page: Page): Promise<TabRow[]> {
+  return page.locator("[data-transcript-item]").evaluateAll((items) =>
+    items
+      .filter((item) => item.getClientRects().length > 0)
+      .map((item) => ({
+        failure: item.getAttribute("data-provider-failure"),
+        text: (item.textContent ?? "").slice(0, 600),
+      })),
+  );
 }
 
 async function dismissStartupDialogs(page: Page) {
@@ -645,11 +672,12 @@ test.describe("failed native turns ring the right bell", () => {
             const control = model!;
             await control.hold(hold);
             const before = await control.stats();
+            const prompt = `Reply with only OK (${kind}).`;
             const dispatch = await invoke<{ outcome: string; error?: string }>(
               "dispatch_native_agent_intent",
               {
                 ...identity,
-                prompt: `Reply with only OK (${kind}).`,
+                prompt,
                 requestId: randomUUID(),
                 ...(platform === "pi" ? {} : { mode: "build" }),
               },
@@ -758,7 +786,11 @@ test.describe("failed native turns ring the right bell", () => {
               record.toast = true;
             } else {
               await goto(bell.name);
-              await expect(page.getByText(TOAST_TITLES[expected], { exact: true })).toBeVisible({
+              await expect(
+                page
+                  .locator("[data-sonner-toast]")
+                  .getByText(TOAST_TITLES[expected], { exact: true }),
+              ).toBeVisible({
                 timeout: 10_000,
               });
               record.toast = true;
@@ -773,6 +805,17 @@ test.describe("failed native turns ring the right bell", () => {
             );
             mkdirSync(path.dirname(shot), { recursive: true });
             if (!checkSplitUnread || kind !== "refused") await page.screenshot({ path: shot });
+            // The message sends the user here, so the tab must say what happened.
+            await expect
+              .poll(
+                async () => {
+                  record.tab = rowsAfterPrompt(await tabRows(page), prompt);
+                  return wrongTabOutcome(tabCase(kind, ENVIRONMENT), record.tab, platform);
+                },
+                { timeout: 30_000, intervals: [500] },
+              )
+              .toBeUndefined();
+            await page.screenshot({ path: shot.replace(/\.png$/, "-tab.png") });
             record.ms = Date.now() - startedAt;
             record.result = "passed";
             writeSummary();

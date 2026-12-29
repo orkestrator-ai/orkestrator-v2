@@ -18,6 +18,8 @@
  * `error` with `interruption: "restart"`, which is what Pi's bridge already
  * reports, so the branch runner, the review fan-out and the build pipeline
  * give the turn its one continuation instead of waiting out the stall bound.
+ * A tab's state (`session-state.ts`) shows the same failure, never the
+ * previous run's outcome.
  *
  * Only a run that started before this provider existed counts. A provider is
  * built per server generation (`environment-provider.ts`), so a run started
@@ -26,10 +28,16 @@
  * into the open run (a continuation sent before the new run has marked the
  * session busy) also means the run is not dead.
  */
+import { agentConnectionLostMessage } from "@orkestrator/protocol/provider-failures";
 import type { OpenCode2Message, OpenCode2Session } from "./types.js";
 
 /** The content-free detail of the failure: no prompt or model text. */
-export const OPENCODE2_RESTART_CUT_MESSAGE = "The OpenCode server stopped before the turn finished";
+export const OPENCODE2_RESTART_CUT_MESSAGE = agentConnectionLostMessage("OpenCode");
+
+/** A cut run; `requestId` is its newest Orkestrator request, when it has one. */
+export interface OpenCode2CutRun {
+  requestId?: string;
+}
 
 /**
  * Whether the session record alone says its newest run started before
@@ -82,7 +90,7 @@ function rowRequestId(row: OpenCode2Message): string | undefined {
 export function openCode2CutRun(
   rowsOldestFirst: readonly OpenCode2Message[],
   providerStartedAt: number,
-): { requestId?: string } | undefined {
+): OpenCode2CutRun | undefined {
   const open = openCode2OpenRun(rowsOldestFirst);
   if (!open) return undefined;
   const users = open.filter((row) => row.type === "user");

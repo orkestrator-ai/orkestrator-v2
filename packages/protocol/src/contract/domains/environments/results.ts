@@ -285,6 +285,23 @@ export const FinalEnvironmentPrSchema = Schema.Struct({
   finalPrState: Schema.Literal(true),
 });
 
+/** One deletion whose cleanup ran out of attempts, as the user is told about it. */
+export const UnfinishedDeletionSchema = Schema.Struct({
+  environmentId: Schema.String,
+  name: Schema.String,
+  /** Null once the project is gone. */
+  projectId: nullableString,
+  projectName: nullableString,
+  /** Fixed wording, never a path or command output. */
+  reason: Schema.String,
+  /** What is left on the owner's disk, or null when that is not known. */
+  bytesLeft: Schema.NullOr(Schema.Finite),
+  /** Some of it could not be read, so `bytesLeft` is a minimum. */
+  bytesLeftPartial: Schema.Boolean,
+  /** The last attempt. A later one that fails again is another occurrence. */
+  failedAt: Schema.String,
+});
+
 /** Always `{ completed: true }` once the teardown finished. */
 export const TabTeardownResultSchema = Schema.Struct({ completed: Schema.Boolean });
 

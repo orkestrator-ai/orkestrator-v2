@@ -77,6 +77,7 @@ import type { SetupApprovalsStorage } from "./setup-approvals.js";
 import type { CapabilitiesStorage } from "./capabilities.js";
 import type { EnvironmentIsolationStorage } from "./environment-isolation.js";
 import type { WorkHistoryStorage } from "./work-history.js";
+import type { CompletedWork, ProvenFailures } from "./unread-work.js";
 import type { KeptTestResultsStorage } from "./kept-test-results.js";
 import type { MachineLoadHistoryStorage } from "./machine-load-history.js";
 import type { HomeStatusRoundsStorage } from "./home-status-rounds.js";
@@ -379,6 +380,11 @@ export class StorageService {
   /** The prompts waiting on the user in an environment changed. */
   announceHumanPrompts(environmentId: string): void {
     this.context.changes.announce("human-prompt", environmentId);
+  }
+
+  /** A deletion's cleanup ran out of attempts, or is being tried again. */
+  announceUnfinishedDeletions(environmentId: string): void {
+    this.context.changes.announce("unfinished-deletion", environmentId);
   }
 
   /** Whether this backend fires schedules changed (its writer lease was lost). */
@@ -704,6 +710,7 @@ export class StorageService {
     options: {
       completionAttention?: boolean;
       completionOutcome?: AgentActivityCompletionOutcome;
+      completedWork?: readonly string[];
       hasWaitingNativeTab?: boolean;
     } = {},
   ): Promise<Environment> {
@@ -753,6 +760,7 @@ export class StorageService {
     > = "agent_finished",
     completionKey?: string,
     sessionKey?: string,
+    options?: { stopped?: boolean; completed?: CompletedWork },
   ): Promise<Environment> {
     return this.repos.projects.recordEnvironmentSessionCompletion(
       environmentId,
@@ -760,7 +768,23 @@ export class StorageService {
       reason,
       completionKey,
       sessionKey,
+      options,
     );
+  }
+
+  replaceProvenEnvironmentFailures(
+    environmentId: string,
+    proven: ProvenFailures,
+  ): Promise<boolean> {
+    return this.repos.projects.replaceProvenEnvironmentFailures(environmentId, proven);
+  }
+
+  isEnvironmentCorrectionDone(name: string): boolean {
+    return this.repos.projects.isEnvironmentCorrectionDone(name);
+  }
+
+  recordEnvironmentCorrectionDone(name: string): void {
+    this.repos.projects.recordEnvironmentCorrectionDone(name);
   }
 
   recordEnvironmentAgentAttention(

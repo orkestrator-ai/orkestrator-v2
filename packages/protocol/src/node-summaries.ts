@@ -13,6 +13,7 @@
  * project search matches on: a directory's last segment, never its path.
  */
 
+import { unreadFailures, type UnreadFailure } from "./attention-list.js";
 import {
   environmentKey,
   environmentRef,
@@ -156,6 +157,11 @@ export interface NodeEnvironmentSummary {
    * a later failure is a new alert rather than the dismissed one.
    */
   environmentFailureAt?: string;
+  /**
+   * What recorded `environmentFailureAt`, when that is known. A fixed word;
+   * absent for any other failure and from nodes that predate it.
+   */
+  environmentFailureSource?: "build-pipeline";
   /**
    * Claude tmux tabs waiting on the user and when each prompt appeared, kept
    * apart from `activity`, which reports working while any sibling works.
@@ -630,6 +636,41 @@ function nodePipelineResult(raw: Record<string, unknown>): {
   return { prPipelineResult: rest };
 }
 
+type AlertTab = NonNullable<NodeEnvironmentSummary["alertTabs"]>[number];
+
+const alertTab = ({ reason, ...tab }: UnreadTab): AlertTab[] =>
+  reason === "agent_failed" || reason === "agent_question" || reason === "agent_waiting"
+    ? [{ ...tab, reason }]
+    : [];
+
+function environmentFailure(
+  raw: Record<string, unknown>,
+): Pick<NodeEnvironmentSummary, "environmentFailureAt" | "environmentFailureSource"> {
+  // Kept beside an environment-wide question or wait, which does not settle it.
+  if (raw.hasUnreadWork !== true || !raw.unreadEnvironmentReason) return {};
+  const at = summaryTimestamp(raw.unreadEnvironmentFailureAt);
+  if (!at) return {};
+  return {
+    environmentFailureAt: at,
+    ...(raw.unreadEnvironmentFailureSource === "build-pipeline"
+      ? { environmentFailureSource: "build-pipeline" as const }
+      : {}),
+  };
+}
+
+/**
+ * An environment record's unread failures, read exactly as its summary carries
+ * them, so the owner's own row and another machine's row agree.
+ */
+export function recordUnreadFailures(raw: Record<string, unknown>): UnreadFailure[] {
+  if (raw.hasUnreadWork !== true) return [];
+  return unreadFailures({
+    alertTabs: unreadTabsFor(raw).flatMap(alertTab),
+    ...environmentFailure(raw),
+    ...(isNodeUnreadReason(raw.unreadReason) ? { unreadReason: raw.unreadReason } : {}),
+  });
+}
+
 export function toNodeEnvironmentSummary(
   nodeId: BackendId,
   raw: Record<string, unknown>,
@@ -642,11 +683,7 @@ export function toNodeEnvironmentSummary(
   const worktree = pathName(raw.worktreePath);
   const lastUserInteractionAt = summaryTimestamp(raw.lastUserInteractionAt);
   const unreadTabs = unreadTabsFor(raw);
-  const alertTabs = unreadTabs.flatMap(({ reason, ...tab }) =>
-    reason === "agent_failed" || reason === "agent_question" || reason === "agent_waiting"
-      ? [{ ...tab, reason }]
-      : [],
-  );
+  const alertTabs = unreadTabs.flatMap(alertTab);
   const finishedTabs = unreadTabs.flatMap(({ reason, ...tab }) =>
     isFinishedAttentionReason(reason) ? [tab] : [],
   );
@@ -663,10 +700,6 @@ export function toNodeEnvironmentSummary(
       : undefined;
   const userRequests = userRequestsFor(raw);
   const waitingTmuxTabs = waitingTmuxTabsFor(raw);
-  const environmentFailureAt =
-    raw.hasUnreadWork === true && raw.unreadEnvironmentReason === "agent_failed"
-      ? summaryTimestamp(raw.unreadEnvironmentFailureAt)
-      : undefined;
   return {
     ref,
     key: environmentKey(ref),
@@ -690,7 +723,7 @@ export function toNodeEnvironmentSummary(
     ...(environmentFinishedAt ? { environmentFinishedAt } : {}),
     ...(userRequests.length ? { userRequests } : {}),
     ...(waitingTmuxTabs ? { waitingTmuxTabs } : {}),
-    ...(environmentFailureAt ? { environmentFailureAt } : {}),
+    ...environmentFailure(raw),
     ...(typeof raw.lifecycleError === "string" && raw.lifecycleError
       ? { lifecycleFailed: true as const }
       : {}),

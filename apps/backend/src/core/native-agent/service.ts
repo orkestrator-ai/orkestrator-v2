@@ -913,6 +913,9 @@ export class NativeAgentService {
               this.permissionRules!.applyToWaitingSession(session, provider),
           }
         : {}),
+      turnInterruptPending: (sessionKey, requestId) =>
+        this.promptQueues.interruptFencesOverflowed() ||
+        this.promptQueues.pendingTurnInterrupt(sessionKey, requestId) !== undefined,
       dispatchPrompt: (input) => this.dispatchPrompt(input),
       dispatchPromptWithPreparation: (input, prepare) =>
         this.dispatchPromptInternal(input, prepare),
@@ -994,6 +997,14 @@ export class NativeAgentService {
               : "agent_finished",
           undefined,
           session.logicalSessionKey,
+          // The last turn was cut off, or nobody knows how it ended.
+          {
+            stopped:
+              goal.statusReason === "outcome-unknown" ||
+              goal.statusReason === "runtime-stopped" ||
+              goal.statusReason === "environment-stopped" ||
+              goal.statusReason === "session-replaced",
+          },
         );
       },
       releaseTurnEnd: async (session) => options.onGoalReleasedTurnEnd?.(session),

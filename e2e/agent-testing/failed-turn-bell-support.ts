@@ -10,7 +10,7 @@ export type BellPlatform = (typeof BELL_PLATFORMS)[number];
 
 /**
  * - `refused`: a turn the loopback model refuses (401) rings `agent_failed`,
- *   and opening the environment shows "Agent stopped with an error".
+ *   and opening the environment shows "Agent failed".
  * - `stop`: a held turn stopped by the user never rings `agent_failed`; it
  *   rings `agent_finished`, as `native-agent/failed-turn-attention.test.ts`
  *   pins for every bridge (only a goal's own Stop rings nothing).
@@ -172,9 +172,67 @@ export function expectedUnread(kind: BellCase): "agent_failed" | "agent_finished
 
 /** The toast title `environmentUnreadToast.tsx` shows for each expected reason. */
 export const TOAST_TITLES = {
-  agent_failed: "Agent stopped with an error",
+  agent_failed: "Agent failed",
   agent_finished: "Agent finished",
 } as const;
+
+/** One transcript item of the open tab: its failure card's reason, if it is one, and its text. */
+export type TabRow = { failure: string | null; text: string };
+
+/** The rows below the newest one showing `prompt`, or undefined while the tab does not show it. */
+export function rowsAfterPrompt(rows: readonly TabRow[], prompt: string): TabRow[] | undefined {
+  const start = rows.findLastIndex((row) => row.failure === null && row.text.includes(prompt));
+  return start < 0 ? undefined : rows.slice(start + 1);
+}
+
+/**
+ * How the case's turn really ended, for `wrongTabOutcome`. A container's bridge
+ * outlives the backend's restart, so that turn is not lost: it ends in the
+ * model's refusal once the hold is released, and its tab shows that error.
+ */
+export function tabCase(kind: BellCase, environment: BellEnvironment): BellCase {
+  return environment === "container" && kind === "restart" ? "refused" : kind;
+}
+
+/** Every platform's reason for a turn whose process died, shown under the card's Details. */
+export const LOST_TURN_REASON = /before this turn finished/;
+/** The rows a user's stop leaves: "Query stopped by user." or the shared interruption row. */
+export const STOPPED_TURN_TEXT = /(?:stopped|interrupted) by user/i;
+
+/**
+ * Codex writes a turn it loses with its bridge down as stopped, so its tab shows
+ * "Interrupted by user" above the right error (to-do 8403). Only that row is let
+ * through, only here; remove this with the fix.
+ */
+export const FALSE_STOP_PLATFORM: BellPlatform = "codex";
+
+/**
+ * What the opened tab gets wrong about how the turn ended, or undefined when
+ * it says the right thing. A bell that names this tab is no use when the tab
+ * says nothing (ork-1203): a lost turn must show "Turn failed" with its
+ * reason and never blame the user, a stopped one must say so and show no error.
+ * `kind` is how the turn ended (`tabCase`), not always the case that ran.
+ */
+export function wrongTabOutcome(
+  kind: BellCase,
+  rows: readonly TabRow[] | undefined,
+  platform?: BellPlatform,
+): string | undefined {
+  if (!rows) return "the tab does not show the prompt";
+  const failures = rows.filter((row) => row.failure !== null);
+  const stopped = rows.some((row) => row.failure === null && STOPPED_TURN_TEXT.test(row.text));
+  if (kind === "stop") {
+    if (failures.length) return "a turn the user stopped shows an error";
+    return stopped ? undefined : "a turn the user stopped does not say so";
+  }
+  if (!failures.length) return "a failed turn shows no error";
+  const knownFalseStop = kind !== "refused" && platform === FALSE_STOP_PLATFORM;
+  if (stopped && !knownFalseStop) return "a failed turn says the user stopped it";
+  if (kind === "refused") return undefined;
+  const lost = failures.at(-1)!;
+  if (lost.failure !== "turn-failed") return `a lost turn reads as ${lost.failure}`;
+  return LOST_TURN_REASON.test(lost.text) ? undefined : "a lost turn gives no reason";
+}
 
 type JsonObject = Record<string, unknown>;
 

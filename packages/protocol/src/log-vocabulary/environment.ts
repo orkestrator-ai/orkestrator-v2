@@ -31,13 +31,15 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
       "cleanup.rearmed":
         "A deleted environment's stopped cleanup is retried once under a new backend version.",
       "cleanup.exhausted":
-        "A deleted environment's cleanup keeps failing after its attempts; written once per environment.",
+        "A deleted environment's cleanup ran out of attempts, and the user is told; written once per environment.",
       "cleanup.retry-not-admitted":
         "A cleanup retry was not admitted; the entry stays for the next start.",
       "cleanup.step-failed":
         "One step of a deleted environment's cleanup failed; a later reconcile retries it.",
+      "cleanup.git-remove-failed":
+        "Git could not remove a deleted environment's worktree itself; the folder it left is removed next. Environment id and reason only.",
       "cleanup.record-failed":
-        "A finished cleanup step could not be recorded, so it may run again.",
+        "A cleanup step's outcome, or what an unfinished cleanup left, could not be recorded.",
       "cleanup.sweep-failed": "A cleanup sweep failed; written once per sweep.",
       "cleanup.reconcile-failed": "A cleanup reconcile pass failed; the next one retries.",
       "orphan-state.remove-failed": "An orphaned environment state directory could not be removed.",

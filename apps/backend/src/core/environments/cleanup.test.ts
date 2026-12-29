@@ -28,9 +28,18 @@ const ENV_ID = "e1a2b3c4-d5e6-4f70-8899-aabbccddeeff";
 const BRANCH = "feature-e1a2b3c4d5e6";
 
 const tempDirectories: string[] = [];
+const locked: string[] = [];
+
+/** An administrator is never denied, so these would pass without proving anything. */
+const isAdministrator = process.getuid?.() === 0;
+const deniedTest = test.skipIf(isAdministrator);
+const deniedName = (name: string) =>
+  isAdministrator ? `${name} (skipped: an administrator is never denied)` : name;
 
 afterEach(async () => {
   closeEnvironmentCleanupStorage();
+  // Outermost first: a folder is reachable only once those above it are open.
+  for (const directory of locked.splice(0)) await fs.chmod(directory, 0o700).catch(() => undefined);
   await Promise.all(
     tempDirectories
       .splice(0)
@@ -435,6 +444,90 @@ describe("environment cleanup steps", () => {
     await expect(fs.stat(worktreePath)).rejects.toThrow();
     expect(await git(projectPath, "worktree", "list", "--porcelain")).not.toContain(worktreePath);
     expect(await environmentCleanupLedger(dataDir).get(ENV_ID)).toBeNull();
+  });
+
+  for (const mode of [0o555, 0o500, 0o600, 0]) {
+    deniedTest(
+      deniedName(`removes a worktree with folders of mode ${mode.toString(8).padStart(3, "0")}`),
+      async () => {
+        const { context, dataDir, worktreeDir } = await cleanupContext();
+        const { projectPath, base } = await project();
+        const worktreePath = path.join(worktreeDir, "project-feature");
+        await git(projectPath, "worktree", "add", "-q", "-b", BRANCH, worktreePath, base);
+        const outer = path.join(worktreePath, ".orkestrator/evidence");
+        const inner = path.join(outer, "inner");
+        await fs.mkdir(inner, { recursive: true });
+        await fs.writeFile(path.join(inner, "file"), "x");
+        locked.push(outer, inner);
+        await fs.chmod(inner, mode);
+        await fs.chmod(outer, mode);
+        const cleanup = entry({
+          projectPath,
+          worktreePath,
+          branch: BRANCH,
+          pending: ["worktree", "branch"],
+        });
+        await environmentCleanupLedger(dataDir).record(cleanup);
+
+        expect(await runEnvironmentCleanupStep(cleanup, "worktree", context)).toBe(true);
+        await expect(fs.lstat(worktreePath)).rejects.toThrow("ENOENT");
+        expect(await git(projectPath, "worktree", "list", "--porcelain")).not.toContain(
+          worktreePath,
+        );
+        const rest = (await environmentCleanupLedger(dataDir).get(ENV_ID))!;
+        expect(await runEnvironmentCleanupStep(rest, "branch", context)).toBe(true);
+        expect(await environmentCleanupLedger(dataDir).get(ENV_ID)).toBeNull();
+      },
+    );
+  }
+
+  deniedTest(
+    deniedName("removes a worktree and a state directory that are locked themselves"),
+    async () => {
+      const { context, dataDir, worktreeDir } = await cleanupContext();
+      const worktreePath = path.join(worktreeDir, "project-feature");
+      const [stateDirectory] = environmentStateDirectories(dataDir, ENV_ID);
+      for (const directory of [worktreePath, stateDirectory!]) {
+        await fs.mkdir(directory, { recursive: true });
+        await fs.writeFile(path.join(directory, "file"), "x");
+        locked.push(directory);
+        await fs.chmod(directory, 0);
+      }
+      const cleanup = entry({
+        worktreePath,
+        stateDirectories: [stateDirectory!],
+        pending: ["worktree", "state-dirs"],
+      });
+      for (const step of ["worktree", "state-dirs"] as const)
+        expect(await runEnvironmentCleanupStep(cleanup, step, context)).toBe(true);
+      for (const directory of [worktreePath, stateDirectory!])
+        await expect(fs.lstat(directory)).rejects.toThrow("ENOENT");
+    },
+  );
+
+  deniedTest(deniedName("logs and records why a step failed, without a path"), async () => {
+    const { context, dataDir, worktreeDir } = await cleanupContext();
+    const worktreePath = path.join(worktreeDir, "project-feature");
+    await fs.mkdir(worktreePath);
+    // The folder that holds it is not this deletion's to change.
+    locked.push(worktreeDir);
+    await fs.chmod(worktreeDir, 0o500);
+    const cleanup = entry({ worktreePath, pending: ["worktree"] });
+    await environmentCleanupLedger(dataDir).record(cleanup);
+    const logs = captureLogs();
+    try {
+      expect(await runEnvironmentCleanupStep(cleanup, "worktree", context)).toBe(false);
+      const written = logs.lines.join("\n");
+      expect(written).toContain("permission-denied");
+      expect(written).not.toContain("unclassified");
+      expect(written).not.toContain("project-feature");
+    } finally {
+      logs.restore();
+    }
+    expect((await environmentCleanupLedger(dataDir).get(ENV_ID))?.failures).toEqual({
+      worktree: { summary: "EACCES", reason: "permission-denied" },
+    });
+    expect((await fs.stat(worktreeDir)).mode & 0o777).toBe(0o500);
   });
 
   test("a signalled step starts no command and stays pending", async () => {

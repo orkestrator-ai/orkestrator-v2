@@ -34,6 +34,7 @@ const FILTER_FOR_KIND: Record<
 > = {
   question: "questions",
   error: "failures",
+  deletion: "failures",
   account: "accounts",
   automation: "automations",
   finished: "finished",
@@ -72,14 +73,21 @@ export interface AttentionOrigin {
   tabId: string;
 }
 
+type EnvironmentTarget = Extract<WindowAlert["target"], { projectId: string }>;
+
+/** The alert is about an environment the window can open. */
+export function inEnvironment(target: WindowAlert["target"]): target is EnvironmentTarget {
+  return target.kind === "question" || target.kind === "error" || target.kind === "finished";
+}
+
 /**
  * Opening the row can reach a tab: it names one, or an agent's wait will once
  * the owner's registry answers. Setup approval, an environment's own failure
- * and work no tab owns would open the environment alone, and what an
- * automation reported opens in a dialog.
+ * and work no tab owns would open the environment alone, what an automation
+ * reported opens in a dialog, and an unfinished deletion has nothing to open.
  */
 export function leadsToTab({ target }: WindowAlert): boolean {
-  if (target.kind === "account" || target.kind === "automation") return false;
+  if (!inEnvironment(target)) return false;
   return !!target.tabId || (target.kind === "question" && !target.request);
 }
 
@@ -102,7 +110,7 @@ export function rowsToVisitNext(
 ): WindowAlert[] {
   const ranked = rows.flatMap((row) => {
     const { target } = row;
-    if (target.kind === "account" || target.kind === "automation") return [];
+    if (!inEnvironment(target)) return [];
     if (!isOutstanding(row) || !leadsToTab(row)) return [];
     if (
       (row.nodeId ?? commandNodeId) === origin.nodeId &&
@@ -134,9 +142,9 @@ export function countAttention(rows: readonly WindowAlert[]): AttentionCounts {
 
 /**
  * The environments behind {@link needsUserNow}, each once however many of its
- * agents wait. An account belongs to a machine rather than an environment, and
- * an automation reports something without an environment waiting, so neither is
- * one. Keys name the machine by its real id, so two windows that
+ * agents wait. An account belongs to a machine rather than an environment, an
+ * automation reports something without an environment waiting, and an
+ * environment whose deletion did not finish is gone, so none of them is one. Keys name the machine by its real id, so two windows that
  * reach one environment by different routes report the same key.
  */
 export function environmentsNeedingUser(
@@ -145,8 +153,7 @@ export function environmentsNeedingUser(
 ): string[] {
   const keys = new Set<string>();
   for (const row of rows) {
-    if (row.target.kind === "account" || row.target.kind === "automation" || !needsUserNow(row))
-      continue;
+    if (!inEnvironment(row.target) || !needsUserNow(row)) continue;
     keys.add(environmentKey(environmentRef(row.nodeId ?? commandNodeId, row.target.environmentId)));
   }
   return Array.from(keys).sort();

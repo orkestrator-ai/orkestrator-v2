@@ -209,11 +209,12 @@ test("a remote error opens its own tab despite identical local ids, and right-cl
   const remote = await screen.findByText(/Build machine · app · feature/);
   expect(alerts().counts["needs-you"]).toBe(2);
   fireEvent.contextMenu(screen.getByText("Local · environment"));
-  expect(screen.getAllByText("Agent turn failed")).toHaveLength(1);
+  expect(screen.getAllByText("Agent failed")).toHaveLength(1);
   fireEvent.click(remote);
   expect(useRemoteWorkspaceStore.getState().requests.bk_leaf?.request.workTarget).toMatchObject({
     environmentId,
-    tabId: "worker",
+    type: "failure",
+    failures: [{ tabId: "worker" }],
   });
   expect(alerts().counts["needs-you"]).toBe(0);
 });
@@ -488,7 +489,7 @@ test("failures no tab owns are told apart by the owner's time, and the environme
       .rows.filter((row) => row.active && !row.removed)
       .map((row) => row.title)
       .sort(),
-  ).toEqual(["Agent turn failed", "Environment error"]);
+  ).toEqual(["Environment error", "Failed"]);
 });
 
 test("a machine removed from the roster retires its alerts, but an unread roster keeps them", async () => {
@@ -1037,4 +1038,42 @@ test("a machine that comes back has its accounts read again before the list may 
   expect(screen.getByRole("status", { name: "Loading alerts" })).toBeDefined();
   await act(async () => release());
   await screen.findByText("No accounts need signing in");
+});
+
+test("unfinished deletions are still loading until every connected machine has answered", async () => {
+  let answer: (deletions: unknown[]) => void = () => undefined;
+  const held = new Promise<unknown[]>((resolve) => {
+    answer = resolve;
+  });
+  const fake = renderPane((command) => (command === "list_unfinished_deletions" ? [] : undefined), {
+    list: connectionList([remoteConnection("leaf", "Build machine", "teal")]),
+    datasets: { leaf: sharedIdDataset("idle") },
+    respond: ({ command }) => (command === "list_unfinished_deletions" ? held : undefined),
+  });
+  await waitFor(() =>
+    expect(fake.callsTo("leaf", "list_unfinished_deletions").length).toBeGreaterThan(0),
+  );
+  // This machine's own list is read by now; the other one's is not.
+  await flush();
+  expect(alerts().reads.deletions).toEqual({ loading: true, failed: [] });
+
+  await act(async () =>
+    answer([
+      {
+        environmentId: "env-gone",
+        name: "Kiln",
+        projectId: null,
+        projectName: null,
+        reason: "Permission denied",
+        bytesLeft: null,
+        bytesLeftPartial: false,
+        failedAt: "2026-12-20T11:00:00.000Z",
+      },
+    ]),
+  );
+  await waitFor(() => expect(alerts().reads.deletions?.loading).toBe(false));
+  const told = alerts().rows.filter((row) => row.target.kind === "deletion");
+  expect(told.map((row) => [row.machine, row.title])).toEqual([
+    ["Build machine", "Not fully deleted: Permission denied"],
+  ]);
 });

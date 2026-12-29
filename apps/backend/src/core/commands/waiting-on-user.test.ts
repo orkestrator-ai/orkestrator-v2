@@ -1,7 +1,26 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
+import { APP_VERSION } from "../constants.js";
+import {
+  closeEnvironmentCleanupStorage,
+  environmentCleanupLedger,
+  MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+} from "../environments/cleanup-ledger.js";
+import { listUnfinishedDeletions } from "../environments/unfinished-deletions.js";
 import type { CommandContext } from "./context.js";
 import { WAITING_SINCE_UNKNOWN, listWaitingOnUser } from "./waiting-on-user.js";
+
+let dataDir: string;
+beforeAll(async () => {
+  dataDir = await mkdtemp(path.join(os.tmpdir(), "ork-waiting-"));
+});
+afterAll(async () => {
+  closeEnvironmentCleanupStorage();
+  await rm(dataDir, { recursive: true, force: true });
+});
 
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 1, 9, minute)).toISOString();
 const ms = (minute: number) => Date.UTC(2026, 11, 1, 9, minute);
@@ -80,6 +99,7 @@ function world(options: {
   const reads: string[] = [];
   const context = {
     storage: {
+      getDataDir: () => dataDir,
       loadProjects: async () => [
         { id: "app", name: "App", gitUrl: "https://github.com/team/app.git" },
         { id: "quiet", name: "Quiet" },
@@ -134,7 +154,7 @@ function world(options: {
   } as unknown as CommandContext;
   const read = (input: Partial<Parameters<typeof listWaitingOnUser>[0]> = {}) =>
     listWaitingOnUser({ projectIds: ["app"], ...input } as never, context);
-  return { read, reads };
+  return { context, read, reads };
 }
 
 const coordinator = (extra: Record<string, unknown> = {}, conversation = {}) => ({
@@ -205,6 +225,88 @@ describe("what waits on the user on one machine", () => {
         unreadable: [],
       },
     ]);
+  });
+
+  test("a deleted environment whose files could not be removed is listed until it is gone", async () => {
+    const ledger = environmentCleanupLedger(dataDir);
+    await ledger.record({
+      version: 1,
+      environmentId: "gone",
+      environmentName: "Env gone",
+      projectId: "app",
+      recordedAt: at(1),
+      projectPath: null,
+      worktreePath: "/work/private-folder",
+      branch: null,
+      prMerged: false,
+      createdFromCommit: null,
+      baseBranches: [],
+      containerId: null,
+      retainedContainers: [],
+      volumes: [],
+      stateDirectories: [],
+      pending: ["state-dirs"],
+      attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+      attemptedVersions: [APP_VERSION],
+      lastAttemptAt: at(7),
+      lastError: null,
+    });
+    await ledger.fail("gone", "state-dirs", "EACCES", "permission-denied");
+    const { read } = world({});
+    const answer = await read();
+    expect(answer.items).toEqual([
+      {
+        id: "unfinished-deletion:gone",
+        projectId: "app",
+        kind: "error",
+        title: 'Environment "Env gone" was not fully deleted: Permission denied',
+        since: at(7),
+      },
+    ]);
+    expect((await read({ projectIds: ["quiet"] })).items).toEqual([]);
+    await ledger.complete("gone", "state-dirs");
+    expect((await read()).items).toEqual([]);
+  });
+
+  test("an old unfinished deletion is listed behind more than a hundred of another project", async () => {
+    const ledger = environmentCleanupLedger(dataDir);
+    const ids = Array.from({ length: 101 }, (_, index) => `gone-${index}`);
+    for (const [index, environmentId] of ids.entries()) {
+      await ledger.record({
+        version: 1,
+        environmentId,
+        environmentName: environmentId,
+        projectId: index === 0 ? "quiet" : "app",
+        recordedAt: at(1),
+        projectPath: null,
+        worktreePath: null,
+        branch: null,
+        prMerged: false,
+        createdFromCommit: null,
+        baseBranches: [],
+        containerId: null,
+        retainedContainers: [],
+        volumes: [],
+        stateDirectories: [],
+        pending: ["state-dirs"],
+        attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+        attemptedVersions: [APP_VERSION],
+        // The first is the oldest.
+        lastAttemptAt: at(index),
+        lastError: null,
+      });
+    }
+    try {
+      const { context, read } = world({});
+      const told = await listUnfinishedDeletions(context);
+      expect(told).toHaveLength(101);
+      expect(told.at(-1)?.environmentId).toBe("gone-0");
+      expect((await read({ projectIds: ["quiet"] })).items).toMatchObject([
+        { id: "unfinished-deletion:gone-0", projectId: "quiet" },
+      ]);
+    } finally {
+      for (const id of ids) await ledger.complete(id, "state-dirs");
+    }
   });
 
   test("a waiting agent whose request cannot be read is still listed, and an unobserved one is unreadable", async () => {
@@ -331,8 +433,23 @@ describe("what waits on the user on one machine", () => {
         // Stopped since: only the unread marker is left.
         failed("stopped", { status: "stopped" }),
         failed("built", { unreadEnvironmentFailureSource: "build-pipeline" }),
+        // The build's failure is listed as the build; the graph run's is still its own.
+        failed("mixed", {
+          unreadEnvironmentFailures: [
+            { source: "build-pipeline", at: at(1) },
+            { source: "graph-run", at: at(2) },
+          ],
+        }),
       ],
       pipelines: [
+        {
+          record: {
+            id: "p2",
+            environmentId: "mixed",
+            updatedAt: at(5),
+            snapshot: { phase: "failed", taskTitle: "Ship it too" },
+          },
+        },
         {
           record: {
             id: "p1",
@@ -344,10 +461,12 @@ describe("what waits on the user on one machine", () => {
       ],
     });
     const answer = await read();
-    expect(answer.items.map(({ id, tabId, since }) => [id, tabId, since])).toEqual([
-      ["failed:tabless", undefined, at(2)],
-      ["failed:tabbed:one", "one", at(3)],
-      ["pipeline:p1", undefined, at(4)],
+    expect(answer.items.map(({ id, tabId, since, title }) => [id, tabId, since, title])).toEqual([
+      ["failed:mixed", undefined, at(2), "Failed"],
+      ["failed:tabless", undefined, at(2), "Failed"],
+      ["failed:tabbed:one", "one", at(3), "Agent failed"],
+      ["pipeline:p1", undefined, at(4), "Build failed: Ship it"],
+      ["pipeline:p2", undefined, at(5), "Build failed: Ship it too"],
     ]);
   });
 

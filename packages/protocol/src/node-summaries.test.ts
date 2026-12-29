@@ -9,7 +9,9 @@ import {
   repositoryHint,
   toNodeProjectSummary,
   toNodeEnvironmentSummary,
+  recordUnreadFailures,
 } from "./node-summaries.js";
+import { unreadFailures } from "./attention-list.js";
 import { classifyRouteFailure } from "./node/node-link/routes.js";
 import { EnvironmentUnreadReasonSchema } from "./contract/domains/environments/models.js";
 
@@ -486,6 +488,13 @@ test("waiting tmux tabs and an environment-wide failure time are projected, boun
   expect(summary?.waitingTmuxTabs?.[0]).toEqual({ tabId: "a", since: "2026-12-17T10:00:00Z" });
   expect(summary?.waitingTmuxTabs?.length).toBeLessThanOrEqual(32);
   expect(summary?.environmentFailureAt).toBe("2026-12-17T11:00:00Z");
+  // An environment-wide question covers the failure without settling it.
+  const asked = toNodeEnvironmentSummary("bk_test" as BackendId, {
+    ...raw,
+    unreadReason: "agent_question",
+    unreadEnvironmentReason: "agent_question",
+  });
+  expect(asked?.environmentFailureAt).toBe("2026-12-17T11:00:00Z");
   const cleared = toNodeEnvironmentSummary("bk_test" as BackendId, {
     ...raw,
     unreadEnvironmentReason: undefined,
@@ -493,6 +502,41 @@ test("waiting tmux tabs and an environment-wide failure time are projected, boun
   });
   expect(cleared?.environmentFailureAt).toBeUndefined();
   expect(cleared?.waitingTmuxTabs).toBeUndefined();
+});
+
+test("a record's failures read as its summary carries them, and its source is a fixed word", () => {
+  const at = "2026-12-17T11:00:00Z";
+  const raw = {
+    id: "e",
+    projectId: "p",
+    hasUnreadWork: true,
+    unreadReason: "agent_question",
+    unreadSessionEntries: [
+      { sessionKey: "env-e:asked", reason: "agent_question", activityAt: at },
+      { sessionKey: "env-e:failed", reason: "agent_failed", activityAt: at },
+      { sessionKey: "multi-review:r:interactive", reason: "agent_failed", activityAt: at },
+    ],
+    unreadEnvironmentReason: "agent_failed",
+    unreadEnvironmentFailureAt: at,
+    unreadEnvironmentFailureSource: "build-pipeline",
+  };
+  const summary = toNodeEnvironmentSummary("bk_test" as BackendId, raw)!;
+  expect(summary.environmentFailureSource).toBe("build-pipeline");
+  expect(recordUnreadFailures(raw)).toEqual([
+    { tabId: "failed", at },
+    { at, source: "build-pipeline" },
+  ]);
+  expect(recordUnreadFailures(raw)).toEqual(unreadFailures(summary));
+  // An environment-wide question covers the build's failure without settling it.
+  expect(recordUnreadFailures({ ...raw, unreadEnvironmentReason: "agent_question" })).toEqual(
+    recordUnreadFailures(raw),
+  );
+  // An unknown word from a newer owner is dropped, and nothing unread has none.
+  const other = { ...raw, unreadEnvironmentFailureSource: "something-new" };
+  expect(
+    toNodeEnvironmentSummary("bk_test" as BackendId, other)?.environmentFailureSource,
+  ).toBeUndefined();
+  expect(recordUnreadFailures({ ...raw, hasUnreadWork: false })).toEqual([]);
 });
 
 test("requests left with the user and an environment-wide finish time are projected and validated", () => {

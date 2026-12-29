@@ -2261,7 +2261,11 @@ for it. The poll reads it as `idle` and persists it with
 `completionOutcome: "failed"`, so storage rings `agent_failed` on the
 `claude-terminal` source's own working edge, never "finished". When the poll
 never saw that working edge (both rings lost from `waiting` or `idle`), the
-changed revision alone records an `agent_failed` completion. Images with
+changed revision alone records an `agent_failed` completion. A later finish
+does not replace that failure: the terminals share the state file, so nothing
+says which one finished
+([unread-attention.md](unread-attention.md#when-a-success-replaces-a-failure)).
+Images with
 version 2 have no `StopFailure` hook, so a failed turn there still reads
 `working` until the next prompt; the poll arms the doorbell for any version
 from 2. A backend that predates version 3 reads a `failed` snapshot as an

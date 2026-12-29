@@ -295,6 +295,38 @@ describe("normalizeOpenCode2Transcript", () => {
     expect(result[1]).toMatchObject({ role: "assistant", modelId: "p/m" });
   });
 
+  test("a step its stopped run interrupted is not an error of its own", () => {
+    const step = {
+      id: "a1",
+      type: "assistant",
+      content: [{ type: "text", text: "so far" }],
+      error: { type: "aborted", message: "Step interrupted" },
+      time: { created: 1, completed: 2 },
+    };
+    const shown = (...history: unknown[]) => rows(history).map((row) => [row.id, row.content]);
+    expect(
+      shown(step, { id: "i1", type: "idle", outcome: "interrupted", time: { created: 3 } }),
+    ).toEqual([
+      ["a1", "so far"],
+      ["i1", OPENCODE2_INTERRUPTED_TEXT],
+    ]);
+    // Its server died: the session state says so (`restart-cut.ts`).
+    expect(shown(step)).toEqual([["a1", "so far"]]);
+    // A run that failed anyway still says why, once.
+    expect(
+      shown(step, {
+        id: "i1",
+        type: "idle",
+        outcome: "failed",
+        error: { type: "aborted", message: "Step interrupted" },
+        time: { created: 3 },
+      }),
+    ).toEqual([
+      ["a1", "so far"],
+      ["error-opencode-i1", "Step interrupted"],
+    ]);
+  });
+
   test("a failed response groups with its error so a page never splits them", () => {
     const groups = normalizeOpenCode2Groups([
       { id: "a1", type: "assistant", content: [], error: { message: "x" }, time: { created: 1 } },

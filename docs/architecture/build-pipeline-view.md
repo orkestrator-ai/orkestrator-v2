@@ -96,6 +96,10 @@ by its record. The source can be idle because the pipeline was stalled, or
 because its working write never reached storage (the backend remembers which
 environments it confirmed working). When the source did reach working, the
 working-to-idle edge rings instead, so an end never rings twice.
+On either path, a completion replaces the unread failures of the tabs that
+pipeline ran and, once no pipeline of the environment is still failed, the one a
+pipeline recorded
+([unread-attention.md](unread-attention.md#when-a-success-replaces-a-failure)).
 
 On a debounced pipeline change, the backend reads the changed record and
 reconciles its previous and current environments. A changed record with agents

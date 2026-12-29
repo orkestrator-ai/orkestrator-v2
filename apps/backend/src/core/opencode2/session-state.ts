@@ -10,7 +10,8 @@
  *   form lists (the provider's `status`). A settled run whose `outcome` is
  *   `failed` reads `error` with the run's own error message, and one that was
  *   `interrupted` carries a `stopped` notice, as 1.x reports a failed or
- *   stopped last turn.
+ *   stopped last turn. A run its server's death cut short (`restart-cut.ts`)
+ *   reads `error` too: the session's `outcome` is still the run before it.
  * - **Usage** from the session's lifetime totals plus the newest response
  *   (`usage.ts`).
  * - **Model** from the session's current model and the newest response's.
@@ -34,6 +35,7 @@ import {
 } from "../agent-provider-contract.js";
 import { asRecord, nonEmptyString } from "../agent-provider-runtime.js";
 import { OpenCode2RequestError, type OpenCode2Client } from "./client.js";
+import { OPENCODE2_RESTART_CUT_MESSAGE, type OpenCode2CutRun } from "./restart-cut.js";
 import { normalizeOpenCode2Transcript } from "./transcript.js";
 import type { OpenCode2Message, OpenCode2Session } from "./types.js";
 import { openCode2ContextUsage } from "./usage.js";
@@ -76,6 +78,8 @@ export interface OpenCode2SessionState {
   phase: NativeAgentTurnPhase;
   title?: string;
   error?: string;
+  /** The cut run behind `error`, dated by its start: the server left no end time. */
+  failedTurn?: { id: string; occurredAt: string };
   notices?: NativeAgentNotice[];
   contextUsage?: NativeAgentContextUsage;
   turnStartedAt?: number;
@@ -175,6 +179,8 @@ export async function openCode2SessionState(
    * already read the session after the lifecycle status; else read here.
    */
   readSession?: () => Promise<OpenCode2Session>,
+  /** The newest run, when a stop of the server cut it short; `status` is then `idle`. */
+  cut?: OpenCode2CutRun,
 ): Promise<OpenCode2SessionState> {
   let session: OpenCode2Session;
   try {
@@ -193,7 +199,7 @@ export async function openCode2SessionState(
       : newest(client, sessionId, "assistant").then((row) => (row ? [row] : [])),
     // A failed run's reason. The running run's boundary was read before the
     // status (`runBoundary`), never here.
-    settled && session.outcome === "failed"
+    settled && !cut && session.outcome === "failed"
       ? newest(client, sessionId, "idle")
       : Promise.resolve(undefined),
     backgroundTasks
@@ -209,12 +215,15 @@ export async function openCode2SessionState(
   const lastModel = modelId(asRecord(last)?.model);
   const sessionModel = modelId(session.model);
   const contextUsage = openCode2ContextUsage(session, assistant);
-  const failed = settled && session.outcome === "failed";
-  const interrupted = settled && session.outcome === "interrupted";
-  const error = failed
-    ? (nonEmptyString(asRecord(asRecord(idle)?.error)?.message) ??
-      "OpenCode 2 reported that the turn failed")
-    : undefined;
+  const cutShort = settled && cut !== undefined;
+  const failed = cutShort || (settled && session.outcome === "failed");
+  const interrupted = settled && !cutShort && session.outcome === "interrupted";
+  const error = cutShort
+    ? OPENCODE2_RESTART_CUT_MESSAGE
+    : failed
+      ? (nonEmptyString(asRecord(asRecord(idle)?.error)?.message) ??
+        "OpenCode 2 reported that the turn failed")
+      : undefined;
   const busy = session.time?.busy;
   return {
     status: failed ? "error" : status,
@@ -226,6 +235,14 @@ export async function openCode2SessionState(
           ? "blocked"
           : "idle",
     ...(error ? { error } : {}),
+    ...(cutShort && typeof busy === "number" && busy > 0
+      ? {
+          failedTurn: {
+            id: cut.requestId ?? `${sessionId}:${busy}`,
+            occurredAt: new Date(busy).toISOString(),
+          },
+        }
+      : {}),
     ...(interrupted
       ? {
           notices: [

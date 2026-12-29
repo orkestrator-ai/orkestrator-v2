@@ -99,7 +99,7 @@ the change journal.
 
 | Repository | File | Stores |
 | --- | --- | --- |
-| `ProjectsRepository` | `storage/projects.ts` | Projects, environments, project removal fences, the project-creation lease |
+| `ProjectsRepository` | `storage/projects.ts` | Projects, environments, which one-time corrections of environments have run (`environment-corrections`), project removal fences, the project-creation lease |
 | `ConfigRepository` | `storage/config.ts` | `config.json`, `agent-platforms.json`, model catalogues |
 | `SessionsRepository` | `storage/sessions.ts` | Sessions, pane layouts |
 | `ReviewsRepository` | `storage/reviews.ts` | Looped and Multi Review workflows |

@@ -49,8 +49,8 @@ const SOURCES: AlertSource[] = [
   work("question", "Question awaiting an answer", "webapp", "sign-in-flow", 3),
   work("question", "Credential request", "webapp", "deps-upgrade", 8, undefined, "credential"),
   work("question", "Question awaiting an answer", "api", "rate-limits", 14, "Mac mini"),
-  work("error", "Agent turn failed", "webapp", "flaky-ci", 21),
-  work("error", "Agent turn failed", "api", "search-index", 32, "Mac mini"),
+  work("error", "Agent failed", "webapp", "flaky-ci", 21),
+  work("error", "Agent failed", "api", "search-index", 32, "Mac mini"),
   {
     nodeId: leaf,
     machine: "Mac mini",
@@ -72,6 +72,13 @@ const SOURCES: AlertSource[] = [
       projectId: "webapp",
     },
   },
+  {
+    nodeId: null,
+    title: "Not fully deleted: Permission denied",
+    subtitle: "old-checkout · api · 1.4 GB left",
+    since: ago(26),
+    target: { kind: "deletion", environmentId: "old-checkout", failedAt: "old-checkout-failure" },
+  },
   work("finished", "Agent finished", "webapp", "billing-export", 5),
   work("finished", "Agent finished", "docs", "release-notes", 40, "Mac mini"),
 ];
@@ -79,25 +86,40 @@ const SOURCES: AlertSource[] = [
 const read = { loading: false, failed: [] };
 const everyEnvironment = { ...read, partial: [] };
 const READS: Record<string, AttentionReads> = {
-  full: { environments: everyEnvironment, accounts: read, automations: read, unavailable: [] },
-  empty: { environments: everyEnvironment, accounts: read, automations: read, unavailable: [] },
+  full: {
+    environments: everyEnvironment,
+    accounts: read,
+    automations: read,
+    deletions: read,
+    unavailable: [],
+  },
+  empty: {
+    environments: everyEnvironment,
+    accounts: read,
+    automations: read,
+    deletions: read,
+    unavailable: [],
+  },
   loading: UNREAD_ATTENTION,
   failed: {
     environments: { loading: false, failed: ["webapp"], partial: [] },
     accounts: { loading: false, failed: ["this machine"] },
     automations: { loading: false, failed: ["this machine"] },
+    deletions: { loading: false, failed: ["this machine"] },
     unavailable: [],
   },
   partial: {
     environments: { ...read, partial: ["Mac mini"] },
     accounts: read,
     automations: read,
+    deletions: read,
     unavailable: [],
   },
   unavailable: {
     environments: everyEnvironment,
     accounts: read,
     automations: read,
+    deletions: read,
     unavailable: [{ nodeId: leaf, name: "Mac mini", disabled: false }],
   },
 };

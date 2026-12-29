@@ -1,9 +1,9 @@
 import {
   AgentMailError,
   isNoRoomCode,
+  refusedForGood,
   refusedForRoom,
   wasAlreadyDelivered,
-  type AgentMailRefusalCode,
 } from "@orkestrator/protocol/agent-mail";
 import {
   COORDINATOR_MAIL_ADDRESS,
@@ -165,18 +165,6 @@ export async function keepRefusedReport(
   return kept;
 }
 
-/** Refusals no later attempt can change: the tab, thread or conversation it needs is gone. */
-const UNSENDABLE: ReadonlySet<AgentMailRefusalCode> = new Set<AgentMailRefusalCode>([
-  "recipient-not-found",
-  "recipient-superseded",
-  "sender-not-found",
-  "message-not-found",
-  "policy-denied",
-  "capability-denied",
-  "hop-limit",
-  "idempotency-conflict",
-]);
-
 /**
  * Send the reports kept for a finished request, as the worker and under its
  * own request ids, so a retry the worker makes itself is the same message.
@@ -237,7 +225,7 @@ async function sendRefusedReport(
   } catch (error) {
     if (wasAlreadyDelivered(error)) return true;
     // Anything else may pass, such as a failed read: the wake's own retry has it.
-    if (!(error instanceof AgentMailError) || !UNSENDABLE.has(error.code)) throw error;
+    if (!refusedForGood(error)) throw error;
     log.warn("delegation.report-unsendable", {
       associationId: association.id,
       kind: logErrorKind(error),

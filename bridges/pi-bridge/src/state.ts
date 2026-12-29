@@ -658,7 +658,11 @@ export interface SessionState {
    * completed. Runtime-only, reset when a turn is dispatched.
    */
   turnAborted?: boolean;
-  /** Someone asked this turn to stop, so a failure it then reports is not one. Never persisted. */
+  /**
+   * Someone asked this turn to stop, so a failure it then reports is not one,
+   * and nor is its process dying before it settles. Not itself persisted
+   * (`PersistedSession.stoppedTurn` is written from it).
+   */
   turnCancelRequested?: boolean;
   /**
    * The current turn's last response failure, from an assistant message Pi
@@ -692,9 +696,19 @@ export interface SessionState {
    * Identity and provider timing of the turn that set `error`, published as
    * the session snapshot's `failedTurn` (`id`, `occurredAt`, and
    * `retryAfterMs` when the provider asked for a wait) while `error` is still
-   * the text it was recorded with. Runtime-only.
+   * the text it was recorded with. Runtime-only, except for a `lost` turn.
    */
-  failedTurn?: { id: string; occurredAt: string; retryAfterMs?: number; error: string };
+  failedTurn?: {
+    id: string;
+    occurredAt: string;
+    retryAfterMs?: number;
+    error: string;
+    /**
+     * This turn was running when an earlier process of the bridge died
+     * (`lostTurn` in persistence.ts). Published as `interruption: "restart"`.
+     */
+    lost?: LostTurn;
+  };
   /** Provider rate-limit windows from response headers, newest last (`provider-limits.ts`). */
   rateLimits?: NativeAgentRateLimitWindow[];
   turnStartedAt?: number;
@@ -774,7 +788,27 @@ export interface SessionState {
   health: RuntimeHealthRecorder;
 }
 
+/** A turn the process running it left unfinished. */
+export interface LostTurn {
+  /** The newest request the turn had taken, when it came with one. */
+  requestId?: string;
+  /** When the turn started (epoch ms): its end was never seen. */
+  startedAt: number;
+}
+
 export interface PersistedSession {
+  /**
+   * The turn in flight when this record was written. Only the next process
+   * reads it, and by then the turn is lost; `status` and `error` say the same
+   * to a bridge that predates the field.
+   */
+  lostTurn?: LostTurn;
+  /**
+   * Who had asked the turn in flight to stop when this record was written. The
+   * next process writes the interruption row the turn never got to
+   * (`stoppedTurn` in persistence.ts). Never beside `lostTurn`.
+   */
+  stoppedTurn?: NativeAgentInterruptionSource;
   historyEntries?: Array<[string, string]>;
   readOnly?: boolean;
   id: string;

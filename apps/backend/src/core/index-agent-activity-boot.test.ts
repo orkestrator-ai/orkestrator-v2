@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { INTERACTIVE_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import type { BuildPipelineActivity } from "./build-pipeline/activity.js";
 import { OrkestratorBackend } from "./index.js";
 import type { ClientEnvironment, Environment } from "./models.js";
@@ -86,6 +87,59 @@ describe("OrkestratorBackend agent activity boot reset", () => {
           started.mockRestore();
           stopped.mockRestore();
         }
+      },
+    );
+  });
+
+  test("corrects a failure an older backend kept after the same tab had succeeded", async () => {
+    const lastActivityAt = "2026-12-17T12:00:00.000Z";
+    const turn = (requestId: string) =>
+      JSON.stringify(["native-turn", "env-e1:claude:tab-1", "provider-1", requestId]);
+    const kept = {
+      ...baseEnvironment,
+      hasUnreadWork: true,
+      unreadReason: "agent_failed",
+      lastActivityAt,
+      agentAttentionKeys: [turn("req-1"), turn("req-2")],
+      unreadSessionKeys: ["tab-1"],
+      unreadSessionEntries: [
+        { sessionKey: "tab-1", reason: "agent_failed", activityAt: lastActivityAt },
+      ],
+    };
+    await withBackend(
+      [
+        { ...kept, id: "e1" },
+        { ...kept, id: "e2" },
+      ],
+      async (backend, dataDir) => {
+        seedStore(dataDir, "native-agent-sessions.json", {
+          "env-e1:claude:tab-1": {
+            version: 1,
+            key: "env-e1:claude:tab-1",
+            environmentId: "e1",
+            agent: "claude",
+            logicalSessionKey: "tab-1",
+            providerSessionId: "provider-1",
+            origin: "interactive-native",
+            interactionPolicy: INTERACTIVE_AGENT_INTERACTION_POLICY,
+            dispatchedRequestIds: ["req-1", "req-2"],
+            turnOutcomes: [
+              { requestId: "req-1", outcome: "failed", observedAt: lastActivityAt },
+              { requestId: "req-2", outcome: "completed", observedAt: lastActivityAt },
+            ],
+            createdAt: lastActivityAt,
+            updatedAt: lastActivityAt,
+          },
+        });
+        await backend.init();
+        const read = () => readStoredValue<Environment[]>(dataDir, "environments.json")!;
+        // Runs beside startup, so nothing waits for it.
+        for (let left = 200; left && read()[0]!.unreadReason === "agent_failed"; left--) {
+          await Bun.sleep(10);
+        }
+        const [corrected, unproven] = read();
+        expect(corrected).toMatchObject({ unreadReason: "agent_finished", lastActivityAt });
+        expect(unproven).toMatchObject({ unreadReason: "agent_failed", lastActivityAt });
       },
     );
   });

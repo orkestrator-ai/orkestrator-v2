@@ -33,6 +33,7 @@ import { HtmlPreviewFixture } from "./HtmlPreviewFixture";
 import { SuborkGroupFixture } from "./SuborkGroupFixture";
 import { HoverWashesFixture, installHoverWashesFixture } from "./HoverWashesFixture";
 import { ProjectHomeMessageApprovalFixture } from "./ProjectHomeMessageApprovalFixture";
+import { ProjectCopyFixture } from "./ProjectCopyFixture";
 import { WorkerQuestionApprovalFixture } from "./WorkerQuestionApprovalFixture";
 import {
   installNodeActionRequestsFixture,
@@ -293,6 +294,10 @@ const TerminalLinksFixture = lazy(async () => ({
 
 const ProjectNavigationFixture = lazy(async () => ({
   default: (await import("./ProjectNavigationFixture")).ProjectNavigationFixture,
+}));
+
+const ProjectNotesFixture = lazy(async () => ({
+  default: (await import("./ProjectNotesFixture")).ProjectNotesFixture,
 }));
 
 const CoordinatorExplanationsFixture = lazy(async () => ({
@@ -2318,6 +2323,7 @@ function fixtureForPath() {
     );
   }
   if (window.location.pathname === "/coordinator-pane-tree") return <CoordinatorPaneTreeFixture />;
+  if (window.location.pathname === "/project-copy") return <ProjectCopyFixture />;
   if (window.location.pathname === "/add-project") return <AddProjectDialogFixture />;
   if (window.location.pathname === "/provider-failure") {
     return (
@@ -2358,6 +2364,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <ProjectNavigationFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/project-notes") {
+    return (
+      <Suspense fallback={null}>
+        <ProjectNotesFixture />
       </Suspense>
     );
   }

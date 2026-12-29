@@ -17,6 +17,14 @@ export interface HostPathPickerOptions {
   title?: string;
   /** Where to start browsing; a stale path falls back to its nearest existing ancestor. */
   defaultPath?: string;
+  /** Closes the picker as a cancel when the view that asked for the path goes away. */
+  signal?: AbortSignal;
+  /**
+   * The control focus returns to when the picker closes. Without it that is
+   * whatever had focus once the picker's code had loaded, which on its first
+   * use is no longer the control that opened it.
+   */
+  returnFocus?: HTMLElement;
 }
 
 export interface HostPathPickerRequest extends HostPathPickerOptions {
@@ -49,9 +57,25 @@ export const useHostPathPickerStore = create<HostPathPickerState>()((set, get) =
  * cancelled by a newer request.
  */
 export function pickHostPath(options: HostPathPickerOptions): Promise<string | null> {
+  const { signal } = options;
+  if (signal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
+    const abort = () => {
+      // A newer request may own the picker by now.
+      if (useHostPathPickerStore.getState().request === request) {
+        useHostPathPickerStore.getState().settle(null);
+      }
+    };
+    const request: HostPathPickerRequest = {
+      ...options,
+      resolve: (path) => {
+        signal?.removeEventListener("abort", abort);
+        resolve(path);
+      },
+    };
+    signal?.addEventListener("abort", abort, { once: true });
     useHostPathPickerStore.getState().settle(null);
-    useHostPathPickerStore.setState({ request: { ...options, resolve } });
+    useHostPathPickerStore.setState({ request });
   });
 }
 

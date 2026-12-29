@@ -646,7 +646,8 @@ const alertTab = ({ reason, ...tab }: UnreadTab): AlertTab[] =>
 function environmentFailure(
   raw: Record<string, unknown>,
 ): Pick<NodeEnvironmentSummary, "environmentFailureAt" | "environmentFailureSource"> {
-  if (raw.hasUnreadWork !== true || raw.unreadEnvironmentReason !== "agent_failed") return {};
+  // Kept beside an environment-wide question or wait, which does not settle it.
+  if (raw.hasUnreadWork !== true || !raw.unreadEnvironmentReason) return {};
   const at = summaryTimestamp(raw.unreadEnvironmentFailureAt);
   if (!at) return {};
   return {

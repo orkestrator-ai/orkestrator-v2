@@ -188,7 +188,13 @@ export function requestTurnCancellation(
   approvalReason: string,
 ): { claim?: number; cancel?: Promise<void> } {
   const claim = state.promptClaim;
-  if (claim !== undefined) state.cancelRequestedClaim = claim;
+  if (claim !== undefined) {
+    state.cancelRequestedClaim = claim;
+    // On disk before the turn settles, whatever phase it is in: a process that
+    // dies in between would have the next one call this stop a lost turn.
+    // Best-effort, because a failed write must not hold up the stop itself.
+    schedulePersist();
+  }
   // A parked tool hook is part of the run being aborted. Answer it first so
   // the SDK never observes a disappearing run as implicit permission, and so
   // abort cannot leave the hook awaiting a promise nobody will settle.
@@ -363,7 +369,10 @@ export async function dispatchPrompt(
   let cancelling: Promise<void> | undefined;
   const cancelTurn = (reason: CancellationReason = "user"): Promise<void> => {
     if (cancelling) return cancelling;
-    if (reason === "user") state.turnCancelRequested = true;
+    if (reason === "user") {
+      state.turnCancelRequested = true;
+      schedulePersist();
+    }
     state.turnAbortSource ??= reason === "user" ? "user" : "system";
     const operation = (async () => {
       if (commandRun) {
@@ -391,6 +400,7 @@ export async function dispatchPrompt(
         cancelling = undefined;
         if (reason === "user" && state.cancelTurn === cancelTurn) {
           state.turnCancelRequested = undefined;
+          schedulePersist();
         }
       }
     });

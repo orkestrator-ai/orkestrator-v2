@@ -552,8 +552,10 @@ export const clientEnvironmentFields = {
   /** Environment-wide work can remain unread alongside individual sessions. */
   unreadEnvironmentReason: Schema.optional(EnvironmentUnreadReasonSchema),
   /**
-   * When the environment-wide `agent_failed` reason was last recorded, so a
-   * later failure is told apart from the same one. Cleared with the reason.
+   * When the newest environment-wide failure still unread was recorded, so a
+   * later failure is told apart from the same one. It stays while
+   * `unreadEnvironmentReason` shows a question or a wait, which hides the
+   * failure without settling it.
    */
   unreadEnvironmentFailureAt: optionalString,
   /**
@@ -571,6 +573,11 @@ export const clientEnvironmentFields = {
         sessionKey: Schema.String,
         reason: EnvironmentUnreadReasonSchema,
         activityAt: Schema.String,
+        /**
+         * When this session's turn failed, while a later question or wait in it
+         * is shown instead. Only a turn that then finishes well drops it.
+         */
+        failedAt: optionalString,
       }),
     ),
   ),

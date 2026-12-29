@@ -14,7 +14,11 @@
  *   twice for one wait, and a badge the user cleared stays cleared.
  * - **Ends.** When the source stops `working`, the runs that ended meanwhile
  *   say what the bell reads (`graphRunCompletionOutcome`): a failure as a
- *   failure, and "completed" only when a run did.
+ *   failure, and "completed" only when a run did. A completion replaces the
+ *   unread failures of the tabs that run used and, once no run of the
+ *   environment is still failed, the one a run recorded
+ *   (docs/architecture/unread-attention.md). A run that completes from a wait,
+ *   or while another run waits or works, does the same without ringing.
  * - **Hook.** {@link GraphRunAttention.onWaitOpened} tells listeners about
  *   each wait the first time it is recorded (run id, environment and the
  *   pending interactions that are new). The coordinator's status wake reads
@@ -37,7 +41,12 @@ import {
 } from "@orkestrator/protocol/graphs/run";
 import type { ResourceChange } from "@orkestrator/protocol/resource-events";
 import type { AgentActivityCompletionOutcome, Environment } from "../models.js";
-import type { ResourceChangeListener, GraphRunsStorage } from "../storage/index.js";
+import {
+  failuresReplacedBy,
+  type GraphRunsStorage,
+  type ProvenFailures,
+  type ResourceChangeListener,
+} from "../storage/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("graph");
@@ -57,13 +66,17 @@ export interface GraphRunAttentionStorage {
     source: "graph-run",
     observerId?: string,
     stale?: boolean,
-    options?: { completionOutcome?: AgentActivityCompletionOutcome },
+    options?: {
+      completionOutcome?: AgentActivityCompletionOutcome;
+      completedWork?: readonly string[];
+    },
   ): Promise<Environment>;
   recordEnvironmentAgentAttention(
     environmentId: string,
     attentionKeys: readonly string[],
     occurredAt: string,
   ): Promise<{ environment: Environment; recorded: boolean }>;
+  replaceProvenEnvironmentFailures(environmentId: string, proven: ProvenFailures): Promise<boolean>;
 }
 
 export interface GraphRunWaitOpened {
@@ -125,6 +138,13 @@ export function graphRunEnvironmentActivity(runs: readonly GraphRun[]): AgentAct
   return waiting ? "waiting" : "idle";
 }
 
+function runsEndedSince(runs: readonly GraphRun[], workingSince: string): GraphRun[] {
+  const since = Date.parse(workingSince);
+  return runs.filter(
+    (run) => isGraphRunTerminal(run.status) && Date.parse(run.finishedAt ?? run.updatedAt) >= since,
+  );
+}
+
 /**
  * How the `graph-run` source's work ended, from the runs that ended since it
  * started `working`: any failure is a failure, and a completed run is a
@@ -135,10 +155,7 @@ export function graphRunCompletionOutcome(
   runs: readonly GraphRun[],
   workingSince: string,
 ): AgentActivityCompletionOutcome | undefined {
-  const since = Date.parse(workingSince);
-  const ended = runs.filter(
-    (run) => isGraphRunTerminal(run.status) && Date.parse(run.finishedAt ?? run.updatedAt) >= since,
-  );
+  const ended = runsEndedSince(runs, workingSince);
   if (ended.some((run) => run.status === "failed")) return "failed";
   return ended.some((run) => run.status === "complete") ? undefined : "none";
 }
@@ -225,7 +242,7 @@ export class GraphRunAttention {
       const run = await this.storage.graphRuns.getGraphRun(runId);
       if (!run?.environmentId) return;
       await this.recordWaits(run);
-      await this.syncEnvironment(run.environmentId);
+      await this.syncEnvironment(run.environmentId, run.id);
     });
   }
 
@@ -284,18 +301,37 @@ export class GraphRunAttention {
     }
   }
 
-  private async syncEnvironment(environmentId: string): Promise<void> {
+  /** `observedRunId` is the run whose change this follows; a reconcile names none. */
+  private async syncEnvironment(environmentId: string, observedRunId?: string): Promise<void> {
     const environment = await this.storage.getEnvironment(environmentId);
     if (!environment) return;
     const runs = await this.storage.graphRuns.listGraphRuns(environmentId);
     const desired = graphRunEnvironmentActivity(runs);
     const source = environment.agentActivitySources?.["graph-run"];
     const current = source?.state;
+    const since = source && (source.observedAt ?? source.updatedAt);
+    const completed = since
+      ? runsEndedSince(runs, since).filter((run) => run.status === "complete")
+      : [];
+    const settled = !runs.some((run) => run.status === "failed");
+    const finishing = current === "working" && desired === "idle";
+    // Only the finishing edge below announces a completion. Any other counts
+    // when its own run is observed, not again when a failed sibling is cancelled.
+    if (!finishing) {
+      await this.replaceFailures(
+        environment,
+        observedRunId === undefined
+          ? completed
+          : runs.filter((run) => run.id === observedRunId && run.status === "complete"),
+        settled,
+      );
+    }
     if (current === desired || (current === undefined && desired === "idle")) return;
-    const completionOutcome =
-      source && current === "working"
-        ? graphRunCompletionOutcome(runs, source.observedAt ?? source.updatedAt)
-        : undefined;
+    let completionOutcome: AgentActivityCompletionOutcome | undefined;
+    if (since && current === "working") {
+      completionOutcome = graphRunCompletionOutcome(runs, since);
+      if (completionOutcome === undefined && settled) completionOutcome = "succeeded";
+    }
     await this.storage.setEnvironmentAgentActivity(
       environmentId,
       desired,
@@ -303,8 +339,25 @@ export class GraphRunAttention {
       "graph-run",
       undefined,
       false,
-      { completionOutcome },
+      { completionOutcome, ...(finishing ? { completedWork: completed.map(({ id }) => id) } : {}) },
     );
+  }
+
+  /** Replaces the failures `completed` settles, ringing nothing and leaving every wait. */
+  private async replaceFailures(
+    environment: Environment,
+    completed: readonly GraphRun[],
+    settled: boolean,
+  ): Promise<void> {
+    const proven = failuresReplacedBy(environment, {
+      source: "graph-run",
+      work: completed.flatMap(({ id, finishedAt }) =>
+        finishedAt ? [{ id, endedAt: finishedAt }] : [],
+      ),
+      settled,
+    });
+    if (!proven.sessions.length && !proven.source) return;
+    await this.storage.replaceProvenEnvironmentFailures(environment.id, proven);
   }
 }
 

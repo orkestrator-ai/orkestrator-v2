@@ -1,6 +1,6 @@
 import type { AgentInteractionKind } from "@orkestrator/protocol/agent-interactions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { environmentAttentionItems, failureSource } from "@orkestrator/protocol/attention-list";
+import { environmentAttentionItems } from "@orkestrator/protocol/attention-list";
 import { failureWords } from "@orkestrator/protocol/environment-attention";
 import { summarizePendingInteractions } from "@orkestrator/protocol/agent-registry";
 import { isCancelledBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
@@ -23,6 +23,7 @@ import {
 } from "@orkestrator/protocol/node-summaries";
 import { runWithTimeout } from "../abortable-timing.js";
 import type { Environment } from "../models.js";
+import { unreadEnvironmentFailures } from "../storage/index.js";
 import { nativeTabsOfLayout } from "../public-api/index.js";
 import { openAgentCards, pendingCredentialRequests } from "../environments/index.js";
 import type { CommandContext } from "./context.js";
@@ -129,6 +130,12 @@ interface Session {
 
 /** A failure no tab owns: one per environment. */
 const failedTurnId = (environmentId: string) => `failed:${environmentId}`;
+
+/** Whether builds alone recorded the environment-wide failures. */
+function onlyBuildsFailed(environment: Environment): boolean {
+  const failures = unreadEnvironmentFailures(environment);
+  return failures.length > 0 && failures.every(({ source }) => source === "build-pipeline");
+}
 
 class Collector {
   items: Item[] = [];
@@ -288,17 +295,17 @@ class Collector {
       environment as unknown as Record<string, unknown>,
     );
     const attention = summary && environmentAttentionItems(summary);
-    for (const turn of attention?.failedTurnsSettled ? [] : (attention?.failedTurns ?? [])) {
-      const { tabId, at } = turn;
+    for (const { tabId, at } of attention?.failedTurnsSettled ? [] : (attention?.failedTurns ?? []))
       this.add({
         ...base,
         id: tabId ? `${failedTurnId(environmentId)}:${tabId}` : failedTurnId(environmentId),
         ...(tabId ? { tabId } : {}),
         kind: "error",
-        title: failureWords(failureSource(turn)),
+        title: failureWords(
+          tabId ? "agent" : onlyBuildsFailed(environment) ? "build-pipeline" : "unknown",
+        ),
         since: time(at),
       });
-    }
     this.raised(projectId, environmentId, where);
     if (environment.status !== "running") return;
     for (const tab of summary?.waitingTmuxTabs ?? [])
@@ -396,15 +403,14 @@ class Collector {
       const paused = snapshot.phase === "paused" && snapshot.pauseCause === "supervisor";
       if (!paused && snapshot.phase !== "failed") continue;
       // One failure, one item: the build says what failed. Its own workers' turns
-      // go, and the environment's marker when a build recorded it. A pause
+      // go, and the environment's marker when only builds recorded it. A pause
       // records none, so whatever marker it finds is another agent's failure.
       const same = new Set<string>();
       for (const { sessionKey } of snapshot.sessions ?? []) {
         same.add(`${failedTurnId(environment.id)}:${sessionKey}`);
         same.add(`${failedTurnId(environment.id)}:${pipelineWorkerTabId(sessionKey)}`);
       }
-      if (!paused && environment.unreadEnvironmentFailureSource === "build-pipeline")
-        same.add(failedTurnId(environment.id));
+      if (!paused && onlyBuildsFailed(environment)) same.add(failedTurnId(environment.id));
       this.items = this.items.filter((item) => !same.has(item.id));
       this.add({
         id: `pipeline:${record.id}`,

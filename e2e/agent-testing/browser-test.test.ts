@@ -489,7 +489,6 @@ describe("navigations Chromium aborted for a network change", () => {
       route: async () => {},
     };
     await fetchModulesOutsideChromium(context as unknown as BrowserContext);
-    expect(listeners).toHaveLength(1);
     const outcomes: (Error | string)[] = [networkChanged(), "response"];
     const page = {
       goto: async () => {
@@ -498,10 +497,54 @@ describe("navigations Chromium aborted for a network change", () => {
         return outcome;
       },
       reload: async () => "reloaded",
+      ...dockerDialogPage().page,
     };
-    listeners[0]!(page as unknown as Page);
+    for (const listener of listeners) listener(page as unknown as Page);
     expect(await page.goto()).toBe("response");
   });
+});
+
+/** The part of a page the Docker dialog's dismissal uses, and the buttons it watches. */
+function dockerDialogPage() {
+  const buttons: string[] = [];
+  const page = {
+    getByRole: (_role: string, { name }: { name: string }) => ({ name }),
+    addLocatorHandler: async (locator: { name: string }) => {
+      buttons.push(locator.name);
+    },
+  };
+  return { page, buttons };
+}
+
+describe("the Docker startup dialog", () => {
+  for (const [name, install] of [
+    [
+      "the default context",
+      (context: BrowserContext) =>
+        browserContextFixture({ context, modulesThroughChromium: false }, async () => {}),
+    ],
+    [
+      "a context that loads modules through Chromium",
+      (context: BrowserContext) =>
+        browserContextFixture({ context, modulesThroughChromium: true }, async () => {}),
+    ],
+    ["a context a spec creates", (context: BrowserContext) => fetchModulesOutsideChromium(context)],
+  ] as const) {
+    test(`is dismissed once on every page of ${name}`, async () => {
+      const listeners: ((page: Page) => void)[] = [];
+      const context = {
+        on: (_event: string, listener: (page: Page) => void) => listeners.push(listener),
+        route: async () => {},
+      };
+      await install(context as unknown as BrowserContext);
+      for (let opened = 0; opened < 2; opened += 1) {
+        const { page, buttons } = dockerDialogPage();
+        const navigation = { goto: async () => null, reload: async () => null };
+        for (const listener of listeners) listener({ ...page, ...navigation } as unknown as Page);
+        expect(buttons).toEqual(["Continue without Docker"]);
+      }
+    });
+  }
 });
 
 describe("one-shot login navigation recovery", () => {

@@ -125,7 +125,7 @@ function readJson(file: string): unknown {
 }
 
 async function dismissStartupDialogs(page: Page) {
-  for (const name of ["Continue without Claude", "Continue without Docker", "Hide"]) {
+  for (const name of ["Continue without Claude", "Hide"]) {
     const button = page.getByRole("button", { name, exact: true });
     if (await button.isVisible().catch(() => false)) await button.click().catch(() => undefined);
   }

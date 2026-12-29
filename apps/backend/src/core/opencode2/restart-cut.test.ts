@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readProviderStatus } from "../agent-provider-contract.js";
+import { readProviderStatus, TURN_STOPPED_BY_USER_MESSAGE } from "../agent-provider-contract.js";
 import { FakeOpenCode2Server } from "./fake-server.test-support.js";
 import { OpenCode2Provider } from "./provider.js";
 import {
@@ -104,8 +104,19 @@ describe("a run a server stop cut short (to-do 8045 (retired))", () => {
       error: OPENCODE2_RESTART_CUT_MESSAGE,
     });
     expect(await after.structured(id, "req-cut")).toBeNull();
-    // A tab reads the session as idle rather than busy or failed.
-    expect((await after.sessionState(id)).status).toBe("idle");
+    // A tab shows the lost turn, on both of its reads.
+    const lost = {
+      status: "error",
+      phase: "error",
+      error: OPENCODE2_RESTART_CUT_MESSAGE,
+      failedTurn: {
+        id: "req-cut",
+        occurredAt: new Date(server.sessions.get(id)!.busy!.busy!).toISOString(),
+      },
+      notices: [{ kind: "error", message: OPENCODE2_RESTART_CUT_MESSAGE }],
+    };
+    expect(await after.sessionState(id)).toMatchObject(lost);
+    expect(await after.interactiveState(id)).toMatchObject(lost);
 
     // The continuation runs on the same session, and the interruption clears.
     await after.send(id, "continue", { requestId: "req-continue" });
@@ -116,6 +127,49 @@ describe("a run a server stop cut short (to-do 8045 (retired))", () => {
       turnSettled: true,
     });
     expect(await after.settleTurn(id, "req-cut")).toBe(true);
+    const continued = await after.sessionState(id);
+    expect(continued).toMatchObject({ status: "idle", phase: "idle" });
+    expect(continued.error).toBeUndefined();
+    expect(continued.failedTurn).toBeUndefined();
+  });
+
+  test.each(["interrupted", "failed", "succeeded"] as const)(
+    "a tab never shows the outcome of the run before the cut one (%s)",
+    async (previous) => {
+      server = new FakeOpenCode2Server();
+      const before = await generation(server);
+      const id = await before.createSession("build", "earlier");
+      await before.send(id, "first", { requestId: "req-first" });
+      server.finishRun(id, previous);
+      await Bun.sleep(2);
+      await before.send(id, "second", { requestId: "req-second" });
+      server.stopMidRun(id);
+
+      const after = await generation(server);
+      after.registerSession(id);
+      const state = await after.sessionState(id);
+      // The session record still names the earlier run's outcome.
+      expect(server.sessions.get(id)!.info.outcome).toBe(previous);
+      expect(state.error).toBe(OPENCODE2_RESTART_CUT_MESSAGE);
+      expect(state.failedTurn?.id).toBe("req-second");
+      expect(state.notices).toEqual([{ kind: "error", message: OPENCODE2_RESTART_CUT_MESSAGE }]);
+    },
+  );
+
+  test("a run the user stopped keeps its stop, whatever server answers", async () => {
+    server = new FakeOpenCode2Server();
+    const before = await generation(server);
+    const id = await before.createSession("build", "stopped");
+    await before.send(id, "work", { requestId: "req-stopped" });
+    server.finishRun(id, "interrupted");
+    const after = await generation(server);
+    after.registerSession(id);
+    const state = await after.sessionState(id);
+    expect(state).toMatchObject({
+      phase: "idle",
+      notices: [{ kind: "stopped", message: TURN_STOPPED_BY_USER_MESSAGE }],
+    });
+    expect(state.error).toBeUndefined();
   });
 
   test("the restart observation keeps the session's cumulative meter", async () => {

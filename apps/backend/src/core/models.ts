@@ -104,9 +104,19 @@ export type {
 /**
  * How a source's work ended, when it knows: `failed` rings `agent_failed`, and
  * `none` means nothing completed, so going idle rings nothing. Absent, the
- * source's working-to-idle edge says the work finished.
+ * source's working-to-idle edge says the work finished. `succeeded` also proves
+ * that nothing of this source is still failed, so the finish replaces the
+ * source's own unread failure.
  */
-export type AgentActivityCompletionOutcome = "failed" | "none";
+export type AgentActivityCompletionOutcome = "failed" | "none" | "succeeded";
+
+/** An environment-wide failure nobody has seen and no success has replaced. */
+export interface UnreadEnvironmentFailure {
+  /** What failed; absent when the record cannot say, and then no success replaces it. */
+  source?: AgentActivitySource;
+  /** When it was recorded. Never moved while the failure is kept. */
+  at: string;
+}
 
 /** The port fields the stored record keeps narrower than the client form. */
 type StoredPortField =
@@ -186,6 +196,18 @@ export interface Environment extends Omit<
    * clears it once every tab has the notice.
    */
   prMergeNoticePendingUrl?: string;
+  /**
+   * The environment-wide failures still unread, at most one per source. Read
+   * them through `unreadEnvironmentFailures` (`storage/unread-work.ts`), which
+   * also reads records written before this field.
+   */
+  unreadEnvironmentFailures?: UnreadEnvironmentFailure[];
+  /**
+   * What recorded `unreadEnvironmentFailureAt`, when a build pipeline did. Only
+   * read, from records written before `unreadEnvironmentFailures`; a client's
+   * copy is worked out from that list (`toClientEnvironment`).
+   */
+  unreadEnvironmentFailureSource?: "build-pipeline";
   /** Backend-internal observations used to derive the aggregate state. */
   agentActivitySources?: Partial<Record<AgentActivitySource, AgentActivitySourceSnapshot>>;
   /**

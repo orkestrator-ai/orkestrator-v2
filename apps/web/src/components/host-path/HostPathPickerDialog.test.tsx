@@ -173,6 +173,23 @@ describe("HostPathPickerDialog", () => {
     await expect(result).resolves.toBe("/home/me/repo");
   });
 
+  test("gives focus back to the control the request names, whatever had focus when it opened", async () => {
+    renderInNodeScope(
+      <>
+        <button type="button">Opener</button>
+        <button type="button">Elsewhere</button>
+        <HostPathPickerDialog />
+      </>,
+      { client: hostClient() },
+    );
+    const returnFocus = screen.getByText("Opener");
+    // The first use loads the picker's code meanwhile, and focus can move.
+    screen.getByText("Elsewhere").focus();
+    act(() => void pick({ mode: "directory", returnFocus }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement === returnFocus).toBe(true));
+  });
+
   test("file mode needs a file selected before it can confirm", async () => {
     renderPicker();
     let result!: Promise<string | null>;

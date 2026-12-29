@@ -20,15 +20,14 @@ import {
   CLAUDE_STATE_SETTLE_SCRIPT,
   type ClaudeStateSettler,
 } from "../src/core/claude-terminal-settle.js";
-import type { PtyProcess } from "../src/core/pty.js";
 import { StorageService } from "../src/core/storage/service.js";
-import { TerminalRuntime } from "../src/core/terminals/runtime.js";
 import {
   CLAUDE_STATE_ABSENT_MARKER,
   CLAUDE_STATE_POLL_INTERVAL_MS,
   ClaudeStatePollManager,
 } from "../src/core/tmux/poll.js";
 import { ManualTime, flushMicrotasks } from "../src/core/recurring/test-support.js";
+import { CLAUDE_RECORDINGS, recordedTerminal } from "./claude-refused-prompt-recordings.js";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures.js";
 
 const HOOK = join(import.meta.dir, "../../../docker/orkestrator-state-signal.sh");
@@ -101,14 +100,13 @@ async function harness(
   storage.addEnvironmentAttentionListener((event) => attention.push(event.reason));
   context.emit = () => undefined;
   context.probeAgentCreatedPullRequest = async () => undefined;
-  const terminals = new TerminalRuntime({ outputRetentionMs: 60_000 });
-  terminals.rememberSession("tab", {
-    kind: "container",
+  const tab = recordedTerminal({
     containerId: CONTAINER,
-    cols: 80,
-    rows: 24,
+    dataDir: join(dir, "data"),
+    cols: 120,
+    rows: 40,
   });
-  terminals.registerProcess("tab", { kill: () => undefined } as unknown as PtyProcess);
+  const { terminals } = tab;
   const time = new ManualTime(Date.now());
   const manager = new ClaudeStatePollManager({
     readState: options.read ?? (async () => readState()),
@@ -138,12 +136,14 @@ async function harness(
       manager.start(CONTAINER, context, true);
       await flushMicrotasks();
     },
-    stop: () => {
+    stop: async () => {
       manager.shutdownAll();
-      terminals.shutdown();
       expect(time.pendingTimers).toBe(0);
+      await tab.dispose();
     },
     print: (text: string) => terminals.appendOutput("tab", text),
+    /** Prints a recording as a PTY would, so the screen shows it too. */
+    replay: tab.print,
     tick,
     read,
     markRead,
@@ -201,7 +201,35 @@ describe.skipIf(!hasFlock)("a prompt the Claude CLI refuses locally", () => {
     await h.tick();
     expect((await h.read()).unreadReason).toBe("agent_waiting");
     expect(h.status().demotions).toEqual({});
-    h.stop();
+    await h.stop();
+  });
+
+  test("Claude Code 2.1.354's refused prompt settles failed, its dialogs do not", async () => {
+    for (const [recording, expected] of [
+      [CLAUDE_RECORDINGS.refused, "failed 2 0"],
+      [CLAUDE_RECORDINGS.permissionDialog, "working 1 0"],
+      [CLAUDE_RECORDINGS.question, "working 1 0"],
+    ] as const) {
+      rmSync(dir, { recursive: true, force: true });
+      dir = mkdtempSync(join(tmpdir(), "ork-refused-prompt-"));
+      stateFile = join(dir, "state");
+      const h = await harness();
+      await h.replay(recording.boot);
+      await h.start();
+      hook("working");
+      await h.tick();
+      expect((await h.read()).agentActivityState).toBe("working");
+      await h.replay(recording.turns[0]!);
+      // The acceptance budget from the refused prompt to the bell.
+      await h.tick(15_000);
+      expect(snapshot()).toBe(expected);
+      const environment = await h.read();
+      const settled = expected.startsWith("failed");
+      expect(environment.agentActivityState).toBe(settled ? "idle" : "working");
+      expect(environment.unreadReason).toBe(settled ? "agent_failed" : undefined);
+      expect(h.attention).toEqual(settled ? ["agent_failed"] : []);
+      await h.stop();
+    }
   });
 
   test("a turn that keeps printing is left working whatever it prints", async () => {
@@ -218,7 +246,7 @@ describe.skipIf(!hasFlock)("a prompt the Claude CLI refuses locally", () => {
     expect(snapshot()).toBe("working 3 0");
     expect((await h.read()).agentActivityState).toBe("working");
     expect(h.attention).toEqual([]);
-    h.stop();
+    await h.stop();
   });
 
   test("the previous turn's notice does not settle the next prompt", async () => {
@@ -230,7 +258,7 @@ describe.skipIf(!hasFlock)("a prompt the Claude CLI refuses locally", () => {
     await h.tick(30_000);
     expect(snapshot()).toBe("working 3 0");
     expect((await h.read()).agentActivityState).toBe("working");
-    h.stop();
+    await h.stop();
   });
 
   test("a prompt submitted while the settle runs is never overwritten", async () => {
@@ -260,7 +288,7 @@ describe.skipIf(!hasFlock)("a prompt the Claude CLI refuses locally", () => {
     expect(snapshot()).toBe("working 4 0");
     expect((await h.read()).agentActivityState).toBe("working");
     expect(h.attention).toEqual([]);
-    h.stop();
+    await h.stop();
   });
 
   test("without a settler the poll never writes to the container", async () => {
@@ -271,7 +299,7 @@ describe.skipIf(!hasFlock)("a prompt the Claude CLI refuses locally", () => {
     h.print(NOTICE);
     await h.tick(CLAUDE_SIGN_IN_NOTICE_QUIET_MS + 10_000);
     expect(snapshot()).toBe("working 3 0");
-    h.stop();
+    await h.stop();
   });
 });
 
@@ -305,7 +333,7 @@ describe.skipIf(!hasFlock)("closing the last terminal mid-turn", () => {
     await h.tick();
     expect(snapshot()).toBe("working 5 1");
     expect((await h.read()).agentActivityState).toBe("working");
-    h.stop();
+    await h.stop();
   });
 
   test("a terminal that is still open keeps the turn working", async () => {
@@ -317,7 +345,7 @@ describe.skipIf(!hasFlock)("closing the last terminal mid-turn", () => {
     await h.tick(30_000);
     expect(snapshot()).toBe("working 1 0");
     expect((await h.read()).agentActivityState).toBe("working");
-    h.stop();
+    await h.stop();
   });
 });
 
@@ -342,7 +370,7 @@ describe.skipIf(!hasFlock)("deferred recovery ordering", () => {
     await h.tick(10_000);
     expect(snapshot()).toBe("failed 2 0");
     expect(h.attention).toEqual(["agent_failed"]);
-    h.stop();
+    await h.stop();
   });
 
   test("a notice during a non-working read is retained for the next working read", async () => {
@@ -369,7 +397,7 @@ describe.skipIf(!hasFlock)("deferred recovery ordering", () => {
     await h.tick(10_000);
     expect(snapshot()).toBe("failed 4 0");
     expect(h.attention.filter((x) => x === "agent_failed")).toHaveLength(1);
-    h.stop();
+    await h.stop();
   });
 
   for (const failure of ["false", "reject"] as const) {
@@ -389,7 +417,7 @@ describe.skipIf(!hasFlock)("deferred recovery ordering", () => {
       await h.tick(65_000);
       expect(snapshot()).toBe("idle 2 0");
       expect(h.attention).toEqual([]);
-      h.stop();
+      await h.stop();
     });
   }
 
@@ -413,7 +441,7 @@ describe.skipIf(!hasFlock)("deferred recovery ordering", () => {
     await h.tick(35_000);
     expect(snapshot()).toBe("idle 2 0");
     expect(h.attention).toEqual([]);
-    h.stop();
+    await h.stop();
   });
 
   test("idle snapshot readable before settle resolves cannot ring finished", async () => {
@@ -438,7 +466,7 @@ describe.skipIf(!hasFlock)("deferred recovery ordering", () => {
     await h.tick(30_000);
     expect((await h.read()).agentActivityState).toBe("idle");
     expect(h.attention).toEqual([]);
-    h.stop();
+    await h.stop();
   });
 
   test("demand loss during a refused settle reconciles the newer working revision", async () => {
@@ -466,7 +494,7 @@ describe.skipIf(!hasFlock)("deferred recovery ordering", () => {
     await h.tick(65_000);
     expect(snapshot()).toBe("idle 3 0");
     expect(h.attention).toEqual([]);
-    h.stop();
+    await h.stop();
   });
 
   test("failed notice settles retry on the next watch check", async () => {
@@ -484,6 +512,6 @@ describe.skipIf(!hasFlock)("deferred recovery ordering", () => {
     await h.tick(10_000);
     expect(snapshot()).toBe("failed 2 0");
     expect(h.attention).toEqual(["agent_failed"]);
-    h.stop();
+    await h.stop();
   });
 });

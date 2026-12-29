@@ -119,6 +119,7 @@ import {
 import { asRecord } from "../agent-provider-runtime.js";
 import {
   OPENCODE2_RESTART_CUT_MESSAGE,
+  type OpenCode2CutRun,
   openCode2CutRun,
   openCode2SessionRunUnsettledSince,
 } from "./restart-cut.js";
@@ -513,7 +514,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   private async restartCut(
     sessionId: string,
     session: OpenCode2Session,
-  ): Promise<{ requestId?: string } | undefined> {
+  ): Promise<OpenCode2CutRun | undefined> {
     if (!openCode2SessionRunUnsettledSince(session, this.startedAt)) return undefined;
     if ((await this.runningSessions([sessionId], true)).has(sessionId)) return undefined;
     return openCode2CutRun(
@@ -522,15 +523,24 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     );
   }
 
+  /**
+   * The status for a state read, which finds a settled run's outcome itself.
+   * Only `cut` is passed on: the session record still names the run before a
+   * cut one, so the state would report that run's outcome instead.
+   */
   private async lifecycleStatus(
     sessionId: string,
     round?: OpenCode2SessionRound,
-  ): Promise<ProviderStatus> {
+  ): Promise<{ status: ProviderStatus; cut?: OpenCode2CutRun }> {
     try {
-      return await this.statusOf(sessionId, round);
+      return { status: await this.statusOf(sessionId, round) };
     } catch (error) {
-      if (error instanceof ProviderSessionFailedError) return "idle";
-      throw error;
+      if (!(error instanceof ProviderSessionFailedError)) throw error;
+      if (error.interruption !== "restart") return { status: "idle" };
+      return {
+        status: "idle",
+        cut: error.interruptedRequestId ? { requestId: error.interruptedRequestId } : {},
+      };
     }
   }
 
@@ -676,12 +686,8 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     // The run boundary first, then the status (`openCode2RunBoundary`), then
     // the session: the status's read is the round's, so the state reuses it.
     const runBoundary = await this.reads.runBoundary(sessionId);
-    const value = await this.reads.sessionState(
-      sessionId,
-      await this.lifecycleStatus(sessionId, shared),
-      runBoundary,
-      shared,
-    );
+    const { status, cut } = await this.lifecycleStatus(sessionId, shared);
+    const value = await this.reads.sessionState(sessionId, status, runBoundary, shared, cut);
     // Kept only when nothing moved while it was read: an event that arrived
     // in between belongs to a newer view than this one.
     if (runBoundary !== false && key && key === this.stateViewKey(sessionId)) {
@@ -729,7 +735,8 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   /** {@link sessionState} plus the newest normalized rows. */
   async interactiveState(sessionId: string) {
     const runBoundary = await this.reads.runBoundary(sessionId);
-    return this.reads.interactive(sessionId, await this.lifecycleStatus(sessionId), runBoundary);
+    const { status, cut } = await this.lifecycleStatus(sessionId);
+    return this.reads.interactive(sessionId, status, runBoundary, cut);
   }
 
   refreshUsage(sessionId: string) {

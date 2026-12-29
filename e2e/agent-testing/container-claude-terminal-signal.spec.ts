@@ -59,7 +59,8 @@ import { invokeRequestBody } from "./invoke-request";
  * Screenshots go to `output/visual-previews/5160-container-claude-*.png`.
  *
  * Nothing at module scope spawns `mise` or `docker`, so the file stays inert
- * without the opt-ins. The report is content-free: timings and counts only.
+ * without the opt-ins. The default Docker suite therefore skips it and runs the
+ * signed-out refusal alone (`container-claude-signed-out.spec.ts`). The report is content-free: timings and counts only.
  */
 
 type Status = { status: string; browserUrl: string };

@@ -133,7 +133,11 @@ for (const scenario of [
         turnSettled: true,
         error: OPENCODE2_RESTART_CUT_MESSAGE,
       });
-      expect((await after.sessionState(id)).status).toBe("idle");
+      expect(await after.sessionState(id)).toMatchObject({
+        status: "error",
+        error: OPENCODE2_RESTART_CUT_MESSAGE,
+        failedTurn: { id: `${scenario.signal}-cut` },
+      });
 
       // The runner's continuation: the same session runs it and settles.
       const continuation = `continue the work (${scenario.signal})`;

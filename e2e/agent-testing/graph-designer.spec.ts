@@ -18,8 +18,6 @@ import { invokeRequestBody, invokeResultOf } from "./invoke-request";
 
 test.use({ actionTimeout: 15_000 });
 test.beforeEach(async ({ page }) => {
-  const withoutDocker = page.getByRole("button", { name: "Continue Without Docker", exact: true });
-  await page.addLocatorHandler(withoutDocker, (button) => button.click());
   const withoutClaude = page.getByRole("button", { name: "Continue without Claude", exact: true });
   await page.addLocatorHandler(withoutClaude, (button) => button.click());
   await acknowledgeDockerReachabilityWarning(page);

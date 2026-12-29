@@ -61,7 +61,7 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
       "notice.outbox-refused":
         "A leaf's outbox refused a coordinator notice, so its own coordinator takes it.",
       "notice.start-main-failed":
-        "A coordinator notice could not start a main coordinator; it waits for one to open.",
+        "A coordinator notice could not start a main coordinator; it waits for one to open. For a leaf's notice, `mail.delivery-deferred` says so instead.",
       "notice.take-back-unread":
         "A notice handed back from a command node found no open coordinator here.",
       "limit-stop.own":

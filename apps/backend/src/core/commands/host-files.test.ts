@@ -64,6 +64,26 @@ describe("list_host_directory", () => {
     expect(names(listing)).not.toContain("broken");
   });
 
+  test("calls a folder empty only when a clone could go straight into it", async () => {
+    const isEmpty = async (name: string) =>
+      (
+        await listHostDirectory(path.join(root, name), {
+          includeFiles: false,
+          showHidden: false,
+        })
+      ).emptyDirectory;
+    await fs.symlink(path.join(root, "beta"), path.join(root, "link-to-empty"));
+    await fs.mkdir(path.join(root, "only-hidden"));
+    await fs.writeFile(path.join(root, "only-hidden", ".env"), "x");
+    await fs.mkdir(path.join(root, "only-broken"));
+    await fs.symlink(path.join(root, "missing"), path.join(root, "only-broken", "broken"));
+
+    expect(await isEmpty("beta")).toBe(true);
+    expect(await isEmpty("link-to-empty")).toBe(false);
+    expect(await isEmpty("only-hidden")).toBe(false);
+    expect(await isEmpty("only-broken")).toBe(false);
+  });
+
   test("falls back to the nearest existing folder for a stale or file path", async () => {
     const missing = await listHostDirectory(path.join(root, "beta", "gone", "deeper"), {
       includeFiles: false,

@@ -185,7 +185,8 @@ export function messageWindow(
 /**
  * The failed turn's identity and provider timing, the shape the backend's
  * `bridgeSessionErrorFields` reads, while `error` is the text it was
- * recorded with.
+ * recorded with. A turn lost with an earlier process also says so
+ * (`interruption`), so a workflow continues it instead of failing.
  */
 function publicFailedTurn(state: SessionState): JsonObject {
   const failed = state.failedTurn;
@@ -197,6 +198,12 @@ function publicFailedTurn(state: SessionState): JsonObject {
       occurredAt: failed.occurredAt,
       ...(failed.retryAfterMs === undefined ? {} : { retryAfterMs: failed.retryAfterMs }),
     },
+    ...(failed.lost
+      ? {
+          interruption: "restart",
+          ...(failed.lost.requestId ? { interruptedRequestId: failed.lost.requestId } : {}),
+        }
+      : {}),
   };
 }
 

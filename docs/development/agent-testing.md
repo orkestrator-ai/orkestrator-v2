@@ -376,6 +376,15 @@ the page sits on a second environment, and the cases
   turn as active; a backend that dies inside its first sweep interval after
   a dispatch keeps `agent_finished`, by design (`hasUnsettledTurn`).
 
+Every case then opens the tab and reads what it shows below the case's prompt
+(`wrongTabOutcome`). A failed turn must show an error; `bridge-kill` and
+`restart` must show "Turn failed" with a reason in its details, and must not say
+that the user stopped the turn. A container's `restart` (below) loses no turn, so
+its tab must show the refusal's error instead (`tabCase`). `stop` must say that
+the user stopped it and show no error. One known gap is let through: a lost Codex
+turn also shows "Interrupted by user" above its error
+([8403](../todo/agent-engines/8403-codex-lost-turn-says-user-stopped.md)).
+
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
   mise run dev:test --profile ork-bell --fixture --no-agent-credentials --no-host-seed \
@@ -389,7 +398,8 @@ mise run dev:reset --profile ork-bell
 ```
 
 Each platform writes `output/agent-testing/<run>/failed-turn-bell/<platform>.json`
-and the toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`.
+and the toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`,
+with the tab in `…-<case>-tab.png`.
 On beelink on 2026-11-14 (to-do 5160 (retired) task 4) all sixteen cases passed:
 the refused turn rang within 4 to 16 s on every platform, the bridge kill
 within 13 to 14 s for Claude, Codex and Pi and 80 s for OpenCode (its
@@ -411,7 +421,8 @@ Claude settings point at it, and the spec holds and releases it with
 restart, so the turn is still held afterwards: the case samples the restarted
 backend for 10 s (it must read `working` and must not ring), checks the
 request is still held, then releases it, and the refusal the surviving bridge
-reports must ring `agent_failed`. Build the profile's image first:
+reports must ring `agent_failed` and show as the tab's error. Build the
+profile's image first:
 
 ```bash
 mise run docker:build:dev --profile ork-bell-ctr

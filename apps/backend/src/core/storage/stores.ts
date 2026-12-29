@@ -99,6 +99,8 @@ export function composeDraftOwner(value: unknown): string | undefined {
 const STORE_LAYOUTS: Record<string, StoreLayout> = {
   projects: { kind: "array" },
   environments: { kind: "array", owner: ownerField("projectId") },
+  // One-time corrections of stored environments that have run, one row each.
+  "environment-corrections": { kind: "record" },
   "project-removal-fences": { kind: "record" },
   "agent-model-catalog": { kind: "document" },
   "opencode-model-catalog": { kind: "envelope", collections: ["catalogs"] },

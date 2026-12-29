@@ -297,6 +297,30 @@ process.exitCode = 75;
   );
 });
 
+test("a group that reached its time limit is named beside one the machine had no room for", async () => {
+  const ends = (extra: string) => `import { writeFileSync } from "node:fs";
+writeFileSync(process.env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE!, JSON.stringify({ version: 1, timing: "wall", state: "incomplete", queueExpired: true, groupTimedOut: true, ${extra} heartbeat: Date.now(), executionMs: 900, queuedMs: 1200 }));
+process.exitCode = 75;
+`;
+  const { root, run } = await cooperativeFixture(
+    [
+      command("slow", "bun slow.ts", { weight: 1, timeoutMs: 10_000 }),
+      command("both", "bun both.ts", { weight: 1, timeoutMs: 10_000 }),
+    ],
+    { "slow.ts": ends(""), "both.ts": ends("groupFailed: true,") },
+  );
+  const [slow, both] = (await completed(root, run)).results;
+  const missed = "One or more groups did not run, because the machine had no room for them";
+  // Nothing failed, so it is no failure; but it did not merely wait for room.
+  expect(slow).toMatchObject({ status: "incomplete" });
+  expect(slow!.limitation).toStartWith(`${missed}, and another one reached its time limit`);
+  expect(capacityWaitOf(slow!, run)).toBeUndefined();
+  expect(both).toMatchObject({ status: "failed" });
+  expect(both!.limitation).toStartWith(
+    `${missed}, and another one failed, and another one reached its time limit`,
+  );
+});
+
 /** A queue of an older version that another process keeps locked, so nobody can bring it up to date. */
 function lockOldQueue(root: string) {
   schedulerFor(root).close();

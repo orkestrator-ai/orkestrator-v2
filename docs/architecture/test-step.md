@@ -224,7 +224,8 @@ plan and a record to save.
    project rule asks for. Later lists extend the
    earlier one, so no agent can take an entry off. A listed file that does not
    exist stays without a result until it is written, and so does a command,
-   because a missing tool looks the same as a command that never existed.
+   because a missing tool looks the same as a command that never existed. A file
+   that is [no test](#a-named-file-that-is-not-a-test) is left out.
 3. **Plan** (`planner.ts`). Groups files into commands of about 12 for the
    validation worker, at most 30 commands a run. The rest waits for another run.
    A file runs with the project's `runners` rule, else the `testFilesCommand` an
@@ -235,6 +236,27 @@ plan and a record to save.
 4. **Settle** (`settle.ts`). Writes results onto the entries. The exit status
    decides whether a command passed; the per-test results say which file a
    failure belongs to.
+
+### A named file that is not a test
+
+An agent can name a helper or sample data as a test. A runner that is given such a
+file fails for the whole group it is in, so it would cost the other tests their
+result. The scan therefore marks a file as no test (`notATest`) when the project's
+own runner would not take it:
+
+- `bun test` goes by the name alone, so in a project with no other runner a file
+  needs a test's name.
+- Where a file loads a test runner itself (Playwright, `node:test` and others), or
+  the project uses one that takes any name, it has to register a test. In the
+  second case a file in a test folder counts too, unless it lies in a folder for
+  fixtures, mocks or helpers.
+- A Python file needs a test function or class. Data, prose and styles are never
+  tests.
+
+Such a file is left off the list, and "Not covered" says so and how to change it: a
+`runners` rule of the [project](#project-rules) that names the file makes it a test.
+Only what a step named is judged, never what the scan or a rule found. A list that
+held nothing else counts as empty, and its correction is told why.
 
 ### What a result settles
 
@@ -526,14 +548,9 @@ when the change edits it; an edit cannot waive the change's own tests
 The plan runs on the environment's validation worker, the one review
 preparation uses ([validation commands](review-preparation.md#validation-commands)).
 It queues for the machine ([below](#when-the-machine-is-full)), keeps waiting out
-of each command's time limit and goes on through a backend restart. When the
-worker itself is gone, as after a restart of the machine, the step makes certain
-that nothing of it still runs and then starts a new run by itself. What had not
-started keeps its place on the list without a used try, also when the worker had
-only stopped reporting for a while and ended because of this. While that is not
-certain the step keeps waiting and starts nothing, because a second run could
-start a command twice. It asks again after 30 seconds, then ever later, up to 10
-minutes (`lost` on the run's entry), also when stopping the old worker failed.
+of each command's time limit and goes on through a backend restart. A worker that
+is gone or does not answer any more is replaced by itself
+([below](#a-test-runner-that-hangs-or-is-gone)).
 
 - **A cut-off run continues.** Finished commands keep their results. The next
   run holds only what has none; a suite that has none runs again as one, not
@@ -550,6 +567,54 @@ minutes (`lost` on the run's entry), also when stopping the old worker failed.
 - **Results count for the commit that ships.** A command the ticket or an agent
   named runs again after any later commit, one that only edits documentation
   included.
+
+### A test runner that hangs or is gone
+
+A worker writes a sign of life twice a second. When it stops doing so, the step
+recovers without anyone acting:
+
+| What happened | When it counts as lost |
+| --- | --- |
+| Its process has ended, as after a restart of the machine | 30 seconds after its last sign of life |
+| Its process is there but does nothing, for example because it is frozen | **2 minutes** after its last sign of life (`REVIEW_VALIDATION_WORKER_SILENT_MS`), and only when two looks found the same one: after the machine slept, every worker looks silent for a moment |
+| A person stops the run or a command of it, or pauses or restarts the step | Once it wrote nothing for 10 seconds after it was told to stop |
+
+Two minutes are far more than a live worker needs. Its longest own steps, such as
+a Git check or a wait for the queue's lock, are bounded to seconds, and it is not
+slowed down with the commands it runs. A much shorter time would replace workers
+on a very busy machine.
+
+**Until then** the step says "Runner does not answer" and since when, on its label,
+in its panel and in the merge check's reason (`lost.since`, `changeTestHoldWords`).
+
+**Then the old worker is ended, and a new run starts.** What had not started keeps
+its place on the list without a used try. A command that was running gets one more
+try. A command never runs twice at the same time in one workspace, because every
+one of these has to hold before a new run starts:
+
+1. **A mark comes first.** The file `fenced` in the run's folder tells the old
+   worker, and each command it started, that their work was given away. The worker
+   looks for it before it starts or records anything, each command's shell before
+   the command begins, and the shell's watchdog every second while it runs. So one
+   that wakes later ends itself and changes nothing.
+2. **Only a proven worker is signalled.** The process must have the recorded id and
+   the recorded start time (on Linux also the boot). It is held first (`SIGSTOP`)
+   and looked at again, then everything it started is held, until a look finds
+   nothing new. Only then is all of it killed (`endSilentWorker`).
+3. **It is confirmed that nothing is left.** Until then nothing starts.
+
+Where the process cannot be proven to be the worker, it gets no signal. The mark
+ends its commands, and the run is given up once no process is left under it. A
+worker of an older version does not know the mark, so then the step goes on
+waiting.
+
+While it is not certain that nothing still runs, the step keeps its run and starts
+nothing. It asks again after 30 seconds, then ever later, up to 10 minutes, also
+when ending the old worker failed.
+
+**Restart tests**, **Pause** and **Stop** work on a worker that hangs: they take
+about 10 seconds longer. A run that waits for the workspace ends a hanging worker
+of an earlier run by the same rules, after the same 2 minutes.
 
 ### When the machine is full
 
@@ -572,9 +637,12 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
 
 - **"Really has room"** is measured, not reserved: with the new command the
   processors would be at most 80% busy, or they are at most 20% busy now, and a
-  tenth of the memory stays free after what the command needs. Such starts come one at a time, at least a
-  minute apart, and hold at most a quarter of the processors' number in commands
-  at once. The minute also counts after the command that started has ended.
+  tenth of the memory stays free after what the command needs at its smallest
+  size. A quarter of the workers is taken to need a quarter of the memory; a
+  runner's own group whose workers cannot be reduced needs all of it. Such starts
+  come one at a time, at least a minute apart, and hold at most a quarter of the
+  processors' number in commands at once. The minute also counts after the command
+  that started has ended.
 - **Slots given back** are lent up to the processors that are not busy, counting
   what started within the last minute as busy, if the memory fits. While other
   programs fill the machine, or its load cannot be read, they count as taken.
@@ -600,10 +668,20 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   shows a group that ended with exactly that message and nothing else, and the
   entry stays queued with the time it really waited. A full or busy queue counts
   as a run that could not start. Any other exit 75 keeps its meaning.
+- **A failure goes to Fix while others wait.** Once a test has failed and
+  everything left in the run has waited for the machine for a minute
+  (`FAILURE_WAIT_MS`), the run ends and Fix starts on the failure. What waited
+  goes back in the queue with its hours and runs against the repaired code. The
+  same holds for the groups inside one command. Nothing but Fix, or a stop for the
+  failure itself, can follow: the build reaches Verify only once the others ran. A
+  merge check runs the failure again alone in the meantime.
 - **A group that failed is a failure**, also when another group of the same
   command never got room. The command counts as failed with its output. Files it
   named no result for stay queued, and a suite with such a failure is not
   replaced by its failed files, since they are not all of it.
+- **A group that reached its time limit is named too**, beside one that got no room
+  and one that failed. Such a command has no result, but it did not merely wait
+  for room.
 - **Whether a test started decides**, not what the error says. The worker records
   a start time once a command's process is there. Without one the entry stays
   queued, whatever went wrong, unless a person stopped it, the commit moved or the
@@ -618,16 +696,18 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   or with a broken queue in each of them, the step ends as not completed. A
   command that was running when its worker was lost, or that waited for its next
   group after one had run, gets one more try, as after
-  any other [problem of the machine](#test-gaps). A worker counts as lost once it
-  has reported nothing for 30 seconds and its process is gone. A process that
-  only got the same id later is not the worker, and nothing is ever sent to it.
+  any other [problem of the machine](#test-gaps).
+- **The reason is the last one.** When the 12 hours are over and the last run ended
+  because its worker was lost, the step names the lost worker, however long the
+  tests had waited for room before. Time behind the run's own other commands is no
+  wait for the machine and is not counted (`capacityWaitMs`).
 - **An older version of the app that shares the queue** does not know these rules:
   it may start more waiting commands at once than they allow, until it is updated.
 
 **Not completed.** The list keeps `capacityStop` with the reason, the `cause`
 (`no-room`, `runner-lost`, `queue-broken` or `not-started`) and the time of
 the next try. Every short label, the merge check's reason and the Multi Review's
-step text take their words from the cause (`changeTestStopWords`); a record
+step text take their words from the cause (`changeTestHoldWords`); a record
 without one was stopped for lack of room. The build stays in its Test step and does not reach Verify; no pull
 request opens or is marked ready. In a Multi Review the step stays current. A
 [merge check](#before-an-automatic-merge) holds the merge with the reason.
@@ -667,6 +747,7 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | Result | Next |
 | --- | --- |
 | Everything passed, or fails on the target branch as well | Verify |
+| A failure while others still wait for room | Fix after a minute, then Test with those that waited |
 | The machine had no room, or something else kept it from starting | Stays queued. After 12 hours, or 5 such failures in a row, [not completed](#when-the-machine-is-full), and tried again by itself |
 | A failure the change caused | Fix, then Test |
 | A failure the evidence cannot place, no result, or no tests ran | Fix once, then a gap |
@@ -710,6 +791,8 @@ record does not change. See [merge decisions](merge-decisions.md).
 ## Controls
 
 - **Run now** beside a waiting command starts it at once, and **Stop** skips it.
+  Stop also works while the test runner
+  [does not answer](#a-test-runner-that-hangs-or-is-gone).
 - **Pause** stops the run and keeps finished results. **Resume** runs the rest.
 - **Restart tests** runs every entry again.
 - **Restart from Fix, Review or Verify** keeps results; the next Test step
@@ -733,7 +816,8 @@ lists the [gaps](#test-gaps) under "Tests need a look" with their reasons, then
 every other entry with its own count, who added it, why, its result, its time
 and any repeat, then how the tests were chosen and what was not covered. A step the
 machine had [no room](#when-the-machine-is-full) for, or whose tests could not
-start, says "Not completed" first, with the reason and the time of the next try. The same
+start, says "Not completed" first, with the reason and the time of the next try. One
+whose test runner hangs says that it does not answer and since when. The same
 results and gaps open the build's Notes. Coordinators get them in build status,
 completion messages and workflow summaries. The pull request has a "Tests need a
 look" section that the backend words (`testGapSection`) and the PR step copies.
@@ -964,6 +1048,21 @@ paused until the user accepted each check.
   is full.
 - Start the smallest size, one at a time, when processors and memory have room
   (chosen).
+
+**A test runner that hangs is lost after 2 minutes, and is ended.**
+- Wait until its process is gone, as before: a command can never run twice, but a
+  frozen process stays for ever and so does the build.
+- Go on without ending it: quick, but it may wake and run its command beside the
+  new one.
+- Give it a mark, prove who it is, end it and everything it started, and go on once
+  nothing is left (chosen). It depends on reading a process's start time, which
+  Linux and macOS both offer.
+
+**A failure does not wait for tests without room.**
+- Wait for the whole run: Fix sees every failure at once, but a known one can lie
+  there for 12 hours.
+- End the run once everything else has only waited for a minute (chosen): Fix may
+  run once more when a later test fails as well.
 
 **Commands of an outside issue run only when they are plainly tests.** Anyone who
 can file an issue writes its text, and a command runs in a shell of the user's

@@ -35,6 +35,63 @@ const required = (submitted: SubmittedTestList, by: "build" | "fix" = "build") =
 const command = (target: string) => ({ kind: "command" as const, target, reason: "Covers it." });
 const FULL = "Run the full suite before every pull request.";
 
+describe("a file a step named although it is no test", () => {
+  const DATA = "e2e/fixture/sample-orders.ts";
+  const scanned = (config = NO_RULES, tests = ["src/app.test.ts"]) => {
+    const scan = scanOf({ config }, [...tests, DATA]);
+    scan.files.find((file) => file.file === DATA)!.notATest = true;
+    return scan;
+  };
+
+  test("is left out with a note, and the others run without it", () => {
+    const { state, problem } = checkTestList({
+      state: required(list(["src/app.test.ts", DATA])),
+      scan: scanned(),
+    });
+    expect(problem).toBeUndefined();
+    expect(targets(state)).toEqual(["src/app.test.ts"]);
+    expect(state.notCovered[0]).toStartWith(`Left out: ${DATA}.`);
+    const planned = planTestRun({
+      state,
+      scan: scanned(),
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+    })!;
+    expect(planned.plan.commands.some(({ command }) => command.includes(DATA))).toBe(false);
+  });
+
+  test("runs all the same when the project's rules say how", () => {
+    const rules = JSON.stringify({
+      version: 1,
+      runners: [{ files: ["e2e/**"], command: "run-e2e {files}" }],
+    });
+    const { state } = checkTestList({
+      state: required(list([DATA])),
+      scan: scanned({ ...NO_RULES, rules } as never),
+    });
+    expect(targets(state)).toEqual([DATA]);
+  });
+
+  test("leaves an empty list, whose correction is told why", () => {
+    const { state, problem } = checkTestList({
+      state: required(list([DATA], { checks: [] })),
+      scan: scanned(NO_RULES, []),
+    });
+    expect(targets(state)).toEqual([]);
+    expect(problem).toContain(DATA);
+  });
+
+  test("goes off a list it was already on", () => {
+    const first = checkTestList({
+      state: required(list(["src/app.test.ts", DATA])),
+      scan: scanOf({}, ["src/app.test.ts", DATA]),
+    }).state;
+    expect(targets(first)).toContain(DATA);
+    const next = checkTestList({ state: first, scan: scanned() }).state;
+    expect(targets(next)).toEqual(["src/app.test.ts"]);
+  });
+});
+
 describe("the full suite", () => {
   const direct = [{ file: "src/a.test.ts", via: "src/app.ts", reason: "imports" as const }];
 

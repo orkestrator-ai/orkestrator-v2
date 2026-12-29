@@ -18,13 +18,17 @@ export async function heldLock(artifacts: string, owner?: string, ageMs = 0) {
 export async function stateOf(
   artifacts: string,
   runId: string,
-  state: { status: string; silentMs: number; pid?: number },
+  state: { status: string; silentMs: number; pid?: number; running?: boolean },
 ) {
   await mkdir(path.join(artifacts, runId), { recursive: true });
   await writeFile(
     path.join(artifacts, runId, "state.json"),
     JSON.stringify({
-      run: { id: runId, status: state.status },
+      run: {
+        id: runId,
+        status: state.status,
+        results: state.running ? [{ status: "running", startedAt: new Date().toISOString() }] : [],
+      },
       heartbeat: Date.now() - state.silentMs,
       pid: state.pid,
     }),

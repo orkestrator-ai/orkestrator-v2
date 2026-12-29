@@ -9,7 +9,12 @@
  * scan of an environment (`scan-service.ts`). See
  * `docs/architecture/test-step.md`.
  */
-export { capacityRetryDue, clearCapacityStop, MAX_CAPACITY_WAIT_MS } from "./capacity.js";
+export {
+  capacityRetryDue,
+  clearCapacityStop,
+  forgetSilentRunner,
+  MAX_CAPACITY_WAIT_MS,
+} from "./capacity.js";
 export {
   checkTestList,
   earlierResults,
@@ -26,6 +31,7 @@ export {
   NO_TESTS_LIMITATION,
 } from "./missing-tool.js";
 export { planTestRun, runnableItems, type PlannedTestRun } from "./planner.js";
+export { TEST_RUN_PREFIX } from "./run-id.js";
 export type { ChangeTestScan, ChangeTestScanInput } from "./scanner.js";
 export {
   MAX_TEST_RUN_ATTEMPTS,

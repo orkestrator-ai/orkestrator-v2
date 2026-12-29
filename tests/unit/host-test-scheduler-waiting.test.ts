@@ -7,6 +7,7 @@ import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
@@ -167,6 +168,82 @@ describe("a queue another process keeps locked", () => {
     again();
   });
 
+  /**
+   * A queue whose lock is refused while `refusals` lasts. The system's SQLite on
+   * macOS does not keep to its own limit, so what is asked of it is recorded.
+   */
+  function refusing(lockWaitMs: number) {
+    const fixture = queue();
+    const lock = { refusals: 0, tries: 0, timeouts: [] as string[] };
+    class Refusing extends Database {
+      override exec(...args: Parameters<Database["exec"]>) {
+        const timeout = /busy_timeout\s*=\s*(\d+)/.exec(args[0]);
+        if (timeout) lock.timeouts.push(timeout[1]!);
+        if (args[0] === "BEGIN IMMEDIATE") {
+          lock.tries += 1;
+          if (lock.refusals-- > 0)
+            throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+        }
+        return super.exec(...args);
+      }
+    }
+    const real = createRequire(import.meta.url);
+    const scheduler = createHostTestScheduler(
+      {
+        directory: fixture.directory,
+        workers: 8,
+        memoryMiB: 16_384,
+        hardware: HARDWARE,
+        now: () => fixture.host.at,
+        readLoad: () => undefined,
+        lockWaitMs,
+      },
+      ((name: string) =>
+        name === "bun:sqlite" ? { Database: Refusing } : real(name)) as NodeJS.Require,
+    );
+    cleanups.push(() => {
+      lock.refusals = 0;
+      scheduler.close();
+    });
+    lock.tries = 0;
+    return { ...fixture, scheduler, lock };
+  }
+
+  test("is asked for its lock again and again, and never through SQLite's own waiting", () => {
+    const { scheduler, lock, request } = refusing(10_000);
+    lock.refusals = 2;
+    expect(scheduler.poll(scheduler.enqueue(request("a"))).state).toBe("running");
+    expect(lock.tries).toBeGreaterThanOrEqual(3);
+    expect(lock.timeouts.every((timeout) => timeout === "0")).toBe(true);
+    expect(lock.timeouts).not.toHaveLength(0);
+  });
+
+  test("refuses a request once the limit is over, and does nothing of it", () => {
+    const { scheduler, lock, request, sql } = refusing(20);
+    lock.refusals = Number.POSITIVE_INFINITY;
+    expect(hostTestQueueRetryReason(errorOf(() => scheduler.enqueue(request("a"))))).toBe(BUSY);
+    expect(sql((db) => db.query("SELECT id FROM jobs").all())).toEqual([]);
+    // A look that may as well happen later does not wait at all.
+    lock.refusals = 0;
+    scheduler.enqueue(request("a"));
+    const waiting = scheduler.enqueue(request("b"));
+    lock.refusals = Number.POSITIVE_INFINITY;
+    lock.tries = 0;
+    expect(scheduler.poll(waiting).state).toBe("queued");
+    expect(lock.tries).toBeLessThanOrEqual(1);
+  });
+
+  test("keeps nothing of a step that failed half-way", () => {
+    const { scheduler, request, sql } = refusing(20);
+    sql((db) =>
+      db.exec("CREATE TRIGGER refuse BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'no'); END"),
+    );
+    expect(() => scheduler.enqueue(request("a"))).toThrow("no");
+    expect(sql((db) => db.query("SELECT id FROM owners").all())).toEqual([]);
+    sql((db) => db.exec("DROP TRIGGER refuse"));
+    expect(scheduler.poll(scheduler.enqueue(request("a"))).state).toBe("running");
+  });
+
   test("any other error of the queue is reported at once", () => {
     const { open, request, sql } = queue();
     const scheduler = open();
@@ -277,6 +354,56 @@ describe("the cost of waiting", () => {
       expect(sql((db) => db.query("SELECT id FROM jobs").all())).toEqual([{ id: "mine" }]);
     },
   );
+});
+
+describe.skipIf(process.platform === "win32")("a process that ended but was not collected", () => {
+  /** Its parent goes on without ever asking for it; it leads a process group of its own. */
+  async function uncollected() {
+    const parent = spawn("bash", ["-c", "set -m; true >/dev/null 2>&1 & echo $!; exec sleep 60"], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    cleanups.push(() => parent.kill("SIGKILL"));
+    const pid = await new Promise<number>((resolve) =>
+      parent.stdout!.once("data", (data) => resolve(Number(String(data).trim()))),
+    );
+    const look = () => spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+    let found = look();
+    while (!found.error && !/^\s*Z/.test(found.stdout)) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      found = look();
+    }
+    return pid;
+  }
+  const insert = (db: Database, row: { pid: number; state: string; child?: number }) =>
+    db
+      .query(
+        "INSERT INTO jobs (id,owner,pid,child,workers,memory,resources,state,queued) VALUES ('old',?,?,?,1,1,'[]',?,0)",
+      )
+      .run("a".repeat(64), row.pid, row.child ?? null, row.state);
+  const left = (db: Database) => db.query("SELECT id FROM jobs").all();
+
+  test("holds no ticket any more", async () => {
+    const { open, sql } = queue();
+    const pid = await uncollected();
+    open();
+    // Its start is not on record, which alone would leave it unsure who it is.
+    sql((db) => insert(db, { pid, state: "running" }));
+    open();
+    expect(sql(left)).toEqual([]);
+  });
+
+  test("holds no slots as the last of a stopped command", async () => {
+    const { open, sql } = queue();
+    const pid = await uncollected();
+    // The start as this system's queue records it.
+    const recorder = open();
+    const id = recorder.enqueue({ owner: "b".repeat(64), workers: 1, memoryMiB: 1 });
+    expect(recorder.poll(id).state).toBe("running");
+    recorder.registerChild(id, pid);
+    recorder.release(id);
+    open();
+    expect(sql(left)).toEqual([]);
+  });
 });
 
 describe("a runner's group", () => {

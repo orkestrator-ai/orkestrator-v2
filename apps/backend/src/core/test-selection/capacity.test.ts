@@ -429,16 +429,19 @@ describe("a run whose worker is gone", () => {
     const { state } = checked();
     const scan = scanOf({}, [FILE]);
     for (let count = 1; count < MAX_UNSTARTED_RUNS; count += 1) {
-      lose(state, scan, { status: "queued", queuedMs: HOUR });
+      lose(state, scan, { status: "queued", capacityWaitMs: HOUR });
     }
     // This worker lived to say that the machine is full.
     runAll(state, scan, () => noRoom(HOUR));
     expect(entry(state, FILE).unstarted).toBeUndefined();
-    lose(state, scan, { status: "queued", queuedMs: HOUR });
+    lose(state, scan, { status: "queued", capacityWaitMs: HOUR });
     expect(entry(state, FILE).capacityWaitMs).toBe((MAX_UNSTARTED_RUNS + 1) * HOUR);
     expect(stopForCapacity(state, NOW)).toBe(false);
-    lose(state, scan, { status: "queued", queuedMs: MAX_CAPACITY_WAIT_MS });
+    lose(state, scan, { status: "queued", capacityWaitMs: MAX_CAPACITY_WAIT_MS });
     expect(stopForCapacity(state, NOW)).toBe(true);
+    // The hours were spent without room, but this time the runner was lost.
+    expect(state.capacityStop!.cause).toBe("runner-lost");
+    expect(state.capacityStop!.reason).toStartWith("In 2 runs in a row one test");
   });
 
   test("a command that did start stays judged by its own tries", () => {

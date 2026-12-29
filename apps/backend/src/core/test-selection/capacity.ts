@@ -111,7 +111,7 @@ export function keepWaiting(item: ChangeTestItem, result: ReviewValidationResult
 export function keepUnstarted(
   item: ChangeTestItem,
   why: { reason: string; cause: ChangeTestStopCause },
-  queuedMs = 0,
+  waitedMs = 0,
 ): void {
   const reason = /[.!?…]$/.test(why.reason) ? why.reason : `${why.reason}.`;
   item.status = "pending";
@@ -122,7 +122,7 @@ export function keepUnstarted(
     cause: why.cause,
   };
   // Such a run may have waited for hours first.
-  if (queuedMs > 0) item.capacityWaitMs = (item.capacityWaitMs ?? 0) + Math.round(queuedMs);
+  if (waitedMs > 0) item.capacityWaitMs = (item.capacityWaitMs ?? 0) + Math.round(waitedMs);
   item.rerunReason = clip(`It had not started: ${reason}`, CHANGE_TEST_LIMITS.reason);
 }
 
@@ -159,13 +159,19 @@ export function hoursText(ms: number): string {
 
 /**
  * Ends the step as not completed when an entry has waited for the overall
- * limit, or could not start in {@link MAX_UNSTARTED_RUNS} runs in a row.
+ * limit, or could not start in {@link MAX_UNSTARTED_RUNS} runs in a row. An
+ * entry whose last run ended for another reason than room, such as a lost
+ * runner, did not lack room, however long it had waited before.
  */
 export function stopForCapacity(state: ChangeTestState, now: number): boolean {
   const open = state.items.filter((item) => item.status === "pending");
-  const longest = Math.max(0, ...open.map((item) => item.capacityWaitMs ?? 0));
-  const unstarted = open.find((item) => (item.unstarted?.runs ?? 0) >= MAX_UNSTARTED_RUNS);
-  if (longest < MAX_CAPACITY_WAIT_MS && !unstarted) return false;
+  const waited = open.filter((item) => (item.capacityWaitMs ?? 0) >= MAX_CAPACITY_WAIT_MS);
+  const longest = Math.max(0, ...waited.map((item) => item.capacityWaitMs!));
+  const unstarted =
+    open.find((item) => (item.unstarted?.runs ?? 0) >= MAX_UNSTARTED_RUNS) ??
+    waited.find((item) => item.unstarted && item.unstarted.cause !== "no-room");
+  if (waited.length === 0 && !unstarted) return false;
+  const runs = unstarted?.unstarted!.runs ?? 0;
   const tests =
     open.length === 1
       ? "one test this change needs"
@@ -175,7 +181,7 @@ export function stopForCapacity(state: ChangeTestState, now: number): boolean {
     cause: unstarted?.unstarted!.cause ?? "no-room",
     reason: clip(
       unstarted
-        ? `In ${unstarted.unstarted!.runs} runs in a row ${tests} could not start, so the change is not tested. The tests are queued again by themselves. The last run: ${unstarted.unstarted!.reason}`
+        ? `In ${runs === 1 ? "the last run" : `${runs} runs in a row`} ${tests} could not start, so the change is not tested. The tests are queued again by themselves. ${runs === 1 ? "The reason" : "The last run"}: ${unstarted.unstarted!.reason}`
         : `The machine had no room for ${tests} within ${hoursText(longest)}, so the change is not tested. The tests are queued again by themselves and run as soon as there is room.`,
       CHANGE_TEST_LIMITS.note,
     ),
@@ -188,6 +194,11 @@ export function stopForCapacity(state: ChangeTestState, now: number): boolean {
 /** Whether a step that ended for lack of room is due to queue its tests again. */
 export function capacityRetryDue(state: ChangeTestState | undefined, now: number): boolean {
   return state?.capacityStop !== undefined && Date.parse(state.capacityStop.retryAt) <= now;
+}
+
+/** For a run that a person stopped: nobody waits for its runner's answer any more. */
+export function forgetSilentRunner(state: ChangeTestState | undefined): void {
+  delete state?.runs.at(-1)?.lost;
 }
 
 /** Starts the wait afresh, for the next attempt or a person's own. */

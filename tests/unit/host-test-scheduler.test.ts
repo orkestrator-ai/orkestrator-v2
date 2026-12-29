@@ -1505,7 +1505,11 @@ test("a group waits for a place in a full queue, can be cancelled there and says
     });
   const full = () => lines.some((line) => line.endsWith("test queue, which is full"));
   const published = () =>
-    JSON.parse(readFileSync(channel, "utf8")) as { state: string; queueExpired?: boolean };
+    JSON.parse(readFileSync(channel, "utf8")) as {
+      state: string;
+      queueExpired?: boolean;
+      groupTimedOut?: boolean;
+    };
 
   const empty = fill();
   const first = open();
@@ -1521,7 +1525,7 @@ test("a group waits for a place in a full queue, can be cancelled there and says
     first.close();
   }
 
-  const emptyAgain = fill();
+  let emptyAgain = fill();
   try {
     lines.length = 0;
     const second = open();
@@ -1535,6 +1539,14 @@ test("a group waits for a place in a full queue, can be cancelled there and says
     second.close();
     expect(published().queueExpired).toBeUndefined();
 
+    // A group's own limit is kept apart from the wait for a place.
+    emptyAgain();
+    const limited = open();
+    await limited.run(usageGroup, async () => ({ status: 1, timeoutReason: "absolute" as const }));
+    limited.close();
+    expect(published()).toMatchObject({ state: "incomplete", groupTimedOut: true });
+    emptyAgain = fill();
+
     lines.length = 0;
     const third = open();
     const expired = run(third);
@@ -1547,6 +1559,7 @@ test("a group waits for a place in a full queue, can be cancelled there and says
     });
     third.close();
     expect(published()).toMatchObject({ state: "incomplete", queueExpired: true });
+    expect(published().groupTimedOut).toBeUndefined();
     expect(ran).toBe(1);
   } finally {
     emptyAgain();

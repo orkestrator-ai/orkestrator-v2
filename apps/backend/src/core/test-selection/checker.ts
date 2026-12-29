@@ -410,6 +410,17 @@ export function checkTestList(input: {
   const dropNote = (file: string, why: string): void => {
     if (strict) notes.push(clip(`${file} ${why}, so it does not run.`, limits.note));
   };
+  const described = new Map(scan.files.map((file) => [file.file, file]));
+  // What a step named as a test although no runner of the project takes it for
+  // one. Run with the others it would fail their whole command.
+  const notTests = new Set<string>();
+  const isNoTest = (file: string, addedBy: ChangeTestSource): boolean => {
+    if (!isChangeTestHandoverStep(addedBy) || described.get(file)?.notATest !== true) return false;
+    // The project's own rules say how to run it, so it is one.
+    if (commandRunnerFor(file, config)) return false;
+    notTests.add(file);
+    return true;
+  };
   // Suites whose failed file goes off the list without a pass of its own.
   const reopened = new Set<string>();
   const kept = input.state.items.filter((item) => {
@@ -417,6 +428,7 @@ export function checkTestList(input: {
       dropNote(item.target, "was deleted by the change");
       return false;
     }
+    if (item.kind === "file" && isNoTest(item.target, item.addedBy)) return false;
     // The way out for a file that skips itself on this machine: the project's
     // rules now say so. A file that ever ran here stays.
     const why = isSkippedTestFile(item) ? unrunnableReason(item.target) : undefined;
@@ -533,7 +545,6 @@ export function checkTestList(input: {
       !(file.endsWith(".py") && scan.traced?.includes("python")) &&
       !(file.endsWith(".rs") && scan.traced?.includes("rust")),
   );
-  const described = new Map(scan.files.map((file) => [file.file, file]));
   // A format, lint or type check shows nothing about behaviour, wherever it is listed.
   const isCheck = (command: string): boolean =>
     config.checks.includes(command) || isCheckCommand(command);
@@ -580,6 +591,7 @@ export function checkTestList(input: {
     return runnable(file) && !(waived && waivedBefore);
   };
   const addFile = (file: string, addedBy: ChangeTestSource, reason: string): void => {
+    if (isNoTest(file, addedBy)) return;
     const forbidden = unrunnableReason(file);
     if (forbidden) {
       cannotRun(file, forbidden);
@@ -1062,6 +1074,11 @@ export function checkTestList(input: {
     recordGap(item);
   }
 
+  const leftOutNote =
+    notTests.size === 0
+      ? undefined
+      : `Left out: ${names([...notTests])}. A step named ${notTests.size === 1 ? "it as a test, but it is" : "them as tests, but they are"} none that the project's test runner accepts. If that is wrong, say how to run ${notTests.size === 1 ? "it" : "them"} under \`runners\` in \`${CHANGE_TEST_RULES_FILE}\`.`;
+  if (leftOutNote) notCovered.unshift(leftOutNote);
   notCovered.unshift(
     ...(ticket?.notRunnable ?? []).map(
       ({ text, why }) => `The ticket asks for “${clip(text, 200)}”: not run, because ${why}.`,
@@ -1226,6 +1243,10 @@ export function checkTestList(input: {
         ? { listProblem }
         : {}),
   };
+  // Whoever corrects the list has to know why the one test it named does not count.
+  if (problem === EMPTY_TEST_LIST_PROBLEM && leftOutNote) {
+    problem = clip(`${problem} ${leftOutNote}`, limits.note);
+  }
   return { state, config, documentationOnly, ...(problem ? { problem } : {}) };
 }
 

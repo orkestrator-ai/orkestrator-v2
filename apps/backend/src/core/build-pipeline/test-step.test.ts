@@ -684,6 +684,55 @@ describe("a build whose machine is full", () => {
     });
   });
 
+  test("sends a failure to Fix while another test still waits, and never verifies without that one", async () => {
+    const repo = repository(["src/app.test.ts"]);
+    repo.waitedMs = 60 * 60_000;
+    repo.outcomes.set("src/app.test.ts", "failed");
+    repo.outcomes.set("bun run lint", "no-room");
+    repo.handovers.push({ list: testList(["src/app.test.ts"]), commit: commit("b") });
+    await withNewOrderBuild(repo, async (build) => {
+      const fixing = await build.until((value) => value.phase === "reworking");
+      expect(fixing.changeTests!.repair!.targets).toEqual(["src/app.test.ts"]);
+      // It has neither a result nor a gap: it runs against the repaired code.
+      expect(item(fixing, "bun run lint")).toMatchObject({ status: "pending" });
+      expect(item(fixing, "bun run lint")!.gap).toBeUndefined();
+      expect(runs(repo, "bun run lint")).toBe(1);
+
+      repo.outcomes.delete("src/app.test.ts");
+      await build.until((value) => item(value, "src/app.test.ts")?.status === "passed");
+      for (let count = 0; count < 5; count += 1) await build.pass();
+      expect(stages(await build.read())).not.toContain("verify");
+      repo.outcomes.clear();
+      const done = await build.until(complete);
+      expect(item(done, "bun run lint")).toMatchObject({ status: "passed" });
+      expect(stages(done).slice(-2)).toEqual(["verify", "pr"]);
+    });
+  });
+
+  test("a failure whose cause is unclear gets its one Fix, and is no reason to skip the others", async () => {
+    const repo = repository(["src/app.test.ts"]);
+    repo.waitedMs = 60 * 60_000;
+    repo.outcomes.set("src/app.test.ts", "unclear");
+    repo.outcomes.set("bun run lint", "no-room");
+    repo.handovers.push({ list: testList(["src/app.test.ts"]), commit: commit("b") });
+    await withNewOrderBuild(repo, async (build) => {
+      await build.until((value) => value.phase === "reworking");
+      const again = await build.until(
+        (value) =>
+          value.phase === "preparing-package" &&
+          runs(repo, "src/app.test.ts") === 2 &&
+          item(value, "src/app.test.ts")?.status === "failed",
+      );
+      expect(item(again, "bun run lint")).toMatchObject({ status: "pending" });
+      for (let count = 0; count < 5; count += 1) await build.pass();
+      expect(stages(await build.read())).not.toContain("verify");
+      repo.outcomes.delete("bun run lint");
+      const done = await build.until(complete);
+      expect(item(done, "bun run lint")).toMatchObject({ status: "passed" });
+      expect(item(done, "src/app.test.ts")!.gap).toBeDefined();
+    });
+  });
+
   test("starts a new run by itself once a lost runner is certainly gone", async () => {
     const repo = repository();
     await withNewOrderBuild(repo, async (build) => {

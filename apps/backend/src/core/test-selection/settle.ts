@@ -15,13 +15,12 @@ import {
   type ChangeTestState,
   type ChangeTestStopCause,
 } from "@orkestrator/protocol/change-tests";
-import type {
-  ReviewValidationResult,
-  ReviewValidationRun,
-} from "@orkestrator/protocol/review-workflow";
-import type {
-  ReviewValidationTestCase,
-  ReviewValidationTestReport,
+import {
+  REVIEW_VALIDATION_WORKER_SILENT_MS,
+  type ReviewValidationResult,
+  type ReviewValidationRun,
+  type ReviewValidationTestCase,
+  type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import { ranWithoutTests } from "@orkestrator/protocol/test-results";
 import type { ValidationFailureVerdict } from "@orkestrator/protocol/validation-failure-triage";
@@ -47,6 +46,10 @@ export const MAX_TIMED_OUT_RUNS = 2;
 /** The error of a run whose worker is certainly gone, as after a restart of the machine. */
 export const LOST_WORKER =
   "The test runner stopped before this finished, for example because the machine restarted.";
+/** The error of a run whose worker still had a process but gave no sign of life for too long. */
+export const SILENT_WORKER = `The test runner did not answer for ${hoursText(REVIEW_VALIDATION_WORKER_SILENT_MS)}, so it was ended before this finished.`;
+const lostWorkerError = (run: ReviewValidationRun): string | undefined =>
+  [LOST_WORKER, SILENT_WORKER].find((error) => error === run.error);
 /** Output this recent when the limit ended a command shows that it was still working. */
 const PROGRESS_WINDOW_MS = 5 * 60_000;
 
@@ -688,6 +691,20 @@ function hadNotStarted(result: ReviewValidationResult, lost: boolean): boolean {
   return lost && idle && isCancelled(result);
 }
 
+/**
+ * The result of a command that still waited when its run was ended for another
+ * one's failure. It goes on waiting, with the time it waited for the machine.
+ */
+function stillWaiting(
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+): ReviewValidationResult | undefined {
+  const source = widerResult(result, run) ?? result;
+  return hadNotStarted(source, true)
+    ? { ...source, capacityWaitMs: source.capacityWaitMs ?? 0 }
+    : undefined;
+}
+
 const isCancelled = (result: ReviewValidationResult): boolean =>
   (result.limitation?.trim() ?? "").startsWith("Validation was cancelled");
 
@@ -700,8 +717,9 @@ const isCancelled = (result: ReviewValidationResult): boolean =>
 function unstartedOf(
   result: ReviewValidationResult,
   run: ReviewValidationRun,
-): { reason: string; cause: ChangeTestStopCause; queuedMs?: number } | undefined {
-  const lost = run.error === LOST_WORKER;
+): { reason: string; cause: ChangeTestStopCause; waitedMs?: number } | undefined {
+  const lostError = lostWorkerError(run);
+  const lost = lostError !== undefined;
   if ((run.status === "cancelled" && !lost) || /HEAD changed/.test(run.error ?? "")) {
     return undefined;
   }
@@ -710,16 +728,19 @@ function unstartedOf(
   if (!hadNotStarted(source, lost)) return undefined;
   const limitation = source.limitation?.trim() ?? "";
   if (NOT_THE_MACHINE.test(limitation)) return undefined;
-  const queued = source.queuedMs === undefined ? {} : { queuedMs: source.queuedMs };
+  // The wait for the run's own other commands is not the machine's. An older
+  // worker says only what a command waits for, not for how long.
+  const waitedMs = source.capacityWaitMs ?? (source.queueWait ? source.queuedMs : undefined);
+  const waited = waitedMs === undefined ? {} : { waitedMs };
   if (lost && (source.status !== "incomplete" || isCancelled(source))) {
-    return { reason: LOST_WORKER, cause: "runner-lost", ...queued };
+    return { reason: lostError, cause: "runner-lost", ...waited };
   }
   const reason =
     (isCancelled(source) ? "" : limitation) ||
     run.error?.trim() ||
     limitation ||
     "The test runner stopped before this started.";
-  return { reason, cause: "not-started", ...queued };
+  return { reason, cause: "not-started", ...waited };
 }
 
 /**
@@ -732,12 +753,15 @@ export function settleTestRun(
   reports: ReadonlyMap<string, ReviewValidationTestReport>,
 ): void {
   const strict = requiresChangeTests(state);
+  const entry = state.runs.find((candidate) => candidate.runId === run.id);
+  const endedEarly = entry?.endedEarly === true && run.status === "cancelled";
   const mine = state.items.filter((item) => item.runId === run.id && item.status === "pending");
   let waited = false;
   for (const result of run.results) {
     const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
     if (own.length === 0) continue;
-    const expired = capacityWaitOf(result, run);
+    const expired =
+      capacityWaitOf(result, run) ?? (endedEarly ? stillWaiting(result, run) : undefined);
     // What never started costs no try, however often that happens:
     // `stopForCapacity` ends the step when it keeps happening.
     const unstarted = expired ? undefined : unstartedOf(result, run);
@@ -747,7 +771,7 @@ export function settleTestRun(
       for (const item of mine) {
         if (!covering.has(item.id) && !covering.has(item.coveredBy ?? "")) continue;
         if (expired) keepWaiting(item, expired);
-        else keepUnstarted(item, unstarted!, unstarted!.queuedMs);
+        else keepUnstarted(item, unstarted!, unstarted!.waitedMs);
       }
       continue;
     }
@@ -786,7 +810,6 @@ export function settleTestRun(
     0,
     CHANGE_TEST_LIMITS.notes,
   );
-  const entry = state.runs.find((candidate) => candidate.runId === run.id);
   if (entry) entry.completedAt = run.completedAt ?? new Date().toISOString();
 }
 

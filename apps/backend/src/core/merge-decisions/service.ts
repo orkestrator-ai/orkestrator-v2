@@ -15,12 +15,14 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   blockingChangeTestFailures,
+  changeTestHoldWords,
+  type ChangeTestItem,
+  type ChangeTestState,
   isPreExistingChangeTestFailure,
   needsChangeTestPass,
   newChangeTestState,
   openChangeTests,
-  type ChangeTestItem,
-  type ChangeTestState,
+  silentTestRunner,
 } from "@orkestrator/protocol/change-tests";
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -527,6 +529,7 @@ export class MergeDecisionService {
           );
         }
       }
+      const silentBefore = silentTestRunner(record.tests);
       const advanced = await advanceChangeTests(this.subject(record), this.io(record));
       if ((wasRunning || advanced.kind === "settled") && !runInProgress(record))
         await this.confirmResults(record, environment);
@@ -547,7 +550,8 @@ export class MergeDecisionService {
       delete record.hold;
       if (advanced.kind === "waiting") {
         this.save(record);
-        if (held) await this.refresh(environment.id);
+        if (held || silentTestRunner(record.tests) !== silentBefore)
+          await this.refresh(environment.id);
         return MERGE_CHECK_POLL_MS;
       }
       if (advanced.kind === "list-problem")
@@ -562,7 +566,7 @@ export class MergeDecisionService {
           // Without a run that just ended this is the stop it already waits for.
           again: !wasRunning,
         });
-      return await this.settleFailures(record);
+      return await this.settleFailures(record, advanced.kind === "failures");
     } catch (error) {
       if (error instanceof MergeCheckReplaced) return null;
       if (error instanceof MergeRequestEnded) return this.finish(record, "blocked", error.message);
@@ -705,9 +709,10 @@ export class MergeDecisionService {
    * Settles what failed with evidence: each failure runs once more alone. One
    * that then passes is unreliable and only reported; one that fails again
    * holds the merge, unless the target branch fails it too. What only lacks a
-   * pass is a test gap, which holds nothing.
+   * pass is a test gap, which holds nothing. While others still wait for the
+   * machine (`waiting`), a check without a failure left goes on waiting for them.
    */
-  private async settleFailures(record: MergeCheckRecord): Promise<number | null> {
+  private async settleFailures(record: MergeCheckRecord, waiting = false): Promise<number | null> {
     const tests = record.tests!;
     const alone = tests.items.find((item) => item.id === record.aloneId);
     delete record.aloneId;
@@ -732,6 +737,10 @@ export class MergeDecisionService {
     }
     recordMergeGaps(record);
     const open = blockingChangeTestFailures(tests);
+    if (open.length === 0 && waiting) {
+      this.save(record);
+      return 0;
+    }
     if (open.length === 0) {
       const owed = openChangeTests(tests);
       return owed.length === 0
@@ -1048,7 +1057,13 @@ export function pipelineResult(
   };
   if (check.status === "running") {
     const { hold } = check;
-    if (!hold) return { ...base, status: "running", reason: "The affected tests are running." };
+    if (!hold) {
+      const wait = changeTestHoldWords(check.tests);
+      const reason = wait
+        ? `The affected tests have not run: ${wait.because}. They are queued again by themselves.`
+        : "The affected tests are running.";
+      return { ...base, status: "running", reason };
+    }
     // Never `untested`, which reads as ready to merge: it would only hold again.
     return {
       ...base,

@@ -26,6 +26,64 @@ function repository(): { root: string; base: string } {
   });
 }
 
+const notTests = (root: string, listed: string[]) =>
+  scan(root, { listed })
+    .files.filter((file) => file.notATest)
+    .map((file) => file.file)
+    .sort();
+
+describe("a listed file that is not a test", () => {
+  test("is told apart by what the project's runners take", () => {
+    const { root } = repository();
+    const tests = {
+      // Playwright's own name for a test, and a test that comes from a fixture.
+      "e2e/pay.e2e.ts": 'import { test } from "@playwright/test";\ntest("pays", () => {});\n',
+      "e2e/node-check.ts": 'import test from "node:test";\ntest("runs", () => {});\n',
+    };
+    const others = {
+      "e2e/fixture/sample-orders.ts": "export const orders = [{ id: 1, test: true }];\n",
+      "e2e/fixture/build.ts":
+        'import type { Page } from "@playwright/test";\nexport type P = Page;\n',
+      "app/src/named-wrong.ts":
+        'import { test } from "bun:test";\ntest("never found", () => {});\n',
+      "app/src/core-helpers.ts": "export const helper = 1;\n",
+    };
+    commit(root, { ...tests, ...others });
+    const usual = ["app/src/core.test.ts", "e2e/app.spec.ts"];
+    expect(notTests(root, [...usual, ...Object.keys(tests), ...Object.keys(others)])).toEqual(
+      Object.keys(others).sort(),
+    );
+    expect(notTests(root, ["app/src/data.json", "docs/guide.md"])).toEqual([
+      "app/src/data.json",
+      "docs/guide.md",
+    ]);
+  });
+
+  test("counts as a test where the project's runner may take any name", () => {
+    const { root } = repositoryOf({
+      "package.json": JSON.stringify({ name: "root", devDependencies: { mocha: "1" } }),
+      "test/checkout.js": 'describe("checkout", () => { it("pays", () => {}); });\n',
+      "test/run-suite.js": 'require("./suite")("checkout");\n',
+      "test/fixtures/orders.js": "module.exports = [];\n",
+      "src/orders.js": "module.exports = {};\n",
+      "checks/test_pay.py": "def test_pays():\n    pass\n",
+      "checks/pay_checks.py": "class PayTest(TestCase):\n    pass\n",
+      "checks/orders.py": "ORDERS = []\n",
+    });
+    expect(
+      notTests(root, [
+        "test/checkout.js",
+        "test/run-suite.js",
+        "test/fixtures/orders.js",
+        "src/orders.js",
+        "checks/test_pay.py",
+        "checks/pay_checks.py",
+        "checks/orders.py",
+      ]),
+    ).toEqual(["checks/orders.py", "src/orders.js", "test/fixtures/orders.js"]);
+  });
+});
+
 describe("the scan for a change's tests", () => {
   test("finds the tests that use a changed file directly, apart from those one file away", () => {
     const { root } = repository();

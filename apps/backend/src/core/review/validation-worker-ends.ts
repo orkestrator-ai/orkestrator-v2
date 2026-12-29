@@ -68,6 +68,15 @@ export function reportsFailedGroup(output: string): boolean {
 }
 
 /**
+ * Whether a finished runner's report shows a group that its time limit ended. An
+ * older runner does not mark this on its channel. A group that waited too long
+ * for the machine is not one.
+ */
+export function reportsTimedOutGroup(output: string): boolean {
+  return /^Group watchdog fired \((?:absolute|no-progress)\) in [^\n]+\.$/m.test(output);
+}
+
+/**
  * What tells this process from a later one with the same id: when it started,
  * and on Linux during which boot. Null when that cannot be read. `ps` is asked
  * for UTC, so the answer stays the same when the system's time zone changes.
@@ -157,12 +166,203 @@ export function workerIsGone(
   return startedAt !== null && startedAt > record.heartbeat + 5000;
 }
 
-/** Signal 0 only asks whether the id is in use; it never touches the process. */
-export function processIsAlive(pid: number): boolean {
+/**
+ * Whether a process is still there. Signal 0 only asks whether the id is in use;
+ * it never touches the process. One that has ended keeps its id until its parent
+ * collects it, which in a container may be never, so that one does not count.
+ */
+export function processIsAlive(
+  runtimeRequire: NodeJS.Require,
+  pid: number,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
+  try {
+    if (platform === "linux") {
+      const { readFileSync } = runtimeRequire("node:fs") as typeof import("node:fs");
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      return !/^[ZX]/.test(stat.slice(stat.lastIndexOf(")") + 2));
+    }
+    const { spawnSync } = runtimeRequire(
+      "node:child_process",
+    ) as typeof import("node:child_process");
+    const result = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 1000,
+      maxBuffer: 4096,
+    });
+    return !(result.status === 0 && result.stdout.trim().startsWith("Z"));
+  } catch {
+    // Nothing more is known than that the id is in use.
+    return true;
+  }
+}
+
+/** How a control says since when a worker is silent, and whether its process has ended. */
+export function lostWorkerNote(heartbeat: number, ended: boolean): string {
+  return ` (last sign of life ${new Date(heartbeat).toISOString()}, process ${ended ? "ended" : "still there"})`;
+}
+
+/** Reads {@link lostWorkerNote} back; undefined when a message holds none. */
+export function readLostWorkerNote(
+  message: string,
+): { since: string; processEnded: boolean } | undefined {
+  const match =
+    /\(last sign of life (\d{4}-\d\d-\d\dT[\d:.]+Z), process (ended|still there)\)/.exec(message);
+  return match ? { since: match[1]!, processEnded: match[2] === "ended" } : undefined;
+}
+
+/** One process as the system lists it. */
+export interface ListedProcess {
+  pid: number;
+  parent: number;
+  group: number;
+}
+
+/** Every process that has not ended, or null when the system does not say. */
+export function listProcesses(
+  runtimeRequire: NodeJS.Require,
+  platform: NodeJS.Platform = process.platform,
+): ListedProcess[] | null {
+  try {
+    if (platform === "linux") {
+      const fs = runtimeRequire("node:fs") as typeof import("node:fs");
+      return fs.readdirSync("/proc").flatMap((name) => {
+        if (!/^\d+$/.test(name)) return [];
+        try {
+          const stat = fs.readFileSync(`/proc/${name}/stat`, "utf8");
+          const [state, parent, group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          if (/^[ZX]/.test(state ?? "Z")) return [];
+          return [{ pid: Number(name), parent: Number(parent), group: Number(group) }];
+        } catch {
+          // It ended meanwhile.
+          return [];
+        }
+      });
+    }
+    const { spawnSync } = runtimeRequire(
+      "node:child_process",
+    ) as typeof import("node:child_process");
+    const result = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid=,stat="], {
+      encoding: "utf8",
+      timeout: 5000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (result.status !== 0) return null;
+    const listed = result.stdout.split("\n").flatMap((line) => {
+      const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([^\sZ])/.exec(line);
+      return match
+        ? [{ pid: Number(match[1]), parent: Number(match[2]), group: Number(match[3]) }]
+        : [];
+    });
+    return listed.length > 0 ? listed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ends a worker that gives no sign of life but whose process is still there,
+ * together with every process it started, and answers whether nothing of it is
+ * left. Only then may its commands run again.
+ *
+ * It signals nothing unless the process that has the worker's id started when the
+ * worker did. The worker is stopped first, so that it can start nothing between
+ * the look at its processes and their end; then its processes are, until a look
+ * finds no new one. What cannot be proven to be the worker is left alone: the
+ * mark its caller wrote (`fenced`) keeps it and its commands from going on, and
+ * the answer is true once it has no process left under it.
+ */
+export function endSilentWorker(
+  record: { pid?: number; identity?: string | null; fenced?: number },
+  system: {
+    /** This process, which is never signalled. */
+    self: number;
+    identity: (pid: number) => string | null;
+    list: () => ListedProcess[] | null;
+    /** Signals a process, or with a negative id a process group. */
+    signal: (pid: number, signal: "SIGSTOP" | "SIGCONT" | "SIGKILL") => void;
+    wait: (ms: number) => void;
+  },
+): boolean {
+  const { pid } = record;
+  if (!pid || !Number.isSafeInteger(pid) || pid <= 1 || pid === system.self) return false;
+  const send = (target: number, signal: "SIGSTOP" | "SIGCONT" | "SIGKILL"): void => {
+    try {
+      system.signal(target, signal);
+    } catch {
+      // It ended meanwhile.
+    }
+  };
+  /** The worker's processes at this moment, without the worker. */
+  const below = (): ListedProcess[] | null => {
+    const all = system.list();
+    if (!all) return null;
+    const known = new Set([pid]);
+    for (let before = 0; before !== known.size;) {
+      before = known.size;
+      for (const entry of all) if (known.has(entry.parent)) known.add(entry.pid);
+    }
+    return all.filter((entry) => entry.pid !== pid && known.has(entry.pid));
+  };
+  const isTheWorker = (): boolean =>
+    typeof record.identity === "string" && system.identity(pid) === record.identity;
+  if (!isTheWorker()) {
+    // A worker from before the mark does not look at it.
+    if (record.fenced !== 1) return false;
+    for (let look = 0; look < 10; look++) {
+      const left = below();
+      if (!left) return false;
+      if (left.length === 0) return true;
+      system.wait(400);
+    }
+    return false;
+  }
+  send(pid, "SIGSTOP");
+  // The id cannot change hands while its process is held, so this look settles it.
+  if (!isTheWorker()) {
+    send(pid, "SIGCONT");
+    return false;
+  }
+  const pids = new Set([pid]);
+  // A group is ours when a process of ours leads it.
+  const groups = new Set<number>();
+  const alone = new Set([pid]);
+  let listed = true;
+  for (let look = 0; look < 10; look++) {
+    const found = below();
+    if (!found) {
+      listed = false;
+      break;
+    }
+    const added = found.filter((entry) => !pids.has(entry.pid));
+    if (added.length === 0) break;
+    for (const entry of added) pids.add(entry.pid);
+    for (const entry of added) {
+      if (entry.group === entry.pid) {
+        groups.add(entry.pid);
+        send(-entry.pid, "SIGSTOP");
+      } else if (!groups.has(entry.group)) {
+        alone.add(entry.pid);
+        send(entry.pid, "SIGSTOP");
+      }
+    }
+  }
+  // Each is held until its one end, so none of these ids can change hands first.
+  for (const target of alone) send(target, "SIGKILL");
+  for (const group of groups) send(-group, "SIGKILL");
+  // Without a look at its processes their own watchdog has to end them, and the
+  // next call finds the worker gone.
+  if (!listed) return false;
+  for (let look = 0; look < 30; look++) {
+    const all = system.list();
+    if (!all) return false;
+    if (!all.some((entry) => pids.has(entry.pid) || groups.has(entry.group))) return true;
+    system.wait(100);
+  }
+  return false;
 }

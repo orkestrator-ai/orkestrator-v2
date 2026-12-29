@@ -11,6 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 import {
+  changeTestFailuresForFix,
   newChangeTestState,
   requiresChangeTests,
   type ChangeTestState,
@@ -20,11 +21,12 @@ import {
   isReviewValidationRun,
   newReviewValidationRun,
   REVIEW_VALIDATION_WORKER_LOST,
+  REVIEW_VALIDATION_WORKER_SILENT_MS,
   type ReviewPackageReference,
   type ReviewValidationRun,
   type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
-import { parseReviewPackageReference } from "../review/index.js";
+import { parseReviewPackageReference, readLostWorkerNote } from "../review/index.js";
 import { validationPreparation } from "../review/validation-service.js";
 import {
   capacityRetryDue,
@@ -36,6 +38,7 @@ import {
 import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
 import { planTestRun, runnableItems } from "./planner.js";
+import { FAILURE_WAIT_MS, TEST_RUN_PREFIX } from "./run-id.js";
 import type { ChangeTestScan } from "./scanner.js";
 import type { TicketChecks } from "./ticket-checks.js";
 import {
@@ -44,10 +47,8 @@ import {
   MAX_TEST_RUN_ATTEMPTS,
   requeueUnfinished,
   settleTestRun,
+  SILENT_WORKER,
 } from "./settle.js";
-
-/** Id prefix of a Test step's run and of the package that seals its results. */
-export const TEST_RUN_PREFIX = "change-tests-";
 
 /**
  * The pause before a run whose worker may be gone is asked about again, doubled
@@ -111,6 +112,8 @@ export interface ChangeTestRunIo {
 /**
  * - `waiting`: a run is in progress, or starts on a later pass.
  * - `settled`: every entry has its result, or no further run can give one.
+ * - `failures`: a test failed that Fix can start on, while others still wait for
+ *   room. A workflow that asks for no Fix goes on waiting for them.
  * - `no-capacity`: the machine had no room for a listed test within the overall
  *   limit, or it could not start in several runs, so the change is not tested. The workflow may not go on; a pass at or
  *   after `retryAt` queues the tests again.
@@ -121,6 +124,7 @@ export interface ChangeTestRunIo {
 export type ChangeTestAdvance =
   | { kind: "waiting" }
   | { kind: "settled" }
+  | { kind: "failures" }
   | { kind: "no-capacity"; reason: string; retryAt: string }
   | { kind: "list-problem"; problem: string; repeated: boolean };
 
@@ -193,6 +197,8 @@ export async function advanceChangeTests(
   const run = subject.run;
   const started = run && state.runs.find((entry) => entry.runId === run.id);
   if (run && started && !started.completedAt) return advanceRun(subject, io, state, run);
+  // Those that wait run again anyway once Fix changed the code.
+  if (state.status === "running" && hasFailuresBesideWaiting(state)) return { kind: "failures" };
   if (state.capacityStop) {
     if (!capacityRetryDue(state, clock(io))) return noCapacity(state.capacityStop);
     clearCapacityStop(state);
@@ -201,6 +207,16 @@ export async function advanceChangeTests(
   if (!state.handovers?.length && isPaused(state, clock(io))) return { kind: "waiting" };
   delete state.startAfter;
   return startRun(subject, io, state);
+}
+
+/** Whether Fix can start on a failure while everything else open waits for the machine. */
+function hasFailuresBesideWaiting(state: ChangeTestState): boolean {
+  const waiting = runnableItems(state);
+  return (
+    waiting.length > 0 &&
+    waiting.every((item) => item.capacityWaitMs !== undefined || item.unstarted !== undefined) &&
+    changeTestFailuresForFix(state).length > 0
+  );
 }
 
 const clock = (io: Pick<ChangeTestRunIo, "now">): number => io.now?.() ?? Date.now();
@@ -297,21 +313,25 @@ async function advanceRun(
   current: ReviewValidationRun,
 ): Promise<ChangeTestAdvance> {
   let run = current;
-  if (run.status === "planned" || run.status === "running") {
+  if (isActive(run)) {
     const next = await followRun(subject, io, state, run);
     // A long list makes a large record: write it only when something moved.
     const changed = JSON.stringify(next) !== JSON.stringify(run);
     run = next;
     subject.run = run;
     if (changed) await subject.save();
-    if (run.status === "planned" || run.status === "running") return { kind: "waiting" };
+    if (isActive(run) && onlyWaitsBesideFailure(state, run)) {
+      run = await endForFailure(subject, io, state, run);
+    }
+    if (isActive(run)) return { kind: "waiting" };
   }
   if (subject.resultPackage?.id !== run.id && !(await sealRun(subject, io, state, run))) {
     return { kind: "waiting" };
   }
   settleTestRun(state, run, await testReports(subject, io, run));
   // A stop or a pause is not the tests' doing.
-  if (run.status === "cancelled") state.attempts = Math.max(0, state.attempts - 1);
+  if (run.status === "cancelled" && !endedEarly(state, run))
+    state.attempts = Math.max(0, state.attempts - 1);
   const produced = run.results.some(
     (result) => result.status === "passed" || result.status === "failed",
   );
@@ -326,27 +346,81 @@ async function advanceRun(
     throw new Error(run.error ?? "The test runner stopped before any listed test finished");
   }
   requeueUnfinished(state);
-  if (stopForCapacity(state, clock(io))) {
+  const stopped = stopForCapacity(state, clock(io));
+  if (stopped) {
     io.log.info("test-step.no-capacity", {
       ...io.logFields,
       runId: run.id,
       waiting: runnableItems(state).length,
       cause: state.capacityStop!.cause ?? "no-room",
     });
-    await subject.save();
-    return noCapacity(state.capacityStop!);
-  }
-  pauseUnstarted(state, clock(io));
+  } else pauseUnstarted(state, clock(io));
   await subject.save();
+  if (hasFailuresBesideWaiting(state)) return { kind: "failures" };
+  if (stopped) return noCapacity(state.capacityStop!);
   return runnableItems(state).length === 0 ? { kind: "settled" } : { kind: "waiting" };
+}
+
+const runEntry = (state: ChangeTestState, run: ReviewValidationRun) =>
+  state.runs.find((candidate) => candidate.runId === run.id);
+const endedEarly = (state: ChangeTestState, run: ReviewValidationRun): boolean =>
+  runEntry(state, run)?.endedEarly === true;
+
+/**
+ * Whether a command of this run failed and everything left in it has only waited
+ * for the machine for a while. That can go on for hours.
+ */
+function onlyWaitsBesideFailure(state: ChangeTestState, run: ReviewValidationRun): boolean {
+  if (!requiresChangeTests(state) || endedEarly(state, run)) return false;
+  const open = run.results.filter((result) =>
+    ["pending", "queued", "running"].includes(result.status),
+  );
+  return (
+    run.results.some((result) => result.status === "failed") &&
+    open.some((result) => (result.capacityWaitMs ?? 0) >= FAILURE_WAIT_MS) &&
+    open.every((result) => result.status !== "running") &&
+    // One that has only just asked the machine may still get its turn.
+    open.every((result) => !result.queueWait || (result.capacityWaitMs ?? 0) >= FAILURE_WAIT_MS)
+  );
+}
+
+/** Ends such a run. What waited goes back in the queue, with the time it waited. */
+async function endForFailure(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  state: ChangeTestState,
+  run: ReviewValidationRun,
+): Promise<ReviewValidationRun> {
+  const entry = runEntry(state, run);
+  if (!entry) return run;
+  // On the record first: the run may end only after the answer to this was lost.
+  entry.endedEarly = true;
+  await subject.save();
+  let next = run;
+  try {
+    const ended = await io.invoke<unknown>("cancel_review_validation", {
+      environmentId: subject.environmentId,
+      run,
+    });
+    if (isReviewValidationRun(ended)) next = ended;
+  } catch {
+    // It still obeys the stop, or turns out to be lost; both show on a later pass.
+  }
+  subject.run = next;
+  return next;
 }
 
 /**
  * The run as its worker last recorded it. A worker that is gone, as after a
- * restart of the machine, can record nothing any more. Cancelling settles its
- * run once that is certain, so the step goes on with a new one: what had not
- * started is queued again and what was running is judged like any command the
- * machine cut off. While it is not certain the run stays as it is and is asked
+ * restart of the machine, can record nothing any more, and neither can one that
+ * hangs. The first is certain at once. The second may only be busy, so it counts
+ * as lost after {@link REVIEW_VALIDATION_WORKER_SILENT_MS}, and only when two looks found the
+ * same last sign of life: after the machine slept every worker looks silent.
+ *
+ * Cancelling then settles its run once nothing of it can run any more, for which
+ * a worker that hangs is ended first. The step goes on with a new run: what had
+ * not started is queued again and what was running is judged like any command the
+ * machine cut off. While that is not certain the run stays as it is and is asked
  * about again, more and more rarely: a second worker could run a command twice,
  * and a step that failed instead would leave the change without its tests.
  */
@@ -357,14 +431,14 @@ async function followRun(
   run: ReviewValidationRun,
 ): Promise<ReviewValidationRun> {
   const input = { environmentId: subject.environmentId, run };
-  const entry = state.runs.find((candidate) => candidate.runId === run.id);
+  const entry = runEntry(state, run);
   const lost = entry?.lost;
-  const lostRun = (settled: ReviewValidationRun): ReviewValidationRun => {
+  const lostRun = (settled: ReviewValidationRun, hung = false): ReviewValidationRun => {
     delete entry?.lost;
     // The cancel was for the lost worker, not a person's stop.
     if (settled.status !== "cancelled") return settled;
     io.log.warn("test-step.worker-lost", { ...io.logFields, runId: run.id });
-    return { ...settled, status: "failed", error: LOST_WORKER };
+    return { ...settled, status: "failed", error: hung ? SILENT_WORKER : LOST_WORKER };
   };
   try {
     // A start finds the run it began earlier, which a machine that went down
@@ -373,14 +447,45 @@ async function followRun(
       run.status === "planned" ? "start_review_validation" : "status_review_validation",
       input,
     );
+    if (!lost) return next;
     // One that reports again may still obey a cancel it was sent meanwhile.
-    return !lost || isActive(next) ? next : lostRun(next);
+    if (!isActive(next)) return lost.tries > 0 ? lostRun(next, true) : next;
+    if (entry && (lost.since || lost.tries === 0)) {
+      // It answers again.
+      if (lost.tries === 0) delete entry.lost;
+      else delete lost.since;
+      await subject.save();
+    }
+    return next;
   } catch (error) {
-    if (!errorMessage(error).includes(REVIEW_VALIDATION_WORKER_LOST)) throw error;
+    const message = errorMessage(error);
+    if (!message.includes(REVIEW_VALIDATION_WORKER_LOST)) throw error;
     const now = clock(io);
-    // A clock that was set back does not prolong the pause.
+    const note = readLostWorkerNote(message);
+    const hangs = note !== undefined && !note.processEnded;
+    // Since when a reader is told that it does not answer.
+    const since = note?.since ?? lost?.since;
+    const wait = async (tries: number, pause: number): Promise<ReviewValidationRun> => {
+      if (entry) {
+        entry.lost = {
+          tries,
+          retryAt: new Date(now + pause).toISOString(),
+          ...(since ? { since } : {}),
+        };
+      }
+      await subject.save();
+      return run;
+    };
+    // A clock that was set back does not prolong the pause, and neither does it
+    // outlast a process that ended meanwhile.
     const left = Date.parse(lost?.retryAt ?? "") - now;
-    if (left > 0 && left <= MAX_LOST_RETRY_MS) return run;
+    const ended = note?.processEnded === true && lost?.tries === 0;
+    if (left > 0 && left <= MAX_LOST_RETRY_MS && !ended) return run;
+    if (hangs && lost?.since !== note.since) {
+      const silentMs = Math.max(0, now - Date.parse(note.since));
+      io.log.warn("test-step.worker-uncertain", { ...io.logFields, runId: run.id });
+      return wait(0, Math.max(LOST_RETRY_MS, REVIEW_VALIDATION_WORKER_SILENT_MS - silentMs));
+    }
     let failure: unknown;
     const settled = await io
       .invoke<unknown>("cancel_review_validation", input)
@@ -388,10 +493,8 @@ async function followRun(
         failure = reason;
         return undefined;
       });
-    if (isReviewValidationRun(settled) && !isActive(settled)) return lostRun(settled);
+    if (isReviewValidationRun(settled) && !isActive(settled)) return lostRun(settled, hangs);
     const tries = (lost?.tries ?? 0) + 1;
-    const pause = Math.min(MAX_LOST_RETRY_MS, LOST_RETRY_MS * 2 ** Math.min(tries - 1, 10));
-    if (entry) entry.lost = { tries, retryAt: new Date(now + pause).toISOString() };
     if (tries === 1) {
       io.log.warn("test-step.worker-uncertain", {
         ...io.logFields,
@@ -399,8 +502,7 @@ async function followRun(
         ...(failure === undefined ? {} : { error: formatLogError(failure) }),
       });
     }
-    await subject.save();
-    return run;
+    return wait(tries, Math.min(MAX_LOST_RETRY_MS, LOST_RETRY_MS * 2 ** Math.min(tries - 1, 10)));
   }
 }
 

@@ -325,8 +325,8 @@ export class MultiReviewTestStep {
     // current one, so no pull request opens, and queues them again by itself.
     if (advanced.kind === "waiting" || advanced.kind === "no-capacity") return;
     noteMissingList(workflow.testing!);
-    if (advanced.kind === "settled") {
-      await this.finish(workflow);
+    if (advanced.kind === "settled" || advanced.kind === "failures") {
+      await this.finish(workflow, advanced.kind === "failures");
       return;
     }
     const testing = workflow.testing!;
@@ -376,8 +376,11 @@ export class MultiReviewTestStep {
    * Every entry has its result, or none can be had. Under the rules for
    * required checks only what the change has to answer for blocks the review;
    * everything else without a pass becomes a gap, after at most one repair.
+   *
+   * While others still wait for the machine (`waiting`) a failure is repaired, or
+   * blocks the review, all the same. The review cannot pass then.
    */
-  private async finish(workflow: MultiReviewWorkflow): Promise<void> {
+  private async finish(workflow: MultiReviewWorkflow, waiting = false): Promise<void> {
     const testing = workflow.testing!;
     const state = testing.tests!;
     // The list ran, so an earlier problem with it is settled.
@@ -385,7 +388,7 @@ export class MultiReviewTestStep {
     const strict = requiresChangeTests(state);
     recordTestGaps(state);
     const asked = new Set(state.repair?.targets ?? []);
-    const open = openItems(state);
+    const open = openItems(state).filter((item) => !waiting || item.status !== "pending");
     const required = strict ? open.filter(needsChangeTestPass) : open;
     const broken =
       (await this.host.preExistingFailures()) === "repair"
@@ -395,11 +398,17 @@ export class MultiReviewTestStep {
     const forGaps = required.length === 0 && open.length > 0;
     if (open.length + broken.length > 0 && !unchanged && this.mayRepair(workflow, forGaps)) {
       recordRepair(state, [...open, ...broken]);
+      // Tests that waited for the machine are queued afresh after the repair.
+      if (waiting) clearCapacityStop(state);
       await this.returnToFix(workflow, forGaps);
       return;
     }
     if (required.length === 0) {
       recordTestGaps(state, true);
+      if (waiting) {
+        await this.host.save(workflow);
+        return;
+      }
       delete state.repair;
       this.leave(workflow, "passed");
       queueTestedAutoPr(workflow);
@@ -413,6 +422,7 @@ export class MultiReviewTestStep {
         : "";
     // The next start is not held to this turn's commit.
     delete state.repair;
+    if (waiting) clearCapacityStop(state);
     await this.block(
       workflow,
       `${required.length} listed ${required.length === 1 ? "entry" : "entries"} failed or gave no result: ${nameItems(required, 5)}.${why}`,

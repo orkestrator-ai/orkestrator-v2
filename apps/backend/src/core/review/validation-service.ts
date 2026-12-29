@@ -20,6 +20,7 @@ import {
 import { quoteShell, resolveBunBinary, validateGitRefName } from "../commands/agent-support.js";
 import { runCommand } from "../shell.js";
 import {
+  VALIDATION_STOP_TIMEOUT_MS,
   validationControlRequest,
   type ReviewValidationControlAction,
 } from "./validation-worker.js";
@@ -372,7 +373,13 @@ async function controlReviewValidationOnce(
   // terminals and agents get (`environments/isolation.ts`).
   const isolation =
     action === "start" ? await localEnvironmentIsolationEnv(environment, context.storage) : {};
-  const transport = { stdin, redactValues, timeoutMs: 20_000 };
+  const transport = {
+    stdin,
+    redactValues,
+    // A stop may have to wait for a worker that does not answer, and end it.
+    timeoutMs:
+      action === "cancel" || action === "stop-command" ? VALIDATION_STOP_TIMEOUT_MS : 20_000,
+  };
   const { stdout } =
     environment.environmentType === "local"
       ? await runCommand(resolveBunBinary(context), args, {

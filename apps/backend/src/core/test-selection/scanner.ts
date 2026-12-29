@@ -138,6 +138,11 @@ export interface ChangeTestScan {
     runner: "bun" | "browser" | "python" | "cargo" | "other";
     /** How to run a file whose language has a runner of its own. */
     run?: TestFileRun;
+    /**
+     * Neither its name nor its content is that of a test of the project's own
+     * runners. Absent also where the scan cannot tell.
+     */
+    notATest?: true;
   }>;
   /** Listed files that are not in the checkout. */
   missing: string[];
@@ -890,8 +895,58 @@ export function scanChangeTests(
       ownFilesOf(file).some((own) => BROWSER_DRIVER.test(textOf(own)))
     );
   }
+  // A runner given a file it does not take for a test fails the whole group it is in.
+  const NAMES_A_RUNNER =
+    /["'](?:node:test|vitest|@jest\/globals|mocha|ava|tape|tap|uvu|jasmine|@playwright\/test|playwright\/test|cypress)["']/;
+  const registersTests = (text: string): boolean =>
+    /(?:^|[^\w.$])(?:test|it|describe|suite|specify|context|scenario|fixture)(?:\.\w+)*\s*[(`]/m.test(
+      text,
+    );
+  let onlyBun: boolean | undefined;
+  /** Whether nothing but `bun test` runs the project's tests, which goes by the name alone. */
+  const runsOnlyBunTests = (): boolean =>
+    (onlyBun ??=
+      tracer.repositoryFiles.some((file) => /(?:^|\/)(?:bun\.lockb?|bunfig\.toml)$/.test(file)) &&
+      !tracer.repositoryFiles.some(
+        (file) =>
+          /(?:^|\/)package\.json$/.test(file) &&
+          /"(?:vitest|jest|mocha|ava|tape|tap|uvu|jasmine)"\s*:/.test(textOf(file)),
+      ));
+  /** Whether a file is certainly none of the project's tests, whoever says it is one. */
+  function isNoTest(file: string, browser: boolean): boolean {
+    if (isTestFile(file)) return false;
+    // Data, prose and styles, which no test runner takes.
+    if (/\.(?:json|jsonc|md|mdx|txt|snap|css|scss|lock|png|jpe?g|gif|svg|webp)$/.test(file))
+      return true;
+    if (isPython(file)) {
+      // pytest runs a file it is given by name as well, as long as that holds a test.
+      return !/^\s*(?:async\s+)?def test|^\s*class \w*(?:Test\w*\b|\w*\(.*Test(?:Case)?\b)/m.test(
+        textOf(file),
+      );
+    }
+    if (!/\.[cm]?[jt]sx?$/.test(file) || /[._](?:test|spec)\.[cm]?[jt]sx?$/.test(file))
+      return false;
+    const text = textOf(file);
+    if (/["']bun:test["']/.test(text)) return true;
+    if (NAMES_A_RUNNER.test(text)) return !registersTests(text);
+    // Browser specs often get their `test` from a file of their own.
+    if (runsOnlyBunTests()) return !(browser && registersTests(text));
+    if (registersTests(text)) return false;
+    // Some suites register their tests through a helper, so the usual places count.
+    const usual =
+      /(?:^|\/)(?:__tests__|tests?|specs?|cypress)\/|(?:^|\/)(?:test|spec)[-_.][^/]*$|[-_.](?:test|spec|cy)\.[^/]+$/;
+    const aside =
+      /(?:^|\/)(?:__fixtures__|fixtures?|__mocks__|mocks?|helpers?|support|utils?|testdata)\//;
+    return !usual.test(file) || aside.test(file);
+  }
   const packages = new Set<string>(tracer.packageDirectories.values());
   function describe(file: string): ChangeTestScan["files"][number] {
+    const described = describeRunner(file);
+    return isNoTest(file, described.runner === "browser")
+      ? { ...described, notATest: true }
+      : described;
+  }
+  function describeRunner(file: string): ChangeTestScan["files"][number] {
     let directory = path.posix.dirname(file);
     while (directory !== "." && !packages.has(directory)) directory = path.posix.dirname(directory);
     if (isPython(file)) {

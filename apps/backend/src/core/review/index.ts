@@ -130,6 +130,7 @@ export {
   verifyValidationArtifacts,
   type WorkspaceFileHashFailure,
 } from "./validation-artifacts.js";
+export { readLostWorkerNote } from "./validation-worker-ends.js";
 export {
   REVIEW_WORKTREE_FINGERPRINT_TIMEOUT_MS,
   REVIEW_WORKTREE_PROBE_TIMEOUT_MS,

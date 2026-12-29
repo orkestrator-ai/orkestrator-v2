@@ -9,6 +9,7 @@ import {
   sha,
   testItem,
 } from "./merge-test-support.js";
+import { lostWorkerNote } from "../review/validation-worker-ends.js";
 import { CAPACITY_RETRY_MS } from "../test-selection/capacity.js";
 import { REMOTE_REQUEST_MS } from "./authorization.js";
 import {
@@ -272,6 +273,26 @@ describe("a check that cannot go on", () => {
     expect(harness.calls.filter((call) => call.startsWith("push"))).toEqual([]);
     harness.repo.outcomes.clear();
     harness.now += 24 * 60 * 60_000;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
+  test("says that the runner does not answer, and goes on once it was replaced", async () => {
+    affected();
+    harness.monitored = sha("b");
+    await harness.decide(sha("b"));
+    for (let count = 0; count < 20 && harness.check!.validationRun === undefined; count += 1)
+      await harness.service.pass("env-1");
+    harness.repo.workerLost = true;
+    harness.repo.unsettledCancels = ["throws"];
+    harness.repo.lostNote = lostWorkerNote(harness.now - 40_000, false);
+    await harness.service.pass("env-1");
+    await harness.service.pass("env-1");
+    const reason = "The affected tests have not run: their test runner does not answer.";
+    expect(harness.environment.prPipelineResult?.status).toBe("running");
+    expect(harness.environment.prPipelineResult?.reason).toStartWith(reason);
+    harness.now += 10 * 60_000;
+    await harness.service.pass("env-1");
+    harness.now += 10 * 60_000;
     expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
   });
 

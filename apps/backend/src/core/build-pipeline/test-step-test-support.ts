@@ -98,6 +98,8 @@ export class FakeRepository {
   waitedMs = MAX_CAPACITY_WAIT_MS;
   /** The worker of the current run is gone, as after a restart of the machine. */
   workerLost = false;
+  /** What is said of a lost worker beside that: since when, and whether its process ended. */
+  lostNote = "";
   /** It went down right after the start was claimed, before the app heard of it. */
   startLost = false;
   /** How many starts after that one are lost the same way. */
@@ -290,7 +292,8 @@ export class FakeRepository {
       }
       case "status_review_validation": {
         const run = args.run as ReviewValidationRun;
-        if (this.workerLost) throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}. It is gone.`);
+        if (this.workerLost)
+          throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}${this.lostNote}. It is gone.`);
         if (this.runnerCrashes > 0) {
           this.runnerCrashes -= 1;
           this.currentRun = {

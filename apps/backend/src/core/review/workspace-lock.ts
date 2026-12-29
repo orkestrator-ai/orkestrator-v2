@@ -1,3 +1,10 @@
+/** What a run's state says about its worker. */
+export interface LockHolder {
+  pid?: number;
+  identity?: string | null;
+  heartbeat: number;
+}
+
 /**
  * The lock that lets one validation run at a time work in a workspace: the
  * directory `.validation-lock` beside the runs' own, with the holder's run id in
@@ -19,7 +26,12 @@ export function createWorkspaceLock(
     /** The run that asks. */
     runId: string;
     /** Whether the worker behind this unfinished state is certainly gone. */
-    isGone: (record: { pid?: number; identity?: string | null; heartbeat: number }) => boolean;
+    isGone: (record: LockHolder) => boolean;
+    /**
+     * Ends a worker that has given no sign of life for long although its process
+     * is still there. True once nothing of it is left.
+     */
+    endSilent?: (record: LockHolder, directory: string) => boolean;
   },
 ) {
   const fs = runtimeRequire("node:fs") as typeof import("node:fs");
@@ -31,7 +43,15 @@ export function createWorkspaceLock(
   // the lock a moment before it writes its owner.
   const UNREADABLE_MS = 30000;
   const LOOK_MS = 1000;
+  // Looks in a row that found the same last sign of life. After the machine
+  // slept every worker looks silent, until it has had a moment to write again.
+  const SILENT_LOOKS = 10;
   let lookedAt = 0;
+  let silent = { heartbeat: Number.NaN, looks: 0 };
+  // A worker that was held and then killed ended just now, however old its last
+  // sign of life is. The watchdog of a command it left needs a moment to see it.
+  const GONE_LOOKS = 4;
+  let gone = 0;
 
   const ageOf = (file: string): number | undefined => {
     try {
@@ -60,7 +80,21 @@ export function createWorkspaceLock(
       // It ended, and had time enough since then to give the lock back.
       if (!["planned", "running"].includes(record.run.status))
         return Date.now() - record.heartbeat > 3000;
-      return options.isGone(record);
+      if (options.isGone(record)) {
+        const leftRunning = (record.run.results ?? []).some(
+          (result: { status?: string; startedAt?: string }) =>
+            result.startedAt !== undefined && ["queued", "running"].includes(result.status ?? ""),
+        );
+        return !leftRunning || ++gone >= GONE_LOOKS;
+      }
+      silent = {
+        heartbeat: record.heartbeat,
+        looks: record.heartbeat === silent.heartbeat ? silent.looks + 1 : 1,
+      };
+      return (
+        silent.looks >= SILENT_LOOKS &&
+        options.endSilent?.(record, path.join(artifacts, owner)) === true
+      );
     } catch {
       return (ageOf(statePath) ?? ageOf(lockPath) ?? 0) > UNREADABLE_MS;
     }

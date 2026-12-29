@@ -10,10 +10,16 @@ import {
 
 import type { ExistingFiles } from "./destination-end.js";
 import type { EndsApi, FinishedEnd } from "./ends-api.js";
+import type { PendingFile } from "./ends.js";
 import { asTransferError, fatal, transient, TransferError } from "./errors.js";
 import type { EndRole, JournalTotals } from "./journal.js";
 import { DIRECT_PATIENCE_MS, NO_PROGRESS_LIMIT_MS } from "./limits.js";
-import { TransferRoutes, type ChosenRoute, type TransferMachines } from "./routes.js";
+import {
+  TransferRoutes,
+  type ChosenRoute,
+  type PreparedRun,
+  type TransferMachines,
+} from "./routes.js";
 import { sleep } from "./sleep.js";
 import { TransferSlots } from "./transfer-slots.js";
 import type { EndFile, EndResult, EndStatus, Omissions, TransferEnds } from "./transfer-ends.js";
@@ -503,11 +509,15 @@ export class TransferManager {
     const keys = { source: openSource.publicKey, destination: openDestination.publicKey };
 
     let slot: (() => void) | null = null;
+    // The route is looked for while the list is on its way.
+    let early: Promise<PreparedRun> | null = null;
     try {
       const adopted = openDestination.sealed ? await this.adopt(driven) : null;
       if (!openDestination.sealed) {
         record.sealed = false;
-        await this.copyList(driven, source, destination, openSource.page);
+        early = quiet(this.routes.prepare(record, keys, signal));
+        const pending = await this.copyList(driven, source, destination, openSource.page);
+        early = quiet(early.then((prepared) => this.routes.withPending(prepared, pending)));
       } else if (!record.progress) {
         record.progress = (await destination.status(transferId, "destination", 0)).progress;
       }
@@ -520,8 +530,9 @@ export class TransferManager {
         slot = await this.slots.acquire([from.nodeId, to.nodeId], bytes - bytesDone, signal);
         // Its turn came now; the time in the queue says nothing about the route.
         driven.progressAt = this.now();
+        early = null;
       }
-      await this.move(driven, keys, adopted);
+      await this.move(driven, keys, adopted, early);
     } finally {
       slot?.();
     }
@@ -543,7 +554,7 @@ export class TransferManager {
     source: EndsApi,
     destination: EndsApi,
     first: Awaited<ReturnType<EndsApi["open"]>>["page"],
-  ): Promise<void> {
+  ): Promise<PendingFile[]> {
     const { record, stop } = driven;
     const { transferId, toDirectory, expectedDestinationSha256: expected } = record;
     const prefix = toDirectory ? `${toDirectory.replace(/\/+$/, "")}/` : "";
@@ -560,9 +571,10 @@ export class TransferManager {
       const after = page.files.at(-1)?.file ?? -1;
       const { done } = page;
       const next = done ? null : quiet(source.page(transferId, after));
-      const { progress } = await destination.add(transferId, files, done);
+      const { progress, pending } = await destination.add(transferId, files, done);
       if (progress) record.progress = progress;
-      if (!next) return;
+      if (page.omissions) record.omissions = page.omissions;
+      if (!next) return pending ?? [];
       page = await next;
     }
   }
@@ -572,6 +584,7 @@ export class TransferManager {
     driven: Driven,
     keys: { source: string; destination: string },
     adopted: ChosenRoute | null,
+    early: Promise<PreparedRun> | null,
   ): Promise<void> {
     const { record, stop } = driven;
     const { transferId, from, to } = record;
@@ -582,10 +595,12 @@ export class TransferManager {
     for (;;) {
       stop.signal.throwIfAborted();
       if (!chosen) {
-        chosen = await this.routes.choose(record, keys, stop.signal);
+        const prepared = await (early ?? this.routes.prepare(record, keys, stop.signal));
+        early = null;
+        ({ chosen } = prepared);
         record.route = chosen.route;
         record.active = chosen.active;
-        status = await this.routes.run(record, keys, chosen, FOLLOW_MS / 2);
+        status = await this.routes.run(record, prepared, FOLLOW_MS / 2);
         retryAt = this.now() + retryDirect;
       }
       status ??= await this.api(chosen.active.nodeId).status(
@@ -643,11 +658,13 @@ export class TransferManager {
     const { record, samples } = driven;
     const { transferId, to, active } = record;
     let { progress, restarted } = status;
-    if (!progress && active?.nodeId !== undefined) {
+    // Closing the destination answers with the same.
+    if (!progress && active?.nodeId !== undefined && status.run?.state !== "finished") {
       const at = await this.api(to.nodeId).status(transferId, "destination", 0);
       ({ progress, restarted } = at);
     }
     if (progress) record.progress = progress;
+    if (status.results) record.results = status.results;
     record.restarted = Math.max(record.restarted, restarted ?? 0);
     const now = this.now();
     samples.push({
@@ -689,7 +706,9 @@ export class TransferManager {
     if (this.disposed) return;
     // Recorded first: once the ends forget the transfer, only this says how it ended.
     this.save(record);
-    await this.closeEnds(record);
+    // With everything known already, the ends are told while the caller goes on.
+    if (status === "completed" && this.accounted(record)) this.closeRemaining(record);
+    else await this.closeEnds(record);
     if (this.disposed) return;
     this.save(record);
     log.info("transfer.finished", {
@@ -698,6 +717,16 @@ export class TransferManager {
       ...(failure ? { code: failure.code } : {}),
     });
     this.tell(record);
+  }
+
+  /** Whether the receipt is complete before the ends have answered. */
+  private accounted({ results, progress }: TransferRecord): boolean {
+    return (
+      results !== undefined &&
+      progress !== undefined &&
+      results.every(({ status }) => status !== "left-out") &&
+      results.length >= progress.files
+    );
   }
 
   /** Tells both ends; one that cannot be reached is told when it is back. */

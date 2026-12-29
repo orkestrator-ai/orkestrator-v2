@@ -43,6 +43,8 @@ const PageSchema = Schema.Struct({
     }),
   ),
   done: Schema.Boolean,
+  /** With the last page: what the list left out. */
+  omissions: optionalUnknown,
 });
 
 const endStatusFields = {
@@ -51,6 +53,8 @@ const endStatusFields = {
   run: optionalUnknown,
   progress: optionalUnknown,
   restarted: optionalNumber,
+  /** Destination, once its own run has finished: what happened to its files. */
+  results: optionalUnknown,
 };
 
 const end = { domain: nodeFilesDomain, since: 1, access: "internal", critical: [] } as const;
@@ -97,7 +101,8 @@ export const addTransferEndFilesCommand = defineCommand({
     files: optionalUnknown,
     last: Schema.optionalKey(Schema.Boolean),
   }),
-  result: answer({ progress: optionalUnknown }),
+  /** `pending`, once sealed: the first files it needs. */
+  result: answer({ progress: optionalUnknown, pending: optionalUnknown }),
 });
 
 /** A new pass to this node's end, for one other machine. Never logged or stored. */

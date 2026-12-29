@@ -4,6 +4,7 @@ export {
   unwrapAnswer,
   type EndsApi,
   type FinishedEnd,
+  type ListPage,
   type ProbeAnswer,
 } from "./ends-api.js";
 export type { ContainerWorkspace } from "./container-channel.js";

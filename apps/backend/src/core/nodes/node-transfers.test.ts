@@ -176,7 +176,8 @@ describe("a transfer nobody waits for", () => {
     world.node(B).transfers.setSpeedLimit(0);
     const ended = await self.transfers.wait(receipt.transferId);
     expect(ended.status).toBe("completed");
-    await Bun.sleep(50);
+    // The event is held back a moment, so that a busy transfer sends few of them.
+    for (let tries = 0; tries < 200 && self.events.length === 0; tries++) await Bun.sleep(10);
     expect(self.mail).toHaveLength(1);
     expect(self.mail[0]!.message).toMatchObject({
       toEnvironmentId: "env-c",
@@ -263,8 +264,12 @@ describe.skipIf(process.platform !== "linux" || !Bun.which("node"))("containers"
     // The helper goes with the container.
     await world.node(A).stopContainers();
     const view = async () => (await self.transfers.list(transferId))[0]!;
-    while ((await view()).status !== "waiting") await Bun.sleep(50);
-    expect((await view()).message).toBe("Start the environment Box to transfer its files.");
+    // It first says that the container went away, and what to do from the next try on.
+    while (!(await view()).message?.startsWith("Start")) await Bun.sleep(50);
+    expect(await view()).toMatchObject({
+      status: "waiting",
+      message: "Start the environment Box to transfer its files.",
+    });
 
     world.node(A).environments.delete("box");
     const ended = await self.transfers.wait(transferId);

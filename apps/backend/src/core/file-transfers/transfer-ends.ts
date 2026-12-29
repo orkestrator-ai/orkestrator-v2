@@ -5,7 +5,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 import { DataRoute, type ServedEnd } from "./data-route.js";
 import { DestinationEnd, type ExistingFiles } from "./destination-end.js";
-import { within, type TransferDestination, type TransferSource } from "./ends.js";
+import { within, type PendingFile, type TransferDestination, type TransferSource } from "./ends.js";
 import { asTransferError, transient, type TransferError } from "./errors.js";
 import type { DestinationFiles, OmittedReason, SourceFiles } from "./files.js";
 import { FILE_DONE, FILE_KEPT, TransferJournal, type EndRole } from "./journal.js";
@@ -40,6 +40,8 @@ const log = createLogger("file-transfers");
 export interface PeerEnd extends Omit<RouteTarget, "transferId">, Omit<IssuedPass, "publicKey"> {
   /** The command node's own link proved this machine already. */
   proven?: boolean;
+  /** The first files a destination still needs, when that is known already. */
+  pending?: PendingFile[];
 }
 
 export interface OpenEndInput {
@@ -81,6 +83,8 @@ export interface EndStatus {
   /** Destination only. */
   progress?: JournalTotals & { bytesOpen: number };
   restarted?: number;
+  /** Once a destination's own run has finished: the first files, for a receipt. */
+  results?: EndResult[];
 }
 
 export interface Omissions {
@@ -100,11 +104,19 @@ interface EndMeta {
   parked?: boolean;
 }
 
+/** Files one answer names; a larger transfer is only counted. */
+export const NAMED_RESULTS = 1_000;
+/** How long a probe's proof stands for the run it was made for. */
+const PROVEN_MS = 30_000;
+
 interface LiveTransfer {
   keys: TransferKeys;
   source?: SourceEnd;
   destination?: DestinationEnd;
   run?: TransferRun;
+  /** The machine a probe has just proven, so that the run need not ask it again. */
+  proven?: { url: string; publicKey: string; until: number };
+  probing?: Promise<unknown>;
 }
 
 export interface TransferEndsOptions {
@@ -265,6 +277,11 @@ export class TransferEnds {
     this.saveMeta(transferId, "destination", { sealed: true });
   }
 
+  /** Destination: the first files it still needs. */
+  async pending(transferId: string): Promise<PendingFile[]> {
+    return (await this.transfer(transferId).destination?.pending(-1)) ?? [];
+  }
+
   /** Source: a page of the list, waiting for it while it is being built. */
   async files(transferId: string, after: number, waitMs?: number) {
     const { source } = this.transfer(transferId);
@@ -272,6 +289,7 @@ export class TransferEnds {
     return source.page(after, PAGE_FILES, waitMs);
   }
 
+  /** Source: what was left out; all that will be, unless a listed file goes missing. */
   omissions(transferId: string): Omissions {
     return this.journal.omitted(transferId) as Omissions;
   }
@@ -300,7 +318,18 @@ export class TransferEnds {
     target: Omit<RouteTarget, "url" | "transferId">,
     urls: readonly string[],
   ): Promise<{ url: string } | { failure: TransferError }> {
-    this.transfer(transferId);
+    const live = this.transfer(transferId);
+    const probing = this.tryAddresses(live, transferId, target, urls);
+    live.probing = probing;
+    return probing;
+  }
+
+  private async tryAddresses(
+    live: LiveTransfer,
+    transferId: string,
+    target: Omit<RouteTarget, "url" | "transferId">,
+    urls: readonly string[],
+  ): Promise<{ url: string } | { failure: TransferError }> {
     if (urls.length === 0)
       return { failure: transient("no-address", "The machine has no address others can use.") };
     const stop = new AbortController();
@@ -318,6 +347,7 @@ export class TransferEnds {
           }
         }),
       );
+      live.proven = { url, publicKey: target.publicKey, until: this.now() + PROVEN_MS };
       return { url };
     } catch {
       // A machine that answered as another one is worth telling about.
@@ -342,6 +372,7 @@ export class TransferEnds {
     if (!live) throw transient("not-open", "The transfer is not open on that machine.");
     const { keys } = live;
     const targets: RouteTarget[] = [];
+    const { probing } = live;
     const link = (peer: PeerEnd) => {
       const { url, installationId, publicKey, pass, session } = peer;
       const target = { url, installationId, publicKey, transferId };
@@ -361,14 +392,28 @@ export class TransferEnds {
       ? new RemoteSource(link(ends.source))
       : here(live.source);
     const destination: TransferDestination = ends.destination
-      ? new RemoteDestination(link(ends.destination), ends.source === null)
+      ? new RemoteDestination(
+          link(ends.destination),
+          ends.source === null,
+          ends.destination.pending,
+        )
       : here(live.destination);
     await live.run?.stop();
     if (this.live.get(transferId) !== live) throw transient("closed", "The transfer was closed.");
+    let first = true;
+    const justProven = ({ url, publicKey }: RouteTarget) =>
+      live.proven?.url === url &&
+      live.proven.publicKey === publicKey &&
+      this.now() < live.proven.until;
     live.run = new TransferRun({
       source,
       destination,
       prove: async (signal) => {
+        // A probe on its way to the same address answers for the first try.
+        if (first) await probing;
+        const known = first && targets.length > 0 && targets.every(justProven);
+        first = false;
+        if (known) return;
         await Promise.all(
           targets.map((target) => proveIdentity(target, signal, this.options.fetcher)),
         );
@@ -408,6 +453,9 @@ export class TransferEnds {
       run: live?.run?.state() ?? null,
       ...(role === "destination" && destination
         ? { progress: destination.progress(), restarted: destination.restarted }
+        : {}),
+      ...(role === "destination" && live?.run?.state().state === "finished"
+        ? { results: this.results(transferId, -1, NAMED_RESULTS) }
         : {}),
     };
   }

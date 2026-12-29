@@ -325,6 +325,8 @@ export class RemoteDestination implements TransferDestination {
   constructor(
     private readonly link: RemoteLink,
     private readonly compress: boolean,
+    /** Its answer to the first question, if the command node has it already. */
+    private known: PendingFile[] = [],
   ) {}
 
   private async encoded<T extends Block | Bundle>(value: T, rate: number): Promise<T> {
@@ -333,6 +335,9 @@ export class RemoteDestination implements TransferDestination {
   }
 
   async pending(after: number, signal: AbortSignal): Promise<PendingFile[]> {
+    const { known } = this;
+    this.known = [];
+    if (after < 0 && known.length > 0) return known;
     const { header } = await this.link.call("pending", { after }, signal);
     const files = Array.isArray(header.files) ? header.files : [];
     return files.map((entry: Record<string, unknown>) => ({

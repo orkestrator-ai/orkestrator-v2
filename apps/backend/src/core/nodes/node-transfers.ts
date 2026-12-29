@@ -24,6 +24,7 @@ import {
   type EndFile,
   type EndsApi,
   type EndStatus,
+  type ListPage,
   type OpenEndInput,
   type PeerEnd,
   type StartTransfer,
@@ -412,17 +413,17 @@ export function remoteEnds(commands: () => TransferEndsApi): EndsApi {
       return {
         publicKey,
         sealed: sealed === true,
-        ...(first ? { page: { files: [...first.files], done: first.done } } : {}),
+        ...(first ? { page: first as unknown as ListPage } : {}),
       };
     },
     async page(transferId, after) {
       const { page } = await ask((api) => api.list({ transferId, after }));
       if (!page) throw incomplete();
-      return { files: [...page.files], done: page.done };
+      return page as unknown as ListPage;
     },
     async add(transferId, files, last) {
-      const { progress } = await ask((api) => api.add({ transferId, files, last }));
-      return progress ? { progress: progress as EndStatus["progress"] } : {};
+      const answer = await ask((api) => api.add({ transferId, files, last }));
+      return answer as Awaited<ReturnType<EndsApi["add"]>>;
     },
     async pass(transferId, role, peerKey) {
       const { pass, session, publicKey } = await ask((api) =>
@@ -494,10 +495,20 @@ function hashesOf(value: unknown): Record<string, string> {
 
 function peerOf(value: unknown): PeerEnd | null {
   if (value === null || value === undefined) return null;
-  const { url, installationId, publicKey, pass, session } = value as Args;
+  const { url, installationId, publicKey, pass, session, pending } = value as Args;
   const fields = [url, installationId, publicKey, pass, session];
   if (!fields.every((field) => typeof field === "string" && field.length <= 2048))
     throw invalid("the other end");
   // `proven` is this machine's own knowledge, never something it is told.
-  return { url, installationId, publicKey, pass, session } as PeerEnd;
+  return {
+    ...({ url, installationId, publicKey, pass, session } as PeerEnd),
+    ...(Array.isArray(pending)
+      ? {
+          pending: pending.map((file: Args) => ({
+            file: numberOf(file.file),
+            size: numberOf(file.size),
+          })),
+        }
+      : {}),
+  };
 }

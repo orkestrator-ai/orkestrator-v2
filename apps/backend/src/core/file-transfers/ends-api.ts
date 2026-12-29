@@ -3,14 +3,16 @@ import type { EndRole, JournalTotals } from "./journal.js";
 import type { IssuedPass } from "./passes.js";
 import type { RouteTarget } from "./remote-ends.js";
 import type { SourcePage } from "./source-end.js";
-import type {
-  EndFile,
-  EndResult,
-  EndStatus,
-  Omissions,
-  OpenEndInput,
-  PeerEnd,
-  TransferEnds,
+import type { PendingFile } from "./ends.js";
+import {
+  NAMED_RESULTS,
+  type EndFile,
+  type EndResult,
+  type EndStatus,
+  type Omissions,
+  type OpenEndInput,
+  type PeerEnd,
+  type TransferEnds,
 } from "./transfer-ends.js";
 
 /**
@@ -23,14 +25,17 @@ export interface EndsApi {
   open(
     input: OpenEndInput,
     page: boolean,
-  ): Promise<{ publicKey: string; sealed: boolean; page?: SourcePage }>;
-  page(transferId: string, after: number): Promise<SourcePage>;
-  /** `last` seals the list: the destination then checks it and its free space. */
+  ): Promise<{ publicKey: string; sealed: boolean; page?: ListPage }>;
+  page(transferId: string, after: number): Promise<ListPage>;
+  /**
+   * `last` seals the list: the destination then checks it and its free space,
+   * and answers with the first files it needs.
+   */
   add(
     transferId: string,
     files: readonly EndFile[],
     last: boolean,
-  ): Promise<{ progress?: EndStatus["progress"] }>;
+  ): Promise<{ progress?: EndStatus["progress"]; pending?: PendingFile[] }>;
   pass(transferId: string, role: EndRole, peerKey: string): Promise<IssuedPass>;
   probe(
     transferId: string,
@@ -47,6 +52,11 @@ export interface EndsApi {
   close(transferId: string, role: EndRole, parked: boolean): Promise<FinishedEnd>;
 }
 
+/** The last page says what the list left out. */
+export interface ListPage extends SourcePage {
+  omissions?: Omissions;
+}
+
 export type ProbeAnswer =
   { url: string } | { failure: { kind: string; code: string; message: string } };
 
@@ -57,23 +67,28 @@ export interface FinishedEnd {
   omissions?: Omissions;
 }
 
-/** Files one answer names; a larger transfer is only counted. */
-const NAMED_RESULTS = 1_000;
 const FIRST_PAGE_MS = 1_000;
 
 export function localEndsApi(ends: TransferEnds): EndsApi {
+  const pageOf = async (transferId: string, after: number, waitMs?: number): Promise<ListPage> => {
+    const page = await ends.files(transferId, after, waitMs);
+    return page.done ? { ...page, omissions: ends.omissions(transferId) } : page;
+  };
   return {
     async open(input, page) {
       const opened = await ends.open(input);
       if (!page || input.role !== "source") return opened;
-      return { ...opened, page: await ends.files(input.transferId, -1, FIRST_PAGE_MS) };
+      return { ...opened, page: await pageOf(input.transferId, -1, FIRST_PAGE_MS) };
     },
-    page: (transferId, after) => ends.files(transferId, after),
+    page: (transferId, after) => pageOf(transferId, after),
     async add(transferId, files, last) {
       ends.addFiles(transferId, files);
       if (!last) return {};
       await ends.seal(transferId);
-      return { progress: (await ends.status(transferId, "destination")).progress };
+      return {
+        progress: (await ends.status(transferId, "destination")).progress,
+        pending: await ends.pending(transferId),
+      };
     },
     pass: async (transferId, role, peerKey) => ends.issuePass(transferId, role, peerKey),
     async probe(transferId, target, urls) {

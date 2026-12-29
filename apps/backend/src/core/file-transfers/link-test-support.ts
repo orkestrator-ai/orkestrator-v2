@@ -12,6 +12,8 @@ export interface SimulatedLink {
   /** Drops every connection and refuses new ones until `restore`. */
   cut(): void;
   restore(): void;
+  /** Bits per second (0 for no limit) and round trip, from now on. */
+  change(bandwidth: number, roundTripMs: number): void;
   close(): Promise<void>;
 }
 
@@ -21,14 +23,20 @@ export async function simulateLink(options: {
   bandwidth?: number;
   roundTripMs?: number;
 }): Promise<SimulatedLink> {
-  const rate = (options.bandwidth ?? 0) / 8000; // bytes per millisecond
-  const delay = (options.roundTripMs ?? 0) / 2;
+  let rate = 0; // bytes per millisecond
+  let delay = 0;
+  // A sender may have about one round trip of data under way, and a queue.
+  let windowBytes = 0;
+  const change = (bandwidth: number, roundTripMs: number) => {
+    rate = bandwidth / 8000;
+    delay = roundTripMs / 2;
+    windowBytes = Math.max(256 * 1024, rate * delay * 4 + 256 * 1024);
+  };
+  change(options.bandwidth ?? 0, options.roundTripMs ?? 0);
   const sockets = new Set<Socket>();
   let bytes = 0;
   let down = false;
 
-  // A sender may have about one round trip of data under way, and a queue.
-  const windowBytes = Math.max(256 * 1024, rate * delay * 4 + 256 * 1024);
   const direction = () => {
     let freeAt = 0;
     return (from: Socket, to: Socket) => {
@@ -93,6 +101,7 @@ export async function simulateLink(options: {
     restore() {
       down = false;
     },
+    change,
     async close() {
       drop();
       await new Promise((resolve) => server.close(resolve));

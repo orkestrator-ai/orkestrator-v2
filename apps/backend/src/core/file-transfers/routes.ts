@@ -3,6 +3,7 @@ import type { NodeTransferRoute } from "@orkestrator/protocol/node-transfers";
 import type { EndsApi, ProbeAnswer } from "./ends-api.js";
 import { asTransferError, transient, type TransferError } from "./errors.js";
 import type { EndRole } from "./journal.js";
+import type { PendingFile } from "./ends.js";
 import type { EndStatus, PeerEnd, TransferEnds } from "./transfer-ends.js";
 import type { TransferPlace, TransferRecord } from "./transfer-manager.js";
 
@@ -42,6 +43,12 @@ interface Reach {
   url: string | null;
   failure?: { kind: string; message: string };
   until: number;
+}
+
+/** A route with everything the active machine needs to use it. */
+export interface PreparedRun {
+  chosen: ChosenRoute;
+  peers: { source: PeerEnd | null; destination: PeerEnd | null };
 }
 
 type Keys = { source: string; destination: string };
@@ -92,7 +99,11 @@ export class TransferRoutes {
     }
   }
 
-  async choose(record: TransferRecord, keys: Keys, signal: AbortSignal): Promise<ChosenRoute> {
+  private async choose(
+    record: TransferRecord,
+    keys: Keys,
+    signal: AbortSignal,
+  ): Promise<ChosenRoute> {
     const { from, to } = record;
     const { selfId } = this.machines;
     if (from.nodeId === to.nodeId)
@@ -141,7 +152,15 @@ export class TransferRoutes {
     });
     for (const way of [pull, push]) {
       const known = this.known(way.prober, way.target);
-      if (known?.url) return chosen(way, known.url);
+      if (!known?.url) continue;
+      // Asked all the same: the machine then has its connection, and the other's
+      // proof of identity, by the time it is told to start.
+      const { ends } = this.machines;
+      const target = { installationId: way.target, publicKey: way.key };
+      void Promise.resolve()
+        .then(() => ends(way.prober).probe(transferId, target, [known.url!]))
+        .catch(() => undefined);
+      return chosen(way, known.url);
     }
     const untried = [pull, push].filter((way) => !this.known(way.prober, way.target));
     const tries = untried.map(async (way) => {
@@ -225,16 +244,28 @@ export class TransferRoutes {
     await this.here.close(transferId, "relay", false);
   }
 
-  /** Gives the active machine its passes and starts it. */
-  async run(
+  /**
+   * Chooses the route and gets the active machine its passes. Needs only the
+   * keys of both ends, so it can go on while the list is still being sent.
+   */
+  async prepare(record: TransferRecord, keys: Keys, signal: AbortSignal): Promise<PreparedRun> {
+    const chosen = await this.choose(record, keys, signal);
+    return { chosen, peers: await this.peers(record, keys, chosen) };
+  }
+
+  /** Lets a machine that sends know what the other needs without asking it. */
+  withPending({ chosen, peers }: PreparedRun, pending: PendingFile[]): PreparedRun {
+    const destination = peers.destination && { ...peers.destination, pending };
+    return { chosen, peers: { ...peers, destination } };
+  }
+
+  private async peers(
     record: TransferRecord,
     keys: Keys,
     { active, route, url }: ChosenRoute,
-    waitMs: number,
-  ): Promise<EndStatus> {
+  ): Promise<PreparedRun["peers"]> {
     const { machines } = this;
     const { transferId, from, to } = record;
-    const self = machines.ends(machines.selfId);
     this.links.set(transferId, this.linksOf(record));
     const peer = async (
       role: EndRole,
@@ -254,29 +285,31 @@ export class TransferRoutes {
         proven: url === undefined,
       };
     };
-    if (route.kind === "local")
-      return machines
-        .ends(active.nodeId)
-        .run(transferId, active.role, { source: null, destination: null }, waitMs);
+    if (route.kind === "local") return { source: null, destination: null };
     if (active.role === "relay") {
       const key = this.here.relayKey(transferId);
       const [source, destination] = await Promise.all([
         peer("source", from.nodeId, machines.linkUrl(from.nodeId), key),
         peer("destination", to.nodeId, machines.linkUrl(to.nodeId), key),
       ]);
-      return self.run(transferId, "relay", { source, destination }, waitMs);
+      return { source, destination };
     }
     if (active.role === "destination") {
       const address = url ?? machines.linkUrl(from.nodeId);
       const source = await peer("source", from.nodeId, address, keys.destination);
-      return machines
-        .ends(active.nodeId)
-        .run(transferId, active.role, { source, destination: null }, waitMs);
+      return { source, destination: null };
     }
     const address = url ?? machines.linkUrl(to.nodeId);
     const destination = await peer("destination", to.nodeId, address, keys.source);
-    return machines
-      .ends(active.nodeId)
-      .run(transferId, active.role, { source: null, destination }, waitMs);
+    return { source: null, destination };
+  }
+
+  /** Starts the active machine. */
+  run(
+    { transferId }: TransferRecord,
+    { chosen: { active }, peers }: PreparedRun,
+    waitMs: number,
+  ): Promise<EndStatus> {
+    return this.machines.ends(active.nodeId).run(transferId, active.role, peers, waitMs);
   }
 }

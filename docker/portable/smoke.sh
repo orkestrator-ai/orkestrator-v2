@@ -11,7 +11,8 @@ test "$(id -un)" = bun
 test "$(bun --version)" = "$(jq -er .version /opt/seed/bun-pins.json)"
 test -w "$HOME"
 mountpoint -q "$HOME"
-for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait python3 playwright; do
+for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait python3 playwright \
+  gcc g++ cc c++ ld make pkg-config; do
   command -v "$tool" >/dev/null || { echo "The image is missing $tool" >&2; exit 1; }
 done
 zip -v >/dev/null
@@ -53,6 +54,39 @@ TOML
   zsh -ic 'test -z "$WORKER_MISE_SMOKE"' </dev/null
 )
 echo 'Local setup, scoped mise trust, shell tools, locale and Chromium verified'
+# Compile, link and run as bun with only what the image contains.
+(
+  cd "$(mktemp -d "$HOME/native.XXXXXX")"
+  cat >hello.c <<'C'
+#include <stdio.h>
+int main(void) { puts("C works"); return 0; }
+C
+  cat >hello.cpp <<'CPP'
+#include <iostream>
+#include <string>
+int main() { std::cout << std::string("C++ works") << std::endl; }
+CPP
+  cat >tls.c <<'C'
+#include <stdio.h>
+#include <openssl/ssl.h>
+int main(void) {
+  SSL_CTX *context = SSL_CTX_new(TLS_method());
+  if (!context) return 1;
+  SSL_CTX_free(context);
+  puts(OpenSSL_version(OPENSSL_VERSION));
+  return 0;
+}
+C
+  cc hello.c -o hello-c
+  test "$(./hello-c)" = 'C works'
+  c++ hello.cpp -o hello-cpp
+  test "$(./hello-cpp)" = 'C++ works'
+  pkg-config --exists openssl || { echo 'The image is missing libssl-dev' >&2; exit 1; }
+  read -ra openssl <<<"$(pkg-config --cflags --libs openssl)"
+  cc tls.c -o tls "${openssl[@]}"
+  ./tls
+)
+echo 'C, C++ and OpenSSL programs compiled, linked and ran offline'
 test ! -u /usr/bin/newuidmap
 test ! -u /usr/bin/newgidmap
 test "$(getcap /usr/bin/newuidmap)" = "/usr/bin/newuidmap cap_setuid=ep"

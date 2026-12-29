@@ -96,7 +96,7 @@ export function registerShowImagesTool(
     path: describe(
       str({ min: 1, max: 4096 }),
       options.home
-        ? "In that project or environment, or under ~ here."
+        ? "In that environment or project checkout, or under ~ here."
         : "In that environment, else in the checkout, or under ~ here.",
     ),
     environmentId: Schema.optionalKey(str({ min: 1, max: 200 })),
@@ -104,10 +104,7 @@ export function registerShowImagesTool(
     ...(options.home
       ? {
           project: Schema.optionalKey(
-            describe(
-              str({ min: 1, max: 4096 }),
-              "Key from list_visible_projects, for a file in its checkout.",
-            ),
+            describe(str({ min: 1, max: 4096 }), "Key from list_visible_projects."),
           ),
         }
       : {}),

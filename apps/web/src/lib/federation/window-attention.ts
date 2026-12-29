@@ -24,8 +24,11 @@
  * lifecycle manager that closes a scope's streams (plan item 4002) should set
  * the tier first and may await {@link attentionHandoff}.
  *
- * Missed attention is never replayed: a resync reads nothing, because a late
- * sound is not state. The dedupe set lives as long as the service, so a node
+ * Missed attention is not replayed, because a late sound is not state. The one
+ * exception is silent: what a node's own update or restart cut off, which the
+ * node keeps until a window asks (`takeNotice`). A node is asked whenever a
+ * source for it becomes live, since that is when it may have started again.
+ * The dedupe set lives as long as the service, so a node
  * that comes back to a source does not alert again for what it already did.
  *
  * Effect is not used: this is a reconcile loop over existing signals and two
@@ -40,6 +43,7 @@ import {
   type EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
 
 import { BoundedKeySet } from "@/lib/bounded-hydration";
 import { subscribeNodeEvents } from "@/lib/federation/node-events";
@@ -69,6 +73,8 @@ export interface WindowAttentionOptions {
     event: EnvironmentAttentionEvent,
     source: AttentionSource,
   ) => void;
+  /** Asks a node for the interruption notice it may keep (`lib/interruption-notice.ts`). */
+  readonly takeNotice?: (nodeId: BackendId) => Promise<unknown>;
   readonly handoverTimeoutMs?: number;
   /** Arms the bounded handover wait; returns its cancel. Defaults to `setTimeout`. */
   readonly schedule?: (run: () => void, ms: number) => () => void;
@@ -300,6 +306,14 @@ class WindowAttentionImpl implements WindowAttention {
     this.options.onAttention(nodeId as BackendId, payload, source);
   }
 
+  /** The answer is delivered even if its feed ended since: the node has given it away. */
+  private takeNotice(nodeId: string, source: AttentionSource): void {
+    void this.options.takeNotice?.(nodeId as BackendId).then(
+      (notice) => this.deliver(nodeId, notice, source),
+      () => undefined,
+    );
+  }
+
   private ready(nodeId: string, feed: Feed): void {
     if (feed.ready) return;
     feed.ready = true;
@@ -320,10 +334,12 @@ class WindowAttentionImpl implements WindowAttention {
       };
       const release = subscribeNodeEvents(nodeId as BackendId, {
         events: [ENVIRONMENT_ATTENTION_EVENT],
-        // The first one says the lease is in place; later ones read nothing,
-        // because missed attention stays missed.
+        // The first one says the lease is in place. Missed attention stays
+        // missed, apart from the notice a node that started again keeps.
         onResync: () => {
-          if (!stopped) this.ready(nodeId, feed);
+          if (stopped) return;
+          this.ready(nodeId, feed);
+          this.takeNotice(nodeId, "relay");
         },
         onEvent: (event, payload) => {
           if (!stopped && event === ENVIRONMENT_ATTENTION_EVENT)
@@ -338,6 +354,9 @@ class WindowAttentionImpl implements WindowAttention {
     const unlisten = scope.client.listen(environmentAttentionEvent, (payload) => {
       if (!stopped) this.deliver(nodeId, payload, "scope");
     });
+    const unlistenConnected = scope.client.listenRaw(NATIVE_EVENT_STREAM_CONNECTED_EVENT, () => {
+      if (!stopped) this.takeNotice(nodeId, "scope");
+    });
     const feed: Feed = {
       source,
       ready: false,
@@ -345,12 +364,15 @@ class WindowAttentionImpl implements WindowAttention {
       stop: () => {
         stopped = true;
         unlisten();
+        unlistenConnected();
       },
     };
     void scope.client
       .eventStreamReady(ENVIRONMENT_ATTENTION_EVENT)
       .then(() => {
-        if (!stopped) this.ready(nodeId, feed);
+        if (stopped) return;
+        this.ready(nodeId, feed);
+        this.takeNotice(nodeId, "scope");
       })
       // Not live: the bounded handover wait still retires the old source.
       .catch(() => undefined);

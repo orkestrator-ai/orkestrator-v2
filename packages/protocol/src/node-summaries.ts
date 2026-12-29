@@ -159,8 +159,10 @@ export interface NodeEnvironmentSummary {
   /** Unread finished work that no tab owns. */
   environmentFinished?: true;
   /**
-   * When an environment-wide agent failure (one no tab owns) was recorded, so
-   * a later failure is a new alert rather than the dismissed one.
+   * When the newest agent failure no tab owns was recorded, so a later failure
+   * is a new alert rather than the dismissed one. It is the environment's own
+   * (a build, a review) or a session's without a tab, such as the one that
+   * fixes a review's findings.
    */
   environmentFailureAt?: string;
   /**
@@ -168,10 +170,7 @@ export interface NodeEnvironmentSummary {
    * absent for any other failure and from nodes that predate it.
    */
   environmentFailureSource?: "build-pipeline";
-  /**
-   * Why, as in `alertTabs`. Without `environmentFailureAt` it is that of the
-   * newest failed session no tab owns, such as the one that fixes a review.
-   */
+  /** Why the failure of `environmentFailureAt` happened, as in `alertTabs`. */
   environmentFailureReason?: FailureReason;
   /**
    * Claude tmux tabs waiting on the user and when each prompt appeared, kept
@@ -665,8 +664,10 @@ const alertTab = ({ reason, ...tab }: UnreadTab): AlertTab[] =>
     ? [{ ...tab, reason }]
     : [];
 
-/** The reason of the newest failed session that is not a tab's: `unreadTabsFor` leaves it out. */
-function tablessFailureReason(raw: Record<string, unknown>): FailureReason | undefined {
+/** The newest failed session that is not a tab's, which `unreadTabsFor` leaves out. */
+function tablessSessionFailure(
+  raw: Record<string, unknown>,
+): Pick<UnreadFailure, "at" | "reason"> | undefined {
   if (!Array.isArray(raw.unreadSessionEntries)) return undefined;
   const [newest] = newestFailuresFirst(
     raw.unreadSessionEntries.slice(-32).flatMap((entry) => {
@@ -674,13 +675,19 @@ function tablessFailureReason(raw: Record<string, unknown>): FailureReason | und
       return typeof key === "string" &&
         !key.startsWith(`env-${raw.id}:`) &&
         entry.reason === "agent_failed"
-        ? [{ at: summaryTimestamp(entry.activityAt), reason: entry.failureReason as unknown }]
+        ? [{ at: summaryTimestamp(entry.activityAt), reason: failureReason(entry.failureReason) }]
         : [];
     }),
   );
-  return failureReason(newest?.reason);
+  return newest;
 }
 
+/**
+ * The one failure without a tab a summary carries: the environment's own or a
+ * session's no tab owns, whichever is newer. Its time, source and reason are
+ * always the same failure's, so it sorts among the failed tabs by when it
+ * happened and never shows one failure's cause beside another's time.
+ */
 function environmentFailure(
   raw: Record<string, unknown>,
 ): Pick<
@@ -689,18 +696,19 @@ function environmentFailure(
 > {
   // Kept beside an environment-wide question or wait, which does not settle it.
   if (raw.hasUnreadWork !== true) return {};
-  const at = raw.unreadEnvironmentReason
+  const ownAt = raw.unreadEnvironmentReason
     ? summaryTimestamp(raw.unreadEnvironmentFailureAt)
     : undefined;
-  if (!at) {
-    const reason = tablessFailureReason(raw);
-    return reason ? { environmentFailureReason: reason } : {};
-  }
-  const reason = failureReason(raw.unreadEnvironmentFailureReason);
+  const session = tablessSessionFailure(raw);
+  const own = ownAt
+    ? { at: ownAt, reason: failureReason(raw.unreadEnvironmentFailureReason) }
+    : undefined;
+  const failure = own && session ? newestFailuresFirst([own, session])[0]! : (own ?? session);
+  if (!failure) return {};
   return {
-    environmentFailureAt: at,
-    ...(reason ? { environmentFailureReason: reason } : {}),
-    ...(raw.unreadEnvironmentFailureSource === "build-pipeline"
+    ...(failure.at ? { environmentFailureAt: failure.at } : {}),
+    ...(failure.reason ? { environmentFailureReason: failure.reason } : {}),
+    ...(failure === own && raw.unreadEnvironmentFailureSource === "build-pipeline"
       ? { environmentFailureSource: "build-pipeline" as const }
       : {}),
   };

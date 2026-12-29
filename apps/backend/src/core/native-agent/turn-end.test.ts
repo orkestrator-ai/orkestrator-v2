@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { claudeConnection, codexConnection, httpProvider } from "../agent-provider-test-support.js";
 import { TURN_STOPPED_BY_USER_MESSAGE } from "../agent-provider-contract.js";
 import {
@@ -48,6 +48,34 @@ describe("the cause of a turn its bridge calls failed", () => {
     );
     expect(await readTurnFailure(provider, "provider-1")).toEqual({});
   });
+
+  test("a read that never answers holds the mark back three seconds at most", async () => {
+    let expire: (() => void) | undefined;
+    const setTimer = spyOn(globalThis, "setTimeout").mockImplementation(((
+      callback: () => void,
+      delay: number,
+    ) => {
+      expect(delay).toBe(3_000);
+      expire = callback;
+      return 0;
+    }) as unknown as typeof setTimeout);
+    try {
+      let settled = false;
+      const read = readTurnFailure(
+        {
+          status: () => new Promise(() => {}),
+          observeSession: () => new Promise(() => {}),
+        },
+        "provider-1",
+      ).finally(() => (settled = true));
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+      expect(settled).toBe(false);
+      expire!();
+      expect(await read).toEqual({});
+    } finally {
+      setTimer.mockRestore();
+    }
+  });
 });
 
 test("a finished request's error is its end", () => {
@@ -57,10 +85,12 @@ test("a finished request's error is its end", () => {
 });
 
 test("a planned stop explains only what stopping causes", () => {
-  const stop = { reason: "interrupted-restart", until: 1_000 } as const;
+  const stop = { reason: "interrupted-restart", at: 0, until: 1_000 } as const;
   expect(turnFailureReason(TURN_LOST, stop)).toBe("interrupted-restart");
-  expect(turnFailureReason({}, stop)).toBe("interrupted-restart");
-  expect(turnFailureReason({ cause: "usage-limit" }, stop)).toBe("usage-limit");
+  for (const cause of ["usage-limit", "network-problem", "provider-unavailable"] as const)
+    expect(turnFailureReason({ cause }, stop)).toBe(cause);
+  // An error nothing names is still the turn's own.
+  expect(turnFailureReason({}, stop)).toBeUndefined();
   expect(turnFailureReason(TURN_LOST, undefined)).toBe("connection-lost");
   expect(turnFailureReason({}, undefined)).toBeUndefined();
   expect(plannedStopCovers(stop, new Date(1_000).toISOString())).toBe(true);

@@ -3,7 +3,9 @@ import { useEffect, useRef } from "react";
 import type { EnvironmentAttentionEvent } from "@orkestrator/protocol/environment-attention";
 import type { BackendId } from "@orkestrator/protocol/federation";
 
+import { commandBackendClient, machineBackendClient } from "@/lib/backend/client";
 import { startWindowAttention, type AttentionSource } from "@/lib/federation/window-attention";
+import { takeInterruptionNotice } from "@/lib/interruption-notice";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { portalStore } from "@/lib/portal/portal-store";
 
@@ -14,8 +16,9 @@ import { portalStore } from "@/lib/portal/portal-store";
  * other node through the command node's relay (`subscribeNodeEvents`).
  *
  * Each `(nodeId, attentionId)` reaches `onAttention` once, across sources and
- * resubscriptions. A resync reads nothing: attention missed while the link was
- * down is not replayed, because a late sound is not state.
+ * resubscriptions. Attention missed while the link was down is not replayed,
+ * because a late sound is not state, apart from the notice a node keeps about
+ * agents its own update or restart cut off.
  */
 export function useRemoteNodeAttention(
   onAttention: (nodeId: string, event: EnvironmentAttentionEvent, source: AttentionSource) => void,
@@ -30,6 +33,8 @@ export function useRemoteNodeAttention(
     const service = startWindowAttention({
       windowScope,
       onAttention: (nodeId, event, source) => handler.current(nodeId, event, source),
+      takeNotice: (nodeId) =>
+        takeInterruptionNotice(machineBackendClient(commandBackendClient, nodeId)),
     });
     return () => service.stop();
   }, [windowScope]);

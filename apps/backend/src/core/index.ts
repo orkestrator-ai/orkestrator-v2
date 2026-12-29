@@ -291,6 +291,7 @@ import {
 } from "./control-mcp/index.js";
 import { isDefaultDataDir } from "../data-dir.js";
 import { installStorageEventFanout } from "./backend-event-fanout.js";
+import { InterruptionNotice } from "./interruption-notice.js";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import { FRONTEND_AGENT_ACTIVITY_LEASE_MS } from "@orkestrator/protocol/agent-activity";
 import { BuildPipelineService } from "./build-pipeline/service.js";
@@ -980,8 +981,11 @@ export class OrkestratorBackend {
     installStorageEventFanout(storage, emit, (change) =>
       this.nodePortal?.readModel.noteLocalEvent(RESOURCE_CHANGED_EVENT, change),
     );
+    const interruptionNotice = new InterruptionNotice((id) => storage.getEnvironment(id));
+    storage.addEnvironmentAttentionListener((event) => interruptionNotice.hold(event));
     const context = {
       storage,
+      interruptionNotice,
       design,
       previews,
       toolchainBinDir: options.toolchainBinDir,

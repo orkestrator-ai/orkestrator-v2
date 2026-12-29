@@ -69,20 +69,17 @@ export async function readTurnFailure(
   }
 }
 
-/** Causes a planned stop itself produces; any other is the turn's own failure. */
-const CUT_SHORT_CAUSES: ReadonlySet<FailureCause | undefined> = new Set([
-  undefined,
-  "connection-lost",
-  "network-problem",
-  "provider-unavailable",
-]);
-
-/** The reason a failed turn is recorded with. `stop` is the planned stop that cut it off, if one did. */
+/**
+ * The reason a failed turn is recorded with. `stop` is the planned stop that
+ * was running down as it ended, if one was. A stop takes the agent down, so a
+ * lost agent is all it explains. A provider's refusal, a network failure and
+ * an error nothing names are the turn's own, and keep their cause or none.
+ */
 export function turnFailureReason(
   failure: TurnFailure,
   stop: PlannedStopExplanation | undefined,
 ): FailureReason | undefined {
-  return stop && CUT_SHORT_CAUSES.has(failure.cause) ? stop.reason : failure.cause;
+  return stop && failure.cause === "connection-lost" ? stop.reason : failure.cause;
 }
 
 /**

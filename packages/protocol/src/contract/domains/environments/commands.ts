@@ -26,6 +26,7 @@ import { ENVIRONMENT_INTERACTION_MODES } from "../../../environment-interaction.
 import { mutableArray } from "../../model-schema.js";
 import { defineCommand } from "../../command.js";
 import { environmentsDomain } from "./domain.js";
+import { EnvironmentAttentionSchema } from "./events.js";
 import {
   ClientEnvironmentSchema,
   ContainerLifecycleSnapshotSchema,
@@ -1221,6 +1222,22 @@ export const reconcileOrphanedTabResourcesCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * The `environment-attention` event saying that an update or restart cut agents
+ * off, or null. Answered once per backend start, to the first caller that asks:
+ * call it only from a window that can show the notification.
+ */
+export const takeInterruptionNoticeCommand = defineCommand({
+  domain: environmentsDomain,
+  name: "take_interruption_notice",
+  since: 2,
+  access: "workspace",
+  read: false,
+  args: Schema.Struct({}),
+  result: Schema.NullOr(EnvironmentAttentionSchema),
+  critical: [],
+});
+
 /** Every `environments` command, in registration order. */
 export const ENVIRONMENTS_COMMANDS = [
   getLogDirectoryCommand,
@@ -1288,4 +1305,5 @@ export const ENVIRONMENTS_COMMANDS = [
   teardownTabCommand,
   reconcileTabTeardownsCommand,
   reconcileOrphanedTabResourcesCommand,
+  takeInterruptionNoticeCommand,
 ] as const;

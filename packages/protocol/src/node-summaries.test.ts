@@ -11,7 +11,7 @@ import {
   toNodeEnvironmentSummary,
   recordUnreadFailures,
 } from "./node-summaries.js";
-import { unreadFailures } from "./attention-list.js";
+import { newestFailuresFirst, unreadFailures } from "./attention-list.js";
 import { classifyRouteFailure } from "./node/node-link/routes.js";
 import { EnvironmentUnreadReasonSchema } from "./contract/domains/environments/models.js";
 
@@ -588,27 +588,76 @@ test("a failure's reason travels as a known code only, for a tab and for the env
   expect(recordUnreadFailures(text)).toHaveLength(2);
 });
 
-test("a failed session no tab owns gives its reason to a failure without a tab", () => {
-  const raw = (...reasons: unknown[]) => ({
+test("the one failure without a tab is the newest: the environment's own or a session's", () => {
+  const time = (hour: number) => `2026-12-01T${String(hour).padStart(2, "0")}:00:00.000Z`;
+  const session = (hour: number, failureReason?: unknown, sessionKey?: string) => ({
+    sessionKey: sessionKey ?? `multi-review:review-${hour}:interactive`,
+    reason: "agent_failed",
+    activityAt: time(hour),
+    failureReason,
+  });
+  const raw = (sessions: unknown[], own: Record<string, unknown> = {}) => ({
     id: "env-1",
     projectId: "p",
     hasUnreadWork: true,
     unreadReason: "agent_failed",
-    unreadSessionEntries: reasons.map((failureReason, index) => ({
-      sessionKey: `multi-review:review-${index}:interactive`,
-      reason: "agent_failed",
-      activityAt: `2026-12-01T1${index}:00:00.000Z`,
-      failureReason,
-    })),
+    unreadSessionEntries: sessions,
+    ...own,
   });
-  expect(recordUnreadFailures(raw("usage-limit", "interrupted-update"))).toEqual([
-    { reason: "interrupted-update" },
+  const build = {
+    unreadEnvironmentReason: "agent_failed",
+    unreadEnvironmentFailureAt: time(12),
+    unreadEnvironmentFailureSource: "build-pipeline",
+    unreadEnvironmentFailureReason: "step-verify",
+  };
+  const told = (record: Record<string, unknown>) => {
+    const failures = recordUnreadFailures(record);
+    // Another machine's row reads the summary, this machine's own the record.
+    expect(unreadFailures(toNodeEnvironmentSummary("node" as BackendId, record)!)).toEqual(
+      failures,
+    );
+    return newestFailuresFirst(failures);
+  };
+
+  expect(told(raw([session(10, "usage-limit"), session(11, "interrupted-update")]))).toEqual([
+    { at: time(11), reason: "interrupted-update" },
   ]);
   // An older cause is not the newest failure's.
-  expect(recordUnreadFailures(raw("usage-limit", undefined))).toEqual([{}]);
-  expect(
-    toNodeEnvironmentSummary("node" as BackendId, raw("network-problem"))?.environmentFailureReason,
-  ).toBe("network-problem");
+  expect(told(raw([session(10, "usage-limit"), session(11)]))).toEqual([{ at: time(11) }]);
+
+  // Newer than a failed tab, it is told first; older, second.
+  const tab = session(11, "usage-limit", "env-env-1:tab");
+  expect(told(raw([tab, session(12, "interrupted-update")]))).toEqual([
+    { at: time(12), reason: "interrupted-update" },
+    { tabId: "tab", at: time(11), reason: "usage-limit" },
+  ]);
+  expect(told(raw([tab, session(10, "interrupted-update")]))[0]).toMatchObject({ tabId: "tab" });
+
+  // Newer than a build's failure, it stands in its place, and nothing of the build's sticks.
+  expect(told(raw([session(13, "interrupted-update")], build))).toEqual([
+    { at: time(13), reason: "interrupted-update" },
+  ]);
+  expect(told(raw([session(13)], build))).toEqual([{ at: time(13) }]);
+  expect(told(raw([session(11, "interrupted-update")], build))).toEqual([
+    { at: time(12), source: "build-pipeline", reason: "step-verify" },
+  ]);
+});
+
+test("a failed session without a tab or a readable time still gives its reason", () => {
+  const raw = {
+    id: "env-1",
+    projectId: "p",
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    unreadSessionEntries: [
+      {
+        sessionKey: "multi-review:review-1:interactive",
+        reason: "agent_failed",
+        failureReason: "network-problem",
+      },
+    ],
+  };
+  expect(recordUnreadFailures(raw)).toEqual([{ reason: "network-problem" }]);
 });
 
 test("requests left with the user and an environment-wide finish time are projected and validated", () => {

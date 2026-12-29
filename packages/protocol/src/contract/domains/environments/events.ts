@@ -13,20 +13,23 @@ import {
 import { defineEvent } from "../../event.js";
 import { environmentsDomain } from "./domain.js";
 
+/** What `environment-attention` carries, and `take_interruption_notice` answers. */
+export const EnvironmentAttentionSchema = Schema.Struct({
+  attentionId: Schema.String,
+  environmentId: Schema.String,
+  projectId: Schema.String,
+  reason: Schema.Literals(ENVIRONMENT_ATTENTION_REASONS),
+  occurredAt: Schema.String,
+  credentialRequest: Schema.optional(Schema.Boolean),
+  tabId: Schema.optional(Schema.String),
+  failureReason: Schema.optional(Schema.String),
+});
+
 /** An unread badge lit on its own, an agent failed, or a credential request needs approval. */
 export const environmentAttentionEvent = defineEvent({
   domain: environmentsDomain,
   name: ENVIRONMENT_ATTENTION_EVENT,
-  payload: Schema.Struct({
-    attentionId: Schema.String,
-    environmentId: Schema.String,
-    projectId: Schema.String,
-    reason: Schema.Literals(ENVIRONMENT_ATTENTION_REASONS),
-    occurredAt: Schema.String,
-    credentialRequest: Schema.optional(Schema.Boolean),
-    tabId: Schema.optional(Schema.String),
-    failureReason: Schema.optional(Schema.String),
-  }),
+  payload: EnvironmentAttentionSchema,
 });
 
 /** A setup session started for an environment. */

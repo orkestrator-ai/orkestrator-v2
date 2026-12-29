@@ -399,7 +399,9 @@ export class NativeAgentLaunchActivityReconciler {
    * The planned stop that cut off this session's turn, if one did. Only a turn
    * the previous backend left running and this one never saw, last seen before
    * that stop, on this machine: a container's agent outlives the backend, so
-   * losing one is a failure of its own.
+   * losing one is a failure of its own. A turn still counts once this start
+   * recorded its failed end: the prompt queue reads the last turn's outcome
+   * before it sends, and may get there before the first sweep.
    */
   private plannedStopThatCut(
     session: PersistedNativeAgentSession,
@@ -411,8 +413,8 @@ export class NativeAgentLaunchActivityReconciler {
     return unwatchedWorking &&
       environment.environmentType === "local" &&
       !this.observedSessionActivity.has(session.key) &&
-      hasUnsettledTurn(session) &&
-      plannedStopCovers(stop, source?.observedAt ?? source?.updatedAt)
+      plannedStopCovers(stop, source?.observedAt ?? source?.updatedAt) &&
+      (hasUnsettledTurn(session) || turnFailedSince(session, stop.at))
       ? stop
       : undefined;
   }
@@ -1138,6 +1140,12 @@ export class NativeAgentLaunchActivityReconciler {
                 return;
               }
               if (activity === "missing") {
+                // A stopping backend's sessions go with their bridge. Dropping
+                // the row here would leave the next start no turn to explain.
+                if (this.host.isStopped()) {
+                  fenceSession(session);
+                  return;
+                }
                 // Provider adapters may return `missing` only from an
                 // authoritative existence read. Incremental activity/status
                 // snapshots must surface uncertainty as provider unavailability.
@@ -1148,8 +1156,7 @@ export class NativeAgentLaunchActivityReconciler {
                   unwatchedWorking &&
                   !this.observedSessionActivity.has(session.key) &&
                   hasUnsettledTurn(session) &&
-                  !this.runtimeStopPending(session) &&
-                  !this.host.isStopped()
+                  !this.runtimeStopPending(session)
                 ) {
                   await this.storage.recordEnvironmentSessionCompletion(
                     session.environmentId,
@@ -2634,12 +2641,34 @@ function latestTurnStopped(session: PersistedNativeAgentSession): boolean {
 function hasUnsettledTurn(session: PersistedNativeAgentSession): boolean {
   const requestId = latestRequestId(session);
   return (
+    latestTurnLeftActive(session) &&
+    !session.turnOutcomes?.some((outcome) => outcome.requestId === requestId)
+  );
+}
+
+/** The sweep last left the session's latest turn running, and nobody asked it to stop. */
+function latestTurnLeftActive(session: PersistedNativeAgentSession): boolean {
+  const requestId = latestRequestId(session);
+  return (
     requestId !== undefined &&
     session.activityTurn?.state === "active" &&
     session.activityTurn.providerSessionId === session.providerSessionId &&
     session.activityTurn.requestId === requestId &&
-    !latestTurnStopped(session) &&
-    !session.turnOutcomes?.some((outcome) => outcome.requestId === requestId)
+    !latestTurnStopped(session)
+  );
+}
+
+/** A turn no sweep saw end, whose failure was first read at or after `since`. */
+function turnFailedSince(session: PersistedNativeAgentSession, since: number): boolean {
+  const requestId = latestRequestId(session);
+  return (
+    latestTurnLeftActive(session) &&
+    session.turnOutcomes?.some(
+      (outcome) =>
+        outcome.requestId === requestId &&
+        outcome.outcome === "failed" &&
+        Date.parse(outcome.observedAt) >= since,
+    ) === true
   );
 }
 

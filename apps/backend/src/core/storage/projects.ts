@@ -2686,7 +2686,8 @@ export class ProjectsRepository {
    * may not show, such as a failure under an unread question.
    *
    * Turns cut off by one planned stop are found together, right after the next
-   * start, so the first of this process speaks for all of them.
+   * start, so the first of this process speaks for all of them. No client is
+   * connected by then: `InterruptionNotice` keeps the event for one that is.
    */
   private notifyAttention(
     environment: Environment,

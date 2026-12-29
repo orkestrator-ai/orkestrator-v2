@@ -17,12 +17,15 @@ import { withFailureReason } from "./failure-reasons.js";
  * failed) raises again when an agent then asks a question or waits on the
  * user, and every recorded agent failure raises, whatever the badge already
  * shows. The other way round, turns cut off by one update or restart of
- * Orkestrator raise one event together. A newly recorded credential request also raises independently of the
- * badge edge, since its approval card can be on a background tab.
+ * Orkestrator raise one event together. A newly recorded credential request
+ * also raises independently of the badge edge, since its approval card can be
+ * on a background tab.
  *
  * Each event has a unique `attentionId`, so a client that receives it twice
  * (a replayed stream, a reconnect) acts on it once. Events raised while a
- * client was disconnected are not replayed: a missed sound is not state.
+ * client was disconnected are not replayed: a missed sound is not state. The
+ * one an update or restart raises comes before any client can connect, so the
+ * backend also keeps it for the first that asks (`take_interruption_notice`).
  * Content-free: identifiers, a reason and a timestamp only.
  */
 

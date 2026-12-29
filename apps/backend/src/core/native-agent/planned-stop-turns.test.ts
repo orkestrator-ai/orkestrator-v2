@@ -9,6 +9,7 @@
  */
 import { describe, expect, mock, test } from "bun:test";
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
+import { agentConnectionLostMessage } from "@orkestrator/protocol/provider-failures";
 import type { PlannedStopExplanation } from "../planned-stop.js";
 import type { StorageService } from "../storage/service.js";
 import type { NativeAgentRuntimeProvider } from "./provider.js";
@@ -18,7 +19,7 @@ import {
   withService,
 } from "./service-projection-test-support.js";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
-import { collaborators } from "./service-test-collaborators.js";
+import { collaborators, queueInternals } from "./service-test-collaborators.js";
 import { NativeAgentService } from "./service.js";
 
 const key = (agent: BuildPipelineAgent, environmentId = "env-1") =>
@@ -44,9 +45,10 @@ const refuse = async (): Promise<never> => {
 };
 
 /** The stop explains work seen up to now, as one recorded a moment ago does. */
-const update = (until = Date.now() + 60_000): PlannedStopExplanation => ({
+const update = (at = Date.now()): PlannedStopExplanation => ({
   reason: "interrupted-update",
-  until,
+  at,
+  until: at + 60_000,
 });
 
 /** Starts turns, drops that service, and sweeps on a fresh one with `stop` behind it. */
@@ -58,6 +60,11 @@ async function restart(
     environments?: string[];
     /** The provider the restarted backend finds. Absent: the bridge is gone. */
     after?: NativeAgentRuntimeProvider;
+    /** Before the first sweep, where the prompt queue may get to a session first. */
+    beforeSweep?: (context: {
+      storage: StorageService;
+      service: NativeAgentService;
+    }) => Promise<void>;
     verify?: (context: {
       storage: StorageService;
       service: NativeAgentService;
@@ -92,6 +99,7 @@ async function restart(
           for (const id of environments)
             collaborators(restarted).providerRegistry.markBridgeAbsent(`${id}\0${agent}`);
         }
+        await options.beforeSweep?.({ storage, service: restarted });
         await restarted.reconcileAgentActivity();
         await restarted.reconcileAgentActivity();
         entries = (await storage.getEnvironment("env-1"))?.unreadSessionEntries;
@@ -146,8 +154,94 @@ describe("a turn cut off by a planned stop", () => {
     expect(await restart("opencode", update(), { after: provider })).toEqual(marked("usage-limit"));
   });
 
+  for (const [error, cause] of [
+    ["connect ECONNREFUSED 10.0.0.1:443", "network-problem"],
+    ["The service is overloaded, please try again later", "provider-unavailable"],
+    ["Something went wrong", undefined],
+  ] as const) {
+    test(`so does one that ended on "${error}"`, async () => {
+      const { provider } = createProviderStub("opencode", { activity: async () => "idle" });
+      provider.turnTerminalError = async () => error;
+      const [entry] = (await restart("opencode", update(), { after: provider })) as Array<
+        Record<string, unknown>
+      >;
+      expect(entry).toMatchObject({ sessionKey: "tab-1", reason: "agent_failed" });
+      expect(entry!.failureReason).toBe(cause);
+    });
+  }
+
+  describe("with a prompt queued behind it, which the queue reads first", () => {
+    const drainQueued = async ({
+      storage,
+      service,
+    }: {
+      storage: StorageService;
+      service: NativeAgentService;
+    }) => {
+      await storage.savePromptQueue("opencode\u0000tab-1", "env-1", [
+        { id: "queued-1", text: "And then this" },
+      ]);
+      await queueInternals(service).drainPromptQueues();
+      await Promise.all(collaborators(service).promptQueues.pendingDrains());
+    };
+
+    /** A server that restarted, and keeps `error` as the cut turn's end. */
+    const restartedServer = (error: string, interruption?: "restart") => {
+      const stub = createProviderStub("opencode");
+      stub.provider.observeActivity = async () =>
+        stub.send.mock.calls.length > 0
+          ? { state: "working" }
+          : { state: "idle", turnFailed: true };
+      stub.provider.observeSession = async () => ({
+        status: "error",
+        error,
+        ...(interruption ? { interruption } : {}),
+      });
+      return stub;
+    };
+
+    test("a held prompt leaves the turn interrupted, not failed", async () => {
+      const { provider, send } = restartedServer(agentConnectionLostMessage("OpenCode"));
+      expect(
+        await restart("opencode", update(), {
+          after: provider,
+          beforeSweep: async (context) => {
+            await drainQueued(context);
+            // The queue has recorded the turn's end before any sweep read it.
+            expect(
+              (await context.storage.getNativeAgentSession(key("opencode")))?.turnOutcomes,
+            ).toEqual([expect.objectContaining({ requestId: "req-1", outcome: "failed" })]);
+          },
+        }),
+      ).toEqual(marked("interrupted-update"));
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    test("an error of the turn's own keeps its reason", async () => {
+      const { provider } = restartedServer("You've hit your usage limit");
+      expect(
+        await restart("opencode", update(), { after: provider, beforeSweep: drainQueued }),
+      ).toEqual(marked("usage-limit"));
+    });
+
+    test("without a planned stop, the connection was lost", async () => {
+      const { provider } = restartedServer(agentConnectionLostMessage("OpenCode"));
+      expect(
+        await restart("opencode", undefined, { after: provider, beforeSweep: drainQueued }),
+      ).toEqual(marked("connection-lost"));
+    });
+
+    test("a prompt that goes out carries the work on, so nothing is marked", async () => {
+      const { provider, send } = restartedServer(agentConnectionLostMessage("OpenCode"), "restart");
+      expect(
+        (await restart("opencode", update(), { after: provider, beforeSweep: drainQueued })) ?? [],
+      ).toEqual([]);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test("a leftover record does not excuse work seen after it", async () => {
-    expect(await restart("codex", update(Date.now() - 60_000))).toEqual(marked("connection-lost"));
+    expect(await restart("codex", update(Date.now() - 120_000))).toEqual(marked("connection-lost"));
   });
 
   test("a container's agent outlives the app, so losing it is a failure", async () => {
@@ -209,39 +303,62 @@ describe("a turn cut off by a planned stop", () => {
   });
 });
 
-test("the backend that is stopping leaves its dying agents to the next start", async () => {
-  let stopping = false;
-  const { provider } = createProviderStub("codex", { activity: async () => "working" });
-  await withService(
-    {
-      prefix: "ork-planned-stopping-",
-      provider: async () => provider,
-      plannedStops: { previous: () => undefined, stopping: () => stopping },
-    },
-    async ({ storage, service }) => {
-      await startTurn(storage, "codex");
-      await service.reconcileAgentActivity();
-      // The stop, and the bridge dying with it before the drain gets there.
-      let release = () => {};
-      const reading = new Promise<void>((resolve) => {
-        provider.observeActivity = async () => {
-          resolve();
-          await new Promise<void>((done) => (release = done));
-          return { state: "idle", turnFailed: true };
-        };
-      });
-      const sweep = service.reconcileAgentActivity();
-      await reading;
-      stopping = true;
-      release();
-      await sweep;
-      await service.reconcileAgentActivity();
-      const environment = await storage.getEnvironment("env-1");
-      expect(environment?.hasUnreadWork).not.toBe(true);
-      expect(environment?.agentActivitySources?.["native-agent"]?.state).toBe("working");
-      expect((await storage.getNativeAgentSession(key("codex")))?.activityTurn?.state).toBe(
-        "active",
+describe("the backend that is stopping leaves its dying agents to the next start", () => {
+  for (const [name, dying] of [
+    ["a failed turn", { state: "idle", turnFailed: true }],
+    ["a session its bridge no longer has", { state: "missing" }],
+  ] as const) {
+    test(name, async () => {
+      let stopping = false;
+      const { provider } = createProviderStub("codex", { activity: async () => "working" });
+      await withService(
+        {
+          prefix: "ork-planned-stopping-",
+          provider: async () => provider,
+          plannedStops: { previous: () => undefined, stopping: () => stopping },
+        },
+        async ({ storage, service }) => {
+          await startTurn(storage, "codex");
+          await service.reconcileAgentActivity();
+          // The stop, and the bridge dying with it before the drain gets there.
+          let release = () => {};
+          const reading = new Promise<void>((resolve) => {
+            provider.observeActivity = async () => {
+              resolve();
+              await new Promise<void>((done) => (release = done));
+              return dying;
+            };
+          });
+          const sweep = service.reconcileAgentActivity();
+          await reading;
+          stopping = true;
+          release();
+          await sweep;
+          await service.reconcileAgentActivity();
+          const environment = await storage.getEnvironment("env-1");
+          expect(environment?.hasUnreadWork).not.toBe(true);
+          expect(environment?.agentActivitySources?.["native-agent"]?.state).toBe("working");
+          expect((await storage.getNativeAgentSession(key("codex")))?.activityTurn?.state).toBe(
+            "active",
+          );
+
+          // The next start, with that stop behind it, says what cut the turn off.
+          await service.shutdown();
+          const restarted = new NativeAgentService(storage, refuse, {
+            provider: async () => provider,
+            plannedStops: { previous: () => update(), stopping: () => false },
+          });
+          try {
+            collaborators(restarted).providerRegistry.markBridgeAbsent("env-1\0codex");
+            await restarted.reconcileAgentActivity();
+            expect((await storage.getEnvironment("env-1"))?.unreadSessionEntries).toEqual(
+              marked("interrupted-update"),
+            );
+          } finally {
+            await restarted.shutdown();
+          }
+        },
       );
-    },
-  );
+    });
+  }
 });

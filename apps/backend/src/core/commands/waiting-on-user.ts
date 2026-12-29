@@ -1,6 +1,11 @@
 import type { AgentInteractionKind } from "@orkestrator/protocol/agent-interactions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { environmentAttentionItems } from "@orkestrator/protocol/attention-list";
+import {
+  environmentAttentionItems,
+  failureSource,
+  newestFailuresFirst,
+  type UnreadFailure,
+} from "@orkestrator/protocol/attention-list";
 import { failureWords } from "@orkestrator/protocol/environment-attention";
 import { summarizePendingInteractions } from "@orkestrator/protocol/agent-registry";
 import {
@@ -32,6 +37,7 @@ import { unreadEnvironmentFailures } from "../storage/index.js";
 import { nativeTabsOfLayout } from "../public-api/index.js";
 import { openAgentCards, pendingCredentialRequests } from "../environments/index.js";
 import type { CommandContext } from "./context.js";
+import { toClientEnvironment } from "./terminal.js";
 
 /**
  * `list_waiting_on_user`: every question, approval and error on this machine
@@ -136,10 +142,32 @@ interface Session {
 /** A failure no tab owns: one per environment. */
 const failedTurnId = (environmentId: string) => `failed:${environmentId}`;
 
-/** Whether builds alone recorded the environment-wide failures. */
-function onlyBuildsFailed(environment: Environment): boolean {
+/** The summary every window reads, from the record as a client gets it. */
+const summaryOf = (environment: Environment) =>
+  toNodeEnvironmentSummary(
+    "" as BackendId,
+    toClientEnvironment(environment) as unknown as Record<string, unknown>,
+  );
+
+/** The unread failures that still need the user, as the window's alerts list them. */
+function failuresOf(summary: ReturnType<typeof summaryOf>): UnreadFailure[] {
+  const attention = summary && environmentAttentionItems(summary);
+  return !attention || attention.failedTurnsSettled ? [] : attention.failedTurns;
+}
+
+/** The record without the failures its builds recorded. */
+function withoutBuildFailures(environment: Environment): Environment {
   const failures = unreadEnvironmentFailures(environment);
-  return failures.length > 0 && failures.every(({ source }) => source === "build-pipeline");
+  const others = failures.filter(({ source }) => source !== "build-pipeline");
+  if (others.length === failures.length) return environment;
+  const [newest] = newestFailuresFirst(others);
+  return {
+    ...environment,
+    unreadEnvironmentFailures: others,
+    unreadEnvironmentFailureSource: undefined,
+    unreadEnvironmentFailureAt: newest?.at,
+    ...(newest ? {} : { unreadEnvironmentReason: undefined, unreadReason: undefined }),
+  };
 }
 
 class Collector {
@@ -231,6 +259,23 @@ class Collector {
       });
   }
 
+  /** One unread failure, in the words the environment's row uses. */
+  failure(
+    base: Pick<Item, "projectId" | "environmentName"> & { environmentId: string },
+    failure: UnreadFailure,
+  ): void {
+    const { tabId, at, reason } = failure;
+    const id = failedTurnId(base.environmentId);
+    this.add({
+      ...base,
+      id: tabId ? `${id}:${tabId}` : id,
+      ...(tabId ? { tabId } : {}),
+      kind: "error",
+      title: failureWords(failureSource(failure), reason),
+      since: time(at),
+    });
+  }
+
   /** Cards and credential requests an agent raised, for one environment or conversation. */
   raised(projectId: string, environmentId: string, where: Partial<Item>): void {
     const now = Date.now();
@@ -295,25 +340,8 @@ class Collector {
             (environment.setupPhase === "failed" ? environment.setupCompletedAt : undefined),
         ),
       });
-    const summary = toNodeEnvironmentSummary(
-      "" as BackendId,
-      environment as unknown as Record<string, unknown>,
-    );
-    const attention = summary && environmentAttentionItems(summary);
-    for (const { tabId, at, reason } of attention?.failedTurnsSettled
-      ? []
-      : (attention?.failedTurns ?? []))
-      this.add({
-        ...base,
-        id: tabId ? `${failedTurnId(environmentId)}:${tabId}` : failedTurnId(environmentId),
-        ...(tabId ? { tabId } : {}),
-        kind: "error",
-        title: failureWords(
-          tabId ? "agent" : onlyBuildsFailed(environment) ? "build-pipeline" : "unknown",
-          reason,
-        ),
-        since: time(at),
-      });
+    const summary = summaryOf(environment);
+    for (const failure of failuresOf(summary)) this.failure(base, failure);
     this.raised(projectId, environmentId, where);
     if (environment.status !== "running") return;
     for (const tab of summary?.waitingTmuxTabs ?? [])
@@ -411,15 +439,21 @@ class Collector {
       const paused = snapshot.phase === "paused" && snapshot.pauseCause === "supervisor";
       if (!paused && snapshot.phase !== "failed") continue;
       // One failure, one item: the build says what failed. Its own workers' turns
-      // go, and the environment's marker when only builds recorded it. A pause
-      // records none, so whatever marker it finds is another agent's failure.
+      // go, and the environment's marker when a build recorded it, for the
+      // newest failure without a tab that no build did. A pause records none,
+      // so whatever marker it finds is another agent's failure.
       const same = new Set<string>();
       for (const { sessionKey } of snapshot.sessions ?? []) {
         same.add(`${failedTurnId(environment.id)}:${sessionKey}`);
         same.add(`${failedTurnId(environment.id)}:${pipelineWorkerTabId(sessionKey)}`);
       }
-      if (!paused && onlyBuildsFailed(environment)) same.add(failedTurnId(environment.id));
+      if (!paused) same.add(failedTurnId(environment.id));
       this.items = this.items.filter((item) => !same.has(item.id));
+      const environmentName = bounded(environment.name);
+      const other = paused
+        ? undefined
+        : failuresOf(summaryOf(withoutBuildFailures(environment))).find(({ tabId }) => !tabId);
+      if (other) this.failure({ projectId, environmentId: environment.id, environmentName }, other);
       // The list row leaves the test results out, which may be the cause.
       const whole = paused ? null : await this.context.storage.getBuildPipeline(record.id);
       const failed = failureWords(
@@ -430,7 +464,7 @@ class Collector {
         id: `pipeline:${record.id}`,
         projectId,
         environmentId: environment.id,
-        environmentName: bounded(environment.name),
+        environmentName,
         kind: "error",
         title: `${paused ? "Build paused" : failed}: ${snapshot.taskTitle}`,
         since: time(record.updatedAt),

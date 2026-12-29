@@ -45,6 +45,7 @@ test("a stop that was asked for explains the next start, by what changed", async
     expect(first.stopping()).toBe(true);
     const second = start(next);
     expect(second.previous()?.reason).toBe(reason);
+    expect(second.previous()?.at).toBe(STOPPED_AT);
     expect(second.previous()!.until).toBeGreaterThanOrEqual(STOPPED_AT);
   }
 });

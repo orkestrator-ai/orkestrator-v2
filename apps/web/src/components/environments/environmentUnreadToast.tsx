@@ -4,7 +4,7 @@ import {
   type UnreadFailure,
 } from "@orkestrator/protocol/attention-list";
 import { recordUnreadFailures } from "@orkestrator/protocol/node-summaries";
-import { failureReason } from "@orkestrator/protocol/failure-reasons";
+import { isInterruption } from "@orkestrator/protocol/failure-reasons";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { useStore } from "zustand";
@@ -92,17 +92,10 @@ export function showEnvironmentUnreadToast(environment: Environment, scope: Node
     showToast(environment, words.title, words.description);
     return;
   }
-  const [failure] = newestFailuresFirst([
-    ...recordUnreadFailures(environment as unknown as Record<string, unknown>),
-    // A review's own session has no tab, so only its time is told: an older
-    // failed tab must not be named for it.
-    ...(environment.unreadSessionEntries ?? [])
-      .filter(({ reason }) => reason === "agent_failed")
-      .map(({ activityAt, failureReason: why }): UnreadFailure => {
-        const reason = failureReason(why);
-        return { at: activityAt, ...(reason ? { reason } : {}) };
-      }),
-  ]);
+  // The failure the environment's row tells of, so the two never disagree.
+  const [failure] = newestFailuresFirst(
+    recordUnreadFailures(environment as unknown as Record<string, unknown>),
+  );
   const at = failure?.at ?? environment.lastActivityAt;
   if (at) {
     if (failureShown(ref(scope, environment), at)) return;
@@ -133,9 +126,19 @@ export function showFailedTabClosedToast(
   const [newest] = newestFailuresFirst(failures);
   const at = newestAt ?? environment.lastActivityAt;
   if (at) noteFailureShown(ref(scope, environment), at);
-  showToast(
-    environment,
-    unreadFailureWords(newest),
-    failures.length > 1 ? "The tabs that failed were closed." : "The tab that failed was closed.",
-  );
+  showToast(environment, unreadFailureWords(newest), closedTabsWords(failures));
+}
+
+/** Work a planned stop cut off did not fail, so its tab is not said to have. */
+function closedTabsWords(failures: readonly UnreadFailure[]): string {
+  const interrupted = failures.filter(({ reason }) => isInterruption(reason)).length;
+  if (failures.length > 1) {
+    if (interrupted === 0) return "The tabs that failed were closed.";
+    return interrupted === failures.length
+      ? "The tabs whose work was cut off were closed."
+      : "The tabs where work failed or was cut off were closed.";
+  }
+  return interrupted
+    ? "The tab whose work was cut off was closed."
+    : "The tab that failed was closed.";
 }

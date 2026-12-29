@@ -1226,7 +1226,7 @@ button):
   a tooltip.
 - The window's Alerts tab combines local environments and current machine
   summaries, including projects hidden by sidebar filters. A summary can
-  include a lifecycle failure flag with the time it was recorded
+  include a lifecycle failure flag, the time of the newest failure without a tab
   (`environmentFailureAt`), up to 32 tab references for waiting or failed
   sessions, up to 32 for finished work nobody has viewed (`finishedTabs`;
   `environmentFinished` when no tab owns it), and up to 32 Claude tmux tabs
@@ -1237,7 +1237,9 @@ button):
   approval) by id, kind, tab and time. The owner keeps those on the environment
   record as they are asked and settled (`environments/pending-requests.ts`). A
   failure or a finish that no tab owns is listed beside the tabs' own, each
-  with its time (`environmentFinishedAt` for a finish). Finished work has its
+  with its time (`environmentFinishedAt` for a finish). The failure is the newest
+  without a tab, whether the environment's own or that of a session no tab owns
+  ([unread-attention.md](unread-attention.md#what-the-mark-holds)). Finished work has its
   own field because an older reader takes every `alertTabs` entry for something
   that waits or failed; a machine that predates the field lists none. A failed tmux turn is attributed to its tab. The
   question itself and error text stay out of these fields. While an
@@ -1315,7 +1317,8 @@ button):
   behind its own setting: questions and failures on, finished work off at
   first. Every agent failure raises an event, whatever the unread badge
   already shows, except that the turns one update or restart cut off raise a
-  single, silent one. A notification names only the project and environment, and
+  single, silent one, which that machine keeps until a window asks for it
+  ([unread-attention.md](unread-attention.md#planned-stops)). A notification names only the project and environment, and
   opens the event's `tabId`. Without one it opens the tab listed with the
   event's own time, or else the environment alone. None is shown for an
   environment on screen in the focused window, a credential request's included;

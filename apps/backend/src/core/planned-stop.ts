@@ -21,6 +21,8 @@ const PLANNED_STOP_TOLERANCE_MS = 60_000;
 /** What the stop before this start explains. */
 export interface PlannedStopExplanation {
   reason: InterruptionReason;
+  /** When the stop began. */
+  at: number;
   /** Latest time work it cut off can have been seen running. */
   until: number;
 }
@@ -47,9 +49,11 @@ export class PlannedStops {
     try {
       const stop = this.storage.takePlannedStop();
       if (stop) {
+        const at = Date.parse(stop.at);
         this.explanation = {
           reason: sameBuild(stop, this.build) ? "interrupted-restart" : "interrupted-update",
-          until: Date.parse(stop.at) + PLANNED_STOP_TOLERANCE_MS,
+          at,
+          until: at + PLANNED_STOP_TOLERANCE_MS,
         };
       }
     } catch (error) {

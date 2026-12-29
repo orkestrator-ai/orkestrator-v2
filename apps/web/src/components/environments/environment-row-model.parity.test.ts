@@ -279,6 +279,30 @@ const cases: Array<[string, Partial<Environment>, Markers]> = [
     {},
   ],
   [
+    "a review's interrupted session, newer than a failed tab and a failed build",
+    {
+      hasUnreadWork: true,
+      unreadReason: "agent_failed",
+      unreadSessionEntries: [
+        {
+          sessionKey: "env-env-1:tab",
+          reason: "agent_failed",
+          activityAt: "2026-11-19T09:40:00.000Z",
+        },
+        {
+          sessionKey: "multi-review:review-1:interactive",
+          reason: "agent_failed",
+          activityAt: "2026-11-19T09:50:00.000Z",
+          failureReason: "interrupted-update",
+        },
+      ],
+      unreadEnvironmentReason: "agent_failed",
+      unreadEnvironmentFailureAt: "2026-11-19T09:45:00.000Z",
+      unreadEnvironmentFailureSource: "build-pipeline",
+    },
+    {},
+  ],
+  [
     "an agent waiting on a question",
     { agentActivityState: "waiting", hasUnreadWork: true, unreadReason: "agent_question" },
     {},

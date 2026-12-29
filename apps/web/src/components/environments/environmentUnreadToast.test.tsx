@@ -10,6 +10,8 @@ import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { sessionStore } from "@/stores/sessionStore";
 import { SHOWN_FAILURE_LIMIT, useShownFailureStore } from "@/stores/shownFailureStore";
 import { appCommandStore } from "@/test/app-command-store";
+import { localEnvironmentRowFacts } from "./environment-row-facts";
+import { environmentRowModel } from "./environment-row-model";
 import {
   showEnvironmentUnreadToast as showToast,
   showFailedTabClosedToast,
@@ -239,6 +241,39 @@ describe("showEnvironmentUnreadToast", () => {
     expect(description().textContent).toBe("Review: Something here stopped on an error.");
   });
 
+  test("the message and the environment's row tell the same newest failure", () => {
+    const later = "2026-12-20T11:00:00.000Z";
+    const shown = failed("worker");
+    Object.assign(shown, {
+      status: "running",
+      unreadEnvironmentReason: "agent_failed",
+      unreadEnvironmentFailureAt: at,
+      unreadEnvironmentFailureSource: "build-pipeline",
+    });
+    shown.unreadSessionEntries!.push({
+      sessionKey: "multi-review:review-1:interactive",
+      reason: "agent_failed",
+      activityAt: later,
+      failureReason: "interrupted-update",
+    });
+    showEnvironmentUnreadToast(shown);
+    const row = environmentRowModel(
+      localEnvironmentRowFacts(shown, {
+        deleting: false,
+        deletionRetryable: false,
+        activity: "idle",
+        running: true,
+        buildPipeline: true,
+        prMergeState: null,
+        machine: null,
+        dockerAvailable: true,
+        localCheckoutAvailable: true,
+      }),
+    );
+    expect(lastToast().title).toBe("Interrupted by an app update");
+    expect(row.attention?.text).toBe(lastToast().title);
+  });
+
   test("a closed tab is said to be closed, and opening does not say otherwise after it", () => {
     const shown = failed("gone");
     showFailedTabClosedToast(shown, [{ tabId: "gone", at }], at, appCommandScope());
@@ -251,6 +286,27 @@ describe("showEnvironmentUnreadToast", () => {
     });
     showEnvironmentUnreadToast(shown);
     expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  test("a closed tab whose work was cut off is not said to have failed", () => {
+    const cutOff = (tabId: string) => ({ tabId, at, reason: "interrupted-update" }) as const;
+    const said = (...failures: Parameters<typeof showFailedTabClosedToast>[1]) => {
+      showFailedTabClosedToast(failed("gone"), failures, at, appCommandScope());
+      return [lastToast().title, lastToast().options.description];
+    };
+    expect(said(cutOff("one"))).toEqual([
+      "Interrupted by an app update",
+      "Review: The tab whose work was cut off was closed.",
+    ]);
+    expect(said(cutOff("one"), cutOff("two"))[1]).toBe(
+      "Review: The tabs whose work was cut off were closed.",
+    );
+    expect(said(cutOff("one"), { tabId: "two", at })[1]).toBe(
+      "Review: The tabs where work failed or was cut off were closed.",
+    );
+    expect(said({ tabId: "one", at }, { tabId: "two", at })[1]).toBe(
+      "Review: The tabs that failed were closed.",
+    );
   });
 
   test("shows the same amber bell as the environment list", () => {

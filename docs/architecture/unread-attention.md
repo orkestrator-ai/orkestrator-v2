@@ -24,6 +24,12 @@ revision and the last-activity time are one write.
   `unreadEnvironmentFailureAt`, its reason as `unreadEnvironmentFailureReason`
   and, when a build recorded it, `unreadEnvironmentFailureSource`, which
   `toClientEnvironment` works out from the list.
+- **A session no tab owns**, such as the one that fixes a review's findings, has
+  an entry like a tab's, but nothing to open. A summary has one place for a
+  failure without a tab (`environmentFailureAt`, its source and its reason): the
+  newer of this one and the environment-wide one, with all three fields from the
+  same failure. The row, the alerts pane and the message on opening then agree
+  on which failure is the newest.
 - **`unreadRevision`**: moves with every change of the mark. It is part of what
   the push layer compares, so a connected machine's row follows a change nobody
   opened.
@@ -91,16 +97,22 @@ rather than red.
    before any agent goes down, so quitting does not wait for anything else. When
    the backend stops because its parent process died, that is a crash and
    nothing is written.
-2. From then on that backend records no failures: its agents go down with it,
-   and the next start finds their unfinished turns.
+2. From then on that backend records no failures and drops no session whose
+   agent is gone: its agents go down with it, and the next start finds their
+   unfinished turns.
 3. The next start **reads and deletes** the row before it observes any agent, so
    it can explain one start only and never excuses a later crash. The same
    version and commit is a restart; anything else is an update.
 4. A lost turn is interrupted only when all of this holds: the environment is
    local, the turn was unfinished and this backend never saw it run, and it was
-   last seen running no later than a minute after the stop. The cause must also
-   be one that stopping produces (none, a lost connection, a network problem, an
-   unavailable provider). A usage limit or a missing sign-in stands.
+   last seen running no later than a minute after the stop. Its cause must also
+   be a lost connection, the only one that stopping an agent produces. Any other
+   error stands with its own cause, or with none when nothing names it: a usage
+   limit, an unavailable provider or a network problem ended the turn whether or
+   not the backend was stopping.
+5. A prompt queued behind the lost turn does not hide it. The queue may read the
+   turn's failed end before the first sweep does, so a failure first read after
+   the stop still counts as unfinished work.
 
 A container's agent outlives the app, so an update does not interrupt it. If it
 is gone afterwards, that is a lost connection.
@@ -114,12 +126,26 @@ after the start, so the backend raises one `environment-attention` event for all
 of them. The window shows it without a sound and says that other agents may have
 been cut off too. Each environment still has its own mark.
 
+The start finds those turns before the gateway listens, so no client can hear
+that event. The backend therefore keeps it in memory
+([`interruption-notice.ts`](../../apps/backend/src/core/interruption-notice.ts))
+and gives it to the first window that calls `take_interruption_notice`. A window
+asks its own node once it listens and whenever that node's stream opens anew, and
+another machine whenever its link is back. Only a window that may show
+notifications asks, so one that may not leaves it for another. The answer goes
+through the same path as the live event, so one `attentionId` is shown once.
+Nothing is given once that environment holds no interrupted work, and a backend
+that stops first leaves only the marks. No other missed event is kept: a late
+sound is not state.
+
 ### Older machines and clients
 
 - **An older machine** sends no reason. Its failures keep the general words on
   every client.
 - **An older client** ignores the reason and shows "Agent failed", also for an
   interruption. Its mark is not lost, because the unread reason is one it knows.
+  It does not ask for the interruption notice, and an older machine has none to
+  give; either way the marks are there.
 - **A code a client does not know** reads as none (`failureReason`). A new code
   therefore needs no protocol version.
 

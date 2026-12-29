@@ -41,7 +41,10 @@ halves of a relay. The other machines only answer requests.
 
 1. Both ends open the transfer. The source lists its files in pages of 500; the
    command node hands the pages to the destination, which checks every path and
-   its free space. The route is looked for at the same time.
+   its free space. The route is looked for at the same time. Each list has an
+   id: when the source has to build its list again, the destination drops the
+   old one, since the same number may now mean another file. What it already put
+   in place stays and is recognised by its hash.
 2. The active machine moves the data. It no longer needs the command node.
 3. The destination checks each file's SHA-256 and puts it in place in one step.
 4. The command node closes both ends and writes the receipt.
@@ -70,8 +73,18 @@ When the command node is itself an end, its existing link is the direct route.
   through SSH is therefore relayed, inside that SSH connection. There is no
   setting to skip a certificate check, and no new port.
 - **Changing over.** A direct route that stays broken for 5 s gives way to the
-  relay, which goes on from the last verified block. Direct is tried again after
-  a minute, then at growing intervals up to 10 minutes.
+  relay, which goes on from the last verified block. Only bytes the destination
+  accepted count as working: a route that answers small requests and loses every
+  block is a broken one. Direct is tried again after a minute, then at growing
+  intervals up to 10 minutes.
+- **Silent connections.** When a route says nothing for 10 s, the machine is
+  asked to prove itself again, and without an answer every request on the route
+  is given up. A single request that stays silent while others are answered is
+  given up after a minute plus the time its bytes need at the speed seen so far
+  (`remote-ends.ts`). This happens after a network change, when old connections
+  are dead and new ones work.
+- **A new address of the link.** An SSH tunnel that comes back listens on
+  another port. The command node then starts its own run again at that port.
 - **What people see** is "Direct" or "Through *machine*", with the reason a
   direct route was not used, such as "Neither X nor Y has an HTTPS address the
   other could use."
@@ -80,11 +93,20 @@ When the command node is itself an end, its existing link is the direct route.
 
 `POST /__orkestrator/transfer/v1/<transferId>/<operation>` on the gateway's
 existing listeners (`data-route.ts`). It is answered before the gateway's login
-check, because it has a stricter one of its own. A request with an `Origin`
-header, for an unknown transfer or for an unknown operation gets a plain 404, so
-a web page cannot use it and nobody learns which transfers exist. Requests and
-answers are one frame: a JSON header and raw bytes. The addresses hold the
-transfer's id, never a file name or a pass.
+check, because it has a stricter one of its own. Requests and answers are one
+frame: a JSON header and raw bytes. The addresses hold the transfer's id, never
+a file name or a pass.
+
+| Request | Answer |
+| --- | --- |
+| Another address or method, a query, or an `Origin` header, which every web page sends | A plain 404 |
+| An operation that does not exist, for any transfer id | 422, `unknown-operation` |
+| An unknown transfer, or a missing, wrong or expired pass | 401, `pass-refused`, the same for all of them |
+| `hello`, which needs no pass | 200 with the installation id, and a signature if the transfer is open here |
+
+So `hello` does tell whether a transfer id is known. That is accepted: the id is
+a random UUID, which only the machines of the transfer are given, and knowing it
+opens nothing. The active machine needs the answer before it may send its pass.
 
 ## Passes
 
@@ -122,6 +144,15 @@ addresses are never logged, journaled or put in a receipt.
   time than this link needs for the bytes saved.
 - The whole file's SHA-256 is computed off the main thread, as the blocks
   arrive in order. Both ends must agree before the file appears.
+- The state of the blocks travels as one bit each, in windows of 65,536 blocks
+  (128 GiB of a file) that the pump asks for as it gets there. An answer is at
+  most 8 KiB and a machine keeps only the windows in use, whatever the file's
+  size (`block-state.ts`).
+- **A temporary file another program wrote to** is not trusted any more. Its
+  size and time are compared at every write and just before it is put in place.
+  When they differ, the blocks on disk are checked against their hashes, and
+  only those that differ are sent again. A write at the very moment the file is
+  put in place cannot be told apart from one just after it.
 - **A changed source** is noticed by its size, times and identity at each read.
   The file starts again, up to three times, then the transfer fails and says so.
   Blocks of two versions are never mixed.
@@ -140,27 +171,44 @@ therefore costs at most the blocks of the last group.
 | The connection drops | Asks again after 0.5 s, then after growing pauses up to 30 s. A machine that comes back ends the pause. Only unverified blocks travel again. |
 | The source or the destination restarts | Its journal has the list and the verified blocks. It gets a new pass and goes on. |
 | The command node restarts or is away | Running direct data goes on. The command node finds the run again from its record. A relay waits for it. |
-| A crash while a file is put in place | The journal says it was about to be; the restart looks which of the two files is there. |
+| A crash while a file is put in place, or a lost answer to it | The journal says it was about to be; the next try looks which of the two files is there. |
+| The temporary file is shorter than recorded | The blocks past its end are sent again. |
+| The source forgot its list, or restarted while it built it | A new list with a new id replaces the old one at both ends. |
 | A machine is off | The transfer waits, and says for which machine. |
-| No verified byte for 24 hours | It fails with that reason. Hours with progress never end it. |
+| No progress for 24 hours | It fails with that reason. Hours with progress never end it. |
 
 A failed or cancelled transfer can be continued from its verified blocks for a
 week. After that its temporary files and journal rows are removed, by an hourly
-sweep that also finds what a removed command node left behind. The command node
-keeps the last 200 transfers in its list.
+sweep that also finds what a removed command node left behind. Temporary files
+in a container that does not run stay in the journal, also when the transfer is
+over for good, and the sweep tries them again every hour until they are gone.
+
+The command node keeps the last 200 transfers. When there are more, copies
+nobody sees in the list go first (file sync, seed files, mail), then those that
+are complete, and last the failed and cancelled ones that can be continued.
 
 A copy whose caller waits for the answer (file sync, seed files, mail)
-gives up after a minute without progress instead of 24 hours.
+gives up after a minute without progress instead of 24 hours. Progress is an
+accepted block, a settled file, a further part of a file hashed, or bytes of a
+block on their way over a slow link. That the run is still going is none.
 
 ## Files, folders and safety
 
 - A path may name a folder. The list is built on the source in pages. `.git` is
   left out, links are not followed, and special files are skipped. The result
-  counts what was left out and names the first 100 with the reason. The
-  executable mark is kept.
+  counts what was left out and names the first 100 with the reason. A name with
+  a line break or a backslash is left out as unreadable. The executable mark is
+  kept.
+- A folder is read a few entries at a time, and only the folders on the way down
+  are open, so a folder with millions of files costs no more memory than a small
+  one (`folder-walk.ts`). Bun's `opendir` has the whole folder in memory after
+  the first entry, so on Linux the C library reads it (`folder-reader.ts`). On
+  macOS the names of one folder are in memory.
 - A path stays inside its project or environment. Each folder on the way is
   opened below the last one without following a link, and the same open folder
-  is used to put the file in place (`directory-fds.ts`).
+  is used to put the file in place (`directory-fds.ts`). Just before that, the
+  path is looked up again from the project or environment itself: if either
+  leads elsewhere by now, the transfer fails and writes nothing there.
 - Nothing is written to `.git`. A file that exists is kept unless the caller
   asked to overwrite. File sync's expected SHA-256 is checked before the data
   and again when the file is replaced.
@@ -178,6 +226,7 @@ All in `limits.ts` unless noted. There is no fixed limit on size.
 | Free-space check while writing | every 64 MiB | |
 | Trying a direct route | 2.5 s | Many round trips on any usable link |
 | Broken direct route before the relay | 5 s | A Wi-Fi change passes; a lost route does not hold the transfer up |
+| One silent request while others are answered | 60 s, and the time its bytes need (`remote-ends.ts`) | Three times the longest answer without data |
 | No progress | 24 hours | A laptop closed overnight does not fail it |
 | Unfinished files kept | 7 days | |
 | Large transfers at once per machine | 3, and 12 of up to 64 MiB (`transfer-slots.ts`) | Small ones never wait for large ones |
@@ -185,7 +234,8 @@ All in `limits.ts` unless noted. There is no fixed limit on size.
 | Transfers open per machine | 200 (`transfer-ends.ts`) | |
 
 The destination adds up what all its transfers into one file system still need.
-One that would eat into the reserve is refused before any data, with the space
+A folder of the project may be another disk's mount, so the room is looked up for
+the folder each file goes to, and every disk has to have enough. One that would eat into the reserve is refused before any data, with the space
 needed and available. One that reaches the reserve while it runs fails with that
 reason and can be continued once there is room; what has arrived is kept.
 
@@ -209,11 +259,16 @@ connection, and its network limits and firewall do not change
 - Paths are checked inside the container, folder by folder without following
   links, and again when the file is put in place. The host never opens a path
   the container controls.
+- What the helper answers is not trusted. A list may hold only the files and
+  folders that were asked for and what is below them; anything else ends the
+  transfer. An answer the host cannot read ends that helper and nothing more.
 - Free space is measured where the container stores the file. Temporary files
   stay in the workspace, and arrived files belong to the container's user.
 - A container that stops or restarts makes the transfer wait. It goes on if the
-  workspace still has the verified blocks and starts the file again if not. A
-  deleted environment ends the transfer with that reason.
+  workspace still has the verified blocks and starts the file again if not. When
+  another container took its place, the files that were already put in place are
+  looked at too, and sent again where they are missing. A deleted environment
+  ends the transfer with that reason.
 - A transfer never starts a container: "Start the environment … to transfer its
   files."
 - An image without what the helper needs is refused with "Update the Orkestrator
@@ -223,7 +278,9 @@ connection, and its network limits and firewall do not change
 
 - `transfer_files` takes files and folders. It answers with the receipt when the
   transfer ends within 5 seconds. Otherwise it answers with the transfer's id,
-  and one message wakes the conversation when the transfer ends.
+  and one message wakes the conversation when the transfer ends. When the
+  conversation's mailbox cannot be found, the answer says that no message will
+  come and that the agent has to look.
 - `get_file_transfer`, `cancel_file_transfer` and `retry_file_transfer` read,
   stop and continue a transfer of the same conversation.
 
@@ -257,7 +314,9 @@ bun scripts/benchmark-file-transfers.ts small --source-root <older checkout>
 The script starts a command node and two leaves with throwaway data on free
 ports, puts a simulated link in front of each, and removes everything after. Its
 header describes the options and the runs that cut the connection or kill each
-machine part-way.
+machine part-way. Such a run ends with an error that names the transfer when the
+transfer fails, arrives damaged, or takes longer than `--patience` (300 s) to
+get under way or to end.
 
 **Between real machines**, start `serve --address <host> --secrets <folder>` on
 each leaf, with a copy of the same folder (it holds a throwaway certificate
@@ -297,8 +356,11 @@ Two real machines, macOS and a real slow link have not been measured.
 ## Tests
 
 `file-transfers/engine.test.ts` (blocks, damage, changed sources, space,
-restarts), `data-route.test.ts` (passes, identity, refusals),
-`machines.test.ts` (routes, relay, recovery between simulated machines),
-`container-files.test.ts` (the helper without Docker) and
-`container-files.docker-live.test.ts`, which needs Docker and an image named in
-`ORKESTRATOR_TEST_DOCKER_IMAGE`, and is skipped otherwise.
+restarts), `block-state.test.ts` (files too large to write),
+`folder-walk.test.ts` (listing), `data-route.test.ts` (passes, identity,
+refusals), `machines.test.ts` (routes, relay, recovery between simulated
+machines), `transfer-ends.test.ts` (clean-up), `container-files.test.ts` (the
+helper without Docker) and `container-files.docker-live.test.ts`, which needs
+Docker and an image named in `ORKESTRATOR_TEST_DOCKER_IMAGE`, and is skipped
+otherwise. `tests/unit/file-transfer-benchmark.test.ts` covers the waits of the
+benchmark, not its numbers.

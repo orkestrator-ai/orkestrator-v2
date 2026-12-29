@@ -893,8 +893,10 @@ full updates and reset against a fake Docker client and fake Tailscale, run
 this shell instead of `/bin/sh`). The test suite runs the parts from five files,
 `tests/unit/portable-worker*.integration.test.ts`, so that they can go side by
 side, and stops one that has been silent for a minute or has run for two and a
-half. After it stopped one, the rest of that file gets only what is left of four
-and a half minutes, so that a rerun of the file can still end with a verdict. It
+half. One that has not ended 25 seconds after that is killed. After it stopped one, the rest of that file gets only what is left of four
+and a half minutes, so that a rerun of the file can still end with a verdict. The
+output of a failed check ends with the step that failed, and names the round of
+one that kills. The suite
 runs every part that kills processes under both shells and without a terminal:
 `sh` is dash on Debian, Ubuntu and in the worker image. A host
 without dash or ShellCheck skips those tests. There, run

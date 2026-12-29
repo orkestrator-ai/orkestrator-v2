@@ -1,0 +1,46 @@
+# Portable worker stopping check: output without end uses up the memory
+
+- **ID:** 10602
+- **Status:** resolved
+- **Test:** `a check under bash waits for a helper that makes progress, and ends with the step that failed`
+- **File:** `tests/unit/portable-worker-stopping.integration.test.ts`
+
+## Observation (2026-12-28)
+
+GitHub Actions run 52376153429 on #3059 at `cc4621336`, job `Tests (root-bridges)`.
+The case failed after 157,960 ms. The part `beside-stalled`, which must be stopped
+after three silent seconds, gave `RangeError: Out of memory` where
+`FAILED: stopped by a signal` was expected. The group's counts were 189 pass and 2
+fail across 10 files; the other failure was a ShellCheck finding. The file passed
+when rerun alone (98.1 s).
+
+## Resolution (2026-12-28)
+
+- **The error** came from the test, not from a runner short of memory. `runCheck` in
+  `tests/unit/portable-worker/checks.ts` kept everything that a check wrote in one
+  string. With a check that prints without end, the old code gives exactly this
+  error, on a host with 40 GB free. Normally `beside-stalled` writes 124 bytes and
+  ends within five seconds.
+- **What printed without end** is inferred, not observed: the output was lost with
+  the error. Two faults of bash fit, and the runner has both, with bash 5.3.9:
+  - A subshell that a signal hits before it has cleared the EXIT trap that it
+    inherited runs it ([patch 12](https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-012)).
+    In `check.sh` that is the whole clean-up, and a stop signals the whole group.
+  - A subshell with an EXIT trap that calls `wait`, as that clean-up does, can loop
+    for processes that are not its children
+    ([patch 10](https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-010)).
+- **Fix:** in `tests/unit/portable-worker/` only.
+  - `finish` in `check.sh` does nothing in another process than the one that set it.
+  - Of the output of a check, the tests keep the first million characters and up to
+    two million of the end, and say how much they left out.
+  - A check that has not ended 25 s after it was stopped is killed with its process
+    group, and the failure says so. Before, nothing ended a shell that hung in its
+    clean-up.
+- **Reproduced:** the parts, not the whole. In a small script under bash 5.2.37, 239
+  inherited traps ran in 1,345 stops. The failed case itself passed 36 of 36 times
+  on that host, and `beside-stalled` ended rightly in 249 more stops, so bash 5.2
+  does not show the loop. bash 5.3 was not available there.
+- **Tests:** `a subshell under bash that runs the EXIT trap of check.sh leaves
+  everything as it is` fails with the old clean-up. Two more cover a check that
+  prints without end and cannot be stopped, and the shortened output. In CI, with
+  bash 5.3.9, the job passed at `b993c41f7` and `ab37e9987`.

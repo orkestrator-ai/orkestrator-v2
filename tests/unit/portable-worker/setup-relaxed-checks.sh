@@ -32,10 +32,10 @@ has calls '--cpus 2 --memory 4g --pids-limit 4096'
 echo 'ok - relaxed consent via terminal and saved sandbox on recreation'
 
 # Keep SSH enabled through doctor, update, limits and recreation below.
-"$command" ssh on >output 2>&1
+must "$command" ssh on
 has "$config/settings" '2 4g 4096 true'
 
-"$command" doctor >output 2>&1
+must "$command" doctor
 failure
 has output 'Docker: client 29.0.1, engine 29.0.1 linux/arm64 runc (Desktop)'
 has output 'seccomp=yes'
@@ -45,7 +45,7 @@ has output 'A worker service exited.'
 has output 'relaxed=passed-no-inner-cgroups'
 has output 'Tailscale SSH requested: true'
 touch suffixed
-"$command" doctor >output 2>&1
+must "$command" doctor
 has output 'Docker: client 20.10.24, engine 20.10.24 linux/arm64'
 lacks output dfsg
 rm suffixed
@@ -59,7 +59,7 @@ lacks calls 'stop '
 rm unavailable
 id=$(cid)
 printf '%064d\n' 2 >sha
-"$command" update >output 2>&1
+must "$command" update
 has calls "stop $id"
 has calls "rename $id ork-worker-previous"
 has calls "rm $id"
@@ -75,13 +75,13 @@ echo 'ok - failed pull preserves worker, update pins new digest on same volume'
 
 : >calls
 touch none.release
-"$command" update >output 2>&1
+must "$command" update
 has output 'No worker release is published for this channel yet. Keeping the current one.'
 lacks calls 'stop '
 lacks calls 'worker:2.42.1-beta'
 has "$config/settings" "relaxed sha256:$(cat sha)"
 rm none.release
-"$command" update >output 2>&1
+must "$command" update
 has output 'already uses the newest release'
 lacks calls 'rename '
 echo 'ok - update keeps the worker when its channel has no release, or none newer'
@@ -118,10 +118,10 @@ echo 'ok - a replacement that fails to create or boot restores the previous work
 # An update interrupted before it saved the new digest.
 : >calls
 id=$(cid)
-"$command" stop >output 2>&1
+must "$command" stop
 mv c.ork-worker c.ork-worker-previous
 echo "fedc99 running 2026-12-18T12:00:00Z $repo@sha256:$(cat sha) $(cat v.ork-worker-home)" >c.ork-worker
-"$command" >output 2>&1
+must "$command"
 has output 'Put the previous worker back after an interrupted update.'
 has calls 'rm -f fedc99'
 has calls "rename $id ork-worker"
@@ -131,7 +131,7 @@ has calls "start $id"
 field 2 exited
 mv c.ork-worker c.ork-worker-previous
 echo "fedc98 running 2026-12-18T12:00:00Z $repo@sha256:$(printf '%064d' 2) $(cat v.ork-worker-home)" >c.ork-worker
-"$command" >output 2>&1
+must "$command"
 has calls "rm -f $id"
 [ "$(cid)" = fedc98 ] || abort 'committed replacement not kept'
 [ ! -e c.ork-worker-previous ] || abort 'old worker kept after a committed update'
@@ -140,14 +140,14 @@ echo 'ok - an interrupted update resolves to the container its saved digest name
 : >calls
 rm c.ork-worker
 printf '%064d\n' 2 >sha
-"$command" update >output 2>&1
+must "$command" update
 has output 'already uses the newest release'
 lacks calls 'stop '
 has calls "src=ork-worker-home,dst=/home/bun $repo@sha256:$(printf '%064d' 2)"
 : >calls
 rm c.ork-worker
 printf '%064d\n' 3 >sha
-"$command" update >output 2>&1
+must "$command" update
 lacks calls 'stop '
 lacks calls 'rename '
 has calls "src=ork-worker-home,dst=/home/bun $repo@sha256:$(cat sha)"
@@ -161,7 +161,7 @@ for bad in 0 99999999999999 --privileged 2.5; do
 done
 if "$command" limits 2 0g 4096 >output 2>&1; then abort 'invalid memory'; fi
 if "$command" limits 2 12g -1 >output 2>&1; then abort 'invalid processes'; fi
-"$command" limits >output 2>&1
+must "$command" limits
 has output 'Saved limits: CPUs=2 memory=4g pids=4096'
 has output 'Changing limits restarts the worker'
 lacks calls 'stop '
@@ -174,7 +174,7 @@ rm bootfail
 [ "$(cid)" = "$id" ] || abort 'limits change lost previous worker'
 has "$config/settings" "relaxed sha256:$(cat sha) 2 4g 4096"
 : >calls
-"$command" limits unlimited >output 2>&1
+must "$command" limits unlimited
 has calls "stop $id"
 has calls 'start --check'
 has calls 'systempaths=unconfined'
@@ -184,7 +184,7 @@ lacks calls '--cpus'
 lacks calls '--memory'
 lacks calls '--pids-limit'
 has "$config/settings" "relaxed sha256:$(cat sha) unlimited unlimited unlimited true"
-"$command" doctor >output 2>&1
+must "$command" doctor
 has output 'CPUs=unlimited memory=unlimited pids=unlimited'
 safe
 no_scratch
@@ -192,24 +192,24 @@ echo 'ok - changing limits validates before stopping and commits only after boot
 
 : >calls
 id=$(cid)
-"$command" limits unlimited >output 2>&1
+must "$command" limits unlimited
 lacks calls 'stop '
-"$command" stop >output 2>&1
+must "$command" stop
 mv c.ork-worker c.ork-worker-previous
 echo "fedc97 running 2026-12-18T12:00:00Z $repo@sha256:$(cat sha) $(cat v.ork-worker-home) 8:24g:8192" >c.ork-worker
-"$command" >output 2>&1
+must "$command"
 [ "$(cid)" = "$id" ] || abort 'uncommitted limits survived an interruption'
-"$command" limits unlimited 24g 8192 >output 2>&1
+must "$command" limits unlimited 24g 8192
 has calls '--memory 24g --pids-limit 8192'
 has "$config/settings" 'unlimited 24g 8192'
 lacks calls '--cpus'
 rm c.ork-worker
 : >calls
-"$command" >output 2>&1
+must "$command"
 has calls '--memory 24g --pids-limit 8192'
 lacks calls '--cpus'
 : >calls
-"$command" limits default >output 2>&1
+must "$command" limits default
 has calls '--name ork-worker'
 lacks calls '--cpus'
 lacks calls '--memory'

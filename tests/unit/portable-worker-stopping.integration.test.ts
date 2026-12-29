@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { cleanup, limit, missing, shells, silence, workerChecks } from "./portable-worker/checks";
+import {
+  cleanup,
+  collector,
+  limit,
+  missing,
+  shells,
+  silence,
+  workerChecks,
+} from "./portable-worker/checks";
 import { startCheck } from "./portable-worker/run-check";
 
 const root = path.resolve(import.meta.dir, "../..");
@@ -72,6 +80,53 @@ for (const shell of shells) {
     limit + cleanup,
   );
 
+  test.skipIf(missing(shell))(
+    `a check under ${shell[0]} waits for a helper that makes progress, and ends with the step that failed`,
+    async () => {
+      // Bun shows only the two exit codes after what a failed check wrote.
+      const failure = async (part: string, quiet?: number) => {
+        const error: unknown = await workerChecks({ quiet })(part, ...shell).catch(
+          (reason: unknown) => reason,
+        );
+        return String(error).split("\n\nExpected: ")[0]!;
+      };
+      // Shorter than the 16 seconds of slow progress in "stuck" and "beside", and
+      // longer than the five after which a wait that gets on says so.
+      const quiet = 12_000;
+      const [stuck, broken, brokenHost, brokenBeside, stalledBeside] = await Promise.all([
+        failure("stuck", quiet),
+        failure("broken"),
+        failure("broken-host"),
+        failure("beside-broken"),
+        failure("beside-stalled", 3_000),
+        workerChecks({ quiet })("beside", ...shell),
+      ]);
+      expect(stuck).toContain("ok - waited for slow progress");
+      expect(stuck).toMatch(/\(\d+ repeated lines\)/);
+      expect(stuck.split("exec abcdef worker-helper 20").length).toBe(2);
+      expect(stuck).toEndWith(
+        `stuck under ${shell[0]}, after "ok - waited for slow progress": FAILED: waited for: [ -f never ]`,
+      );
+      expect(broken).toContain("what it wrote");
+      expect(broken).toEndWith(
+        `broken under ${shell[0]}, after "- a command that fails": FAILED: a command exited 1, after: echo what it wrote`,
+      );
+      // The line of a wait in between does not hide which worker it was.
+      expect(brokenHost).toContain("... a wait in between");
+      expect(brokenHost).toEndWith(
+        `broken-host under ${shell[0]}, after "- a worker on 2.43.0-beta, number 1": FAILED: ork-worker update exited 3`,
+      );
+      // A run beside check.sh shows its own output and calls, and names its round.
+      expect(brokenBeside).toContain("--- output\nwhat it wrote\n--- calls\nwhat it called\n");
+      expect(brokenBeside).toEndWith(
+        `beside-broken under ${shell[0]}, after "- a run beside this script": FAILED: a command exited 1 before call 2, after: echo what it wrote (in breaks)`,
+      );
+      // One that hangs outside of a wait is still stopped.
+      expect(stalledBeside).toContain("FAILED: stopped by a signal");
+    },
+    limit + cleanup,
+  );
+
   test.skipIf(missing(shell)).each(hangs)(
     `a check under ${shell[0]} stops with its helpers when the test process is killed: %s`,
     async (part) => {
@@ -96,6 +151,41 @@ for (const shell of shells) {
     silence + cleanup,
   );
 }
+
+for (const shell of shells) {
+  test.skipIf(missing(shell))(
+    `a check under ${shell[0]} that prints without end and does not stop is killed, and says so`,
+    async () => {
+      const checkWorker = workerChecks({ most: 3_000, grace: 1_000 });
+      const error: unknown = await checkWorker("endless", ...shell).catch(
+        (reason: unknown) => reason,
+      );
+      expect(String(error)).toContain("(it did not end when it was stopped, and was killed)");
+      expect(String(error).length).toBeLessThan(5_000_000);
+    },
+    silence + cleanup,
+  );
+}
+
+test("of an output without end, the start and the end are kept", () => {
+  const short = collector(10);
+  for (const text of ["12345", "67890abc", "defghij"]) short.add(text);
+  expect(short.text()).toBe("1234567890abcdefghij");
+  const long = collector(10);
+  long.add("the start, ");
+  for (let n = 0; n < 1_000; n += 1) long.add("and more, ");
+  long.add("the end");
+  expect(long.text()).toMatch(/^the start,\n\.\.\. \d+ characters left out\n.*the end$/);
+  expect(long.text().length).toBeLessThan(80);
+});
+
+// Only bash runs the EXIT trap of its parent in a subshell that a signal hits early.
+const bash = shells[1];
+test.skipIf(missing(bash))(
+  "a subshell under bash that runs the EXIT trap of check.sh leaves everything as it is",
+  () => workerChecks()("inherited", ...bash),
+  limit + cleanup,
+);
 
 /** Runs `use` on a check that is stopped by `stop`, by a time limit, and also when `use` fails. */
 async function withCheck(

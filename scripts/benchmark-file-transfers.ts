@@ -487,7 +487,7 @@ class Bench {
       return ended;
     });
     const through = ((await this.links("bytes")) - carried) / MIB;
-    const [{ receipt }] = run.value as [{ receipt: Receipt }];
+    const { receipt } = run.value[0]!;
     let bytes = 0;
     for (const { receipt: ended } of run.value) {
       if (ended.status !== "completed")

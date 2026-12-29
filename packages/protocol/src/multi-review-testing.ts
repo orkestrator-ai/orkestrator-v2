@@ -16,7 +16,7 @@ import {
 } from "./build-pipeline-validation-summary.js";
 import {
   changeTestSizeText,
-  changeTestStopWords,
+  changeTestHoldWords,
   isChangeTestState,
   type ChangeTestState,
 } from "./change-tests.js";
@@ -195,9 +195,8 @@ export function multiReviewTestStepText(
   if (!testing) return null;
   const tests = testing.tests;
   const size = tests?.items.length ? changeTestSizeText(tests) : undefined;
-  if (testing.active && tests?.capacityStop) {
-    return `The tests have not run: ${changeTestStopWords(tests.capacityStop).because}.`;
-  }
+  const hold = testing.active ? changeTestHoldWords(tests) : undefined;
+  if (hold) return `The tests have not run: ${hold.because}.`;
   if (testing.active) return size ? `Testing ${size}.` : "Choosing the tests this change needs.";
   if (testing.outcome === "passed") {
     const results = multiReviewTestResults(workflow);

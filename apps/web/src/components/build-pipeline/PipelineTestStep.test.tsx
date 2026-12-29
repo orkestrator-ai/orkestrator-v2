@@ -101,7 +101,7 @@ describe("PipelineTestStep", () => {
   });
 
   test.each([
-    ["runner-lost", "could not start"],
+    ["runner-lost", "runner lost"],
     ["queue-broken", "could not start"],
     ["no-room", "waits for room"],
   ] as const)(
@@ -115,6 +115,27 @@ describe("PipelineTestStep", () => {
       expect(rows.filter((row) => row.startsWith(word))).toHaveLength(1);
     },
   );
+
+  test("says that the runner does not answer, since when, and what happens next", () => {
+    const since = "2026-12-26T10:00:00.000Z";
+    const retryAt = "2026-12-26T10:02:00.000Z";
+    const state = pendingTests();
+    const run = { runId: "run-1", headRef: "a".repeat(40), startedAt: since, items: 3 };
+    state.runs = [{ ...run, lost: { tries: 0, retryAt, since } }];
+    const view = render(<PipelineTestStep state={state} runs={[]} />);
+    const notice = () => screen.queryByRole("status", { name: "Test runner does not answer" });
+    const clock = (at: string) => clockText(Date.parse(at), Date.parse(retryAt));
+    expect(notice()!.textContent).toContain(`No sign of life since ${clock(since)}.`);
+    expect(notice()!.textContent).toContain("After 2 minutes it counts as lost.");
+    expect(testNodeDetail(state, testResults(state, []))).toBe("Not completed: runner hangs");
+    // Ending it did not work yet.
+    state.runs = [{ ...run, lost: { tries: 1, retryAt, since } }];
+    view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
+    expect(notice()!.textContent).toContain(`Next try: ${clock(retryAt)}.`);
+    state.runs = [run];
+    view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
+    expect(notice() === null).toBe(true);
+  });
 
   test("puts failed and unfinished tests first and separates already broken ones", () => {
     const state = changeTests();

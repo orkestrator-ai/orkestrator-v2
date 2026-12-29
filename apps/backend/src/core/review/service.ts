@@ -156,6 +156,7 @@ import type {
   PersistedMultiReviewWorkflow,
 } from "../models.js";
 import type { StorageService } from "../storage/index.js";
+import { forgetSilentRunner } from "../test-selection/index.js";
 import type { AgentToolConnection } from "../agent-tools.js";
 import { ProviderUnreachableError } from "../agent-provider-contract.js";
 import {
@@ -4470,6 +4471,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         } else if (isMultiReviewTestStep(workflow)) {
           // Resume records what finished and runs only the rest.
           workflow.validationRun = cancelled;
+          forgetSilentRunner(workflow.testing?.tests);
         } else {
           delete workflow.validationRun;
         }

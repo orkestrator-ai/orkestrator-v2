@@ -7,9 +7,11 @@ import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
+import { startUncollectedProcess } from "@orkestrator/protocol/testing/uncollected-process";
 import {
   createHostTestScheduler,
   HOST_TEST_QUEUE_BROKEN,
@@ -113,6 +115,52 @@ describe("a queue another process keeps locked", () => {
     expect(scheduler.poll(waiting).state).toBe("running");
   });
 
+  test("gives up after the time one step may wait, however the pauses fall", () => {
+    const { open, lock, request } = queue();
+    open().enqueue(request("a"));
+    const steady = { at: 0, pauses: [] as number[] };
+    const scheduler = open({
+      lockWaitMs: 250,
+      lockClock: {
+        now: () => steady.at,
+        pause: (ms) => {
+          steady.pauses.push(ms);
+          steady.at += ms;
+        },
+      },
+    });
+    const free = lock();
+    steady.at = 0;
+    steady.pauses = [];
+    expect(hostTestQueueRetryReason(errorOf(() => scheduler.enqueue(request("b"))))).toBe(BUSY);
+    expect(steady.at).toBeCloseTo(250, 6);
+    expect(Math.min(...steady.pauses)).toBeGreaterThan(0);
+    // Each pause is short, so the lock is found soon after it is free again.
+    expect(Math.max(...steady.pauses)).toBeLessThanOrEqual(17);
+    expect(steady.pauses.length).toBeGreaterThanOrEqual(15);
+    free();
+    expect(scheduler.poll(scheduler.enqueue(request("b"))).state).toBe("queued");
+  });
+
+  test("gets back what a worker holds whose work was given away", () => {
+    const { open, sql, request } = queue();
+    const scheduler = open();
+    // The worker is there, but frozen: a process of its own that never ends here.
+    const frozen = spawn("sleep", ["60"], { stdio: "ignore" });
+    cleanups.push(() => frozen.kill("SIGKILL"));
+    const ids = ["a", "a", "c"].map((owner) => scheduler.enqueue(request(owner, 2)));
+    sql((db) => db.query("UPDATE jobs SET pid=?, pidBorn=NULL").run(frozen.pid!));
+    const waiting = scheduler.enqueue(request("b", 8));
+    expect(scheduler.poll(waiting).state).toBe("queued");
+    scheduler.releaseWorker("a".repeat(64), frozen.pid!);
+    // Another workspace's ticket is not touched, whoever holds it.
+    expect(
+      sql((db) => db.query("SELECT id FROM jobs WHERE id != ? ORDER BY sequence").all(waiting)),
+    ).toEqual([{ id: ids[2] }]);
+    scheduler.releaseWorker("c".repeat(64), frozen.pid!);
+    expect(scheduler.poll(waiting).state).toBe("running");
+  });
+
   test("hears later what started and what ended meanwhile, in that order", () => {
     const { open, lock, request, sql } = queue();
     const scheduler = open();
@@ -165,6 +213,82 @@ describe("a queue another process keeps locked", () => {
       expect(hostTestQueueRetryReason(error)).toBeUndefined();
     }
     again();
+  });
+
+  /**
+   * A queue whose lock is refused while `refusals` lasts. The system's SQLite on
+   * macOS does not keep to its own limit, so what is asked of it is recorded.
+   */
+  function refusing(lockWaitMs: number) {
+    const fixture = queue();
+    const lock = { refusals: 0, tries: 0, timeouts: [] as string[] };
+    class Refusing extends Database {
+      override exec(...args: Parameters<Database["exec"]>) {
+        const timeout = /busy_timeout\s*=\s*(\d+)/.exec(args[0]);
+        if (timeout) lock.timeouts.push(timeout[1]!);
+        if (args[0] === "BEGIN IMMEDIATE") {
+          lock.tries += 1;
+          if (lock.refusals-- > 0)
+            throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+        }
+        return super.exec(...args);
+      }
+    }
+    const real = createRequire(import.meta.url);
+    const scheduler = createHostTestScheduler(
+      {
+        directory: fixture.directory,
+        workers: 8,
+        memoryMiB: 16_384,
+        hardware: HARDWARE,
+        now: () => fixture.host.at,
+        readLoad: () => undefined,
+        lockWaitMs,
+      },
+      ((name: string) =>
+        name === "bun:sqlite" ? { Database: Refusing } : real(name)) as NodeJS.Require,
+    );
+    cleanups.push(() => {
+      lock.refusals = 0;
+      scheduler.close();
+    });
+    lock.tries = 0;
+    return { ...fixture, scheduler, lock };
+  }
+
+  test("is asked for its lock again and again, and never through SQLite's own waiting", () => {
+    const { scheduler, lock, request } = refusing(10_000);
+    lock.refusals = 2;
+    expect(scheduler.poll(scheduler.enqueue(request("a"))).state).toBe("running");
+    expect(lock.tries).toBeGreaterThanOrEqual(3);
+    expect(lock.timeouts.every((timeout) => timeout === "0")).toBe(true);
+    expect(lock.timeouts).not.toHaveLength(0);
+  });
+
+  test("refuses a request once the limit is over, and does nothing of it", () => {
+    const { scheduler, lock, request, sql } = refusing(20);
+    lock.refusals = Number.POSITIVE_INFINITY;
+    expect(hostTestQueueRetryReason(errorOf(() => scheduler.enqueue(request("a"))))).toBe(BUSY);
+    expect(sql((db) => db.query("SELECT id FROM jobs").all())).toEqual([]);
+    // A look that may as well happen later does not wait at all.
+    lock.refusals = 0;
+    scheduler.enqueue(request("a"));
+    const waiting = scheduler.enqueue(request("b"));
+    lock.refusals = Number.POSITIVE_INFINITY;
+    lock.tries = 0;
+    expect(scheduler.poll(waiting).state).toBe("queued");
+    expect(lock.tries).toBeLessThanOrEqual(1);
+  });
+
+  test("keeps nothing of a step that failed half-way", () => {
+    const { scheduler, request, sql } = refusing(20);
+    sql((db) =>
+      db.exec("CREATE TRIGGER refuse BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'no'); END"),
+    );
+    expect(() => scheduler.enqueue(request("a"))).toThrow("no");
+    expect(sql((db) => db.query("SELECT id FROM owners").all())).toEqual([]);
+    sql((db) => db.exec("DROP TRIGGER refuse"));
+    expect(scheduler.poll(scheduler.enqueue(request("a"))).state).toBe("running");
   });
 
   test("any other error of the queue is reported at once", () => {
@@ -277,6 +401,65 @@ describe("the cost of waiting", () => {
       expect(sql((db) => db.query("SELECT id FROM jobs").all())).toEqual([{ id: "mine" }]);
     },
   );
+});
+
+describe.skipIf(process.platform === "win32")("a process that ended but was not collected", () => {
+  async function uncollected() {
+    const { pid, stop } = await startUncollectedProcess();
+    cleanups.push(stop);
+    return pid;
+  }
+  const insert = (db: Database, row: { pid: number; state: string; child?: number }) =>
+    db
+      .query(
+        "INSERT INTO jobs (id,owner,pid,child,workers,memory,resources,state,queued) VALUES ('old',?,?,?,1,1,'[]',?,0)",
+      )
+      .run("a".repeat(64), row.pid, row.child ?? null, row.state);
+  const left = (db: Database) => db.query("SELECT id FROM jobs").all();
+
+  test("holds no ticket any more", async () => {
+    const { open, sql } = queue();
+    const pid = await uncollected();
+    open();
+    // Its start is not on record, which alone would leave it unsure who it is.
+    sql((db) => insert(db, { pid, state: "running" }));
+    open();
+    expect(sql(left)).toEqual([]);
+  });
+
+  test("holds no slots as the last of a stopped command", async () => {
+    const { open, sql } = queue();
+    const pid = await uncollected();
+    // The start as this system's queue records it.
+    const recorder = open();
+    const id = recorder.enqueue({ owner: "b".repeat(64), workers: 1, memoryMiB: 1 });
+    expect(recorder.poll(id).state).toBe("running");
+    recorder.registerChild(id, pid);
+    recorder.release(id);
+    open();
+    expect(sql(left)).toEqual([]);
+  });
+
+  test("holds no slots either when its start could not be read", async () => {
+    const { open, sql } = queue();
+    const pid = await uncollected();
+    open();
+    sql((db) => insert(db, { pid: fakePid(1), child: pid, state: "draining" }));
+    open();
+    expect(sql(left)).toEqual([]);
+  });
+
+  test("while one that still runs keeps them, and gets no signal", () => {
+    const { open, sql } = queue();
+    const child = spawn("sleep", ["60"], { stdio: "ignore", detached: true });
+    cleanups.push(() => child.kill("SIGKILL"));
+    open();
+    sql((db) => insert(db, { pid: fakePid(1), child: child.pid!, state: "draining" }));
+    open();
+    expect(sql(left)).toEqual([{ id: "old" }]);
+    expect(process.kill(child.pid!, 0)).toBe(true);
+    expect(child.signalCode).toBeNull();
+  });
 });
 
 describe("a runner's group", () => {

@@ -130,6 +130,7 @@
     "./testing/lost-exit": "./src/testing/lost-exit.ts",
     "./testing/untracked-child": "./src/testing/untracked-child.ts",
     "./testing/fake-pids": "./src/testing/fake-pids.ts",
+    "./testing/uncollected-process": "./src/testing/uncollected-process.ts",
     "./testing/structured-review-fixtures": "./src/testing/structured-review-fixtures.ts",
     "./testing/rich-interaction-fixtures": "./src/testing/rich-interaction-fixtures.ts",
     "./testing/ports": "./src/testing/ports.ts",

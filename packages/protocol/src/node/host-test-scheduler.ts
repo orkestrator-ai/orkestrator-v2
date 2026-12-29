@@ -119,6 +119,8 @@ export function createHostTestScheduler(
     platform?: NodeJS.Platform;
     /** Tests: how long one step waits for another process's write (250 ms by default). */
     lockWaitMs?: number;
+    /** Tests: the steady clock those waits are measured on, and the pause between two tries. */
+    lockClock?: { now: () => number; pause: (ms: number) => void };
     /**
      * How long opening the queue may wait for another process before it says that
      * the queue is busy (15 s by default). It blocks the process, so a caller
@@ -137,39 +139,69 @@ export function createHostTestScheduler(
   const { randomUUID, createHash } = runtimeRequire("node:crypto") as typeof import("node:crypto");
   const { spawnSync } = runtimeRequire("node:child_process") as typeof import("node:child_process");
   const platform = options.platform ?? process.platform;
-  const readBirths = (pids: number[]) =>
-    spawnSync("ps", ["-o", "pid=,lstart=", "-p", pids.join(",")], {
-      encoding: "utf8",
-      timeout: 1000,
-      maxBuffer: 262144,
-      env: { ...process.env, LC_ALL: "C" },
-    });
-  const birth = (pid: number): string | null => {
+  const readText = (file: string) => {
     try {
-      if (platform === "linux") {
-        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-        return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
-      }
-      const result = readBirths([pid]);
-      return /^\s*\d+\s+(.*\S)\s*$/.exec(result.stdout)?.[1] ?? null;
+      return fs.readFileSync(file, "utf8").trim();
     } catch {
-      return null;
+      return undefined;
     }
   };
-  /** The birth tokens of many processes, where each `ps` costs a process of its own. */
-  const birthsOf = (pids: number[]): Map<number, string | null> => {
-    const births = new Map<number, string | null>();
-    if (platform === "linux" || pids.length < 2) {
-      for (const pid of pids) births.set(pid, birth(pid));
-      return births;
+  const ps = (args: string[]) =>
+    spawnSync("ps", args, {
+      encoding: "utf8",
+      timeout: 1000,
+      maxBuffer: 4194304,
+      env: { ...process.env, LC_ALL: "C" },
+    }).stdout ?? "";
+  type Seen = { born: string | null; ended: boolean };
+  // A process that has ended keeps its id until its parent collects it. It uses
+  // nothing any more and will never do anything, so it must not count as alive.
+  const hasEnded = (state: string | undefined) => /^[ZX]/.test(state ?? "");
+  /** What the system knows of these processes; `ps` is asked once for all of them. */
+  const inspect = (pids: number[]): Map<number, Seen> => {
+    const found = new Map<number, Seen>();
+    if (!pids.length) return found;
+    if (platform === "linux") {
+      for (const pid of pids) {
+        try {
+          const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+          const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          found.set(pid, { born: fields[19] ?? null, ended: hasEnded(fields[0]) });
+        } catch {}
+      }
+      return found;
     }
     try {
-      for (const line of readBirths(pids).stdout.split("\n")) {
-        const match = /^\s*(\d+)\s+(.*\S)\s*$/.exec(line);
-        if (match) births.set(Number(match[1]), match[2]!);
+      for (const line of ps(["-o", "pid=,stat=,lstart=", "-p", pids.join(",")]).split("\n")) {
+        const match = /^\s*(\d+)\s+(\S+)\s+(.*\S)\s*$/.exec(line);
+        if (match) found.set(Number(match[1]), { born: match[3]!, ended: hasEnded(match[2]) });
       }
     } catch {}
-    return births;
+    return found;
+  };
+  const birth = (pid: number): string | null => inspect([pid]).get(pid)?.born ?? null;
+  /** Whether a process group still has a member that can do something. True while that is unknown. */
+  const groupRuns = (group: number): boolean => {
+    try {
+      if (platform === "linux")
+        return fs.readdirSync("/proc").some((name) => {
+          if (!/^\d+$/.test(name)) return false;
+          const stat = readText(`/proc/${name}/stat`);
+          const fields = stat?.slice(stat.lastIndexOf(")") + 2).split(" ");
+          return Number(fields?.[2]) === group && !hasEnded(fields?.[0]);
+        });
+      if (platform === "win32") return true;
+      const lines = ps(["-axo", "pgid=,stat="]).split("\n");
+      return (
+        lines.length < 2 ||
+        lines.some((line) => {
+          const match = /^\s*(\d+)\s+(\S+)/.exec(line);
+          return Number(match?.[1]) === group && !hasEnded(match?.[2]);
+        })
+      );
+    } catch {
+      return true;
+    }
   };
   /**
    * Whether two birth tokens name the same process. `ps` prints the start in the
@@ -282,6 +314,8 @@ export function createHostTestScheduler(
      */
     tolerant: number;
     memory: number;
+    /** What its smallest size needs, for a start past the reserved slots; null means all of `memory`. */
+    minMemory: number | null;
     resources: string;
     state: string;
     queued: number;
@@ -341,6 +375,12 @@ export function createHostTestScheduler(
     );
   };
   const isBusy = (error: unknown) => (error as { queueBusy?: boolean } | null)?.queueBusy === true;
+  const steadyNow = options.lockClock?.now ?? (() => performance.now());
+  const pause =
+    options.lockClock?.pause ??
+    ((ms: number) => {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    });
   const guarded = <T>(run: () => T): T => {
     try {
       return run();
@@ -348,10 +388,37 @@ export function createHostTestScheduler(
       throw isLocked(error) ? busy() : error;
     }
   };
+  /**
+   * Takes the queue's write lock, or gives up after `waitMs`. SQLite's own
+   * `busy_timeout` is off, because it does not hold everywhere: on macOS Bun
+   * uses the system's SQLite, which lets a process wait for many times that long
+   * while others queue for the lock, and refuses nobody. The waits differ, so
+   * that those who ask at the same moment do not all ask again at the same one.
+   */
+  const lock = (waitMs: number) => {
+    const givesUpAt = steadyNow() + waitMs;
+    for (let tries = 0; ; tries++) {
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        return;
+      } catch (error) {
+        const left = givesUpAt - steadyNow();
+        if (!isLocked(error) || left <= 0) throw error;
+        pause(Math.min(left, 1 + Math.random() * (2 << Math.min(tries, 3))));
+      }
+    }
+  };
   const transaction = <T>(fn: () => T, waitMs = lockWaitMs): T =>
     guarded(() => {
-      db.exec(`PRAGMA busy_timeout=${waitMs}`);
-      const result = db.transaction(fn).immediate();
+      lock(waitMs);
+      let result: T;
+      try {
+        result = fn();
+        db.exec("COMMIT");
+      } catch (error) {
+        if (db.inTransaction) db.exec("ROLLBACK");
+        throw error;
+      }
       stuck = undefined;
       ownWrites += 1;
       return result;
@@ -401,6 +468,7 @@ export function createHostTestScheduler(
     ["cpuAt", "INTEGER"],
     ["cpuMs", "INTEGER"],
     ["cpuWindows", "TEXT"],
+    ["minMemory", "INTEGER"],
   ] as const;
   const missingColumns = () => {
     const columns = db
@@ -416,7 +484,7 @@ export function createHostTestScheduler(
     missingColumns().length === 0;
   const prepare = () => {
     db.exec(
-      `PRAGMA busy_timeout=${lockWaitMs}; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=1048576; PRAGMA wal_autocheckpoint=32;`,
+      `PRAGMA busy_timeout=0; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=1048576; PRAGMA wal_autocheckpoint=32;`,
     );
     if (read(isReady)) return;
     transaction(() => {
@@ -437,29 +505,29 @@ export function createHostTestScheduler(
   };
   /**
    * Only the very first use of a queue waits here, for whoever creates it at
-   * the same moment. SQLite refuses that at once, without its own waiting.
+   * the same moment.
    */
   const whenFree = (step: () => void) => {
-    const givesUpAt = performance.now() + (options.openWaitMs ?? 15_000);
+    const givesUpAt = steadyNow() + (options.openWaitMs ?? 15_000);
     while (true) {
       try {
         return guarded(step);
       } catch (error) {
-        if (!isBusy(error) || performance.now() >= givesUpAt) {
+        if (!isBusy(error) || steadyNow() >= givesUpAt) {
           db.close();
           throw error;
         }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        pause(20);
       }
     }
   };
   whenFree(prepare);
   const reap = () => {
-    // Reading birth tokens costs a process spawn on some systems, so read all
-    // of them at once and short-circuit the common same-process owner.
+    // Looking at a process costs a spawn on some systems, so look at all of
+    // them at once and short-circuit the common same-process owner.
     const all = jobs();
     const isOwn = (job: Job) => job.pid === process.pid && job.pidBorn === selfBorn;
-    const births = birthsOf([
+    const owners = inspect([
       ...new Set(
         all
           .filter((job) => job.state !== "draining" && !isOwn(job) && alive(job.pid))
@@ -474,13 +542,18 @@ export function createHostTestScheduler(
       // running alongside a live owner.
       if (job.state !== "draining" && alive(job.pid)) {
         if (isOwn(job)) continue;
-        if (compareBirths(job.pidBorn, births.get(job.pid)) !== "other") continue;
+        const owner = owners.get(job.pid);
+        if (!owner?.ended && compareBirths(job.pidBorn, owner?.born) !== "other") continue;
       }
       // A runner killed mid-turn may leave its detached process group alive.
       // Drain that exact registered group before lending its capacity again.
       if (job.child && alive(process.platform === "win32" ? job.child : -job.child)) {
-        if (alive(job.child)) {
-          const child = compareBirths(job.childBorn, birth(job.child));
+        const leader = alive(job.child) ? inspect([job.child]).get(job.child) : undefined;
+        // A group of which only ended processes are left holds nothing, whoever
+        // they are.
+        const runs = (leader && !leader.ended) || groupRuns(job.child);
+        if (runs && alive(job.child)) {
+          const child = compareBirths(job.childBorn, leader?.born);
           // If identity is uncertain, retain capacity. If the PID was reused,
           // the old group is gone; never signal the unrelated replacement.
           if (child === "unsure") continue;
@@ -489,10 +562,12 @@ export function createHostTestScheduler(
             continue;
           }
         }
-        try {
-          process.kill(process.platform === "win32" ? job.child : -job.child, "SIGKILL");
-        } catch {}
-        continue;
+        if (runs) {
+          try {
+            process.kill(process.platform === "win32" ? job.child : -job.child, "SIGKILL");
+          } catch {}
+          continue;
+        }
       }
       remove(job.id);
     }
@@ -640,7 +715,7 @@ export function createHostTestScheduler(
    */
   const lendable = (job: Job, running: Job[]) => {
     const real = readLoad();
-    if (!real || !fitsMemory(job, real)) return 0;
+    if (!real || !fitsMemory(job.memory, real)) return 0;
     const at = now();
     const starting = slotsOf(
       running.filter((other) => other.admitted !== null && at - other.admitted < timing.loadLagMs),
@@ -790,13 +865,6 @@ export function createHostTestScheduler(
       serve(next.owner);
     }
   };
-  const readText = (file: string) => {
-    try {
-      return fs.readFileSync(file, "utf8").trim();
-    } catch {
-      return undefined;
-    }
-  };
   // The container's own limit, when it has one: a container with two of the
   // machine's sixteen cores is full when those two are.
   const readContainerCpu = () => {
@@ -823,15 +891,20 @@ export function createHostTestScheduler(
         free = Math.min(free, (limit - Math.max(0, used - cache)) / mib);
       }
     } else if (platform === "darwin") {
-      // freemem() leaves out memory macOS gives back at once when asked. Purgeable
-      // pages are left out: they can be inactive as well, and would count twice.
+      // freemem() leaves out memory macOS gives back at once when asked: what was
+      // not used lately, and copies of files, which are often in active use. The
+      // two overlap by an unknown part, so only the larger one counts. Purgeable
+      // pages are left out for the same reason.
       const result = spawnSync("vm_stat", [], { encoding: "utf8", timeout: 1000 });
       const text = result.status === 0 ? result.stdout : "";
       const page = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
-      const pages = ["free", "inactive", "speculative"].map(
-        (name) => Number(new RegExp(`^Pages ${name}:\\s+(\\d+)`, "m").exec(text)?.[1]) || 0,
+      const pages = (name: string) =>
+        Number(new RegExp(`^${name}:\\s+(\\d+)`, "m").exec(text)?.[1]) || 0;
+      const reclaimable = Math.max(
+        pages("Pages inactive") + pages("Pages speculative"),
+        pages("File-backed pages"),
       );
-      if (page > 0) free = (pages.reduce((sum, count) => sum + count, 0) * page) / mib;
+      if (page > 0) free = ((pages("Pages free") + reclaimable) * page) / mib;
     }
     return { freeMemoryMiB: free, totalMemoryMiB: total };
   };
@@ -877,16 +950,20 @@ export function createHostTestScheduler(
     return load;
   };
   const readLoad = options.readLoad ?? readHostLoad;
-  const fitsMemory = (job: Job, real: HostTestLoad) =>
-    real.freeMemoryMiB >= job.memory + real.totalMemoryMiB * ROOM_MEMORY;
+  const fitsMemory = (memory: number, real: HostTestLoad) =>
+    real.freeMemoryMiB >= memory + real.totalMemoryMiB * ROOM_MEMORY;
+  /** Whether there is memory for the smallest size of a job, the one it starts itself with. */
+  const fitsSmallest = (job: Job, real: HostTestLoad) =>
+    fitsMemory(Math.min(job.memory, job.minMemory ?? job.memory), real);
   const hasRoom = (job: Job, real: HostTestLoad) =>
-    fitsMemory(job, real) &&
+    fitsSmallest(job, real) &&
     (real.busyCores + floor(job) <= real.cores * ROOM_CPU ||
       real.busyCores <= real.cores * IDLE_CPU);
   /**
    * Starts one command that has waited long enough although the reserved slots
    * say the machine is full, when its real load says otherwise. It gets its
-   * smallest size. A pipeline with nothing running at all may also start one
+   * smallest size, and so needs only that size's memory to be free; what it
+   * reserves stays its full estimate. A pipeline with nothing running at all may also start one
    * on a machine that is full but not overloaded, which is what gives it a
    * share while others hold every slot. Exclusive resources and the
    * complete-run lock are never bypassed.
@@ -922,7 +999,9 @@ export function createHostTestScheduler(
     const next = due.find(
       (job) =>
         hasRoom(job, real) ||
-        (shareless(job) && real.busyCores <= real.cores * OVERLOADED_CPU && fitsMemory(job, real)),
+        (shareless(job) &&
+          real.busyCores <= real.cores * OVERLOADED_CPU &&
+          fitsSmallest(job, real)),
     );
     return next && { next, running };
   };
@@ -1123,6 +1202,8 @@ export function createHostTestScheduler(
       state: job.state as "queued" | "running",
       /** Slots held once running; the preferred size while queued. */
       workers: job.workers,
+      /** Whether it started with its smallest size because the machine had room. */
+      selfStarted: job.selfStarted !== null,
       queuedMs: (job.admitted ?? now()) - job.queued,
       queueReason:
         job.state === "queued"
@@ -1244,6 +1325,11 @@ export function createHostTestScheduler(
       /** Elastic floor. Omitted means the job needs all of `workers`. */
       minWorkers?: number;
       memoryMiB: number;
+      /**
+       * What the command needs at `minWorkers`. Only a start past the reserved
+       * slots uses it. Omitted means that fewer workers need no less memory.
+       */
+      minMemoryMiB?: number;
       resources?: string[];
       cohort?: string;
       /** Contention-tolerant: may start without free CPU slots (see admit). */
@@ -1276,6 +1362,10 @@ export function createHostTestScheduler(
           !Number.isSafeInteger(request.memoryMiB) ||
           request.memoryMiB < 1 ||
           request.memoryMiB > budget.memory ||
+          (request.minMemoryMiB !== undefined &&
+            (!Number.isSafeInteger(request.minMemoryMiB) ||
+              request.minMemoryMiB < 1 ||
+              request.minMemoryMiB > request.memoryMiB)) ||
           (request.resources ?? []).length > 64 ||
           (request.cohort !== undefined && !/^[a-f0-9-]{36}$/.test(request.cohort)) ||
           (request.project !== undefined && !/^[a-f0-9]{64}$/.test(request.project)) ||
@@ -1289,7 +1379,7 @@ export function createHostTestScheduler(
           request.owner,
         );
         db.query(
-          "INSERT INTO jobs (id,owner,pid,pidBorn,workers,minWorkers,memory,resources,state,queued,cohort,tolerant,project,label) VALUES (?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)",
+          "INSERT INTO jobs (id,owner,pid,pidBorn,workers,minWorkers,memory,minMemory,resources,state,queued,cohort,tolerant,project,label) VALUES (?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)",
         ).run(
           id,
           request.owner,
@@ -1298,6 +1388,7 @@ export function createHostTestScheduler(
           request.workers,
           request.minWorkers ?? null,
           request.memoryMiB,
+          request.minMemoryMiB ?? null,
           JSON.stringify(request.resources ?? []),
           now(),
           request.cohort ?? null,
@@ -1459,6 +1550,18 @@ export function createHostTestScheduler(
       seen.delete(id);
       owe(() => {
         db.query("UPDATE jobs SET state='draining' WHERE id=? AND pid=?").run(id, process.pid);
+        admit();
+      });
+    },
+    /**
+     * Gives back what another process holds here for one workspace. For a worker
+     * whose work was given away: it can stay frozen for ever, and its tickets
+     * would stay with it. A command of it that still runs keeps its place until
+     * it has ended, like any other whose ticket was released.
+     */
+    releaseWorker(owner: string, pid: number) {
+      transaction(() => {
+        db.query("UPDATE jobs SET state='draining' WHERE owner=? AND pid=?").run(owner, pid);
         admit();
       });
     },

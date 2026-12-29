@@ -91,9 +91,28 @@ test("a step whose runners were lost says so, and not that the machine was full"
   await expect(notice).toContainText("could not start");
   await expect(notice).not.toContainText("no room");
   const list = page.getByTestId("pipeline-test-list");
-  await expect(list.getByText("could not start", { exact: true })).toHaveCount(2);
+  await expect(list.getByText("runner lost", { exact: true })).toHaveCount(2);
   await notice.scrollIntoViewIfNeeded();
   await shot(page, "runner-lost", testInfo.project.name);
+});
+
+test("a test runner that does not answer is named, with since when and what follows", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-silent&view=build");
+  await expect(node(page, "Test")).toHaveAttribute("data-flow-state", "running");
+  await expect(node(page, "Test")).toContainText("Not completed: runner hangs");
+  await expect(node(page, "Test")).toHaveAttribute("aria-label", /Runner does not answer/);
+  const notice = page.getByRole("status", { name: "Test runner does not answer" });
+  await expect(notice).toContainText(
+    /No sign of life since .+\. After 2 minutes it counts as lost/,
+  );
+  await expect(notice).not.toContainText("no room");
+  const list = page.getByTestId("pipeline-test-list");
+  const width = await list.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(width).toBeLessThanOrEqual(0);
+  await notice.scrollIntoViewIfNeeded();
+  await shot(page, "runner-silent", testInfo.project.name);
 });
 
 test("a test file that skipped itself is shown as open, apart from a suite not needed", async ({

@@ -292,6 +292,11 @@ export interface ChangeTestItem {
   /** Every failure in it also happens without the change, on the target branch. */
   alreadyBroken?: true;
   /**
+   * Its last finished run failed only in what fails on the target branch too. It
+   * stays while the entry waits to run again, unlike the result itself.
+   */
+  knownBroken?: true;
+  /**
    * The ticket names it. An entry no agent handed over is `addedBy`
    * `orkestrator`, the closest source older readers know.
    */
@@ -353,16 +358,37 @@ export interface ChangeTestRun {
   /** Why this run was needed after an earlier one. */
   reason?: string;
   /**
-   * Its worker stopped reporting and it is not certain yet that nothing of it
-   * still runs. How often that was asked, and when it is asked again.
+   * Its worker gives no sign of life and it is not certain yet that nothing of it
+   * still runs. How often it was told to end, when that is tried (again), and the
+   * last sign of life while it does not answer.
    */
-  lost?: { tries: number; retryAt: string };
+  lost?: {
+    tries: number;
+    retryAt: string;
+    since?: string;
+    /** Its process was seen to have ended. */
+    ended?: true;
+    /** It was told to end while its process was still there, so it did hang. */
+    hung?: true;
+  };
+  /**
+   * It was ended while its last tests only waited for room, because another one
+   * had failed and Fix need not wait for them.
+   */
+  endedEarly?: true;
+  /**
+   * The commands that waited for room when it was ended so, and for how long
+   * (ms). One can have run a part before that; it goes on waiting all the same.
+   */
+  stillQueued?: Array<{ commandId: string; waitedMs: number }>;
+  /** It did not say that it ended so: how often it was told to, and when it is told again. */
+  endAgain?: { tries: number; at: string };
 }
 
 /**
  * Why a Test step ended although listed tests had not run: the machine had no
- * room, their runner was lost each time, the machine's test queue did not
- * answer, or something else kept them from starting.
+ * room, their runner was lost, the machine's test queue did not answer, or
+ * something else kept them from starting.
  */
 export const CHANGE_TEST_STOP_CAUSES = [
   "no-room",
@@ -391,7 +417,7 @@ const STOP_WORDS: Record<ChangeTestStopCause, ChangeTestStopWords> = {
   "runner-lost": {
     short: "runner lost",
     step: "Waiting for a new runner",
-    because: "their runner was lost each time before they could start",
+    because: "their runner was lost before they could start",
   },
   "queue-broken": {
     short: "test queue stuck",
@@ -410,6 +436,22 @@ export function changeTestStopWords(stop: { cause?: ChangeTestStopCause }): Chan
   return STOP_WORDS[stop.cause ?? "no-room"];
 }
 
+/** While the runner of the run in progress gives no sign of life. It is replaced by itself. */
+const SILENT_RUNNER_WORDS: ChangeTestStopWords = {
+  short: "runner hangs",
+  step: "Runner does not answer",
+  because: "their test runner does not answer",
+};
+
+/** A file a step named as a test although no test runner of the project takes it for one. */
+export interface LeftOutTest {
+  target: string;
+  /** The step that named it. */
+  addedBy: ChangeTestSource;
+  /** Why that step said the change needs it. */
+  reason: string;
+}
+
 export interface ChangeTestState {
   version: 1;
   rules?: ChangeTestRules;
@@ -424,6 +466,8 @@ export interface ChangeTestState {
   notes: string[];
   /** What no listed test covers, or could not be checked. */
   notCovered: string[];
+  /** Files left off the list because they are no tests. Later checks look at them again. */
+  leftOut?: LeftOutTest[];
   runs: ChangeTestRun[];
   /** Runs since the last code change, bounded so a test that never ends stops the step. */
   attempts: number;
@@ -514,6 +558,7 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
         entry.every((file) => filled(file, limits.command)),
     ) &&
     optional(value.alreadyBroken, (entry) => entry === true) &&
+    optional(value.knownBroken, (entry) => entry === true) &&
     optional(value.ticket, (entry) => entry === true) &&
     optional(value.machineProblem, (entry) => filled(entry, limits.note)) &&
     optional(value.machineRetried, (entry) => entry === true) &&
@@ -577,9 +622,42 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         optional(run.completedAt, date) &&
         uint(run.items) &&
         optional(run.reason, (entry) => text(entry, limits.note)) &&
-        optional(run.lost, (entry) => record(entry) && uint(entry.tries) && date(entry.retryAt)),
+        optional(
+          run.lost,
+          (entry) =>
+            record(entry) &&
+            uint(entry.tries) &&
+            date(entry.retryAt) &&
+            optional(entry.since, date) &&
+            optional(entry.ended, (seen) => seen === true) &&
+            optional(entry.hung, (seen) => seen === true),
+        ) &&
+        optional(run.endedEarly, (entry) => entry === true) &&
+        optional(
+          run.stillQueued,
+          (entries) =>
+            Array.isArray(entries) &&
+            entries.length <= 32 &&
+            entries.every(
+              (entry) => record(entry) && filled(entry.commandId, 64) && uint(entry.waitedMs),
+            ),
+        ) &&
+        optional(run.endAgain, (entry) => record(entry) && uint(entry.tries) && date(entry.at)),
     ) &&
     uint(value.attempts) &&
+    optional(
+      value.leftOut,
+      (entries) =>
+        Array.isArray(entries) &&
+        entries.length <= limits.requestedItems &&
+        entries.every(
+          (entry) =>
+            record(entry) &&
+            filled(entry.target, limits.command) &&
+            CHANGE_TEST_SOURCES.includes(entry.addedBy as ChangeTestSource) &&
+            text(entry.reason, limits.reason),
+        ),
+    ) &&
     optional(value.submission, isSubmittedTestList) &&
     optional(
       value.handovers,
@@ -682,6 +760,32 @@ export function blockingChangeTestFailures(state: ChangeTestState): ChangeTestIt
   return state.items.filter(
     (item) => !item.gap && item.status === "failed" && !isPreExistingChangeTestFailure(item),
   );
+}
+
+/**
+ * The failures Fix can start on although other tests have not run yet: those the
+ * change has to answer for, and those the evidence cannot place, of which Fix gets
+ * one look. Only under the rules for required checks.
+ */
+export function changeTestFailuresForFix(state: ChangeTestState): ChangeTestItem[] {
+  if (!requiresChangeTests(state)) return [];
+  return blockingChangeTestFailures(state).filter(
+    (item) => needsChangeTestPass(item) || item.fixAsked !== true,
+  );
+}
+
+/** Since when the runner of the run in progress has not answered, or undefined while it does. */
+export function silentTestRunner(state: ChangeTestState | undefined): string | undefined {
+  const run = state?.runs.at(-1);
+  return run?.completedAt === undefined ? run?.lost?.since : undefined;
+}
+
+/** Why the step's tests are not running now, or undefined while nothing is in their way. */
+export function changeTestHoldWords(
+  state: ChangeTestState | undefined,
+): ChangeTestStopWords | undefined {
+  if (state?.capacityStop) return changeTestStopWords(state.capacityStop);
+  return silentTestRunner(state) === undefined ? undefined : SILENT_RUNNER_WORDS;
 }
 
 /** Everything without a pass that is neither a gap nor the target branch's own failure. */

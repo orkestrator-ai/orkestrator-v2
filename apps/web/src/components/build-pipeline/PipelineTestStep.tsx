@@ -5,9 +5,11 @@ import {
   countChangeTests,
   isPreExistingChangeTestFailure,
   isSkippedTestFile,
+  silentTestRunner,
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { REVIEW_VALIDATION_WORKER_SILENT_MS } from "@orkestrator/protocol/review-workflow";
 import { TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import {
   NO_TEST_RESULT_YET,
@@ -54,7 +56,11 @@ function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined
       return { text: "not finished", tone: "text-failure", order: 1 };
     case "pending":
       if (item.unstarted && (item.unstarted.cause ?? "not-started") !== "no-room") {
-        return { text: "could not start", tone: "text-amber-300", order: 1 };
+        return {
+          text: item.unstarted.cause === "runner-lost" ? "runner lost" : "could not start",
+          tone: "text-amber-300",
+          order: 1,
+        };
       }
       if (item.capacityWaitMs) {
         return { text: "waits for room", tone: "text-amber-300", order: 1 };
@@ -169,6 +175,34 @@ function NotCompleted({ stop }: { stop: NonNullable<ChangeTestState["capacitySto
   );
 }
 
+/** The run's worker gives no sign of life. It is ended and replaced without anyone acting. */
+function SilentRunner({ state }: { state: ChangeTestState }) {
+  const since = silentTestRunner(state);
+  const lost = state.runs.at(-1)?.lost;
+  if (since === undefined || !lost) return null;
+  const retryAt = Date.parse(lost.retryAt);
+  // The date is left out while both lie on one day.
+  const at = (time: number) => clockText(time, retryAt);
+  return (
+    <section
+      role="status"
+      aria-label="Test runner does not answer"
+      className="rounded-md border border-amber-300/40 p-2"
+    >
+      <h4 className="text-xs font-semibold text-amber-300">The test runner does not answer</h4>
+      <p className="mt-1 break-words">
+        No sign of life since {at(Date.parse(since))}.{" "}
+        {lost.tries === 0
+          ? `After ${REVIEW_VALIDATION_WORKER_SILENT_MS / 60_000} minutes it counts as lost.`
+          : `It could not be ended yet. Next try: ${at(retryAt)}.`}
+      </p>
+      <p className="mt-1 text-muted-foreground">
+        It is then ended, and tests without a result run again by themselves.
+      </p>
+    </section>
+  );
+}
+
 function Notes({ title, entries }: { title: string; entries: readonly string[] }) {
   if (entries.length === 0) return null;
   return (
@@ -239,7 +273,11 @@ export function PipelineTestStep({
       ) : (
         <h3 className="text-sm font-semibold">{NO_TEST_RESULT_YET}</h3>
       )}
-      {state.capacityStop ? <NotCompleted stop={state.capacityStop} /> : null}
+      {state.capacityStop ? (
+        <NotCompleted stop={state.capacityStop} />
+      ) : (
+        <SilentRunner state={state} />
+      )}
       {state.listProblem ? <p className="break-words text-failure">{state.listProblem}</p> : null}
       {gaps.length > 0 || state.listGap ? (
         <section aria-label={TESTS_NEED_A_LOOK}>

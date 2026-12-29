@@ -116,6 +116,11 @@ record.
    cause stays one; one that now fails because of the change holds the merge.
    So does a test the change broke that gives no result afterwards.
 
+Tests that still wait for the machine when another one failed are left out of the
+lone run and go on after it. The check passes only once they ran. A lone run that
+could not start, or whose runner was lost, says nothing about the test and is asked
+for again ([when the machine is full](test-step.md#when-the-machine-is-full)).
+
 A check that ended `failed` stays so until the pull request gets a new commit
 or its workflow new results.
 
@@ -124,7 +129,9 @@ branch checked out, a stopped container, an agent that worked for an hour, a
 test runner that died before any result)
 says nothing about the change. Nor does a machine that had
 [no room for a test](test-step.md#when-the-machine-is-full) within 12 hours, or on
-which a test could not start in several runs; the reason names which it was. The
+which a test could not start in several runs; the reason names which it was. While a
+test runner [does not answer](test-step.md#a-test-runner-that-hangs-or-is-gone) the
+check says so and goes on by itself once that runner was replaced. The
 check then stays `running` with a `hold` that
 names the reason, and tries again by itself after 5 minutes, doubling up to an
 hour, also across a restart. A machine without room is asked again at the time its

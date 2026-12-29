@@ -49,6 +49,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "A converted main's bridge was not stopped (`reason`: `busy` or `stop-failed`); its launch no longer matches the conversation's role, so the next idle start replaces it.",
       "shown-image.failed":
         "A picture a coordinator asked to show could not be read or saved; the coordinator was told.",
+      "shown-image.projects-unknown":
+        "Orkestrator's project list could not be read for a picture it asked to show; projects' pictures were refused.",
       "worker-plan.accept-failed": "A coordinator's acceptance of a plan did not start the work.",
       "worker-plan.answer-failed": "An answer to a worker's plan request failed.",
       "worker-plan.mode-not-saved": "A tab's Build mode was not saved after its plan was accepted.",

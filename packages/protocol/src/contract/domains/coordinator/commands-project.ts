@@ -1073,7 +1073,8 @@ export const askCoordinatorSuborksCommand = defineCommand({
 /**
  * `show_images`: copy image files into the conversation's own attachments and
  * answer the Markdown that shows them. A file that cannot be shown is named
- * with its reason beside the ones that can.
+ * with its reason beside the ones that can. `index` is the picture's place in
+ * `images` as asked, from 0: two workers often use the same path.
  */
 export const showCoordinatorImagesCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1088,6 +1089,7 @@ export const showCoordinatorImagesCommand = defineCommand({
   result: Schema.Struct({
     images: Schema.Array(
       Schema.Struct({
+        index: Schema.Int,
         path: Schema.String,
         markdown: Schema.String,
         file: Schema.String,
@@ -1096,7 +1098,9 @@ export const showCoordinatorImagesCommand = defineCommand({
         note: Schema.optionalKey(Schema.String),
       }),
     ),
-    refused: Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
+    refused: Schema.Array(
+      Schema.Struct({ index: Schema.Int, path: Schema.String, reason: Schema.String }),
+    ),
   }),
   critical: [],
 });

@@ -19,8 +19,8 @@ import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-comm
 import sharp from "sharp";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { Environment } from "../models.js";
-import { NodeOutcomeUnknownError } from "../nodes/index.js";
-import { NOT_A_PICTURE } from "../picture-read.js";
+import { NodeOutcomeUnknownError, NodeUnavailableError } from "../nodes/index.js";
+import { NOT_A_PICTURE, withPictureSlot } from "../picture-read.js";
 import { createEnvironment } from "../storage/index.js";
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registrarFrom } from "./registry-contracts.js";
@@ -28,8 +28,15 @@ import { registerShownImageCommands } from "./registry-shown-images.js";
 import { registerTranscriptMediaCommands } from "./registry-transcript-media.js";
 
 type Shown = {
-  images: Array<{ path: string; markdown: string; file: string; width: number; note?: string }>;
-  refused: Array<{ path: string; reason: string }>;
+  images: Array<{
+    index: number;
+    path: string;
+    markdown: string;
+    file: string;
+    width: number;
+    note?: string;
+  }>;
+  refused: Array<{ index: number; path: string; reason: string }>;
 };
 type Image = Record<string, unknown> & { path: string };
 
@@ -41,7 +48,16 @@ let worktree: string;
 let worktreeId: string;
 let picture: Buffer;
 let docker: (args: string[]) => Promise<{ stdout: string; stderr: string }>;
-const link = { older: false, lost: false, available: true, calls: [] as string[] };
+const link = {
+  older: false,
+  lost: false,
+  available: true,
+  /** Whether the summaries carry the machine's environments. */
+  listed: true,
+  /** What the machine does instead of running the command. */
+  answer: undefined as (() => unknown) | undefined,
+  calls: [] as string[],
+};
 const commands = new Map<string, CommandHandler>();
 let homedir: ReturnType<typeof spyOn>;
 
@@ -106,10 +122,12 @@ function contextOf(world: MailWorld): CommandContext {
                 0,
               )!,
             ],
-            environments: (await leaf.storage.loadEnvironments()).map((environment) => ({
-              ref: { backendId: REMOTE, environmentId: environment.id },
-              projectId: environment.projectId,
-            })),
+            environments: link.listed
+              ? (await leaf.storage.loadEnvironments()).map((environment) => ({
+                  ref: { backendId: REMOTE, environmentId: environment.id },
+                  projectId: environment.projectId,
+                }))
+              : [],
           },
         ],
       }),
@@ -117,6 +135,7 @@ function contextOf(world: MailWorld): CommandContext {
         link.calls.push(input.command);
         if (link.older) throw new Error(unknownBackendCommandMessage(input.command));
         if (link.lost) throw new NodeOutcomeUnknownError("lost");
+        if (link.answer) return { outcome: "ok", result: link.answer() };
         return {
           outcome: "ok",
           result: await commands.get(input.command)!(input.args as never, contextOf(leaf)),
@@ -168,7 +187,14 @@ beforeEach(async () => {
   docker = async () => {
     throw new Error("no container expected");
   };
-  Object.assign(link, { older: false, lost: false, available: true, calls: [] });
+  Object.assign(link, {
+    older: false,
+    lost: false,
+    available: true,
+    listed: true,
+    answer: undefined,
+    calls: [],
+  });
 });
 afterEach(async () => {
   homedir.mockRestore();
@@ -264,9 +290,90 @@ describe("what a project's coordinator can show", () => {
     ]);
     expect(images.map((entry) => entry.path)).toEqual(["good.png"]);
     expect(refused).toEqual([
-      { path: "notes.png", reason: NOT_A_PICTURE },
-      { path: "gone.png", reason: "There is no file at that path." },
+      { index: 0, path: "notes.png", reason: NOT_A_PICTURE },
+      { index: 2, path: "gone.png", reason: "There is no file at that path." },
     ]);
+  });
+
+  test("the same path from two workers, each answer saying which one it is for", async () => {
+    const other = await addWorktree(command, "other-worker");
+    await put(path.join(worktree, "shot.png"));
+    const present = { path: "shot.png", environmentId: worktreeId };
+    const missing = { path: "shot.png", environmentId: other.id };
+    for (const [asked, shownAt, refusedAt] of [
+      [[present, missing], 0, 1],
+      [[missing, present], 1, 0],
+    ] as const) {
+      const { images, refused } = await show([...asked]);
+      expect(images.map((entry) => entry.index)).toEqual([shownAt]);
+      expect(refused.map((entry) => entry.index)).toEqual([refusedAt]);
+    }
+  });
+
+  test("the good ones beside an entry that cannot be asked, and a blank description as none", async () => {
+    await put(path.join(worktree, "good.png"));
+    const { images, refused } = await show([
+      { path: "  ", environmentId: worktreeId },
+      { path: "good.png", environmentId: worktreeId, alt: "  " },
+      { path: "good.png", environmentId: " " },
+      { path: 7 as unknown as string },
+    ]);
+    expect(images).toMatchObject([
+      { index: 1, markdown: expect.stringContaining("![good.png](") as unknown as string },
+    ]);
+    expect(refused).toEqual([
+      { index: 0, path: "  ", reason: "Expected path to be a non-empty text." },
+      { index: 2, path: "good.png", reason: "Expected environmentId to be a non-empty text." },
+      { index: 3, path: "", reason: "Expected path to be a non-empty text." },
+    ]);
+  });
+
+  test("a picture again while its conversation closes, without losing the earlier copy", async () => {
+    await put(path.join(worktree, "a.png"));
+    await put(path.join(worktree, "new.png"), await png("red"));
+    const side = await command.addSide();
+    const conversation = {
+      id: command.coordinatorId,
+      projectId: command.projectId,
+      c: side.conversationId!,
+    };
+    const { images } = await show([{ path: "a.png", environmentId: worktreeId }], conversation);
+    const { coordinators } = command.storage;
+    const prepare = coordinators.prepareCoordinatorAttachmentDirectory.bind(coordinators);
+    // Closed after the folder was prepared, and before the copy is confirmed.
+    const closing = spyOn(coordinators, "prepareCoordinatorAttachmentDirectory").mockImplementation(
+      async (...args) => {
+        const directory = await prepare(...args);
+        await coordinators.mutateCoordinatorWorkspace(command.projectId, (workspace) => ({
+          ...workspace!,
+          conversations: workspace!.conversations.map((entry) =>
+            entry.id === conversation.c ? { ...entry, closedAt: new Date().toISOString() } : entry,
+          ),
+        }));
+        return directory;
+      },
+    );
+    try {
+      for (const name of ["a.png", "new.png"]) {
+        await coordinators.mutateCoordinatorWorkspace(command.projectId, (workspace) => ({
+          ...workspace!,
+          conversations: workspace!.conversations.map((entry) => {
+            if (entry.id !== conversation.c) return entry;
+            const { closedAt: _closedAt, ...reopened } = entry;
+            return reopened;
+          }),
+        }));
+        const again = await show([{ path: name, environmentId: worktreeId }], conversation);
+        expect(again.refused).toHaveLength(1);
+      }
+    } finally {
+      closing.mockRestore();
+    }
+    // The earlier reply's copy stays; the one made for a closed conversation does not.
+    expect(await fs.readdir(path.dirname(images[0]!.file))).toEqual([
+      path.basename(images[0]!.file),
+    ]);
+    expect((await fs.readFile(images[0]!.file)).equals(picture)).toBe(true);
   });
 
   test("a picture over the limit, reduced and said to be", async () => {
@@ -332,6 +439,93 @@ describe("what is refused", () => {
     expect(await refusal({ path: "../../x.png", environmentId: worktreeId })).toContain("outside");
     // One that stays inside is an ordinary file of the workspace.
     expect((await show([{ path: "in.png", environmentId: worktreeId }])).images).toHaveLength(1);
+  });
+
+  test("a worktree whose own folder, or one above it, was replaced by a link", async () => {
+    const outside = path.join(home, "Pictures/moved");
+    const inside = await put(path.join(worktree, "a.png"));
+    await fs.mkdir(path.dirname(outside), { recursive: true });
+    await fs.rename(worktree, outside);
+    await fs.symlink(outside, worktree);
+    const replaced = "replaced by a link";
+    expect(await refusal({ path: "a.png", environmentId: worktreeId })).toContain(replaced);
+    expect(await refusal({ path: inside })).toContain(replaced);
+
+    // A protected place does not become the workspace either.
+    const keys = path.dirname(await put(path.join(home, ".ssh/a.png")));
+    await fs.rm(worktree);
+    await fs.symlink(keys, worktree);
+    expect(await refusal({ path: "a.png", environmentId: worktreeId })).toContain(replaced);
+
+    await fs.rm(worktree);
+    await fs.rename(outside, worktree);
+    const parent = path.dirname(worktree);
+    await fs.rename(parent, `${parent}-moved`);
+    await fs.symlink(`${parent}-moved`, parent);
+    expect(await refusal({ path: "a.png", environmentId: worktreeId })).toContain(replaced);
+  });
+
+  test("a checkout replaced by a link to a protected place", async () => {
+    const checkout = await checkoutOf(command);
+    const keys = path.dirname(await put(path.join(home, ".ssh/a.png")));
+    await fs.rename(checkout, `${checkout}-moved`);
+    await fs.symlink(keys, checkout);
+    expect(await refusal({ path: "a.png" })).toContain("not open to pictures");
+  });
+
+  test("a write or read through an attachment folder that became a link", async () => {
+    await put(path.join(worktree, "a.png"));
+    const directory = await attachments();
+    const outside = path.join(home, "Pictures");
+    await put(path.join(outside, "own.png"));
+    for (const linked of [directory, path.dirname(directory)]) {
+      await fs.rm(linked, { recursive: true, force: true });
+      await fs.mkdir(path.dirname(linked), { recursive: true });
+      await fs.symlink(outside, linked);
+      expect(await refusal({ path: "a.png", environmentId: worktreeId })).toContain(
+        "could not be read or saved",
+      );
+      expect(await refusal({ path: path.join(directory, "own.png") })).toContain(
+        "replaced by a link",
+      );
+      expect(await fs.readdir(outside)).toEqual(["own.png"]);
+      await fs.rm(linked);
+    }
+    expect((await show([{ path: "a.png", environmentId: worktreeId }])).images).toHaveLength(1);
+  });
+
+  test("the folder a place for keys resolves to, asked for by its own name", async () => {
+    await put(path.join(home, "Vault/id.png"));
+    await put(path.join(home, "Pictures/a.png"));
+    await fs.symlink(path.join(home, "Vault"), path.join(home, ".ssh"));
+    expect(await refusal({ path: "~/Vault/id.png" })).toContain("not open to pictures");
+    expect((await show([{ path: "~/Pictures/a.png" }])).images).toHaveLength(1);
+  });
+
+  test("the home folder once the user turned that off, for a project's main and side agents", async () => {
+    await put(path.join(home, "Pictures/a.png"));
+    await put(path.join(await checkoutOf(command), "b.png"));
+    const side = await command.addSide();
+    const main = await command.main();
+    const allowed = spyOn(command.storage, "orkestratorHomeAccessAllowed");
+    try {
+      for (const c of [main.conversationId!, side.conversationId!]) {
+        const ask = () =>
+          show([{ path: "~/Pictures/a.png" }, { path: "b.png" }], {
+            id: command.coordinatorId,
+            projectId: command.projectId,
+            c,
+          });
+        allowed.mockResolvedValue(false);
+        const { images, refused } = await ask();
+        expect(images.map((entry) => entry.path)).toEqual(["b.png"]);
+        expect(refused[0]!.reason).toContain("Home folder access is disabled");
+        allowed.mockResolvedValue(true);
+        expect((await ask()).refused).toEqual([]);
+      }
+    } finally {
+      allowed.mockRestore();
+    }
   });
 
   test("a second name for a file, a folder, Git's own files and paths outside the home", async () => {
@@ -412,7 +606,7 @@ describe("a container environment", () => {
       { path: "/workspace/b.png", environmentId },
     ]);
     expect(images).toHaveLength(2);
-    expect(calls.map((args) => args.at(-2)).sort()).toEqual([
+    expect(calls.map((args) => args.at(-3)).sort()).toEqual([
       "/workspace/.orkestrator/previews/a.png",
       "/workspace/b.png",
     ]);
@@ -420,6 +614,31 @@ describe("a container environment", () => {
     for (const target of ["/etc/passwd", "../etc/passwd", "/workspace/.git/a.png"])
       expect(await refusal({ path: target, environmentId })).toMatch(/\/workspace|Git's own/);
     expect(calls).toHaveLength(2);
+  });
+
+  test("refuses a file with a second name, by the script that runs in it", async () => {
+    const environmentId = await container("running");
+    const root = await fs.realpath(await fs.mkdtemp(path.join(home, "container-")));
+    const outside = await put(path.join(home, "outside.png"));
+    await put(path.join(root, "a.png"));
+    await fs.link(outside, path.join(root, "hard.png"));
+    docker = async (args) => {
+      const [script, ...rest] = args.slice(args.indexOf("-e") + 1);
+      const inRoot = rest.map((value) => value.replace(/^\/workspace(?=\/|$)/, root));
+      const child = Bun.spawn([process.execPath, "-e", script!, ...inRoot], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      if (exitCode !== 0) throw new CommandFailedError("failed", { stderr, exitCode });
+      return { stdout, stderr };
+    };
+    expect(await refusal({ path: "hard.png", environmentId })).toContain("one name");
+    expect((await show([{ path: "a.png", environmentId }])).images).toHaveLength(1);
   });
 
   test("gives a reason of its own, never what the container printed", async () => {
@@ -477,6 +696,30 @@ describe("a connected machine", () => {
     Object.assign(link, { lost: false, available: false, calls: [] });
     expect(await refusal({ path: "a.png", nodeId: REMOTE })).toContain("is not connected");
     expect(link.calls).toEqual([]);
+  });
+
+  test("a file it calls a picture is checked again here before it is kept", async () => {
+    link.answer = () => ({
+      status: "ok",
+      contentBase64: Buffer.from("SECRET_TOKEN=abc123").toString("base64"),
+    });
+    expect(await refusal({ path: "a.png", nodeId: REMOTE })).toBe(NOT_A_PICTURE);
+    expect(await fs.readdir(await attachments()).catch(() => [])).toEqual([]);
+  });
+
+  test("an unexpected failure there is not repeated to the coordinator", async () => {
+    link.answer = () => {
+      throw new Error("EIO: /secret/path");
+    };
+    expect(await refusal({ path: "a.png", nodeId: REMOTE })).toBe(
+      "The picture could not be read or saved; try again.",
+    );
+    link.answer = () => {
+      throw new NodeUnavailableError("gone");
+    };
+    expect(await refusal({ path: "a.png", nodeId: REMOTE })).toBe(
+      "Build box is not connected; try again when it is.",
+    );
   });
 
   test("this machine's own id is this machine", async () => {
@@ -565,6 +808,109 @@ describe("Orkestrator, the top-level coordinator", () => {
       expect.stringContaining("Home folder access is disabled"),
       expect.stringContaining("Another machine's home folder"),
     ]);
+  });
+
+  test("an environment its machine's summary does not list, once its project is named", async () => {
+    const conversation = await orkestrator();
+    const remote = await addWorktree(leaf, "new-worker");
+    const foreign = await addWorktree(leaf, "foreign", "project-other");
+    await put(path.join(remote.root, "a.png"));
+    await put(path.join(foreign.root, "a.png"));
+    link.listed = false;
+    const { images, refused } = await show(
+      [
+        { path: "a.png", nodeId: REMOTE, environmentId: remote.id, project: KEY },
+        { path: "a.png", nodeId: REMOTE, environmentId: foreign.id, project: KEY },
+        { path: "a.png", nodeId: REMOTE, environmentId: remote.id },
+      ],
+      conversation,
+    );
+    expect(images.map((entry) => entry.index)).toEqual([0]);
+    expect(refused.map((entry) => entry.reason)).toEqual([
+      expect.stringContaining("another project"),
+      expect.stringContaining("its project key too"),
+    ]);
+  });
+
+  test("its home folder's pictures while the project list cannot be read", async () => {
+    const conversation = await orkestrator();
+    await put(path.join(home, "Pictures/e.png"));
+    const inWorktree = await put(path.join(worktree, "b.png"));
+    const profile = spyOn(command.storage.previewServices, "getBackendProfile").mockRejectedValue(
+      new Error("unreadable /secret/profile"),
+    );
+    try {
+      const { images, refused } = await show(
+        [
+          { path: "~/Pictures/e.png" },
+          { path: "a.png", project: KEY, nodeId: REMOTE },
+          { path: "b.png", environmentId: worktreeId },
+          { path: inWorktree },
+        ],
+        conversation,
+      );
+      expect(images.map((entry) => entry.index)).toEqual([0]);
+      expect(refused.map((entry) => entry.index)).toEqual([1, 2, 3]);
+      for (const { reason } of refused) expect(reason).toContain("project list could not be read");
+    } finally {
+      profile.mockRestore();
+    }
+  });
+
+  test("one that is too old or silent is named as such through the machine list too", async () => {
+    const conversation = await orkestrator();
+    const reason = async () => {
+      const { images, refused } = await show(
+        [{ path: "a.png", project: KEY, nodeId: REMOTE }],
+        conversation,
+      );
+      expect(images).toEqual([]);
+      return refused[0]!.reason;
+    };
+    link.older = true;
+    expect(await reason()).toContain(
+      "Orkestrator on Build box is too old to show pictures from there; it must be updated first",
+    );
+    Object.assign(link, { older: false, lost: true });
+    expect(await reason()).toContain("Build box did not answer");
+    expect(link.calls).toEqual(["read_node_image", "read_node_image"]);
+  });
+
+  test("the home switch is asked before each picture, also one that had to wait", async () => {
+    const conversation = await orkestrator();
+    await put(path.join(home, "Pictures/a.png"));
+    let allowed = true;
+    const access = spyOn(command.storage, "orkestratorHomeAccessAllowed").mockImplementation(
+      async () => allowed,
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const held = [withPictureSlot(() => gate), withPictureSlot(() => gate)];
+    try {
+      const asked = show([{ path: "~/Pictures/a.png" }], conversation);
+      // Give the call time to reach the queue for a slot; it cannot pass it.
+      await Bun.sleep(50);
+      expect(access).not.toHaveBeenCalled();
+      allowed = false;
+      release();
+      const { images, refused } = await asked;
+      expect(images).toEqual([]);
+      expect(refused[0]!.reason).toContain("Home folder access is disabled");
+
+      // One call, allowed for its first picture only.
+      allowed = true;
+      access.mockResolvedValueOnce(true).mockResolvedValue(false);
+      const twice = await show(
+        [{ path: "~/Pictures/a.png" }, { path: "~/Pictures/a.png" }],
+        conversation,
+      );
+      expect(twice.images).toHaveLength(1);
+      expect(twice.refused).toHaveLength(1);
+    } finally {
+      release();
+      await Promise.all(held);
+      access.mockRestore();
+    }
   });
 
   test("its side conversation has the home folder only", async () => {

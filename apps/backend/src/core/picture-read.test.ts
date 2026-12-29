@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { crc32 } from "node:zlib";
 import sharp from "sharp";
 import {
   MAX_PICTURE_SOURCE_BYTES,
   MAX_SHOWN_PICTURE_BYTES,
+  MAX_SOURCE_PICTURE_PIXELS,
   NOT_A_PICTURE,
   preparePicture,
   withPictureSlot,
@@ -89,6 +91,23 @@ describe("preparePicture", () => {
     const picture = await preparePicture(gif);
     expect(picture.note).toContain("Only the first frame");
     expect((await sharp(picture.bytes).metadata()).pages ?? 1).toBe(1);
+  });
+
+  test("refuses a small file with too many pixels before it decodes them", async () => {
+    // A PNG whose header claims another size; its data ends long before that.
+    const claiming = async (width: number, height: number) => {
+      const bytes = await plain(8, 8).png().toBuffer();
+      bytes.writeUInt32BE(width, 16);
+      bytes.writeUInt32BE(height, 20);
+      bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)), 29);
+      return bytes;
+    };
+    const height = MAX_SOURCE_PICTURE_PIXELS / 12_000;
+    await expect(preparePicture(await claiming(12_001, height))).rejects.toThrow(
+      "more than 120 megapixels",
+    );
+    // At the limit the decoder is let in, and finds the data cut off.
+    await expect(preparePicture(await claiming(12_000, height))).rejects.toThrow(NOT_A_PICTURE);
   });
 
   test("does not read a file past the source limit", async () => {

@@ -211,6 +211,9 @@ const editorRead = process.argv[4] === "editor";
 // read (no in-memory copy); the final stability check still decides the exit
 // status, so the host discards the copy on any failure.
 const streamRead = process.argv[4] === "stream";
+// "single-name": also refuse a file that has a second name, which could be one
+// outside the workspace.
+const singleName = process.argv[4] === "single-name";
 const nodeFileStat = process.argv[4] === "node-file-stat";
 const nodeFileRead = process.argv[4] === "node-file-read";
 const editorLimitLabel = process.argv[5] || String(limit) + " bytes";
@@ -264,6 +267,7 @@ function main() {
       if (!currentStats.isFile() || !opened.isFile() || currentStats.dev !== opened.dev || currentStats.ino !== opened.ino) {
         fail(editorRead ? "File is not a stable regular file" : "Attachment is not a stable regular file");
       }
+      if (singleName && opened.nlink !== 1) fail("File has more than one name");
       const resolvedTarget = fs.realpathSync(target);
       if (!inside(canonicalRoot, resolvedTarget)) fail("File is outside the container workspace");
       if (editorRead && resolvedTarget !== openedTarget) {

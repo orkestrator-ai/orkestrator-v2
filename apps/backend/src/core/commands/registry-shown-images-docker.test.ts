@@ -66,6 +66,9 @@ describe.skipIf(!dockerAvailable)("show_coordinator_images from a real container
     put("/workspace/large.png", large);
     put("/workspace/notes.png", Buffer.from("SECRET_TOKEN=abc123"));
     exec(["ln", "-s", "/etc/hostname", "/workspace/link.png"]);
+    // A second name inside the workspace for a picture outside it.
+    put("/tmp/outside.png", await small.png().toBuffer());
+    exec(["ln", "/tmp/outside.png", "/workspace/hard.png"]);
   }, 60_000);
 
   afterAll(async () => {
@@ -94,6 +97,7 @@ describe.skipIf(!dockerAvailable)("show_coordinator_images from a real container
           of("/workspace/large.png"),
           of("notes.png"),
           of("link.png"),
+          of("hard.png"),
           of("missing.png"),
         ],
       },
@@ -111,6 +115,7 @@ describe.skipIf(!dockerAvailable)("show_coordinator_images from a real container
     expect(shown.refused.map((entry) => entry.reason)).toEqual([
       NOT_A_PICTURE,
       expect.stringContaining("Links are not followed"),
+      expect.stringContaining("one name"),
       expect.stringContaining("no picture file that can be read"),
     ]);
     // The copies outlive the container.

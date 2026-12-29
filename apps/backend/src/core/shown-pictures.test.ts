@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -47,10 +47,64 @@ describe("saveShownPicture", () => {
     ).rejects.toThrow("Earlier pictures stay");
   });
 
+  test("refuses a copy that is not the picture any more, and leaves it as it is", async () => {
+    const kept = await saveShownPicture(open, conversation, picture("abc"));
+    const save = () => saveShownPicture(open, conversation, picture("abc"));
+    const elsewhere = path.join(directory, "elsewhere.png");
+    await fs.writeFile(elsewhere, "abc");
+    for (const replace of [
+      () => fs.writeFile(kept, "abd"),
+      () => fs.writeFile(kept, "ab"),
+      () => fs.mkdir(kept),
+      () => fs.symlink(elsewhere, kept),
+    ]) {
+      await fs.rm(kept, { recursive: true });
+      await replace();
+      const before = await fs.lstat(kept);
+      await expect(save()).rejects.toThrow("changed or damaged");
+      expect((await fs.lstat(kept)).ino).toBe(before.ino);
+    }
+    // Nothing half written stays, and a copy that is gone is made again.
+    await fs.rm(kept, { recursive: true });
+    expect(await save()).toBe(kept);
+    expect((await fs.readdir(directory)).sort()).toEqual(["elsewhere.png", path.basename(kept)]);
+  });
+
+  test("checks a copy that appears while it writes its own", async () => {
+    const link = fs.link.bind(fs);
+    for (const [content, outcome] of [
+      ["abc", "fulfilled"],
+      ["abd", "rejected"],
+    ] as const) {
+      const raced = spyOn(fs, "link").mockImplementation(async (from, to) => {
+        await fs.writeFile(to, content);
+        return link(from, to);
+      });
+      try {
+        const [result] = await Promise.allSettled([
+          saveShownPicture(open, conversation, picture("abc")),
+        ]);
+        expect(result!.status).toBe(outcome);
+      } finally {
+        raced.mockRestore();
+      }
+      const [only, ...others] = await fs.readdir(directory);
+      expect(others).toEqual([]);
+      expect(await fs.readFile(path.join(directory, only!), "utf8")).toBe(content);
+      await fs.rm(path.join(directory, only!));
+    }
+  });
+
   test("leaves nothing half written when the conversation closed meanwhile", async () => {
     const closed = {
       ...open,
-      confirmCoordinatorAttachment: async (_c: string, _v: string, target: string) => {
+      confirmCoordinatorAttachment: async (
+        _c: string,
+        _v: string,
+        target: string,
+        options?: { reused?: boolean },
+      ) => {
+        expect(options).toEqual({ reused: false });
         await fs.rm(target);
         throw new Error("Coordinator conversation is unavailable");
       },

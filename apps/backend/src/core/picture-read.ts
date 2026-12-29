@@ -21,8 +21,13 @@ export const MAX_PICTURE_SOURCE_BYTES = 40 * MIB;
 export const MAX_SHOWN_PICTURE_BYTES = 5 * MIB;
 /** The most pixels the conversation's previews decode. */
 export const MAX_SHOWN_PICTURE_PIXELS = FRONTEND_RENDER_POLICY.imageDecodeMaxPixels;
-/** The most pixels decoded here to make a smaller copy (the decoder's own default). */
-const MAX_SOURCE_PIXELS = 0x3fff * 0x3fff;
+/**
+ * The most pixels decoded here to make a smaller copy. It holds a 108-megapixel
+ * phone photo. The file size bounds nothing here: a few KiB can hold any number
+ * of pixels, and a format that cannot be streamed is held whole. An interlaced
+ * PNG of this size took the process to about 820 MiB (measured 2026-12-29).
+ */
+export const MAX_SOURCE_PICTURE_PIXELS = 120_000_000;
 /** WebP's limit is 16,383 pixels a side. */
 const MAX_REDUCED_SIDE = 16_000;
 const REDUCTIONS = [
@@ -97,13 +102,22 @@ export async function withPictureSlot<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Reductions run one after another: each may hold the pixels of a very large picture. */
+let reducing: Promise<unknown> = Promise.resolve();
+
+function oneReduction<T>(work: () => Promise<T>): Promise<T> {
+  const run = reducing.then(work);
+  reducing = run.catch(() => undefined);
+  return run;
+}
+
 /** Checks a file's bytes and makes a smaller copy when it is over the limits. */
 export async function preparePicture(bytes: Buffer): Promise<ShownPicture> {
   if (bytes.byteLength > MAX_PICTURE_SOURCE_BYTES) throw pictureSourceTooLarge();
   const mediaType = pictureMediaType(bytes);
   if (!mediaType) throw new PictureRefusedError(NOT_A_PICTURE);
   const { default: sharp } = await import("sharp");
-  const open = () => sharp(bytes, { limitInputPixels: MAX_SOURCE_PIXELS, failOn: "error" });
+  const open = () => sharp(bytes, { limitInputPixels: MAX_SOURCE_PICTURE_PIXELS, failOn: "error" });
   try {
     const metadata = await open().metadata();
     const turned = (metadata.orientation ?? 1) >= 5;
@@ -121,15 +135,17 @@ export async function preparePicture(bytes: Buffer): Promise<ShownPicture> {
         Math.sqrt(step.pixels / pixels),
         MAX_REDUCED_SIDE / Math.max(width, height),
       );
-      const { data, info } = await open()
-        .autoOrient()
-        .resize({
-          width: Math.max(1, Math.floor(width * scale)),
-          height: Math.max(1, Math.floor(height * scale)),
-          fit: "fill",
-        })
-        .webp({ quality: step.quality })
-        .toBuffer({ resolveWithObject: true });
+      const { data, info } = await oneReduction(() =>
+        open()
+          .autoOrient()
+          .resize({
+            width: Math.max(1, Math.floor(width * scale)),
+            height: Math.max(1, Math.floor(height * scale)),
+            fit: "fill",
+          })
+          .webp({ quality: step.quality })
+          .toBuffer({ resolveWithObject: true }),
+      );
       if (data.byteLength > MAX_SHOWN_PICTURE_BYTES) continue;
       return {
         bytes: data,
@@ -146,7 +162,7 @@ export async function preparePicture(bytes: Buffer): Promise<ShownPicture> {
     // The decoder's own message can name details of the file.
     if (error instanceof Error && /pixel limit/i.test(error.message))
       throw new PictureRefusedError(
-        "The picture has too many pixels to be reduced; save a smaller copy.",
+        `The picture has more than ${MAX_SOURCE_PICTURE_PIXELS / 1_000_000} megapixels, too many to be reduced; save a smaller copy.`,
       );
     throw new PictureRefusedError(NOT_A_PICTURE);
   }

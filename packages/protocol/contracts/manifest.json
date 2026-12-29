@@ -9416,7 +9416,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:0468f99370089f68eeb597a83d0025af6ceee639045350d6e260028030d3ba7e",
-      "resultDigest": "sha256:1d95248318839128fcfc4ca95465cc2a5a7ead007ec21f3ca5e16dca60dd1aed"
+      "resultDigest": "sha256:6644f9e7452c0b4c13359ffef06142d5c77d59d1b1b2d35789f759fe956c0eb7"
     },
     "sign_out_native_agent": {
       "domain": "native-sessions",

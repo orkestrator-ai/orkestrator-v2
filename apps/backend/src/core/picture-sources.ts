@@ -3,7 +3,8 @@
  * file is opened (docs/architecture/coordinator.md, "Showing pictures").
  *
  * - A workspace: an environment (worktree or container) or a project's
- *   checkout. Links inside it are followed only while they stay inside it.
+ *   checkout. Links inside it are followed only while they stay inside it, and
+ *   a worktree whose own folder became a link is refused.
  * - Another folder in the user's home, under the rules of {@link readHomePicture}.
  *
  * On the host a path is resolved once, checked, and then opened by walking the
@@ -19,11 +20,12 @@ import {
   defaultRuntimeProfileRoots,
   RUNTIME_APP_SLUG,
 } from "@orkestrator/protocol/node/runtime-profile-status";
+import { assertWorktreePathUnlinked } from "@orkestrator/protocol/node/worktree-paths";
 import type { CommandContext } from "./commands/index.js";
 import { CONTAINER_SAFE_BASE64_READER } from "./containers/index.js";
 import { HOME_CREDENTIAL_PATHS } from "./home-credential-paths.js";
 import type { Environment } from "./models.js";
-import { readReadableHostFile } from "./path-safety.js";
+import { assertUnlinkedBelow, readReadableHostFile } from "./path-safety.js";
 import {
   MAX_PICTURE_SOURCE_BYTES,
   PictureRefusedError,
@@ -41,6 +43,8 @@ const OUTSIDE_HOME =
 const UNREADABLE =
   "The file could not be read safely: it has to be a regular file with one name that nothing replaces meanwhile.";
 const CHANGED = "The file changed while it was being read; try again.";
+const ROOT_REPLACED =
+  "That workspace's own folder was replaced by a link, so nothing is read through it.";
 const LINK_LEAVES = "A link on that path leads outside the folder it was named in.";
 
 export function insidePath(root: string, target: string): boolean {
@@ -95,6 +99,15 @@ async function protectedLocations(
   return withResolved(locations);
 }
 
+/**
+ * A source's folder as it was registered: only macOS's own aliases are
+ * resolved, so a link put in its place cannot make a protected location its own.
+ */
+function registeredRoot(root: string): string {
+  const alias = process.platform === "darwin" && /^\/(?:var|tmp)(?=\/|$)/.test(root);
+  return alias ? `/private${root}` : root;
+}
+
 function assertNotProtected(protectedRoots: readonly string[], root: string, target: string): void {
   for (const location of protectedRoots) {
     if (insideFolded(location, target) && !insideFolded(location, root))
@@ -126,13 +139,27 @@ async function readBelow(
   root: string,
   input: string,
   protectedRoots: readonly string[],
+  /** Throws when `root` is no longer the folder that was registered. */
+  assertRoot?: () => void | Promise<void>,
 ): Promise<Buffer> {
+  const checkRoot = async () => {
+    try {
+      await assertRoot?.();
+    } catch {
+      throw new PictureRefusedError(ROOT_REPLACED);
+    }
+  };
+  // Again once it is resolved, so what was resolved is what was checked. A link
+  // put there later is refused by the open, which follows none.
+  await checkRoot();
   const realRoot = await resolved(root);
+  await checkRoot();
   if (!realRoot) throw new PictureRefusedError("That workspace is not on this machine any more.");
   const named = path.resolve(root, input);
   if (!insidePath(root, named) && !insidePath(realRoot, named))
     throw new PictureRefusedError("That path is outside the workspace it was named in.");
-  assertNotProtected(protectedRoots, realRoot, named);
+  const registered = registeredRoot(root);
+  assertNotProtected(protectedRoots, registered, named);
   const target = await resolved(named);
   if (!target) throw new PictureRefusedError(NOT_FOUND);
   if (!insidePath(realRoot, target)) throw new PictureRefusedError(LINK_LEAVES);
@@ -143,7 +170,7 @@ async function readBelow(
       .some((part) => folded(part) === ".git")
   )
     throw new PictureRefusedError("Git's own folder holds no pictures to show.");
-  assertNotProtected(protectedRoots, realRoot, target);
+  assertNotProtected(protectedRoots, registered, target);
   return readResolved(realRoot, target);
 }
 
@@ -154,6 +181,7 @@ const CONTAINER_REFUSALS: ReadonlyArray<readonly [string, string]> = [
   ],
   ["File is outside the container workspace", "Only files under /workspace can be shown."],
   ["File changed while it was being read", CHANGED],
+  ["File has more than one name", UNREADABLE],
 ];
 
 async function readContainerPicture(
@@ -185,6 +213,7 @@ async function readContainerPicture(
         "/workspace",
         target,
         String(MAX_PICTURE_SOURCE_BYTES),
+        "single-name",
       ],
       { timeoutMs: 30_000, maxOutputBytes: Math.ceil(MAX_PICTURE_SOURCE_BYTES * 1.4) },
     );
@@ -233,12 +262,14 @@ export async function readWorkspacePicture(
     return readWorkspacePicture(context, { projectId: source.projectId, path: source.path });
   if (environment.environmentType !== "local")
     return readContainerPicture(environment, source.path, run);
-  if (!environment.worktreePath)
+  const { worktreePath } = environment;
+  if (!worktreePath)
     throw new PictureRefusedError(`${environment.name} has no workspace yet; start it first.`);
   return readBelow(
-    environment.worktreePath,
+    worktreePath,
     source.path,
     await protectedLocations(context, new Set([source.projectId])),
+    () => assertWorktreePathUnlinked(worktreePath),
   );
 }
 
@@ -296,12 +327,14 @@ async function readHomePicture(
 export interface OwnMachinePictureAccess {
   /** Projects whose environments and checkouts it works with, by local id. */
   projectIds: ReadonlySet<string>;
+  /** Why those projects are not known right now; a worktree is then refused with it. */
+  projectsUnknown?: string;
   /** The project a relative path belongs to. */
   defaultProjectId?: string;
   /** Its own attachment directory. */
   attachments: string;
-  /** Whether other folders in the home may be read, or why not. */
-  home: true | string;
+  /** Whether other folders in the home may be read, or why not; asked before each read. */
+  home(): Promise<true | string>;
 }
 
 /**
@@ -329,10 +362,21 @@ export async function readOwnMachinePicture(
   }
   const named = path.resolve(expanded);
   const sources: Array<{ root: string; read: () => Promise<Buffer> }> = [
-    { root: access.attachments, read: () => readBelow(access.attachments, named, []) },
+    {
+      root: access.attachments,
+      read: () =>
+        readBelow(access.attachments, named, [], () =>
+          assertUnlinkedBelow(context.storage.getDataDir(), access.attachments),
+        ),
+    },
   ];
   for (const environment of await context.storage.loadEnvironments()) {
-    if (!access.projectIds.has(environment.projectId) || !environment.worktreePath) continue;
+    if (!environment.worktreePath) continue;
+    if (!access.projectIds.has(environment.projectId)) {
+      if (access.projectsUnknown && insidePath(environment.worktreePath, named))
+        throw new PictureRefusedError(access.projectsUnknown);
+      continue;
+    }
     sources.push({
       root: environment.worktreePath,
       read: () =>
@@ -369,6 +413,7 @@ export async function readOwnMachinePicture(
     throw new PictureRefusedError(
       "/workspace is inside a container; name its environmentId as well.",
     );
-  if (access.home !== true) throw new PictureRefusedError(access.home);
+  const home = await access.home();
+  if (home !== true) throw new PictureRefusedError(home);
   return readHomePicture(context, named, access.projectIds);
 }

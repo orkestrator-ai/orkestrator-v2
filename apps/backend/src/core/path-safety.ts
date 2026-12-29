@@ -1355,6 +1355,26 @@ type AnchoredOpenOptions = {
   invalidFileMessage: string;
 };
 
+/**
+ * Refuses when `parent` or a component between it and `directory` is a link or
+ * not a folder. Links above `parent` are the caller's to trust, and a component
+ * that does not exist has nothing to follow.
+ */
+export async function assertUnlinkedBelow(parent: string, directory: string): Promise<void> {
+  const relative = path.relative(parent, directory);
+  if (!isPathInsideRoot(directory, parent)) throw new Error("The folder is outside its parent");
+  let current = parent;
+  for (const segment of relative.split(path.sep).filter(Boolean)) {
+    current = path.join(current, segment);
+    const stats = await fs.lstat(current).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!stats) return;
+    if (!stats.isDirectory()) throw new Error("A folder was replaced by a link or a file");
+  }
+}
+
 export function supportsAnchoredHostReads(): boolean {
   return process.platform === "darwin" || process.platform === "linux";
 }

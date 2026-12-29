@@ -29,15 +29,20 @@ Orkestrator.
 - **From where:** the project's environments and its checkout, on this machine
   or a connected one, and other folders in your home folder on the
   coordinator's own machine. Orkestrator also shows them from the projects it
-  lists; its side conversations have the home folder only.
+  lists; its side conversations have the home folder only. An environment's
+  `.orkestrator/previews` folder, where workers save screenshots, works too.
 - **What:** PNG, JPEG, GIF and WebP pictures. Anything else is refused,
   whatever its name.
-- **Never from:** Orkestrator's own data, hidden files and folders, application
-  data (`~/Library` on a Mac, except cloud drives) and the usual places for keys
-  and logins, also when a link leads there.
+- **Never from:** Orkestrator's own data and the usual places for keys and
+  logins, also when a link leads there. In your home folder, outside a project's
+  checkout and environments, also not from hidden files and folders or
+  application data (`~/Library` on a Mac, except cloud drives).
+- **Turning the home folder off:** **Settings → Coordinator → Orkestrator home
+  folder access** also stops pictures from other folders in your home folder, for
+  every coordinator on that machine. Projects' pictures still work.
 - **Limits:** 10 pictures in one go. A picture over 5 MiB or 40 megapixels is
-  shown as a smaller copy, and the coordinator is told so; a file over 40 MiB is
-  refused. One conversation keeps up to 300 different pictures or 300 MiB. At
+  shown as a smaller copy, and the coordinator is told so; a file over 40 MiB or
+  120 megapixels is refused. One conversation keeps up to 300 different pictures or 300 MiB. At
   that limit new ones are refused and the earlier ones stay; a new conversation
   starts with room again.
 - **How long:** the conversation keeps its own copy, so a picture stays when the

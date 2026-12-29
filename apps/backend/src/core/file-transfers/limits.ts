@@ -27,8 +27,6 @@ export const SPACE_CHECK_BYTES = 64 * MIB;
 export const NO_PROGRESS_LIMIT_MS = 24 * 60 * 60_000;
 /** An unfinished transfer nobody continues loses its temporary files after this. */
 export const KEEP_UNFINISHED_MS = 7 * 24 * 60 * 60_000;
-/** How long an end remembers a finished transfer. */
-export const KEEP_FINISHED_MS = 60 * 60_000;
 
 /** A pass lives this long after it was issued or last used. */
 export const PASS_TTL_MS = 10 * 60_000;

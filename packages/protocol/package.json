@@ -9,6 +9,7 @@
     "./backend-diagnostics": "./src/backend-diagnostics.ts",
     "./backend-exit": "./src/backend-exit.ts",
     "./backend-startup": "./src/backend-startup.ts",
+    "./node-transfers": "./src/node-transfers.ts",
     "./change-tests": "./src/change-tests.ts",
     "./test-gaps": "./src/test-gaps.ts",
     "./test-results": "./src/test-results.ts",

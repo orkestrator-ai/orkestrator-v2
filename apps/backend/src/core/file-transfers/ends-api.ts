@@ -1,0 +1,120 @@
+import { isTransferFailureKind, TransferError } from "./errors.js";
+import type { EndRole, JournalTotals } from "./journal.js";
+import type { IssuedPass } from "./passes.js";
+import type { RouteTarget } from "./remote-ends.js";
+import type { SourcePage } from "./source-end.js";
+import type {
+  EndFile,
+  EndResult,
+  EndStatus,
+  Omissions,
+  OpenEndInput,
+  PeerEnd,
+  TransferEnds,
+} from "./transfer-ends.js";
+
+/**
+ * The ends of one machine as the command node uses them: its own directly,
+ * another machine's over its commands. Control only; file data never passes
+ * through here.
+ */
+export interface EndsApi {
+  /** `page` asks for the first page of a source's list in the same answer. */
+  open(
+    input: OpenEndInput,
+    page: boolean,
+  ): Promise<{ publicKey: string; sealed: boolean; page?: SourcePage }>;
+  page(transferId: string, after: number): Promise<SourcePage>;
+  /** `last` seals the list: the destination then checks it and its free space. */
+  add(
+    transferId: string,
+    files: readonly EndFile[],
+    last: boolean,
+  ): Promise<{ progress?: EndStatus["progress"] }>;
+  pass(transferId: string, role: EndRole, peerKey: string): Promise<IssuedPass>;
+  probe(
+    transferId: string,
+    target: Omit<RouteTarget, "url" | "transferId">,
+    urls: readonly string[],
+  ): Promise<ProbeAnswer>;
+  run(
+    transferId: string,
+    role: EndRole | "relay",
+    ends: { source: PeerEnd | null; destination: PeerEnd | null },
+    waitMs: number,
+  ): Promise<EndStatus>;
+  status(transferId: string, role: EndRole | "relay", waitMs: number): Promise<EndStatus>;
+  close(transferId: string, role: EndRole, parked: boolean): Promise<FinishedEnd>;
+}
+
+export type ProbeAnswer =
+  { url: string } | { failure: { kind: string; code: string; message: string } };
+
+export interface FinishedEnd {
+  progress?: JournalTotals & { bytesOpen: number };
+  /** The first files, for a receipt. */
+  results?: EndResult[];
+  omissions?: Omissions;
+}
+
+/** Files one answer names; a larger transfer is only counted. */
+const NAMED_RESULTS = 1_000;
+const FIRST_PAGE_MS = 1_000;
+
+export function localEndsApi(ends: TransferEnds): EndsApi {
+  return {
+    async open(input, page) {
+      const opened = await ends.open(input);
+      if (!page || input.role !== "source") return opened;
+      return { ...opened, page: await ends.files(input.transferId, -1, FIRST_PAGE_MS) };
+    },
+    page: (transferId, after) => ends.files(transferId, after),
+    async add(transferId, files, last) {
+      ends.addFiles(transferId, files);
+      if (!last) return {};
+      await ends.seal(transferId);
+      return { progress: (await ends.status(transferId, "destination")).progress };
+    },
+    pass: async (transferId, role, peerKey) => ends.issuePass(transferId, role, peerKey),
+    async probe(transferId, target, urls) {
+      const answer = await ends.probe(transferId, target, urls);
+      if ("url" in answer) return answer;
+      const { kind, code, message } = answer.failure;
+      return { failure: { kind, code, message } };
+    },
+    async run(transferId, role, to, waitMs) {
+      await ends.run(transferId, to);
+      return ends.status(transferId, role, waitMs);
+    },
+    status: (transferId, role, waitMs) => ends.status(transferId, role, waitMs),
+    async close(transferId, role, parked) {
+      const finished: FinishedEnd =
+        role === "source"
+          ? { omissions: ends.omissions(transferId) }
+          : {
+              progress: (await ends.status(transferId, role)).progress,
+              ...(parked ? {} : { results: ends.results(transferId, -1, NAMED_RESULTS) }),
+            };
+      await ends.close(transferId, role, parked);
+      return finished;
+    },
+  };
+}
+
+/** A failure as an answer of a command, whose own errors lose their code on the way. */
+export function failureAnswer(error: TransferError) {
+  return { failure: { kind: error.kind, code: error.code, message: error.message } };
+}
+
+/** Throws the failure an answer carries. */
+export function unwrapAnswer<T extends object>(
+  answer: T & { failure?: { kind?: unknown; code?: unknown; message?: unknown } },
+): T {
+  const { failure } = answer;
+  if (!failure) return answer;
+  throw new TransferError(
+    isTransferFailureKind(failure.kind) ? failure.kind : "fatal",
+    typeof failure.code === "string" ? failure.code : "failed",
+    typeof failure.message === "string" ? failure.message : "The transfer failed.",
+  );
+}

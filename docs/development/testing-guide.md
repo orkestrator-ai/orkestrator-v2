@@ -2275,8 +2275,17 @@ Unrelated small jobs cannot bypass the waiter. This can deliberately leave some
 slots idle briefly. Repeated instances of the same group in one
 worktree also share an exclusive resource; iOS excludes every host job.
 
+Waiting is cheap. A waiting command mostly reads: it takes the queue's write lock
+only when it is its turn to look for everyone, which one of them does each second,
+or when it sees room to start by itself. A write that finds the lock taken waits a
+quarter of a second and then reports "busy", which callers treat as one more
+reason to wait (`hostTestQueueRetryReason`). A command's start and end are
+written later instead, in order. After 10 minutes in which nobody could write,
+the queue counts as broken and its callers get an error
+(`tests/unit/host-test-scheduler-waiting.test.ts`).
+
 A long run cannot keep others out. The scheduler applies three rules at every
-poll, with the reasons and what a pipeline does with them in
+such look, with the reasons and what a pipeline does with them in
 [When the machine is full](../architecture/test-step.md#when-the-machine-is-full):
 
 - **Share.** Once a project or worktree has waited 2 minutes for slots, another
@@ -2551,7 +2560,10 @@ parallelism (CPU time of its reaped descendants over wall time, from bash's
 command. A command that reached its time limit, or was stopped after at least 30
 seconds, is measured from its live process tree and recorded too. Later requests
 reserve the busiest of its last five runs, rounded up,
-so every worktree of the repository benefits. The validation table shows each
+so every worktree of the repository benefits. A `commandProfiles` entry that
+declares `workers` is a range, from its floor (`minWorkers`, or a quarter of
+`workers`) up to `workers`: the first run asks for the top, and later ones for
+what the command used, inside that range. The validation table shows each
 command's average cores and the slots it held, which is how to spot commands
 that reserve more than they use.
 
@@ -2573,14 +2585,17 @@ A profile describes what a command wants, not what the host has: a requirement
 larger than the frozen host budget is clamped down to it rather than refused, so
 a lowered ceiling slows a command instead of making it permanently incomplete.
 
-An admitted ordinary command is told its grant in `ORKESTRATOR_VALIDATION_GRANTED_WORKERS`,
-leaving the per-package `ORKESTRATOR_TEST_WORKERS` setting unchanged,
-and every validation command sees `ORKESTRATOR_REVIEW_VALIDATION=1`. The
+An admitted ordinary command is told its grant in `ORKESTRATOR_VALIDATION_GRANTED_WORKERS`.
+A declared command that reserves less than `workers` because it uses less is
+still told `workers`, so it does not get slower for having waited a lot; a
+partial grant on a busy host lowers the number in proportion. The
+per-package `ORKESTRATOR_TEST_WORKERS` setting stays unchanged, and every validation command sees `ORKESTRATOR_REVIEW_VALIDATION=1`. The
 component browser suite (`e2e/playwright.config.ts`) runs the smaller of the
 grant and Playwright's own default of half the cores, so a busy host runs fewer
 browser workers instead of starving them; a person's run, with no grant, starts
 a third of the cores ([Component suite workers](#component-suite-workers)). Its profile asks for eight slots with a floor of four, because
-measured CPU use undercounts a suite that mostly waits on pages. Under review
+measured CPU use undercounts a suite that mostly waits on pages: however little
+it used, it never reserves less than those four. Under review
 validation that suite also retries a failed test once. A test that passes on
 its retry is listed as flaky in the check's output; record it in the flake
 registry like any other. Both browser suites then also stream one line per test

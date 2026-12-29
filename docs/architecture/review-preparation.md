@@ -315,7 +315,10 @@ state file through the same guarded reader as status (no links, regular files
 of at most 1 MiB, this run and plan), and only the exact claim this control
 wrote is replaced by the failure. Cancellation returns a run that has already
 settled, including a confirmed launch failure, unchanged: its stale-heartbeat
-recovery applies only to planned and running runs.
+recovery applies only to planned and running runs. It needs proof that the worker
+is gone: no process has its id, or the one that has it is not the worker the
+state file identifies (`identity`: its start time and, on Linux, the boot). A
+state file from before that field counts a process with the id as the worker.
 `validation-worker.docker-live.test.ts` (slow tier, opt-in with
 `ORKESTRATOR_TEST_DOCKER_IMAGE`) drives these steps through the real
 `docker exec -i`. The Container live qualification workflow runs it against
@@ -387,7 +390,8 @@ is execution time, so it gets none. The browser suites
 stream one line per finished test (Playwright's `list` reporter) and set
 Playwright's `globalTimeout` to stop before that deadline, reserving up to a minute, so a run cut
 short ends with Playwright's own report of the tests it interrupted rather than
-silence.
+silence. The worker records that end as a timeout
+([how it tells](test-step.md#a-command-that-is-too-long)).
 
 A repository can mark a slow suite as on demand in
 `.orkestrator-test-scheduler.json` (`commandProfiles[<command>].onDemand`,

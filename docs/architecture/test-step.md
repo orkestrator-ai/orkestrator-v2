@@ -564,7 +564,7 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
 | While one of them waits, a project or pipeline may not start more than its equal share | After the other has waited 2 minutes |
 | A running command gives back slots it does not use, down to the busiest of its last five minutes and a quarter more. It gets them back when it needs them and they are free | After it ran for 5 minutes. Others start in them only while the machine really has processors and memory free |
 | The longest waiting command starts by itself with its smallest size, whatever is reserved | After 10 minutes, once the machine really has room |
-| The step ends as **not completed** | After 12 hours without room for a listed test |
+| The step ends as **not completed** | After 12 hours without room for a listed test, or after 5 runs in a row that ended before it could start |
 | A step that ended so queues its tests again by itself | 10 minutes later |
 
 - **"Really has room"** is measured, not reserved: with the new command the
@@ -588,15 +588,37 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   is on.
 - **A full queue is a wait too**, for a command and for the groups of a runner
   that queues them itself. Nothing is dropped for lack of a place.
-- **Nothing is lost in a restart.** The queue is the worker's, which does not
-  depend on the app. An entry starts once: the queue hands each place to one
-  worker.
+- **So is a busy queue**, whose file another process is writing to. The command
+  asks again a second later. Only a queue nobody could write to for 10 minutes
+  is broken: the command then ends with an error that says so and names the file.
+  That is no result of the test either.
+- **A branch with an older runner** gives up waiting after at most 2 hours, with
+  exit code 75. Its report then shows a group that ended with "Host capacity wait
+  expired; tests did not run" and nothing else, and the entry stays queued. Any
+  other exit 75 keeps its meaning.
+- **A restart of the app loses nothing.** The queue is the worker's, which does
+  not depend on the app. An entry starts once: the queue hands each place to one
+  worker. How the app is restarted can matter: where a service manager ends
+  everything the app started, and when the machine itself restarts, the worker is
+  lost as well.
+- **A lost worker costs a waiting entry no try.** The next run queues what had not
+  started, so it never becomes a gap for that reason. After 5 such runs in a row,
+  or with a broken queue in each of them, the step ends as not completed. A
+  command that was running when its worker was lost gets one more try, as after
+  any other [problem of the machine](#test-gaps). A worker counts as lost once it
+  has reported nothing for 30 seconds and its process is gone. A process that
+  only got the same id later is not the worker, and nothing is ever sent to it.
+- **An older version of the app that shares the queue** does not know these rules:
+  it may start more waiting commands at once than they allow, until it is updated.
 
 **Not completed.** The list keeps `capacityStop` with the reason and the time of
 the next try. The build stays in its Test step and does not reach Verify; no pull
 request opens or is marked ready. In a Multi Review the step stays current. A
 [merge check](#before-an-automatic-merge) holds the merge with the reason.
-**Pause**, **Resume** and **Restart tests** work meanwhile. Only when a person
+**Pause**, **Resume** and **Restart tests** work meanwhile. The older
+`before-review` order has no such stop: its full validation is prepared by the
+review and not kept in a test list, so a command without room there stays
+incomplete evidence, as in every version. It does wait the same way before that. Only when a person
 merged the pull request already does a waiting test become a gap, so that the
 result names it.
 
@@ -618,12 +640,18 @@ project can give it a longer limit under `timeLimits` in its
 [rules](#project-rules), or split it. A longer limit, another commit, **Restart
 tests** and **Retry** let it run again.
 
+A browser suite that stops itself just before its limit, so that it can say what
+was still running, reached the limit as well. It exits 130, like an interrupted
+command, so this counts only in the last minute, or the last fifth of a limit
+under 5 minutes, and only when neither a person nor the app stopped it
+(`review/validation-worker-ends.ts`).
+
 ### What happens after a run
 
 | Result | Next |
 | --- | --- |
 | Everything passed, or fails on the target branch as well | Verify |
-| The machine had no room | Stays queued. After 12 hours [not completed](#when-the-machine-is-full), and tried again by itself |
+| The machine had no room, or the worker or the queue failed before it started | Stays queued. After 12 hours, or 5 such failures in a row, [not completed](#when-the-machine-is-full), and tried again by itself |
 | A failure the change caused | Fix, then Test |
 | A failure the evidence cannot place, no result, or no tests ran | Fix once, then a gap |
 | A problem on this machine, after one more try | A gap |

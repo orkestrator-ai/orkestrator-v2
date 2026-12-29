@@ -20,6 +20,12 @@ import {
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
 import { createCapacityBudget } from "./capacity-budget.js";
 import {
+  OLD_RUNNER_WAIT_MS,
+  oldRunnerGaveUp,
+  stoppedAtItsLimit,
+  workerIdentity,
+} from "./validation-worker-ends.js";
+import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
@@ -60,6 +66,10 @@ const runNowPath = index => path.join(directory, "scheduler-" + index + ".json${
 // Control-only metadata travels in the same atomic snapshot as the results.
 // Epoch zero is for this worker. A cooperative child advertises its own epoch.
 const admission = run.results.map(() => ({ epoch: 0 }));
+// The process id alone would name whatever process gets the id next.
+const identity = (${workerIdentity.toString()})(require, process.pid);
+const stoppedAtItsLimit = (${stoppedAtItsLimit.toString()});
+const oldRunnerGaveUp = (${oldRunnerGaveUp.toString()});
 const lockPath = path.join(path.dirname(directory), ".validation-lock");
 const active = new Map();
 const createScheduler = (${HOST_TEST_SCHEDULER_SOURCE});
@@ -115,7 +125,7 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function persist() {
   const temp = statePath + "." + process.pid + "." + (++stateWrites);
-  fs.writeFileSync(temp, JSON.stringify({ run, heartbeat: Date.now(), pid: process.pid, runNowVersion: 2, admission }), { mode: 0o600, flag: "wx" });
+  fs.writeFileSync(temp, JSON.stringify({ run, heartbeat: Date.now(), pid: process.pid, identity, runNowVersion: 2, admission }), { mode: 0o600, flag: "wx" });
   fs.renameSync(temp, statePath);
 }
 function killTree(child, signal) {
@@ -265,6 +275,11 @@ function childCpuMs(file) {
   } finally {
     try { fs.unlinkSync(file); } catch {}
   }
+}
+function oldRunnerSaysItGaveUp(projection, exitCode, stdoutFile) {
+  // Bounded: the worker itself wrote this file, up to its output limit.
+  try { return oldRunnerGaveUp({ exitCode, state: projection?.state, output: fs.readFileSync(stdoutFile, "utf8") }); }
+  catch { return false; }
 }
 function noteWorktreeDrift() {
   const files = worktreePaths();
@@ -599,15 +614,23 @@ async function execute(cmd, index, readyAt) {
       result.exitCode = typeof code === "number" ? code : null;
       // Review Playwright reporters preserve timeout output and use the CLI's
       // interrupted exit status, which wrappers pass through unchanged.
-      const interrupted = code === 130 ? "Validation command was interrupted (exit 130); inspect captured output" : null;
+      const atLimit = !cooperative && stoppedAtItsLimit({ exitCode: code, stopped: failure !== undefined, elapsedMs: wallMs, timeoutMs: cmd.timeoutMs });
+      const interrupted = atLimit ? "Validation command timed out: it stopped itself just before its limit (exit 130); inspect captured output"
+        : code === 130 ? "Validation command was interrupted (exit 130); inspect captured output" : null;
       // A runner that gave up waiting for the machine says so on its channel.
       const expired = !failure && projection?.queueExpired === true ? "Host capacity wait expired; validation is incomplete" : null;
-      if (expired || failure?.startsWith("Host capacity wait expired")) {
+      const queueBroken = !failure && projection?.queueBroken === true ? HOST_TEST_QUEUE_BROKEN + " several minutes, so one or more groups did not run; inspect captured output" : null;
+      const gaveUp = !failure && !expired && !queueBroken && code === 75 && cooperative && oldRunnerSaysItGaveUp(projection, code, streams[0].file)
+        ? "Host capacity wait expired; validation is incomplete" : null;
+      if (gaveUp) {
+        // It waited for its own, shorter limit, so the others keep theirs.
+        result.capacityWaitMs = Math.max(projection.queuedMs, Math.min(${OLD_RUNNER_WAIT_MS}, cooperativeQueueLimitMs));
+      } else if (expired || failure?.startsWith("Host capacity wait expired")) {
         capacityBudget.expire();
         // A group that gave up waited for the whole limit, even while others ran.
         result.capacityWaitMs = Math.max(projection?.queuedMs ?? 0, expired ? cooperativeQueueLimitMs : 0);
       }
-      const unavailable = failure ?? expired ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
+      const unavailable = failure ?? expired ?? queueBroken ?? gaveUp ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
       let counted;
       try { counted = testCounts?.finish(); } catch {}
       if (counted && counted.testsRun !== undefined) result.testsRun = counted.testsRun;
@@ -1039,6 +1062,7 @@ function readRecord() {
 const read = () => readRecord().run;
 function refuseRunNow(message) { process.stderr.write(message); process.exitCode = 1; }
 const UNSETTLED = ["pending", "queued", "running"];
+const workerIdentity = (${workerIdentity.toString()});
 const WORKER_LOST = ${JSON.stringify(REVIEW_VALIDATION_WORKER_LOST)};
 // A detached worker that dies before its first snapshot never ran a command.
 // Wait (bounded) for that snapshot or the child's exit, so a launch that was
@@ -1193,7 +1217,14 @@ async function main() {
       const run = record.run;
       if (!["planned", "running"].includes(run.status)) { process.stdout.write(JSON.stringify(run)); return; }
       let dead = false;
-      if (record.pid) { try { process.kill(record.pid, 0); } catch (error) { dead = error.code === "ESRCH"; } }
+      if (record.pid) {
+        // Signal 0 only asks whether the id is in use, never touches its process.
+        try { process.kill(record.pid, 0); } catch (error) { dead = error.code === "ESRCH"; }
+        // A later process may have got the id. Without both identities it counts
+        // as the worker, because a second worker could run a command twice.
+        const current = !dead && typeof record.identity === "string" ? workerIdentity(require, record.pid) : null;
+        if (current !== null && current !== record.identity) dead = true;
+      }
       // The command's watchdog kills its process group when the worker dies.
       // Give that watchdog time to settle before permitting an explicit retry.
       if ((dead && Date.now() - record.heartbeat > 3000) || (!record.pid && Date.now() - record.heartbeat > 30000)) {

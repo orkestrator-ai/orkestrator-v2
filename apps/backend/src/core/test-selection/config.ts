@@ -8,8 +8,13 @@
  * falls back to what the agent handed over; an unreadable file is reported in
  * the list's notes, never silently ignored.
  */
+import { REVIEW_VALIDATION_MAX_TIMEOUT_MS } from "@orkestrator/protocol/review-workflow";
+
 export const CHANGE_TEST_RULES_FILE = ".orkestrator-change-tests.json";
 export const SCHEDULER_RULES_FILE = ".orkestrator-test-scheduler.json";
+
+/** The longest limit a project may set for one command. */
+export const MAX_TIME_LIMIT_MINUTES = REVIEW_VALIDATION_MAX_TIMEOUT_MS / 60_000;
 
 /** The two files' contents, as the scan read them. */
 export interface ChangeTestConfigSources {
@@ -38,6 +43,13 @@ export interface ChangeTestFileRule {
   reason?: string;
 }
 
+/** How long a command may run, where the default is too short for this project. */
+export interface ChangeTestTimeLimit {
+  /** The command as it is listed, or a runner's command with its `{files}`. */
+  command: string;
+  minutes: number;
+}
+
 export interface ChangeTestConfig {
   runners: ChangeTestRunner[];
   tests: ChangeTestFileRule[];
@@ -46,6 +58,7 @@ export interface ChangeTestConfig {
   documentation?: { files: string[]; checks: string[] };
   /** The whole suite, and which test files a run of it includes. */
   fullSuite?: { command: string; covers: string[]; except: string[] };
+  timeLimits: ChangeTestTimeLimit[];
   /** On-demand suites from `commandProfiles`, already reduced to one command each. */
   onDemand: ChangeTestSuiteRule[];
   /** Whether the project states any rule of its own in its rules file. */
@@ -58,6 +71,7 @@ const EMPTY: ChangeTestConfig = {
   tests: [],
   checks: [],
   suites: [],
+  timeLimits: [],
   onDemand: [],
   declared: false,
 };
@@ -155,6 +169,21 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
         ...(word(entry.reason) ? { reason: entry.reason } : {}),
       };
     });
+    const timeLimits = list(rules.timeLimits, "timeLimits").map((entry, index) => {
+      const name = `timeLimits[${index}]`;
+      if (!word(entry.command)) throw new Error(`${name}.command must be a command`);
+      const { minutes } = entry;
+      if (
+        !Number.isSafeInteger(minutes) ||
+        (minutes as number) < 1 ||
+        (minutes as number) > MAX_TIME_LIMIT_MINUTES
+      ) {
+        throw new Error(
+          `${name}.minutes must be a whole number from 1 to ${MAX_TIME_LIMIT_MINUTES}`,
+        );
+      }
+      return { command: entry.command, minutes: minutes as number };
+    });
     const documentation =
       rules.documentation === undefined ? undefined : section(rules.documentation, "documentation");
     const fullSuite =
@@ -167,6 +196,7 @@ export function parseChangeTestConfig(sources: ChangeTestConfigSources): ChangeT
       runners,
       tests,
       suites,
+      timeLimits,
       checks: words(rules.checks, "checks", 12),
       ...(documentation
         ? {
@@ -208,6 +238,13 @@ export function commandRunnerFor(
     (runner): runner is ChangeTestRunner & { command: string } =>
       runner.command !== null && matchesAny(file, runner.files),
   );
+}
+
+/** The project's own time limit for a command, in milliseconds. */
+export function timeLimitFor(command: string, config: ChangeTestConfig): number | undefined {
+  const key = (value: string): string => value.replace(/\s+/g, " ").trim();
+  const rule = config.timeLimits.find((entry) => key(entry.command) === key(command));
+  return rule && rule.minutes * 60_000;
 }
 
 const globs = new Map<string, Bun.Glob>();

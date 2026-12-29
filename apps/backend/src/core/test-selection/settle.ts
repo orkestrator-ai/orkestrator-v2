@@ -13,6 +13,7 @@ import {
   splitSuiteDetail,
   type ChangeTestItem,
   type ChangeTestState,
+  type ChangeTestStopCause,
 } from "@orkestrator/protocol/change-tests";
 import type {
   ReviewValidationResult,
@@ -24,10 +25,30 @@ import type {
 } from "@orkestrator/protocol/review-workflow";
 import { ranWithoutTests } from "@orkestrator/protocol/test-results";
 import type { ValidationFailureVerdict } from "@orkestrator/protocol/validation-failure-triage";
-import { MISSING_TOOL_LIMITATION, NO_TESTS_LIMITATION } from "./missing-tool.js";
+import {
+  capacityWaitOf,
+  clearCapacityStop,
+  hoursText,
+  keepUnstarted,
+  keepWaiting,
+  widerResult,
+} from "./capacity.js";
+import { CHANGE_TEST_RULES_FILE } from "./config.js";
+import {
+  MISSED_GROUPS_LIMITATION,
+  MISSING_TOOL_LIMITATION,
+  NO_TESTS_LIMITATION,
+} from "./missing-tool.js";
 
 /** Runs a test that gives no result may have at one commit. */
 export const MAX_TEST_RUN_ATTEMPTS = 3;
+/** Runs a command may have at one commit that all end at the same time limit. */
+export const MAX_TIMED_OUT_RUNS = 2;
+/** The error of a run whose worker is certainly gone, as after a restart of the machine. */
+export const LOST_WORKER =
+  "The test runner stopped before this finished, for example because the machine restarted.";
+/** Output this recent when the limit ended a command shows that it was still working. */
+const PROGRESS_WINDOW_MS = 5 * 60_000;
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
@@ -94,6 +115,9 @@ function settle(
   }
   // A pass ends what was tried for an earlier problem of the machine.
   if (outcome.status === "passed") delete item.machineRetried;
+  delete item.capacityWaitMs;
+  delete item.unstarted;
+  if (!TIMED_OUT.test(result.limitation?.trim() ?? "")) delete item.timedOut;
   if (outcome.alreadyBroken) item.alreadyBroken = true;
   if (outcome.detail) item.detail = clip(outcome.detail, CHANGE_TEST_LIMITS.note);
   if (outcome.machineProblem) {
@@ -104,6 +128,54 @@ function settle(
 /** Why a command gave no result that lies with the command, a stop by a person or the commit. */
 const NOT_THE_MACHINE =
   /^(?:Validation command timed out|Validation command produced no output|Validation output limit|Validation command was interrupted|Validation working directory|Stopped by the user|Covering validation|A prerequisite did not pass|One or more groups|Repository HEAD)/;
+
+const TIMED_OUT = /^Validation command timed out/;
+
+/** Whether a group of this command failed while others had not run at all. */
+const missedGroups = (result: ReviewValidationResult): boolean =>
+  result.status === "failed" &&
+  (result.limitation?.trim() ?? "").startsWith(MISSED_GROUPS_LIMITATION);
+
+/**
+ * Notes that a command reached its time limit, and says how far it got. Run
+ * again unchanged at the same commit it would most likely end the same way, so
+ * {@link requeueUnfinished} allows that once. A longer limit is a change.
+ */
+function noteTimeout(
+  item: ChangeTestItem,
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+  report: ReviewValidationTestReport | undefined,
+): void {
+  const limitMs = run.plan.commands.find((command) => command.id === result.id)?.timeoutMs;
+  if (limitMs === undefined) return;
+  const { headRef } = run.plan;
+  const before = item.timedOut;
+  const runs = before?.headRef === headRef && limitMs <= before.limitMs ? before.runs + 1 : 1;
+  item.timedOut = { headRef, limitMs, runs };
+  const ended = result.executionUpdatedAt
+    ? Date.parse(result.executionUpdatedAt)
+    : Date.parse(result.startedAt ?? "") + result.durationMs;
+  const silentMs = Math.max(0, ended - Date.parse(result.lastOutputAt ?? ""));
+  const counts = report?.summary;
+  const tests = result.testsRun ?? (counts ? counts.passed + counts.failed : undefined);
+  const progress =
+    silentMs <= PROGRESS_WINDOW_MS
+      ? "It was still making progress"
+      : Number.isFinite(silentMs)
+        ? `It had printed nothing for ${hoursText(silentMs)}`
+        : "It had printed nothing";
+  item.detail = clip(
+    `Too long for its time limit of ${hoursText(limitMs)}${runs > 1 ? `, ${runs} times at this commit` : ""}. ${progress} when it was stopped${tests ? `, after ${tests.toLocaleString("en-US")} ${tests === 1 ? "test" : "tests"}` : ""}. Give it a longer limit under \`timeLimits\` in \`${CHANGE_TEST_RULES_FILE}\`, or split it.`,
+    CHANGE_TEST_LIMITS.note,
+  );
+}
+
+/** Whether another unchanged run at this commit would only reach the same limit again. */
+const tooLong = (item: ChangeTestItem): boolean =>
+  item.timedOut !== undefined &&
+  item.timedOut.headRef === item.headRef &&
+  item.timedOut.runs >= MAX_TIMED_OUT_RUNS;
 
 /** Whether the per-test results hold a failure of their own. */
 const showsFailure = (report: ReviewValidationTestReport | undefined): boolean =>
@@ -275,7 +347,11 @@ function settleCommand(
   if (!files) {
     const judgement = judged(verdicts);
     // Beside a failure the missing tool still kept a part of the command from running.
-    const missing = strict ? MISSING_TOOL_LIMITATION.exec(limitation ?? "")?.[0] : undefined;
+    const missing = missedGroups(result)
+      ? `${limitation}.`
+      : strict
+        ? MISSING_TOOL_LIMITATION.exec(limitation ?? "")?.[0]
+        : undefined;
     for (const item of items) {
       if (result.status === "passed") {
         settle(item, result, run, {
@@ -313,6 +389,7 @@ function settleCommand(
   );
   const anyMatched = [...casesOf.values()].some((cases) => cases.length > 0);
   let explained = false;
+  const missed: ChangeTestItem[] = [];
   for (const item of items) {
     const cases = casesOf.get(item.id)!;
     const own = verdicts.filter((entry) => samePath(entry.file, item.target));
@@ -336,6 +413,8 @@ function settleCommand(
       });
     } else if (result.status === "passed" && !(complete && anyMatched)) {
       settle(item, result, run, { status: "passed", ...uncounted });
+    } else if (missedGroups(result)) {
+      missed.push(item);
     } else {
       settle(item, result, run, {
         status: "unfinished",
@@ -346,6 +425,11 @@ function settleCommand(
         machineProblem,
       });
     }
+  }
+  for (const item of missed) {
+    // The failure is another file's, so this one only never got its turn.
+    if (explained) keepWaiting(item, result);
+    else settle(item, result, run, { status: "unfinished", detail: limitation });
   }
   if (result.status !== "failed" || explained) return;
   // The command failed and no test says why: a file that did not load, a
@@ -528,6 +612,11 @@ function settleCovered(
         status: "passed",
         detail: `Ran as part of \`${suite.target}\`.`,
       });
+    } else if (missedGroups(result)) {
+      // The suite's failure is judged by itself, so this file runs on its own.
+      keepWaiting(item, result);
+      delete item.coveredBy;
+      continue;
     } else {
       settle(item, result, run, {
         status: "unfinished",
@@ -583,6 +672,57 @@ export function markRunStarted(
 }
 
 /**
+ * Whether nothing of this command ran. The worker records a start time once its
+ * process is there, whatever it says about the end. A cooperative command
+ * starts its runner before it waits, and goes back to waiting between two
+ * groups, so its time running says whether it got further.
+ */
+function hadNotStarted(result: ReviewValidationResult, lost: boolean): boolean {
+  if (result.status === "pending") return true;
+  const idle = result.startedAt === undefined || result.durationMs === 0;
+  if (result.status === "queued") return idle;
+  if (result.status !== "incomplete") return false;
+  if (result.startedAt === undefined) return true;
+  // A worker that had only stopped reporting for a while, as after the machine
+  // slept, still obeys the cancel and marks what it kept waiting as cancelled.
+  return lost && idle && isCancelled(result);
+}
+
+const isCancelled = (result: ReviewValidationResult): boolean =>
+  (result.limitation?.trim() ?? "").startsWith("Validation was cancelled");
+
+/**
+ * Why a command that never started has to be queued again, or undefined when it
+ * started or was not to run: a person stopped it, the commit moved, or the
+ * command itself cannot run. Whether it started decides, not what the error
+ * says, so an unknown one can never turn a test into a gap.
+ */
+function unstartedOf(
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+): { reason: string; cause: ChangeTestStopCause; queuedMs?: number } | undefined {
+  const lost = run.error === LOST_WORKER;
+  if ((run.status === "cancelled" && !lost) || /HEAD changed/.test(run.error ?? "")) {
+    return undefined;
+  }
+  // One left to a wider command shares that one's fate.
+  const source = widerResult(result, run) ?? result;
+  if (!hadNotStarted(source, lost)) return undefined;
+  const limitation = source.limitation?.trim() ?? "";
+  if (NOT_THE_MACHINE.test(limitation)) return undefined;
+  const queued = source.queuedMs === undefined ? {} : { queuedMs: source.queuedMs };
+  if (lost && (source.status !== "incomplete" || isCancelled(source))) {
+    return { reason: LOST_WORKER, cause: "runner-lost", ...queued };
+  }
+  const reason =
+    (isCancelled(source) ? "" : limitation) ||
+    run.error?.trim() ||
+    limitation ||
+    "The test runner stopped before this started.";
+  return { reason, cause: "not-started", ...queued };
+}
+
+/**
  * Applies a run that ended, however it ended: the results of finished
  * commands count, and the rest is recorded as unfinished.
  */
@@ -593,15 +733,37 @@ export function settleTestRun(
 ): void {
   const strict = requiresChangeTests(state);
   const mine = state.items.filter((item) => item.runId === run.id && item.status === "pending");
+  let waited = false;
   for (const result of run.results) {
     const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
     if (own.length === 0) continue;
+    const expired = capacityWaitOf(result, run);
+    // What never started costs no try, however often that happens:
+    // `stopForCapacity` ends the step when it keeps happening.
+    const unstarted = expired ? undefined : unstartedOf(result, run);
+    if (expired || unstarted) {
+      waited = true;
+      const covering = new Set(own.map((item) => item.id));
+      for (const item of mine) {
+        if (!covering.has(item.id) && !covering.has(item.coveredBy ?? "")) continue;
+        if (expired) keepWaiting(item, expired);
+        else keepUnstarted(item, unstarted!, unstarted!.queuedMs);
+      }
+      continue;
+    }
     const report = reports.get(result.id);
     settleCommand(own, result, run, report, strict);
+    if (TIMED_OUT.test(result.limitation?.trim() ?? "")) {
+      for (const item of own) {
+        if (item.status === "unfinished") noteTimeout(item, result, run, report);
+      }
+    }
     const suite = own.length === 1 && own[0]!.kind === "command" ? own[0]! : undefined;
     if (!suite) continue;
     // Its files cannot stand for a part of it that never ran.
-    const cutShort = strict && MISSING_TOOL_LIMITATION.test(result.limitation?.trim() ?? "");
+    const cutShort =
+      missedGroups(result) ||
+      (strict && MISSING_TOOL_LIMITATION.test(result.limitation?.trim() ?? ""));
     if (suite.status === "failed" && !cutShort) {
       splitSuiteFailure(state, suite, result, run, report);
     }
@@ -614,6 +776,10 @@ export function settleTestRun(
       report,
       strict,
     );
+  }
+  // The run gave everything it could start a result, so it counts as no try.
+  if (waited && mine.every((item) => item.status !== "unfinished")) {
+    state.attempts = Math.max(0, state.attempts - 1);
   }
   const leftOut = mine.flatMap((item) => leftOutSuiteNote(item) ?? []);
   state.notCovered = [...new Set([...leftOut, ...state.notCovered])].slice(
@@ -647,7 +813,8 @@ const gaveNoResult = (item: ChangeTestItem): boolean =>
 /**
  * Puts entries without a result back in the queue. Returns how many another
  * run may still settle; at the attempt limit it changes nothing. An entry a
- * problem of the machine stopped runs once more, whatever the limit says.
+ * problem of the machine stopped runs once more, whatever the limit says, and
+ * one that reached its time limit runs once more unchanged, and not again.
  */
 export function requeueUnfinished(state: ChangeTestState): number {
   const spent = state.attempts >= MAX_TEST_RUN_ATTEMPTS;
@@ -655,10 +822,12 @@ export function requeueUnfinished(state: ChangeTestState): number {
   const hopeless = (item: ChangeTestItem): boolean =>
     requiresChangeTests(state) &&
     item.fixAsked === true &&
-    /^Validation command (?:timed out|produced no output)/.test(item.detail ?? "");
+    (item.timedOut !== undefined ||
+      /^Validation command (?:timed out|produced no output)/.test(item.detail ?? ""));
   const items = state.items.filter(
     (item) =>
       gaveNoResult(item) &&
+      !tooLong(item) &&
       (item.machineProblem ? !item.machineRetried : !spent && !hopeless(item)),
   );
   for (const item of items) if (item.machineProblem) item.machineRetried = true;
@@ -675,6 +844,7 @@ export function requeueUnfinished(state: ChangeTestState): number {
  */
 export function requeueForRetry(state: ChangeTestState): number {
   state.attempts = 0;
+  clearCapacityStop(state);
   const items = state.items.filter(
     (item) =>
       (item.status === "unfinished" && item.runId !== undefined) ||
@@ -683,6 +853,7 @@ export function requeueForRetry(state: ChangeTestState): number {
   );
   for (const item of items) {
     delete item.machineRetried;
+    delete item.timedOut;
     delete item.fixAsked;
   }
   return requeue(items, () => "The Test step was retried.");

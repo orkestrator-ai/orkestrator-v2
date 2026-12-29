@@ -368,6 +368,30 @@ describe("merge-base rerun", () => {
     expect(released).toEqual([ticket, ticket]);
   });
 
+  test("asks a busy or full queue again, and reports any other error of it", async () => {
+    const answers = [
+      "Test capacity queue is busy; try again in a moment",
+      "Test capacity queue is full; validation is unavailable",
+    ];
+    let error: string | undefined;
+    const scheduler = {
+      capacity: () => ({ workers: 1, memoryMiB: 1024 }),
+      enqueue: () => {
+        error = answers.shift();
+        if (error) throw new Error(error);
+        return "a-b-c-d-e" as const;
+      },
+      poll: () =>
+        ({ state: "running" }) as ReturnType<Parameters<typeof withMergeBaseAdmission>[0]["poll"]>,
+      release: () => {},
+    };
+    expect(await withMergeBaseAdmission(scheduler, TARGET, async () => "ran")).toBe("ran");
+    answers.push("database disk image is malformed");
+    await expect(withMergeBaseAdmission(scheduler, TARGET, async () => "ran")).rejects.toThrow(
+      "malformed",
+    );
+  });
+
   test("mergeBaseExec false skips the rerun", async () => {
     const outcome = await triageValidationFailures({
       environment: {

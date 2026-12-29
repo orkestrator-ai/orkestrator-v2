@@ -57,6 +57,7 @@ import {
 import { parseReviewPackageReference } from "../review/index.js";
 import {
   buildTicketChecks,
+  clearCapacityStop,
   nameItems,
   recordTestGaps,
   requeueForRetry,
@@ -249,6 +250,7 @@ export class BuildPipelineTestStep {
     const state = pipeline.changeTests ?? newChangeTestState(pipeline.testRules);
     state.attempts = 0;
     state.status = "listed";
+    clearCapacityStop(state);
     pipeline.changeTests = state;
     pipeline.phase = "preparing-package";
     delete pipeline.stallWarning;
@@ -352,6 +354,7 @@ export class BuildPipelineTestStep {
   }
 
   private async advanceTests(pipeline: BuildPipeline): Promise<void> {
+    const stopped = pipeline.changeTests?.capacityStop !== undefined;
     const advanced = await advanceChangeTests(this.subject(pipeline), {
       invoke: (command, args) => this.ctx.invoke(command, args),
       writeArtifact: async (environmentId, path, contents) => {
@@ -370,6 +373,13 @@ export class BuildPipelineTestStep {
     if (advanced.kind === "waiting") return;
     if (advanced.kind === "settled") {
       await this.finish(pipeline);
+      return;
+    }
+    if (advanced.kind === "no-capacity") {
+      // The change is not tested, so nothing after this step may start. The
+      // step stays the current one and queues its tests again by itself. Only
+      // a pull request someone merged meanwhile leaves nothing to wait for.
+      if (!stopped) await this.host.finishMergedPullRequest(pipeline);
       return;
     }
     if (advanced.repeated) {

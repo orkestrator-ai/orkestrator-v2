@@ -3,8 +3,12 @@ import * as fs from "node:fs";
 import {
   createHostTestScheduler,
   hasValidationRunNowRequest,
+  HOST_TEST_QUEUE_BROKEN,
+  HOST_TEST_QUEUE_STUCK_MS,
+  hostTestQueueRetryReason,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "../packages/protocol/src/node/host-test-scheduler";
+import type { HostTestQueueWait } from "../packages/protocol/src/host-test-queue";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
@@ -52,7 +56,7 @@ export const AGGREGATE_PRESSURE_MIN_MEMORY_ENV =
   "ORKESTRATOR_TEST_AGGREGATE_PRESSURE_MIN_MEMORY_AVAILABLE_PERCENT";
 /**
  * Default off. `1` sizes each group's reservation from what its previous
- * undisturbed runs measured (see {@link groupUsageKey}) instead of the static
+ * runs measured (see {@link groupUsageKey}) instead of the static
  * worker plan, and lets it start on a busy host with a quarter of that.
  */
 export const ADAPTIVE_RESERVATION_ENV = "ORKESTRATOR_TEST_ADAPTIVE_RESERVATION";
@@ -61,6 +65,14 @@ export const DEFAULT_AGGREGATE_PRESSURE_SETTLE_MS = 15_000;
 export const DEFAULT_AGGREGATE_PRESSURE_MIN_MEMORY_PERCENT = 25;
 /** Memory `some avg10` ceiling: stalls on memory mean the host is already short. */
 export const AGGREGATE_PRESSURE_MAX_MEMORY_PERCENT = 5;
+
+/**
+ * How long a group must have run before a cut-off run says what it uses: a
+ * second when its time limit ended it, as for a finished one, and longer when
+ * something else did, since it may not have left its setup.
+ */
+export const LEARN_AFTER_MS = 1_000;
+export const LEARN_STOPPED_AFTER_MS = 30_000;
 
 /** What the pressure gate needs to know about the host right now. */
 export interface HostPressure {
@@ -154,6 +166,10 @@ export function createTestAdmission(
     readPressure?: () => HostPressure | undefined;
     /** Identity scope for learned group CPU; the repository's Git common directory by default. */
     usageScope?: string;
+    /** Tests: how long one step waits for another process's write to the queue. */
+    lockWaitMs?: number;
+    /** Tests: how long one try to open the queue waits for another process (1 s by default). */
+    openWaitMs?: number;
     /** Tests: how often a queued group re-checks admission (100 ms by default). */
     queuePollMs?: number;
     /** Tests: the shortest gap between two pressure-gate reads (250 ms by default). */
@@ -163,6 +179,8 @@ export function createTestAdmission(
      * derive from; this host's by default.
      */
     hardware?: { cores: number; memoryMiB: number };
+    /** Tests: CPU milliseconds used so far by each running group's process tree. */
+    readTreeCpu?: (children: number[]) => Map<number, number>;
   } = {},
 ) {
   const clock = options.clock ?? (() => performance.now());
@@ -191,19 +209,6 @@ export function createTestAdmission(
   // Automatic admission allows constituents of one command to share its
   // exclusive resources only within their own cohort.
   const cohort = randomUUID();
-  const scheduler = createHostTestScheduler({
-    directory: env.ORKESTRATOR_TEST_SCHEDULER_DIR,
-    workers: Number(env.ORKESTRATOR_TEST_HOST_WORKERS),
-    memoryMiB: Number(env.ORKESTRATOR_TEST_HOST_MEMORY_MIB),
-    ...(options.hardware ? { hardware: options.hardware } : {}),
-  });
-  const capacity = scheduler.capacity();
-  const owner = scheduler.owner(root);
-  // Claim both labels so older worktrees sharing this scheduler obey the
-  // mutex even if they still use separate primary and overflow tickets.
-  const suiteResources = options.exclusiveSuite
-    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE, AGGREGATE_SUITE_OVERFLOW_RESOURCE])
-    : [];
   // Opt-in pressure gate: off unless explicitly enabled, and only on a host
   // large enough for two complete runs. Without a complete-run lock there is
   // nothing to relax.
@@ -286,6 +291,7 @@ export function createTestAdmission(
   type AdmissionJob = {
     state: "queued" | "running";
     queueReason?: string;
+    queueWait?: HostTestQueueWait;
   };
   const jobs = new Map<string, AdmissionJob>();
   const channel = env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE;
@@ -295,9 +301,15 @@ export function createTestAdmission(
   let runNowAcceptedEpoch: number | undefined;
   const queueTimeout = Math.max(
     1000,
-    Math.min(7200000, Number(env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000),
+    Math.min(86400000, Number(env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000),
   );
+  // Whoever waits behind this run sees whose it is: the pipeline or environment
+  // that started it, or the folder a person runs it in.
+  const label = env.ORKESTRATOR_VALIDATION_LABEL || path.basename(root);
   let cancelled = false,
+    queueExpired = false,
+    queueBroken = false,
+    groupFailed = false,
     incomplete = false,
     sequence = 0;
   // Integrate wall time once, before every state transition. Parallel groups
@@ -313,18 +325,28 @@ export function createTestAdmission(
     else if (jobs.size) queuedMs += elapsed;
     clockAt = now;
   };
-  const settle = (id: string) => {
+  const settle = (key: string) => {
     advanceClock();
-    jobs.delete(id);
+    jobs.delete(key);
+  };
+  // Running groups whose CPU use can still be read, by their key in `jobs`.
+  const measurable = new Map<string, { usageKey: string; child: number; startedAt: number }>();
+  let cutOff: Array<{ usageKey: string; cores: number }> = [];
+  const learn = (usageKey: string, cores: number) => {
+    try {
+      scheduler.recordUsage(usageKey, cores);
+    } catch {
+      // Measurement can never change a group's result.
+    }
   };
   function publish(done = false) {
     advanceClock();
     const now = Date.now();
     const running = Array.from(jobs.values()).some((job) => job.state === "running");
     const state = done ? (incomplete ? "incomplete" : "completed") : running ? "running" : "queued";
-    const queueReason = done
+    const waiting = done
       ? undefined
-      : Array.from(jobs.values()).find((job) => job.queueReason)?.queueReason;
+      : Array.from(jobs.values()).find((job) => job.queueReason !== undefined);
     // A wrapper's limit leaves this wait out; it never cancels the run.
     if (waitState)
       writeTestWaitState(waitState, {
@@ -341,7 +363,12 @@ export function createTestAdmission(
         timing: "wall",
         pid: process.pid,
         state,
-        queueReason,
+        queueReason: waiting?.queueReason,
+        queueWait: waiting?.queueWait,
+        ...(queueExpired ? { queueExpired } : {}),
+        ...(queueBroken ? { queueBroken } : {}),
+        // What failed stays a failure, whatever keeps the other groups from running.
+        ...(groupFailed ? { groupFailed } : {}),
         runNowEpoch,
         runNowAcceptedEpoch,
         heartbeat: now,
@@ -353,6 +380,76 @@ export function createTestAdmission(
     renameSync(temp, channel);
   }
   publish();
+  const openScheduler = () => {
+    const queue = createHostTestScheduler({
+      directory: env.ORKESTRATOR_TEST_SCHEDULER_DIR,
+      workers: Number(env.ORKESTRATOR_TEST_HOST_WORKERS),
+      memoryMiB: Number(env.ORKESTRATOR_TEST_HOST_MEMORY_MIB),
+      openWaitMs: options.openWaitMs ?? 1000,
+      ...(options.hardware ? { hardware: options.hardware } : {}),
+      ...(options.readTreeCpu ? { readTreeCpu: options.readTreeCpu } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.lockWaitMs !== undefined ? { lockWaitMs: options.lockWaitMs } : {}),
+    });
+    try {
+      return { scheduler: queue, capacity: queue.capacity() };
+    } catch (error) {
+      queue.close();
+      throw error;
+    }
+  };
+  /**
+   * Opens the queue. One that another process keeps locked is a wait like any
+   * other: this run stays queued, reports it, and ends as expired or broken,
+   * never as a failure of the tests. It blocks, since nothing else can happen
+   * before the budget is known; a signal still ends the process at once.
+   */
+  const openWhenFree = () => {
+    const openingSince = now();
+    const opening: AdmissionJob = { state: "queued" };
+    const giveUp = (message: string) => {
+      incomplete = true;
+      publish(true);
+      return new Error(message);
+    };
+    while (true) {
+      try {
+        const opened = openScheduler();
+        settle("open");
+        return opened;
+      } catch (error) {
+        const reason = hostTestQueueRetryReason(error);
+        if (reason === undefined) throw error;
+        if (!jobs.has("open")) {
+          advanceClock();
+          jobs.set("open", opening);
+          log(`QUEUED: ${reason}`);
+        }
+        opening.queueReason = reason;
+        publish();
+        const waited = now() - openingSince;
+        if (waited >= queueTimeout) {
+          queueExpired = true;
+          throw giveUp("Host capacity wait expired; tests did not run");
+        }
+        if (waited >= HOST_TEST_QUEUE_STUCK_MS) {
+          queueBroken = true;
+          throw giveUp(
+            `${HOST_TEST_QUEUE_BROKEN} ${Math.round(HOST_TEST_QUEUE_STUCK_MS / 60_000)} minutes, so the tests did not run`,
+          );
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, queuePollMs * 10);
+      }
+    }
+  };
+  const { scheduler, capacity } = openWhenFree();
+  const owner = scheduler.owner(root);
+  const project = scheduler.project(root);
+  // Claim both labels so older worktrees sharing this scheduler obey the
+  // mutex even if they still use separate primary and overflow tickets.
+  const suiteResources = options.exclusiveSuite
+    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE, AGGREGATE_SUITE_OVERFLOW_RESOURCE])
+    : [];
   const heartbeat = setInterval(() => {
     try {
       publish();
@@ -362,14 +459,32 @@ export function createTestAdmission(
   }, 500);
   return {
     capacity,
+    /**
+     * Reads what the running groups used so far. Called right before they are
+     * stopped, because nothing is left to read afterwards; `cancel` records it.
+     */
+    measureBeforeStop() {
+      cutOff = [...measurable.values()].flatMap(({ usageKey, child, startedAt }) => {
+        const ranMs = clock() - startedAt;
+        if (ranMs < LEARN_STOPPED_AFTER_MS) return [];
+        const cpuMs = scheduler.treeCpuMs(child);
+        return cpuMs === undefined ? [] : [{ usageKey, cores: cpuMs / ranMs }];
+      });
+    },
     cancel() {
       cancelled = true;
+      for (const { usageKey, cores } of cutOff) learn(usageKey, cores);
+      cutOff = [];
     },
     async run(
       group: TestGroup,
       execute: (group: TestGroup) => Promise<CommandResult>,
+      /** The reservation serves a second group too, so one group's CPU use does not size it. */
+      { shared = false }: { shared?: boolean } = {},
     ): Promise<CommandResult> {
+      // The queue's ticket; none while the queue has no place for one.
       let id: string | undefined;
+      const key = randomUUID();
       let queuedAt: number | undefined;
       try {
         if (cancelled) throw new Error("Validation was cancelled before admission");
@@ -377,7 +492,7 @@ export function createTestAdmission(
         // Contention-tolerant groups take no complete-run lock and need no
         // free CPU slots (the scheduler's admit()); everything else waits.
         const tolerant = group.contention === "tolerant" && !group.exclusive;
-        // Opt-in: reserve what earlier undisturbed runs of this exact group
+        // Opt-in: reserve what earlier runs of this exact group
         // used, never more than the plan, with an elastic floor so a mostly
         // waiting group can start on a busy host. No history keeps the plan.
         const usageKey = groupUsageKey(
@@ -401,7 +516,7 @@ export function createTestAdmission(
         const memoryMiB = group.exclusive
           ? capacity.memoryMiB
           : Math.min(capacity.memoryMiB, planned * 1024);
-        id = scheduler.enqueue({
+        const request = {
           owner,
           cohort,
           workers,
@@ -416,38 +531,71 @@ export function createTestAdmission(
                 ...(tolerant ? [] : suiteResources),
               ],
           ...(tolerant ? { tolerant: true } : {}),
-        });
+          ...(project ? { project } : {}),
+          label,
+        };
         advanceClock();
-        jobs.set(id, { state: "queued" });
+        const job: AdmissionJob = { state: "queued" };
+        jobs.set(key, job);
         log(
           `QUEUED ${group.name}: ${tolerant ? "contention-tolerant, starts without free CPU slots" : "waiting for host capacity"}`,
         );
-        publish();
         queuedAt = now();
         const { queueDeadline } = group;
         let lastReason: string | undefined;
         let granted: number;
         let queuedMs: number;
         while (true) {
-          const job = jobs.get(id)!;
-          let status = scheduler.poll(id);
-          if (
-            !cancelled &&
-            status.state === "queued" &&
-            runNowPath &&
-            !Array.from(jobs.values()).some((job) => job.state === "running") &&
-            (queueDeadline === undefined || now() < queueDeadline) &&
-            now() - queuedAt < queueTimeout &&
-            // A click in the worker's local queue also covers the first
-            // host admission. Later groups require a fresh click.
-            (hasValidationRunNowRequest(fs, runNowPath, runNowEpoch) ||
-              (runNowEpoch === 1 && hasValidationRunNowRequest(fs, runNowPath, 0))) &&
-            scheduler.forceAdmit(id)
-          ) {
-            runNowAcceptedEpoch = runNowEpoch;
+          let status: ReturnType<typeof scheduler.poll>;
+          try {
+            if (!id) {
+              id = scheduler.enqueue(request);
+              delete job.queueReason;
+              publish();
+            }
             status = scheduler.poll(id);
+            if (
+              !cancelled &&
+              status.state === "queued" &&
+              runNowPath &&
+              !Array.from(jobs.values()).some((job) => job.state === "running") &&
+              (queueDeadline === undefined || now() < queueDeadline) &&
+              now() - queuedAt < queueTimeout &&
+              // A click in the worker's local queue also covers the first
+              // host admission. Later groups require a fresh click.
+              (hasValidationRunNowRequest(fs, runNowPath, runNowEpoch) ||
+                (runNowEpoch === 1 && hasValidationRunNowRequest(fs, runNowPath, 0))) &&
+              scheduler.forceAdmit(id)
+            ) {
+              runNowAcceptedEpoch = runNowEpoch;
+              status = scheduler.poll(id);
+            }
+          } catch (error) {
+            // A full or busy queue is one more reason to wait, not a failed group.
+            const reason = hostTestQueueRetryReason(error);
+            if (reason === undefined) {
+              queueBroken ||= String((error as Error)?.message).startsWith(HOST_TEST_QUEUE_BROKEN);
+              throw error;
+            }
+            if (job.queueReason !== reason) {
+              lastReason = job.queueReason = reason;
+              delete job.queueWait;
+              log(`QUEUED ${group.name}: ${reason}`);
+              publish();
+            }
+            if (cancelled) throw new Error("Validation was cancelled while queued");
+            if (queueDeadline !== undefined && now() >= queueDeadline)
+              throw new Error("No time left to wait for host capacity; tests did not run");
+            if (now() - queuedAt >= queueTimeout) {
+              queueExpired = true;
+              throw new Error("Host capacity wait expired; tests did not run");
+            }
+            // Asking for a place takes the queue's lock, so it asks less often.
+            await new Promise((resolve) => setTimeout(resolve, queuePollMs * 10));
+            continue;
           }
           job.queueReason = status.queueReason;
+          job.queueWait = status.queueWait;
           // Before the grant: capacity freed between two polls does not start a
           // group whose time to wait has passed. The ticket is released below.
           if (!cancelled && queueDeadline !== undefined && now() >= queueDeadline)
@@ -461,6 +609,7 @@ export function createTestAdmission(
             advanceClock();
             job.state = "running";
             delete job.queueReason;
+            delete job.queueWait;
             publish();
             break;
           }
@@ -469,8 +618,10 @@ export function createTestAdmission(
             log(`QUEUED ${group.name}: ${lastReason}`);
           }
           if (cancelled) throw new Error("Validation was cancelled while queued");
-          if (now() - queuedAt >= queueTimeout)
+          if (now() - queuedAt >= queueTimeout) {
+            queueExpired = true;
             throw new Error("Host capacity wait expired; tests did not run");
+          }
           // Opt-in gate: only a wait on another complete run's suite lock can
           // be excused, and only while the host has been calm. A wait on any
           // other exclusive resource (an inherited host resource, a whole-host
@@ -483,7 +634,12 @@ export function createTestAdmission(
             status.blockedOn.every((resource) => suiteResources.includes(resource)) &&
             gateOpens()
           ) {
-            const overlap = scheduler.tryAggregateOverlap(id);
+            let overlap: ReturnType<typeof scheduler.tryAggregateOverlap> = "unchanged";
+            try {
+              overlap = scheduler.tryAggregateOverlap(id);
+            } catch (error) {
+              if (hostTestQueueRetryReason(error) === undefined) throw error;
+            }
             if (overlap === "running") {
               log(
                 `ADMITTING ${group.name} alongside another complete run: CPU pressure stayed below ${gateMaxCpu}% on ${logicalCores} logical cores (opt-in ${AGGREGATE_PRESSURE_GATE_ENV})`,
@@ -531,18 +687,38 @@ export function createTestAdmission(
         const executed = await execute({
           ...group,
           measureCpu: true,
-          onSpawn: (pid) => scheduler.registerChild(ticket, pid),
+          onSpawn: (pid) => {
+            if (!shared) measurable.set(key, { usageKey, child: pid, startedAt: clock() });
+            scheduler.registerChild(ticket, pid);
+          },
         });
+        measurable.delete(key);
         const result = { ...executed, queuedMs };
         if (result.infrastructureError || result.timeoutReason || result.outputLimitExceeded)
           incomplete = true;
-        // Learn only from an undisturbed run: a failed, cut-short or cancelled
-        // group understates what a healthy one uses, and under a second the
-        // sample is noise. Measurement can never change the group's verdict.
+        else if (result.status !== 0 && !cancelled) groupFailed = true;
+        // Learn from an undisturbed run, and from one that ran long enough
+        // before a limit ended it: a group that always reaches its limit would
+        // otherwise reserve the same guess every time. A failed group
+        // understates what a healthy one uses, one that waited for the machine
+        // says nothing, and a short sample is noise. A cancelled run was
+        // measured before it was stopped. Measurement can never change the
+        // group's verdict.
         const { cpu } = result;
         if (
           cpu &&
-          cpu.spanMs >= 1000 &&
+          !cancelled &&
+          !result.infrastructureError &&
+          result.timeoutReason !== "waiting" &&
+          (result.timeoutReason || result.outputLimitExceeded)
+        ) {
+          const enough =
+            result.timeoutReason === "absolute" ? LEARN_AFTER_MS : LEARN_STOPPED_AFTER_MS;
+          if (cpu.spanMs >= enough) learn(usageKey, cpu.ms / cpu.spanMs);
+        }
+        if (
+          cpu &&
+          cpu.spanMs >= LEARN_AFTER_MS &&
           result.status === 0 &&
           !result.infrastructureError &&
           !result.timeoutReason &&
@@ -565,7 +741,7 @@ export function createTestAdmission(
           infrastructureError: true,
           output: error instanceof Error ? error.message : String(error),
           // Still queued: all of this time was waiting.
-          ...(id && jobs.get(id)?.state === "queued" && queuedAt !== undefined
+          ...(jobs.get(key)?.state === "queued" && queuedAt !== undefined
             ? { queuedMs: Math.max(0, Math.floor(now() - queuedAt)) }
             : {}),
         };
@@ -573,11 +749,10 @@ export function createTestAdmission(
         // Releasing or publishing must never replace the group's real result: a
         // failed release or artifact write is incomplete evidence, not a lost
         // run. Without this guard a throw here rejects Promise.all in runAllTests.
+        measurable.delete(key);
         try {
-          if (id) {
-            scheduler.release(id);
-            settle(id);
-          }
+          if (id) scheduler.release(id);
+          settle(key);
           publish();
         } catch {
           incomplete = true;

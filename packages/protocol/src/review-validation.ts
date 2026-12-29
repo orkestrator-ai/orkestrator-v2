@@ -1,7 +1,17 @@
+import { isHostTestQueueWait, type HostTestQueueWait } from "./host-test-queue.js";
 import {
   isReviewValidationTestSummary,
   type ReviewValidationTestSummary,
 } from "./review-validation-tests.js";
+
+/** The longest time limit one command may have; a project sets its own below it. */
+export const REVIEW_VALIDATION_MAX_TIMEOUT_MS = 12 * 60 * 60_000;
+
+/** Starts the error of a run whose worker no longer reports; what it left running is unknown. */
+export const REVIEW_VALIDATION_WORKER_LOST = "Validation worker stopped reporting progress";
+
+/** What a queued command waits for, and who holds it: {@link HostTestQueueWait}. */
+export type ReviewValidationQueueWait = HostTestQueueWait;
 
 /**
  * What a planned command checks.
@@ -106,6 +116,13 @@ export interface ReviewValidationResult {
   queuedMs?: number;
   /** Bounded scheduler explanation, persisted for inactive views. */
   queueReason?: string;
+  /** The same as facts, for a view that words them: what it waits for and who holds the slots. */
+  queueWait?: ReviewValidationQueueWait;
+  /**
+   * How long it waited for the machine before it gave up without starting.
+   * Present only on a command whose limitation says that wait expired.
+   */
+  capacityWaitMs?: number;
   /** Authoritative execution clock, excluding pauses for host capacity. */
   executionUpdatedAt?: string;
   /** Last stdout/stderr receipt, persisted even while the review UI is inactive. */
@@ -259,7 +276,7 @@ export function isReviewValidationPlan(value: unknown): value is ReviewValidatio
       (cmd.weight !== 1 && cmd.weight !== 2) ||
       !Number.isSafeInteger(cmd.timeoutMs) ||
       (cmd.timeoutMs as number) < 1000 ||
-      (cmd.timeoutMs as number) > 7_200_000 ||
+      (cmd.timeoutMs as number) > REVIEW_VALIDATION_MAX_TIMEOUT_MS ||
       (cmd.scope !== undefined &&
         !REVIEW_VALIDATION_SCOPES.includes(cmd.scope as ReviewValidationScope)) ||
       (cmd.always !== undefined && cmd.always !== true)
@@ -322,6 +339,8 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
       (r.reservedWorkers === undefined ||
         (Number.isSafeInteger(r.reservedWorkers) && (r.reservedWorkers as number) >= 1)) &&
       (r.queueReason === undefined || text(r.queueReason, 1024)) &&
+      (r.queueWait === undefined || isHostTestQueueWait(r.queueWait)) &&
+      (r.capacityWaitMs === undefined || uint(r.capacityWaitMs)) &&
       (r.executionUpdatedAt === undefined || date(r.executionUpdatedAt)) &&
       (r.lastOutputAt === undefined || date(r.lastOutputAt)) &&
       (r.limitation === null || text(r.limitation)) &&

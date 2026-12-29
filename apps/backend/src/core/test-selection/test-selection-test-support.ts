@@ -104,6 +104,7 @@ export function runAll(
     ...result,
     status: "passed",
     exitCode: 0,
+    startedAt: run.startedAt,
     durationMs: 1_000,
     ...outcome(result.command),
   }));

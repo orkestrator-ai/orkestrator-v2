@@ -1,6 +1,6 @@
 # Multi-review preparation
 
-Status: Living — multi-review pipeline; queue wait is 30 minutes.
+Status: Living — multi-review pipeline; a command waits up to 12 hours for the machine.
 
 Reviews run validation this way only in projects that chose full validation
 before every review. By default a build pipeline or Multi Review reviews first
@@ -315,7 +315,11 @@ state file through the same guarded reader as status (no links, regular files
 of at most 1 MiB, this run and plan), and only the exact claim this control
 wrote is replaced by the failure. Cancellation returns a run that has already
 settled, including a confirmed launch failure, unchanged: its stale-heartbeat
-recovery applies only to planned and running runs.
+recovery applies only to planned and running runs. It needs proof that the worker
+is gone: no process has its id, or the one that has it is not the worker the
+state file identifies (`identity`: its start time, in UTC, and on Linux the
+boot). A state file from before that field counts a process with the id as the
+worker, unless that process started after the file's last heartbeat.
 `validation-worker.docker-live.test.ts` (slow tier, opt-in with
 `ORKESTRATOR_TEST_DOCKER_IMAGE`) drives these steps through the real
 `docker exec -i`. The Container live qualification workflow runs it against
@@ -375,7 +379,8 @@ A failed prerequisite skips its dependants, direct and indirect, with an explici
 reason. The run fails with "Validation dependencies could not be scheduled" only
 when nothing is running and a whole scheduling pass settles no command. Independent
 checks continue, preserving useful evidence from a failing suite. Command
-timeouts range from one second to two hours. Cancellation, timeout, and output
+timeouts range from one second to two hours as discovery plans them; a project's
+[`timeLimits`](test-step.md#project-rules) allow up to 12 hours in a Test step. Cancellation, timeout, and output
 overflow terminate the command's process group. A worker-death watchdog also
 terminates its command groups. Intentionally detached commands are unsupported.
 
@@ -386,7 +391,8 @@ is execution time, so it gets none. The browser suites
 stream one line per finished test (Playwright's `list` reporter) and set
 Playwright's `globalTimeout` to stop before that deadline, reserving up to a minute, so a run cut
 short ends with Playwright's own report of the tests it interrupted rather than
-silence.
+silence. The worker records that end as a timeout
+([how it tells](test-step.md#a-command-that-is-too-long)).
 
 A repository can mark a slow suite as on demand in
 `.orkestrator-test-scheduler.json` (`commandProfiles[<command>].onDemand`,
@@ -403,11 +409,25 @@ target branch, every command runs as planned. This repository marks `test:full`
 ([Choosing validation for a change](../development/testing-guide.md#choosing-validation-for-a-change)).
 
 Each workspace has one validation lock, preventing separate review jobs from
-interfering. Waiting for another job is bounded by
-`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` (default 30 minutes). Backend or UI
+interfering. Waiting for another job, or for room on the machine, is bounded by
+`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` (default 12 hours). Once one command has
+waited that long, the others of the run share one more minute
+(`review/capacity-budget.ts`): after it they only take what is free when they
+ask, and a cooperative runner whose groups all wait is stopped. How long
+waits are kept short is in
+[When the machine is full](test-step.md#when-the-machine-is-full). Backend or UI
 restarts reconnect to the existing run rather than launching duplicate commands.
 An uncertain/stale worker is reported as an error and requires explicit recovery;
-it is never treated as evidence that a command did not run.
+it is never treated as evidence that a command did not run. Only a
+[Test step](test-step.md#running-it) recovers by itself: it cancels the run, asks
+again while that settles nothing, and goes on once it is confirmed that nothing
+of it still runs.
+
+A worker can be cut off at any point, so no lock it leaves holds the workspace for
+good (`review/workspace-lock.ts`). The lock appears together with its owner's run
+id, and a waiting run takes it over when the owner's worker is certainly gone, when
+the owner's run ended more than 3 seconds ago, or when the lock has had no
+readable owner or state for 30 seconds. An owner that may still live keeps it.
 
 ## Evidence and sealing
 

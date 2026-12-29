@@ -2302,12 +2302,50 @@ Unrelated small jobs cannot bypass the waiter. This can deliberately leave some
 slots idle briefly. Repeated instances of the same group in one
 worktree also share an exclusive resource; iOS excludes every host job.
 
-Queueing is cancellable and bounded: the default wait budget is 30 minutes,
+Waiting is cheap. A waiting command mostly reads: it takes the queue's write lock
+only when it is its turn to look for everyone, which one of them does each second,
+or when it sees room to start by itself. A write that finds the lock taken waits a
+quarter of a second and then reports "busy", which callers treat as one more
+reason to wait (`hostTestQueueRetryReason`). A command's start and end are
+written later instead, in order. After 10 minutes in which nobody could write,
+the queue counts as broken and its callers get an error
+(`tests/unit/host-test-scheduler-waiting.test.ts`). Opening the queue can meet a
+taken lock too, when it has to be brought up to date first. Each try blocks for at
+most a second (`openWaitMs`), and the runner or worker keeps both limits, its own
+wait budget and the 10 minutes, across all tries.
+
+A long run cannot keep others out. The scheduler applies three rules at every
+such look, with the reasons and what a pipeline does with them in
+[When the machine is full](../architecture/test-step.md#when-the-machine-is-full):
+
+- **Share.** Once a project or worktree has waited 2 minutes for slots, another
+  one may not start work beyond its equal share.
+- **Trimming.** A command that has run for 5 minutes keeps only what it uses:
+  the busiest of its last five one-minute windows plus a quarter. It can grow
+  back to its grant while slots are free. Memory is not returned. Others start in
+  the slots it gave back only while measured load and memory have room.
+- **Starting by itself.** After 10 minutes the longest waiter starts with its
+  smallest size when measured processor load and free memory have room, whatever
+  is reserved.
+
+These use the real load on Linux and macOS, and on Linux a container's own CPU
+and memory limits. Where load cannot be read, nothing starts by itself and slots
+given back are not lent. Tests
+pass `now`, `readLoad` and `readTreeCpu` to `createHostTestScheduler` and never
+wait (`tests/unit/host-test-scheduler-fairness.test.ts`); the ones of the load
+reader itself pass `platform` and a `require` with made-up system files.
+
+Queueing is cancellable and bounded: the default wait budget is 30 minutes for a
+run a person starts and 12 hours for a validation worker's commands,
 separate from execution watchdogs. A wait expiry or unavailable queue yields
 `INCOMPLETE`, never a passing result or an assertion-failure claim. Queue-only
 failures exit `75`; partial assertion failures remain visible in captured logs.
-The queue contains at most 256 reservations. Dead owners are not redispatched;
-their registered child groups are drained before capacity is returned.
+The queue contains at most 256 reservations; a command or group that finds it
+full waits for a place within the same budget. Dead owners are not redispatched;
+their registered child groups are drained before capacity is returned. On macOS a
+process's start time is stored as local time, which every version reads. Two that
+differ by whole quarters of an hour may be one process seen from two time zones,
+so that ticket keeps its place.
 
 Configuration (use the same settings in all participating launchers):
 
@@ -2315,8 +2353,8 @@ Configuration (use the same settings in all participating launchers):
 | --- | --- |
 | `ORKESTRATOR_TEST_HOST_WORKERS` | Set the host ceiling in slots. Default: one slot per logical core (at most 256). A positive integer is accepted up to four slots per logical core (at most 256), so values above the core count deliberately oversubscribe; anything else (zero, negative, non-numeric) selects the default |
 | `ORKESTRATOR_TEST_HOST_MEMORY_MIB` | Lower the estimated host memory budget (default and ceiling: 65% of physical memory, at least 512 MiB) |
-| `ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` | Wait deadline, from 1 second to 2 hours |
-| `ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS` | The most a wrapped command may wait in all (default 2 hours), apart from its running deadline |
+| `ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` | Wait deadline, from 1 second to 24 hours (default 30 minutes, 12 hours for a validation worker) |
+| `ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS` | The most a wrapped command may wait in all (default 2 hours, or the wait deadline when that is longer), apart from its running deadline |
 | `ORKESTRATOR_TEST_SCHEDULER_DIR` | Private same-user SQLite directory; normally leave unset |
 | `ORKESTRATOR_COOPERATIVE_STARTUP_MS` | First-publish allowance before a cooperative runner is treated as stalled |
 | `ORKESTRATOR_COOPERATIVE_STALE_MS` | Silence after its last channel read before a cooperative runner is treated as stalled |
@@ -2363,11 +2401,14 @@ aggregate runner now measures each group it admits: while the group runs it
 samples `/proc` every half second for every live process of the group's process
 group, summing user, system and already-reaped-children CPU. When an undisturbed
 group finishes (status 0, no timeout, output limit or infrastructure error, not
-cancelled, and sampled for at least one second) it records the group's average
+cancelled, and sampled for at least one second), or when its time limit ends it, it records the group's average
 parallelism (CPU time over the sampled span) in the same host `usage` table that
 review validation uses, under an opaque digest of the repository's Git common
 directory, tier, group name, directory, command line, extra environment and
-planned worker count. A worktree-specific timings path is not part of the digest,
+planned worker count. A group that something else stopped (no output, too much
+output, or the whole run being told to stop) counts once it ran for 30 seconds;
+for a stopped run its process tree is read right before the signal. A wait limit
+and a reservation that a second group shares teach nothing. A worktree-specific timings path is not part of the digest,
 so every worktree of the repository shares the history. The group's finish line
 then reads, for example,
 `PASS bridges finished (3/4, 41.2s, observed 1.4 cores of 2 slots)`, which is how
@@ -2375,7 +2416,8 @@ to see over- and under-reservation by eye. Groups that were not measured print
 the finish line unchanged.
 
 Limits: macOS has no per-process counter for reaped descendants, so only Linux
-measures (elsewhere nothing is recorded and nothing changes). Processes that
+measures while a group runs (elsewhere only a run that is told to stop records
+anything). Processes that
 leave the group with `setsid` are not counted, and a process reaped between two
 reads can be counted twice in one sample, so a figure errs high rather than low.
 Clock ticks are assumed to be 100 per second, as on every mainstream Linux.
@@ -2454,7 +2496,7 @@ fails closed: if
 Linux, a kernel without PSI, a container that hides it), the run queues
 exactly as without the variable. A run the gate does not admit queues as
 today and, if its wait expires (`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS`, 30
-minutes by default), ends INCOMPLETE with exit 75, never as a pass. The gate
+minutes by default for a direct run), ends INCOMPLETE with exit 75, never as a pass. The gate
 only decides admission; it signals nothing, and each run signals only the
 processes it spawned.
 
@@ -2548,8 +2590,13 @@ weight (four slots for `weight: 1`, eight for `weight: 2`). After each
 undisturbed run of at least a second, the worker records the command's average
 parallelism (CPU time of its reaped descendants over wall time, from bash's
 `times`) in the host scheduler database, keyed by repository, directory and
-command. Later requests reserve the busiest of its last five runs, rounded up,
-so every worktree of the repository benefits. The validation table shows each
+command. A command that reached its time limit, or was stopped after at least 30
+seconds, is measured from its live process tree and recorded too. Later requests
+reserve the busiest of its last five runs, rounded up,
+so every worktree of the repository benefits. A `commandProfiles` entry that
+declares `workers` is a range, from its floor (`minWorkers`, or a quarter of
+`workers`) up to `workers`: the first run asks for the top, and later ones for
+what the command used, inside that range. The validation table shows each
 command's average cores and the slots it held, which is how to spot commands
 that reserve more than they use.
 
@@ -2571,14 +2618,17 @@ A profile describes what a command wants, not what the host has: a requirement
 larger than the frozen host budget is clamped down to it rather than refused, so
 a lowered ceiling slows a command instead of making it permanently incomplete.
 
-An admitted ordinary command is told its grant in `ORKESTRATOR_VALIDATION_GRANTED_WORKERS`,
-leaving the per-package `ORKESTRATOR_TEST_WORKERS` setting unchanged,
-and every validation command sees `ORKESTRATOR_REVIEW_VALIDATION=1`. The
+An admitted ordinary command is told its grant in `ORKESTRATOR_VALIDATION_GRANTED_WORKERS`.
+A declared command that reserves less than `workers` because it uses less is
+still told `workers`, so it does not get slower for having waited a lot; a
+partial grant on a busy host lowers the number in proportion. The
+per-package `ORKESTRATOR_TEST_WORKERS` setting stays unchanged, and every validation command sees `ORKESTRATOR_REVIEW_VALIDATION=1`. The
 component browser suite (`e2e/playwright.config.ts`) runs the smaller of the
 grant and Playwright's own default of half the cores, so a busy host runs fewer
 browser workers instead of starving them; a person's run, with no grant, starts
 a third of the cores ([Component suite workers](#component-suite-workers)). Its profile asks for eight slots with a floor of four, because
-measured CPU use undercounts a suite that mostly waits on pages. Under review
+measured CPU use undercounts a suite that mostly waits on pages: however little
+it used, it never reserves less than those four. Under review
 validation that suite also retries a failed test once. A test that passes on
 its retry is listed as flaky in the check's output; record it in the flake
 registry like any other. Both browser suites then also stream one line per test
@@ -2632,8 +2682,9 @@ clock marker are timed from their observed state by the validation worker.
 
 Queue explanations (resource holder, worker slots, estimated memory, or fairness)
 are persisted with command results and survive inactive views and reconnects.
-Only bounded hashed worktree identifiers, process IDs, and resource counts appear
-in diagnostics, never command contents or credentials.
+Only the environment's name (or a hashed worktree identifier), process IDs,
+resource counts and start times appear in them, never command contents or
+credentials.
 
 A cooperative runner's startup (shell profile, toolchain resolution, transpilation) is allowed
 a generous first-publish window before it is considered stalled; staleness is

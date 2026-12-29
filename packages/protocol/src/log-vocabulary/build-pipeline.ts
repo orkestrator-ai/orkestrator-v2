@@ -55,6 +55,12 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
         "A build's Test step started a run of the tests its change needs (counts only).",
       "test-step.commit-moved":
         "The branch got a new commit while a build's Test step ran; the unfinished tests run again.",
+      "test-step.worker-uncertain":
+        "The runner of a build's tests stopped reporting, but it is not certain yet that nothing of it still runs; the step waits and asks again.",
+      "test-step.worker-lost":
+        "The runner of a build's tests was gone; the tests it had not finished run again.",
+      "test-step.no-capacity":
+        "A build's tests did not run, because the machine had no room within the overall limit or they could not start (`cause`; `waiting` counts them); they are queued again by themselves.",
       "test-step.report-unavailable":
         "The per-test report of one Test step command could not be read; its exit status decides.",
       "usage.read-failed": "Reading a stage session's token usage failed.",

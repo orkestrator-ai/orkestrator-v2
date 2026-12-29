@@ -12,6 +12,7 @@ import {
 } from "@orkestrator/protocol/build-pipeline";
 import {
   blockingChangeTestFailures,
+  changeTestStopWords,
   requiresChangeTests,
   unsettledChangeTests,
   type ChangeTestState,
@@ -95,7 +96,13 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
     };
   }
   if (isActiveBuildPhase(pipeline.phase))
-    return { ...base, status: "running", reason: "Its build pipeline is still working." };
+    return {
+      ...base,
+      status: "running",
+      reason: pipeline.changeTests?.capacityStop
+        ? `The tests of its build pipeline have not run: ${testsWait(pipeline.changeTests.capacityStop)}`
+        : "Its build pipeline is still working.",
+    };
   if (pipeline.phase === "paused")
     return { ...base, status: "running", reason: "Its build pipeline is paused." };
   return {
@@ -106,6 +113,9 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
       : "Its build pipeline did not end successfully.",
   };
 }
+
+const testsWait = (stop: NonNullable<ChangeTestState["capacityStop"]>): string =>
+  `${changeTestStopWords(stop).because}. They are queued again by themselves.`;
 
 const REVIEW_ENDED = new Set<MultiReviewWorkflow["phase"]>(["ready", "interactive", "completed"]);
 
@@ -160,7 +170,9 @@ export function multiReviewEvidence(review: MultiReviewWorkflow): PipelineEviden
       reason:
         review.phase === "paused"
           ? "Its Multi Review is paused."
-          : "Its Multi Review is still working.",
+          : review.testing?.tests?.capacityStop
+            ? `The tests of its Multi Review have not run: ${testsWait(review.testing.tests.capacityStop)}`
+            : "Its Multi Review is still working.",
     };
   const { testing } = review;
   if (

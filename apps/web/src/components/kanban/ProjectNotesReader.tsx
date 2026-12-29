@@ -1,6 +1,9 @@
 import { useDeferredValue, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Components } from "react-markdown";
-import { mailMarkdownComponents } from "@/components/agent-mail/mail-markdown-components";
+import {
+  isWebAddress,
+  mailMarkdownComponents,
+} from "@/components/agent-mail/mail-markdown-components";
 import { MarkdownLink, MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { Button } from "@/components/ui/button";
 import { parseLocalFileLinkTarget } from "@/lib/chat/file-url";
@@ -28,7 +31,9 @@ const NOTES_MARKDOWN_COMPONENTS: Components = {
         </span>
       );
     }
-    if (!href || !/^https?:\/\/[^/]/i.test(href)) return <span>{children}</span>;
+    if (!href || !/^https?:\/\/[^/]/i.test(href) || !isWebAddress(href)) {
+      return <span>{children}</span>;
+    }
     return <MarkdownLink href={href}>{children}</MarkdownLink>;
   },
 };
@@ -117,7 +122,7 @@ export function ProjectNotesReader({
               section.formatted ? (
                 <MessageMarkdown
                   key={index}
-                  content={section.text}
+                  content={(section.definitions ?? "") + section.text}
                   components={NOTES_MARKDOWN_COMPONENTS}
                   className={index > 0 ? "mt-4" : undefined}
                 />

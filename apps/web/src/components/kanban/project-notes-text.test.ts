@@ -70,6 +70,52 @@ describe("notesSections", () => {
     expect(parts.some((part) => part.text.includes(block))).toBe(true);
   });
 
+  test.each([
+    ["a fence on a list marker's line", "- ```sh\n  one\n\n  # in the list\n  ```\n"],
+    ["a fence on a list marker's line that never closes", "1. ```sh\n   one\n"],
+    ["a fence in a quote", "> ```sh\n> one\n> ```\n"],
+    ["a fence in a quote that never closes", "> ```sh\n> one\n"],
+    ["a one-line code span of three backticks", "```one line```\n"],
+  ])("still knows a code block after %s", (_name, before) => {
+    const code = "```sh\nfirst\n\n# a comment, not a heading\n\nlast\n```\n";
+    const text = `${before}\n${code}\nAfter it.\n`;
+    const parts = notesSections(text, code.length + 1, 100);
+    expect(joined(parts)).toBe(text);
+    expect(parts.map((part) => part.text)).toContain(`${code}\n`);
+    expect(parts.at(-1)?.text).toBe("After it.\n");
+  });
+
+  describe("link definitions", () => {
+    const filler = "Text that fills a part of its own.\n\n".repeat(6);
+    const definition = "[ref  ONE]: https://example.invalid/guide 'Guide'";
+
+    test("go to the parts that use them, within the parser's limit", () => {
+      const text = `See the [guide][Ref one].\n\n${filler}${definition}\n`;
+      const parts = notesSections(text, 90, 100);
+      expect(joined(parts)).toBe(text);
+      expect(parts[0]?.definitions).toBe(`${definition}\n\n`);
+      expect(parts.slice(1).every((part) => part.definitions === undefined)).toBe(true);
+      for (const part of parts) {
+        expect((part.definitions ?? "").length + part.text.length).toBeLessThanOrEqual(90);
+      }
+    });
+
+    test("the first of two counts, as in one document", () => {
+      const text = `[a]: /first\n\n${filler}[a]: /second\n\n${filler}Use [a].\n`;
+      expect(notesSections(text, 60, 100).at(-1)?.definitions).toBe("[a]: /first\n\n");
+    });
+
+    test.each([
+      ["a line of a paragraph", "A paragraph goes on\n[a]: /address\n"],
+      ["code", "```\n[a]: /address\n```\n"],
+      ["a footnote", "[^a]: /address\n"],
+      ["text after a label", "[a]: this is a sentence\n"],
+    ])("are not taken from %s", (_name, block) => {
+      const parts = notesSections(`Use [a] and [^a].\n\n${filler}${block}`, 60, 100);
+      expect(parts.every((part) => part.definitions === undefined)).toBe(true);
+    });
+  });
+
   test("shows a block too long for the parser, and the rest of very long notes, as written", () => {
     const text = `Short.\n\n${"x".repeat(50)}\n\nShort again.\n`;
     expect(notesSections(text, 20).map((part) => part.formatted)).toEqual([true, false, true]);

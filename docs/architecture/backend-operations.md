@@ -173,10 +173,11 @@ Read shows the draft when there is one and says so.
 
 - Notes can come from another machine or from the coordinator, so Read follows
   the rules for agent mail: pictures are named and never fetched, and only
-  `http(s)` links open.
+  valid `http(s)` addresses are links.
 - The Markdown renderer stops at 32,000 characters. `notesSections` cuts longer
   notes between blocks and formats up to 16 parts; what follows them, and any
-  single block over the limit, is shown as written.
+  single block over the limit, is shown as written. A part brings the link
+  definitions it uses from other parts; a footnote works only within its own.
 - The reader and the editor each scroll themselves and span the pane, with the
   text in a column of 80 to 90 characters. The warnings above them take at most
   40% of the page and scroll on their own.
@@ -184,7 +185,8 @@ Read shows the draft when there is one and says so.
   `list_project_notes_versions`. It says nothing when the machine does not know
   that command, the read fails or the answer is about another revision.
 - Save is also Cmd+S on macOS and Ctrl+S elsewhere. **Discard changes** deletes
-  the draft after a question.
+  the draft after a question, and waits for a save under way: until that ends the
+  draft is the only copy of a text that may not be saved.
 - From 80% of the 32 KiB that agents are sent whole the page shows how much is
   used, and past it by how much the notes are too long. That never blocks a save.
 

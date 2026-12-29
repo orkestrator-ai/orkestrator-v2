@@ -69,6 +69,8 @@ const TEXTS: Record<string, string> = {
   long: `${NOTES}\n## House rules\n\n${rules(60)}\nThis is the last line of the notes.\n`,
   // Past what agents are sent whole, and past what the Markdown parser takes at once.
   over: `${NOTES}\n## House rules\n\n${rules(240)}\nThis is the last line of the notes.\n`,
+  // One paragraph past what the Markdown parser takes at once, so it is not formatted.
+  block: `${NOTES}\n## House rules\n\n${`Settings live in ${LONG_PATH} and the runbook is at ${LONG_ADDRESS} for now. `.repeat(80)}\n\nThis is the last line of the notes.\n`,
   huge: `${NOTES}\n## House rules\n\n${rules(2_600)}\nThis is the last line of the notes.\n`,
 };
 
@@ -208,7 +210,7 @@ function install(params: URLSearchParams): boolean {
 
 /**
  * The project's Notes tab over an in-memory backend that a reload keeps.
- * `?notes=` picks the text (normal, empty, long, over, huge); `undecided`,
+ * `?notes=` picks the text (normal, empty, long, over, block, huge); `undecided`,
  * `fail-load`, `fail-save`, `conflict`, `old-machine`, `coordinator` and
  * `save-ms` set up the other states.
  */

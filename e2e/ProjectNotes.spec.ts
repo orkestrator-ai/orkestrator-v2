@@ -133,6 +133,19 @@ test("notes too long for one Markdown pass are shown whole", async ({ page }) =>
   await expect(page.getByTestId("project-notes-length")).toContainText("KB too long");
 });
 
+test("a part too long to format wraps like the rest", async ({ page }) => {
+  await open(page, "?notes=block");
+  await expect(reader(page).getByText(/This part is too long to format/)).toBeVisible();
+  const part = reader(page).locator("pre").last();
+  await part.scrollIntoViewIfNeeded();
+  await expect(part).toContainText("Settings live in packages/checkout/");
+  expect(await part.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThan(
+    1,
+  );
+  await expectNoSidewaysScroll(page, reader(page));
+  await expect(reader(page).getByText(LAST_LINE)).toBeVisible();
+});
+
 test("opening the tab loads nothing from the network", async ({ page, baseURL }) => {
   const elsewhere: string[] = [];
   page.on("request", (request) => {

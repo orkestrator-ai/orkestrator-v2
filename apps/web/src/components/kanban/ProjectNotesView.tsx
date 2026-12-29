@@ -127,8 +127,8 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   }, [projectId]);
   const lastSave = useRef<{ projectId: string; base: number; revision: number } | null>(null);
   const editRevisionRef = useRef(0);
-  // The newest save on its way, and the revision this page last saved.
-  const [saving, setSaving] = useState<{ projectId: string; text: string } | null>(null);
+  // The saves on their way, oldest first, and the revision this page last saved.
+  const [saves, setSaves] = useState<readonly { projectId: string; text: string }[]>([]);
   const [savedHere, setSavedHere] = useState<{ projectId: string; revision: number } | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -139,7 +139,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   const persistNotes = useCallback(
     (value: string, editRevision: number) => {
       const request = { projectId, text: value };
-      setSaving(request);
+      setSaves((current) => [...current, request]);
       const queuedSave = saveQueueRef.current.then(async () => {
         try {
           const prior = lastSave.current;
@@ -148,7 +148,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
           const saved = await saveNotes(projectId, value, expected);
           if (saved === null) return;
           if (active.current !== projectId) {
-            if (editRevisionRef.current === editRevision) await discard();
+            if (editRevisionRef.current === editRevision) await discard().catch(() => undefined);
             return;
           }
           lastSave.current = { projectId, base, revision: saved };
@@ -157,8 +157,9 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
           // A newer edit may have landed while this request was in flight. Only
           // discard the recovery record when the completed save still represents
           // the live editor; otherwise the newer text must remain recoverable.
+          // The draft hook reports a failed removal itself: the notes are saved.
           if (editRevisionRef.current === editRevision) {
-            await clear();
+            await clear().catch(() => undefined);
           } else {
             setDraft((v) =>
               typeof v === "object" && v && v.base === expected ? { ...v, base: saved } : v,
@@ -168,7 +169,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
           setFailure(projectId);
           log.warn("notes.draft-retained", { projectId, error: formatLogError(error) });
         } finally {
-          setSaving((current) => (current === request ? null : current));
+          setSaves((current) => current.filter((each) => each !== request));
         }
       });
       // Serialize writes so an older slow save can never complete after a newer
@@ -228,7 +229,10 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
     if (notesReady) placeCursor();
   }, [notesReady, projectId]);
 
-  const isSaving = isDirty && saving?.projectId === projectId && saving.text === draft;
+  const saving = saves.findLast((each) => each.projectId === projectId);
+  const isSaving = isDirty && saving?.text === draft;
+  // The draft is the only copy of a text whose save may still fail.
+  const canDrop = saving === undefined;
   const canSave = isDirty && !conflict && !tooLong && !isSaving;
   const handleSaveNow = () => {
     if (!canSave) return;
@@ -249,6 +253,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
   }, []);
 
   const dropDraft = () => {
+    if (!canDrop) return;
     keepMode();
     editRevisionRef.current++;
     // An unconfirmed save may have landed, so the text on show can be behind it.
@@ -256,9 +261,12 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
       setFailure(null);
       void loadNotes(projectId);
     }
-    void clear().catch(() => setFailure(projectId));
+    // The draft hook says when the recovery copy could not be removed.
+    void clear().catch(() => undefined);
   };
   const [discarding, setDiscarding] = useState<string | null>(null);
+  // The question goes with the draft it was asked about, or a later edit would ask it again.
+  if (discarding !== null && (discarding !== projectId || !isDirty)) setDiscarding(null);
 
   // Behind the typing on long notes, never in its way.
   const counted = useDeferredValue(draft);
@@ -330,7 +338,7 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
               variant="outline"
               className="max-sm:h-10"
               aria-label="Discard changes"
-              disabled={isSaving}
+              disabled={!canDrop}
               onClick={() => setDiscarding(projectId)}
             >
               <span>
@@ -402,7 +410,13 @@ export function ProjectNotesView({ projectId }: ProjectNotesViewProps) {
               <span className="min-w-0 flex-1 basis-48">
                 Review saved revision {revision} before saving your draft.
               </span>
-              <Button size="sm" variant="outline" className="max-sm:h-10" onClick={dropDraft}>
+              <Button
+                size="sm"
+                variant="outline"
+                className="max-sm:h-10"
+                disabled={!canDrop}
+                onClick={dropDraft}
+              >
                 Use saved notes
               </Button>
               <Button

@@ -19,6 +19,7 @@ import { createLogger, formatLogError } from "@/lib/logger";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
 import { kanbanStore, useKanbanStore } from "@/stores/kanbanStore";
+import { NOTES_CODE_COLUMN_CLASS } from "./project-notes-layout";
 
 const log = createLogger("web.kanban");
 
@@ -229,7 +230,7 @@ export function ProjectNotesHistoryDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        size="4xl"
+        size="5xl"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           returnFocus();
@@ -298,9 +299,11 @@ export function ProjectNotesHistoryDialog({
             ) : (
               <pre
                 aria-label="Notes text"
-                className="min-h-64 min-w-0 flex-1 overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-sm whitespace-pre-wrap [overflow-wrap:anywhere]"
+                className="min-h-64 min-w-0 flex-1 overflow-auto rounded-md border border-border bg-muted/40 p-3 font-mono text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]"
               >
-                {shown || "Empty notes"}
+                <span className={cn("block", NOTES_CODE_COLUMN_CLASS)}>
+                  {shown || "Empty notes"}
+                </span>
               </pre>
             )}
           </div>

@@ -11,6 +11,7 @@ const oxlint = join(repoRoot, "node_modules/.bin/oxlint");
 // exception must change the linter's result, rather than the test's expectation.
 const domains = [
   { name: "nodes", privateLeaves: ["node-service.js", "node-store-format.js"], exceptions: [] },
+  { name: "file-transfers", privateLeaves: ["journal.js", "limits.js"], exceptions: [] },
   { name: "change-tracking", privateLeaves: ["capture.js"], exceptions: ["ledger-schema.js"] },
   {
     name: "transcript-artifacts",

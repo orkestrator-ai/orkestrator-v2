@@ -12,8 +12,11 @@ import type { ControlMcpInvoker } from "../control-shared-actions.js";
 /**
  * Coordinator file tools across nodes (docs/architecture/command-nodes.md,
  * "Coordinators" and "Projects on leaf nodes"):
- * - `transfer_files` copies files between environments or project roots on
- *   any connected nodes; the result is a receipt, never content;
+ * - `transfer_files` copies files and folders between environments or project
+ *   roots on any connected nodes; the result is a receipt, never content, or
+ *   the ID of a transfer that goes on in the background;
+ * - `manage_file_transfer` shows, cancels and continues this coordinator's own
+ *   transfers;
  * - `compare_project_files` shows how each node's `.env` and selected files
  *   differ from this node's, by fingerprint (values never shown);
  * - `request_project_file_update`, `request_env_value_reveal` and
@@ -45,20 +48,26 @@ const READ = {
   idempotentHint: true,
   openWorldHint: true,
 };
+/** How long `transfer_files` waits for the receipt before the transfer goes on without it. */
+const ANSWER_WITHIN_MS = 5_000;
 const pathSchema = str({ trim: true, min: 1, max: 1024 });
 const nodeIdSchema = str({ trim: true, min: 1, max: 200 });
-const endpointSchema = Schema.Struct({
+const destinationSchema = Schema.Struct({
+  nodeId: nodeIdSchema,
+  environmentId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
+  projectRoot: Schema.optionalKey(Schema.Boolean),
+});
+/** The descriptions are here only: a tool's text is sent with every turn, and `to` reads the same. */
+const sourceSchema = Schema.Struct({
+  ...destinationSchema.fields,
   nodeId: describe(nodeIdSchema, "A nodeId from list_nodes (this node's own ID for local files)."),
-  environmentId: Schema.optionalKey(
-    describe(str({ trim: true, min: 1, max: 200 }), "An environment's workspace."),
-  ),
   projectRoot: Schema.optionalKey(
     describe(Schema.Boolean, "The node's copy of this project instead of an environment."),
   ),
   attachments: Schema.optionalKey(
     describe(
       Schema.Boolean,
-      "As from: images the user pasted into this conversation, on this node, named in files. To message someone about one, attachments on send_message does this too.",
+      "This conversation's own pasted images (your own nodeId), each path or name in files.",
     ),
   ),
 });
@@ -68,6 +77,7 @@ export function registerNodeFileTools(
   invoke: ControlMcpInvoker,
   scope: NodeToolScope,
 ): void {
+  const actor = `coordinator ${scope.coordinatorId}`;
   const status = async (): Promise<NodeStatus> => {
     const value = await invoke<NodeStatus>("get_node_status");
     if (value.mode === "leaf") {
@@ -122,12 +132,10 @@ export function registerNodeFileTools(
   };
 
   const endpoint = async (
-    input: Infer<typeof endpointSchema>,
+    input: Infer<typeof destinationSchema>,
     self: NodeStatus,
     destination = false,
   ) => {
-    if (input.attachments)
-      throw new Error("A conversation's attachments can only be the source of a transfer.");
     const project = await projectOn(input.nodeId, self);
     if (!project.projectId) throw new Error("That node has no copy of this project.");
     if (input.projectRoot) {
@@ -160,11 +168,11 @@ export function registerNodeFileTools(
     {
       title: "Transfer files between nodes",
       description:
-        "Copy files between environments (or project roots) on this node and connected nodes. Content moves backend to backend and is never shown to you; the result is a receipt with sizes and hashes. Existing files are kept unless overwrite is true. from can also be this conversation's own pasted images (attachments: true, your own nodeId, each path or name in files): each lands in a Git-excluded folder of the environment, and the receipt's destination says where.",
+        "Copy files or whole folders of any size between environments (or project roots, or containers) on this node and connected nodes. Content is never shown to you. A short copy answers with its receipt (sizes, hashes, what was left out: Git data and links); a longer one with status running and a transferId, goes on through lost connections and restarts, and sends one message here when it ends: do not wait or poll. Existing files are kept unless overwrite is true. This conversation's own pasted images land in a Git-excluded folder of the environment, named in the receipt.",
       inputSchema: toolInput(
         Schema.Struct({
-          from: endpointSchema,
-          to: endpointSchema,
+          from: sourceSchema,
+          to: destinationSchema,
           files: list(pathSchema, { min: 1, max: 1000 }),
           toDirectory: Schema.optionalKey(pathSchema),
           overwrite: withDefault(Schema.Boolean, false),
@@ -190,15 +198,64 @@ export function registerNodeFileTools(
         });
         return result({ receipt });
       }
+      // Without a mailbox the transfer still runs, but nobody is told of its end.
+      const notify = await mailbox().catch(() => null);
       const receipt = await invoke<JsonRecord>("transfer_node_files", {
         from: await endpoint(input.from, self),
         to: await endpoint(input.to, self, true),
         files: input.files,
         ...(input.toDirectory ? { toDirectory: input.toDirectory } : {}),
         overwrite: input.overwrite,
-        actor: `coordinator ${scope.coordinatorId}`,
+        actor,
+        waitMs: ANSWER_WITHIN_MS,
+        ...(notify ? { notify } : {}),
       });
-      return result({ receipt });
+      return result({
+        receipt,
+        ...(receipt.status === "running"
+          ? {
+              note: notify
+                ? "Still copying in the background. One message arrives here when it ends; do not wait or poll. manage_file_transfer shows its progress or cancels it."
+                : "Still copying in the background. This conversation's mailbox could not be reached, so no message arrives when it ends: look with manage_file_transfer later, before you rely on the files. It can also cancel it.",
+            }
+          : {}),
+      });
+    },
+  );
+
+  /** This coordinator's own transfers; another's are as good as unknown. */
+  const own = async (transferId?: string) => {
+    await status();
+    const { transfers } = await invoke<{ transfers: JsonRecord[] }>(
+      "list_file_transfers",
+      transferId ? { transferId } : {},
+    );
+    const mine = transfers.filter((transfer) => transfer.actor === actor);
+    if (transferId && mine.length === 0)
+      throw new Error("That is not a file transfer this coordinator started.");
+    return mine;
+  };
+
+  server.registerTool(
+    "manage_file_transfer",
+    {
+      title: "Show, cancel or continue a file transfer",
+      description:
+        "Follow up your own transfers from transfer_files. show: progress, speed, time left, route, what was left out, and why one failed or waits; without transferId, your latest 20. cancel: files that arrived whole stay, half-copied ones never appear. continue: go on with a failed or cancelled one from what arrived, kept for a week. A message arrives when a transfer ends, so do not poll.",
+      inputSchema: toolInput(
+        Schema.Struct({
+          action: Schema.Literals(["show", "cancel", "continue"]),
+          transferId: Schema.optionalKey(str({ trim: true, min: 1, max: 100 })),
+        }),
+      ),
+      annotations: { ...WRITE, destructiveHint: false, idempotentHint: true },
+    },
+    async ({ action, transferId }) => {
+      const mine = await own(transferId);
+      if (action === "show") return result({ transfers: mine.slice(0, 20) });
+      if (!transferId) throw new Error(`Name the transferId to ${action}.`);
+      const command = action === "cancel" ? "cancel_file_transfer" : "retry_file_transfer";
+      return result({ transfer: await invoke<JsonRecord>(command, { transferId }) });
     },
   );
 
@@ -368,6 +425,7 @@ export function registerNodeFileTools(
 
 export const NODE_FILE_TOOL_CAPABILITIES: ReadonlyArray<readonly [string, string]> = [
   ["transfer_files", "environments"],
+  ["manage_file_transfer", "environments"],
   ["compare_project_files", "discovery"],
   ["request_project_file_update", "environments"],
   ["request_env_value_reveal", "environments"],

@@ -169,6 +169,8 @@ export interface GatewayNodeHooks {
    * returns the unsubscribe; `null` when the token proves no grant held here.
    */
   onGrantRevoked?(token: string, listener: () => void): (() => void) | null;
+  /** The data route of file transfers between machines; false when not its address. */
+  serveTransfer?(request: IncomingMessage, response: ServerResponse, url: URL): Promise<boolean>;
   /** Media capabilities minted on this node and aliases issued for leaves. */
   mediaServer?():
     | Pick<import("./core/transcript-artifacts/index.js").ArtifactContentServer, "serveMedia">

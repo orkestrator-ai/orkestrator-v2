@@ -864,6 +864,12 @@ the build has one, the client API range, capabilities, the profile and
 `endpointRole`. It never includes data paths,
 the auth file, the token or the process ID.
 
+`POST /__orkestrator/transfer/v1/…` is the one route another machine may use
+without a login: it carries file data between two machines of one transfer, and
+takes only requests signed with that transfer's keys and carrying its pass. It
+answers `404` to a browser and for any transfer that is not open here
+([file-transfers.md](file-transfers.md#the-data-route)).
+
 ## Batched invokes
 
 The gateway speaks plain HTTP/1.1, so every command is its own

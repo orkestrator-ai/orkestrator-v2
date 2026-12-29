@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Loader2, Settings2 } from "lucide-react";
+import { ArrowRightLeft, Check, ChevronDown, Loader2, Settings2 } from "lucide-react";
 import { toast } from "sonner";
 import type { NodeListResult } from "@orkestrator/protocol/command-nodes";
 import { connectionDisplayName, type ConnectionList } from "@orkestrator/protocol/connections";
@@ -19,6 +19,7 @@ import { NO_ARGS, portalNodesApi } from "@/lib/node-scope/domains/nodes";
 import { useTileOrder } from "@/lib/portal/machine-order";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
+import { useFileTransfersStore } from "@/stores/fileTransfersStore";
 import { MachineColorDot, MachineRoleIcon } from "./MachineDot";
 import { useCommandNode, type CommandNodeIdentity } from "./useCommandNode";
 import { usePortalNodes } from "./FederationProvider";
@@ -317,6 +318,10 @@ function CommandNodeTargets({ commandNode }: { commandNode: CommandNodeIdentity 
         </p>
       ) : null}
       <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={() => useFileTransfersStore.getState().setOpen(true)}>
+        <ArrowRightLeft className="size-3.5" aria-hidden="true" />
+        File transfers…
+      </DropdownMenuItem>
       <DropdownMenuItem onSelect={() => requestGlobalSettings("machines")}>
         <Settings2 className="size-3.5" aria-hidden="true" />
         Manage machines…

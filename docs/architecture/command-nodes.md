@@ -776,8 +776,10 @@ Coordinators run on the top-level command node only. A coordinator can:
   ([coordinator.md](coordinator.md#coordinators-on-two-nodes)).
 - **Interrogate** any environment on any connected node through a direct
   read-only link: status, activity, transcripts, diffs, files, test results.
-- **Transfer files** to and from environments on connected nodes through a
-  bounded, audited file-transfer framework (no content in logs).
+- **Transfer files and folders** of any size to and from environments on
+  connected nodes, in the background and directly between the two machines where
+  possible, with a receipt and no content in logs
+  ([file-transfers.md](file-transfers.md)).
 - **Send a pasted image** to anyone it can message on any connected node, or
   copy one to an environment with `transfer_files`; see
   [Images between nodes](#images-between-nodes).
@@ -888,8 +890,8 @@ size and hash, with no content in a log or receipt.
   are kept in `<dataDir>/project-home-mail-attachments/`, never in the user's
   checkout. A connected node's project home cannot be messaged, so they are only
   ever placed on the sender's own node.
-  `transfer_files` follows the same path as the down direction, with the normal
-  receipt and no mail.
+  `transfer_files` puts images in the same place, with the normal receipt and
+  no mail.
 
 `bun scripts/qa-coordinator-image-mail.ts` checks this on the real stack. It
 starts a command node and a leaf from source, each with a temporary data
@@ -1129,8 +1131,10 @@ when an affected leaf cannot supply enough evidence. The model is in
   overrides, the review test coverage mode) are copied too, and the ticked files can be added to the
   copy's files to copy. The source is never changed. The command node runs
   every copy (`nodes/node-project-copy.ts`): a background clone on the
-  target, then bounded, batched file transfer that never replaces a file the
-  target already has, so running a failed copy again finishes it.
+  target, then a [file transfer](file-transfers.md) that never replaces a file
+  the target already has, so running a failed copy again finishes it. Files of
+  any size are copied; with an older machine, those over 64 MiB are left out
+  and named.
   The location can be typed or browsed
   (`apps/web/src/components/federation/ProjectCopyLocation.tsx`). **Browse**
   opens the folder picker on the chosen machine at the location's parent,
@@ -1278,8 +1282,16 @@ selected files across every node that has the project:
 
 ### How files move between nodes
 
-`NodeFileTransfer` (`nodes/node-file-transfer.ts`) runs on the command node and
-moves every file through it, whichever two machines are the ends:
+Every copy between two machines is a transfer of the file-transfer engine:
+any size, directly between the two machines where one can reach the other, and
+resumed after a break ([file-transfers.md](file-transfers.md)). Callers use
+`NodeFileTransfer` (`nodes/node-file-transfer.ts`).
+
+The rest of this section is the older method, which that class still uses when
+either machine does not advertise the `node-transfers` capability. The command
+node moves every file through itself, up to 64 MiB a file and 256 MiB and
+1,000 files a transfer. A larger file or a folder is refused with the machine
+to update.
 
 - **Small files go in batches.** `read_node_files` and `write_node_files`
   (`nodes/node-file-batch.ts`) carry up to 200 files and 4 MiB per call, so a

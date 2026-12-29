@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:d169dc004ffb902fff7271414effc0dfccef9ce6e8a30efb0a8fb2558ab30408",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "actor": {},
+        "files": {},
+        "from": {},
+        "notify": {},
+        "overwrite": {},
+        "to": {},
+        "toDirectory": {},
+        "waitMs": {}
+      },
+      "type": "object"
+    }
+  }
+}

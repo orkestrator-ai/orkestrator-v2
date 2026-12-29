@@ -258,6 +258,13 @@ export const BACKEND_CAPABILITIES = {
    */
   nodeFileSync: "node-file-sync",
   /**
+   * The file-transfer engine (docs/architecture/file-transfers.md): the
+   * `*_transfer_end` commands and the binary data route
+   * `/__orkestrator/transfer/v1/`. Files to or from a node without it go in
+   * chunks through the command node, within the older limits.
+   */
+  nodeTransfers: "node-transfers",
+  /**
    * `/__orkestrator/invoke` accepts a request body sent with
    * `content-encoding: gzip` (version 1). Every byte cap applies to the decoded
    * body, and a body that decodes to more than {@link MAX_CODED_INVOKE_BODY_RATIO}

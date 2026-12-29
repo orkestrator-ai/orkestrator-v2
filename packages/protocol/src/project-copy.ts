@@ -15,7 +15,7 @@
 
 export const PROJECT_COPY_CHANGED_EVENT = "project-copy-changed";
 
-/** Files and bytes one copy may move in total. */
+/** Files one copy may move, and bytes when one of the machines is an older one. */
 export const MAX_PROJECT_COPY_FILES = 10_000;
 export const MAX_PROJECT_COPY_BYTES = 2 * 1024 * 1024 * 1024;
 /** Untracked and ignored entries one listing returns. */
@@ -103,7 +103,7 @@ export interface ProjectCopyFileList {
   totalBytes: number;
   /** Symbolic links, special files and protected paths that are not copied. */
   skipped: number;
-  /** Files over the per-file transfer limit; not copied. */
+  /** Files over the transfer limit of an older machine; not copied. */
   tooLarge: string[];
 }
 
@@ -129,6 +129,8 @@ export interface ProjectCopyOptions {
     projectId: string | null;
     /** The default location, when the machine can compute one. */
     defaultLocation: string | null;
+    /** Both machines transfer files of any size: `limits.bytes` does not apply. */
+    largeFiles?: boolean;
     /** Why this machine cannot receive the copy, if it cannot. */
     unavailableReason?: string;
   }>;

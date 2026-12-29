@@ -156,7 +156,11 @@ export function registerProjectCopyCommands(
     }
     const project = await storage.getProject(args.projectId);
     if (!project?.localPath) throw new Error("That project has no local checkout on this machine.");
-    return listProjectCopyFiles(project.localPath, args.paths as string[]);
+    return listProjectCopyFiles(
+      project.localPath,
+      args.paths as string[],
+      args.largeFiles === true,
+    );
   });
 
   register(startProjectCloneCommand, async (args, { storage, runtime }) => {

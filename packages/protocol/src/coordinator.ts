@@ -919,6 +919,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "list_tickets",
   "list_worker_commands",
   "list_workflows",
+  "manage_file_transfer",
   "open_multi_review",
   "open_multi_review_address_findings",
   "open_worker_browser",

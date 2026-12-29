@@ -3830,6 +3830,8 @@ export class OrkestratorBackend {
       mediaServer: () => this.transcriptArtifacts.runtime().contentServer,
       mediaRelay: (key) => this.nodePortal.mediaRelays.resolve(key),
       relayTarget: (nodeId) => this.nodePortal.relayTarget(nodeId),
+      serveTransfer: (request, response, url) =>
+        this.nodeCoordination.transfers.serve(request, response, url),
       relayWorkspaceOpen: (workspaceId, nodeId) =>
         this.nodePortal.workspaceOpenFor(workspaceId, nodeId),
     };
@@ -3992,7 +3994,12 @@ export class OrkestratorBackend {
       await this.context.fleetUpdate?.stop();
       await stopReconciler(this.context.storage);
     });
-    const nodesStopped = beginShutdownStep(() => this.nodes.stop()).catch(() => undefined);
+    // What arrived so far is recorded before the links go.
+    const transfersStopped = beginShutdownStep(() => this.nodeCoordination.transfers.dispose());
+    const nodesStopped = beginShutdownStep(async () => {
+      await transfersStopped.catch(() => undefined);
+      await this.nodes.stop();
+    }).catch(() => undefined);
     stopStepNow("activity-lease-sweep", () => {
       if (this.activityLeaseSweep) clearInterval(this.activityLeaseSweep);
       this.activityLeaseSweep = null;

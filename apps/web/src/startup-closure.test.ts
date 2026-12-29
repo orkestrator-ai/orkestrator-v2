@@ -28,6 +28,7 @@ const ON_DEMAND_MODULES = [
   "components/BackendVersionReminder.tsx",
   // The approval dialogs read what is pending when they mount.
   "components/federation/ApprovalDialogs.tsx",
+  "components/federation/FileTransfersDialog.tsx",
   "components/federation/NodeActionRequestsDialog.tsx",
   "components/federation/RemoteShellApprovalDialog.tsx",
   "components/chat/MessageMarkdown.tsx",

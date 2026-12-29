@@ -20,8 +20,15 @@ const commandStatus: NodeStatus = {
 function harness(status: NodeStatus = commandStatus, leafHasProject = true) {
   const tools = new Map<string, Handler>();
   const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
+  /** Answers that replace the ones below; an error is thrown. */
+  const answers = new Map<string, unknown>();
   const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
     calls.push({ command, args });
+    if (answers.has(command)) {
+      const answer = answers.get(command);
+      if (answer instanceof Error) throw answer;
+      return answer as T;
+    }
     switch (command) {
       case "get_node_status":
         return status as T;
@@ -85,8 +92,69 @@ function harness(status: NodeStatus = commandStatus, leafHasProject = true) {
   );
   const call = async (name: string, input: Record<string, unknown>) =>
     (await tools.get(name)!(input)).structuredContent;
-  return { tools, calls, call };
+  return { tools, calls, call, answers };
 }
+
+describe("transfers in the background", () => {
+  const input = {
+    from: { nodeId: "bk_self", environmentId: "e-self" },
+    to: { nodeId: "bk_leaf", environmentId: "e-leaf" },
+    files: ["models"],
+  };
+
+  test("a longer transfer answers with its ID and names the conversation to wake", async () => {
+    const { call, calls, answers } = harness();
+    answers.set("transfer_node_files", { transferId: "t9", status: "running", files: [] });
+    const output = await call("transfer_files", input);
+    expect(output).toMatchObject({ receipt: { transferId: "t9", status: "running" } });
+    expect(output.note).toContain("do not wait or poll");
+    expect(calls.find((entry) => entry.command === "transfer_node_files")!.args).toMatchObject({
+      waitMs: 5_000,
+      notify: {
+        projectId: "p-self",
+        coordinatorTabId: "coord-tab",
+        coordinatorEnvironmentId: expect.any(String),
+      },
+    });
+  });
+
+  test("no message is promised when the conversation's mailbox was not found", async () => {
+    const { call, calls, answers } = harness();
+    answers.set("get_project_coordinator", new Error("The store is busy."));
+    answers.set("transfer_node_files", { transferId: "t9", status: "running", files: [] });
+    const { note } = await call("transfer_files", input);
+    expect(note).toContain("no message arrives");
+    expect(note).toContain("manage_file_transfer");
+    expect(note).not.toContain("do not wait or poll");
+    expect(calls.find(({ command }) => command === "transfer_node_files")!.args).not.toHaveProperty(
+      "notify",
+    );
+  });
+
+  test("a coordinator sees, stops and continues its own transfers only", async () => {
+    const { call, calls, answers } = harness();
+    const manage = (action: string, transferId?: string) =>
+      call("manage_file_transfer", { action, ...(transferId ? { transferId } : {}) });
+    const ran = (name: string) => calls.filter(({ command }) => command === name);
+    const mine = { transferId: "t1", status: "running", actor: "coordinator c1" };
+    const other = { transferId: "t2", status: "running", actor: "coordinator c2" };
+    answers.set("list_file_transfers", { transfers: [mine, other] });
+    expect(await manage("show")).toEqual({ transfers: [mine] });
+    expect(await manage("show", "t1")).toEqual({ transfers: [mine] });
+    answers.set("cancel_file_transfer", { ...mine, status: "cancelled" });
+    expect(await manage("cancel", "t1")).toMatchObject({ transfer: { status: "cancelled" } });
+    answers.set("retry_file_transfer", mine);
+    expect(await manage("continue", "t1")).toEqual({ transfer: mine });
+    for (const action of ["cancel", "continue"])
+      await expect(manage(action)).rejects.toThrow(`Name the transferId to ${action}.`);
+
+    answers.set("list_file_transfers", { transfers: [other] });
+    for (const action of ["show", "cancel", "continue"])
+      await expect(manage(action, "t2")).rejects.toThrow("this coordinator started");
+    for (const command of ["cancel_file_transfer", "retry_file_transfer"])
+      expect(ran(command).map(({ args }) => args)).toEqual([{ transferId: "t1" }]);
+  });
+});
 
 describe("CO-07/FL-01 transfer_files", () => {
   test("resolves each side's project root by repository and returns only a receipt", async () => {
@@ -146,7 +214,7 @@ describe("CO-07/FL-01 transfer_files", () => {
     );
     await expect(
       call("transfer_files", { ...base, to: { nodeId: "bk_leaf", attachments: true } }),
-    ).rejects.toThrow(/only be the source/);
+    ).rejects.toThrow(/Name an environmentId/);
     await expect(
       call("transfer_files", { ...base, to: { nodeId: "bk_leaf", projectRoot: true } }),
     ).rejects.toThrow(/approval/);

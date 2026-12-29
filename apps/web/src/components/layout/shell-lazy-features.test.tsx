@@ -9,6 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { LazyBugReportSheetHost } from "@/components/bug-report/LazyBugReportSheetHost";
 import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
+import { LazyFileTransfersDialog } from "@/components/federation/LazyFileTransfersDialog";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { LazyFilesPanel } from "@/components/files-panel/LazyFilesPanel";
 import { LazyGitHubCliSetup } from "@/components/github/LazyGitHubCliSetup";
@@ -17,6 +18,7 @@ import { TerminalProvider } from "@/contexts/TerminalContext";
 import { requestCommandHandover } from "@/lib/command-handover";
 import { pickHostPath, useHostPathPickerStore } from "@/lib/host-path-picker";
 import { useBugReportStore } from "@/stores/bugReportStore";
+import { useFileTransfersStore } from "@/stores/fileTransfersStore";
 import { useProjectCopyStore } from "@/stores/projectCopyStore";
 import {
   cleanupNodeScopes,
@@ -30,6 +32,7 @@ afterEach(() => {
   act(() => {
     useHostPathPickerStore.getState().settle(null);
     useProjectCopyStore.getState().close();
+    useFileTransfersStore.getState().setOpen(false);
     useBugReportStore.setState({ sheetOpen: false, sheetNodeId: null });
   });
   cleanup();
@@ -45,6 +48,10 @@ describe("features loaded on demand (3003, LA-7)", () => {
       </TerminalProvider>,
     );
     expect(screen.getByRole("status", { name: "Loading files panel" })).toBeTruthy();
+    // Await that load itself: on a busy host it can outlast the wait's timeout.
+    await act(async () => {
+      await import("@/components/layout/shell-features");
+    });
     await waitFor(() =>
       expect(screen.queryByRole("status", { name: "Loading files panel" }) === null).toBe(true),
     );
@@ -88,6 +95,14 @@ describe("features loaded on demand (3003, LA-7)", () => {
     );
     expect(screen.getByTestId("lazy-dialog-loading")).toBeTruthy();
     expect(await screen.findByTestId("project-copy-dialog")).toBeTruthy();
+  });
+
+  test("the file transfer list opens from its request", async () => {
+    renderInAppCommandScope(<LazyFileTransfersDialog />);
+    act(() => useFileTransfersStore.getState().setOpen(true));
+    expect(await screen.findByTestId("file-transfers-dialog")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(useFileTransfersStore.getState().open).toBe(false);
   });
 
   test("the command node handover opens from a request made while cold, and again after a cancel", async () => {

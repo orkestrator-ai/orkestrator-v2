@@ -14,10 +14,17 @@ import { rendererEntryKey } from "../../scripts/build-size-report";
 
 const web = resolve(import.meta.dir, "../..");
 
+/**
+ * How long one production build may take. It needs about 20 s of CPU time, and
+ * nothing can be awaited in its place; on a starved host it took over a minute
+ * (flake 10615).
+ */
+const RENDERER_BUILD_MS = 180_000;
+
 async function viteBuild(
   root: string,
   outDir: string,
-  options: { config?: string; grouping?: "on" | "off" } = {},
+  options: { config?: string; grouping?: "on" | "off"; timeout?: number } = {},
 ) {
   const child = Bun.spawn(
     [
@@ -42,7 +49,7 @@ async function viteBuild(
       },
       stdout: "pipe",
       stderr: "pipe",
-      timeout: 60_000,
+      timeout: options.timeout ?? 60_000,
     },
   );
   const [exit, stdout, stderr] = await Promise.all([
@@ -87,10 +94,11 @@ test("the production build ships the startup closure as a few groups and keeps e
   try {
     const grouped = join(out, "grouped");
     const ungrouped = join(out, "default");
-    const built = await viteBuild(web, grouped);
+    const built = await viteBuild(web, grouped, { timeout: RENDERER_BUILD_MS });
     expect(built.exit, built.output).toBe(0);
     const reference = await viteBuild(web, ungrouped, {
       grouping: "off",
+      timeout: RENDERER_BUILD_MS,
     });
     expect(reference.exit, reference.output).toBe(0);
 
@@ -133,7 +141,7 @@ test("the production build ships the startup closure as a few groups and keeps e
   } finally {
     await rm(out, { recursive: true, force: true });
   }
-}, 150_000);
+}, 400_000);
 
 test("an unused startup barrel export stays lazy, and a grouping rule that forces it in fails", async () => {
   const root = await mkdtemp(join(tmpdir(), "ork-startup-chunks-fixture-"));

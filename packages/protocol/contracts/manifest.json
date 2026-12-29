@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1229,
-    "defined": 1229,
+    "commands": 1240,
+    "defined": 1240,
     "untyped": 0,
-    "events": 49
+    "events": 50
   },
   "untypedByDomain": {},
   "domains": {
@@ -278,6 +278,15 @@
       "critical": ["cloneOnly"],
       "argsDigest": "sha256:067dda3f74d3f93fb4be03bddd7f276f95bd1a86de23b078f054afde9089bb36",
       "resultDigest": "sha256:9076de1f3d8f612bd14dfd1196a576a60062a05c8e1c141a0f923cceced90cea"
+    },
+    "add_transfer_end_files": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:154fcf881e2b95190872caf46a120658de20e62c0cf9a790ef3906db595c7e5f",
+      "resultDigest": "sha256:8eaee093e77064cf24549bfb445895855bf64975351f150ea179267d33b53071"
     },
     "address_coordinator_multi_review_action": {
       "domain": "coordinator",
@@ -872,6 +881,15 @@
       "critical": [],
       "argsDigest": "sha256:2bab3c41453d39c50fe8114a0fd656a7a46f32a0b77f4c28c66c634a2fd58453",
       "resultDigest": "sha256:350fe8623ba846fbdcac2990b3680deb44577b3abb0bcf4ed1e661c5a4ba8889"
+    },
+    "cancel_file_transfer": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:609bb06cc88445b2ab27557d2edda08b8cbb61d8d04f7c33b20ae4fe40c84160",
+      "resultDigest": "sha256:7c295e20be9f24f76c4c537c04cea05d2a7e78ed2f7a292b2639fe1db88af95d"
     },
     "cancel_github_cli_login": {
       "domain": "agent-servers",
@@ -1583,6 +1601,15 @@
       "critical": [],
       "argsDigest": "sha256:a46eaa375c48eea0e861b1b817e32688d8f8189f491d001d03c6d03ed9121fc5",
       "resultDigest": "sha256:96b9a59b7c198792be9a04fc293059ef21aa875e5ce1c89bd778124790f63484"
+    },
+    "close_transfer_end": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:5daaaeb7b3be8fcc93502ae9df95a1cfdc307bb187fb766690b0c075498148d5",
+      "resultDigest": "sha256:d48e51d1cf2af5a1973520835ddf1b790439b149f79a895d1ad12de4f61ef8a0"
     },
     "collect_node_outbox": {
       "domain": "node-mail",
@@ -3569,7 +3596,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:5fd12da5d5cca12609b12d4219f92281cdacce83d09a40a840f05431a73827b5",
-      "resultDigest": "sha256:ebfe5c58ac648ca5cf6a85f47621258d14b48190791c8362f68d4bfc30d059cf"
+      "resultDigest": "sha256:cea1c271470093b2917b117e643b994ce5be468720c241fd631c443b3cf0b5d7"
     },
     "get_container_github_credential_status": {
       "domain": "agent-servers",
@@ -5398,6 +5425,15 @@
       "argsDigest": "sha256:786c7fbb037ddfcbdcd1a12adb32f69b71e81e24222a424bbe514e3bcb10995b",
       "resultDigest": "sha256:9f82f31ee897e9a8ad489fbf11a5375fd1780b3fee6cea7abbcc87c5fea34cdd"
     },
+    "get_transfer_end": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:2abf002d2cd5dcfbb1df7255a57123174067f291384527a401888dba256b0776",
+      "resultDigest": "sha256:3d43de14ee57375be893dcbfbe5dca3f716757413b753837e09ad3b7f68c7e8b"
+    },
     "get_usage_history": {
       "domain": "accounts",
       "since": 1,
@@ -5902,6 +5938,15 @@
       "argsDigest": "sha256:f5736115eeb482b050caaf6c31920ed89950a301f0ff3a53f1ce810fc28d5d18",
       "resultDigest": "sha256:5c65752798a7ae51b660d3c2fe206b0c780c7716df5a288874c201c514a8e7dc"
     },
+    "issue_transfer_pass": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:63cbde191002c40345fc3713417cbfd14700543cc96698ff42f10845cc646564",
+      "resultDigest": "sha256:4de373d404d681c01b37a1d04f0f9c9b7fe6fd1abfade70d9b176f549c8c925b"
+    },
     "launch_build_pipeline": {
       "domain": "pipelines",
       "since": 1,
@@ -6352,6 +6397,15 @@
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:ae6087e046d319f940b32d94179e3e9bd39fa8b19badffae2ae91bcd320f70e5"
     },
+    "list_file_transfers": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "admin",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:d85d52cef9c2ec8b54b1b2ce038983f195c074be36a6c8b1d2127fbe29c974fb",
+      "resultDigest": "sha256:f7f3d29af7dadaacb6e9fffc64858da7d606a4a6690b0b4abb04bc1bf3d958e9"
+    },
     "list_github_clone_accounts": {
       "domain": "projects",
       "since": 1,
@@ -6619,7 +6673,7 @@
       "access": "workspace",
       "read": true,
       "critical": [],
-      "argsDigest": "sha256:424f77c81e27b779c031b4fb08483e7fb9722445afe680e0026bfbf375a8736c",
+      "argsDigest": "sha256:ad68d142bcd07cc87ad3635bd1982a88b3ae3d8fbf2bc3683f037b831ac4d8cf",
       "resultDigest": "sha256:5c9090568ea37c47463594c3a5789318392a320a099e5bd0f66769e593c01c45"
     },
     "list_project_git_mirror_usage": {
@@ -6702,6 +6756,15 @@
       "critical": [],
       "argsDigest": "sha256:9041b3930664fd6969cc140889088ac1a69058903f4037e028b1792f2d528347",
       "resultDigest": "sha256:05ce9d45d7de7105d0fbbcf6dc4dbe09c0ac171c505be8a032a15aae988e4f87"
+    },
+    "list_transfer_end_files": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:38429c5120d4132c6fdda4bf6a82538a7c30310c2f6caf05cef2fff7affc70fd",
+      "resultDigest": "sha256:dbc3f70f74a893ff3e7642de22ad665327ebea96a4df93613fa3a192233839c5"
     },
     "list_unfinished_deletions": {
       "domain": "environments",
@@ -7071,6 +7134,15 @@
       "argsDigest": "sha256:89bb7afa251f58a03ac8428e2d400f4509557c3591227d8dfc17c5e73ca2b1f3",
       "resultDigest": "sha256:28c27bc8d2925372acbc543ef258826468b0a4021d5196fccf9cd5b7cae2d581"
     },
+    "open_transfer_end": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:2d8c0ebcd5972d446ad4a28b717e03504f5c283885c83e321f3fa475282f8768",
+      "resultDigest": "sha256:c17a52df7017c416fe73ffe4a4a00b8448cf311b288a62b15c088032000e720b"
+    },
     "override_environment_setup": {
       "domain": "environments",
       "since": 1,
@@ -7087,7 +7159,7 @@
       "read": false,
       "critical": ["unset"],
       "argsDigest": "sha256:d9d2ec2805142b5145d6836ef9894a8cb626660b087f3fb8707dc3d4a0112867",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "patch_repository_settings": {
       "domain": "config",
@@ -7096,7 +7168,7 @@
       "read": false,
       "critical": ["unset"],
       "argsDigest": "sha256:0df0c5d4da03a7363c3f6ea2881f630ea4d44f28fdb969a3cbc77c83c5b1653d",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "pause_build_pipeline": {
       "domain": "pipelines",
@@ -7385,6 +7457,15 @@
       "critical": [],
       "argsDigest": "sha256:d6dd5d6399e2eb031885e6c9fa9fad22e42e6e5b22516f5c1bb88f3478f9ab46",
       "resultDigest": "sha256:19a62c1b34dd42cf6a65a8cd277993eb01967dbd56739d9d42557e533af08cd8"
+    },
+    "probe_transfer_routes": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:63fd1e7af09b3926c39e26905eff470a3ef60b67ec262ea40259a49dad82b68d",
+      "resultDigest": "sha256:2d8743576926bcbe12d4c92bd586ebe96a78fee30924305cbac6a32f05ebd08e"
     },
     "propagate_github_token_to_containers": {
       "domain": "docker",
@@ -8176,7 +8257,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:2415f7b173dfb39bef016a20720690c04b9022c66147e8b25499bf067c4b0c09",
-      "resultDigest": "sha256:5dd18325d74c987369c2b9e6441ee47f68a35a8b53b9635c0eb095190bc902e8"
+      "resultDigest": "sha256:53eea62ac5ad8ead3e8421993b0934c461a32312eb119a3d0eaa68d7b5793c04"
     },
     "resolve_capability_drift": {
       "domain": "capabilities",
@@ -8474,6 +8555,15 @@
       "critical": [],
       "argsDigest": "sha256:2bab3c41453d39c50fe8114a0fd656a7a46f32a0b77f4c28c66c634a2fd58453",
       "resultDigest": "sha256:8ad967ee420b84e36385e89db5e386aa1774a16fd67c486b22e65c569b95bcf5"
+    },
+    "retry_file_transfer": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "admin",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:609bb06cc88445b2ab27557d2edda08b8cbb61d8d04f7c33b20ae4fe40c84160",
+      "resultDigest": "sha256:7c295e20be9f24f76c4c537c04cea05d2a7e78ed2f7a292b2639fe1db88af95d"
     },
     "retry_github_delivery": {
       "domain": "docker",
@@ -8826,6 +8916,15 @@
       "argsDigest": "sha256:b4ebcb9079fafea1522cbda93bf01ff24355695b226c88fadb2e0194f4f421a5",
       "resultDigest": "sha256:1b3f774aa813c844d15eec254eebc42f2a09e38f727d4e27e8b7bff3b9e22df0"
     },
+    "run_transfer_end": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:939d3cd0d5b0f901898aca1067e3d66213f294cd9caa0f3fc1fb69eb7ed8d2c8",
+      "resultDigest": "sha256:3d43de14ee57375be893dcbfbe5dca3f716757413b753837e09ad3b7f68c7e8b"
+    },
     "run_user_command": {
       "domain": "terminals",
       "since": 1,
@@ -9056,7 +9155,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:adb51eb53a995589b66c1689ff2dda370872caf40af68fb0c3d2443d0121cc78",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "set_capability_admin_policy": {
       "domain": "capabilities",
@@ -9182,7 +9281,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:adb51eb53a995589b66c1689ff2dda370872caf40af68fb0c3d2443d0121cc78",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "set_environment_auto_merge": {
       "domain": "pull-requests",
@@ -9236,7 +9335,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:58550adbce345e1852d146122acefd98ecaf98edf34fafd1c0031582bd521043",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "set_github_pull_request_file_viewed": {
       "domain": "pull-requests",
@@ -9281,7 +9380,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:7009a8d59b90b62ab3c4699375d29e33847e46bd9f55b933d8532e74cf5e0be9",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "set_host_gh_channel": {
       "domain": "system",
@@ -9362,7 +9461,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:adb51eb53a995589b66c1689ff2dda370872caf40af68fb0c3d2443d0121cc78",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "set_preferred_agent_identity": {
       "domain": "accounts",
@@ -10501,7 +10600,7 @@
       "access": "admin",
       "read": false,
       "critical": [],
-      "argsDigest": "sha256:d03569ea5a7111d215409a59972af631ea94f4714d84c4c79302dd6828676d5b",
+      "argsDigest": "sha256:d169dc004ffb902fff7271414effc0dfccef9ce6e8a30efb0a8fb2558ab30408",
       "resultDigest": "sha256:f230d8b038f27d544c27c3e15502708f84d3793c57668fecdc4e156972141b79"
     },
     "trust_node_host_key": {
@@ -10655,7 +10754,7 @@
       "read": false,
       "critical": ["preserveInheritedSettings"],
       "argsDigest": "sha256:418776fac180e0d0e5638510682576e8d4e02d9dea3094146059d517464b95f4",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "update_kanban_task": {
       "domain": "kanban",
@@ -10700,7 +10799,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:2ad3430306348be73279c9dd0ad5283c4578ed8c572f59700b407ba75476b466",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "update_port_mappings": {
       "domain": "environments",
@@ -10754,7 +10853,7 @@
       "read": false,
       "critical": [],
       "argsDigest": "sha256:aa23803e28cf28fe8c52c8c564368012503896f02356fb23ec851ce4e163a98a",
-      "resultDigest": "sha256:c537dc41613d893994da1eb2e7280b2905cfb5361b5cf4bbafe002d77efc9d75"
+      "resultDigest": "sha256:c8fe6e27adf5877cecfa1d4dba7e587616feb7b994628a3e71672da6d4d675c9"
     },
     "update_repository_environment_order": {
       "domain": "nodes",
@@ -11445,6 +11544,10 @@
     "node-ticket-launch-requested": {
       "domain": "pipelines",
       "payloadDigest": "sha256:176f4b03603de235644a2b38caaf3fa0a7b22226d4da23a5f11d28e6fa5fbff3"
+    },
+    "node-transfers-changed": {
+      "domain": "nodes",
+      "payloadDigest": "sha256:80d3e4c433e28f671d0b83085ef4ce3f902d909cc1d07a62a13ca324512d9776"
     },
     "nodes-changed": {
       "domain": "nodes",

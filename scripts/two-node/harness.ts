@@ -197,6 +197,8 @@ export class PeerNode {
     readonly token: string,
     private readonly sourceRoot = ROOT,
     private readonly abort?: AbortSignal,
+    /** More environment for the backend, such as a throwaway certificate authority. */
+    private readonly env: Readonly<Record<string, string>> = {},
   ) {}
 
   get origin(): string {
@@ -271,7 +273,7 @@ export class PeerNode {
     const backend = path.join(this.sourceRoot, "apps", "backend");
     const child = spawn(process.execPath, [path.join(backend, "src", "main.ts"), ...args], {
       cwd: backend,
-      env: backendEnvironment(process.env, { home, tmp, token: this.token }),
+      env: { ...backendEnvironment(process.env, { home, tmp, token: this.token }), ...this.env },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const owned = watchChild(child);
@@ -305,6 +307,14 @@ export class PeerNode {
     throw new SetupError(`${this.label} did not answer within 120 s.`);
   }
 
+  /** Ends the backend without a chance to clean up; `start` brings it back with its data. */
+  async crash(): Promise<void> {
+    this.child?.kill("SIGKILL");
+    await this.process?.stop();
+    this.process = null;
+    this.child = null;
+  }
+
   async stop(): Promise<void> {
     await this.process?.stop(15_000);
     this.process = null;
@@ -319,6 +329,7 @@ export async function makeNode(input: {
   root: string;
   sourceRoot?: string;
   signal?: AbortSignal;
+  env?: Readonly<Record<string, string>>;
 }): Promise<PeerNode> {
   const dir = await mkdtemp(path.join(input.root, `${input.name.toLowerCase()}-`));
   return new PeerNode(
@@ -329,6 +340,7 @@ export async function makeNode(input: {
     randomBytes(24).toString("base64url"),
     input.sourceRoot,
     input.signal,
+    input.env,
   );
 }
 

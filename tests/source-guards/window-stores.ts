@@ -29,6 +29,7 @@ export const WINDOW_STORES: readonly WindowStore[] = [
   { store: "debug-build", module: "stores/debugBuildStore" },
   { store: "environment-create", module: "stores/environmentCreateStore" },
   { store: "error-dialog", module: "stores/errorDialogStore" },
+  { store: "file-transfers", module: "stores/fileTransfersStore" },
   { store: "files-panel-chrome", module: "stores/filesPanelChromeStore" },
   { store: "flow-graph-view", module: "stores/flowGraphViewStore" },
   { store: "flow-reader", module: "stores/flowReaderStore" },

@@ -497,7 +497,12 @@ export const listProjectCopyFilesCommand = defineCommand({
   since: 1,
   access: "workspace",
   read: true,
-  args: Schema.Struct({ projectId: optionalUnknown, paths: optionalUnknown }),
+  args: Schema.Struct({
+    projectId: optionalUnknown,
+    paths: optionalUnknown,
+    /** Both machines transfer files of any size; an older one leaves large files out. */
+    largeFiles: Schema.optionalKey(Schema.Boolean),
+  }),
   result: ProjectCopyFileListSchema,
   critical: [],
 });

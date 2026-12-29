@@ -194,11 +194,13 @@ export async function listProjectCopyCandidates(
 /**
  * The regular files under the chosen paths, deduplicated, with sizes.
  * Refuses (rather than truncates) past the copy limits, so a copy is never
- * silently partial.
+ * silently partial. `largeFiles`: both machines transfer files of any size,
+ * so only the number of files is limited.
  */
 export async function listProjectCopyFiles(
   root: string,
   paths: readonly string[],
+  largeFiles = false,
 ): Promise<ProjectCopyFileList> {
   const realRoot = await fs.realpath(root);
   const files = new Map<string, number>();
@@ -211,7 +213,7 @@ export async function listProjectCopyFiles(
       skipped += 1;
       return;
     }
-    if (bytes > MAX_NODE_FILE_BYTES) {
+    if (!largeFiles && bytes > MAX_NODE_FILE_BYTES) {
       if (tooLarge.length < 20) tooLarge.push(relativePath);
       return;
     }
@@ -222,7 +224,7 @@ export async function listProjectCopyFiles(
         `That selection has more than ${MAX_PROJECT_COPY_FILES.toLocaleString("en-US")} files. Pick fewer.`,
       );
     }
-    if (totalBytes > MAX_PROJECT_COPY_BYTES) {
+    if (!largeFiles && totalBytes > MAX_PROJECT_COPY_BYTES) {
       throw new Error("That selection is larger than 2 GiB. Pick fewer files.");
     }
   };

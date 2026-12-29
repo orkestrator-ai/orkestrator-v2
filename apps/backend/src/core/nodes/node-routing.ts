@@ -102,6 +102,18 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   // Transfers and comparisons are run by the command node, not through it.
   "transfer_node_files",
   "list_node_transfers",
+  "list_file_transfers",
+  "cancel_file_transfer",
+  "retry_file_transfer",
+  // The ends of a transfer and their passes: only its command node's own link.
+  "open_transfer_end",
+  "list_transfer_end_files",
+  "add_transfer_end_files",
+  "issue_transfer_pass",
+  "probe_transfer_routes",
+  "run_transfer_end",
+  "get_transfer_end",
+  "close_transfer_end",
   "compare_project_files",
   "get_project_copy_options",
   "copy_project_to_node",

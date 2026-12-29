@@ -38,6 +38,7 @@ const NON_DEFAULT_VALUES: Record<ResettableGlobalSettingKey, unknown> = {
   defaultProjectsDirectory: "/tmp/ork-projects",
   sshAgentSocketPath: "/tmp/ork-agent.sock",
   autoMergeRequireChecks: false,
+  fileTransferLimitMbps: 200,
   orkestratorHomeAccess: false,
   claudeBackgroundCommandLimitHours: 2,
   sessionTitleGeneration: "off",

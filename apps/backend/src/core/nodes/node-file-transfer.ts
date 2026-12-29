@@ -8,14 +8,19 @@ import {
   type NodeFilesApi,
 } from "@orkestrator/protocol/contract/domains/node-files";
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
+import { nodeTransferActive } from "@orkestrator/protocol/node-transfers";
 
+import type { TransferRecord } from "../file-transfers/index.js";
 import { NODE_FILE_BATCH_FILES, type InlineNodeFile } from "./node-file-batch.js";
 import { NODE_FILE_CHUNK_BYTES, type NodeFileScope } from "./node-files.js";
+import type { NodeTransfers, TransferNotify } from "./node-transfers.js";
 
 /**
- * The command node's file-transfer framework: copies files between nodes
- * (including this one), in bounded chunks, verified by size and SHA-256 at
- * the destination, which writes atomically and never shows a partial file.
+ * What every part of the app calls to copy files between nodes (including
+ * this one). The file-transfer engine (`node-transfers.ts`) carries them; the
+ * rest of this file is the older method, for a node that does not have the
+ * engine yet: bounded chunks through the command node, verified by size and
+ * SHA-256 at the destination, with today's limits.
  *
  * Small files travel many to a call (`node-file-batch.ts`); a large file, a
  * guarded one and a node without the batch commands go one file at a time.
@@ -43,6 +48,15 @@ export interface TransferReceipt {
   files: Array<{ path: string; destination: string; bytes: number; sha256: string }>;
   /** Files left alone because the destination already had them (`skipExisting`). */
   skipped?: string[];
+  /** Files copied, when there are more than `files` names. */
+  fileCount?: number;
+  /** Files skipped, when there are more than `skipped` names. */
+  skippedCount?: number;
+  /** Left out of a folder, with the reason; `leftOutCount` counts all of them. */
+  leftOut?: Array<{ path: string; reason: string }>;
+  leftOutCount?: number;
+  /** "Direct", or the machine the data passed through and why. */
+  route?: string;
   bytes: number;
   actor: string;
   startedAt: string;
@@ -91,11 +105,45 @@ export interface TransferInput {
   expectedSourceSha256?: Readonly<Record<string, string>>;
   actor: string;
   /**
-   * Called after each file is copied or skipped, for progress. A skipped
+   * The older method: called after each file is copied or skipped. A skipped
    * file's `bytes` may be the size of the one already there.
    */
   onFile?: (file: { path: string; bytes: number; skipped: boolean }) => void;
+  /** The engine: called while files arrive, with everything so far. */
+  onProgress?: (progress: TransferProgress) => void;
+  /**
+   * Keep going in the background: through restarts and lost connections, and
+   * shown to people. Without it the caller waits, and a transfer without
+   * progress fails after a minute.
+   */
+  background?: {
+    /** Answer with a `running` receipt after this long; without it, wait for the end. */
+    waitMs?: number;
+    /** The conversation to wake when it ends after that. */
+    notify?: TransferNotify;
+    /** Shown elsewhere already, so not in the list of transfers. */
+    hidden?: boolean;
+    /** A failed transfer to go on with, from what had arrived; a new one if it is gone. */
+    continues?: string;
+  };
 }
+
+export interface TransferProgress {
+  files: number;
+  bytes: number;
+  skipped: number;
+  skippedBytes: number;
+}
+
+/** The engine, as this file uses it (`NodeTransfers`). */
+export type TransferEngine = Pick<
+  NodeTransfers,
+  "state" | "name" | "start" | "retry" | "wait" | "notifyLater"
+>;
+
+/** How long a caller that waits is kept without any progress. */
+const CALLER_PATIENCE_MS = 60_000;
+const PROGRESS_EVERY_MS = 1_000;
 
 function coded(message: string, code: string): Error {
   return Object.assign(new Error(message), { code });
@@ -426,6 +474,7 @@ export class NodeFileTransfer {
       invokerFor: NodeFileInvoker;
       /** The file commands per node through its domain client; `invokerFor` otherwise. */
       filesFor?: NodeFilesFor;
+      engine?: TransferEngine;
       load?(): Promise<unknown>;
       save?(receipts: TransferReceipt[]): Promise<void>;
       now?: () => number;
@@ -453,15 +502,38 @@ export class NodeFileTransfer {
   }
 
   /**
-   * Copy files. `files` are paths in the source scope; each lands at the
-   * same relative path under `to` (or under `toDirectory`). Stops at the
-   * first failure; files already copied stay copied and are listed.
+   * Copy files. `files` are paths in the source scope, files or folders; each
+   * lands at the same relative path under `to` (or under `toDirectory`).
+   * Files already copied stay copied when a transfer fails.
    */
   async transfer(input: TransferInput): Promise<TransferReceipt> {
-    await this.ensureLoaded();
     if (input.files.length === 0) throw new Error("Name at least one file to transfer.");
+    const { engine } = this.options;
+    if (!engine) return this.transferChunked(input);
+    const nodeIds = [...new Set([input.from.nodeId, input.to.nodeId])];
+    const states = await Promise.all(nodeIds.map((nodeId) => engine.state(nodeId)));
+    if (states.every((state) => state === "ready")) return transferWithEngine(engine, input);
+    const older = nodeIds.filter((_, index) => states[index] === "older");
+    // An offline node answers the way it always did: at once, with its reason.
+    const update = older.length
+      ? `Update Orkestrator on ${(await Promise.all(older.map((id) => engine.name(id)))).join(" and ")}`
+      : undefined;
+    return this.transferChunked(input, update);
+  }
+
+  /** Whether files of any size, and whole folders, can go between these nodes. */
+  async anySize(...nodeIds: string[]): Promise<boolean> {
+    const { engine } = this.options;
+    if (!engine) return false;
+    const states = await Promise.all(nodeIds.map((nodeId) => engine.state(nodeId)));
+    return states.every((state) => state === "ready");
+  }
+
+  /** `transfer` through a node without the engine; `update` names it. */
+  private async transferChunked(input: TransferInput, update?: string): Promise<TransferReceipt> {
+    await this.ensureLoaded();
     if (input.files.length > MAX_TRANSFER_FILES)
-      throw new Error("At most 1,000 files per transfer.");
+      throw new Error(`At most 1,000 files per transfer.${update ? ` ${update} for more.` : ""}`);
     const receipt: TransferReceipt = {
       transferId: randomUUID(),
       from: structuredClone(input.from),
@@ -490,10 +562,116 @@ export class NodeFileTransfer {
         // Messages here name paths and limits only; never file content.
         message: (error instanceof Error ? error.message : String(error)).slice(0, 300),
       };
+      const beyond = beyondOlder(receipt.error);
+      if (beyond && update) receipt.error.message += ` ${update} ${beyond}.`;
     }
     receipt.finishedAt = this.iso();
     this.receipts = [...this.receipts, receipt].slice(-MAX_RECEIPTS);
     await this.options.save?.(this.receipts).catch(() => undefined);
     return structuredClone(receipt);
   }
+}
+
+/** What a node without the engine could not do, for the advice to update it. */
+function beyondOlder(error: { code: string; message: string }): string | null {
+  if (error.code === "too-large" || /larger than 64 MiB|at most 64 MiB/.test(error.message))
+    return "to transfer files of any size";
+  if (error.message.includes("containerized environment"))
+    return "to transfer files into containers";
+  // It answers for a folder as for a file that is not there.
+  return error.code === "not-found" || error.message.endsWith("is not a regular file.")
+    ? "to transfer whole folders"
+    : null;
+}
+
+async function transferWithEngine(
+  engine: TransferEngine,
+  input: TransferInput,
+): Promise<TransferReceipt> {
+  const { background, onProgress } = input;
+  const continued = background?.continues
+    ? await engine.retry(background.continues).catch(() => null)
+    : null;
+  const { transferId } =
+    continued ??
+    (await engine.start({
+      from: { nodeId: input.from.nodeId, scope: { ...input.from.scope } },
+      to: { nodeId: input.to.nodeId, scope: { ...input.to.scope } },
+      paths: input.files,
+      ...(input.toDirectory ? { toDirectory: input.toDirectory } : {}),
+      existing: input.overwrite ? "overwrite" : input.skipExisting ? "keep" : "fail",
+      expectedSourceSha256: input.expectedSourceSha256,
+      expectedDestinationSha256: input.expectedDestinationSha256,
+      actor: input.actor.slice(0, 200),
+      ...(background ? {} : { patienceMs: CALLER_PATIENCE_MS }),
+      ...(background && !background.hidden ? {} : { hidden: true }),
+    }));
+  let record: TransferRecord;
+  if (background?.waitMs !== undefined) {
+    record = await engine.wait(transferId, background.waitMs);
+    if (background.notify) record = await engine.notifyLater(transferId, { ...background.notify });
+  } else {
+    do {
+      record = await engine.wait(transferId, onProgress ? PROGRESS_EVERY_MS : undefined);
+      if (!onProgress) break;
+      const { progress } = record;
+      if (progress)
+        onProgress({
+          files: progress.filesDone,
+          bytes: progress.bytesDone + progress.bytesOpen,
+          skipped: progress.filesKept,
+          skippedBytes: progress.bytesKept,
+        });
+    } while (nodeTransferActive(record));
+  }
+  return receiptOf(record, input);
+}
+
+function receiptOf(record: TransferRecord, input: TransferInput): TransferReceipt {
+  const { progress, route, omissions, failure } = record;
+  const prefix = record.toDirectory ? `${record.toDirectory.replace(/\/+$/, "")}/` : "";
+  const named = (path: string) => (path.startsWith(prefix) ? path.slice(prefix.length) : path);
+  const results = record.results ?? [];
+  const files = results
+    .filter(({ status }) => status === "copied")
+    .map(({ path, size, sha256 }) => ({
+      path: named(path),
+      destination: path,
+      bytes: size,
+      sha256: sha256 ?? "",
+    }));
+  const skipped = results.filter(({ status }) => status === "kept").map(({ path }) => named(path));
+  const active = nodeTransferActive(record);
+  return {
+    transferId: record.transferId,
+    from: structuredClone(input.from),
+    to: structuredClone(input.to),
+    files,
+    ...(skipped.length > 0 ? { skipped } : {}),
+    ...(progress && progress.filesDone > files.length ? { fileCount: progress.filesDone } : {}),
+    ...(progress && progress.filesKept > skipped.length
+      ? { skippedCount: progress.filesKept }
+      : {}),
+    ...(omissions.count > 0 ? { leftOut: omissions.named, leftOutCount: omissions.count } : {}),
+    ...(route
+      ? {
+          route:
+            route.kind === "relay"
+              ? `Through ${route.through}: ${route.reason}`
+              : route.kind === "direct"
+                ? "Direct"
+                : "On one machine",
+        }
+      : {}),
+    bytes: progress?.bytesDone ?? 0,
+    actor: record.actor,
+    startedAt: new Date(record.createdAt).toISOString(),
+    ...(record.finishedAt ? { finishedAt: new Date(record.finishedAt).toISOString() } : {}),
+    status: active ? "running" : record.status === "completed" ? "completed" : "failed",
+    ...(active || record.status === "completed"
+      ? {}
+      : {
+          error: failure ?? { code: "cancelled", message: "The transfer was cancelled." },
+        }),
+  };
 }

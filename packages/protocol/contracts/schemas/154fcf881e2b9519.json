@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:154fcf881e2b95190872caf46a120658de20e62c0cf9a790ef3906db595c7e5f",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "files": {},
+        "last": {
+          "type": "boolean"
+        },
+        "listing": {
+          "type": "string"
+        },
+        "transferId": {
+          "type": "string"
+        }
+      },
+      "required": ["transferId"],
+      "type": "object"
+    }
+  }
+}

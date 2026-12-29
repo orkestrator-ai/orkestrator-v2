@@ -98,6 +98,13 @@ export class FakeRepository {
   waitedMs = MAX_CAPACITY_WAIT_MS;
   /** The worker of the current run is gone, as after a restart of the machine. */
   workerLost = false;
+  /** It went down right after the start was claimed, before the app heard of it. */
+  startLost = false;
+  /**
+   * What a lost worker's cancelled run says of its commands. One that is alive
+   * after all marks what it kept waiting; one that is gone leaves them as they were.
+   */
+  lostResults: Partial<ReviewValidationResult> = {};
   /** How many more runs end with the runner itself failing, before any result. */
   runnerCrashes = 0;
   /** What a look at the pull request finds; the harness's open one when unset. */
@@ -267,6 +274,7 @@ export class FakeRepository {
         return { ...testGeneratedReviewPackage(args), headRef: this.head };
       case "start_review_validation": {
         const run = args.run as ReviewValidationRun;
+        if (this.startLost) throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}. It is gone.`);
         for (const planned of run.plan.commands) {
           this.ran.push({ command: planned.command, head: run.plan.headRef });
         }
@@ -285,9 +293,15 @@ export class FakeRepository {
         return this.currentRun;
       }
       case "cancel_review_validation": {
-        if (this.workerLost) {
+        if (this.workerLost || this.startLost) {
           this.workerLost = false;
-          this.currentRun = { ...(args.run as ReviewValidationRun), status: "cancelled" };
+          this.startLost = false;
+          const run = args.run as ReviewValidationRun;
+          this.currentRun = {
+            ...run,
+            status: "cancelled",
+            results: run.results.map((result) => ({ ...result, ...this.lostResults })),
+          };
           return this.currentRun;
         }
         this.currentRun = this.finish(args.run as ReviewValidationRun, true);

@@ -126,7 +126,8 @@ says nothing about the change. Nor does a machine that had
 [no room for a test](test-step.md#when-the-machine-is-full) within 12 hours. The
 check then stays `running` with a `hold` that
 names the reason, and tries again by itself after 5 minutes, doubling up to an
-hour, also across a restart. Nobody is told that the pull request is ready
+hour, also across a restart. A machine without room is asked again at the time its
+stop names, 10 minutes later, however often that happened. Nobody is told that the pull request is ready
 meanwhile. After three holds in a row it reads as `failed` with the reason, so a
 person or a coordinator hears of it, and it keeps trying. A new commit ends it.
 

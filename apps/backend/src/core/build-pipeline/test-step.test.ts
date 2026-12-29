@@ -697,4 +697,36 @@ describe("a build whose machine is full", () => {
       expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
     });
   });
+
+  test("also when it was lost right after its start was claimed", async () => {
+    const repo = repository();
+    repo.startLost = true;
+    await withNewOrderBuild(repo, async (build) => {
+      const next = await build.until((value) => (value.changeTests?.runs.length ?? 0) > 1);
+      expect(item(next, "src/app.test.ts")).toMatchObject({ status: "pending", attempts: 1 });
+      const done = await build.until(complete);
+      expect(done.changeTests!.runs).toHaveLength(2);
+      expect(runs(repo, "src/app.test.ts")).toBe(1);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+    });
+  });
+
+  test("a runner that was alive after all costs its waiting tests no try", async () => {
+    const repo = repository();
+    repo.lostResults = {
+      status: "incomplete",
+      exitCode: null,
+      limitation: "Validation was cancelled while queued",
+    };
+    await withNewOrderBuild(repo, async (build) => {
+      await build.until(testing);
+      repo.workerLost = true;
+      const next = await build.until((value) => value.changeTests!.runs.length > 1);
+      // The one try is the new run's.
+      expect(item(next, "src/app.test.ts")).toMatchObject({ status: "pending", attempts: 1 });
+      expect(item(next, "src/app.test.ts")!.machineRetried).toBeUndefined();
+      const done = await build.until(complete);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+    });
+  });
 });

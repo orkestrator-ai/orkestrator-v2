@@ -637,6 +637,20 @@ export function markRunStarted(
 }
 
 /**
+ * Whether a run that lost its worker had not started this command. A worker
+ * that had only stopped reporting for a while, as after the machine slept,
+ * still obeys the cancel and marks what it kept waiting as cancelled. A
+ * cooperative command starts its runner before it waits, so its time running
+ * says whether it got further.
+ */
+const hadNotStarted = (result: ReviewValidationResult): boolean =>
+  result.status === "pending" ||
+  result.status === "queued" ||
+  (result.status === "incomplete" &&
+    (result.limitation?.trim() ?? "").startsWith("Validation was cancelled") &&
+    (result.startedAt === undefined || result.durationMs === 0));
+
+/**
  * Applies a run that ended, however it ended: the results of finished
  * commands count, and the rest is recorded as unfinished.
  */
@@ -655,7 +669,7 @@ export function settleTestRun(
     const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
     if (own.length === 0) continue;
     const expired = capacityWaitOf(result, run);
-    if (expired || (lost && (result.status === "pending" || result.status === "queued"))) {
+    if (expired || (lost && hadNotStarted(result))) {
       waited ||= expired !== undefined;
       const covering = new Set(own.map((item) => item.id));
       for (const item of mine) {

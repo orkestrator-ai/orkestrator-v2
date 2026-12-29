@@ -556,7 +556,12 @@ export class MergeDecisionService {
           "failed",
           `The affected tests could not run: ${advanced.problem}`,
         );
-      if (advanced.kind === "no-capacity") return await this.hold(record, advanced.reason);
+      if (advanced.kind === "no-capacity")
+        return await this.hold(record, advanced.reason, {
+          until: Date.parse(advanced.retryAt),
+          // Without a run that just ended this is the stop it already waits for.
+          again: !wasRunning,
+        });
       return await this.settleFailures(record);
     } catch (error) {
       if (error instanceof MergeCheckReplaced) return null;
@@ -665,11 +670,21 @@ export class MergeDecisionService {
     }
   }
 
-  /** Waits for whatever is in the way, longer each time, and says so. */
-  private async hold(record: MergeCheckRecord, reason: string): Promise<number | null> {
-    const count = (record.holds ?? 0) + 1;
+  /**
+   * Waits for whatever is in the way, longer each time, and says so. A machine
+   * without room names the time of the next try itself; reading the same stop
+   * `again` before that is no further hold.
+   */
+  private async hold(
+    record: MergeCheckRecord,
+    reason: string,
+    retry?: { until: number; again: boolean },
+  ): Promise<number | null> {
+    const count = retry?.again ? Math.max(1, record.holds ?? 0) : (record.holds ?? 0) + 1;
     record.holds = count;
-    const delay = Math.min(MERGE_CHECK_HOLD_MS * 2 ** (count - 1), MERGE_CHECK_MAX_HOLD_MS);
+    const delay = retry
+      ? Math.max(0, retry.until - this.now())
+      : Math.min(MERGE_CHECK_HOLD_MS * 2 ** (count - 1), MERGE_CHECK_MAX_HOLD_MS);
     record.hold = {
       reason: clip(reason, PR_PIPELINE_REASON_MAX),
       count,

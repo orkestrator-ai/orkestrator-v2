@@ -16,6 +16,7 @@ import {
   REVIEW_VALIDATION_WORKER_LOST,
 } from "@orkestrator/protocol/review-workflow";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
+import { createCapacityBudget } from "./capacity-budget.js";
 import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
@@ -80,10 +81,9 @@ let collectionTail = Promise.resolve();
 const tickets = new Set();
 // A busy machine makes a command wait, not fail: it gives up only after hours.
 const QUEUE_TIMEOUT_MS = Math.max(1000, Math.min(86400000, Number(process.env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || ${MAX_CAPACITY_WAIT_MS}));
-// Once one command waited that long without starting, the rest of this run only
-// takes what is free now. The limit would otherwise apply to each in turn.
-let capacityExpired = false;
-const queueLimitMs = () => capacityExpired ? Math.min(QUEUE_TIMEOUT_MS, 60000) : QUEUE_TIMEOUT_MS;
+// Once one command waited that long without starting, the rest of this run shares
+// one more minute. The limit would otherwise apply to each in turn.
+const capacityBudget = (${createCapacityBudget.toString()})({ limitMs: QUEUE_TIMEOUT_MS });
 // How long a command ran before its CPU use says something, by how it ended.
 const LEARN_AFTER_MS = 1000;
 const LEARN_STOPPED_AFTER_MS = 30000;
@@ -309,7 +309,7 @@ async function execute(cmd, index, readyAt) {
       const request = { owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? workers * 1024)), resources, tolerant: profile.contention === "tolerant", project: hostProject(), label };
       const hostQueuedAt = Date.now();
       const giveUp = () => {
-        capacityExpired = true;
+        capacityBudget.expire();
         result.capacityWaitMs = Date.now() - hostQueuedAt;
         throw new Error("Host capacity wait expired; command did not run");
       };
@@ -327,13 +327,14 @@ async function execute(cmd, index, readyAt) {
             persist();
             if (stopping) throw new Error("Validation was cancelled while queued");
             if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
-            if (Date.now() - hostQueuedAt >= queueLimitMs()) giveUp();
+            if (capacityBudget.isOver(hostQueuedAt)) giveUp();
             await delay(1000);
             continue;
           }
         }
         if (!stopping && !stoppedCommands.has(cmd.id) &&
-            Date.now() - hostQueuedAt < queueLimitMs() &&
+            // A click made before the first look counts even when no time is left.
+            (!published || !capacityBudget.isOver(hostQueuedAt)) &&
             hasRunNowRequest(fs, runNowPath(index), 0)) scheduler.forceAdmit(ticket);
         const status = scheduler.poll(ticket);
         result.queueReason = status.queueReason;
@@ -350,7 +351,7 @@ async function execute(cmd, index, readyAt) {
         result.queuedMs = Date.now() - queuedAt;
         if (stopping) throw new Error("Validation was cancelled while queued");
         if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
-        if (Date.now() - hostQueuedAt >= queueLimitMs()) giveUp();
+        if (capacityBudget.isOver(hostQueuedAt)) giveUp();
         await delay(100);
       }
     }
@@ -438,13 +439,13 @@ async function execute(cmd, index, readyAt) {
     if (!cooperative) env.ORKESTRATOR_TEST_PARENT_RESERVATION = run.id;
     if (cooperative) env.ORKESTRATOR_VALIDATION_RESOURCES = JSON.stringify(resources);
     delete env.ORKESTRATOR_VALIDATION_LABEL;
+    const cooperativeQueueLimitMs = capacityBudget.remainingMs();
     if (cooperative) {
       env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE = channel;
       env.ORKESTRATOR_VALIDATION_HEAD_REF = run.plan.headRef;
-      env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS = String(queueLimitMs());
+      env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS = String(cooperativeQueueLimitMs);
       if (label) env.ORKESTRATOR_VALIDATION_LABEL = label;
     }
-    const cooperativeQueueLimitMs = queueLimitMs();
     const child = spawn("bash", ["-lc", shell, "review-validation", cmd.command, String(process.pid), cpuPath], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let failure;
     let forceKill;
@@ -464,6 +465,7 @@ async function execute(cmd, index, readyAt) {
     try { if (ticket && child.pid) scheduler.registerChild(ticket, child.pid); }
     catch { stopJob("Validation reservation could not record its child; evidence is incomplete"); }
     let projection;
+    let waitingSince;
     let legacyAt = performance.now(), legacyExecutionMs = 0, legacyQueuedMs = 0;
     // Measure staleness from the last successful read, not from spawn. Before
     // the first publish the channel does not exist, so every read fails; a cold
@@ -502,7 +504,10 @@ async function execute(cmd, index, readyAt) {
         result.queueWait = value.state === "queued" && isQueueWait(value.queueWait) ? value.queueWait : undefined;
         const job = active.get(cmd.id);
         if (job) job.weight = value.state === "running" ? cmd.weight : 0;
-        if (value.queuedMs >= cooperativeQueueLimitMs) stopJob("Host capacity wait expired; validation is incomplete");
+        // Its own limit ends one group's wait. This one ends the whole command's,
+        // also when another command used up the time after this one started.
+        waitingSince = value.state === "queued" ? waitingSince ?? Date.now() : undefined;
+        if (capacityBudget.isCooperativeOver(waitingSince, value.queuedMs)) stopJob("Host capacity wait expired; validation is incomplete");
         if (value.executionMs >= cmd.timeoutMs) stopJob("Validation command timed out");
       } catch {
         if (performance.now() - lastProgressAt > (projection ? COOPERATIVE_STALE_MS : COOPERATIVE_STARTUP_MS)) stopJob("Cooperative test runner stopped reporting scheduling progress; validation is incomplete");
@@ -572,8 +577,9 @@ async function execute(cmd, index, readyAt) {
       // A runner that gave up waiting for the machine says so on its channel.
       const expired = !failure && projection?.queueExpired === true ? "Host capacity wait expired; validation is incomplete" : null;
       if (expired || failure?.startsWith("Host capacity wait expired")) {
-        capacityExpired = true;
-        result.capacityWaitMs = Math.max(projection?.queuedMs ?? 0, cooperativeQueueLimitMs);
+        capacityBudget.expire();
+        // A group that gave up waited for the whole limit, even while others ran.
+        result.capacityWaitMs = Math.max(projection?.queuedMs ?? 0, expired ? cooperativeQueueLimitMs : 0);
       }
       const unavailable = failure ?? expired ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
       let counted;
@@ -601,7 +607,7 @@ async function execute(cmd, index, readyAt) {
       // What an ordinary command used sizes its next reservation, also when its
       // time limit or a stop ended it: otherwise a command that always reaches
       // its limit would reserve the same guess every time. A cooperative runner
-      // reserves its own groups. Short runs are too noisy to learn from, and a
+      // reserves and measures its own groups. Short runs are too noisy to learn from, and a
       // stopped one longer, since it may not have left its setup.
       const measuredMs = failure ? cutOff?.wallMs ?? 0 : wallMs;
       const learnAfterMs = failure && failure !== "Validation command timed out" ? LEARN_STOPPED_AFTER_MS : LEARN_AFTER_MS;

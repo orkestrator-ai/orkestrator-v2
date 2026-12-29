@@ -5,8 +5,12 @@
  * load and the measured CPU are fakes: nothing here waits.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { spawn, type ChildProcess } from "node:child_process";
+import * as fs from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import * as os from "node:os";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
@@ -43,26 +47,30 @@ function machine(options: { cores?: number; load?: Partial<HostTestLoad> } = {})
         host.cpu.set(child, (host.cpu.get(child) ?? 0) + busy * ms);
     },
   };
-  const scheduler = createHostTestScheduler({
-    directory,
-    workers: cores,
-    memoryMiB: 60_000,
-    hardware: { cores, memoryMiB: 128_000 },
-    now: () => host.at,
-    readLoad: () => host.load,
-    readTreeCpu: (children) =>
-      new Map(
-        children.flatMap((child) => (host.cpu.has(child) ? [[child, host.cpu.get(child)!]] : [])),
-      ),
-  });
-  cleanups.push(() => {
-    scheduler.close();
-    rmSync(directory, { recursive: true, force: true });
-  });
+  /** One process that uses the machine's queue. */
+  const open = () => {
+    const scheduler = createHostTestScheduler({
+      directory,
+      workers: cores,
+      memoryMiB: 60_000,
+      hardware: { cores, memoryMiB: 128_000 },
+      now: () => host.at,
+      readLoad: () => host.load,
+      readTreeCpu: (children) =>
+        new Map(
+          children.flatMap((child) => (host.cpu.has(child) ? [[child, host.cpu.get(child)!]] : [])),
+        ),
+    });
+    cleanups.push(() => scheduler.close());
+    return scheduler;
+  };
+  cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+  const scheduler = open();
   let children = 0;
   return {
     host,
     scheduler,
+    open,
     /** A running command, with a process tree that uses `cores`. */
     run(id: string, busy: number) {
       const child = fakePid(++children);
@@ -82,7 +90,7 @@ const id = (letter: string) => letter.repeat(64);
 
 describe("starting by itself", () => {
   const full = (load: Partial<HostTestLoad>, cores?: number) => {
-    const { host, scheduler } = machine({ load, cores });
+    const { host, scheduler, open } = machine({ load, cores });
     const slots = cores ?? 16;
     const holder = scheduler.enqueue({
       owner: id("a"),
@@ -91,7 +99,7 @@ describe("starting by itself", () => {
       label: "Long suite",
     });
     expect(scheduler.poll(holder).state).toBe("running");
-    return { host, scheduler, slots };
+    return { host, scheduler, slots, open };
   };
 
   test("a command that waited ten minutes starts at its smallest size when the machine has room", () => {
@@ -148,6 +156,22 @@ describe("starting by itself", () => {
     expect(running()).toBe(4);
   });
 
+  test("the minute between two starts holds for every process, also once the first has ended", () => {
+    const { host, scheduler, open } = full({ busyCores: 2 });
+    const other = open();
+    const first = scheduler.enqueue({ owner: id("b"), workers: 1, memoryMiB: 1 });
+    const second = other.enqueue({ owner: id("c"), workers: 1, memoryMiB: 1 });
+    host.pass(10 * MINUTE);
+    expect(scheduler.poll(first).state).toBe("running");
+    host.pass(1_000);
+    scheduler.release(first);
+    expect(other.poll(second).state).toBe("queued");
+    host.pass(MINUTE - 1_001);
+    expect(other.poll(second).state).toBe("queued");
+    host.pass(1);
+    expect(other.poll(second).state).toBe("running");
+  });
+
   test("a single-core machine starts one when it is idle", () => {
     const { host, scheduler } = full({ busyCores: 0.1 }, 1);
     const waiting = scheduler.enqueue({ owner: id("b"), workers: 1, memoryMiB: 1 });
@@ -180,8 +204,8 @@ describe("starting by itself", () => {
 });
 
 describe("a reservation follows the real use", () => {
-  const long = (busy: number) => {
-    const fixture = machine({ load: { busyCores: 30 } });
+  const long = (busy: number, busyCores = busy) => {
+    const fixture = machine({ load: { busyCores } });
     const { scheduler } = fixture;
     const holder = scheduler.enqueue({
       owner: id("a"),
@@ -211,6 +235,65 @@ describe("a reservation follows the real use", () => {
     expect(scheduler.poll(small)).toMatchObject({ state: "running", workers: 12 });
   });
 
+  test("they are not lent while something else keeps the machine busy or fills its memory", () => {
+    const { host, scheduler, holder, minutes } = long(2, 30);
+    const small = scheduler.enqueue({ owner: id("c"), workers: 12, memoryMiB: 1_024 });
+    minutes(6);
+    expect(scheduler.poll(holder).workers).toBe(3);
+    const waiting = scheduler.poll(small);
+    expect(waiting.state).toBe("queued");
+    // It says what keeps it waiting: all slots count as held by who reserved them.
+    expect(waiting.queueWait).toMatchObject({
+      kind: "slots",
+      usedWorkers: 16,
+      holders: [{ name: "Long suite", workers: 16 }],
+    });
+    expect(waiting.queueReason).toContain("the machine is too busy to lend");
+    // Neither does another command that asks now, or one that ends elsewhere.
+    const late = scheduler.enqueue({ owner: id("d"), workers: 1, memoryMiB: 1 });
+    expect(scheduler.poll(late).state).toBe("queued");
+    scheduler.release(late);
+    // Unknown load is not room either.
+    host.load = undefined;
+    expect(scheduler.poll(small).state).toBe("queued");
+    host.load = { busyCores: 2, cores: 16, freeMemoryMiB: 13_000, totalMemoryMiB: 128_000 };
+    expect(scheduler.poll(small).state).toBe("queued");
+    host.load.freeMemoryMiB = 100_000;
+    expect(scheduler.poll(small)).toMatchObject({ state: "running", workers: 12 });
+  });
+
+  test("commands that just started count although the load does not show them yet", () => {
+    const { host, scheduler, minutes } = long(2, 10);
+    const small = [1, 2].map(() => scheduler.enqueue({ owner: id("c"), workers: 4, memoryMiB: 1 }));
+    const running = () => small.filter((one) => scheduler.poll(one).state === "running").length;
+    minutes(5);
+    // Six cores are free: enough for one of them, not for both.
+    expect(running()).toBe(1);
+    host.pass(MINUTE);
+    expect(running()).toBe(2);
+  });
+
+  test("a person's Run starts one whatever the load", () => {
+    const { scheduler, minutes, waiting } = long(2, 30);
+    minutes(6);
+    expect(scheduler.poll(waiting).state).toBe("queued");
+    expect(scheduler.forceAdmit(waiting)).toBe(true);
+  });
+
+  test("it grows back only into slots that nobody else holds", () => {
+    const { host, scheduler, holder, waiting, minutes } = long(2);
+    const small = scheduler.enqueue({ owner: id("c"), workers: 12, memoryMiB: 1 });
+    minutes(5);
+    expect(scheduler.poll(small)).toMatchObject({ state: "running", workers: 12 });
+    for (const child of host.using.keys()) host.using.set(child, 40);
+    minutes(2);
+    expect(scheduler.poll(holder).workers).toBe(4);
+    expect(scheduler.poll(waiting).queueWait).toMatchObject({ usedWorkers: 16, totalWorkers: 16 });
+    scheduler.release(small);
+    minutes(1);
+    expect(scheduler.poll(holder).workers).toBe(16);
+  });
+
   test("it grows back to its grant when the command becomes busy, and never beyond", () => {
     const { host, scheduler, holder, minutes } = long(1);
     minutes(6);
@@ -221,7 +304,7 @@ describe("a reservation follows the real use", () => {
   });
 
   test("a command that cannot be measured keeps its reservation", () => {
-    const { host, scheduler, holder, minutes } = long(1);
+    const { host, scheduler, holder, minutes } = long(1, 30);
     host.cpu.clear();
     host.using.clear();
     minutes(20);
@@ -247,6 +330,168 @@ describe("a reservation follows the real use", () => {
     await new Promise((resolve) => child.stdout!.once("data", resolve));
     expect(scheduler.treeCpuMs(child.pid!)).toBeGreaterThan(20);
     expect(scheduler.treeCpuMs(fakePid(1))).toBeUndefined();
+  });
+});
+
+describe("the real load", () => {
+  const GIB = 1024 ** 3;
+  /** The reader itself, on the files, commands and counters of a made-up machine. */
+  function reader(
+    platform: NodeJS.Platform,
+    system: { files?: Record<string, string>; vmStat?: string; loadAverage?: number },
+  ) {
+    const directory = mkdtempSync(path.join(tmpdir(), "test-fairness-fixture-"));
+    const files = system.files ?? {};
+    const host = { at: 1_800_000_000_000, busyMs: 1_000, idleMs: 1_000, files };
+    const real = createRequire(import.meta.url);
+    const fakes: Record<string, unknown> = {
+      "node:fs": {
+        ...fs,
+        readFileSync: (file: string, ...rest: [BufferEncoding]) => {
+          if (file !== "/proc/meminfo" && !file.startsWith("/sys/fs/cgroup/"))
+            return fs.readFileSync(file, ...rest);
+          if (host.files[file] === undefined) throw new Error("ENOENT");
+          return host.files[file];
+        },
+      },
+      "node:os": {
+        ...os,
+        // Four processors that share the work.
+        cpus: () =>
+          Array.from({ length: 4 }, () => ({
+            times: { user: host.busyMs, nice: 0, sys: 0, irq: 0, idle: host.idleMs },
+          })),
+        loadavg: () => [system.loadAverage ?? 0, 0, 0],
+        totalmem: () => 16 * GIB,
+        freemem: () => GIB,
+      },
+      "node:child_process": {
+        ...childProcess,
+        spawnSync: (command: string, ...rest: [string[]]) =>
+          command === "vm_stat"
+            ? { status: 0, stdout: system.vmStat }
+            : childProcess.spawnSync(command, ...rest),
+      },
+    };
+    const scheduler = createHostTestScheduler(
+      { directory, workers: 4, memoryMiB: 64, now: () => host.at, platform },
+      ((name: string) => fakes[name] ?? real(name)) as NodeJS.Require,
+    );
+    cleanups.push(() => {
+      scheduler.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    /** Ten seconds in which each processor worked for a quarter of the time. */
+    const work = () => {
+      host.at += 10_000;
+      host.busyMs += 2_500;
+      host.idleMs += 7_500;
+    };
+    return { host, scheduler, work };
+  }
+  const meminfo = "MemTotal:       16777216 kB\nMemFree:  1000 kB\nMemAvailable:    8388608 kB\n";
+
+  test("is measured between two looks, and unknown before, too soon and after a long pause", () => {
+    const { host, scheduler, work } = reader("linux", {
+      files: { "/proc/meminfo": meminfo, "/sys/fs/cgroup/cpu.max": "max 100000\n" },
+    });
+    expect(scheduler.hostLoad()).toBeUndefined();
+    host.at += 4_999;
+    expect(scheduler.hostLoad()).toBeUndefined();
+    host.at -= 4_999;
+    work();
+    expect(scheduler.hostLoad()).toEqual({
+      busyCores: 1,
+      cores: 4,
+      freeMemoryMiB: 8_192,
+      totalMemoryMiB: 16_384,
+    });
+    work();
+    host.at += 60_000;
+    expect(scheduler.hostLoad()).toBeUndefined();
+  });
+
+  test("counts what waits for a processor", () => {
+    const { scheduler, work } = reader("linux", {
+      files: { "/proc/meminfo": meminfo },
+      loadAverage: 7,
+    });
+    scheduler.hostLoad();
+    work();
+    expect(scheduler.hostLoad()).toMatchObject({ busyCores: 7, cores: 4 });
+  });
+
+  test("is a container's own when its limits are tighter", () => {
+    const { host, scheduler, work } = reader("linux", {
+      files: {
+        "/proc/meminfo": meminfo,
+        "/sys/fs/cgroup/cpu.max": "200000 100000\n",
+        "/sys/fs/cgroup/cpu.stat": "usage_usec 1000000\nuser_usec 900000\n",
+        "/sys/fs/cgroup/memory.max": `${4 * GIB}\n`,
+        "/sys/fs/cgroup/memory.current": `${3 * GIB}\n`,
+        // The page cache is given back when a program asks for memory.
+        "/sys/fs/cgroup/memory.stat": `anon 1\ninactive_file ${GIB}\n`,
+      },
+    });
+    scheduler.hostLoad();
+    work();
+    // Fifteen seconds of work in ten.
+    host.files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 16000000\nuser_usec 1\n";
+    expect(scheduler.hostLoad()).toEqual({
+      busyCores: 1.5,
+      cores: 2,
+      freeMemoryMiB: 2_048,
+      totalMemoryMiB: 4_096,
+    });
+  });
+
+  test("counts memory macOS gives back when asked as free", () => {
+    const { scheduler, work } = reader("darwin", {
+      vmStat: [
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+        "Pages free:                               64000.",
+        "Pages active:                            900000.",
+        "Pages inactive:                          128000.",
+        "Pages speculative:                        32000.",
+        "Pages wired down:                        300000.",
+        "Pages purgeable:                          32000.",
+      ].join("\n"),
+    });
+    scheduler.hostLoad();
+    work();
+    expect(scheduler.hostLoad()).toEqual({
+      busyCores: 1,
+      cores: 4,
+      // 256,000 pages of 16 KiB.
+      freeMemoryMiB: 4_000,
+      totalMemoryMiB: 16_384,
+    });
+  });
+
+  test("can be read on this machine", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "test-fairness-fixture-"));
+    let at = 1_800_000_000_000;
+    const scheduler = createHostTestScheduler({
+      directory,
+      workers: 1,
+      memoryMiB: 1,
+      now: () => (at += 5_000),
+    });
+    cleanups.push(() => {
+      scheduler.close();
+      rmSync(directory, { recursive: true, force: true });
+    });
+    // The processors' own counters have to move between two looks.
+    let load = scheduler.hostLoad();
+    for (let look = 0; !load && look < 100; look++) {
+      await Bun.sleep(20);
+      load = scheduler.hostLoad();
+    }
+    expect(load!.cores).toBeGreaterThan(0);
+    expect(load!.busyCores).toBeGreaterThanOrEqual(0);
+    expect(load!.totalMemoryMiB).toBeGreaterThan(256);
+    expect(load!.freeMemoryMiB).toBeGreaterThan(0);
+    expect(load!.freeMemoryMiB).toBeLessThanOrEqual(load!.totalMemoryMiB);
   });
 });
 
@@ -411,7 +656,7 @@ test("twelve commands run while two long ones hold sixteen slots", () => {
     firstStart: at(short[0]!.started),
     lastEnd: at(Math.max(...short.map((one) => one.ended!))),
     most,
-  }).toEqual({ firstStart: 5, lastEnd: 25, most: 3 });
+  }).toEqual({ firstStart: 5, lastEnd: 25, most: 4 });
   // The long ones ran on throughout.
   for (const one of long) expect(scheduler.poll(one).state).toBe("running");
   for (const finish of finishLong) finish();

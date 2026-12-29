@@ -2283,22 +2283,26 @@ poll, with the reasons and what a pipeline does with them in
   one may not start work beyond its equal share.
 - **Trimming.** A command that has run for 5 minutes keeps only what it uses:
   the busiest of its last five one-minute windows plus a quarter. It can grow
-  back to its grant while slots are free. Memory is not returned.
+  back to its grant while slots are free. Memory is not returned. Others start in
+  the slots it gave back only while measured load and memory have room.
 - **Starting by itself.** After 10 minutes the longest waiter starts with its
   smallest size when measured processor load and free memory have room, whatever
   is reserved.
 
 These use the real load on Linux and macOS, and on Linux a container's own CPU
-and memory limits. Where load cannot be read, nothing starts by itself. Tests
+and memory limits. Where load cannot be read, nothing starts by itself and slots
+given back are not lent. Tests
 pass `now`, `readLoad` and `readTreeCpu` to `createHostTestScheduler` and never
-wait (`tests/unit/host-test-scheduler-fairness.test.ts`).
+wait (`tests/unit/host-test-scheduler-fairness.test.ts`); the ones of the load
+reader itself pass `platform` and a `require` with made-up system files.
 
 Queueing is cancellable and bounded: the default wait budget is 30 minutes for a
 run a person starts and 12 hours for a validation worker's commands,
 separate from execution watchdogs. A wait expiry or unavailable queue yields
 `INCOMPLETE`, never a passing result or an assertion-failure claim. Queue-only
 failures exit `75`; partial assertion failures remain visible in captured logs.
-The queue contains at most 256 reservations. Dead owners are not redispatched;
+The queue contains at most 256 reservations; a command or group that finds it
+full waits for a place within the same budget. Dead owners are not redispatched;
 their registered child groups are drained before capacity is returned.
 
 Configuration (use the same settings in all participating launchers):
@@ -2355,11 +2359,14 @@ aggregate runner now measures each group it admits: while the group runs it
 samples `/proc` every half second for every live process of the group's process
 group, summing user, system and already-reaped-children CPU. When an undisturbed
 group finishes (status 0, no timeout, output limit or infrastructure error, not
-cancelled, and sampled for at least one second) it records the group's average
+cancelled, and sampled for at least one second), or when its time limit ends it, it records the group's average
 parallelism (CPU time over the sampled span) in the same host `usage` table that
 review validation uses, under an opaque digest of the repository's Git common
 directory, tier, group name, directory, command line, extra environment and
-planned worker count. A worktree-specific timings path is not part of the digest,
+planned worker count. A group that something else stopped (no output, too much
+output, or the whole run being told to stop) counts once it ran for 30 seconds;
+for a stopped run its process tree is read right before the signal. A wait limit
+and a reservation that a second group shares teach nothing. A worktree-specific timings path is not part of the digest,
 so every worktree of the repository shares the history. The group's finish line
 then reads, for example,
 `PASS bridges finished (3/4, 41.2s, observed 1.4 cores of 2 slots)`, which is how
@@ -2367,7 +2374,8 @@ to see over- and under-reservation by eye. Groups that were not measured print
 the finish line unchanged.
 
 Limits: macOS has no per-process counter for reaped descendants, so only Linux
-measures (elsewhere nothing is recorded and nothing changes). Processes that
+measures while a group runs (elsewhere only a run that is told to stop records
+anything). Processes that
 leave the group with `setsid` are not counted, and a process reaped between two
 reads can be counted twice in one sample, so a figure errs high rather than low.
 Clock ticks are assumed to be 100 per second, as on every mainstream Linux.

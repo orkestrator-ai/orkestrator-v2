@@ -529,7 +529,8 @@ It queues for the machine ([below](#when-the-machine-is-full)), keeps waiting ou
 of each command's time limit and goes on through a backend restart. When the
 worker itself is gone, as after a restart of the machine, the step makes certain
 that nothing of it still runs and then starts a new run by itself. What had not
-started keeps its place on the list without a used try. If that is not certain,
+started keeps its place on the list without a used try, also when the worker had
+only stopped reporting for a while and ended because of this. If that is not certain,
 the step fails as before, because a second run could start a command twice.
 
 - **A cut-off run continues.** Finished commands keep their results. The next
@@ -561,7 +562,7 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
 | --- | --- |
 | Free slots go to the waiting project, then the waiting pipeline, that holds the fewest | Always |
 | While one of them waits, a project or pipeline may not start more than its equal share | After the other has waited 2 minutes |
-| A running command gives back slots it does not use, down to the busiest of its last five minutes and a quarter more. It gets them back when it needs them and they are free | After it ran for 5 minutes |
+| A running command gives back slots it does not use, down to the busiest of its last five minutes and a quarter more. It gets them back when it needs them and they are free | After it ran for 5 minutes. Others start in them only while the machine really has processors and memory free |
 | The longest waiting command starts by itself with its smallest size, whatever is reserved | After 10 minutes, once the machine really has room |
 | The step ends as **not completed** | After 12 hours without room for a listed test |
 | A step that ended so queues its tests again by itself | 10 minutes later |
@@ -570,7 +571,10 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   processors would be at most 80% busy, or they are at most 20% busy now, and a
   tenth of the memory stays free after what the command needs. Such starts come one at a time, at least a
   minute apart, and hold at most a quarter of the processors' number in commands
-  at once.
+  at once. The minute also counts after the command that started has ended.
+- **Slots given back** are lent up to the processors that are not busy, counting
+  what started within the last minute as busy, if the memory fits. While other
+  programs fill the machine, or its load cannot be read, they count as taken.
 - **A pipeline with nothing running** may get one such start with less room: up
   to a load of 125% of the processors, if the memory fits. Above that nothing
   starts by itself.
@@ -578,7 +582,12 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   alone, such as a fixed port, waits for that and not for slots.
 - **Reservations are learned** from commands that passed or failed, and also from
   those that reached their time limit or were stopped. A command that is queued
-  again reserves what it used before.
+  again reserves what it used before. A runner that queues its own groups does
+  the same for each group where
+  [adaptive reservation](../development/testing-guide.md#learned-group-cpu-and-adaptive-reservation)
+  is on.
+- **A full queue is a wait too**, for a command and for the groups of a runner
+  that queues them itself. Nothing is dropped for lack of a place.
 - **Nothing is lost in a restart.** The queue is the worker's, which does not
   depend on the app. An entry starts once: the queue hands each place to one
   worker.

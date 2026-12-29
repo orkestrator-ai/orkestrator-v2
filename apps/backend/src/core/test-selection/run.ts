@@ -336,11 +336,13 @@ async function followRun(
   run: ReviewValidationRun,
 ): Promise<ReviewValidationRun> {
   const input = { environmentId: subject.environmentId, run };
-  if (run.status === "planned") {
-    return io.invoke<ReviewValidationRun>("start_review_validation", input);
-  }
   try {
-    return await io.invoke<ReviewValidationRun>("status_review_validation", input);
+    // A start finds the run it began earlier, which a machine that went down
+    // right then leaves planned here and claimed there. It can be lost as well.
+    return await io.invoke<ReviewValidationRun>(
+      run.status === "planned" ? "start_review_validation" : "status_review_validation",
+      input,
+    );
   } catch (error) {
     if (!errorMessage(error).includes(REVIEW_VALIDATION_WORKER_LOST)) throw error;
     const settled = await io

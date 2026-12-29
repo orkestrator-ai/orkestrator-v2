@@ -406,7 +406,9 @@ target branch, every command runs as planned. This repository marks `test:full`
 Each workspace has one validation lock, preventing separate review jobs from
 interfering. Waiting for another job, or for room on the machine, is bounded by
 `ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` (default 12 hours). Once one command has
-waited that long, the others of the run wait at most another minute. How long
+waited that long, the others of the run share one more minute
+(`review/capacity-budget.ts`): after it they only take what is free when they
+ask, and a cooperative runner whose groups all wait is stopped. How long
 waits are kept short is in
 [When the machine is full](test-step.md#when-the-machine-is-full). Backend or UI
 restarts reconnect to the existing run rather than launching duplicate commands.

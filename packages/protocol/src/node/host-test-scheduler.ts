@@ -91,6 +91,8 @@ export function createHostTestScheduler(
     readLoad?: () => HostTestLoad | undefined;
     /** Tests: CPU milliseconds used so far by each command's process tree. */
     readTreeCpu?: (children: number[]) => Map<number, number>;
+    /** Tests: the system whose files and commands report the load; this one by default. */
+    platform?: NodeJS.Platform;
   } = {},
   runtimeRequire: NodeJS.Require = require,
 ) {
@@ -124,6 +126,7 @@ export function createHostTestScheduler(
     return Number.isSafeInteger(number) && number > 0 ? Math.min(number, max) : fallback;
   };
   const now = options.now ?? (() => Date.now());
+  const platform = options.platform ?? process.platform;
   // Every limit of the queue's own decisions, in one place. The guide to the
   // Test step (docs/architecture/test-step.md) states and explains them.
   const timing = {
@@ -131,6 +134,8 @@ export function createHostTestScheduler(
     selfStartWaitMs: 10 * 60_000,
     /** Between two such starts, so the load measured includes the previous one. */
     selfStartSpacingMs: 60_000,
+    /** How long a command that just started may be missing from the measured load. */
+    loadLagMs: 60_000,
     /** A project or pipeline below its share, waiting this long, stops others from growing. */
     fairWaitMs: 2 * 60_000,
     /** How long a command runs before its reservation follows its real use. */
@@ -196,6 +201,7 @@ export function createHostTestScheduler(
     state TEXT NOT NULL, queued INTEGER NOT NULL, admitted INTEGER
   ); CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, served INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), workers INTEGER, memory INTEGER);
+  CREATE TABLE IF NOT EXISTS lastSelfStart (id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS usage (key TEXT NOT NULL, recorded INTEGER NOT NULL, parallelism REAL NOT NULL);
   CREATE INDEX IF NOT EXISTS usage_key ON usage (key, recorded);`);
   type Job = {
@@ -425,6 +431,41 @@ export function createHostTestScheduler(
   const TOLERANT_OVERSUBSCRIPTION = 2;
   const projectOf = (job: Job) => job.project ?? job.owner;
   const slotsOf = (list: Job[]) => list.reduce((sum, job) => sum + job.workers, 0);
+  // What a job reserved before its reservation followed its real use.
+  const grantOf = (job: Job) => Math.max(job.workers, job.granted ?? 0);
+  const hasSensitive = (running: Job[]) =>
+    running.some((job) => !job.tolerant && !cohortClaim(job));
+  // Slots all running jobs may hold for `job` to start beside them: the budget
+  // for a sensitive job, or for a tolerant one while a sensitive job runs;
+  // otherwise the tolerant ceiling.
+  const ceilingFor = (job: Job, running: Job[], total: number) =>
+    job.tolerant && !hasSensitive(running) ? total * TOLERANT_OVERSUBSCRIPTION : total;
+  /**
+   * How many slots that running commands gave back the machine can really lend
+   * to `job`. A command that uses little says nothing about the rest of the
+   * host, so these slots are lent only while processors and memory have room.
+   * What started a moment ago is not in the measured load yet and is added.
+   */
+  const lendable = (job: Job, running: Job[]) => {
+    const real = readLoad();
+    if (!real || !fitsMemory(job, real)) return 0;
+    const at = now();
+    const starting = slotsOf(
+      running.filter((other) => other.admitted !== null && at - other.admitted < timing.loadLagMs),
+    );
+    const room = Math.max(0, Math.floor(real.cores - real.busyCores - starting));
+    // On a small machine the little that always runs would round down to nothing.
+    return !starting && real.busyCores <= real.cores * IDLE_CPU ? Math.max(room, floor(job)) : room;
+  };
+  /** Slots `job` may still take: those never reserved, and those the machine can lend. */
+  const freeWorkersFor = (job: Job, running: Job[], total: number) => {
+    const ceiling = ceilingFor(job, running, total);
+    const free = ceiling - slotsOf(running);
+    const unreserved = ceiling - running.reduce((sum, other) => sum + grantOf(other), 0);
+    return free === unreserved
+      ? free
+      : Math.max(unreserved, Math.min(free, lendable(job, running)));
+  };
   // Held back by capacity alone: no running job has a resource it needs.
   const waitsForCapacity = (job: Job, running: Job[]) =>
     !running.some((other) => blockersOn(job, other, hasClaim(job, running)).length > 0);
@@ -501,17 +542,10 @@ export function createHostTestScheduler(
           a.sequence - b.sequence,
       );
       const budget = limits();
-      const usedWorkers = slotsOf(running);
       const roomFor = fairRoom(all, running, pending, budget.workers);
       const freeMemory = budget.memory - running.reduce((sum, job) => sum + job.memory, 0);
-      const sensitiveRunning = running.some((job) => !job.tolerant && !cohortClaim(job));
-      // Slots a job may still take: the budget for a sensitive job, or for a
-      // tolerant one while a sensitive job runs; otherwise the tolerant ceiling.
-      const freeWorkersFor = (job: Job) =>
-        (job.tolerant && !sensitiveRunning
-          ? budget.workers * TOLERANT_OVERSUBSCRIPTION
-          : budget.workers) - usedWorkers;
-      const starved = (job: Job) => freeWorkersFor(job) < floor(job) || freeMemory < job.memory;
+      const freeFor = (job: Job) => freeWorkersFor(job, running, budget.workers);
+      const starved = (job: Job) => freeFor(job) < floor(job) || freeMemory < job.memory;
       const allowsOverlap = (job: Job) =>
         aggregateJob(job) &&
         (hasClaim(job, running) ||
@@ -520,7 +554,7 @@ export function createHostTestScheduler(
         starved(candidate) ||
         running.some((job) => blockersOn(candidate, job, allowOverlap).length > 0)
           ? 0
-          : Math.min(candidate.workers, freeWorkersFor(candidate), roomFor(candidate));
+          : Math.min(candidate.workers, freeFor(candidate), roomFor(candidate));
       // Later jobs backfill around blocked ones. Overtaking only counts against
       // a blocked job when it competes: for capacity the blocked job is short
       // of, or for one of its exclusive resources. A job waiting on a lock that
@@ -584,7 +618,7 @@ export function createHostTestScheduler(
     const mib = 1048576;
     let total = os.totalmem() / mib;
     let free = os.freemem() / mib;
-    if (process.platform === "linux") {
+    if (platform === "linux") {
       const kib = Number(/^MemAvailable:\s+(\d+) kB/m.exec(readText("/proc/meminfo") ?? "")?.[1]);
       if (Number.isFinite(kib)) free = kib / 1024;
       const limit = Number(readText("/sys/fs/cgroup/memory.max"));
@@ -596,7 +630,7 @@ export function createHostTestScheduler(
         total = limit / mib;
         free = Math.min(free, (limit - Math.max(0, used - cache)) / mib);
       }
-    } else if (process.platform === "darwin") {
+    } else if (platform === "darwin") {
       // freemem() leaves out memory macOS gives back at once when asked.
       const result = spawnSync("vm_stat", [], { encoding: "utf8", timeout: 1000 });
       const text = result.status === 0 ? result.stdout : "";
@@ -678,9 +712,15 @@ export function createHostTestScheduler(
     const real = readLoad();
     if (!real) return;
     const started = running.filter((job) => job.selfStarted !== null);
+    if (started.length >= Math.max(1, Math.floor(real.cores / 4))) return;
+    // Kept apart from the jobs: a start counts also after its command ended,
+    // because the load measured may still be the one from before it.
+    const last = db.query<{ at: number }, []>("SELECT at FROM lastSelfStart WHERE id=1").get()?.at;
     if (
-      started.length >= Math.max(1, Math.floor(real.cores / 4)) ||
-      started.some((job) => at - job.selfStarted! < timing.selfStartSpacingMs)
+      [last ?? null, ...started.map((job) => job.selfStarted)].some(
+        // A time ahead of the clock was written before the clock was set back.
+        (start) => start !== null && start <= at && at - start < timing.selfStartSpacingMs,
+      )
     )
       return;
     const shareless = (job: Job) =>
@@ -696,6 +736,7 @@ export function createHostTestScheduler(
     db.query(
       "UPDATE jobs SET state='running', admitted=?, workers=?, selfStarted=? WHERE id=?",
     ).run(at, floor(next), at, next.id);
+    db.query("INSERT OR REPLACE INTO lastSelfStart VALUES (1, ?)").run(at);
     serve(next.owner);
   };
   /**
@@ -766,10 +807,10 @@ export function createHostTestScheduler(
   const readTreeCpu = options.readTreeCpu ?? readProcessTreeCpu;
   /**
    * Lowers the slots of long-running commands to what they really use, and
-   * raises them again, up to the original grant, when they use more. Whoever
-   * waits in the queue does the measuring, once a minute for the whole host;
-   * nobody measures while nobody waits. Memory is not returned: a process
-   * keeps what it has allocated.
+   * raises them again when they use more: up to the original grant, and only
+   * into slots nobody else holds. Whoever waits in the queue does the
+   * measuring, once a minute for the whole host; nobody measures while nobody
+   * waits. Memory is not returned: a process keeps what it has allocated.
    */
   const trimReservations = () => {
     const at = now();
@@ -789,6 +830,8 @@ export function createHostTestScheduler(
     } catch {
       return;
     }
+    let reserved = slotsOf(jobs().filter((job) => job.state !== "queued"));
+    const budget = limits().workers;
     for (const job of due) {
       const total = measured.get(job.child!);
       if (total === undefined) continue;
@@ -801,10 +844,12 @@ export function createHostTestScheduler(
               Math.max(0, total - job.cpuMs) / elapsed,
             ].slice(-TRIM_WINDOWS);
       const granted = job.granted ?? job.workers;
-      const workers =
+      const wanted =
         windows.length >= 2 && at - job.admitted! >= timing.trimAfterMs
           ? Math.min(granted, Math.max(1, Math.ceil(Math.max(...windows) * TRIM_MARGIN)))
           : job.workers;
+      const workers = Math.min(wanted, job.workers + Math.max(0, budget - reserved));
+      reserved += workers - job.workers;
       db.query(
         "UPDATE jobs SET workers=?, granted=?, cpuAt=?, cpuMs=?, cpuWindows=? WHERE id=?",
       ).run(workers, granted, at, Math.round(total), JSON.stringify(windows), job.id);
@@ -959,20 +1004,24 @@ export function createHostTestScheduler(
         // A forced group admitted past another run's suite lock gets none.
         if (job.state === "running" && !heldByOtherSuite(job, running)) claimCohort(job, running);
         const budget = limits();
-        const usedWorkers = running.reduce((sum, candidate) => sum + candidate.workers, 0);
+        const ceiling = ceilingFor(job, running, budget.workers);
+        // Slots given back that the machine is too busy to lend still count as
+        // held by the commands that reserved them.
+        const withheld =
+          job.state === "queued" &&
+          ceiling - slotsOf(running) >= floor(job) &&
+          freeWorkersFor(job, running, budget.workers) < floor(job);
+        const reserving = withheld
+          ? running.map((candidate) => ({ ...candidate, workers: grantOf(candidate) }))
+          : running;
+        const usedWorkers = slotsOf(reserving);
         const usedMemory = running.reduce((sum, candidate) => sum + candidate.memory, 0);
         const continuing = hasClaim(job, running);
         const blockers = running.filter(
           (candidate) => blockersOn(job, candidate, continuing).length > 0,
         );
         const blocker = blockers[0];
-        const sensitiveRunning = running.some(
-          (candidate) => !candidate.tolerant && !cohortClaim(candidate),
-        );
-        const ceiling =
-          job.tolerant && !sensitiveRunning
-            ? budget.workers * TOLERANT_OVERSUBSCRIPTION
-            : budget.workers;
+        const sensitiveRunning = hasSensitive(running);
         const kind: HostTestQueueWait["kind"] = blocker
           ? "resource"
           : usedWorkers + floor(job) > ceiling
@@ -980,16 +1029,18 @@ export function createHostTestScheduler(
             : usedMemory + job.memory > budget.memory
               ? "memory"
               : "turn";
-        const holders = holdersOf(kind === "resource" ? blockers : running);
+        const holders = holdersOf(kind === "resource" ? blockers : reserving);
         const selfStartsAt = job.queued + timing.selfStartWaitMs;
         const reason = blocker
           ? `exclusive resource held by worktree ${blocker.owner.slice(0, 12)} (PID ${blocker.pid})`
           : usedWorkers + floor(job) > ceiling
-            ? job.tolerant && sensitiveRunning
-              ? "worker slots a running contention-sensitive job needs"
-              : job.tolerant
-                ? "the contention-tolerant oversubscription ceiling"
-                : "worker slots"
+            ? withheld
+              ? "worker slots; the machine is too busy to lend those running commands do not use"
+              : job.tolerant && sensitiveRunning
+                ? "worker slots a running contention-sensitive job needs"
+                : job.tolerant
+                  ? "the contention-tolerant oversubscription ceiling"
+                  : "worker slots"
             : usedMemory + job.memory > budget.memory
               ? "estimated memory budget"
               : "an earlier request's fair turn";
@@ -1116,6 +1167,8 @@ export function createHostTestScheduler(
         return true;
       });
     },
+    /** The machine's real load as the queue sees it; undefined while it is unknown. */
+    hostLoad: () => readLoad(),
     /** CPU milliseconds a running command and everything it started have used so far. */
     treeCpuMs(child: number): number | undefined {
       try {

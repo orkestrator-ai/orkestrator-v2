@@ -9,6 +9,7 @@ import {
   sha,
   testItem,
 } from "./merge-test-support.js";
+import { CAPACITY_RETRY_MS } from "../test-selection/capacity.js";
 import { REMOTE_REQUEST_MS } from "./authorization.js";
 import {
   MERGE_CHECK_HOLD_MS,
@@ -272,6 +273,31 @@ describe("a check that cannot go on", () => {
     harness.repo.outcomes.clear();
     harness.now += 24 * 60 * 60_000;
     expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
+  test("queues the test again at the time the stop names, and counts each stop once", async () => {
+    affected();
+    harness.monitored = sha("b");
+    harness.repo.outcomes.set("src/app.test.ts", "no-room");
+    await harness.decide(sha("b"));
+    for (const stop of [1, 2]) {
+      for (let count = 0; count < 20 && !harness.check!.hold; count += 1) {
+        await harness.service.pass("env-1");
+      }
+      expect(harness.check).toMatchObject({ status: "running", hold: { count: stop } });
+      expect(harness.timers.at(-1)?.delayMs).toBe(CAPACITY_RETRY_MS);
+      const { runs } = harness.check!.tests!;
+      // Looking at the stop before its time, as after a restart, is no further hold.
+      harness.now += CAPACITY_RETRY_MS - 1;
+      await harness.service.pass("env-1");
+      expect(harness.check).toMatchObject({ holds: stop, hold: { count: stop } });
+      expect(harness.check!.tests!.runs).toHaveLength(runs.length);
+      expect(harness.timers.at(-1)?.delayMs).toBe(1);
+      harness.now += 1;
+      await harness.service.pass("env-1");
+      expect(harness.check!.hold).toBeUndefined();
+      expect(harness.check!.tests!.runs).toHaveLength(runs.length + 1);
+    }
   });
 
   test("the wait between tries is bounded", async () => {

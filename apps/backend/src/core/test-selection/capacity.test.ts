@@ -152,7 +152,11 @@ describe("a test the machine had no room for", () => {
 });
 
 describe("a run whose worker is gone", () => {
-  const lose = (state: ChangeTestState, scan: ChangeTestScan) => {
+  const lose = (
+    state: ChangeTestState,
+    scan: ChangeTestScan,
+    left: Partial<ReviewValidationResult> = {},
+  ) => {
     const planned = planTestRun({
       state,
       scan,
@@ -163,6 +167,7 @@ describe("a run whose worker is gone", () => {
     markRunStarted(state, run, planned.itemsByCommand);
     run.status = "failed";
     run.error = LOST_WORKER;
+    run.results = run.results.map((result) => ({ ...result, ...left }));
     settleTestRun(state, run, new Map());
     requeueUnfinished(state);
   };
@@ -171,6 +176,39 @@ describe("a run whose worker is gone", () => {
     const { state } = checked();
     lose(state, scanOf({}, [FILE]));
     expect(entry(state, FILE)).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  // Only its heartbeat was late: it obeyed the cancel and wrote down the rest.
+  const cancelled = (limitation: string, extra: Partial<ReviewValidationResult> = {}) => ({
+    status: "incomplete" as const,
+    limitation,
+    ...extra,
+  });
+  const startedAt = new Date(NOW).toISOString();
+
+  test.each([
+    ["waiting for the machine", cancelled("Validation was cancelled while queued")],
+    ["not looked at yet", cancelled("Validation was cancelled before this command started")],
+    // Its runner was up, but every group still waited.
+    ["a waiting runner", cancelled("Validation was cancelled", { startedAt, durationMs: 0 })],
+  ])("costs no try when the worker was alive after all: %s", (_name, left) => {
+    const { state } = checked();
+    for (let count = 0; count < 2; count += 1) {
+      lose(state, scanOf({}, [FILE]), left);
+      expect(entry(state, FILE)).toMatchObject({ status: "pending", attempts: 0 });
+      expect(entry(state, FILE).machineRetried).toBeUndefined();
+    }
+  });
+
+  test("a command that was running when it was cancelled did use its try", () => {
+    const { state } = checked();
+    const left = cancelled("Validation was cancelled", { startedAt, durationMs: 4_000 });
+    lose(state, scanOf({}, [FILE]), left);
+    expect(entry(state, FILE)).toMatchObject({
+      status: "pending",
+      attempts: 1,
+      machineRetried: true,
+    });
   });
 
   test("does not go on for ever when every worker is lost", () => {

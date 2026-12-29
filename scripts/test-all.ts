@@ -1852,6 +1852,8 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
   let interrupted = false;
   const handleInterrupt = (signal: NodeJS.Signals) => {
     interrupted = true;
+    // Before the signal: afterwards nothing is left to measure.
+    admission?.measureBeforeStop();
     const trees = terminateActiveGroups("SIGTERM");
     dependencies.log(`\nReceived ${signal}; terminating ${trees} group process tree(s)…`);
     // Anything still alive after the grace period is not going to exit on its
@@ -2090,7 +2092,9 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
         return { ...first, cpu: undefined };
       };
       const result = await (
-        admission ? admission.run(group, executeLane) : executeLane(group)
+        admission
+          ? admission.run(group, executeLane, { shared: next !== undefined })
+          : executeLane(group)
       ).finally(() => running.delete(group.name));
       if (firstResult) firstResult.result = result;
       else firstResult = finishGroup({ group, result, elapsedMs: Date.now() - groupStartedAt });

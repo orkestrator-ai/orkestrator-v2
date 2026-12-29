@@ -874,6 +874,7 @@ exit 0
     f.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL = "1";
     f.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL = "1";
     f.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN = "1";
+    f.env.ORKESTRATOR_HOST_REACHABILITY_CHECK = "on";
     await writeFile(path.join(f.root, "bash"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await writeFakeBun(f.root);
     if (mode === "cleanup-fail")
@@ -902,6 +903,8 @@ exit 0
       expect(start.args).toContain("local,container");
       // Each shard profile takes its own port from the firewall range (#2129).
       expect(start.args[start.args.indexOf("--agent-tools-port") + 1]).toBe("auto");
+      // Unlike the browser and design suites, containers need the boot check.
+      expect(start.reachability).toBe("on");
       expect(alive(start.pid)).toBe(false);
     }
     // Each profile runs exactly its own shard's files, in its own scheduler.
@@ -916,6 +919,7 @@ exit 0
       expect(tests.containerApproval).toBe("0");
       expect(tests.claudeTerminal).toBe("0");
       expect(tests.grokLogin).toBe("0");
+      expect(tests.reachability).toBe("on");
     }
     expect(await Bun.file(path.join(f.root, "docker-calls")).exists()).toBe(false);
     expect(cleanupByProfile(events)).toEqual(

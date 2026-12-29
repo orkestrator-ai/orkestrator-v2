@@ -50,8 +50,16 @@ not. The failing files were not rerun alone.
   `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, whatever the caller's shell says.
   These suites start no container, so nothing else runs the check. Docker
   qualification and suites with their own configuration are unchanged.
-- **Reproduced:** no, the dialog itself was not reproduced for this fix. The
-  launcher tests in `apps/desktop/scripts/dev/isolated-browser.test.ts` failed
-  before it (an inherited `on` reached the profiles) and pass after it.
-- **Stress:** none. Neither suite had been rerun on such a host when this was
-  written. The pull request reports the pipeline's run of both.
+- **Reproduced:** no — the dialog opens only on a host whose firewall drops
+  Docker's traffic, and at a moment that varies between runs. The pipeline
+  steps that wrote this fix may not run either suite, so neither was started
+  without the fix to provoke it. The launcher tests in
+  `apps/desktop/scripts/dev/isolated-browser.test.ts` failed before the fix (an
+  inherited `on` reached the profiles) and pass after it. That proves the
+  setting reaches the profiles, not that the dialog stays closed on such a host,
+  so it is weaker evidence than a reproduction.
+- **Stress:** none, and no result on an affected host was available when this
+  was committed. The commands to confirm the fix there are the two that failed,
+  `mise run test:agent:browser:isolated` and
+  `mise run test:agent:design:isolated`. Add their passed, failed and skipped
+  counts here once they have run on such a host.

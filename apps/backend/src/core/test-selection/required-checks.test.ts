@@ -931,6 +931,12 @@ describe("problems of the machine", () => {
     exitCode: 127,
     limitation: "The tool `pytest` is missing on this machine.",
   } as const;
+  const NO_DOCKER = {
+    status: "failed",
+    exitCode: 1,
+    limitation:
+      "Docker cannot be used on this machine: its service is not running or cannot be reached.",
+  } as const;
   const start = (outcome: Parameters<typeof runAll>[2]) => {
     const scan = scanOf();
     const { state } = checkTestList({ state: required(commandsOf("pytest")), scan });
@@ -940,6 +946,7 @@ describe("problems of the machine", () => {
 
   test.each([
     ["a missing tool", MISSING],
+    ["Docker that cannot be used", NO_DOCKER],
     ["a lost worker", { status: "running", exitCode: null, limitation: null }],
     [
       "no exit code",
@@ -967,12 +974,36 @@ describe("problems of the machine", () => {
     },
   );
 
-  test("a second try that works leaves no trace of the problem", () => {
-    const { scan, state } = start((command) => (command === "pytest" ? MISSING : {}));
+  test.each([
+    ["a tool", MISSING],
+    ["Docker", NO_DOCKER],
+  ])("a second try that finds %s leaves no trace of the problem", (_, problem) => {
+    const { scan, state } = start((command) => (command === "pytest" ? problem : {}));
     requeueUnfinished(state);
     runAll(state, scan, () => ({ testsRun: 3 }));
+    recordTestGaps(state, true);
     expect(openChangeTests(state)).toEqual([]);
+    expect(entry(state, "pytest").status).toBe("passed");
     expect(entry(state, "pytest").machineProblem).toBeUndefined();
+    expect(entry(state, "pytest").gap).toBeUndefined();
+  });
+
+  test("a test that failed beside it goes to Fix, and Docker is only named", () => {
+    const scan = scanOf();
+    const { state } = checkTestList({ state: required(commandsOf("npm test")), scan });
+    runAll(
+      state,
+      scan,
+      (command) => (command === "npm test" ? NO_DOCKER : {}),
+      (command) => (command === "npm test" ? report({ "src/a.test.ts": "failed" }) : undefined),
+    );
+    recordTestGaps(state);
+    const suite = entry(state, "npm test");
+    expect(suite.status).toBe("failed");
+    expect(suite.machineProblem).toBeUndefined();
+    expect(suite.gap).toBeUndefined();
+    expect(suite.detail).toContain("src/a.test.ts case");
+    expect(suite.detail).toContain(NO_DOCKER.limitation);
   });
 
   test("a time limit is the test's own problem", () => {

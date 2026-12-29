@@ -155,13 +155,31 @@ over: as a test, a check, the full suite or the command for test files, and also
 when the list has only one entry for many refused commands.
 
 **A problem on this machine** is told apart from a failing product: a missing
-tool (`missing-tool.ts`), a runner that was killed, a run that
-was cut off. A tool missing halfway through a command counts too, whatever tests
-passed before it. The entry is tried once more. If the problem remains it is a
-gap that names the tool or the problem, and no Fix is asked for. A time limit, a
-command that printed nothing and a wrong path go to Fix once. A machine that is
-only busy is no such problem: see
-[When the machine is full](#when-the-machine-is-full).
+tool (`missing-tool.ts`), Docker that cannot be used (`docker-unavailable.ts`),
+a runner that was killed, a run that was cut off. A tool or Docker missing
+halfway through a command counts too, whatever tests passed before it. The entry
+is tried once more. If the problem remains it is a gap that names the tool or
+the problem, and no Fix is asked for. A time limit, a command that printed
+nothing and a wrong path go to Fix once. A machine that is only busy is no such
+problem: see [When the machine is full](#when-the-machine-is-full).
+
+**Docker that cannot be used** is read from what the Docker CLI, Compose and
+Buildx print when they cannot connect. The reason is one of three: no permission,
+a socket that does not exist, or a service that is not running or cannot be
+reached. Docker before version 29 words a missing socket as the last one. Because
+a test may print the same message and fail for another reason, all of this has to
+hold, or the failure goes to Fix as any other:
+
+- The message ended the program that printed it: only the failure line of a task
+  runner such as mise, make or npm follows it, or nothing does. After that line
+  the callers may still print their clean-up.
+- Nothing in the whole output says that a test or a check failed, and neither do
+  the per-test results.
+- Nothing shows that Docker answered. An image that does not build or a missing
+  container is the command's own failure.
+
+The step only reports the problem. It never changes Docker or its permissions. A
+client library's own error, such as docker-py's, is not recognised.
 
 ## Test gaps
 
@@ -174,7 +192,7 @@ never as passed.
 | --- | --- |
 | The file skipped every test in it | Nothing |
 | A command of the ticket that cannot run as written, or that an outside issue names and is not plainly a test | Nothing |
-| A missing tool, a killed runner, a run that was cut off | One more try |
+| A missing tool, Docker that cannot be used, a killed runner, a run that was cut off | One more try |
 | A failure whose cause is unclear, a command that ran no tests, an entry without a result | One Fix |
 | A list that cannot run or names no test for a change to code | One correction |
 

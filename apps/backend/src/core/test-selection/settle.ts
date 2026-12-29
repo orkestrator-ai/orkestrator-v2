@@ -34,11 +34,7 @@ import {
   widerResult,
 } from "./capacity.js";
 import { CHANGE_TEST_RULES_FILE } from "./config.js";
-import {
-  MISSED_GROUPS_LIMITATION,
-  MISSING_TOOL_LIMITATION,
-  NO_TESTS_LIMITATION,
-} from "./missing-tool.js";
+import { lackingOnMachine, MISSED_GROUPS_LIMITATION, NO_TESTS_LIMITATION } from "./missing-tool.js";
 
 /** Runs a test that gives no result may have at one commit. */
 export const MAX_TEST_RUN_ATTEMPTS = 3;
@@ -190,9 +186,9 @@ const showsFailure = (report: ReviewValidationTestReport | undefined): boolean =
   (report?.tests ?? []).some((test) => test.status === "failed");
 
 /**
- * What on the machine kept a command from giving a result: a missing tool, a
- * lost worker, a run that was cut off. Undefined for everything a repair of
- * the code or a person's stop explains.
+ * What on the machine kept a command from giving a result: a missing tool,
+ * Docker that cannot be used, a lost worker, a run that was cut off. Undefined
+ * for everything a repair of the code or a person's stop explains.
  */
 function machineProblemOf(
   result: ReviewValidationResult,
@@ -202,8 +198,8 @@ function machineProblemOf(
   const limitation = result.limitation?.trim() ?? "";
   if (result.status === "failed") {
     // Only a failure explains the exit status. Tests that passed before a later
-    // part missed its tool leave that part without a result.
-    return showsFailure(report) ? undefined : MISSING_TOOL_LIMITATION.exec(limitation)?.[0];
+    // part missed its tool or Docker leave that part without a result.
+    return showsFailure(report) ? undefined : lackingOnMachine(limitation);
   }
   if (result.status === "passed" || result.status === "skipped") return undefined;
   if (run.status === "cancelled" || /HEAD changed/.test(run.error ?? "")) return undefined;
@@ -352,11 +348,11 @@ function settleCommand(
   const verdicts = failedVerdicts(report);
   if (!files) {
     const judgement = judged(verdicts);
-    // Beside a failure the missing tool still kept a part of the command from running.
+    // Beside a failure what the machine lacks still kept a part of the command from running.
     const missing = missedGroups(result)
       ? `${limitation}.`
       : strict
-        ? MISSING_TOOL_LIMITATION.exec(limitation ?? "")?.[0]
+        ? lackingOnMachine(limitation)
         : undefined;
     for (const item of items) {
       if (result.status === "passed") {
@@ -796,8 +792,7 @@ export function settleTestRun(
     if (!suite) continue;
     // Its files cannot stand for a part of it that never ran.
     const cutShort =
-      missedGroups(result) ||
-      (strict && MISSING_TOOL_LIMITATION.test(result.limitation?.trim() ?? ""));
+      missedGroups(result) || (strict && lackingOnMachine(result.limitation) !== undefined);
     if (suite.status === "failed" && !cutShort) {
       splitSuiteFailure(state, suite, result, run, report);
     }

@@ -31,11 +31,11 @@ export interface CompactionNotesSource {
   onChange(listener: (projectId: string) => void): () => void;
 }
 
-/** The notes as the backend stores them. Undefined for a storage double without them. */
+/** The notes as the backend stores them. Undefined for a test double without them. */
 export function storedCompactionNotes(
-  storage: Pick<StorageService, "kanban" | "addResourceChangeListener">,
+  storage: Pick<StorageService, "kanban" | "addResourceChangeListener"> | undefined,
 ): CompactionNotesSource | undefined {
-  if (!storage.kanban?.getProjectNotes || !storage.addResourceChangeListener) {
+  if (!storage?.kanban?.getProjectNotes || !storage.addResourceChangeListener) {
     return undefined;
   }
   return {

@@ -90,6 +90,8 @@ interface Engine {
   /** Every request the model got: a summary, or how often it held the notes. */
   calls: Array<"summary" | number>;
   prompt(text: string): Promise<void>;
+  /** The compactions Pi stored in the session. */
+  compactions(): number;
   /** The provider refuses the next request because the context is full. */
   refuseNext(): void;
   given(): Promise<CompactionNotesGiven | undefined>;
@@ -163,6 +165,9 @@ async function withEngine(
     await body({
       state: current,
       calls,
+      compactions: () =>
+        current.session!.sessionManager.getBranch().filter((entry) => entry.type === "compaction")
+          .length,
       refuseNext: () => {
         refuse = true;
       },
@@ -256,7 +261,10 @@ describe("project notes after a Pi compaction", () => {
       await hold(engine.state);
       engine.refuseNext();
       await engine.prompt("second question");
-      expect(engine.calls).toEqual([0, 0, "summary", 1]);
+      // One compaction of two summary requests: Pi drops the refused attempt and
+      // cuts inside its turn, so it summarizes the history and that question apart.
+      expect(engine.calls).toEqual([0, 0, "summary", "summary", 1]);
+      expect(engine.compactions()).toBe(1);
       expect(await engine.given()).toEqual({
         revision: 3,
         contextGeneration: (await engine.generation())!,

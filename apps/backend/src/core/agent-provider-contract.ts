@@ -1,4 +1,3 @@
-import type { CompactionNotes, CompactionNotesGiven } from "@orkestrator/protocol/compaction-notes";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type {
   NativeAgentToolOutputRead,
@@ -49,6 +48,7 @@ import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/s
 import type { NativeAgentBridgeCommandInvocation } from "@orkestrator/protocol/agent-command-catalogue";
 import type { NativeAgentCommandRefreshOutcome } from "@orkestrator/protocol/native-agent";
 import type { WorkflowResultTurnSlot } from "@orkestrator/protocol/workflow-results";
+import type { ProviderCompactionNotes } from "./agent-provider-compaction-notes.js";
 import type { PromptAttachment } from "./prompt-attachments.js";
 
 export type ProviderStatus = "running" | "blocked" | "idle" | "error" | "missing";
@@ -935,7 +935,7 @@ export type ProviderTranscriptDetail =
 export type ProviderSessionStateSnapshot = Omit<ProviderInteractiveSnapshot, "messages">;
 
 /** Provider operations shared by workflows and interactive native-agent tabs. */
-export interface AgentSessionProvider {
+export interface AgentSessionProvider extends ProviderCompactionNotes {
   readonly agent: ProviderAgent;
   /** Whether the switcher already classified this request and returned "wait". */
   hasPendingLimitStop?(requestId: string): boolean;
@@ -1063,15 +1063,6 @@ export interface AgentSessionProvider {
    * `undefined`, or no such method: the provider gives no such signal.
    */
   contextGeneration?(sessionId: string): Promise<string | undefined>;
-  /**
-   * Hold the project notes this session is given after its next compaction,
-   * replacing what it held; `null` holds nothing. Changes nothing the agent
-   * sees and never starts or touches a turn. A provider with no way to add
-   * them during a turn omits it, or resolves without effect (an older bridge).
-   */
-  holdCompactionNotes?(sessionId: string, notes: CompactionNotes | null): Promise<void>;
-  /** The notes added after the session's latest compaction; undefined: none, or unknown. */
-  compactionNotesGiven?(sessionId: string): Promise<CompactionNotesGiven | undefined>;
   /**
    * Read authoritative activity for several sessions from one provider
    * snapshot. Providers whose upstream API is session-scoped may omit this and

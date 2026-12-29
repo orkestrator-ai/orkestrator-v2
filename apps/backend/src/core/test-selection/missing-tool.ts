@@ -1,3 +1,5 @@
+import { DOCKER_UNAVAILABLE_LIMITATION } from "./docker-unavailable.js";
+
 /**
  * Tells a command that failed because this machine lacks a tool from one the
  * change broke. `missingToolLimitation` is embedded in the detached worker via
@@ -7,6 +9,15 @@
 /** How the worker words it, for readers that tell a machine problem from a failure. */
 export const MISSING_TOOL_LIMITATION =
   /^(?:The tool `[^`]+`|A tool this command needs) is missing on this machine\./;
+
+/**
+ * What this machine lacks for a command that ran, in the worker's words: a tool
+ * that is not installed, or Docker that cannot be used.
+ */
+export function lackingOnMachine(limitation: string | null | undefined): string | undefined {
+  const text = limitation?.trim() ?? "";
+  return (MISSING_TOOL_LIMITATION.exec(text) ?? DOCKER_UNAVAILABLE_LIMITATION.exec(text))?.[0];
+}
 
 /** What the worker records when output says no test ran and gives no count. */
 export const NO_TESTS_LIMITATION = "Its output says that no tests ran";

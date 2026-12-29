@@ -44,6 +44,7 @@ import {
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
 import {
+  createDockerUnavailableScanner,
   MAX_CAPACITY_WAIT_MS,
   MISSED_GROUPS_LIMITATION,
   missingToolLimitation,
@@ -208,6 +209,7 @@ const parseSchedulingPolicy = (${TEST_SCHEDULING_POLICY_SOURCE});
 const createTestCountScanner = (${createValidationTestCountScanner.toString()});
 const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
 const missingToolLimitation = (${missingToolLimitation.toString()});
+const createDockerUnavailableScanner = (${createDockerUnavailableScanner.toString()});
 const NO_TESTS_LIMITATION = ${JSON.stringify(NO_TESTS_LIMITATION)};
 const collectorSource = ${JSON.stringify(REVIEW_VALIDATION_TEST_COLLECTOR)};
 const snapshotSource = ${JSON.stringify(REVIEW_VALIDATION_REPORT_SNAPSHOT)};
@@ -613,6 +615,7 @@ async function execute(cmd, index, readyAt) {
   const started = performance.now();
   let testCounts;
   try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
+  let dockerOutput = createDockerUnavailableScanner();
   // The end of the output, where a shell says which program it could not find.
   let outputTail = Buffer.alloc(0);
   // Each command gets its own folder for JUnit reports (ORKESTRATOR_TEST_REPORT_DIR).
@@ -780,6 +783,7 @@ async function execute(cmd, index, readyAt) {
       if (failure) return;
       // Counting is evidence only; it must never stop the command.
       try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
+      try { dockerOutput?.push(i, chunk); } catch { dockerOutput = undefined; }
       outputTail = Buffer.concat([outputTail, chunk.subarray(-8192)]).subarray(-8192);
       if (chunk.length > 0) {
         silencePending = false;
@@ -861,10 +865,13 @@ async function execute(cmd, index, readyAt) {
       // adds no "line N", so its message would not read as a shell's.
       const shellTail = outputTail.toString("utf8").replace(/^review-validation: (?=[^\s:]+: command not found)/gm, "bash: ");
       const missingTool = unavailable ? null : missingToolLimitation(code, cmd.command, shellTail);
+      // Whether Docker kept it from running. A group that failed is a result of its own.
+      let noDocker = null;
+      try { if (!unavailable && !missedGroups && !missingTool && code !== 0) noDocker = dockerOutput?.finish() ?? null; } catch {}
       // Other commands may have no tests to run, so only the record says so,
       // and an empty package of a longer run says nothing about the rest.
       const saidNoTests = !unavailable && !ranNoTests && counted?.testsRun === undefined && counted?.emptyRun ? NO_TESTS_LIMITATION : null;
-      result.limitation = [unavailable, missedGroups, missingTool, ranNoTests, saidNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
+      result.limitation = [unavailable, missedGroups, missingTool, noDocker, ranNoTests, saidNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
       result.durationMs = cooperative && projection ? projection.executionMs : Math.round(wallMs);
       const shellCpuMs = childCpuMs(cpuPath);
       const cpuMs = failure ? cutOff?.ms : shellCpuMs;

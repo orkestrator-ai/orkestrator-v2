@@ -541,10 +541,13 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   runtime id, `transcript_media_pin` serves only images staged in that
   coordinator's attachment directory (that conversation's, when the id names
   one; symlinks are resolved first), read through `read_file_base64`. It
-  stores no pin: each staged file is written once under a fresh random name
-  and never rewritten, so it already is the saved copy. The answer is
-  `pinned`, resized for a tile, and cached like any pin, so a sent image's
-  tile costs one small read and a remount none. Any other coordinator path,
+  stores no pin: each staged file is written once, under a fresh random name or
+  one made from its content, and never rewritten, so it already is the saved
+  copy. The answer is `pinned`, resized for a tile, and cached like any pin, so
+  a sent image's tile costs one small read and a remount none. A picture the
+  coordinator itself shows is such a file: `show_images` copies it there first
+  ([Showing pictures](coordinator.md#showing-pictures)), so it stays when its
+  source changes or its environment is deleted. Any other coordinator path,
   and any container reference, is refused.
   A failed thumbnail pin falls back to a direct read only for a detached bug
   report, a backend without the pin command, or a coordinator conversation

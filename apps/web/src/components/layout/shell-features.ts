@@ -22,6 +22,7 @@
  */
 export { BugReportSheetHost } from "@/components/bug-report/BugReportSheet";
 export { CommandHandoverDialog } from "@/components/federation/CommandHandoverDialog";
+export { FileTransfersDialog } from "@/components/federation/FileTransfersDialog";
 export { ProjectCopyDialog } from "@/components/federation/ProjectCopyDialog";
 export { AddProjectDialog } from "@/components/projects/AddProjectDialog";
 export { FilesPanel } from "@/components/files-panel/FilesPanel";

@@ -39,6 +39,7 @@ import {
   MAX_COORDINATOR_WORKFLOW_ASSOCIATIONS,
   selectCoordinatorWorkflowsToClear,
 } from "../coordinator/index.js";
+import { assertUnlinkedBelow } from "../path-safety.js";
 import { assertValidPromptImages, mimeTypeForImageData } from "../prompt-attachments.js";
 import type { StorageContext } from "./context.js";
 import {
@@ -1804,7 +1805,10 @@ export class CoordinatorsRepository {
       throw new Error("Coordinator conversation is unavailable");
     }
     const directory = this.coordinatorAttachmentDirectory(coordinatorId, conversationId);
+    // A link here would send every write of this conversation somewhere else.
+    await assertUnlinkedBelow(this.context.dataDir, directory);
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    await assertUnlinkedBelow(this.context.dataDir, directory);
     return directory;
   }
 
@@ -1818,16 +1822,20 @@ export class CoordinatorsRepository {
    * could have raced it: the file is dropped, along with the directory that
    * removal would have deleted (the conversation's once it has been pruned,
    * the coordinator's once it is gone), and the upload is refused.
+   *
+   * `reused` is for a file an earlier call wrote and confirmed: an earlier
+   * reply may show it, so a closed conversation keeps it until it is pruned.
    */
   async confirmCoordinatorAttachment(
     coordinatorId: string,
     conversationId: string,
     target: string,
+    { reused = false }: { reused?: boolean } = {},
   ): Promise<void> {
     const workspace = await this.getCoordinatorWorkspaceById(coordinatorId);
     const conversation = workspace?.conversations.find((item) => item.id === conversationId);
     if (conversation && !conversation.closedAt) return;
-    await fs.rm(target, { force: true });
+    if (!reused) await fs.rm(target, { force: true });
     if (!workspace) {
       await fs.rm(path.join(coordinatorAttachmentsRoot(this.context.dataDir), coordinatorId), {
         recursive: true,

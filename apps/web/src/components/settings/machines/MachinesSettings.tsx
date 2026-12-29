@@ -26,6 +26,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import {
   AppWindow,
+  ArrowRightLeft,
   Download,
   GripVertical,
   Loader2,
@@ -51,6 +52,7 @@ import {
   takeMachineUpdatesRequest,
 } from "@/lib/settings-navigation";
 import { cn } from "@/lib/utils";
+import { useFileTransfersStore } from "@/stores/fileTransfersStore";
 
 import { describeHostUpdateJob } from "../HostUpdatesPanel";
 import { AddMachineDialog } from "./AddMachineDialog";
@@ -268,10 +270,21 @@ export function MachinesSettings() {
         title="Machines"
         description="Every machine runs its own backend and keeps its own work. The machine you are connected to reaches the others, so they show in one place."
         actions={
-          <Button type="button" onClick={() => setAdding(true)} className="w-fit gap-2">
-            <Plus className="h-4 w-4" />
-            Add machine
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => useFileTransfersStore.getState().setOpen(true)}
+              className="w-fit gap-2"
+            >
+              <ArrowRightLeft className="h-4 w-4" />
+              File transfers
+            </Button>
+            <Button type="button" onClick={() => setAdding(true)} className="w-fit gap-2">
+              <Plus className="h-4 w-4" />
+              Add machine
+            </Button>
+          </div>
         }
       >
         {leaf && status ? (

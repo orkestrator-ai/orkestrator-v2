@@ -822,6 +822,26 @@ describe("repository-declared on-demand suites", () => {
     expect(partly).toMatchObject({ status: "passed", limitation: null });
   }, 20000);
 
+  test("says that Docker cannot be used, but not beside a test that failed", async () => {
+    // Printed as Docker prints it: no test here needs Docker.
+    const docker =
+      "echo 'ERROR: permission denied while trying to connect to the docker API at unix:///var/run/docker.sock' >&2";
+    const { root, run: validation } = await onDemandFixture([
+      command("refused", `echo building; sleep 0.2; ${docker}; exit 1`),
+      command("beside", `echo '(fail) lists images'; sleep 0.2; ${docker}; exit 1`),
+      command("caught", `${docker}; true`),
+    ]);
+    const [refused, beside, caught] = (await run(root, validation, "origin/main")).results;
+    expect(refused).toMatchObject({
+      status: "failed",
+      exitCode: 1,
+      limitation:
+        "Docker cannot be used on this machine: this user has no permission to connect to it.",
+    });
+    expect(beside).toMatchObject({ status: "failed", exitCode: 1, limitation: null });
+    expect(caught).toMatchObject({ status: "passed", limitation: null });
+  }, 20000);
+
   test("names a missing tool in the words of macOS's bash 3.2, on any host", async () => {
     // Printed rather than provoked: newer versions of bash say "line 1:" too.
     const { root, run: validation } = await onDemandFixture([

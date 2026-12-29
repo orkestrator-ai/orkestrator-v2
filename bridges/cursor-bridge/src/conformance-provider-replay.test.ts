@@ -19,6 +19,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKAgent, ToolApprovalHandler, ToolApprovalDecision } from "@cursor/sdk";
+import { compactionNotes } from "@orkestrator/protocol/compaction-notes";
 import { parseProviderReplayFixture } from "../../../tests/conformance/provider-replay/fixture.js";
 import {
   readProviderReplayFixture,
@@ -316,3 +317,23 @@ for (const rejection of [undefined, "The provider disconnected"]) {
     );
   });
 }
+
+test("a Cursor recording holds the user's steer and none of the project notes", async () => {
+  await replayRecorder!.flush();
+  const previous = new Set(await readdir(recordings));
+  const fixture = readProviderReplayFixture(adapter.fixtureDir, "basic-turn.jsonl");
+  const { text } = compactionNotes({ content: "Run the linter.", revision: 3 })!;
+  const appended = [text, "Also this"].map((message) => ({
+    kind: "frame" as const,
+    frame: { type: "user-message-appended", userMessage: { text: message } },
+    line: 0,
+  }));
+  fixture.steps.splice(-1, 0, ...appended);
+  await replayProviderFixture(adapter, fixture);
+  await replayRecorder!.flush();
+  const fresh = (await readdir(recordings)).filter((name) => !previous.has(name));
+  expect(fresh).toHaveLength(1);
+  const written = await readFile(join(recordings, fresh[0]!), "utf8");
+  expect(written).toContain("Also this");
+  expect(written).not.toContain("Run the linter.");
+});

@@ -302,7 +302,11 @@ import {
 } from "./native-agent/service.js";
 import { openCode2EnvironmentServer } from "./opencode2/container-server-lifecycle.js";
 import { openCode2WorkerMailbox } from "./opencode2/index.js";
-import { nativeRegistryPending, openCodeWorkflowDependencies } from "./native-agent/index.js";
+import {
+  nativeRegistryPending,
+  openCodeWorkflowDependencies,
+  storedCompactionNotes,
+} from "./native-agent/index.js";
 import { detachWorkflowBridges } from "./native-agent/provider.js";
 import {
   authenticatePipelineWorkerMailCapability,
@@ -1439,6 +1443,7 @@ export class OrkestratorBackend {
       planUsage: this.runtime.accounts.planUsage,
       claudeDefaultModel,
       openCodeWorkflow,
+      compactionNotes: storedCompactionNotes(storage),
     };
     this.nativeAgents = new NativeAgentService(
       storage,
@@ -2289,8 +2294,6 @@ export class OrkestratorBackend {
             return commit ? [commit] : [];
           }),
         ),
-      projectNotes: async (projectId) =>
-        (await storage.kanban.getProjectNotes(projectId)).content || undefined,
       artifactDispatch,
       // The run view's activation transcripts (item 211).
       captureTranscript: createGraphRunTranscriptCapture({ storage }),
@@ -3827,6 +3830,8 @@ export class OrkestratorBackend {
       mediaServer: () => this.transcriptArtifacts.runtime().contentServer,
       mediaRelay: (key) => this.nodePortal.mediaRelays.resolve(key),
       relayTarget: (nodeId) => this.nodePortal.relayTarget(nodeId),
+      serveTransfer: (request, response, url) =>
+        this.nodeCoordination.transfers.serve(request, response, url),
       relayWorkspaceOpen: (workspaceId, nodeId) =>
         this.nodePortal.workspaceOpenFor(workspaceId, nodeId),
     };
@@ -3989,7 +3994,12 @@ export class OrkestratorBackend {
       await this.context.fleetUpdate?.stop();
       await stopReconciler(this.context.storage);
     });
-    const nodesStopped = beginShutdownStep(() => this.nodes.stop()).catch(() => undefined);
+    // What arrived so far is recorded before the links go.
+    const transfersStopped = beginShutdownStep(() => this.nodeCoordination.transfers.dispose());
+    const nodesStopped = beginShutdownStep(async () => {
+      await transfersStopped.catch(() => undefined);
+      await this.nodes.stop();
+    }).catch(() => undefined);
     stopStepNow("activity-lease-sweep", () => {
       if (this.activityLeaseSweep) clearInterval(this.activityLeaseSweep);
       this.activityLeaseSweep = null;

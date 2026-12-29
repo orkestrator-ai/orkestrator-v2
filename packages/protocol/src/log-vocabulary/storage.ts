@@ -86,6 +86,8 @@ export const STORAGE_LOG_AREAS = defineLogAreas({
         "Deleted content could not be scrubbed from the WAL yet because the truncating checkpoint failed or a reader held an older snapshot; it is retried without waiting until it succeeds.",
       "project-notes.coordinator-save":
         "A project coordinator saved the project's notes in a turn the user started; `saved` is false when the revision it had read was stale (`revision`, `chars`).",
+      "project-notes.read-failed":
+        "The project's notes could not be read for a prompt, or to keep them ready for a compaction (`projectId` or `environmentId`). The prompt went out without them, and what the session holds for a compaction stayed as it was; the next read that works gives the current ones. Error class only.",
       "work-history.record-failed":
         "The summary of a finished or deleted build or Multi Review could not be stored (`kind`, `workId`). The save or deletion went on; the hourly sweep tries again while its record still exists.",
       "kept-test-output.read-failed":

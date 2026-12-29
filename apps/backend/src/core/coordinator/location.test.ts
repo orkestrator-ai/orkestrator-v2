@@ -75,6 +75,13 @@ describe("orkestratorHomeRules", () => {
   // 2026-12-23: 3,546 characters for the main and 682 for a side before the
   // access summaries, 5,086 and 1,218 with them. What does not fit belongs in
   // get_agent_access. 2026-12-27: 5,855 for the main with the standing-work rule (769).
+  test("both are told they can show pictures and how", () => {
+    for (const rules of [main, side]) {
+      expect(rules).toContain("show_images, which puts pictures in your reply");
+      expect(rules).toContain("never say you cannot; look at one before describing it");
+    }
+  });
+
   test("what every turn is told stays within its agreed size", () => {
     expect(main.length).toBeLessThanOrEqual(5_870);
     expect(side.length).toBeLessThanOrEqual(1_230);

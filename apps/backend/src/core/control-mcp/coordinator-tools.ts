@@ -18,6 +18,7 @@ import { registerCoordinatorWorkerTools } from "./coordinator-worker-tools.js";
 import { registerCoordinatorWorkerTurnTools } from "./coordinator-worker-turns.js";
 import { registerCoordinatorGoalTools } from "./coordinator-goals.js";
 import { registerCoordinatorSuborkTool } from "./coordinator-suborks.js";
+import { registerShowImagesTool } from "./show-images.js";
 import { registerCoordinatorGraphTools } from "./graph-tools.js";
 import { registerWorkHistoryTool } from "./work-history.js";
 import { registerProjectNotesTools } from "./project-notes.js";
@@ -129,6 +130,7 @@ export function registerCoordinatorWorkflowTools(
   registerCoordinatorWorkerTurnTools(server, invoke, coordinatorScope);
   registerCoordinatorGoalTools(server, invoke, coordinatorScope);
   registerCoordinatorSuborkTool(server, invoke, coordinatorScope);
+  registerShowImagesTool(server, invoke, coordinatorScope);
   registerCoordinatorGraphTools(server, invoke, coordinatorScope);
   registerProjectNotesTools(server, invoke, coordinatorScope);
   registerWorkHistoryTool(server, {

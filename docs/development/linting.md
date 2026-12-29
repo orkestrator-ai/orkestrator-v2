@@ -400,7 +400,7 @@ new.
     from there. Fixtures and fakes live in `src/testing/`
     (`@orkestrator/protocol/testing/*`), and only tests may import them.
   - Backend domain folders under `apps/backend/src/core/` (`design/`,
-    `nodes/`, `change-tracking/`, `transcript-artifacts/`, `scheduled-jobs/`,
+    `nodes/`, `file-transfers/`, `change-tracking/`, `transcript-artifacts/`, `scheduled-jobs/`,
     `mcp-management/`, `public-api/`, `http-bridge/`, `web-annotations/`,
     `permission-rules/`, `self-improvement/`, `opencode2/`, `control-mcp/`,
     `plan-usage/`, `features/`, `previews/`, `worktrees/`, `git/`, `coordinator/`,

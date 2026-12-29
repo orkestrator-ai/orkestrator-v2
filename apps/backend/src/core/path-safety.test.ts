@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   assertBase64PayloadWithinLimit,
+  assertUnlinkedBelow,
   base64DecodedByteLength,
   crossesMount,
   holdsMount,
@@ -1504,5 +1505,33 @@ process.exit(result.exitCode);
     } finally {
       timers.mockRestore();
     }
+  });
+});
+
+describe("assertUnlinkedBelow", () => {
+  test("allows folders and missing ones, and refuses a link or file at any depth", async () => {
+    const root = await createWorktree();
+    const parent = path.join(root, "data");
+    const target = path.join(parent, "a/b");
+    await fs.mkdir(path.join(root, "outside/b"), { recursive: true });
+    await fs.mkdir(parent);
+    await assertUnlinkedBelow(parent, target);
+    await fs.mkdir(target, { recursive: true });
+    await assertUnlinkedBelow(parent, target);
+    await expect(assertUnlinkedBelow(parent, root)).rejects.toThrow("outside");
+
+    await fs.rmdir(target);
+    await fs.symlink(path.join(root, "outside/b"), target);
+    await expect(assertUnlinkedBelow(parent, target)).rejects.toThrow("replaced by a link");
+    await fs.rm(path.join(parent, "a"), { recursive: true });
+    await fs.symlink(path.join(root, "outside"), path.join(parent, "a"));
+    await expect(assertUnlinkedBelow(parent, target)).rejects.toThrow("replaced by a link");
+    await fs.rm(path.join(parent, "a"));
+    await fs.writeFile(path.join(parent, "a"), "");
+    await expect(assertUnlinkedBelow(parent, target)).rejects.toThrow("replaced by a link");
+
+    // A link above the trusted folder is the caller's to judge.
+    await fs.symlink(root, path.join(root, "alias"));
+    await assertUnlinkedBelow(path.join(root, "alias/outside"), path.join(root, "alias/outside/b"));
   });
 });

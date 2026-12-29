@@ -34,6 +34,7 @@ import {
   setTurnActivity,
 } from "../session-manager-prompt-turn-lifecycle.js";
 import type { TurnState } from "../session-manager-prompt-turn.js";
+import { noteCompactionBoundary } from "../compaction-notes.js";
 import { markTranscriptChanged } from "../transcript-revision.js";
 import {
   handleBackgroundTasksChanged,
@@ -372,7 +373,9 @@ export async function handleSystemMessage(turn: TurnState, message: SDKMessage):
   // whichever turn it belongs to. The goal loop resends its full carrier
   // after one (`/activity`'s `contextGeneration`, network-bytes 2032).
   if (subtype === "compact_boundary") {
-    noteContextRewritten((session.contextGeneration ??= newContextGeneration()));
+    const generation = (session.contextGeneration ??= newContextGeneration());
+    noteContextRewritten(generation);
+    noteCompactionBoundary(session, generation);
   }
   const handled =
     typeof subtype === "string" && Object.hasOwn(SYSTEM_SUBTYPE_HANDLERS, subtype)

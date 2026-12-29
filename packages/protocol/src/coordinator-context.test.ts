@@ -433,6 +433,8 @@ describe("buildCoordinatorContext", () => {
     // and nothing due to wake them.
     // Telling blocked workers and work that may end without a notice apart from
     // sure wakes adds 156 to that line's longest form: 11,971.
+    // The images rule adds 110 (2026-12-29), paid for with shorter wording in
+    // the role, scope, tools and visuals lines.
     expect(buildCoordinatorContext(longest).length).toBeLessThan(11_980);
     const side = input({ delegation: { kind: "side", title: "Side 1", messagingEnabled: true } });
     expect(buildCoordinatorContext(side).length).toBeLessThan(2_250);
@@ -451,6 +453,7 @@ describe("the visuals rule", () => {
         expect(text).toContain("schemaVersion:1,kind:'bar'|'line'|'area'|'scatter'|'donut'");
         expect(text).toContain(AGENT_CHART_SPEC_SHAPES);
         expect(text).toContain("never a Chart.js config");
+        expect(text).toContain("show_images puts picture files in your reply");
       }
     }
   });

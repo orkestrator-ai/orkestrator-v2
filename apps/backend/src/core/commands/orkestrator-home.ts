@@ -7,6 +7,7 @@ import {
   systemClient,
 } from "@orkestrator/protocol/contract/domains/system";
 import { isBackendId } from "@orkestrator/protocol/federation";
+import { HOME_CREDENTIAL_PATHS } from "../home-credential-paths.js";
 import { linkDomainApi } from "../nodes/index.js";
 import { openReadableHostFile } from "../path-safety.js";
 import type { CommandContext } from "./context.js";
@@ -25,36 +26,6 @@ const PAGE_BYTES = 32 * 1024;
 export const HOME_RESULT_BUDGET_BYTES = 45_000;
 /** Room for the result's own fields around the content or entries. */
 const RESULT_OVERHEAD_BYTES = 200;
-
-/**
- * Well-known credential stores under ~. Refused like the data directory, both
- * at the conventional location and wherever that location resolves to.
- */
-export const HOME_CREDENTIAL_PATHS = Object.freeze([
-  ".ssh",
-  ".gnupg",
-  ".aws",
-  ".azure",
-  ".kube",
-  ".docker/config.json",
-  ".config/gh",
-  ".config/hub",
-  ".config/gcloud",
-  ".config/op",
-  ".git-credentials",
-  ".netrc",
-  ".npmrc",
-  ".pypirc",
-  ".vault-token",
-  ".password-store",
-  ".terraform.d/credentials.tfrc.json",
-  ".local/share/keyrings",
-  "Library/Keychains",
-  ".claude/.credentials.json",
-  ".codex/auth.json",
-  ".pi/agent/auth.json",
-  ".grok/auth.json",
-]);
 
 const DENIED = "Home access denied. Choose an accessible file or folder under ~ on this machine.";
 

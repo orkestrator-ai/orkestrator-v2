@@ -83,6 +83,7 @@ for (const fail of [false, true]) {
         return { status: "completed" } as never;
       },
     );
+    spyOn(instance.projectFiles.transfer, "anySize").mockResolvedValue(false);
     try {
       const request = await instance.actions.create({
         kind: "create-project",

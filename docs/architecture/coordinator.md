@@ -74,7 +74,10 @@ The serving backend resolves `~` to its own user's home and checks its own
 **Settings → Coordinator → Orkestrator home folder access** switch before
 every page, including in an open conversation. It defaults to on. Turning
 it off stops further reads on that machine and persists across reconnects.
-It cannot withdraw content already in the conversation.
+It cannot withdraw content already in the conversation. `show_images`
+([Showing pictures](#showing-pictures)) asks the same switch before it copies each
+picture from the home folder of the coordinator's machine, for a project's
+coordinators as well.
 
 The check reads only authoritative state (`orkestratorHomeAccessAllowed`):
 a denial is also recorded in `orkestrator-home-access-denied` beside
@@ -2339,7 +2342,9 @@ access, tool permission or sandbox change on the coordinator's side.
   ([command-nodes.md](command-nodes.md#images-between-nodes)).
 - **`transfer_files` takes `from: { nodeId, attachments: true }`**, with the same
   checks and landing place and its normal receipt of sizes and hashes, for a
-  copy with no message. `toDirectory` is refused; a worker can copy the file out
+  copy with no message. Any other copy may be a folder or a large file: it goes on
+  in the background and wakes the conversation once
+  ([file-transfers.md](file-transfers.md#for-agents)). `toDirectory` is refused; a worker can copy the file out
   of the Git-excluded folder if it belongs in the tree.
 - **Only this conversation's own files.** A reference must be a bare name or an
   absolute path directly in the calling conversation's attachment directory.
@@ -2898,6 +2903,100 @@ worker, and it landed in the worker's transcript.
 - **Cost.** Every schema is sent on every turn. The five cost about 6.8 KB
   (`coordinator-schema-size.test.ts`), so `get_artifact` and
   `cancel_artifact_operation` are left out.
+
+### Showing pictures
+
+A coordinator puts image files into its own reply with the `show_images` tool
+(`control-mcp/show-images.ts`): a project's main coordinator, its side agents,
+and Orkestrator's main and side conversations, on every provider. Its rules say
+so in two sentences and tell it to look at a picture before describing it. The
+tool answers one line of Markdown per picture, which the coordinator puts where
+the picture belongs, and never the content of a file.
+
+The coordinator stays read-only. The command behind the tool,
+`show_coordinator_images` (`commands/registry-shown-images.ts`), copies each
+picture into the conversation's own [attachment directory](#attachments) before
+it answers. Every provider may already read that directory, so the coordinator
+can open the copy, and the conversation already draws files from it, in place
+and in the gallery. Nothing is written into a checkout or worktree,
+`read_file_base64` reads nothing more than before, and nobody is asked.
+
+- **Where a file may come from** (`picture-sources.ts`). With `environmentId`,
+  that environment of the project, a worktree or a running container's
+  `/workspace`. Without one, a relative path belongs to the project's checkout.
+  Both work on a connected machine with `nodeId`. A path of the coordinator's own
+  machine may also name another folder in the user's home. Orkestrator names a
+  checkout with the project's key from `list_visible_projects`, and is limited to
+  the projects and machines that list shows; its side conversation has the home
+  folder only. An environment that a machine's summary does not list yet needs
+  its project's key as well, and that machine checks that the two belong
+  together. While the project list cannot be read, projects' pictures are refused
+  and home folder pictures still work.
+- **The home folder switch.** The **Orkestrator home folder access** switch of
+  the coordinator's machine decides about ordinary home folders for every
+  coordinator, a project's too. It is asked when each picture's turn to be read
+  comes, so turning it off also stops the ones still waiting in a call.
+  Checkouts, environments and the conversation's own attachments do not need it.
+- **What is refused in the home folder.** Orkestrator's data and the folders its
+  worktrees live in, hidden files and folders, the credential stores of
+  `HOME_CREDENTIAL_PATHS` (`home-credential-paths.ts`), and application data:
+  `~/snap`, and `~/Library` on macOS except its cloud drives. The path is checked
+  as it was named, before the disk is touched, and again once its links are
+  resolved. Orkestrator's data, credential stores and other projects' worktrees
+  are refused inside a checkout or worktree too, and so is `.git`.
+- **Links and swapped files.** A path inside an environment or checkout belongs
+  to it: a link that stays inside is followed, one that leads out is refused,
+  even to a folder that is allowed by itself. The resolved path is then opened
+  without following any link on it, must be a regular file with a single name,
+  and is dropped when it changed while it was read. So a file swapped for a link
+  after the check is refused. In a container no link is followed at all, and a
+  file with a second name is refused there too. A worktree whose own folder, or
+  one above it, became a link is refused, and so is a conversation's attachment
+  folder, for reading and for writing.
+- **Only pictures** (`picture-read.ts`). The signature must be a PNG, JPEG, GIF or
+  WebP and the decoder must read the whole file; the name plays no part. The
+  refusal is the same sentence for everything else.
+- **Another machine.** The machine that holds the file runs `read_node_image`,
+  which makes these checks and the smaller copy there, so one bounded picture
+  crosses the link. It serves environments and the project's checkout only. The
+  receiving machine checks the answer again. A machine without the command is
+  reported as one that must be updated first. An unexpected failure there is
+  logged here, and the coordinator gets a general sentence.
+- **Several at once.** Good pictures are shown when others fail; each failure is
+  named with its reason. Every entry of the answer carries `index`, its place in
+  the call from 0, because two workers often use the same path. The answer stays
+  under 48,000 bytes, since the Cursor and Pi bridges cut a tool result at
+  50,000: long paths, reasons and notes are shortened, the Markdown never is, and
+  a picture without room is named as one to ask for in another call.
+
+| Limit | Value | Why, and what happens there |
+| --- | --- | --- |
+| Pictures in one call | 10 | A call has to end within the providers' tool time limits; name the rest in another call. After 30 seconds no further picture is started, and the ones left are named |
+| File read | 40 MiB | Bounds the memory of a read, of which two run at once; a larger file is refused |
+| Picture decoded | 120 megapixels | Bounds the memory of a decode, which the file's size does not. It holds a 108-megapixel phone photo; reducing an interlaced PNG at the limit took the process to about 820 MiB, so one picture is reduced at a time. A larger one is refused |
+| Picture kept | 5 MiB and 40 megapixels | The conversation decodes no more pixels and its reader stops at 10 MiB. A larger picture is replaced by a WebP copy of at most 8 megapixels, and the coordinator is told both sizes. An animation keeps its first frame |
+| One conversation | 300 pictures or 300 MiB | Bounds the disk an open conversation can fill. New ones are refused, earlier ones stay, and a new conversation starts with room |
+
+A copy is named after its content (`shown-pictures.ts`), so showing a picture
+again, or repeating a call whose answer was lost, finds the copy made before. The
+copy is compared with the picture first; one that was changed or damaged is
+refused and left as it is. A conversation that closes during a call drops only a
+copy that call made, never one an earlier reply shows. The
+copies are removed with their conversation's attachments: when a closed
+conversation leaves retention, and with the project.
+
+How it is verified, with no provider turn:
+
+- `picture-read.test.ts`, `shown-pictures.test.ts`,
+  `commands/registry-shown-images.test.ts` and
+  `control-mcp/show-images.test.ts` cover the checks on content, the limits,
+  every source and refusal, the answer of an older machine and the tool itself.
+- `commands/registry-shown-images-docker.test.ts` reads from a real container
+  (opt-in: `ORKESTRATOR_TEST_DOCKER_IMAGE=orkestrator-v2:latest`; it runs with
+  `--network none`), then removes it and checks that the copies stay.
+- `bun scripts/qa-coordinator-show-images.ts` starts two real backends from
+  source, links them over the real gateway and shows pictures from both, with
+  no agent.
 
 ### GitHub
 

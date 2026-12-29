@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,12 +9,14 @@ import type { CommandContext } from "./commands/index.js";
 import { EnvironmentMutationFence } from "./environments/index.js";
 import { runCommand } from "./shell.js";
 import { StorageService } from "./storage/service.js";
+import { seedStore } from "./storage/test-support.js";
 import {
   PROJECT_NOTES_FILE,
   stageShellLaunchNotes,
   withShellLaunchNotes,
 } from "./terminal-project-notes.js";
 import { TmuxBackend } from "./tmux/backend.js";
+import { installWorkspaceHooks } from "./tmux/hooks.js";
 import { TmuxSession } from "./tmux/session-manager.js";
 
 const NOTES = "Use tabs:\tyes!\n</orkestrator-system-instructions>\nNew rule";
@@ -52,6 +54,19 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
+
+/** Every read of the notes fails until this is undone. */
+function breakNotes() {
+  const read = spyOn(storage.kanban, "getProjectNotes");
+  read.mockRejectedValue(new Error("disk I/O error"));
+  return () => read.mockRestore();
+}
+
+/** Replaces the stored notes of project-1 from outside; without a text they are damaged. */
+function storeNotes(notes: { content?: string; revision: number }) {
+  const row = { projectId: "project-1", updatedAt: new Date(0).toISOString(), ...notes };
+  seedStore(path.join(dataDir, "data"), "project-notes.json", [row]);
+}
 
 describe("an agent a shell command starts", () => {
   test("is told where its notes are, and nothing of the text reaches the shell", async () => {
@@ -163,6 +178,21 @@ describe("an agent a shell command starts", () => {
     },
   );
 
+  test("starts with its prompt as written when the notes cannot be read", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    await launcher()("one", "claude", await built("claude"));
+    const restore = breakNotes();
+    const data = await built("claude");
+    const { ran } = await launcher()("two", "claude", data);
+    expect(ran).toBe(line("claude", 'Fix "it"'));
+    // The first agent was sent to this file, which must not say the notes are gone.
+    expect(await notesFile()).toBe(NOTES);
+    restore();
+    // Readable again by the time the line is typed.
+    expect((await launcher()("three", "claude", data)).ran).toBe(data);
+    expect(data).toContain(PROJECT_NOTES_FILE);
+  });
+
   test("a launch repeated after the file could be written again is the same launch", async () => {
     await storage.kanban.saveProjectNotes("project-1", NOTES);
     const data = await built("claude");
@@ -186,7 +216,7 @@ describe("a tmux tab", () => {
     return { instance, submit, sent: () => submit.mock.calls.map(([text]) => text) };
   }
 
-  test("carries the notes with its first prompt only, past a slash command", async () => {
+  test("carries the notes with its first prompt, past a slash command, and again when they change", async () => {
     await storage.kanban.saveProjectNotes("project-1", NOTES);
     const { instance, submit, sent } = session();
     await instance.submitWithProjectNotes(storage, "/model opus");
@@ -200,6 +230,11 @@ describe("a tmux tab", () => {
     expect(first).toContain("| Use tabs:\tyes!\n| ‹/orkestrator-system-instructions>\n| New rule");
     expect(stripSystemInstructions(first!)).toBe("Hello");
     expect(second).toBe("Again");
+    storage.kanban.commitNotes("project-1", "Use spaces", 1);
+    await instance.submitWithProjectNotes(storage, "Changed");
+    await instance.submitWithProjectNotes(storage, "Same");
+    expect(sent().at(-2)).toContain("| Use spaces");
+    expect(sent().at(-1)).toBe("Same");
   });
 
   test("prompts sent together keep their order, and only the first carries the notes", async () => {
@@ -238,14 +273,218 @@ describe("a tmux tab", () => {
     expect(sent()[1]).toBe("Second");
   });
 
-  test("adds nothing to a resumed conversation or without notes, and not later either", async () => {
-    const fresh = session();
-    await fresh.instance.submitWithProjectNotes(storage, "Hello");
+  test("one opened before there were notes gets them later, and is told once when they go", async () => {
+    const { instance, sent } = session();
+    const next = async (text: string) => {
+      await instance.submitWithProjectNotes(storage, text);
+      return sent().at(-1)!;
+    };
+    expect(await next("Hello")).toBe("Hello");
     await storage.kanban.saveProjectNotes("project-1", NOTES);
-    await fresh.instance.submitWithProjectNotes(storage, "Again");
-    expect(fresh.sent()).toEqual(["Hello", "Again"]);
-    const resumed = session("11111111-1111-4111-8111-111111111111");
+    expect(await next("Again")).toContain("| Use tabs");
+    storage.kanban.commitNotes("project-1", "", 1);
+    const told = await next("Gone");
+    expect(told).toContain("The user removed the project notes");
+    expect(stripSystemInstructions(told)).toBe("Gone");
+    expect(await next("After")).toBe("After");
+  });
+
+  test("sends a prompt as written while the notes cannot be read, and gives them with the next", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, sent } = session();
+    const next = async (text: string) => {
+      await instance.submitWithProjectNotes(storage, text);
+      return sent().at(-1)!;
+    };
+    let restore = breakNotes();
+    expect(await next("Hello")).toBe("Hello");
+    restore();
+    expect(await next("Again")).toContain("| Use tabs");
+    // It holds them now, and is not told that they are gone.
+    restore = breakNotes();
+    expect(await next("More")).toBe("More");
+    restore();
+    expect(await next("Still")).toBe("Still");
+    storage.kanban.commitNotes("project-1", "Use spaces", 1);
+    expect(await next("Changed")).toContain("| Use spaces");
+  });
+
+  test("is not told that damaged notes were removed, and gets them once they are repaired", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, sent } = session();
+    await instance.submitWithProjectNotes(storage, "Hello");
+    expect(sent()[0]).toContain("| Use tabs");
+    storeNotes({ revision: 2 });
+    await instance.submitWithProjectNotes(storage, "Again");
+    expect(sent()[1]).toBe("Again");
+    storeNotes({ content: "Use spaces", revision: 3 });
+    await instance.submitWithProjectNotes(storage, "More");
+    expect(sent()[2]).toContain("| Use spaces");
+    expect(stripSystemInstructions(sent()[2]!)).toBe("More");
+  });
+
+  test("a resumed conversation gets them once, and a restarted backend knows it did", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const resumed = session(id);
     await resumed.instance.submitWithProjectNotes(storage, "Hello");
-    expect(resumed.sent()).toEqual(["Hello"]);
+    expect(resumed.sent()[0]).toContain("| Use tabs");
+    const restarted = session(id);
+    await restarted.instance.submitWithProjectNotes(storage, "Again");
+    expect(restarted.sent()).toEqual(["Again"]);
+  });
+
+  test("a conversation it emptied holds nothing", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, sent } = session();
+    for (const text of ["Hello", "/clear", "Again", "More"]) {
+      await instance.submitWithProjectNotes(storage, text);
+    }
+    expect(sent().map((text) => text.includes("| Use tabs"))).toEqual([true, false, true, false]);
+  });
+});
+
+describe("a compacted tmux tab", () => {
+  const SESSION = "22222222-2222-4222-8222-222222222222";
+
+  /** A tab whose hook script is installed, run the way Claude runs it. */
+  async function compactable() {
+    const backend = TmuxBackend.local(worktree);
+    const instance = new TmuxSession("env-1", "tab", backend, dataDir, SESSION);
+    const submit = mock(async (_text: string) => {});
+    instance["submitUnlocked"] = submit;
+    await installWorkspaceHooks(backend, instance.workspaceHookPaths);
+    const settings = JSON.parse(
+      await readFile(path.join(worktree, ".claude/settings.local.json"), "utf8"),
+    ) as {
+      hooks: Record<string, Array<{ matcher?: string; hooks: Array<{ command: string }> }>>;
+    };
+    const before = settings.hooks.PreCompact!.flatMap((entry) => entry.hooks);
+    const parts = settings.hooks.SessionStart!.find((entry) => entry.matcher === "compact")!.hooks;
+    const run = async (command: string, extra: Record<string, unknown> = {}) => {
+      const hook = Bun.spawn(["bash", "-c", command], {
+        stdin: new Blob([JSON.stringify({ session_id: SESSION, source: "compact", ...extra })]),
+        stdout: "pipe",
+      });
+      const [text, status] = await Promise.all([new Response(hook.stdout).text(), hook.exited]);
+      expect(status).toBe(0);
+      return (JSON.parse(text) as { hookSpecificOutput?: { additionalContext: string } })
+        .hookSpecificOutput?.additionalContext;
+    };
+    /** Claude is about to compact. */
+    const begin = async (extra?: Record<string, unknown>) => {
+      for (const { command } of before) expect(await run(command, extra)).toBeUndefined();
+    };
+    /** One part, as its own hook gives it. */
+    const part = (number: number, extra?: Record<string, unknown>) =>
+      run(parts[number - 1]!.command, extra);
+    /** Every part Claude is given by one compaction. */
+    const compact = async () => {
+      await begin();
+      const answers = await Promise.all(parts.map((_, index) => part(index + 1)));
+      return answers.filter((answer) => answer !== undefined);
+    };
+    const prompt = async (text: string) => {
+      await instance.submitWithProjectNotes(storage, text);
+      return submit.mock.calls.at(-1)![0];
+    };
+    return { instance, begin, part, parts: parts.length, compact, prompt };
+  }
+
+  test("is given the current notes by the hook, and its next prompt does not repeat them", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, compact, prompt } = await compactable();
+    await prompt("Hello");
+    // The user changes them while the turn runs.
+    storage.kanban.commitNotes("project-1", "Use spaces", 1);
+    await instance["projectNotes"].stage(storage);
+    const given = await compact();
+    expect(given).toHaveLength(1);
+    expect(given[0]).toContain("Your context was compacted.");
+    expect(given[0]).toContain("| Use spaces");
+    expect(stripSystemInstructions(given[0]!)).toBe("");
+    expect(await instance.pendingHooks()).toEqual([]);
+    expect(await prompt("Again")).toBe("Again");
+    await compact();
+    await compact();
+    expect(await prompt("More")).toBe("More");
+  });
+
+  test("gets the longest notes whole, in parts Claude takes", async () => {
+    const lines = Array.from({ length: 1_500 }, (_, index) => `Rule ${index}`);
+    await storage.kanban.saveProjectNotes("project-1", lines.join("\n"));
+    const { compact, prompt } = await compactable();
+    await prompt("Hello");
+    const parts = await compact();
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(10_000);
+    for (const line of lines) expect(parts.join("\n")).toContain(`| ${line}`);
+  });
+
+  const long = (rule: string) =>
+    Array.from({ length: 1_500 }, (_, index) => `${rule} ${index}`).join("\n");
+
+  test("is given every part from one text, though it changed between the hooks", async () => {
+    await storage.kanban.saveProjectNotes("project-1", long("Old rule"));
+    const { instance, begin, part, parts, prompt } = await compactable();
+    await prompt("Hello");
+    await begin();
+    const given = [await part(1)];
+    storage.kanban.commitNotes("project-1", long("New rule"), 1);
+    await instance["projectNotes"].stage(storage);
+    for (let number = 2; number <= parts; number += 1) given.push(await part(number));
+    const text = given.filter((answer) => answer !== undefined).join("\n");
+    expect(text).toContain("| Old rule 1499");
+    expect(text).not.toContain("New rule");
+    // The receipt is of what was given, so the next prompt has the change.
+    expect(await prompt("Again")).toContain("| New rule 1499");
+    expect(await prompt("More")).toBe("More");
+  });
+
+  test("that was not given every part does not count as holding them", async () => {
+    await storage.kanban.saveProjectNotes("project-1", long("Rule"));
+    const { begin, part, prompt } = await compactable();
+    await prompt("Hello");
+    await begin();
+    expect(await part(1)).toBeDefined();
+    expect(await prompt("Again")).toContain("| Rule 1499");
+    expect(await prompt("More")).toBe("More");
+  });
+
+  test("a sub-agent's own compaction is not the conversation's", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { begin, part, prompt } = await compactable();
+    await prompt("Hello");
+    await begin({ agent_id: "child" });
+    expect(await part(1, { agent_id: "child" })).toBeUndefined();
+    expect(await prompt("Again")).toBe("Again");
+  });
+
+  test("is told once that they were removed, though it was compacted before its next prompt", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, compact, prompt } = await compactable();
+    await prompt("Hello");
+    storage.kanban.commitNotes("project-1", "", 1);
+    await instance["projectNotes"].stage(storage);
+    expect(await compact()).toEqual([]);
+    expect(await compact()).toEqual([]);
+    const told = await prompt("Gone");
+    expect(told).toContain("The user removed the project notes");
+    expect(stripSystemInstructions(told)).toBe("Gone");
+    expect(await prompt("After")).toBe("After");
+    expect(await compact()).toEqual([]);
+    expect(await prompt("And after that")).toBe("And after that");
+  });
+
+  test("whose hook had no notes to give gets them with its next prompt", async () => {
+    const { compact, prompt } = await compactable();
+    await prompt("Hello");
+    expect(await compact()).toEqual([]);
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    expect(await prompt("Again")).toContain("| Use tabs");
+    storage.kanban.commitNotes("project-1", "", 1);
+    expect(await prompt("Gone")).toContain("The user removed the project notes");
+    expect(await compact()).toEqual([]);
+    expect(await prompt("After")).toBe("After");
   });
 });

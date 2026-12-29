@@ -1,6 +1,7 @@
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
 import type { CodexRuntimeSessions } from "./app-server-runtime-sessions.js";
+import { compactionNotes } from "./compaction-notes.js";
 import type { AppServerEngine } from "./engine/app-server-engine.js";
 import type { SessionPhase } from "./sessions/thread-registry.js";
 import type { TurnAccumulator } from "./sessions/turn-accumulator.js";
@@ -221,6 +222,7 @@ export class CodexRuntimeTail {
     const released = await this.sessions.releaseBridgeSession(sessionId, "strict");
     if (released === "unpublished") return "pending";
     this.ctx.closingSessionIds.delete(sessionId);
+    compactionNotes.forget(sessionId);
     return released === "released" ? "closed" : "missing";
   }
 

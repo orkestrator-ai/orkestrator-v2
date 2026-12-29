@@ -163,6 +163,16 @@ export interface OpenCode2OtherMessage extends MessageBase {
 export type OpenCode2Message =
   OpenCode2UserMessage | OpenCode2AssistantMessage | OpenCode2IdleMessage | OpenCode2OtherMessage;
 
+/** `POST /api/session/:id/synthetic`. */
+export interface OpenCode2SyntheticInput {
+  id: string;
+  text: string;
+  description?: string;
+  delivery: OpenCode2InboxDelivery;
+  resume: boolean;
+  metadata?: Record<string, unknown>;
+}
+
 /** A pending inbox entry (`GET /api/session/:id/inbox`). */
 export interface OpenCode2InboxItem {
   id: string;

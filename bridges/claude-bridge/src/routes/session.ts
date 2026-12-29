@@ -117,6 +117,7 @@ import {
 } from "./coordinator-instructions.js";
 import { resolveUltracodeEffort } from "../services/ultracode.js";
 import { registerSessionCloseRoute } from "./session-close.js";
+import { registerCompactionNotesRoute } from "./session-project-notes.js";
 import { readSessionActivityObservation } from "./session-activity.js";
 import { registerSessionTranscriptRoutes } from "./session-transcript.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -1265,6 +1266,7 @@ session.post("/:id/hard-abort", (c) => {
 // Ordinary tab close: stop owned work and release the mapping, keep history.
 // The bridge serves no DELETE: nothing may remove a Claude rollout over HTTP.
 registerSessionCloseRoute(session);
+registerCompactionNotesRoute(session);
 
 // Neutral provider surface for a session title.
 session.post("/:id/title", async (c) => {

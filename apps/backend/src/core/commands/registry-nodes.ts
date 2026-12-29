@@ -79,6 +79,17 @@ import {
   listNodeTransfersCommand,
   readNodeFileCommand,
   readNodeFilesCommand,
+  addTransferEndFilesCommand,
+  cancelFileTransferCommand,
+  closeTransferEndCommand,
+  getTransferEndCommand,
+  issueTransferPassCommand,
+  listFileTransfersCommand,
+  listTransferEndFilesCommand,
+  openTransferEndCommand,
+  probeTransferRoutesCommand,
+  retryFileTransferCommand,
+  runTransferEndCommand,
   statNodeFileCommand,
   checkNodeFilesCommand,
   transferNodeFilesCommand,
@@ -122,6 +133,7 @@ import {
   type NodeCoordination,
   type NodePortal,
   type NodeService,
+  type TransferNotify,
 } from "../nodes/index.js";
 
 function remoteAccess(context: CommandContext) {
@@ -710,6 +722,14 @@ export function registerNodeCommands(register: CommandRegistrar): void {
       return { nodeId: record.nodeId, scope: parseNodeFileScope(record.scope) };
     };
     if (!Array.isArray(args.files)) throw new Error("Expected files.");
+    const notify = args.notify as Partial<TransferNotify> | undefined;
+    if (
+      notify &&
+      [notify.projectId, notify.coordinatorEnvironmentId, notify.coordinatorTabId].some(
+        (value) => typeof value !== "string",
+      )
+    )
+      throw new Error("Expected whom to notify.");
     return coordination(context).projectFiles.transfer.transfer({
       from: endpoint(args.from, "from"),
       to: endpoint(args.to, "to"),
@@ -717,8 +737,53 @@ export function registerNodeCommands(register: CommandRegistrar): void {
       ...(typeof args.toDirectory === "string" ? { toDirectory: args.toDirectory } : {}),
       overwrite: args.overwrite === true,
       actor: typeof args.actor === "string" ? args.actor : "user",
+      ...(typeof args.waitMs === "number"
+        ? {
+            background: {
+              waitMs: Math.min(Math.max(0, args.waitMs), 30_000),
+              ...(notify ? { notify: notify as TransferNotify } : {}),
+            },
+          }
+        : {}),
     });
   });
+
+  // The file-transfer engine: this node's ends, asked by its command node.
+  register(openTransferEndCommand, (args, context) =>
+    coordination(context).transfers.openEnd(args),
+  );
+  register(listTransferEndFilesCommand, (args, context) =>
+    coordination(context).transfers.endFiles(args),
+  );
+  register(addTransferEndFilesCommand, (args, context) =>
+    coordination(context).transfers.addEndFiles(args),
+  );
+  register(issueTransferPassCommand, (args, context) =>
+    coordination(context).transfers.endPass(args),
+  );
+  register(probeTransferRoutesCommand, (args, context) =>
+    coordination(context).transfers.probeRoutes(args),
+  );
+  register(runTransferEndCommand, (args, context) => coordination(context).transfers.runEnd(args));
+  register(getTransferEndCommand, (args, context) =>
+    coordination(context).transfers.endStatus(args),
+  );
+  register(closeTransferEndCommand, (args, context) =>
+    coordination(context).transfers.closeEnd(args),
+  );
+
+  // Command node: the transfers people and agents see.
+  register(listFileTransfersCommand, async (args, context) => ({
+    transfers: await coordination(context).transfers.list(
+      typeof args.transferId === "string" ? args.transferId : undefined,
+    ),
+  }));
+  register(cancelFileTransferCommand, (args, context) =>
+    coordination(context).transfers.change(String(args.transferId), false),
+  );
+  register(retryFileTransferCommand, (args, context) =>
+    coordination(context).transfers.change(String(args.transferId), true),
+  );
 
   register(listNodeTransfersCommand, async (_args, context) => {
     return coordination(context).projectFiles.transfer.list();

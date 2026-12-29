@@ -20,6 +20,39 @@ the limits that apply.
 | Static HTML reports | The verified document itself, as part of the reply: selectable text, sharp vector graphics, working disclosures, sized to the transcript | Hover (or tab into) the report for **Expand document** and a menu: Document, Saved preview, Source, downloads, print, diagnostics |
 | Interactive HTML artifacts | The page itself, running in the reply once you scroll to it | Hover (or tab into) the page for **Stop**, full screen and a menu: Preview, Source, side panel, downloads, print, diagnostics |
 
+## Pictures from a coordinator
+
+A coordinator can put screenshots and other image files into its reply: ask it
+to show one. This works in a project's main conversation, its side agents and
+Orkestrator.
+
+- **From where:** the project's environments and its checkout, on this machine
+  or a connected one, and other folders in your home folder on the
+  coordinator's own machine. Orkestrator also shows them from the projects it
+  lists; its side conversations have the home folder only. An environment's
+  `.orkestrator/previews` folder, where workers save screenshots, works too.
+- **What:** PNG, JPEG, GIF and WebP pictures. Anything else is refused,
+  whatever its name.
+- **Never from:** Orkestrator's own data and the usual places for keys and
+  logins, also when a link leads there. In your home folder, outside a project's
+  checkout and environments, also not from hidden files and folders or
+  application data (`~/Library` on a Mac, except cloud drives).
+- **Turning the home folder off:** **Settings → Coordinator → Orkestrator home
+  folder access** also stops pictures from other folders in your home folder, for
+  every coordinator on that machine. Projects' pictures still work.
+- **Limits:** 10 pictures in one go. A picture over 5 MiB or 40 megapixels is
+  shown as a smaller copy, and the coordinator is told so; a file over 40 MiB or
+  120 megapixels is refused. One conversation keeps up to 300 different pictures or 300 MiB. At
+  that limit new ones are refused and the earlier ones stay; a new conversation
+  starts with room again.
+- **How long:** the conversation keeps its own copy, so a picture stays when the
+  file changes or its environment is deleted. It is removed with the
+  conversation or the project.
+
+If some pictures cannot be shown, the others still appear and the coordinator
+is told why for each. A connected machine with an older Orkestrator has to be
+updated first.
+
 ## Expanded views
 
 At most 50 blocks stay expanded at once. When opening another closes one,

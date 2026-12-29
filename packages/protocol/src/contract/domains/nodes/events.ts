@@ -16,6 +16,7 @@ import {
 } from "../../../node-summaries.js";
 import { PORTAL_LAYOUT_CHANGED_EVENT } from "../../../portal-layout.js";
 import { PROJECT_COPY_CHANGED_EVENT } from "../../../project-copy.js";
+import { nodeTransfersChangedEvent } from "../../../node-transfers.js";
 import { defineEvent, defineEventFamily } from "../../event.js";
 import { nodesDomain } from "./domain.js";
 
@@ -87,6 +88,16 @@ export const projectCopyChangedEvent = defineEvent({
   payload: Schema.Struct({ copyId: Schema.String, stage: Schema.String }),
 });
 
+/** The command node's file transfers changed: `list_file_transfers` has them. */
+export const nodeTransfersChanged = defineEvent({
+  domain: nodesDomain,
+  name: nodeTransfersChangedEvent,
+  payload: Schema.Struct({
+    /** Transfers that are not over. */
+    active: Schema.Finite,
+  }),
+});
+
 /**
  * `relayed-node-event:<nodeId>`: a leaf's event relayed by the command node
  * (`RelayedNodeEvent`), or a `resync` frame for that node.
@@ -110,5 +121,6 @@ export const NODES_EVENTS = [
   nodeOutcomesChangedEvent,
   portalLayoutChangedEvent,
   projectCopyChangedEvent,
+  nodeTransfersChanged,
   relayedNodeEvents,
 ] as const;

@@ -290,6 +290,18 @@ export class NodeLink {
     return this.active?.hello ?? null;
   }
 
+  /** The machine's name, for messages to people. */
+  get displayName(): string {
+    return this.label();
+  }
+
+  /** Its enabled HTTPS addresses, in route order: what another machine may be able to use. */
+  get httpsOrigins(): string[] {
+    return orderedNodeRoutes(this.record).flatMap((route) =>
+      route.kind === "https" && route.origin.startsWith("https:") ? [route.origin] : [],
+    );
+  }
+
   /** Start connecting. `interactive` lets SSH prompt the user (a user-initiated connect). */
   start(options: { interactive?: boolean } = {}): Promise<void> {
     this.running = true;

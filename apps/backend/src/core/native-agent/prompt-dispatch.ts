@@ -2021,18 +2021,17 @@ export class NativeAgentPromptDispatch {
         input = { ...input, prompt: insertUserCommandContext(input.prompt, commandContextBlock) };
       }
       // Before the journal, so a replay of this request resends the same text.
-      const notes: ProjectNotesPlan = recovery
-        ? {}
-        : await planProjectNotes(this.host.storage, {
-            input,
-            session,
-            provider,
-            environment: home,
-            command:
-              commandPlan.command !== undefined ||
-              (commandPlan.allowProviderCommands && commandPlan.commandName !== undefined),
-            goalCarrier: goalCarrier !== undefined,
-          });
+      const notes: ProjectNotesPlan = await planProjectNotes(this.host.storage, {
+        input,
+        session,
+        provider,
+        environment: home,
+        command:
+          commandPlan.command !== undefined ||
+          (commandPlan.allowProviderCommands && commandPlan.commandName !== undefined),
+        goalCarrier: goalCarrier !== undefined,
+        recovery,
+      });
       if (notes.place) input = { ...input, prompt: notes.place(input.prompt) };
       /*
        * Validate liveness before opening the durable dispatch window, but do not
@@ -2174,6 +2173,7 @@ export class NativeAgentPromptDispatch {
               sending(limits);
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
+                ...(notes.projectId ? { notesProjectId: notes.projectId } : {}),
                 // Set only by the coordinator trust boundary (network-bytes 3007).
                 ...(input.owner?.kind === "coordinator" && input.coordinatorInstructions
                   ? { coordinatorInstructions: input.coordinatorInstructions }

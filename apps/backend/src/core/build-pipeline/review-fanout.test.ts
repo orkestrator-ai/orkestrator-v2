@@ -2323,6 +2323,7 @@ test("reviewers and consolidation consume their own queued mail before accepting
       },
     });
     const provider = providers.get("claude")!;
+    const send = spyOn(provider, "send");
     provider.runningModels.add("opus");
     provider.runningModels.add("sonnet");
     provider.runningConsolidation = true;
@@ -2360,5 +2361,9 @@ test("reviewers and consolidation consume their own queued mail before accepting
     for (let i = 0; i < 15 && !settled.includes("pipeline-worker:" + consolidation.sessionKey); i++)
       await service.advanceNow(started.id);
     expect(settled).toHaveLength(3);
+    // Reviewers and consolidation alike follow the notes of the pipeline's project.
+    expect(new Set(send.mock.calls.map(([, , options]) => options.notesProjectId))).toEqual(
+      new Set([started.projectId]),
+    );
   });
 });

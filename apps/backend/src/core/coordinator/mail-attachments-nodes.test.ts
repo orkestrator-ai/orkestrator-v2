@@ -31,9 +31,9 @@ import { runCommand } from "../shell.js";
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 5, 5, 5]);
 
 const worlds: MailWorld[] = [];
-const disposers: Array<() => void> = [];
+const disposers: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
-  for (const dispose of disposers.splice(0)) dispose();
+  for (const dispose of disposers.splice(0)) await dispose();
   for (const world of worlds.splice(0)) await world.close();
 });
 
@@ -106,13 +106,17 @@ async function link(
       listControllers: () => [{ controllerId: "bk_cmd", displayName: "Office desktop" }],
       mostRecentControllerId: () => "bk_cmd",
       selfIdentity: async () => "bk_leaf",
+      selfProfile: async () => ({ displayName: "Build box" }),
       subscribe: () => () => {},
     } as never,
     portal: { readModel: { onNodeEvent: () => () => {} } } as never,
     invoke: leafInvoke as never,
     emit: () => {},
   });
-  disposers.push(() => leafCoordination.dispose());
+  disposers.push(
+    () => leafCoordination.dispose(),
+    () => leafCoordination.transfers.dispose(),
+  );
   const leafContext = {
     storage: leaf.storage,
     coordinators: leaf.coordinator,
@@ -170,9 +174,11 @@ async function link(
     nodes: {
       listControllers: () => [],
       selfIdentity: async () => "bk_cmd",
+      selfProfile: async () => ({ displayName: "Office desktop" }),
       link: (nodeId: string) =>
         nodeId === "bk_leaf"
           ? {
+              displayName: "Build box",
               connected: state.available,
               hello,
               invoke: overLink,
@@ -185,7 +191,10 @@ async function link(
     invoke: commandInvoke as never,
     emit: () => {},
   });
-  disposers.push(() => commandCoordination.dispose());
+  disposers.push(
+    () => commandCoordination.dispose(),
+    () => commandCoordination.transfers.dispose(),
+  );
   const commandContext = {
     storage: command.storage,
     coordinators: command.coordinator,

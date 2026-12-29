@@ -100,7 +100,7 @@ matrix with evidence for every row are in
   - `read_node_environment`: state, tabs, transcript, diff, a file, and
     pipeline state (kept for the file read no `nodeId` tool makes);
   - `request_environment_deletion`;
-  - `transfer_files` and `compare_project_files`;
+  - `transfer_files`, `manage_file_transfer` and `compare_project_files`;
   - `request_project_file_update`, `request_env_value_reveal` and
     `request_project_on_node`, which the user reviews in the project copy
     dialog.
@@ -129,9 +129,12 @@ matrix with evidence for every row are in
 ## Files
 
 - **Transfers.** `nodes/node-files.ts` and `nodes/node-file-transfer.ts`
-  copy files between environments and project roots on any node:
-  - in 4 MiB chunks;
-  - verified by size and SHA-256;
+  copy files between environments and project roots on any node, through the
+  file-transfer engine
+  ([file-transfers.md](../architecture/file-transfers.md)):
+  - in verified blocks, directly between the machines where possible (an
+    older node still gets 4 MiB chunks through the command node);
+  - checked by SHA-256;
   - written atomically;
   - never overwriting unless asked;
   - leaving receipts that carry no content.

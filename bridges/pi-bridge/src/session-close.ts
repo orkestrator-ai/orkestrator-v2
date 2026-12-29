@@ -1,4 +1,5 @@
 import { closeSession, markSessionClosed } from "./agent-session.js";
+import { compactionNotes } from "./compaction-notes.js";
 import { persistBarrier } from "./persistence.js";
 import { sessionRemoved } from "./observation.js";
 import { requestTurnCancellation } from "./prompt.js";
@@ -80,6 +81,7 @@ async function runClose(state: SessionState, budgetMs: number): Promise<Retainin
   }
   const clientKey = state.clientSessionKey;
   if (sessions.get(state.id) === state) sessions.delete(state.id);
+  compactionNotes.forget(state.id);
   // The backend's next state read answers `missing`.
   sessionRemoved(state);
   if (clientKey !== undefined && clientSessionKeys.get(clientKey) === state.id) {

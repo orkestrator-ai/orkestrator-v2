@@ -218,9 +218,11 @@ function ProjectCopyDialogBody({
     }),
     { files: 0, bytes: 0, truncated: false },
   );
+  const anySize = target?.largeFiles === true;
   const overLimit =
-    options && (totals.files > options.limits.files || totals.bytes > options.limits.bytes)
-      ? `That is more than one copy can move (${options.limits.files.toLocaleString()} files, ${formatBytes(options.limits.bytes)}). Untick some, such as dependency folders.`
+    options &&
+    (totals.files > options.limits.files || (!anySize && totals.bytes > options.limits.bytes))
+      ? `That is more than one copy can move (${options.limits.files.toLocaleString()} files${anySize ? "" : `, ${formatBytes(options.limits.bytes)}`}). Untick some, such as dependency folders.`
       : null;
   const locationError =
     target && !target.hasProject && !location.trim().startsWith("/")
@@ -779,7 +781,7 @@ function CopyProgress({
             : ""}
           .
           {record.tooLarge.length > 0
-            ? ` ${record.tooLarge.length} file(s) over 64 MiB were not copied.`
+            ? ` ${record.tooLarge.length} file(s) over 64 MiB were not copied: update Orkestrator on both machines to copy them.`
             : ""}
         </p>
       ) : null}

@@ -1068,7 +1068,7 @@ describe("The title bar's command-node switcher", () => {
     expect(within(trigger).queryByTestId("leaf-node-icon") === null).toBe(true);
   });
 
-  test("lists every machine to connect to, the command node selected, then Manage machines…", async () => {
+  test("lists every machine to connect to, the command node selected, then File transfers… and Manage machines…", async () => {
     installTwoMachines();
     renderWithFederation(<SwitcherOnly />);
     const menu = await openSwitcher();
@@ -1093,7 +1093,8 @@ describe("The title bar's command-node switcher", () => {
     // A direct choice, not a filter: no checkboxes.
     expect(within(menu).queryAllByRole("menuitemcheckbox")).toHaveLength(0);
     const items = [...menu.querySelectorAll("[role^='menuitem']")];
-    expect(items).toHaveLength(4);
+    expect(items).toHaveLength(5);
+    expect(items.at(-2)!.textContent).toContain("File transfers…");
     expect(items.at(-1)!.textContent).toContain("Manage machines…");
   });
 
@@ -1209,7 +1210,8 @@ describe("The title bar's command-node switcher", () => {
     // Machine B does not control Machine A yet: the user chooses what goes with it.
     const dialog = await screen.findByTestId("command-handover-dialog");
     expect(within(dialog).getByText("Make Machine B the command node")).toBeTruthy();
-    expect(within(dialog).getByRole("checkbox", { name: "Machine A" })).toBeTruthy();
+    // The dialog opens before it knows which machines Machine B controls.
+    expect(await within(dialog).findByRole("checkbox", { name: "Machine A" })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: /Make command node/ }));
 
     await waitFor(() =>

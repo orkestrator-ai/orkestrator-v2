@@ -89,7 +89,10 @@ export interface ProjectNotesDelivery {
   contextGeneration?: string;
   /** Turns since then, counted only while the provider reports no generation. */
   turns?: number;
-  /** An environment session whose first prompt could not carry them (a provider command). */
+  /**
+   * Only on records of versions that gave an environment session the notes
+   * once: its first prompt could not carry them. Read as not given.
+   */
   owed?: true;
 }
 
@@ -139,6 +142,11 @@ export function projectNotesPromptSection(input: ProjectNotesPromptInput): strin
       ? `Project notes cut: ${head.length} of ${content.length} characters are shown. Read the rest with ${GET_PROJECT_NOTES_TOOL}, offset ${head.length}.`
       : "End of project notes.")
   );
+}
+
+/** What an agent that was given notes is told once they are gone. */
+export function projectNotesRemovedPrompt(revision: number): string {
+  return `The user removed the project notes (revision ${revision}). The ones you were given no longer apply.`;
 }
 
 /** The notes beside a ticket, whole, in the prompts of a pipeline or a graph; "" for none. */

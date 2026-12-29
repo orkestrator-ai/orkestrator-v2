@@ -36,6 +36,7 @@ import type {
   OpenCode2PermissionRule,
   OpenCode2Session,
   OpenCode2UserInput,
+  OpenCode2SyntheticInput,
 } from "./types.js";
 
 /** Default bound for a single JSON answer. */
@@ -244,6 +245,17 @@ export class OpenCode2Client {
    */
   prompt(sessionId: string, input: OpenCode2PromptInput): Promise<OpenCode2Message> {
     return this.request("POST", `/api/session/${seg(sessionId)}/prompt`, "OpenCode prompt", {
+      body: input,
+    });
+  }
+
+  /**
+   * Add a message the model reads but nobody typed. With `resume: false` it
+   * starts no run: a running one takes it at its next step boundary, an idle
+   * session with its next run (observed on 2.6.6).
+   */
+  async addSynthetic(sessionId: string, input: OpenCode2SyntheticInput): Promise<void> {
+    await this.request("POST", `/api/session/${seg(sessionId)}/synthetic`, "OpenCode note", {
       body: input,
     });
   }

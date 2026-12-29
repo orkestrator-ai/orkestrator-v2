@@ -55,6 +55,7 @@ import { COORDINATOR_GOAL_TOOL_CAPABILITIES } from "./coordinator-goals.js";
 import { WORK_HISTORY_TOOL_CAPABILITIES } from "./work-history.js";
 import { PROJECT_NOTES_TOOL_CAPABILITIES } from "./project-notes.js";
 import { COORDINATOR_SUBORK_TOOL_CAPABILITIES } from "./coordinator-suborks.js";
+import { SHOW_IMAGES_TOOL_CAPABILITIES } from "./show-images.js";
 import {
   COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
   registerCoordinatorArtifactTools,
@@ -162,6 +163,7 @@ export const COORDINATOR_TOOL_CAPABILITY = new Map<string, string>([
   ...WORK_HISTORY_TOOL_CAPABILITIES,
   ...PROJECT_NOTES_TOOL_CAPABILITIES,
   ...COORDINATOR_SUBORK_TOOL_CAPABILITIES,
+  ...SHOW_IMAGES_TOOL_CAPABILITIES,
   ...COORDINATOR_ARTIFACT_TOOL_CAPABILITIES,
 ]);
 /** Capabilities only an Orkestrator home credential carries, and it carries no other. */
@@ -315,7 +317,9 @@ export async function createControlMcp(
       coordinatorToolGranted(coordinatorScope, "delegate_project_work")
         ? coordinatorScope
         : undefined,
-      coordinatorScope.capabilities.includes("home") ? createHomeMcp(invoke) : undefined,
+      coordinatorScope.capabilities.includes("home")
+        ? createHomeMcp(invoke, coordinatorScope)
+        : undefined,
     );
   }
   const config = await invoke<unknown>("get_config");

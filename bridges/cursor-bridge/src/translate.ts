@@ -36,6 +36,8 @@ import {
 } from "@orkestrator/protocol/node/transcript-budget";
 import { nextPartOrdinal } from "@orkestrator/protocol/transcript-part-ids";
 import { renderToolCall, type RenderedToolCall } from "./tool-rendering.js";
+import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
+import { noteLateSummary, steerCompactionNotes } from "./compaction-notes.js";
 import { noteAgentContextDropped } from "./instructions-delivery.js";
 import {
   DETACHED_SUBAGENT_NOTE,
@@ -229,7 +231,10 @@ function applyUpdate(state: SessionState, update: unknown, context: UpdateContex
       applyShellToolCallDelta(state, update);
       break;
     case "summary":
-      if (!context.parentTaskUseId) noteAgentContextDropped(state);
+      if (!context.parentTaskUseId) {
+        noteAgentContextDropped(state);
+        noteLateSummary(state);
+      }
       applySummary(state, readText(update.summary), context);
       break;
     case "summary-started":
@@ -241,7 +246,10 @@ function applyUpdate(state: SessionState, update: unknown, context: UpdateContex
       applySummaryStarted(state, context);
       break;
     case "summary-completed":
-      if (!context.parentTaskUseId && update.failed !== true) noteAgentContextDropped(state);
+      if (!context.parentTaskUseId && update.failed !== true) {
+        noteAgentContextDropped(state);
+        steerCompactionNotes(state);
+      }
       applySummaryCompleted(
         state,
         readText(update.summary),
@@ -965,7 +973,8 @@ function applyAppendedUserMessage(
   state: SessionState,
   update: Extract<InteractionUpdate, { type: "user-message-appended" }>,
 ): void {
-  const text = update.userMessage.text;
+  // Orkestrator's own steer (`compaction-notes.ts`) is a frame and nothing else.
+  const text = stripSystemInstructions(update.userMessage.text ?? "");
   if (!text) return;
   // Not the array length: trimming shrinks it, and a repeated id would make
   // two different rows look like one to every keyed consumer.

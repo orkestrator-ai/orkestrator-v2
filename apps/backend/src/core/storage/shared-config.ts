@@ -1,5 +1,9 @@
 import path from "node:path";
 import {
+  isValidFileTransferLimitMbps,
+  MAX_FILE_TRANSFER_LIMIT_MBPS,
+} from "@orkestrator/protocol/node-transfers";
+import {
   getReviewInstructionValidationError,
   parseReviewInstruction,
 } from "@orkestrator/protocol/review-instruction";
@@ -85,6 +89,15 @@ export function validateClaudeBackgroundCommandLimitHours(value: unknown): numbe
   return value;
 }
 
+/** Absent means no limit. */
+export function validateFileTransferLimitMbps(value: unknown): void {
+  if (value !== undefined && !isValidFileTransferLimitMbps(value)) {
+    throw new Error(
+      `fileTransferLimitMbps must be an integer between 1 and ${MAX_FILE_TRANSFER_LIMIT_MBPS}.`,
+    );
+  }
+}
+
 /** Absent means the default policy. */
 export function validateSessionTitleGeneration(value: unknown): void {
   if (value !== undefined && !isSessionTitleGenerationPolicy(value)) {
@@ -127,6 +140,7 @@ export function validateConfigReviewInstruction(value: unknown): AppConfig {
   parseReviewInstruction(global.reviewInstruction);
   validateCodexMaxConcurrentThreads(global.codexMaxConcurrentThreads);
   validateClaudeBackgroundCommandLimitHours(global.claudeBackgroundCommandLimitHours);
+  validateFileTransferLimitMbps(global.fileTransferLimitMbps);
   validateSessionTitleGeneration(global.sessionTitleGeneration);
   validateTerminalLinkDefaultTarget(global.terminalLinkDefaultTarget);
   return {
@@ -143,6 +157,7 @@ export function validateGlobalReviewInstruction(value: unknown): AppConfig["glob
   parseReviewInstruction(global.reviewInstruction);
   validateCodexMaxConcurrentThreads(global.codexMaxConcurrentThreads);
   validateClaudeBackgroundCommandLimitHours(global.claudeBackgroundCommandLimitHours);
+  validateFileTransferLimitMbps(global.fileTransferLimitMbps);
   validateSessionTitleGeneration(global.sessionTitleGeneration);
   validateTerminalLinkDefaultTarget(global.terminalLinkDefaultTarget);
   return global as unknown as AppConfig["global"];
@@ -411,6 +426,10 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   const malformedTestCoverage =
     global.reviewTestCoverage !== undefined && !isReviewTestCoverageMode(global.reviewTestCoverage);
   if (malformedTestCoverage) delete nextGlobal.reviewTestCoverage;
+  const malformedTransferLimit =
+    global.fileTransferLimitMbps !== undefined &&
+    !isValidFileTransferLimitMbps(global.fileTransferLimitMbps);
+  if (malformedTransferLimit) delete nextGlobal.fileTransferLimitMbps;
   // A malformed home access preference fails closed to off, so the machine stays
   // protected and typed config reads keep decoding.
   const malformedHomeAccess =
@@ -420,6 +439,7 @@ export function normalizePersistedConfig(config: AppConfig): AppConfig {
   if (
     !malformedAddressFindingsPolicy &&
     !malformedTestCoverage &&
+    !malformedTransferLimit &&
     !malformedHomeAccess &&
     repositories === reviewInstructionSanitized.repositories &&
     global.codexMaxConcurrentThreads === codexMaxConcurrentThreads &&

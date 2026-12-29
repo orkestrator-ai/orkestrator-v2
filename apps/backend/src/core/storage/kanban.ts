@@ -1193,8 +1193,11 @@ export class KanbanRepository {
     return image.toString("base64");
   }
 
-  async getProjectNotes(projectId: string): Promise<ProjectNotes> {
-    return this.projectNotes.get(projectId);
+  async getProjectNotes(
+    projectId: string,
+    options?: { unreadable?: "throw" },
+  ): Promise<ProjectNotes> {
+    return this.projectNotes.get(projectId, options);
   }
 
   /** An older app's save: refused over text it has not read, but its text is kept as a version. */

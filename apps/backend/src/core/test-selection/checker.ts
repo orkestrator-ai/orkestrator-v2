@@ -36,7 +36,7 @@ import {
   type SubmittedTestList,
 } from "@orkestrator/protocol/change-tests";
 import { recordGap } from "./gaps.js";
-import { MISSED_GROUPS_LIMITATION, MISSING_TOOL_LIMITATION } from "./missing-tool.js";
+import { lackingOnMachine, MISSED_GROUPS_LIMITATION } from "./missing-tool.js";
 import {
   CHANGE_TEST_RULES_FILE,
   commandRunnerFor,
@@ -285,7 +285,8 @@ export function earlierResults(
 
 /**
  * Whether an entry an agent named can come off the list because the newer
- * list leaves it out: it never was a test (no such file, no such command).
+ * list leaves it out: it never was a test (no such file, no such command), or
+ * it cannot run here because Docker cannot be used.
  * Everything else on the list stays on it. Once checks are required every
  * requested entry stays: a test that was never written is missing, and a
  * missing tool looks the same as a command that never existed.
@@ -300,7 +301,7 @@ function isUnusableEntry(
     ? missing.has(item.target)
     : item.status === "failed" &&
         (/^Exit code 12[67]\b/.test(item.detail ?? "") ||
-          MISSING_TOOL_LIMITATION.test(item.detail ?? ""));
+          lackingOnMachine(item.detail) !== undefined);
 }
 
 export function checkTestList(input: {

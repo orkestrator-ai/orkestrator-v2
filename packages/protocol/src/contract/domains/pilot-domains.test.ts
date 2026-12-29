@@ -182,8 +182,40 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   check_node_files: ["scope", "paths"],
   read_node_files: ["scope", "paths"],
   write_node_files: ["scope", "files", "overwrite", "skipExisting"],
-  transfer_node_files: ["from", "to", "files", "toDirectory", "overwrite", "actor"],
+  // One picture a coordinator shows from another machine (2026-12-29).
+  read_node_image: ["projectId", "environmentId", "path"],
+  transfer_node_files: [
+    "from",
+    "to",
+    "files",
+    "toDirectory",
+    "overwrite",
+    "actor",
+    "waitMs",
+    "notify",
+  ],
   list_node_transfers: [],
+  // The transfer engine's ends and list (2026-12-29).
+  open_transfer_end: [
+    "transferId",
+    "role",
+    "controllerId",
+    "scope",
+    "paths",
+    "expected",
+    "existing",
+    "page",
+  ],
+  list_transfer_end_files: ["transferId", "after"],
+  add_transfer_end_files: ["transferId", "listing", "files", "last"],
+  issue_transfer_pass: ["transferId", "role", "peerKey"],
+  probe_transfer_routes: ["transferId", "installationId", "publicKey", "urls"],
+  run_transfer_end: ["transferId", "role", "source", "destination", "waitMs"],
+  get_transfer_end: ["transferId", "role", "waitMs"],
+  close_transfer_end: ["transferId", "role", "parked"],
+  list_file_transfers: ["transferId"],
+  cancel_file_transfer: ["transferId"],
+  retry_file_transfer: ["transferId"],
   apply_ticket_sync: [
     "controllerId",
     "projectId",
@@ -240,10 +272,26 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   ],
 };
 
-/** The batch and notes commands had no strict handler to stay compatible with, so they type their arguments. */
+/** The batch, picture and notes commands had no strict handler to stay compatible with, so they type their arguments. */
 const REQUIRED_TYPED_ARGS: Record<string, Record<string, unknown>> = {
   check_node_files: { paths: ["a.txt"] },
   read_node_files: { paths: ["a.txt"] },
+  read_node_image: { projectId: "p", path: "a.png" },
+  open_transfer_end: { transferId: "t", role: "source" },
+  list_transfer_end_files: { transferId: "t", after: -1 },
+  add_transfer_end_files: { transferId: "t" },
+  issue_transfer_pass: { transferId: "t", role: "source", peerKey: "k" },
+  probe_transfer_routes: {
+    transferId: "t",
+    installationId: "bk",
+    publicKey: "k",
+    urls: ["https://node.test"],
+  },
+  run_transfer_end: { transferId: "t", role: "source" },
+  get_transfer_end: { transferId: "t", role: "source" },
+  close_transfer_end: { transferId: "t", role: "source" },
+  cancel_file_transfer: { transferId: "t" },
+  retry_file_transfer: { transferId: "t" },
   write_node_files: { files: [{ path: "a.txt", sha256: "0", contentBase64: "" }] },
   apply_project_notes_sync: { content: "", expectedRevision: 0 },
 };
@@ -262,7 +310,7 @@ const ALL: readonly AnyCommandDef[] = [
 ];
 
 describe("pilot definitions", () => {
-  it("cover the 24 pilot commands, the 3 file batches, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation, home status and the 2 project-notes commands, each in version 1 of its domain", () => {
+  it("cover the 24 pilot commands, the 3 file batches, the picture read, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation, home status and the 2 project-notes commands, each in version 1 of its domain", () => {
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(FORMER_KEYS).sort());
     for (const def of ALL) {
       expect(def.since).toBe(1);

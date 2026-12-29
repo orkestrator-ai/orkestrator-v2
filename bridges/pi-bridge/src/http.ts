@@ -177,6 +177,11 @@ import {
   type JsonObject,
   type SessionState,
 } from "./state.js";
+import {
+  answerCompactionNotes,
+  COMPACTION_NOTES_ACTION,
+} from "@orkestrator/protocol/compaction-notes";
+import { compactionNotes } from "./compaction-notes.js";
 import { sessionActivityObservation } from "./session-activity.js";
 import { observationHub, revisionChanged, stateChanged } from "./observation.js";
 import { piStatusAnswer } from "./state-read.js";
@@ -575,7 +580,7 @@ async function routeGlobal(
 }
 
 const SESSION_ROUTE =
-  /^\/session\/([^/]+)(?:\/(close|messages|transcript|status|activity|human-prompts|prompt|attach|dispatch|cancel|abort|hard-abort|structured-output|interactions|config|approvals|compact|fork|steer|queue|runtime-health|capability-evidence|commands|mcp|rewind-messages|branches|title))?(?:\/([^/]+))?(?:\/(hold))?$/;
+  /^\/session\/([^/]+)(?:\/(close|messages|transcript|status|activity|human-prompts|prompt|attach|dispatch|cancel|abort|hard-abort|structured-output|interactions|config|approvals|compact|project-notes|fork|steer|queue|runtime-health|capability-evidence|commands|mcp|rewind-messages|branches|title))?(?:\/([^/]+))?(?:\/(hold))?$/;
 
 async function routeSession(
   request: IncomingMessage,
@@ -596,6 +601,20 @@ async function routeSession(
   const state = sessions.get(match[1]!);
   if (match[2] === "human-prompts" && request.method === "GET") {
     return json(response, 200, humanPromptObservation(state?.messages));
+  }
+  if (match[2] === COMPACTION_NOTES_ACTION && !match[3]) {
+    // Before the session is looked at: it is neither touched nor needed.
+    if (request.method !== "GET" && request.method !== "POST") {
+      return json(response, 405, { error: "Method not allowed" });
+    }
+    const answer = answerCompactionNotes(
+      compactionNotes,
+      match[1]!,
+      request.method === "GET"
+        ? { method: "GET" }
+        : { method: "POST", body: await readJson(request) },
+    );
+    return json(response, answer.status, answer.body);
   }
   const action = match[2];
   const subject = match[3];

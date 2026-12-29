@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:939d3cd0d5b0f901898aca1067e3d66213f294cd9caa0f3fc1fb69eb7ed8d2c8",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "destination": {},
+        "role": {
+          "type": "string"
+        },
+        "source": {},
+        "transferId": {
+          "type": "string"
+        },
+        "waitMs": {
+          "type": "number"
+        }
+      },
+      "required": ["role", "transferId"],
+      "type": "object"
+    }
+  }
+}

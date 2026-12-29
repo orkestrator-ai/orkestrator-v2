@@ -41,8 +41,8 @@ const DOCKER_DIALOG_MS = 10_000;
  * runs only before Playwright's own actions and assertions, so a dialog that
  * opens after the sidebar has rendered would take a case's raw keyboard and
  * mouse input. `settle()` waits for the answer and, when Docker is unavailable,
- * for the dialog to have come and gone. Call this before the navigation and
- * `stop()` when done.
+ * for the dialog to have come and gone; it throws when the dialog stays open.
+ * Call this before the navigation, once for each load, and `stop()` when done.
  */
 export function watchDockerCheck(page: Page): { settle(): Promise<void>; stop(): void } {
   dismissDockerDialogOnPage(page);
@@ -64,14 +64,20 @@ export function watchDockerCheck(page: Page): { settle(): Promise<void>; stop():
       const available = await answered.promise;
       clearTimeout(timer);
       if (available !== false) return;
-      await expect(async () => {
+      const dismissed = expect(async () => {
         // Any web-first assertion runs the page's locator handlers.
         await expect(page.locator("body")).toBeVisible();
         expect(dismissals.get(page)).toBeGreaterThan(before);
-      })
-        .toPass({ timeout: DOCKER_DIALOG_MS })
+      }).toPass({ timeout: DOCKER_DIALOG_MS });
+      await dismissed.catch(async (cause: unknown) => {
         // A later probe can find Docker after all, and then no dialog opens.
-        .catch(() => undefined);
+        const button = page.getByRole("button", { name: DISMISS_BUTTON, exact: true });
+        if (!(await button.isVisible())) return;
+        throw new Error(
+          `The Docker startup dialog is still open: "${DISMISS_BUTTON}" did not close it`,
+          { cause },
+        );
+      });
     },
     stop() {
       page.off("response", listener);

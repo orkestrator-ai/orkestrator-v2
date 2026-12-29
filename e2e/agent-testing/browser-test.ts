@@ -18,7 +18,12 @@ export * from "@playwright/test";
  *
  * Every page also gets past the dialog the app opens when the host's session
  * cannot reach Docker (`docker-startup-dialog.ts`), so a spec needs no step of
- * its own for it.
+ * its own for it. A spec must not look for "Continue without Docker" with
+ * `isVisible()` and then click it without a timeout: the click dismisses the
+ * dialog first and then waits for a button that is gone. Playwright runs the
+ * dismissal only before its own actions and assertions, so a case that sends
+ * raw `page.keyboard` or `page.mouse` input soon after a load opens the app
+ * through `loadAppWithDevRetry`, which also waits for the app's Docker answer.
  *
  * `client-outage.spec.ts` keeps `@playwright/test` on purpose: it is about the
  * browser's own network path through outages. So does

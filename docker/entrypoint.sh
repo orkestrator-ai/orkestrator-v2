@@ -478,12 +478,15 @@ agent_input_directory_walk() {
     local record=() status
     if [ "${AGENT_COPY_PORTABLE_WALK:-}" != 1 ]; then
         [ -z "$listing" ] || record=(-fprintf "$listing" '%y%p\0')
+        # head, not awk, ends the walk at the bound: mawk, Debian's awk, reads
+        # far ahead, so its own exit came after find had listed everything.
         find -P "$relative_path" "${record[@]}" -printf '%y %b\n' 2>/dev/null |
-            awk -v limit="$limit" '
-                { if ($1 == "l") links = 1; blocks += $2; if (NR - 1 >= limit) exit }
+            head -n "$((limit + 1))" |
+            awk '
+                { if ($1 == "l") links = 1; blocks += $2 }
                 END { printf "%d %d %.0f", NR - 1, links, blocks }'
         status=("${PIPESTATUS[@]}")
-        printf '\n%s:%s' "${status[0]}" "${status[1]:-1}"
+        printf '\n%s:%s' "${status[0]}" "${status[2]:-1}"
         return 0
     fi
     # Without GNU find's -printf (BSD find, as on macOS): find lists NUL-ended

@@ -1006,7 +1006,8 @@ function containerTerminalScreens(context: CommandContext): ClaudeTerminalScreen
   const terminals = runtime?.terminals as Partial<ClaudeTerminalScreens> | undefined;
   return terminals?.containerSessionIds &&
     terminals.outputRevision &&
-    terminals.retainedOutputDeltas
+    terminals.retainedOutputDeltas &&
+    terminals.screen
     ? (terminals as ClaudeTerminalScreens)
     : undefined;
 }

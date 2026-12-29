@@ -19,7 +19,7 @@ import {
 } from "../commands/index.js";
 import { containerIdMatches } from "../commands/review.js";
 import type { PtyProcess } from "../pty.js";
-import { TerminalHistory, type TerminalHistoryOptions } from "./history.js";
+import { TerminalHistory, type TerminalHistoryOptions, type TerminalScreen } from "./history.js";
 import { TerminalSizeOwnership, type TerminalSizeOwnershipOptions } from "./size-ownership.js";
 import type { ContainerTerminalShell } from "../containers/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -300,6 +300,15 @@ export class TerminalRuntime {
 
   retainedOutputDeltas(sessionId: string): readonly TerminalOutputDelta[] {
     return this.outputDeltas.get(sessionId) ?? [];
+  }
+
+  /**
+   * The session's visible screen as of its latest output; undefined while the
+   * parser is behind, or when terminal history is off or keeps no such session.
+   */
+  screen(sessionId: string): TerminalScreen | undefined {
+    const screen = this.history.screen(sessionId);
+    return screen && screen.revision === this.outputRevisions.get(sessionId) ? screen : undefined;
   }
 
   isOutputTruncated(sessionId: string): boolean {

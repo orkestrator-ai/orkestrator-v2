@@ -2298,17 +2298,37 @@ any image with the counted snapshot (version 2 and later) can be settled.
 
 | End | Detected by | Written | Persisted as |
 | --- | --- | --- | --- |
-| Local refusal | While a counted snapshot reads `working`, a 1 s in-memory check of the container's terminal output (`TerminalRuntime`, no exec) finds one of the CLI's sign-in notices printed after the output marks captured before the last non-`working` read began, followed only by prompt-box redraw glyphs and 3 s of quiet | `failed` | `idle` with `completionOutcome: "failed"`, ringing `agent_failed` like `StopFailure` |
+| Local refusal | While a counted snapshot reads `working`, a 1 s in-memory check of the container's terminal output (`TerminalRuntime`, no exec) finds one of the CLI's sign-in notices printed after the output marks captured before the last non-`working` read began, then 3 s of quiet with the CLI back at its prompt box | `failed` | `idle` with `completionOutcome: "failed"`, ringing `agent_failed` like `StopFailure` |
 | Last terminal closed | A counted snapshot reads `working` while no terminal or claude-tmux tab demands it; retried on later reads, including cold start | `idle` | `idle` with `completionOutcome: "none"`: the turn ends with no bell |
 
 The notices are the CLI's fixed text (`CLAUDE_SIGN_IN_NOTICES`), matched with
 escape sequences, control characters and whitespace removed, so the
 renderer's colours, cursor moves and line wrapping do not matter. Quiet alone
-does not prove completion: a live turn can wait on a static permission dialog.
-Only prompt-box punctuation and the pinned CLI’s fixed bypass-permissions
-footer and completed-turn duration line may follow a notice; other visible output revokes
-the candidate. A quoted notice with nothing but prompt punctuation after it is
-still ambiguous. On first adoption of a working snapshot the watch scans a
+does not prove completion: a permission dialog or a question can stay still
+for hours, and the CLI shows its idle window title (`✳`) for both. So the
+notice counts only when the CLI is back at its prompt, in one of two ways:
+
+- **On the screen** (`refusedAtPrompt`). The backend already keeps each
+  terminal's screen for its history. The cursor must be in the prompt box (the
+  `❯` between two rules) and the notice, as the CLI's own `⎿` row, must be the last
+  activity above it: no later message, tool call, prompt or running spinner. This
+  reads positions, not words, so hints a new CLI version adds do not matter. A
+  dialog replaces the prompt box, so it never matches.
+- **In the output alone** (`onlyPromptRedraw`), because the user can turn history
+  retention off, and then no screen is kept. Only prompt-box punctuation, the
+  CLI's fixed bypass-permissions footer, its completed-turn duration line and the
+  hint in the empty prompt box may follow the notice; anything else revokes the
+  candidate. The hint is recognised by its dim styling, whatever it says. A
+  hint added elsewhere by a later CLI is not recognised here. A quoted notice
+  with nothing but prompt punctuation after it is still ambiguous.
+
+Claude Code 2.1.354 is why the first check exists: it fills the empty prompt box
+with "Once fixed, send a message" after a refusal, which the earlier fixed list
+of allowed text rejected, so the turn stayed `working`. What that version prints
+for refused prompts, dialogs and running turns is recorded in
+`apps/backend/tests/fixtures/claude-refused-prompt-2.1.354.json`.
+
+On first adoption of a working snapshot the watch scans a
 bounded retained tail (64 KiB of characters); replacing a working revision uses the
 previous watch's consumed positions, without its notice evidence. Reads wait
 for an outstanding settle before persisting its result, so its no-bell metadata
@@ -2317,7 +2337,8 @@ ticks; absent-demand attempts retry on safety reads. The check keeps only a
 short normalized tail per terminal and answers a boolean: terminal output never reaches a log or a
 metric. A CLI that rewords the notices silently disables the check, so
 `claude-terminal-settle.test.ts` reads both out of the pinned CLI build the
-Claude bridge's Agent SDK bundles.
+Claude bridge's Agent SDK bundles. The default Docker suite runs the image's own
+CLI through a refused prompt (`container-claude-signed-out.spec.ts`).
 
 Not covered: a turn whose Claude ends while a terminal or tab is still open
 in the container (Claude exited in a shell that stays open, or its tab

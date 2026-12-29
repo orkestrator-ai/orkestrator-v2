@@ -35,9 +35,9 @@ export const CLAUDE_SIGN_IN_NOTICES = [
 
 /**
  * How long a terminal must print nothing after the notice before its turn is
- * settled. Only prompt-box punctuation and the fixed CLI footer may follow the notice: a static
- * permission dialog or other visible content invalidates the candidate.
- * Quoted notice text alone is still ambiguous; this remains a narrow heuristic.
+ * settled. A running turn animates its spinner several times a second, but a
+ * permission dialog or a question can be still for hours, so quiet alone is
+ * never enough: see {@link refusedAtPrompt} and {@link onlyPromptRedraw}.
  */
 export const CLAUDE_SIGN_IN_NOTICE_QUIET_MS = 3_000;
 /** Cadence of the in-memory output check while a turn reads `working`. */
@@ -73,6 +73,9 @@ export function containsSignInNotice(normalized: string): boolean {
   return NORMALIZED_NOTICES.some((notice) => normalized.includes(notice));
 }
 
+/** A terminal's visible rows as text, and the row its cursor is on. */
+export type ClaudeScreen = { rows: readonly string[]; cursorRow: number };
+
 /** What the watch needs from the backend's container terminals (`TerminalRuntime`). */
 export interface ClaudeTerminalScreens {
   /** Live terminals whose shell runs in this container. */
@@ -81,6 +84,8 @@ export interface ClaudeTerminalScreens {
   outputRevision(sessionId: string): number | undefined;
   /** Retained output chunks, oldest first, each with its revision. */
   retainedOutputDeltas(sessionId: string): readonly { revision: number; text: string }[];
+  /** What the terminal shows as of its latest output; undefined when that is not kept. */
+  screen(sessionId: string): ClaudeScreen | undefined;
 }
 
 /** The output revision of every live terminal in the container, now. */
@@ -95,11 +100,55 @@ export function terminalOutputMarks(
   return marks;
 }
 
+/** The notice as the CLI's own result row (`⎿  Not logged in …`), not text that quotes it. */
+const NOTICE_ROWS = NORMALIZED_NOTICES.map((notice) => `⎿${notice}`);
+/** The horizontal rules the CLI draws above and below its prompt box. */
+const PROMPT_BOX_RULE = /^─{3}/;
+/**
+ * A row that shows the turn went on: the start of a message, a tool call or a
+ * submitted prompt, or the spinner ("✻ Working…"; a finished turn's line has no "…").
+ */
+const LATER_ACTIVITY = /^(?:[●⏺❯]|[·✢✳✶✻✽*] \S+…)/;
+
+/**
+ * Whether the CLI is waiting for input in its prompt box, with the notice as
+ * the last thing in the transcript above it. This reads positions, not words,
+ * so hints a later CLI adds around the prompt box do not matter. A permission
+ * dialog or a question replaces the prompt box and takes the cursor (a
+ * question even parks it on a `❯` row, but inside no box), and a turn that went
+ * on after an earlier notice shows later activity below it.
+ */
+export function refusedAtPrompt({ rows, cursorRow }: ClaudeScreen): boolean {
+  const isRule = (row: string) => PROMPT_BOX_RULE.test(row);
+  const top = rows.slice(0, cursorRow).findLastIndex(isRule);
+  if (top < 0 || isRule(rows[cursorRow] ?? "") || !rows[top + 1]?.startsWith("❯")) return false;
+  if (!rows.slice(cursorRow + 1).some(isRule)) return false;
+  for (let row = top - 1; row >= 0; row -= 1) {
+    // Joined, because a narrow terminal wraps the notice over several rows.
+    const text = normalizeTerminalText(rows.slice(row, top).join(""));
+    if (NOTICE_ROWS.some((notice) => text.startsWith(notice))) return true;
+    if (LATER_ACTIVITY.test(rows[row]!)) return false;
+  }
+  return false;
+}
+
+/**
+ * The hint in an empty prompt box: the cursor on its first letter, the rest dim.
+ * Recognised by that styling whatever it says (2.1.354: "Once fixed, send a
+ * message"); text the user typed is not dim and stays.
+ */
+const PROMPT_BOX_HINT =
+  /❯\u00a0(?:\x1b\[[\d;]*m)*\x1b\[7m.\x1b\[27m(?:\x1b\[[\d;]*m)*\x1b\[2m[^\x1b\r\n]*/gu;
+
 /** Prompt chrome and the CLI's completed-turn duration line, after normalization. */
 function stripPromptGlyphs(text: string): string {
   return text.replace(/[❯>─━│┃┌┐└┘╭╮╰╯⏵▶▸»]/g, "");
 }
 
+/**
+ * The check on output alone, for a terminal whose screen is not kept (history
+ * retention is off): nothing but known prompt-box text follows the notice.
+ */
 function onlyPromptRedraw(text: string): boolean {
   return (
     stripPromptGlyphs(text)
@@ -109,7 +158,23 @@ function onlyPromptRedraw(text: string): boolean {
   );
 }
 
-type SessionCursor = { revision: number; tail: string; changedAt: number; notice: boolean };
+type SessionCursor = {
+  revision: number;
+  tail: string;
+  changedAt: number;
+  /** The notice was printed and `tail` holds everything after it. */
+  notice: boolean;
+  /** The notice was printed as a result row at some point since the marks. */
+  noticeRow: boolean;
+};
+
+const newCursor = (revision: number, changedAt: number): SessionCursor => ({
+  revision,
+  tail: "",
+  changedAt,
+  notice: false,
+  noticeRow: false,
+});
 
 /**
  * Watches one `working` snapshot for the CLI's sign-in notice in any of the
@@ -127,7 +192,7 @@ export class SignInNoticeWatch {
     nowMs: number,
   ) {
     for (const [id, revision] of marks) {
-      this.cursors.set(id, { revision, tail: "", changedAt: nowMs, notice: false });
+      this.cursors.set(id, newCursor(revision, nowMs));
     }
   }
 
@@ -137,8 +202,9 @@ export class SignInNoticeWatch {
   }
 
   /**
-   * Whether a terminal printed the notice since the marks and has been quiet
-   * for {@link CLAUDE_SIGN_IN_NOTICE_QUIET_MS} since its last output.
+   * Whether a terminal printed the notice since the marks, has been quiet for
+   * {@link CLAUDE_SIGN_IN_NOTICE_QUIET_MS} since its last output, and is back at
+   * its prompt.
    */
   refused(screens: ClaudeTerminalScreens, containerId: string, nowMs: number): boolean {
     let refused = false;
@@ -146,7 +212,7 @@ export class SignInNoticeWatch {
       let cursor = this.cursors.get(id);
       if (!cursor) {
         // A terminal opened after the marks: everything it printed is new.
-        cursor = { revision: 0, tail: "", changedAt: nowMs, notice: false };
+        cursor = newCursor(0, nowMs);
         this.cursors.set(id, cursor);
       }
       const current = screens.outputRevision(id) ?? 0;
@@ -155,7 +221,8 @@ export class SignInNoticeWatch {
         for (const delta of screens.retainedOutputDeltas(id)) {
           if (delta.revision > cursor.revision) text = (text + delta.text).slice(-64 * 1024);
         }
-        const normalized = cursor.tail + normalizeTerminalText(text);
+        const normalized = cursor.tail + normalizeTerminalText(text.replace(PROMPT_BOX_HINT, "❯"));
+        if (NOTICE_ROWS.some((notice) => normalized.includes(notice))) cursor.noticeRow = true;
         const noticeEnd = Math.max(
           ...NORMALIZED_NOTICES.map((notice) => {
             const at = normalized.lastIndexOf(notice);
@@ -177,12 +244,11 @@ export class SignInNoticeWatch {
         cursor.revision = current;
         cursor.changedAt = nowMs;
       }
-      if (
-        cursor.notice &&
-        onlyPromptRedraw(cursor.tail) &&
-        nowMs - cursor.changedAt >= CLAUDE_SIGN_IN_NOTICE_QUIET_MS
-      ) {
-        refused = true;
+      if (nowMs - cursor.changedAt < CLAUDE_SIGN_IN_NOTICE_QUIET_MS) continue;
+      if (cursor.notice && onlyPromptRedraw(cursor.tail)) refused = true;
+      else if (cursor.noticeRow) {
+        const screen = screens.screen(id);
+        if (screen && refusedAtPrompt(screen)) refused = true;
       }
     }
     return refused;

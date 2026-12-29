@@ -856,8 +856,13 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
   const treeExpect = expect.configure({ timeout: 30_000 });
   const status = await profileStatus();
   expect(status.status).toBe("ready");
+  const failingFolder = "build/.turbo";
   let subtreeReads = 0;
+  // The panel reads a folder two ways: on its own, and inside the 5 s poll, which
+  // also re-reads folders that failed. Both must fail, or the poll loads the folder
+  // and removes the error and its Retry button first (flake 2930).
   let failSubtreeReads = true;
+  let failPolledFolder = true;
   let releaseFailure!: () => void;
   const failureGate = new Promise<void>((resolve) => {
     releaseFailure = resolve;
@@ -866,7 +871,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
     const request = invokeRequestBody(route.request());
     if (
       request?.command === "get_local_file_subtree" &&
-      request.args?.directory === "build/.turbo"
+      request.args?.directory === failingFolder
     ) {
       subtreeReads += 1;
       if (failSubtreeReads) {
@@ -874,6 +879,20 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
         await route.fulfill({ status: 500, json: { error: "Fixture folder read failed" } });
         return;
       }
+      failPolledFolder = false;
+    }
+    if (request?.command === "get_files_panel_snapshot" && failPolledFolder) {
+      const response = await route.fetch({ timeout: 0 });
+      const body = (await response.json()) as {
+        result?: { subtrees?: Array<{ directory: string }>; failedDirectories?: string[] };
+      };
+      const { result } = body;
+      if (result?.subtrees?.some(({ directory }) => directory === failingFolder)) {
+        result.subtrees = result.subtrees.filter(({ directory }) => directory !== failingFolder);
+        result.failedDirectories = [...(result.failedDirectories ?? []), failingFolder];
+      }
+      await route.fulfill({ response, json: body });
+      return;
     }
     if (request?.command === "check_claude_cli") {
       await route.fulfill({ json: { result: false } });
@@ -969,6 +988,8 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
     await treeExpect(page.getByText("Could not load folder.", { exact: true })).toBeVisible();
     const retry = page.getByRole("button", { name: "Retry loading build/.turbo", exact: true });
     await retry.focus();
+    // The poll keeps failing until Retry's own read arrives, so only Retry can
+    // load the folder.
     failSubtreeReads = false;
     await page.keyboard.press("Enter");
     await treeExpect(page.getByRole("button", { name: "hidden.o", exact: true })).toBeVisible();

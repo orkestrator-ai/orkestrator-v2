@@ -96,3 +96,13 @@ symptom of the 2026-12-16 sweep, which also saw it with the case run alone. The
 page showed host CPU at 77% in the first run and 67% in the third. The case was
 not rerun alone, so these occurrences have no passing isolated run. On this host
 the failure now looks steady rather than intermittent.
+
+## Recurrence on 2026-12-29
+
+Linux (beelink2), base `c18ccd245`, branch `lost-turn-error-e78634de9bea-r1` at
+`967eb9622`, which changes no file-tree, renderer or gateway code. The Test step
+of a build ran `mise run test:agent:browser:isolated` once, with its three parts
+side by side. `Could not load folder.` was not visible within 30 s at
+`e2e/agent-testing/browser-gateway.spec.ts:969`, the symptom of 2026-12-26 on
+the same host. The page showed host CPU at 79%, and its `.turbo` folder already
+listed `hidden.o` instead of the injected error. The case was not rerun alone.

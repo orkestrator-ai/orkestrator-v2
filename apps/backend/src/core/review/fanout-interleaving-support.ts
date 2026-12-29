@@ -207,7 +207,7 @@ export function planScenario(seed: number, flavour: ScenarioFlavour): Scenario {
   const reviewers: ReviewerPlan[] = Array.from({ length: size }, (_, index) => {
     const agent = rng.pick<ReviewerAgent>(["claude", "codex", "opencode"]);
     let script = rng.pick(SCRIPTS);
-    // Only the Codex and Claude bridges report a restart interruption.
+    // Of these three agents' fakes, only Codex and Claude model a restart interruption.
     if (agent === "opencode" && RESTART_SCRIPTS.includes(script)) script = "complete";
     return {
       id: `reviewer-${index + 1}`,

@@ -4,7 +4,7 @@
  * follows them, stops one or has one continued.
  */
 import {
-  fileTransfersClient,
+  nodeFilesClient,
   type FileTransfersApi,
 } from "@orkestrator/protocol/contract/domains/node-files";
 import {
@@ -17,7 +17,7 @@ import { backendClientOver } from "@/lib/node-scope/domains/invoke-over";
 import { commandScopeInvoke, commandScopeListen } from "./command-scope";
 
 function api(): FileTransfersApi {
-  return domainApi(backendClientOver(commandScopeInvoke), fileTransfersClient);
+  return domainApi(backendClientOver(commandScopeInvoke), nodeFilesClient).transfers;
 }
 
 /** Running and recent transfers, newest first. */

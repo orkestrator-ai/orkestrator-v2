@@ -205,7 +205,7 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
     "page",
   ],
   list_transfer_end_files: ["transferId", "after"],
-  add_transfer_end_files: ["transferId", "files", "last"],
+  add_transfer_end_files: ["transferId", "listing", "files", "last"],
   issue_transfer_pass: ["transferId", "role", "peerKey"],
   probe_transfer_routes: ["transferId", "installationId", "publicKey", "urls"],
   run_transfer_end: ["transferId", "role", "source", "destination", "waitMs"],

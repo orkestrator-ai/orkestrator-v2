@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { BACKEND_CAPABILITIES, hasBackendCapability } from "@orkestrator/protocol/backend-profile";
 import {
-  transferEndsClient,
+  nodeFilesClient,
   type TransferEndsApi,
 } from "@orkestrator/protocol/contract/domains/node-files";
 import { nodeTransfersChanged } from "@orkestrator/protocol/contract/domains/events";
@@ -135,7 +135,7 @@ export class NodeTransfers {
         if (nodeId === selfId) return localEndsApi(ends);
         const to = link(nodeId);
         if (!to) throw fatal("machine-removed", "The machine is no longer connected to this one.");
-        return remoteEnds(() => linkDomainApi(to, transferEndsClient));
+        return remoteEnds(() => linkDomainApi(to, nodeFilesClient).ends);
       },
       linkUrl: (nodeId) => link(nodeId)?.transport()?.baseUrl ?? null,
       directUrls: (nodeId) => link(nodeId)?.httpsOrigins ?? [],

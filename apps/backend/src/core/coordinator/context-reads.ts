@@ -5,12 +5,21 @@
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   COORDINATOR_WAITING_ON_NAMES,
+  coordinatorOpenWorkerRecords,
   coordinatorOpenWorkers,
+  coordinatorRecordedWorkerName,
+  type CoordinatorOpenWorkItem,
   type CoordinatorWaitingOn,
 } from "@orkestrator/protocol/coordinator-context";
+import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { readCoordinatorPendingWork, type CoordinatorPendingStorage } from "./pending-work.js";
+import {
+  type CoordinatorPendingInput,
+  type CoordinatorPendingStorage,
+  readCoordinatorOpenWork,
+  readCoordinatorPendingWork,
+} from "./pending-work.js";
 import { coordinatorProviderQualification } from "./providers.js";
 import type { StorageService } from "../storage/index.js";
 
@@ -40,6 +49,24 @@ export async function coordinatorDelegationAvailable(
 }
 
 /**
+ * The records with each pipeline worker known to have ended marked as such,
+ * also while its request stays open because its mail cannot be collected yet.
+ */
+function withKnownEnds(
+  workflows: readonly CoordinatorWorkflowAssociation[],
+  readings: CoordinatorPendingInput["readings"],
+): readonly CoordinatorWorkflowAssociation[] {
+  if (!readings) return workflows;
+  return workflows.map((association) => {
+    const state =
+      association.delegation?.state === "running" ? readings.workerEnd(association) : undefined;
+    return state
+      ? { ...association, delegation: { ...association.delegation!, state } }
+      : association;
+  });
+}
+
+/**
  * What will wake a main coordinator, told to it on every turn. Null means the
  * state could not be read: the line is then left out, never "nothing pending".
  * Reads one environment for each worker name it spells out, however many are
@@ -47,13 +74,14 @@ export async function coordinatorDelegationAvailable(
  */
 export async function readCoordinatorWaitingOn(
   storage: CoordinatorPendingStorage & Pick<StorageService, "getEnvironment">,
-  input: { coordinatorId: string; projectId: string; suborks?: number },
+  input: CoordinatorPendingInput,
 ): Promise<CoordinatorWaitingOn | null> {
   try {
-    const [{ workflows }, config] = await Promise.all([
+    const [snapshot, config] = await Promise.all([
       storage.coordinators.readCoordinatorSnapshot(),
       storage.loadConfig(),
     ]);
+    const workflows = withKnownEnds(snapshot.workflows, input.readings);
     const { coordinatorStatusWakes } = normalizeAgentMessagingSettings(
       config.global.agentMessaging,
     );
@@ -68,7 +96,10 @@ export async function readCoordinatorWaitingOn(
           const environment = worker.nodeId
             ? null
             : await storage.getEnvironment(worker.resourceId).catch(() => null);
-          return environment?.name || worker.recordedName || worker.resourceId;
+          const read = worker.nodeId
+            ? input.readings?.workerName(worker.nodeId, worker.resourceId)
+            : environment?.name;
+          return read || worker.recordedName || worker.resourceId;
         }),
       ),
       readCoordinatorPendingWork(storage, workflows, input),
@@ -84,4 +115,35 @@ export async function readCoordinatorWaitingOn(
     log.warn("context.pending-work-unreadable", { error: formatLogError(error) });
     return null;
   }
+}
+
+/**
+ * The same open work, record by record: every open request to a worker, and
+ * every followed build, review, pull request, graph run and feature plan the
+ * line mentions. Throws when it cannot be read.
+ */
+export async function listCoordinatorOpenWork(
+  storage: CoordinatorPendingStorage,
+  input: CoordinatorPendingInput,
+): Promise<CoordinatorOpenWorkItem[]> {
+  const [snapshot, config] = await Promise.all([
+    storage.coordinators.readCoordinatorSnapshot(),
+    storage.loadConfig(),
+  ]);
+  const workflows = withKnownEnds(snapshot.workflows, input.readings);
+  const { coordinatorStatusWakes } = normalizeAgentMessagingSettings(config.global.agentMessaging);
+  const workers = coordinatorOpenWorkerRecords(workflows, input.coordinatorId, {
+    waitsReported: coordinatorStatusWakes !== "off",
+  }).map(({ association, needsAnswer }): CoordinatorOpenWorkItem => {
+    const name =
+      (association.nodeId &&
+        input.readings?.workerName(association.nodeId, association.resourceId)) ||
+      coordinatorRecordedWorkerName(workflows, association);
+    return {
+      associationId: association.id,
+      standing: needsAnswer ? "stopped" : "pending",
+      ...(name ? { name } : {}),
+    };
+  });
+  return [...workers, ...(await readCoordinatorOpenWork(storage, workflows, input))];
 }

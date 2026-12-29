@@ -86,6 +86,11 @@ pull request changes the section, its test or the coordinated poll.
 | 52379133258 | #3058 | `238ca8cf1` | 18.12 ms | 524 ms |
 | 52384457172 | #3060 | `857b18725` | 19.75 ms | 497 ms |
 
+#3058 is branch `completed-work-wait-d9fb76a1d466-r1`, which changes coordinator
+and control MCP code, nothing under `apps/web`. In run 52374976960 the job's web
+suite counted 19,125 pass, 1 fail, 10 skip, and the owning file also passed alone
+on a 16-CPU x64 Linux host (8 pass).
+
 ## Resolution (2026-12-28)
 
 - **Root cause:** the hypothesis above, now confirmed. The test waited for the

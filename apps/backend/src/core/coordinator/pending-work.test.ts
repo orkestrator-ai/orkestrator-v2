@@ -8,6 +8,7 @@ import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { featurePlanCoordinatorStatus } from "./feature-plan-status.js";
 import { readCoordinatorPendingWork, type CoordinatorPendingStorage } from "./pending-work.js";
 import { multiReviewStatus } from "./status-wakes.js";
+import { CoordinatorWorkReadings, REMOTE_WORK_UNREADABLE_MS } from "./work-readings.js";
 
 const NOW = Date.parse("2026-12-27T12:00:00.000Z");
 const AT = "2026-12-27T11:50:00.000Z";
@@ -22,6 +23,7 @@ interface World {
   statusWakes?: "off" | "settled" | "stages";
   authorizedMerge?: "off" | "on-request" | "autonomous";
   suborks?: number;
+  readings?: CoordinatorWorkReadings;
 }
 
 function association(
@@ -67,7 +69,12 @@ function read(workflows: CoordinatorWorkflowAssociation[], world: World = {}) {
   return readCoordinatorPendingWork(
     storage,
     workflows,
-    { coordinatorId: "coordinator-1", projectId: "project-1", suborks: world.suborks },
+    {
+      coordinatorId: "coordinator-1",
+      projectId: "project-1",
+      suborks: world.suborks,
+      readings: "readings" in world ? world.readings : new CoordinatorWorkReadings(),
+    },
     NOW,
   );
 }
@@ -238,7 +245,88 @@ describe("readCoordinatorPendingWork", () => {
     });
   });
 
-  test("work on another node counts by what was last told", async () => {
+  test("work on another node counts by its machine's last answer", async () => {
+    const build = association("build-pipeline", "p", { nodeId: "node-1" });
+    const place = (snapshot: unknown, age = 0, item = build) => {
+      const readings = new CoordinatorWorkReadings();
+      const answer = snapshot === undefined ? "unavailable" : snapshot && { snapshot };
+      readings.note(item, answer as never, NOW - age);
+      return read([item], { readings });
+    };
+    const paused = { phase: "paused", pauseCause: "supervisor", error: "Provider failed" };
+    const key = buildPipelineStatus(paused, "p")!.key;
+    expect(await place({ phase: "building" })).toEqual({ ...nothing, pending: { builds: 1 } });
+    // Resumed since the pause that was last told.
+    expect(await place({ phase: "building" }, 0, { ...build, ...told(key) })).toEqual({
+      ...nothing,
+      pending: { builds: 1 },
+    });
+    expect(await place(paused)).toEqual({ ...nothing, pending: { builds: 1 } });
+    expect(await place(paused, 0, { ...build, ...told(key) })).toEqual({
+      ...nothing,
+      stopped: { builds: 1 },
+    });
+    const unsure = { ...nothing, unsure: { builds: 1 } };
+    for (const silent of [undefined, { phase: "building" }, paused]) {
+      expect((await place(silent, REMOTE_WORK_UNREADABLE_MS - 1)).unsure).toEqual({});
+      expect(await place(silent, REMOTE_WORK_UNREADABLE_MS)).toEqual(unsure);
+    }
+    // An end does not go stale.
+    for (const over of [{ phase: "complete" }, { phase: "failed" }, null])
+      expect(await place(over, 10 * REMOTE_WORK_UNREADABLE_MS)).toEqual(nothing);
+    // Nothing read in this process, and no way to ask.
+    expect(await read([build], { readings: undefined })).toEqual(unsure);
+
+    const review = association("multi-review", "r", { nodeId: "node-1" });
+    expect(await place(null, 0, review)).toEqual(nothing);
+    expect(await place({ phase: "paused" }, 0, review)).toEqual({
+      ...nothing,
+      stopped: { reviews: 1 },
+    });
+    expect(await place({ phase: "reviewing" }, REMOTE_WORK_UNREADABLE_MS, review)).toEqual({
+      ...nothing,
+      unsure: { reviews: 1 },
+    });
+  });
+
+  test("a phase this build does not know is no answer from another node", async () => {
+    const build = association("build-pipeline", "p", { nodeId: "node-1" });
+    const readings = new CoordinatorWorkReadings();
+    const started = NOW - REMOTE_WORK_UNREADABLE_MS;
+    readings.note(build, { snapshot: { phase: "building" } }, started);
+    for (let at = started + 60_000; at <= NOW; at += 60_000)
+      readings.note(build, { snapshot: { phase: "deploying" } }, at);
+    expect(await read([build], { readings })).toEqual({ ...nothing, unsure: { builds: 1 } });
+    readings.note(build, { snapshot: { phase: "verifying" } }, NOW);
+    expect((await read([build], { readings })).pending).toEqual({ builds: 1 });
+  });
+
+  test("a restarted build does not keep the end read before it", async () => {
+    const readings = new CoordinatorWorkReadings();
+    const build = association("build-pipeline", "p", { nodeId: "node-1" });
+    readings.note(build, { snapshot: { phase: "failed" } }, NOW - 60 * 60_000);
+    expect(await read([build], { readings })).toEqual(nothing);
+    expect(
+      (await read([{ ...build, statusWakeEpisode: "restart" }], { readings })).pending,
+    ).toEqual({ builds: 1 });
+    readings.retain([{ ...build, terminalNotifiedAt: AT }]);
+    expect((await read([build], { readings })).pending).toEqual({ builds: 1 });
+  });
+
+  test("a build that ended is not counted, and one that cannot be read is unsure", async () => {
+    const build = association("build-pipeline", "p");
+    for (const phase of ["complete", "failed"])
+      expect(await read([build], { builds: { p: { phase } } })).toEqual(nothing);
+    for (const unreadable of ["unreadable", { phase: "deploying" }])
+      expect(await read([build], { builds: { p: unreadable } })).toEqual({
+        ...nothing,
+        unsure: { builds: 1 },
+      });
+    const failedStart = association("build-pipeline", "pending:request-1", { nodeId: "node-1" });
+    expect(await read([failedStart])).toEqual(nothing);
+  });
+
+  test("work on another node not read yet counts by what was last told", async () => {
     const remote = (kind: string, id: string, key?: string) =>
       association(kind, id, { nodeId: "node-1", ...(key ? told(key) : {}) });
     const result = await read([

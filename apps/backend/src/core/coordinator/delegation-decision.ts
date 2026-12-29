@@ -7,6 +7,7 @@ import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
  *
  * | Evidence | Decision |
  * | --- | --- |
+ * | A pipeline worker that ended, or whose run ended or is gone | close with that outcome, whatever else is true |
  * | Turn end, failed | close `failed`, whatever else is true |
  * | Environment missing or deleting | close `stopped`, whatever else is true |
  * | Environment in error | close `failed`, whatever else is true |
@@ -47,7 +48,16 @@ export type DelegationEvidence =
   /** An observed turn-end edge. */
   | { source: "turn-end"; outcome: DelegationOutcome }
   /** A read of a local worker, or of a worker on another node. */
-  | { source: "sweep" | "remote"; environment: DelegationEnvironment; turn: AgentTabState };
+  | {
+      source: "sweep" | "remote";
+      environment: DelegationEnvironment;
+      turn: AgentTabState;
+      /**
+       * A build pipeline or Multi Review worker that will take no further turn
+       * (`pipeline-worker-runs.ts`): nothing still queued for it can be answered.
+       */
+      workerEnded?: DelegationOutcome;
+    };
 
 /** What the delegation itself remembers. */
 export interface DelegationDecisionState {
@@ -129,6 +139,7 @@ export function decideDelegation(
     if (evidence.outcome === "stopped") return close("stopped");
     return decideEndedTurn(state, observations);
   }
+  if (evidence.workerEnded) return close(evidence.workerEnded);
   const started = state.seenWorking || observations.now - state.askedAt >= observations.graceMs;
   switch (evidence.environment) {
     case "missing":

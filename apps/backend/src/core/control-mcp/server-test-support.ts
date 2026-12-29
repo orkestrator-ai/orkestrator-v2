@@ -159,6 +159,9 @@ export function useControlMcpServerHarness() {
         case "get_agent_model_catalog_cache":
           result = { schemaVersion: 1 };
           break;
+        case "list_coordinator_open_work":
+          result = { items: [] };
+          break;
         case "get_repository_config":
           result = {};
           break;

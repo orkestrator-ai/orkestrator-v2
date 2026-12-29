@@ -8,7 +8,10 @@
  * on only when someone acts, so counting it would tell a coordinator it can
  * stop when nothing is coming. Each is put where it belongs: pending, ready to
  * merge, stopped, running with its updates turned off, or unsure, when it may
- * end without a notice.
+ * end without a notice or its machine has not answered for too long.
+ *
+ * `list_workflows` with `openOnly` reads the same places
+ * (`readCoordinatorOpenWork`), so the line and the list never disagree.
  */
 import {
   normalizeAgentMessagingSettings,
@@ -16,6 +19,7 @@ import {
 } from "@orkestrator/protocol/agent-mail";
 import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
 import type {
+  CoordinatorOpenWorkItem,
   CoordinatorPendingKind,
   CoordinatorWaitingOn,
 } from "@orkestrator/protocol/coordinator-context";
@@ -24,9 +28,11 @@ import { graphRunCoordinatorStatus } from "../graph/run-coordinator-status.js";
 import type { StorageService } from "../storage/index.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { featurePlanCoordinatorStatus } from "./feature-plan-status.js";
+import { runPhaseState } from "./pipeline-worker-runs.js";
 import { REQUIRED_CHECKS_KEY } from "./pr-status.js";
 import { record } from "./status-support.js";
-import { MODE_ORDER, multiReviewStatus } from "./status-wakes.js";
+import { type CoordinatorStatus, MODE_ORDER, multiReviewStatus } from "./status-wakes.js";
+import type { CoordinatorWorkReadings } from "./work-readings.js";
 
 export type CoordinatorPendingStorage = Pick<
   StorageService,
@@ -37,7 +43,15 @@ export type CoordinatorPendingStorage = Pick<
   kanban: Pick<StorageService["kanban"], "getFeaturePlan">;
 };
 
-type Place = "pending" | "stopped" | "quiet" | "unsure" | "ready" | null;
+type Place = CoordinatorOpenWorkItem["standing"] | null;
+
+export interface CoordinatorPendingInput {
+  coordinatorId: string;
+  projectId: string;
+  suborks?: number;
+  /** What this process last read on other machines. Without it, work there is never a sure wake. */
+  readings?: CoordinatorWorkReadings;
+}
 
 /**
  * How long a review's started PR session is listed. Once its pull request opens
@@ -79,17 +93,56 @@ function buildPlace(
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
 ): Place {
-  if (!record(snapshot) || snapshot.phase !== "paused") return "pending";
-  const status = buildPipelineStatus(snapshot, association.resourceId);
+  if (!record(snapshot) || typeof snapshot.phase !== "string") return "unsure";
+  switch (runPhaseState("build-pipeline", snapshot.phase)) {
+    case "ended":
+      // Over, whether or not its last notice could be delivered.
+      return null;
+    case "running":
+      return "pending";
+    case "paused":
+      return pausedBuildPlace(
+        buildPipelineStatus(snapshot, association.resourceId),
+        association,
+        mode,
+      );
+    default:
+      // A phase this build does not know, such as a newer version's.
+      return "unsure";
+  }
+}
+
+function pausedBuildPlace(
+  status: Pick<CoordinatorStatus, "key" | "mode"> | null | undefined,
+  association: CoordinatorWorkflowAssociation,
+  mode: CoordinatorStatusWakeMode,
+): Place {
   // An error pause nobody was told about yet is a wake on its way.
   const owed = status && status.key !== association.statusNotice?.key && sends(mode, status.mode);
   return owed ? "pending" : "stopped";
 }
 
+/** A build on another node, from its machine's last answer. */
+function remoteBuildPlace(
+  association: CoordinatorWorkflowAssociation,
+  mode: CoordinatorStatusWakeMode,
+  readings: CoordinatorWorkReadings | undefined,
+  now: number,
+): Place {
+  if (!readings) return "unsure";
+  const { value, stale } = readings.read(association, now);
+  if (value?.state === "ended" || value?.state === "gone") return null;
+  if (stale) return "unsure";
+  if (value?.state === "paused") return pausedBuildPlace(value.status, association, mode);
+  if (value) return "pending";
+  // Not read yet since this process started: what this node was last told.
+  return toldState(association) === "paused" ? "stopped" : "pending";
+}
+
 /** A review whose PR session was reported as started, by `running` when it was at work. */
 function prSessionPlace(
   association: CoordinatorWorkflowAssociation,
-  running: "pending" | "quiet",
+  running: "pending" | "quiet" | "unsure",
   now: number,
 ): Place {
   const waited = now - Date.parse(association.statusNotice?.notifiedAt ?? "");
@@ -133,16 +186,19 @@ function reviewPlace(
   return status.key !== told?.key && sends(mode, status.mode) ? "pending" : null;
 }
 
-/** A workflow on another node, from what this node was last told about it. */
-function remotePlace(
+/** A review on another node, from what this node was last told about it. */
+function remoteReviewPlace(
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
   handedOver: boolean,
+  readings: CoordinatorWorkReadings | undefined,
   now: number,
 ): Place {
   const told = toldState(association);
-  if (association.kind === "build-pipeline") return told === "paused" ? "stopped" : "pending";
-  const running = sends(mode, "settled") ? "pending" : "quiet";
+  const { value, stale } = readings?.read(association, now) ?? { stale: true };
+  if (value?.state === "gone") return null;
+  if (value?.state === "paused" && !stale) return "stopped";
+  const running = stale ? "unsure" : sends(mode, "settled") ? "pending" : "quiet";
   const addressing =
     Date.parse(association.addressingStartedAt ?? "") >
     Date.parse(association.statusNotice?.notifiedAt ?? "");
@@ -183,16 +239,18 @@ async function placeOf(
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
   handedOver: boolean,
+  readings: CoordinatorWorkReadings | undefined,
   now: number,
 ): Promise<Place> {
   switch (association.kind) {
     case "build-pipeline": {
-      if (association.nodeId) return remotePlace(association, mode, handedOver, now);
+      if (association.nodeId) return remoteBuildPlace(association, mode, readings, now);
       const pipeline = await storage.getBuildPipeline(association.resourceId);
       return pipeline ? buildPlace(pipeline.snapshot, association, mode) : null;
     }
     case "multi-review": {
-      if (association.nodeId) return remotePlace(association, mode, handedOver, now);
+      if (association.nodeId)
+        return remoteReviewPlace(association, mode, handedOver, readings, now);
       const review = await storage.getMultiReviewWorkflow(association.resourceId);
       return review ? reviewPlace(review.snapshot, association, mode, handedOver, now) : null;
     }
@@ -224,13 +282,13 @@ async function placeOf(
   }
 }
 
-/** Everything pending for one coordinator but its workers. Throws when a read fails. */
-export async function readCoordinatorPendingWork(
+/** Where each record a coordinator still follows stands. Settled ones are left out. */
+async function readPlaces(
   storage: CoordinatorPendingStorage,
   workflows: readonly CoordinatorWorkflowAssociation[],
-  input: { coordinatorId: string; projectId: string; suborks?: number },
-  now = Date.now(),
-): Promise<Omit<CoordinatorWaitingOn, "names" | "total">> {
+  input: CoordinatorPendingInput,
+  now: number,
+) {
   const config = await storage.loadConfig();
   const setting = normalizeAgentMessagingSettings(
     config.global.agentMessaging,
@@ -243,7 +301,9 @@ export async function readCoordinatorPendingWork(
   const live = workflows.filter(
     (association) =>
       association.coordinatorId === input.coordinatorId &&
+      // A start that has not returned, or never did: no work exists under it.
       !association.pending &&
+      !association.resourceId.startsWith("pending:") &&
       !association.terminalNotifiedAt &&
       !association.nodeRelease &&
       !association.remoteGoneAt,
@@ -251,19 +311,50 @@ export async function readCoordinatorPendingWork(
   // The pull request of such a review is reported by a follow of its own. The
   // review still reports what else it does, such as addressing new findings.
   const handedOver = new Set(live.map((item) => item.pullRequest?.reviewAssociationId));
+  const places = await Promise.all(
+    live.map((association) =>
+      placeOf(storage, association, mode, handedOver.has(association.id), input.readings, now),
+    ),
+  );
+  return {
+    config,
+    open: live.flatMap((association, index) => {
+      const place = places[index];
+      const kind = KINDS[association.kind];
+      return place && kind ? [{ association, kind, place }] : [];
+    }),
+  };
+}
+
+/** The followed work besides workers, record by record, for `list_workflows`. */
+export async function readCoordinatorOpenWork(
+  storage: CoordinatorPendingStorage,
+  workflows: readonly CoordinatorWorkflowAssociation[],
+  input: CoordinatorPendingInput,
+  now = Date.now(),
+): Promise<CoordinatorOpenWorkItem[]> {
+  const { open } = await readPlaces(storage, workflows, input, now);
+  return open.map(({ association, place }) => ({
+    associationId: association.id,
+    standing: place,
+    ...(association.workerOutcome?.name ? { name: association.workerOutcome.name } : {}),
+  }));
+}
+
+/** Everything pending for one coordinator but its workers. Throws when a read fails. */
+export async function readCoordinatorPendingWork(
+  storage: CoordinatorPendingStorage,
+  workflows: readonly CoordinatorWorkflowAssociation[],
+  input: CoordinatorPendingInput,
+  now = Date.now(),
+): Promise<Omit<CoordinatorWaitingOn, "names" | "total">> {
+  const { config, open } = await readPlaces(storage, workflows, input, now);
   const counts = { pending: {}, stopped: {}, quiet: {}, unsure: {} } as Record<
     "pending" | "stopped" | "quiet" | "unsure",
     NonNullable<CoordinatorWaitingOn["pending"]>
   >;
   let readyPullRequests = 0;
-  const places = await Promise.all(
-    live.map((association) =>
-      placeOf(storage, association, mode, handedOver.has(association.id), now),
-    ),
-  );
-  for (const [index, place] of places.entries()) {
-    const kind = KINDS[live[index]!.kind];
-    if (!place || !kind) continue;
+  for (const { kind, place } of open) {
     if (place === "ready") readyPullRequests += 1;
     else counts[place][kind] = (counts[place][kind] ?? 0) + 1;
   }

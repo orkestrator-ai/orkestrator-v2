@@ -26,6 +26,7 @@ import type {
   ProjectGitStatus,
   ProjectGitSwitchConfirmation,
 } from "../../../coordinator.js";
+import type { CoordinatorOpenWorkItem } from "../../../coordinator-context.js";
 import type { BuildPipeline } from "../../../build-pipeline.js";
 import type { MultiReviewActionResult, MultiReviewWorkflow } from "../../../multi-review.js";
 import { modelRecord, OpenObject, openRecord } from "../../model-schema.js";
@@ -77,6 +78,17 @@ export const CoordinatorSnapshotSchema = modelRecord<CoordinatorSnapshot>()({
   projectPath: optionalString,
   workflows: Schema.optional(Schema.Array(CoordinatorWorkflowAssociationSchema)),
   workflowStore: optionalString,
+});
+
+/** `list_coordinator_open_work`: the records the "Waiting on" line counts. */
+export const CoordinatorOpenWorkSchema = Schema.Struct({
+  items: Schema.Array(
+    modelRecord<CoordinatorOpenWorkItem>()({
+      associationId: Schema.String,
+      standing: Schema.String,
+      name: optionalString,
+    }),
+  ),
 });
 
 export const NullableCoordinatorSnapshotSchema = Schema.NullOr(CoordinatorSnapshotSchema);

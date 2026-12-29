@@ -1,5 +1,6 @@
 import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
 import type { WorkerPlanView } from "@orkestrator/protocol/worker-plans";
+import type { PipelineWorkerReading } from "./pipeline-worker-runs.js";
 import type { CoordinatorPrReading } from "./pr-status.js";
 import type { CoordinatorWaiting } from "./status-wakes.js";
 
@@ -40,6 +41,8 @@ export type RemoteWorkerState =
       backgroundWorkPending?: boolean;
       /** A goal will start the tab's next turn, so its idle is the loop's (absent on older nodes). */
       goalRunning?: boolean;
+      /** For a build pipeline or Multi Review worker: what its run says about it. */
+      pipelineWorker?: PipelineWorkerReading;
     };
 
 /** A workflow's persisted record on its node: what the local status reducers read. */

@@ -75,6 +75,9 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // notes"): notes past the prompt's limit are read in parts, and only a tool
 // can save them against the revision that was read. The rules for changing
 // notes live in the save tool's description, so they cost no prompt text.
+// 2026-12-28: 115,298 bytes once list_workflows described each open row's
+// standing (docs/architecture/coordinator.md, "The pending-work line"); the
+// rest of its description was trimmed to pay for it.
 const MAX_TOOLS = 107;
 const MAX_SCHEMA_BYTES = 115_300;
 

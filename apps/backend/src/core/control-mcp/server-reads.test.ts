@@ -1372,4 +1372,44 @@ describe("Orkestrator control MCP server", () => {
     }
     expect(await call("list_workflows", { openOnly: true })).toHaveProperty("repeatedRead", true);
   });
+
+  test("list_workflows flags unchanged open work, and a change in it is a new answer", async () => {
+    const credential = coordinatorCredential(["discovery", "environments"]);
+    const association = (id: string) => ({
+      id,
+      kind: "environment",
+      resourceId: "env-1",
+      requestId: `request-${id}`,
+      createdAt: new Date(0).toISOString(),
+    });
+    const readCoordinator = overrides.get("get_project_coordinator")!;
+    overrides.set("get_project_coordinator", async (args) => ({
+      ...((await readCoordinator(args)) as Record<string, unknown>),
+      workflows: [association("work-1"), association("work-2")],
+    }));
+    let items = [{ associationId: "work-1", standing: "pending" }];
+    overrides.set("list_coordinator_open_work", () => ({ items }));
+    const read = async () => {
+      const { result } = (
+        await rpc(credential.url, credential.token, "tools/call", {
+          name: "list_workflows",
+          arguments: { openOnly: true },
+        })
+      ).body;
+      // A failed call has no `repeatedRead` either.
+      expect(result?.structuredContent).toHaveProperty("total", items.length);
+      return result?.structuredContent;
+    };
+    const readUntilFlagged = async () => {
+      for (let count = 0; count < 3; count += 1) {
+        expect(await read()).not.toHaveProperty("repeatedRead");
+      }
+      expect(await read()).toHaveProperty("repeatedRead", true);
+    };
+    await readUntilFlagged();
+    items = [{ associationId: "work-1", standing: "stopped" }];
+    await readUntilFlagged();
+    items = [...items, { associationId: "work-2", standing: "pending" }];
+    await readUntilFlagged();
+  });
 });

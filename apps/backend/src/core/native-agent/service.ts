@@ -1704,6 +1704,7 @@ export class NativeAgentService {
               waitingOn: await readCoordinatorWaitingOn(this.storage, {
                 coordinatorId,
                 projectId: workspace.projectId,
+                readings: this.options.coordinatorWorkReadings,
                 suborks: this.options.suborks
                   ?.views(
                     nativeAgentSessionStorageKey(

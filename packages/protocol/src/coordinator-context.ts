@@ -32,6 +32,7 @@ import {
   COORDINATOR_WORKER_PROMPT_FORMAT_RULE,
   coordinatorDelegationBucket,
   coordinatorStandingWorkRule,
+  type CoordinatorDelegation,
   type CoordinatorWorkflowAssociation,
 } from "./coordinator.js";
 
@@ -66,6 +67,69 @@ export interface CoordinatorOpenWorker {
 }
 
 /**
+ * One record of a coordinator's open work, as the "Waiting on" line counts it
+ * and `list_workflows` with `openOnly` lists it. `pending` is a sure wake,
+ * `ready` a pull request waiting only for its merge; the others are the counts
+ * of the same name on {@link CoordinatorWaitingOn}, and a worker that waits for
+ * an answer is `stopped`.
+ */
+export interface CoordinatorOpenWorkItem {
+  associationId: string;
+  standing: "pending" | "stopped" | "quiet" | "unsure" | "ready";
+  /** The worker's name, when this machine knows it. */
+  name?: string;
+}
+
+/** Whether this record is a request its coordinator still waits on a worker for. */
+function openDelegation(association: CoordinatorWorkflowAssociation, coordinatorId: string) {
+  return association.coordinatorId === coordinatorId &&
+    association.delegation !== undefined &&
+    coordinatorDelegationBucket(association.delegation) !== "finished"
+    ? association.delegation
+    : undefined;
+}
+
+/** It waits for an answer that was already reported, or is never reported. */
+function delegationNeedsAnswer(
+  { waiting }: CoordinatorDelegation,
+  options: { waitsReported: boolean },
+): boolean {
+  return Boolean(waiting && (waiting.notifiedAt || !options.waitsReported));
+}
+
+/** Every open request to a worker, one per message, as `list_workflows` lists them. */
+export function coordinatorOpenWorkerRecords(
+  associations: readonly CoordinatorWorkflowAssociation[],
+  coordinatorId: string,
+  options: { waitsReported: boolean },
+): Array<{ association: CoordinatorWorkflowAssociation; needsAnswer: boolean }> {
+  return associations.flatMap((association) => {
+    const delegation = openDelegation(association, coordinatorId);
+    return delegation
+      ? [{ association, needsAnswer: delegationNeedsAnswer(delegation, options) }]
+      : [];
+  });
+}
+
+/**
+ * The name recorded for a worker. A message to a build's worker has none of
+ * its own, so the build that created the environment is asked as well.
+ */
+export function coordinatorRecordedWorkerName(
+  associations: readonly CoordinatorWorkflowAssociation[],
+  worker: Pick<CoordinatorWorkflowAssociation, "resourceId" | "nodeId">,
+): string | undefined {
+  return associations.findLast(
+    (item) =>
+      item.workerOutcome?.name &&
+      item.nodeId === worker.nodeId &&
+      [item.resourceId, item.workerOutcome.environmentId, item.createdEnvironmentId].includes(
+        worker.resourceId,
+      ),
+  )?.workerOutcome?.name;
+}
+
+/**
  * The workers this coordinator is waiting on, newest request first. An
  * association is one request, so a worker asked twice appears once. A worker
  * needs an answer when each of its requests waits for one that was already
@@ -77,27 +141,22 @@ export function coordinatorOpenWorkers(
   options: { waitsReported: boolean } = { waitsReported: true },
 ): CoordinatorOpenWorker[] {
   const open = associations
-    .filter(
-      (association) =>
-        association.coordinatorId === coordinatorId &&
-        association.delegation !== undefined &&
-        coordinatorDelegationBucket(association.delegation) !== "finished",
-    )
+    .filter((association) => openDelegation(association, coordinatorId))
     .sort((a, b) => b.delegation!.requestedAt.localeCompare(a.delegation!.requestedAt));
   const seen = new Map<string, CoordinatorOpenWorker>();
   for (const association of open) {
     const key = `${association.nodeId ?? ""}\u0000${association.resourceId}`;
-    const waiting = association.delegation?.waiting;
-    const needsAnswer = Boolean(waiting && (waiting.notifiedAt || !options.waitsReported));
+    const needsAnswer = delegationNeedsAnswer(association.delegation!, options);
     const known = seen.get(key);
     if (known) {
       if (!needsAnswer) delete known.needsAnswer;
       continue;
     }
+    const recordedName = coordinatorRecordedWorkerName(associations, association);
     seen.set(key, {
       resourceId: association.resourceId,
       ...(association.nodeId ? { nodeId: association.nodeId } : {}),
-      ...(association.workerOutcome?.name ? { recordedName: association.workerOutcome.name } : {}),
+      ...(recordedName ? { recordedName } : {}),
       ...(needsAnswer ? { needsAnswer: true as const } : {}),
     });
   }
@@ -169,20 +228,20 @@ function waitingOnLine(
       .slice(0, COORDINATOR_WAITING_ON_NAMES)
       .map((name) => JSON.stringify(bounded(name, MAX_LABEL_LENGTH)));
     const rest = total - names.length;
-    const listed =
+    const spelled =
       names.join(", ") + (rest > 0 ? `${names.length > 0 ? " and " : ""}${rest} more` : "");
-    wakes.push(`${plural(total, ["worker", "workers"])}: ${listed}`);
+    wakes.push(`${plural(total, ["worker", "workers"])}: ${spelled}`);
   }
   const { timers = 0, suborks = 0, ...work } = pending;
   const workflows = pendingItems(work);
-  // `list_workflows` shows neither suborks nor timers. Its full list is long, so
-  // open workers alone are looked up with its filter.
-  const hint =
-    workflows.length > 0
-      ? ` list_workflows shows each ${total > 0 ? "worker's and " : ""}workflow's state.`
-      : total + workersNeedingAnswer > 0
-        ? " list_workflows with openOnly shows each worker's state."
-        : "";
+  // `list_workflows` shows neither suborks nor timers. Its full list is long;
+  // with its filter it lists exactly the work counted here. Unsure work is
+  // worth a look, because nothing may report it.
+  const listed = [
+    ...(total + workersNeedingAnswer > 0 ? ["worker's"] : []),
+    ...(workflows.length + pendingItems(waitingOn.unsure).length > 0 ? ["workflow's"] : []),
+  ].join(" and ");
+  const hint = listed ? ` list_workflows with openOnly shows each ${listed} state.` : "";
   wakes.push(...workflows, ...pendingItems({ suborks }));
   if (timers > 0)
     wakes.push(

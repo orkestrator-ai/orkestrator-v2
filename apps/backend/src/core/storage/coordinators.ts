@@ -1362,6 +1362,12 @@ export class CoordinatorsRepository {
         owner: CoordinatorWorkspace | null,
       ) => Promise<"report" | "notice" | undefined>;
       /**
+       * Something else tells the coordinator how this worker ended: a close
+       * that would owe only a notice is stamped woken in the same write. A
+       * worker's own report, held or kept for lack of room, is still sent.
+       */
+      noticeCovered?: boolean;
+      /**
        * False leaves the change unannounced, for a caller whose wake's final
        * write announces it (`CoordinatorService`).
        */
@@ -1388,6 +1394,10 @@ export class CoordinatorsRepository {
           : {}),
         ...(wakeKind ? { wakeKind } : {}),
       };
+      if (options.noticeCovered && wakeKind === "notice")
+        association.delegation =
+          wokenDelegation(association.delegation, { unlessReportWaits: true }) ??
+          association.delegation;
       await this.saveCoordinatorChange(store, { workflows: [association] });
       if (options.announce !== false) {
         this.context.changes.announce("coordinator", association.projectId, association.projectId);

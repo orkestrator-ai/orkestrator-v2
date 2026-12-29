@@ -978,6 +978,7 @@ describe("Orkestrator control MCP server", () => {
         // Older than the 200 rows the unfiltered list keeps.
         running,
         waiting,
+        build,
         ...Array.from({ length: 200 }, (_, index) =>
           worker(`old-${index}`, { state: "completed", completedAt: now }),
         ),
@@ -987,8 +988,24 @@ describe("Orkestrator control MCP server", () => {
     }));
     overrides.set("get_environment", (args) => ({
       id: args.environmentId,
+      projectId: "project-1",
       name: args.environmentId,
       status: "running",
+    }));
+    const build = {
+      id: "association-build",
+      kind: "build-pipeline",
+      resourceId: "pipeline-1",
+      nodeId: "bk_silent",
+      requestId: "request-build",
+      createdAt: now,
+    };
+    overrides.set("list_coordinator_open_work", () => ({
+      items: [
+        { associationId: "association-running", standing: "pending", name: "running" },
+        { associationId: "association-waiting", standing: "stopped" },
+        { associationId: build.id, standing: "unsure", name: "parser-fix" },
+      ],
     }));
     const credential = server.issueCoordinatorCredential({
       role: "coordinator",
@@ -1011,7 +1028,21 @@ describe("Orkestrator control MCP server", () => {
     };
 
     const open = await list({ openOnly: true });
-    expect(open.workflows.map((row) => row.resourceId)).toEqual(["env-running", "env-waiting"]);
+    expect(open.workflows.map((row) => row.resourceId)).toEqual([
+      "env-running",
+      "env-waiting",
+      "pipeline-1",
+    ]);
+    expect(open.workflows.map((row) => row.standing)).toEqual(["pending", "stopped", "unsure"]);
+    // The environment's own name wins; one whose machine is silent has the known name.
+    expect(open.workflows[0]).not.toHaveProperty("name");
+    expect(open.workflows[2]).toMatchObject({
+      name: "parser-fix",
+      resource: { status: "unavailable" },
+    });
+    expect(invocations.find((call) => call.command === "list_coordinator_open_work")?.args).toEqual(
+      { projectId: "project-1", coordinatorId: "coordinator-1" },
+    );
     expect(open.workflows[0]?.delegation).toEqual({
       state: "running",
       bucket: "running",
@@ -1026,7 +1057,11 @@ describe("Orkestrator control MCP server", () => {
       waitingSince: now,
     });
     // The filter is what spares the per-row resource reads.
-    expect(invocations.filter((call) => call.command === "get_environment")).toHaveLength(2);
+    const read = invocations.filter((call) => call.command === "get_environment");
+    expect([...new Set(read.map((call) => call.args.environmentId))]).toEqual([
+      "env-running",
+      "env-waiting",
+    ]);
 
     const all = await list();
     expect(all.total).toBe(200);

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:c38b990105f33d1777656642732df30c3db8150e97a8e7b8fb7bdd43bd0adee3",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "coordinatorId": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        }
+      },
+      "required": ["coordinatorId", "projectId"],
+      "type": "object"
+    }
+  }
+}

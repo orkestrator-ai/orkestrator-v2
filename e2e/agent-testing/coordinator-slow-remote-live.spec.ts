@@ -586,10 +586,8 @@ test.describe("Coordinator checkout sync with a slow remote", () => {
       // The panel opens inside the fetch cooldown, so its own fetch-on-open
       // does not reach the remote: the typed check makes the slow fetch.
       await page.goto(status.browserUrl!);
-      for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-        const button = page.getByRole("button", { name: label, exact: true });
-        if (await button.isVisible().catch(() => false)) await button.click();
-      }
+      const button = page.getByRole("button", { name: "Continue without GitHub CLI", exact: true });
+      if (await button.isVisible().catch(() => false)) await button.click();
       const projectRow = page
         .getByRole("button", { name: new RegExp(`^${typed.project!.name}`) })
         .first();

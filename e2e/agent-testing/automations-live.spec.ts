@@ -51,7 +51,7 @@ async function choose(page: Page, name: string, option: string | RegExp) {
 }
 
 async function dismissStartup(page: Page) {
-  for (const name of ["Continue without Docker", "Continue without Claude", "Hide"]) {
+  for (const name of ["Continue without Claude", "Hide"]) {
     const button = page.getByRole("button", { name, exact: true });
     if (await button.isVisible().catch(() => false)) await button.click().catch(() => undefined);
   }

@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { test as base, type BrowserContext, type Page, type Request } from "@playwright/test";
+import { dismissDockerDialogs } from "./docker-startup-dialog";
 import { observeCommandInvokes } from "./invoke-observer";
 
 export * from "@playwright/test";
@@ -14,6 +15,10 @@ export * from "@playwright/test";
  * styles outside Chromium's network stack, and a `goto` or `reload` that
  * Chromium aborted that way is tried again. Navigations, commands and event
  * streams still go through the browser.
+ *
+ * Every page also gets past the dialog the app opens when the host's session
+ * cannot reach Docker (`docker-startup-dialog.ts`), so a spec needs no step of
+ * its own for it.
  *
  * `client-outage.spec.ts` keeps `@playwright/test` on purpose: it is about the
  * browser's own network path through outages. So does
@@ -40,6 +45,7 @@ export async function browserContextFixture(
   { context, modulesThroughChromium }: { context: BrowserContext; modulesThroughChromium: boolean },
   use: (context: BrowserContext) => Promise<void>,
 ): Promise<void> {
+  dismissDockerDialogs(context);
   // The fixture derives the context timeout from actionTimeout. Let slow
   // Vite modules finish independently of that action deadline (flake 10142).
   if (!modulesThroughChromium) await fetchModulesOutsideChromium(context, { timeout: 0 });
@@ -229,7 +235,8 @@ export async function runDirectLoads(
 /**
  * Routes a context's loopback scripts and styles through Playwright's own
  * fetch, which no host network change aborts, and retries its pages'
- * navigations that one aborted. The default context already has this; call it
+ * navigations that one aborted, and dismisses the Docker startup dialog on its
+ * pages. The default context already has this; call it
  * for every context a case creates for a second client. Fetches inherit the
  * context's timeout unless the caller supplies an override.
  */
@@ -237,6 +244,7 @@ export async function fetchModulesOutsideChromium(
   context: BrowserContext,
   options: { timeout?: number } = {},
 ): Promise<void> {
+  dismissDockerDialogs(context);
   await observeCommandInvokes(context);
   context.on("page", (page) => retryNavigationsOnNetworkChange(page));
   const cache = new ModuleCache();

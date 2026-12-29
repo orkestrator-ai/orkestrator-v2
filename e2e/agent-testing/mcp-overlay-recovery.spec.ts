@@ -115,10 +115,8 @@ test("container MCP reset recovers unreadable changes and rehydrates after reloa
     ).toBe("corrupt");
 
     const openSettings = async () => {
-      for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-        const button = page.getByRole("button", { name: label, exact: true });
-        if (await button.isVisible()) await button.click();
-      }
+      const button = page.getByRole("button", { name: "Continue without GitHub CLI", exact: true });
+      if (await button.isVisible()) await button.click();
       await page.getByRole("button", { name: "Global settings", exact: true }).click();
       await page.getByRole("button", { name: "MCP servers", exact: true }).click();
       await page.getByRole("combobox", { name: "Agent platform" }).click();

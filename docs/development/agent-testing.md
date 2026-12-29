@@ -207,6 +207,19 @@ churn all four loads can still lose, and its error then says so.
 `playwright.browser.config.ts` uses neither, creates a context it does not
 route, or another case opts out.
 
+On a host whose session cannot reach the Docker daemon the app opens its
+"Docker permission required" dialog over the window on every load. The same
+fixture presses "Continue without Docker" on every page of the default context
+and of every context a spec routes
+(`e2e/agent-testing/docker-startup-dialog.ts`), so a spec needs no step of its
+own. A spec must not look for that button with `isVisible()` and then click it
+without a timeout: the click dismisses the dialog first and then waits for a
+button that is gone. Playwright runs the dismissal only before its own actions
+and assertions, so a case that sends raw `page.keyboard` or `page.mouse` input
+soon after a load opens the app through `loadAppWithDevRetry`, which also waits
+for the app's Docker answer. Where Docker works the dialog never opens and the
+specs run unchanged.
+
 With `ORKESTRATOR_AGENT_TEST_OBSERVE_INVOKES=<directory>` set, every context
 `browser-test.ts` routes also records which path each `window.orkestrator`
 `invoke` and `listen` took (`e2e/agent-testing/invoke-observer.ts`): through

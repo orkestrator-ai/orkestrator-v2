@@ -14,6 +14,7 @@ import {
   VALIDATION_RUN_NOW_SUFFIX,
 } from "../../packages/protocol/src/node/host-test-scheduler";
 import * as fs from "node:fs";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import {
   ADAPTIVE_RESERVATION_ENV,
   AGGREGATE_SUITE_OVERFLOW_RESOURCE,
@@ -953,6 +954,7 @@ test("cooperative constituents share exclusive resources without exposing them t
 
 test("independent processes share admission; a dead owner is recovered without redispatch", async () => {
   const { scheduler, directory, request } = fixture();
+  scheduler.timing.lookMs = 0;
   const child = Bun.spawn(
     [
       process.execPath,
@@ -1364,7 +1366,7 @@ test("an undisturbed measured group records its parallelism and reports it, with
   }
 });
 
-test("only undisturbed groups that ran at least a second teach the scheduler", async () => {
+test("groups that ran too short, failed or were disturbed do not teach the scheduler", async () => {
   const { directory, scheduler } = usageFixture();
   const admission = createTestAdmission(
     worktreeRoot(),
@@ -1379,7 +1381,11 @@ test("only undisturbed groups that ran at least a second teach the scheduler", a
   try {
     const disturbed = [
       await run({ status: 1, cpu }),
-      await run({ status: 0, cpu, timeoutReason: "absolute" }),
+      await run({ status: 1, cpu: { ms: 900, spanMs: 999 }, timeoutReason: "absolute" }),
+      // It waited for the machine, which says nothing about its use.
+      await run({ status: 1, cpu: { ms: 90_000, spanMs: 90_000 }, timeoutReason: "waiting" }),
+      // Stopped by something else than its time limit, maybe still setting up.
+      await run({ status: 1, cpu, timeoutReason: "no-progress" }),
       await run({ status: 0, cpu, outputLimitExceeded: true }),
       await run({ status: 0, cpu, infrastructureError: true }),
       await run({ status: 0, cpu: { ms: 900, spanMs: 999 } }),
@@ -1403,6 +1409,149 @@ test("only undisturbed groups that ran at least a second teach the scheduler", a
     admission.close();
   }
 });
+
+test("a group that reaches its time limit reserves what it used the next time", async () => {
+  const { directory } = usageFixture();
+  const admission = createTestAdmission(
+    worktreeRoot(),
+    usageEnv(directory, { [ADAPTIVE_RESERVATION_ENV]: "1" }),
+    () => {},
+    usageOptions,
+  );
+  const wide = { ...usageGroup, workers: 8 };
+  const reserved: number[] = [];
+  const run = (reason: "absolute" | "no-progress", ms: number, spanMs: number) =>
+    admission.run(wide, async () => {
+      reserved.push(queuedJobs(directory)[0]!.workers);
+      return { status: 1, timeoutReason: reason, cpu: { ms, spanMs } };
+    });
+  try {
+    // One of its eight slots.
+    const first = await run("absolute", 9_000, 10_000);
+    // It counts for the next reservation, not as an undisturbed measurement.
+    expect(first.observedCores).toBeUndefined();
+    await run("no-progress", 70_000, 40_000);
+    await run("absolute", 9_000, 10_000);
+    expect(reserved).toEqual([8, 1, 2]);
+  } finally {
+    admission.close();
+  }
+});
+
+test("a group that is stopped is measured before it ends", async () => {
+  const { directory, scheduler } = usageFixture();
+  let at = 0;
+  const cpu = new Map<number, number>();
+  const start = (ranMs: number, shared = false) => {
+    const child = fakePid(ranMs + (shared ? 1 : 0));
+    const admission = createTestAdmission(worktreeRoot(), usageEnv(directory), () => {}, {
+      ...usageOptions,
+      clock: () => at,
+      readTreeCpu: () => cpu,
+    });
+    const run = admission.run(
+      usageGroup,
+      async (group) => {
+        group.onSpawn!(child);
+        at += ranMs;
+        cpu.set(child, ranMs * 2.5);
+        // As the runner does when it is told to stop.
+        admission.measureBeforeStop();
+        cpu.clear();
+        admission.cancel();
+        return { status: null, cpu: { ms: 1, spanMs: ranMs } };
+      },
+      { shared },
+    );
+    return run.finally(() => admission.close());
+  };
+  // Too short to have left its setup, and one group of a shared reservation.
+  await start(29_999);
+  await start(40_000, true);
+  expect(scheduler.estimateWorkers(usageKeyFor())).toBeUndefined();
+  await start(30_000);
+  expect(scheduler.estimateWorkers(usageKeyFor())).toBe(3);
+});
+
+test("a group waits for a place in a full queue, can be cancelled there and says when time ran out", async () => {
+  const { directory, scheduler } = usageFixture();
+  const fill = () => {
+    const tickets = Array.from({ length: 256 }, () =>
+      scheduler.enqueue({ owner: "b".repeat(64), workers: 1, memoryMiB: 1 }),
+    );
+    return () => {
+      const queue = new Database(path.join(directory, "queue.sqlite"));
+      queue
+        .query(`DELETE FROM jobs WHERE id IN (${tickets.map(() => "?").join()})`)
+        .run(...tickets);
+      queue.close();
+    };
+  };
+  let at = 0;
+  let ran = 0;
+  const lines: string[] = [];
+  const channel = path.join(directory, "channel.json");
+  const open = () =>
+    createTestAdmission(
+      worktreeRoot(),
+      usageEnv(directory, { ORKESTRATOR_VALIDATION_SCHEDULER_STATE: channel }),
+      (line) => lines.push(line),
+      { ...usageOptions, now: () => at, queuePollMs: 1 },
+    );
+  const run = (admission: ReturnType<typeof open>) =>
+    admission.run(usageGroup, async () => {
+      ran += 1;
+      return { status: 0 };
+    });
+  const full = () => lines.some((line) => line.endsWith("test queue, which is full"));
+  const published = () =>
+    JSON.parse(readFileSync(channel, "utf8")) as { state: string; queueExpired?: boolean };
+
+  const empty = fill();
+  const first = open();
+  try {
+    const waiting = run(first);
+    expect(await until(full)).toBe(true);
+    expect(published()).toMatchObject({ state: "queued" });
+    expect(ran).toBe(0);
+    empty();
+    expect((await waiting).status).toBe(0);
+    expect(ran).toBe(1);
+  } finally {
+    first.close();
+  }
+
+  const emptyAgain = fill();
+  try {
+    lines.length = 0;
+    const second = open();
+    const cancelled = run(second);
+    expect(await until(full)).toBe(true);
+    second.cancel();
+    expect(await cancelled).toMatchObject({
+      status: 75,
+      output: "Validation was cancelled while queued",
+    });
+    second.close();
+    expect(published().queueExpired).toBeUndefined();
+
+    lines.length = 0;
+    const third = open();
+    const expired = run(third);
+    expect(await until(full)).toBe(true);
+    at += 24 * 60 * 60_000;
+    expect(await expired).toMatchObject({
+      status: 75,
+      output: "Host capacity wait expired; tests did not run",
+      queuedMs: 24 * 60 * 60_000,
+    });
+    third.close();
+    expect(published()).toMatchObject({ state: "incomplete", queueExpired: true });
+    expect(ran).toBe(1);
+  } finally {
+    emptyAgain();
+  }
+}, 30_000);
 
 test("a group's usage key is shared across worktrees and separates what changes its CPU use", () => {
   const timings = (name: string) => [

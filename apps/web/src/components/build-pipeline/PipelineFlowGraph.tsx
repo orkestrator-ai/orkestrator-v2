@@ -21,6 +21,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
+import { changeTestStopWords } from "@orkestrator/protocol/change-tests";
 import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import {
   buildTestResults,
@@ -127,6 +128,8 @@ export function pipelineNodeStatusLabel(
   }
   if (node.state === "cancelled" && isSkipped(node, pipeline)) return "Skipped";
   if (ranNoTests(node, pipeline)) return "No tests ran";
+  const stop = notCompleted(node);
+  if (stop) return changeTestStopWords(stop).step;
   if (hasTestGaps(node)) return TESTS_NEED_A_LOOK;
   if (node.reviewer && node.state !== "complete") {
     return reviewerStatusLabel(node.reviewer, pipeline.reviewFanout?.reviewers ?? []);
@@ -151,6 +154,11 @@ function nodeCouldNotReview(node: PipelineFlowNode): boolean {
 /** A Test step that let the build go on although some checks have no pass. */
 function hasTestGaps(node: PipelineFlowNode): boolean {
   return node.testStep === true && node.state === "complete" && testGapCount(node.changeTests) > 0;
+}
+
+/** Its tests waited too long or could not start; the step tries again by itself. */
+function notCompleted(node: PipelineFlowNode) {
+  return node.testStep && node.state === "running" ? node.changeTests?.capacityStop : undefined;
 }
 
 /** The user skipped this step: its session, or the validation run it shows. */
@@ -307,7 +315,9 @@ export function pipelineNodeView({
           : nodeCouldNotReview(node)
             ? { text: "could not review", tone: "destructive" }
             : node.state === "running"
-              ? { text: "running", tone: "running" }
+              ? notCompleted(node)
+                ? { text: "waiting", tone: "warning" }
+                : { text: "running", tone: "running" }
               : node.state === "paused"
                 ? { text: "paused", tone: "warning" }
                 : node.state === "failed"

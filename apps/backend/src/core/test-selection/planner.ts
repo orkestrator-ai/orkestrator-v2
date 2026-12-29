@@ -15,7 +15,7 @@ import {
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow";
-import { commandRunnerFor, type ChangeTestConfig } from "./config.js";
+import { commandRunnerFor, timeLimitFor, type ChangeTestConfig } from "./config.js";
 import { filesCommandFits } from "./command-coverage.js";
 import type { ChangeTestScan } from "./scanner.js";
 
@@ -174,12 +174,16 @@ export function planTestRun(input: {
   };
 
   for (const item of items.filter((entry) => entry.kind === "check")) {
-    push(item.target, ".", [item], { weight: 1, timeoutMs: CHECK_TIMEOUT_MS, scope: "general" });
+    push(item.target, ".", [item], {
+      weight: 1,
+      timeoutMs: timeLimitFor(item.target, config) ?? CHECK_TIMEOUT_MS,
+      scope: "general",
+    });
   }
   for (const item of items.filter((entry) => entry.kind === "command")) {
     push(item.target, ".", [item], {
       weight: 2,
-      timeoutMs: COMMAND_TIMEOUT_MS,
+      timeoutMs: timeLimitFor(item.target, config) ?? COMMAND_TIMEOUT_MS,
       scope: "general",
     });
   }
@@ -210,7 +214,9 @@ export function planTestRun(input: {
       }
       const added = push(command, group.cwd, batch, {
         weight: batch.length > 3 ? 2 : 1,
-        timeoutMs: Math.min(COMMAND_TIMEOUT_MS, 15 * MINUTE + batch.length * MINUTE),
+        timeoutMs:
+          timeLimitFor(group.template, config) ??
+          Math.min(COMMAND_TIMEOUT_MS, 15 * MINUTE + batch.length * MINUTE),
         scope: "changed",
       });
       if (added && listFile) listFiles.push(listFile);

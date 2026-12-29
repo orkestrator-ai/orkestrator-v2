@@ -49,7 +49,10 @@ export type MergeOrigin =
 /** Something outside the change keeps the check from going on; it tries again by itself. */
 export interface MergeCheckHold {
   reason: string;
-  /** Holds in a row (`MergeCheckRecord.holds`), which the wait before the next try grows with. */
+  /**
+   * Holds in a row (`MergeCheckRecord.holds`), which the wait before the next
+   * try grows with, unless the machine had no room: that names its own time.
+   */
   count: number;
   /** When it is tried again. */
   until: string;

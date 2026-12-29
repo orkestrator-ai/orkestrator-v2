@@ -14,7 +14,9 @@ merge.** A failure the change caused has to be fixed. Every other
 the build goes on, and its pull request says "Tests need a look" and names each
 one with its reason. While "Require checks to pass" is off, a failure the change
 caused or a commit the tests did not run on does hold an
-[automatic merge](#before-an-automatic-merge).
+[automatic merge](#before-an-automatic-merge). A test the machine had no room for
+is neither: it [stays in the queue](#when-the-machine-is-full), and until it ran
+the change does not count as tested.
 
 Multi Review runs **Review, Fix, Test, PR** with the same list, checking and
 runner. What differs there is under [Multi Review](#multi-review).
@@ -157,7 +159,9 @@ tool (`missing-tool.ts`), a runner that was killed, a run that
 was cut off. A tool missing halfway through a command counts too, whatever tests
 passed before it. The entry is tried once more. If the problem remains it is a
 gap that names the tool or the problem, and no Fix is asked for. A time limit, a
-command that printed nothing and a wrong path go to Fix once.
+command that printed nothing and a wrong path go to Fix once. A machine that is
+only busy is no such problem: see
+[When the machine is full](#when-the-machine-is-full).
 
 ## Test gaps
 
@@ -506,6 +510,7 @@ that cannot be read is reported in the notes.
 | `documentation` | `files` globs that count as documentation and the `checks` they need |
 | `tests[]` | `when` globs, the test `files` to add when a changed file matches, and a `reason`. For tests that no import connects to the files they check. Both lists need an entry: a rule without `when` would watch nothing, so the file is refused. A test named here follows its rules alone and is not added for searching a folder |
 | `suites[]` | `when` globs and the `command` to add when a changed file matches |
+| `timeLimits[]` | A `command` as it is listed, or a runner's command with its `{files}`, and how many `minutes` it may run: 1 to 720. For a suite that is [too long for the default](#a-command-that-is-too-long) |
 | `fullSuite` | The whole suite's `command`, the test files a run of it `covers`, and those it leaves out (`except`) |
 
 Suites with an `onDemand.when` rule in `.orkestrator-test-scheduler.json`
@@ -520,8 +525,15 @@ when the change edits it; an edit cannot waive the change's own tests
 
 The plan runs on the environment's validation worker, the one review
 preparation uses ([validation commands](review-preparation.md#validation-commands)).
-It queues for the machine, keeps waiting out of each command's time limit and
-goes on through a backend restart.
+It queues for the machine ([below](#when-the-machine-is-full)), keeps waiting out
+of each command's time limit and goes on through a backend restart. When the
+worker itself is gone, as after a restart of the machine, the step makes certain
+that nothing of it still runs and then starts a new run by itself. What had not
+started keeps its place on the list without a used try, also when the worker had
+only stopped reporting for a while and ended because of this. While that is not
+certain the step keeps waiting and starts nothing, because a second run could
+start a command twice. It asks again after 30 seconds, then ever later, up to 10
+minutes (`lost` on the run's entry), also when stopping the old worker failed.
 
 - **A cut-off run continues.** Finished commands keep their results. The next
   run holds only what has none; a suite that has none runs again as one, not
@@ -539,11 +551,123 @@ goes on through a backend restart.
   named runs again after any later commit, one that only edits documentation
   included.
 
+### When the machine is full
+
+All pipelines and reviews of a machine share one
+[test queue](../development/testing-guide.md#host-capacity-queue). A command
+starts when its slots and memory fit. On a busy machine it may wait for hours,
+and **waiting is never a result**: the entry stays `pending`, uses up no try and
+is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
+**Stop** keep working.
+
+| What happens | When |
+| --- | --- |
+| Free slots go to the waiting project, then the waiting pipeline, that holds the fewest | Always |
+| While one of them waits, a project or pipeline may not start more than its equal share | After the other has waited 2 minutes |
+| A running command gives back slots it does not use, down to the busiest of its last five minutes and a quarter more. It gets them back when it needs them and they are free | After it ran for 5 minutes. Others start in them only while the machine really has processors and memory free |
+| The longest waiting command starts by itself with its smallest size, whatever is reserved | After 10 minutes, once the machine really has room |
+| A run that ended before a listed test could start is followed by a new one | At once, then after 30 seconds, 1 and 2 minutes (`startAfter`) |
+| The step ends as **not completed** | After 12 hours without room for a listed test, or after 5 runs in a row that ended before it could start |
+| A step that ended so queues its tests again by itself | 10 minutes later |
+
+- **"Really has room"** is measured, not reserved: with the new command the
+  processors would be at most 80% busy, or they are at most 20% busy now, and a
+  tenth of the memory stays free after what the command needs. Such starts come one at a time, at least a
+  minute apart, and hold at most a quarter of the processors' number in commands
+  at once. The minute also counts after the command that started has ended.
+- **Slots given back** are lent up to the processors that are not busy, counting
+  what started within the last minute as busy, if the memory fits. While other
+  programs fill the machine, or its load cannot be read, they count as taken.
+- **A pipeline with nothing running** may get one such start with less room: up
+  to a load of 125% of the processors, if the memory fits. Above that nothing
+  starts by itself.
+- **A lock is never taken.** A command that waits for something another one uses
+  alone, such as a fixed port, waits for that and not for slots.
+- **Reservations are learned** from commands that passed or failed, and also from
+  those that reached their time limit or were stopped. A command that is queued
+  again reserves what it used before. A runner that queues its own groups does
+  the same for each group where
+  [adaptive reservation](../development/testing-guide.md#learned-group-cpu-and-adaptive-reservation)
+  is on.
+- **A full queue is a wait too**, for a command and for the groups of a runner
+  that queues them itself. Nothing is dropped for lack of a place.
+- **So is a busy queue**, whose file another process is writing to, also while it
+  is only being opened. The command asks again a second later. Only a queue nobody
+  could write to for 10 minutes is broken: the command then ends with an error
+  that says so. That is no result of the test either.
+- **A branch with an older runner** gives up waiting after at most 2 hours, and
+  does not wait at all for a full queue, both with exit code 75. Its report then
+  shows a group that ended with exactly that message and nothing else, and the
+  entry stays queued with the time it really waited. A full or busy queue counts
+  as a run that could not start. Any other exit 75 keeps its meaning.
+- **A group that failed is a failure**, also when another group of the same
+  command never got room. The command counts as failed with its output. Files it
+  named no result for stay queued, and a suite with such a failure is not
+  replaced by its failed files, since they are not all of it.
+- **Whether a test started decides**, not what the error says. The worker records
+  a start time once a command's process is there. Without one the entry stays
+  queued, whatever went wrong, unless a person stopped it, the commit moved or the
+  command itself cannot run, such as one in a folder that does not exist.
+- **A restart of the app loses nothing.** The queue is the worker's, which does
+  not depend on the app. An entry starts once: the queue hands each place to one
+  worker. How the app is restarted can matter: where a service manager ends
+  everything the app started, and when the machine itself restarts, the worker is
+  lost as well.
+- **A lost worker costs a waiting entry no try.** The next run queues what had not
+  started, so it never becomes a gap for that reason. After 5 such runs in a row,
+  or with a broken queue in each of them, the step ends as not completed. A
+  command that was running when its worker was lost, or that waited for its next
+  group after one had run, gets one more try, as after
+  any other [problem of the machine](#test-gaps). A worker counts as lost once it
+  has reported nothing for 30 seconds and its process is gone. A process that
+  only got the same id later is not the worker, and nothing is ever sent to it.
+- **An older version of the app that shares the queue** does not know these rules:
+  it may start more waiting commands at once than they allow, until it is updated.
+
+**Not completed.** The list keeps `capacityStop` with the reason, the `cause`
+(`no-room`, `runner-lost`, `queue-broken` or `not-started`) and the time of
+the next try. Every short label, the merge check's reason and the Multi Review's
+step text take their words from the cause (`changeTestStopWords`); a record
+without one was stopped for lack of room. The build stays in its Test step and does not reach Verify; no pull
+request opens or is marked ready. In a Multi Review the step stays current. A
+[merge check](#before-an-automatic-merge) holds the merge with the reason.
+**Pause**, **Resume** and **Restart tests** work meanwhile. The older
+`before-review` order has no such stop: its full validation is prepared by the
+review and not kept in a test list, so a command without room there stays
+incomplete evidence, as in every version. It does wait the same way before that. Only when a person
+merged the pull request already does a waiting test become a gap, so that the
+result names it.
+
+**Shown.** Each waiting command says what it waits for, which pipelines or
+environments hold the slots, how many and since when, and when it starts by
+itself (`queueWait`, worded in `queue-wait-text.ts`). A holder without a name, such
+as a direct run of an older version, appears as its worktree's digest.
+
+`test-selection/capacity.ts` holds the step's limits and
+`packages/protocol/src/node/host-test-scheduler.ts` those of the queue.
+
+### A command that is too long
+
+A command that reaches its time limit runs once more unchanged at the same
+commit, and not a third time. The entry reads "Too long for its time limit" with
+how often, whether it was still making progress and how many tests had run. Then
+it goes to Fix once and becomes a gap like any other entry without a result. The
+project can give it a longer limit under `timeLimits` in its
+[rules](#project-rules), or split it. A longer limit, another commit, **Restart
+tests** and **Retry** let it run again.
+
+A browser suite that stops itself just before its limit, so that it can say what
+was still running, reached the limit as well. It exits 130, like an interrupted
+command, so this counts only in the last minute, or the last fifth of a limit
+under 5 minutes, and only when neither a person nor the app stopped it
+(`review/validation-worker-ends.ts`).
+
 ### What happens after a run
 
 | Result | Next |
 | --- | --- |
 | Everything passed, or fails on the target branch as well | Verify |
+| The machine had no room, or something else kept it from starting | Stays queued. After 12 hours, or 5 such failures in a row, [not completed](#when-the-machine-is-full), and tried again by itself |
 | A failure the change caused | Fix, then Test |
 | A failure the evidence cannot place, no result, or no tests ran | Fix once, then a gap |
 | A problem on this machine, after one more try | A gap |
@@ -552,8 +676,8 @@ goes on through a backend restart.
 | Fix committed nothing and a failure the change caused remains | Pause, naming it |
 | The round limit is reached with such a failure | The build fails, naming it |
 
-The last two are the only ways a build stops at its tests, and both existed
-before the rules for required checks. A test goes through every kind of result
+The last two are the only ways a build stops at its tests until someone acts, and
+both existed before the rules for required checks. A test goes through every kind of result
 and holds the step to this (`build-pipeline/required-checks.test.ts`,
 `review/test-step.test.ts`).
 
@@ -585,6 +709,7 @@ record does not change. See [merge decisions](merge-decisions.md).
 
 ## Controls
 
+- **Run now** beside a waiting command starts it at once, and **Stop** skips it.
 - **Pause** stops the run and keeps finished results. **Resume** runs the rest.
 - **Restart tests** runs every entry again.
 - **Restart from Fix, Review or Verify** keeps results; the next Test step
@@ -606,7 +731,9 @@ stages Fix ([build pipeline view](build-pipeline-view.md#a-build-that-tests-afte
 The step's panel leads with [how many tests ran](#what-the-results-say), then
 lists the [gaps](#test-gaps) under "Tests need a look" with their reasons, then
 every other entry with its own count, who added it, why, its result, its time
-and any repeat, then how the tests were chosen and what was not covered. The same
+and any repeat, then how the tests were chosen and what was not covered. A step the
+machine had [no room](#when-the-machine-is-full) for, or whose tests could not
+start, says "Not completed" first, with the reason and the time of the next try. The same
 results and gaps open the build's Notes. Coordinators get them in build status,
 completion messages and workflow summaries. The pull request has a "Tests need a
 look" section that the backend words (`testGapSection`) and the PR step copies.
@@ -721,6 +848,7 @@ those changes and the result says so.
 | A failure the change caused, automatic fixes off | Blocked, naming the entries. The user can address them or run the tests again |
 | A repair committed nothing, or three repairs were used, and such a failure remains | Blocked |
 | A problem on this machine, after one more try | A gap, without Address Findings |
+| The machine had no room, or something else kept it from starting | As in a build: stays queued, then [not completed](#when-the-machine-is-full) and tried again by itself |
 
 - **The rules for [required checks](#required-checks) and [gaps](#test-gaps) are
   the same.** A repair asked for gaps alone uses up none of the three. A review
@@ -819,6 +947,23 @@ paused until the user accepted each check.
 - Go on and report each gap (chosen): no build waits, and the pull request, the
   build and the coordinator all name what has no pass. A change can merge with
   one. What the change itself broke still has to pass.
+
+**A test the machine had no room for keeps waiting.**
+- Give up after a while and record a gap, as before: the build always ends, but
+  a change then ships although a busy machine kept its tests from running.
+- Fail or pause the build: nothing ships untested, but a person has to notice
+  that there is room again.
+- Stay in the step, mark it not completed after 12 hours and queue again
+  (chosen): nothing ships untested and nobody has to act. A build can wait long
+  on a machine that is always full, and says so.
+
+**A long wait ends by measured load, not by reservations.**
+- Wait for free slots only: never too much at once, but two suites that reserve
+  everything and use a fifth of it block every other build.
+- Start everything after a time: short waits, but it slows a machine that really
+  is full.
+- Start the smallest size, one at a time, when processors and memory have room
+  (chosen).
 
 **Commands of an outside issue run only when they are plainly tests.** Anyone who
 can file an issue writes its text, and a command runs in a shell of the user's

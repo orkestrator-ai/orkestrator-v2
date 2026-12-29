@@ -55,6 +55,81 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
   ) => withTestedReview(repo, run, { ...options, engine });
   const AUTO = { autoAddressFindings: true, autoPr: true };
 
+  test("opens no pull request while the machine has no room, and goes on by itself", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "no-room");
+    await review(repo, AUTO, async (r) => {
+      const full = await r.until((value) => value.testing?.tests?.capacityStop !== undefined);
+      expect(full.testing!.tests!.capacityStop!.reason).toContain("the change is not tested");
+      const asked = repo.ran.length;
+      for (let count = 0; count < 5; count += 1) await r.pass();
+      expect(repo.ran).toHaveLength(asked);
+      expect((await r.read()).testing).toMatchObject({ active: true });
+      expect(r.prs).toEqual([]);
+
+      repo.outcomes.clear();
+      await mutateReview(r, (workflow) => {
+        workflow.testing!.tests!.capacityStop!.retryAt = new Date(0).toISOString();
+      });
+      const done = await r.settle();
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("opens no pull request when the worker never starts, and records no gap", async () => {
+    const repo = repository();
+    repo.neverStarts = {
+      limitation: "The validation worker did not start, so this command never ran",
+      error: "Validation worker could not start; no command ran",
+    };
+    await review(repo, AUTO, async (r) => {
+      let ended = await r.read();
+      const stop = () => ended.testing?.tests?.capacityStop;
+      for (let count = 0; count < 60 && !stop(); count += 1) {
+        await r.pass();
+        ended = await r.read();
+        if (!ended.testing?.tests?.startAfter) continue;
+        await mutateReview(r, (workflow) => {
+          delete workflow.testing!.tests!.startAfter;
+        });
+      }
+      expect(stop()).toMatchObject({ cause: "not-started" });
+      expect(ended.testing).toMatchObject({ active: true });
+      expect(testGapCount(ended.testing!.tests)).toBe(0);
+      expect(r.prs).toEqual([]);
+
+      repo.neverStarts = undefined;
+      await mutateReview(r, (workflow) => {
+        workflow.testing!.tests!.capacityStop!.retryAt = new Date(0).toISOString();
+      });
+      const done = await r.settle();
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("keeps waiting for a lost run whose cancel fails, instead of failing the review", async () => {
+    const repo = repository();
+    repo.unsettledCancels = ["throws"];
+    await review(repo, AUTO, async (r) => {
+      await r.until(testing);
+      repo.workerLost = true;
+      await r.until((value) => value.testing!.tests!.runs[0]!.lost !== undefined);
+      for (let count = 0; count < 3; count += 1) await r.pass();
+      const still = await r.read();
+      expect(testing(still)).toBe(true);
+      expect(still.testing!.tests!.runs).toHaveLength(1);
+      expect(r.prs).toEqual([]);
+      await mutateReview(r, (workflow) => {
+        workflow.testing!.tests!.runs[0]!.lost!.retryAt = new Date(0).toISOString();
+      });
+      const done = await r.settle();
+      expect(done.testing!.tests!.runs).toHaveLength(2);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+    });
+  });
+
   test("reviews without a test run, fixes, then tests the whole change's list once", async () => {
     const repo = repository(["src/app.test.ts"], ["src/fix.test.ts"]);
     repo.direct = [{ file: "src/uses-app.test.ts", via: "src/app.ts", reason: "imports" }];

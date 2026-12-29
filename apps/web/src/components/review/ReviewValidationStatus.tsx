@@ -46,7 +46,25 @@ import {
   passedWithoutTests,
   testCommandCount,
 } from "@orkestrator/protocol/test-results";
+import { queueWaitLines } from "./queue-wait-text";
 import { ValidationTestTree } from "./ValidationTestTree";
+
+/** What a command waits for, in words; the queue's own line where it sent no facts. */
+function QueueWait({ result, now }: { result: ReviewValidationResult; now: number }) {
+  if (!["queued", "running"].includes(result.status)) return null;
+  const lines = queueWaitLines(result, now) ?? (result.queueReason ? [result.queueReason] : []);
+  if (lines.length === 0) return null;
+  return (
+    <div
+      data-slot="validation-queue-reason"
+      className="mt-1 space-y-0.5 break-words text-muted-foreground"
+    >
+      {lines.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </div>
+  );
+}
 
 /** Live output cadence while the modal is open on a queued or running command. */
 export const VALIDATION_OUTPUT_POLL_INTERVAL_MS = 2_000;
@@ -724,14 +742,7 @@ export function ReviewValidationStatus({
                             </span>
                           )}
                           <code className="break-all">{result.command}</code>
-                          {result.queueReason && ["queued", "running"].includes(result.status) && (
-                            <div
-                              data-slot="validation-queue-reason"
-                              className="mt-1 break-words text-muted-foreground"
-                            >
-                              {result.queueReason}
-                            </div>
-                          )}
+                          <QueueWait result={result} now={now} />
                           {result.limitation && (
                             <div
                               data-slot="validation-limitation"

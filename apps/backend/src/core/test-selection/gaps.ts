@@ -59,6 +59,24 @@ export function recordGap(item: ChangeTestItem): void {
 }
 
 /**
+ * Records what still waits for the machine as a gap. Only for a change that is
+ * merged already: nothing is left to hold back, and the tests that never ran
+ * have to be named.
+ */
+export function recordWaitingTestsAsGaps(state: ChangeTestState): void {
+  for (const item of state.items) {
+    if (item.status !== "pending") continue;
+    item.status = "unfinished";
+    item.gap =
+      (item.unstarted?.cause ?? "no-room") === "no-room"
+        ? "It never ran: the pull request was merged while it waited for room on the machine."
+        : "It never ran: the pull request was merged while it waited to start.";
+  }
+  delete state.capacityStop;
+  delete state.startAfter;
+}
+
+/**
  * Records every open entry that no Fix settles as a gap: a file that skipped
  * itself, a command that may not run, a problem of the machine, and what one
  * Fix left open. `final` also records what no Fix was asked for, once the

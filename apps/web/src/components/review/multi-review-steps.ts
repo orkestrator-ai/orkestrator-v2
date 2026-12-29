@@ -18,6 +18,7 @@ import {
   multiReviewSharedSessionStep,
   multiReviewTestsEnded,
 } from "@orkestrator/protocol/multi-review";
+import { changeTestStopWords } from "@orkestrator/protocol/change-tests";
 import { TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import { passedWithoutTests } from "@orkestrator/protocol/test-results";
 import type { NativeAgentTurnPhase } from "@orkestrator/protocol/native-agent";
@@ -274,6 +275,8 @@ export function multiReviewTestStep(workflow: MultiReviewWorkflow): MultiReviewS
     if (workflow.phase === "failed") return step("Failed", "failed");
     const cancelled = cancellationStep(workflow.phase);
     if (cancelled) return cancelled;
+    const stop = testing.tests?.capacityStop;
+    if (stop) return step(changeTestStopWords(stop).step, "running");
     return step(workflow.validationRun ? "Testing" : "Choosing tests", "running");
   }
   if (testing.outcome === "passed") return step(multiReviewTestsEnded(workflow), "complete");

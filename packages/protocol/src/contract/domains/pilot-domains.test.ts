@@ -182,6 +182,8 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   check_node_files: ["scope", "paths"],
   read_node_files: ["scope", "paths"],
   write_node_files: ["scope", "files", "overwrite", "skipExisting"],
+  // One picture a coordinator shows from another machine (2026-12-29).
+  read_node_image: ["projectId", "environmentId", "path"],
   transfer_node_files: ["from", "to", "files", "toDirectory", "overwrite", "actor"],
   list_node_transfers: [],
   apply_ticket_sync: [
@@ -240,10 +242,11 @@ const FORMER_KEYS: Record<string, readonly string[]> = {
   ],
 };
 
-/** The batch and notes commands had no strict handler to stay compatible with, so they type their arguments. */
+/** The batch, picture and notes commands had no strict handler to stay compatible with, so they type their arguments. */
 const REQUIRED_TYPED_ARGS: Record<string, Record<string, unknown>> = {
   check_node_files: { paths: ["a.txt"] },
   read_node_files: { paths: ["a.txt"] },
+  read_node_image: { projectId: "p", path: "a.png" },
   write_node_files: { files: [{ path: "a.txt", sha256: "0", contentBase64: "" }] },
   apply_project_notes_sync: { content: "", expectedRevision: 0 },
 };
@@ -262,7 +265,7 @@ const ALL: readonly AnyCommandDef[] = [
 ];
 
 describe("pilot definitions", () => {
-  it("cover the 24 pilot commands, the 3 file batches, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation, home status and the 2 project-notes commands, each in version 1 of its domain", () => {
+  it("cover the 24 pilot commands, the 3 file batches, the picture read, the 4 lenient neighbours, the 5 ticket-sync follow-ups and the 3 Linear sync commands, home delegation, home status and the 2 project-notes commands, each in version 1 of its domain", () => {
     expect(ALL.map((def) => def.name).sort()).toEqual(Object.keys(FORMER_KEYS).sort());
     for (const def of ALL) {
       expect(def.since).toBe(1);

@@ -3,10 +3,15 @@ import type { NodeListResult, NodeStatus } from "@orkestrator/protocol/command-n
 import { Schema } from "effect";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import { describe, int, str, strictObject, toolInput, withDefault } from "../tool-schema.js";
+import { registerShowImagesTool } from "./show-images.js";
+import type { CoordinatorControlScope } from "./tools.js";
 import { readAnnotations, toolResult } from "./tool-support.js";
 
-/** No project discovery, arbitrary command forwarding, or mutation tools. */
-export function createHomeMcp(invoke: ControlMcpInvoker) {
+/** No project discovery, arbitrary command forwarding, or tools that change a machine. */
+export function createHomeMcp(
+  invoke: ControlMcpInvoker,
+  scope: Pick<CoordinatorControlScope, "projectId" | "coordinatorId" | "conversationId">,
+) {
   const server = new McpServer(
     { name: "orkestrator-home", version: "1.0.0" },
     {
@@ -68,5 +73,6 @@ export function createHomeMcp(invoke: ControlMcpInvoker) {
     async (input) =>
       toolResult(await invoke("read_orkestrator_home", { ...input, operation: "read" })),
   );
+  registerShowImagesTool(server, invoke, scope, { home: true });
   return server;
 }

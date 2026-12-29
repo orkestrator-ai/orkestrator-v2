@@ -29,7 +29,7 @@ import type { ControlMcpInvoker } from "../control-shared-actions.js";
 export const nodeIdField = Schema.optionalKey(
   describe(
     str({ trim: true, min: 1, max: 200 }),
-    "A nodeId from list_nodes to act on that machine; omit for this one.",
+    "A nodeId from list_nodes; omit for this machine.",
   ),
 );
 

@@ -78,7 +78,11 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-28: 115,298 bytes once list_workflows described each open row's
 // standing (docs/architecture/coordinator.md, "The pending-work line"); the
 // rest of its description was trimmed to pay for it.
-const MAX_TOOLS = 107;
+// 2026-12-29: 108 tools with show_images (docs/architecture/coordinator.md,
+// "Showing pictures"), which copies picture files into the conversation:
+// nothing else can put an image file into a reply. The nodeId field's text, on
+// 35 tools, was shortened to pay for it.
+const MAX_TOOLS = 108;
 const MAX_SCHEMA_BYTES = 115_300;
 
 const harness = useControlMcpServerHarness();

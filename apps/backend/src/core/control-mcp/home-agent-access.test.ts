@@ -23,7 +23,10 @@ type Told = {
  */
 // 2026-12-23: 13 tools and 6,568 bytes before get_agent_access; 14 tools and
 // 7,781 bytes with it and the user-turn rule in the three tools it limits.
-const MAX_HOME_TOOL_BYTES = 7_800;
+// 2026-12-29: 15 tools and 8,388 bytes with show_images
+// (docs/architecture/coordinator.md, "Showing pictures"), which copies picture
+// files into the conversation: nothing else can put an image file into a reply.
+const MAX_HOME_TOOL_BYTES = 8_400;
 /** The longest answer about rules alone, every kind at once: read on demand, not each turn. */
 // 2026-12-27: 15,592 bytes with reading and saving project notes, two real new
 // abilities: every kind is told whether it has each one.

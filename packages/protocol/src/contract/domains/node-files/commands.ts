@@ -15,6 +15,7 @@
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { nodeFilesDomain } from "./domain.js";
+import { readNodeImageCommand } from "./image-commands.js";
 
 const optionalString = Schema.optionalKey(Schema.String);
 const optionalBoolean = Schema.optionalKey(Schema.Boolean);
@@ -259,4 +260,5 @@ export const NODE_FILES_COMMANDS = [
   writeNodeFilesCommand,
   transferNodeFilesCommand,
   listNodeTransfersCommand,
+  readNodeImageCommand,
 ] as const;

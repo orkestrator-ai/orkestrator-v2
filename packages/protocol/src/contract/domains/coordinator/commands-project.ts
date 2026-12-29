@@ -24,8 +24,8 @@
  * client sends: `launch_coordinator_environment`,
  * `open_coordinator_delegation`, `start_coordinator_build_pipeline`,
  * `start_coordinator_graph_run`, `list_coordinator_open_work`,
- * `send_coordinator_agent_mail` and `ask_coordinator_suborks`. Every other
- * command is `workspace`.
+ * `send_coordinator_agent_mail`, `ask_coordinator_suborks` and
+ * `show_coordinator_images`. Every other command is `workspace`.
  * `read` is `isNodeReadCommand(name)`.
  *
  * Browser-safe.
@@ -1070,6 +1070,41 @@ export const askCoordinatorSuborksCommand = defineCommand({
   critical: [],
 });
 
+/**
+ * `show_images`: copy image files into the conversation's own attachments and
+ * answer the Markdown that shows them. A file that cannot be shown is named
+ * with its reason beside the ones that can. `index` is the picture's place in
+ * `images` as asked, from 0: two workers often use the same path.
+ */
+export const showCoordinatorImagesCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "show_coordinator_images",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    images: optionalUnknown,
+  }),
+  result: Schema.Struct({
+    images: Schema.Array(
+      Schema.Struct({
+        index: Schema.Int,
+        path: Schema.String,
+        markdown: Schema.String,
+        file: Schema.String,
+        width: Schema.Int,
+        height: Schema.Int,
+        note: Schema.optionalKey(Schema.String),
+      }),
+    ),
+    refused: Schema.Array(
+      Schema.Struct({ index: Schema.Int, path: Schema.String, reason: Schema.String }),
+    ),
+  }),
+  critical: [],
+});
+
 /** The project's graph templates, or one template's launch view. */
 export const listCoordinatorGraphTemplatesCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1336,6 +1371,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   pauseCoordinatorWorkerGoalCommand,
   clearCoordinatorWorkerGoalCommand,
   askCoordinatorSuborksCommand,
+  showCoordinatorImagesCommand,
   listCoordinatorGraphTemplatesCommand,
   startCoordinatorGraphRunCommand,
   getCoordinatorGraphRunCommand,

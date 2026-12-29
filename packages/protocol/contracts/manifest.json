@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1227,
-    "defined": 1227,
+    "commands": 1229,
+    "defined": 1229,
     "untyped": 0,
     "events": 49
   },
@@ -7602,6 +7602,15 @@
       "argsDigest": "sha256:ae172d241eb8a268e7d10d30b20053d6952bd29d1adf84a06c4d6708abbe9e24",
       "resultDigest": "sha256:ce7d96da9d7eb982518cca311df15fd602ff7ecab69a0bd885f3921ed4cbe318"
     },
+    "read_node_image": {
+      "domain": "node-files",
+      "since": 1,
+      "access": "internal",
+      "read": true,
+      "critical": [],
+      "argsDigest": "sha256:3dbf85ed547eba8a99d8fc81bcfe6b371bd8c8416bc1470a34c8136aac039b70",
+      "resultDigest": "sha256:66cbde0f041a6bd3776899064cbed5f6abc952e07882b18791ecaecd15dcb0d7"
+    },
     "read_orkestrator_home": {
       "domain": "system",
       "since": 2,
@@ -9399,6 +9408,15 @@
       "critical": [],
       "argsDigest": "sha256:2690bffcb81d0b6bb700267c523fdf79c0592eae97c0bd51b030fe31467ef9e5",
       "resultDigest": "sha256:e7626249a5561cafac276b0d973a72feda9699aaaefbc769d280870d79e21bb9"
+    },
+    "show_coordinator_images": {
+      "domain": "coordinator",
+      "since": 1,
+      "access": "internal",
+      "read": false,
+      "critical": [],
+      "argsDigest": "sha256:0468f99370089f68eeb597a83d0025af6ceee639045350d6e260028030d3ba7e",
+      "resultDigest": "sha256:6644f9e7452c0b4c13359ffef06142d5c77d59d1b1b2d35789f759fe956c0eb7"
     },
     "sign_out_native_agent": {
       "domain": "native-sessions",

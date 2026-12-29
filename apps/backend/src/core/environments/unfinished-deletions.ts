@@ -51,6 +51,7 @@ const REASON_TEXT: Partial<Record<CommandFailureReason, string>> = {
 const WAITS_FOR: Partial<Record<EnvironmentCleanupStep, EnvironmentCleanupStep>> = {
   volumes: "container",
   network: "container",
+  "graph-runs": "worktree",
   branch: "worktree",
 };
 

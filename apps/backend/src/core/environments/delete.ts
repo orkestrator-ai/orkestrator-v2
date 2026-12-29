@@ -189,6 +189,17 @@ export async function deleteEnvironment(
         });
         if (branches.failed > 0) {
           environmentLog.warn("delete.worktrees-kept", { environmentId, failed: branches.failed });
+          // The runs' records go below, and with them all that names what is left
+          // in the shared repository. A container's repository goes with it.
+          if (
+            cleanup?.projectPath &&
+            environment.environmentType === "local" &&
+            branches.failedRuns.length > 0
+          ) {
+            cleanup.graphRuns = branches.failedRuns;
+            cleanup.pending.push("graph-runs");
+            await environmentCleanupLedger(storage.getDataDir()).record(cleanup);
+          }
         }
       }
       // Before the container is removed and before the worktree is deleted:
@@ -260,7 +271,10 @@ export async function deleteEnvironment(
             signal,
           });
           // A branch still checked out in a surviving worktree cannot be judged or
-          // deleted; the reconciler retries it after the worktree step succeeds.
+          // deleted; the reconciler retries both after the worktree step succeeds.
+          if (worktreeRemoved && cleanup.pending.includes("graph-runs")) {
+            await runEnvironmentCleanupStep(cleanup, "graph-runs", context, { signal });
+          }
           if (worktreeRemoved && cleanup.branch) {
             await runEnvironmentCleanupStep(cleanup, "branch", context, { signal });
           }

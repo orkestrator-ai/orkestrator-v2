@@ -1227,7 +1227,10 @@ the retired plan item 403
   terminal isolated activation after each saved record (unless a newer live
   attempt recorded its own), removes the run's branches when it ends, sweeps
   at start-up, and environment deletion removes them first
-  (`removeEnvironmentGraphBranchWorktrees`). Removal never follows a link.
+  (`removeEnvironmentGraphBranchWorktrees`). Removal never follows a link, and
+  in a local environment is refused while a volume is mounted in or above the
+  worktree; what deletion could not remove is retried through its ledger
+  ([environment-deletion.md](environment-deletion.md#volumes-mounted-in-a-worktree)).
   `mise run disk:report` counts them ([disk-usage.md](../development/disk-usage.md)).
 - A code rewind of an isolated activation is refused (its restart already
   starts from its input). `graphCompetingImplementationsTemplate()` is the

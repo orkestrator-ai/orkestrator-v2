@@ -30,6 +30,7 @@ import { TaskRegistry } from "@orkestrator/protocol/task-list";
 import { eventEmitter } from "./event-emitter.js";
 import { markTranscriptChanged, resetTranscriptEpoch } from "./transcript-revision.js";
 import {
+  type ClaudeTurnFailureRecord,
   MAX_LOCAL_TRANSCRIPT_ENTRIES,
   readSessionPreferences,
   sessionPreferencesUnavailable,
@@ -37,7 +38,10 @@ import {
   type SessionPreferences,
 } from "./session-preferences.js";
 import { debugLog, isDebugLoggingEnabled } from "./logger.js";
-import { restoredTurnInterruption } from "./session-manager-turn-interruption.js";
+import {
+  reconcileRestoredTurnFailure,
+  restoredTurnInterruption,
+} from "./session-manager-turn-interruption.js";
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -176,7 +180,7 @@ export async function reconcilePersistedSessions(): Promise<void> {
       id,
       title: info.customTitle || info.summary || `Session ${info.sessionId.slice(-6)}`,
       messages: [],
-      // Failed, not idle, when a restart cut this session's last turn short.
+      // Failed, not idle, when its last turn failed or a restart cut it short.
       ...restoredTurnInterruption(storedPreferences),
       createdAt: new Date(info.createdAt ?? info.lastModified),
       lastActivity: new Date(info.lastModified),
@@ -242,7 +246,7 @@ export async function materializePersistedSessionState(
     id: sessionId,
     title: info.customTitle || info.summary || `Session ${sdkId.slice(-6)}`,
     messages: [],
-    // Failed, not idle, when a restart cut this session's last turn short.
+    // Failed, not idle, when its last turn failed or a restart cut it short.
     ...restoredTurnInterruption(preferences),
     createdAt: new Date(info.createdAt ?? info.lastModified),
     lastActivity: new Date(info.lastModified),
@@ -319,6 +323,10 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
       backgroundTasks?: Record<string, BackgroundTaskSnapshot>;
       /** The first record the SDK returned; see `noteHydratedTranscriptStart`. */
       firstRecord?: { type: string; uuid: string };
+      /** When the newest prompt was sent, by the provider's clock (ms). */
+      lastPromptAt?: number;
+      /** The failure on disk now, which another bridge may have written since. */
+      turnFailure?: ClaudeTurnFailureRecord;
     }
   | undefined
 > {
@@ -385,9 +393,11 @@ export async function readPersistedSessionMessages(session: SessionState): Promi
     rows: normalized.messages.length,
   });
   const first = persisted[0];
-  return first
-    ? { ...normalized, firstRecord: { type: first.type, uuid: first.uuid } }
-    : normalized;
+  return {
+    ...normalized,
+    ...(first ? { firstRecord: { type: first.type, uuid: first.uuid } } : {}),
+    ...(preferences?.turnFailure ? { turnFailure: preferences.turnFailure } : {}),
+  };
 }
 
 export function readPersistedSessionMessagesOnce(
@@ -444,6 +454,7 @@ export async function hydratePersistedSessionMessages(
     // the ownership check above, so a stale read cannot move a newer epoch.
     resetTranscriptEpoch(session);
     noteHydratedTranscriptStart(session, hydrated?.firstRecord);
+    reconcileRestoredTurnFailure(session, hydrated);
     touchSession(session);
   }
   return session.messages;

@@ -9,6 +9,7 @@ import { BackendRuntime } from "../src/core/backend-runtime";
 import { QUIET_ENVIRONMENT_RECHECK_MS } from "../src/core/tmux/runtime";
 import { TmuxBackend } from "../src/core/tmux/backend";
 import type { TmuxSession } from "../src/core/tmux/session-manager";
+import * as pathSafety from "../src/core/path-safety";
 import { existsSync, promises as fs } from "node:fs";
 import {
   readHostTmuxSessions,
@@ -802,6 +803,59 @@ describe("Electron tmux environment teardown", () => {
       ).toContain("original");
     });
   });
+});
+
+describe("Claude settings on a volume mounted in the workspace", () => {
+  for (const [what, original] of [
+    ["the workspace had settings", JSON.stringify({ original: true })],
+    ["the workspace had none", undefined],
+  ] as const) {
+    test(`are not replaced or removed when a session stops or its environment goes, and ${what}`, async () => {
+      const handlers = createHandlers();
+      await withFakeTmuxRuntime(async ({ environment, runtimeRoot, worktree }) => {
+        const settingsPath = path.join(worktree, ".claude", "settings.local.json");
+        const backupPath = path.join(runtimeRoot, "settings.local.json.orkestrator-v2-backup");
+        await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+        if (original !== undefined) await fs.writeFile(settingsPath, original);
+        const context = {
+          storage: {
+            getEnvironment: async () => environment,
+            loadEnvironments: async () => [environment],
+          },
+          emit: () => undefined,
+          appRoot: "",
+          resourceRoot: "",
+        };
+        const tab = { tabId: "tab-volume", environmentId: environment.id };
+        await invoke(handlers, "claude_tmux_start", tab, context);
+        const installed = await fs.readFile(settingsPath, "utf8");
+        const backup = await fs.readFile(backupPath, "utf8");
+
+        // A volume mounted at `.claude` since then brings settings of its own.
+        const onVolume = JSON.stringify({ volume: "its own" });
+        await fs.writeFile(settingsPath, onVolume);
+        const mount = spyOn(pathSafety, "crossesMount").mockResolvedValue(true);
+        try {
+          await invoke(handlers, "claude_tmux_stop", tab, context);
+          expect(await fs.readFile(settingsPath, "utf8")).toBe(onVolume);
+          await expect(
+            cleanupEnvironmentTmux(environment.id, harnessContext(context)),
+          ).rejects.toThrow("cleanup incomplete");
+          expect(await fs.readFile(settingsPath, "utf8")).toBe(onVolume);
+          expect(await fs.readFile(backupPath, "utf8")).toBe(backup);
+
+          // With the volume there from the start, the hooks on it are ours to take back.
+          await fs.writeFile(settingsPath, installed);
+          await cleanupEnvironmentTmux(environment.id, harnessContext(context));
+        } finally {
+          mount.mockRestore();
+        }
+        if (original === undefined) expect(existsSync(settingsPath)).toBe(false);
+        else expect(await fs.readFile(settingsPath, "utf8")).toBe(original);
+        expect(existsSync(backupPath)).toBe(false);
+      });
+    });
+  }
 });
 
 // To-do 7531 (retired): an idle environment with no tmux sessions cost five

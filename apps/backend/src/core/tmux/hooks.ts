@@ -34,6 +34,7 @@ import {
 } from "./shared.js";
 import { TmuxBackend } from "./backend.js";
 import { claudeProjectSlug } from "../claude-project-slug.js";
+import { crossesMount } from "../path-safety.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 
@@ -682,16 +683,40 @@ export async function uninstallWorkspaceHooks(
   return backupRemoved && rootRemoved;
 }
 
+/**
+ * Whether the workspace settings are on a volume mounted there since the hooks were
+ * installed, and so are not the ones the backup was made from. Hooks installed with
+ * the volume already there left exactly the merge of that backup.
+ */
+async function settingsAreAnotherVolumes(
+  backend: TmuxBackend,
+  paths: WorkspaceHookPaths,
+  original: string | undefined,
+): Promise<boolean> {
+  if (backend.kind !== "local") return false;
+  const workspace = path.dirname(path.dirname(paths.claudeSettings));
+  if (!(await crossesMount(workspace, path.relative(workspace, paths.claudeSettings))))
+    return false;
+  return (
+    (await backend.readFile(paths.claudeSettings)) !== mergeSettingsJson(original, paths.script)
+  );
+}
+
+/** Rejects, and leaves the settings and the backup as they are, when it cannot restore them. */
 export async function restoreWorkspaceHooks(
   backend: TmuxBackend,
   paths: WorkspaceHookPaths,
 ): Promise<void> {
   const backup = await backend.readFile(paths.claudeSettingsBackup);
-  if (backup === BACKUP_SENTINEL_NO_ORIGINAL) {
+  if (backup === undefined) return;
+  const original = backup === BACKUP_SENTINEL_NO_ORIGINAL ? undefined : backup;
+  if (await settingsAreAnotherVolumes(backend, paths, original))
+    throw new Error("the Claude settings are on a volume mounted in the workspace");
+  if (original === undefined) {
     if (!(await backend.tryRemoveFile(paths.claudeSettings)))
       throw new Error("failed to remove the managed Claude settings");
-  } else if (backup !== undefined) {
-    await backend.writeFile(paths.claudeSettings, backup);
+  } else {
+    await backend.writeFile(paths.claudeSettings, original);
   }
 }
 

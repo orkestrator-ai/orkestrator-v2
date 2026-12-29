@@ -109,6 +109,19 @@ listed `hidden.o` instead of the injected error. The case was not rerun alone.
 
 ## Second recurrence on 2026-12-29
 
+macOS, base `dd53e5cd7e`, branch `claude-tab-error-6845c625a4b4-r1` at
+`43ed87e1e8`, which changes no file-tree or gateway code. The Test step of a
+build ran `mise run test:agent:browser:isolated` once, with its three parts side
+by side. The error message appeared, then the 240 s budget expired at
+`retry.focus()`, `e2e/agent-testing/browser-gateway.spec.ts:971`, after the
+Retry button was detached: the step of 2026-12-03 and 2026-12-13. At the end the
+page's `.turbo` folder listed `hidden.o` instead of the injected error, as in
+the Linux run of the same day, so a read the test does not intercept may have
+filled the folder before the test pressed Retry (not confirmed). The trace
+again exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
+
+## Third recurrence on 2026-12-29
+
 Linux (beelink2), base `eedb54fee`, branch `agent-stop-reason-a33ab1c96c6f-r1`
 at `0a9644c39`, which changes no file-tree, files-panel or gateway code. The
 Test step of a build ran `mise run test:agent:browser:isolated` once.

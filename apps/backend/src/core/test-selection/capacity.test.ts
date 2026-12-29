@@ -1,0 +1,279 @@
+/** Tests the machine had no room for, and commands that are too long for their limit. */
+import { describe, expect, test } from "bun:test";
+import {
+  handOverTests,
+  isChangeTestState,
+  newChangeTestState,
+  type ChangeTestState,
+} from "@orkestrator/protocol/change-tests";
+import {
+  newReviewValidationRun,
+  type ReviewValidationResult,
+} from "@orkestrator/protocol/review-workflow";
+import {
+  CAPACITY_RETRY_MS,
+  capacityRetryDue,
+  clearCapacityStop,
+  hoursText,
+  MAX_CAPACITY_WAIT_MS,
+  stopForCapacity,
+} from "./capacity.js";
+import { checkTestList } from "./checker.js";
+import { MAX_TIME_LIMIT_MINUTES, parseChangeTestConfig } from "./config.js";
+import { recordTestGaps, recordWaitingTestsAsGaps } from "./gaps.js";
+import { planTestRun } from "./planner.js";
+import type { ChangeTestScan } from "./scanner.js";
+import {
+  LOST_WORKER,
+  markRunStarted,
+  requeueForRetry,
+  requeueUnfinished,
+  settleTestRun,
+} from "./settle.js";
+import { unsettledReason } from "./summary.js";
+import { B, entry, handed, list, runAll, scanOf } from "./test-selection-test-support.js";
+
+const HOUR = 60 * 60_000;
+const NOW = Date.parse("2026-12-26T10:00:00.000Z");
+const FILE = "src/app.test.ts";
+
+const noRoom = (waitedMs: number): Partial<ReviewValidationResult> => ({
+  status: "incomplete",
+  exitCode: null,
+  durationMs: 0,
+  capacityWaitMs: waitedMs,
+  limitation: "Host capacity wait expired; command did not run",
+});
+
+function checked(files = [FILE], scan?: ChangeTestScan): { state: ChangeTestState } {
+  const state = handOverTests(newChangeTestState("required"), "build", list(files, { checks: [] }));
+  return checkTestList({ state, scan: scan ?? scanOf({}, files) });
+}
+
+describe("a test the machine had no room for", () => {
+  test("stays queued, uses up no try and is no gap, however often it waits", () => {
+    const { state } = checked();
+    const scan = scanOf({}, [FILE]);
+    for (let round = 1; round <= 5; round += 1) {
+      runAll(state, scan, () => noRoom(HOUR));
+      expect(entry(state, FILE)).toMatchObject({
+        status: "pending",
+        attempts: 0,
+        capacityWaitMs: round * HOUR,
+      });
+      requeueUnfinished(state);
+      expect(stopForCapacity(state, NOW)).toBe(false);
+    }
+    expect(state.attempts).toBe(0);
+    recordTestGaps(state, true);
+    expect(entry(state, FILE).gap).toBeUndefined();
+    expect(unsettledReason(state)).toBeDefined();
+    expect(isChangeTestState(JSON.parse(JSON.stringify(state)))).toBe(true);
+    // The wait is over once it ran.
+    runAll(state, scan);
+    expect(entry(state, FILE)).toMatchObject({ status: "passed" });
+    expect(entry(state, FILE).capacityWaitMs).toBeUndefined();
+  });
+
+  test("ends the step as not completed at the overall limit, and is due again by itself", () => {
+    const { state } = checked();
+    runAll(state, scanOf({}, [FILE]), () => noRoom(MAX_CAPACITY_WAIT_MS));
+    expect(stopForCapacity(state, NOW)).toBe(true);
+    expect(state.capacityStop!.reason).toContain(
+      "had no room for one test this change needs within 12 hours, so the change is not tested",
+    );
+    expect(entry(state, FILE)).toMatchObject({ status: "pending" });
+    expect(isChangeTestState(JSON.parse(JSON.stringify(state)))).toBe(true);
+    expect(capacityRetryDue(state, NOW + CAPACITY_RETRY_MS - 1)).toBe(false);
+    expect(capacityRetryDue(state, NOW + CAPACITY_RETRY_MS)).toBe(true);
+    clearCapacityStop(state);
+    expect(state.capacityStop).toBeUndefined();
+    expect(entry(state, FILE).capacityWaitMs).toBeUndefined();
+    expect(capacityRetryDue(state, NOW + HOUR)).toBe(false);
+  });
+
+  test("a test left to a wider command without room waits like that command", () => {
+    const { state } = checked();
+    const planned = planTestRun({
+      state,
+      scan: scanOf({}, [FILE]),
+      config: parseChangeTestConfig({ rules: null, scheduler: null }),
+      listDirectory: "lists",
+    })!;
+    const run = newReviewValidationRun("run-1", planned.plan);
+    markRunStarted(state, run, planned.itemsByCommand);
+    const [own] = run.results;
+    run.status = "completed";
+    run.results = [
+      {
+        ...own!,
+        status: "incomplete",
+        limitation: "Covering validation wide did not pass; command did not run",
+      },
+      { ...own!, ...noRoom(2 * HOUR), id: "wide" },
+    ];
+    settleTestRun(state, run, new Map());
+    expect(entry(state, FILE)).toMatchObject({ status: "pending", capacityWaitMs: 2 * HOUR });
+  });
+
+  test("any other missing result keeps its meaning", () => {
+    const { state } = checked();
+    const scan = scanOf({}, [FILE]);
+    for (let round = 0; round < 3; round += 1) {
+      runAll(state, scan, () => ({
+        status: "incomplete",
+        exitCode: null,
+        limitation: "Validation output limit exceeded",
+      }));
+      requeueUnfinished(state);
+    }
+    expect(entry(state, FILE)).toMatchObject({ status: "unfinished", attempts: 3 });
+    expect(entry(state, FILE).capacityWaitMs).toBeUndefined();
+    recordTestGaps(state, true);
+    expect(entry(state, FILE).gap).toBeDefined();
+  });
+
+  test("is reported as a gap once its pull request is merged already", () => {
+    const { state } = checked();
+    runAll(state, scanOf({}, [FILE]), () => noRoom(HOUR));
+    recordWaitingTestsAsGaps(state);
+    expect(entry(state, FILE).gap).toBeDefined();
+  });
+
+  test("names a length of time in words", () => {
+    expect([60_000, 45 * 60_000, HOUR, 12 * HOUR, 2 * HOUR + 60_000].map(hoursText)).toEqual([
+      "1 minute",
+      "45 minutes",
+      "1 hour",
+      "12 hours",
+      "2 hours 1 minute",
+    ]);
+  });
+});
+
+describe("a run whose worker is gone", () => {
+  const lose = (state: ChangeTestState, scan: ChangeTestScan) => {
+    const planned = planTestRun({
+      state,
+      scan,
+      config: parseChangeTestConfig(scan.config),
+      listDirectory: "lists",
+    })!;
+    const run = newReviewValidationRun(`run-${state.runs.length + 1}`, planned.plan);
+    markRunStarted(state, run, planned.itemsByCommand);
+    run.status = "failed";
+    run.error = LOST_WORKER;
+    settleTestRun(state, run, new Map());
+    requeueUnfinished(state);
+  };
+
+  test("leaves what had not started in the queue without a used try", () => {
+    const { state } = checked();
+    lose(state, scanOf({}, [FILE]));
+    expect(entry(state, FILE)).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  test("does not go on for ever when every worker is lost", () => {
+    const { state } = checked();
+    for (let count = 0; count < 4 && entry(state, FILE).status === "pending"; count += 1) {
+      lose(state, scanOf({}, [FILE]));
+    }
+    expect(entry(state, FILE).status).toBe("unfinished");
+  });
+});
+
+describe("a command that reaches its time limit", () => {
+  const SUITE = "bun run long-suite";
+  const suite = (scan = scanOf()) => {
+    const state = handOverTests(
+      newChangeTestState("required"),
+      "build",
+      list([], { tests: [{ kind: "command", target: SUITE, reason: "Covers it." }], checks: [] }),
+    );
+    return { scan, state: checkTestList({ state, scan }).state };
+  };
+  const timedOut = (silentMs = 1_000): Partial<ReviewValidationResult> => ({
+    status: "incomplete",
+    exitCode: null,
+    limitation: "Validation command timed out",
+    startedAt: new Date(NOW).toISOString(),
+    durationMs: HOUR,
+    executionUpdatedAt: new Date(NOW + HOUR).toISOString(),
+    lastOutputAt: new Date(NOW + HOUR - silentMs).toISOString(),
+    testsRun: 1_234,
+  });
+
+  test("runs once more unchanged and not a third time, and says how far it got", () => {
+    const { state, scan } = suite();
+    runAll(state, scan, () => timedOut());
+    requeueUnfinished(state);
+    expect(entry(state, SUITE).status).toBe("pending");
+    runAll(state, scan, () => timedOut());
+    requeueUnfinished(state);
+    const item = entry(state, SUITE);
+    expect(item).toMatchObject({ status: "unfinished", timedOut: { runs: 2 } });
+    expect(item.detail).toMatch(/^Too long for its time limit of .*, 2 times at this commit\./);
+    expect(item.detail).toContain("still making progress when it was stopped, after 1,234 tests");
+    expect(item.detail).toContain("`timeLimits`");
+    // Handing the same list over again at this commit does not bring it back.
+    const again = checkTestList({
+      state: handed(
+        list([], { tests: [{ kind: "command", target: SUITE, reason: "Covers it." }] }),
+        "fix",
+        state,
+      ),
+      scan,
+    }).state;
+    expect(entry(again, SUITE).status).toBe("unfinished");
+    // The person's own Retry does.
+    expect(requeueForRetry(again)).toBe(1);
+    expect(entry(again, SUITE).timedOut).toBeUndefined();
+  });
+
+  test("says when it was silent instead", () => {
+    const { state, scan } = suite();
+    runAll(state, scan, () => timedOut(20 * 60_000));
+    expect(entry(state, SUITE).detail).toContain("It had printed nothing for 20 minutes");
+  });
+
+  test("runs again at another commit", () => {
+    const { state, scan } = suite();
+    for (let count = 0; count < 2; count += 1) {
+      runAll(state, scan, () => timedOut());
+      requeueUnfinished(state);
+    }
+    const next = checkTestList({
+      state: handed(
+        list([], { tests: [{ kind: "command", target: SUITE, reason: "Covers it." }] }),
+        "fix",
+        state,
+      ),
+      scan: scanOf({ head: B, changedFiles: [{ path: "bun.lock", deleted: false }] }),
+    }).state;
+    expect(entry(next, SUITE).status).toBe("pending");
+  });
+
+  test("has the limit the project sets for it", () => {
+    const rules = (minutes: unknown) =>
+      JSON.stringify({ version: 1, timeLimits: [{ command: SUITE, minutes }] });
+    const planned = (minutes: number) => {
+      const { state, scan } = suite(scanOf({ config: { rules: rules(minutes), scheduler: null } }));
+      return planTestRun({
+        state,
+        scan,
+        config: parseChangeTestConfig(scan.config),
+        listDirectory: "lists",
+      })!.plan.commands[0]!.timeoutMs;
+    };
+    expect(planned(240)).toBe(4 * HOUR);
+    expect(planned(MAX_TIME_LIMIT_MINUTES)).toBe(12 * HOUR);
+    for (const wrong of [0, 1.5, "90", MAX_TIME_LIMIT_MINUTES + 1]) {
+      const { problem, timeLimits } = parseChangeTestConfig({
+        rules: rules(wrong),
+        scheduler: null,
+      });
+      expect(problem).toContain("timeLimits[0].minutes must be a whole number from 1 to 720");
+      expect(timeLimits).toEqual([]);
+    }
+  });
+});

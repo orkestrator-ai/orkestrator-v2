@@ -32,7 +32,12 @@ import {
   pipelineRoundsUsed,
   testsRunAfterFixes,
 } from "@orkestrator/protocol/build-pipeline";
-import { blockingFailureReason, recordTestGaps, unsettledReason } from "../test-selection/index.js";
+import {
+  blockingFailureReason,
+  recordTestGaps,
+  recordWaitingTestsAsGaps,
+  unsettledReason,
+} from "../test-selection/index.js";
 import type { ReviewContractValidationError } from "@orkestrator/protocol/structured-review";
 import { workflowResultToolName } from "@orkestrator/protocol/workflow-results";
 import { boundPipelineAddressFindingsResult } from "@orkestrator/protocol/build-pipeline-address-findings-report";
@@ -610,7 +615,10 @@ export class BuildPipelineRecovery {
     }
     // No Fix follows any more, so whatever the change need not answer for is a
     // gap, and the completed build reports it.
-    if (pipeline.changeTests) recordTestGaps(pipeline.changeTests, true);
+    if (pipeline.changeTests) {
+      recordTestGaps(pipeline.changeTests, true);
+      recordWaitingTestsAsGaps(pipeline.changeTests);
+    }
     await this.persistPullRequest(pipeline, detection);
     await this.complete(pipeline);
     return true;

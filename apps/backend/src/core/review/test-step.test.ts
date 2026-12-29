@@ -55,6 +55,28 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
   ) => withTestedReview(repo, run, { ...options, engine });
   const AUTO = { autoAddressFindings: true, autoPr: true };
 
+  test("opens no pull request while the machine has no room, and goes on by itself", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "no-room");
+    await review(repo, AUTO, async (r) => {
+      const full = await r.until((value) => value.testing?.tests?.capacityStop !== undefined);
+      expect(full.testing!.tests!.capacityStop!.reason).toContain("the change is not tested");
+      const asked = repo.ran.length;
+      for (let count = 0; count < 5; count += 1) await r.pass();
+      expect(repo.ran).toHaveLength(asked);
+      expect((await r.read()).testing).toMatchObject({ active: true });
+      expect(r.prs).toEqual([]);
+
+      repo.outcomes.clear();
+      await mutateReview(r, (workflow) => {
+        workflow.testing!.tests!.capacityStop!.retryAt = new Date(0).toISOString();
+      });
+      const done = await r.settle();
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
   test("reviews without a test run, fixes, then tests the whole change's list once", async () => {
     const repo = repository(["src/app.test.ts"], ["src/fix.test.ts"]);
     repo.direct = [{ file: "src/uses-app.test.ts", via: "src/app.ts", reason: "imports" }];

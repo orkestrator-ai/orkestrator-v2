@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { ChangeTestItem } from "@orkestrator/protocol/change-tests";
 import type { ReviewValidationTestSummary } from "@orkestrator/protocol/review-workflow";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
+import { clockText } from "@/components/review/queue-wait-text";
 import { PipelineTestStep } from "./PipelineTestStep";
 import { build, changeTests, session, testedRun, testsLastBuild } from "./pipeline-test-fixture";
 import {
@@ -52,6 +53,31 @@ describe("PipelineTestStep", () => {
     expect(screen.getByRole("region", { name: "Not covered" }).textContent).toContain(
       "Browser tests cannot be traced",
     );
+  });
+
+  test("says that a step without room did not complete, why, and when it tries again", () => {
+    const state = pendingTests();
+    state.items[0]!.capacityWaitMs = 12 * 60 * 60_000;
+    const retryAt = "2026-12-26T10:10:00.000Z";
+    state.capacityStop = {
+      reason: "The machine had no room for 3 tests within 12 hours, so the change is not tested.",
+      at: "2026-12-26T10:00:00.000Z",
+      retryAt,
+    };
+    const view = render(<PipelineTestStep state={state} runs={[]} />);
+    const notice = screen.getByRole("status", { name: "Tests not completed" });
+    expect(notice.textContent).toContain("the change is not tested");
+    expect(notice.textContent).toContain(
+      `Next try: ${clockText(Date.parse(retryAt), Date.parse(retryAt))}. No pull request is made ready`,
+    );
+    const waiting = screen
+      .getAllByRole("listitem")
+      .filter((row) => row.textContent!.startsWith("waits for room"));
+    expect(waiting).toHaveLength(1);
+    // Nothing of it is left once the step goes on.
+    delete state.capacityStop;
+    view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
+    expect(screen.queryByRole("status", { name: "Tests not completed" }) === null).toBe(true);
   });
 
   test("puts failed and unfinished tests first and separates already broken ones", () => {

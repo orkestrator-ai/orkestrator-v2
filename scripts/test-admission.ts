@@ -5,6 +5,7 @@ import {
   hasValidationRunNowRequest,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "../packages/protocol/src/node/host-test-scheduler";
+import type { HostTestQueueWait } from "../packages/protocol/src/host-test-queue";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { availableParallelism } from "node:os";
@@ -286,6 +287,7 @@ export function createTestAdmission(
   type AdmissionJob = {
     state: "queued" | "running";
     queueReason?: string;
+    queueWait?: HostTestQueueWait;
   };
   const jobs = new Map<string, AdmissionJob>();
   const channel = env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE;
@@ -295,9 +297,14 @@ export function createTestAdmission(
   let runNowAcceptedEpoch: number | undefined;
   const queueTimeout = Math.max(
     1000,
-    Math.min(7200000, Number(env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000),
+    Math.min(86400000, Number(env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000),
   );
+  // Whoever waits behind this run sees whose it is: the pipeline or environment
+  // that started it, or the folder a person runs it in.
+  const label = env.ORKESTRATOR_VALIDATION_LABEL || path.basename(root);
+  const project = scheduler.project(root);
   let cancelled = false,
+    queueExpired = false,
     incomplete = false,
     sequence = 0;
   // Integrate wall time once, before every state transition. Parallel groups
@@ -322,9 +329,9 @@ export function createTestAdmission(
     const now = Date.now();
     const running = Array.from(jobs.values()).some((job) => job.state === "running");
     const state = done ? (incomplete ? "incomplete" : "completed") : running ? "running" : "queued";
-    const queueReason = done
+    const waiting = done
       ? undefined
-      : Array.from(jobs.values()).find((job) => job.queueReason)?.queueReason;
+      : Array.from(jobs.values()).find((job) => job.queueReason !== undefined);
     // A wrapper's limit leaves this wait out; it never cancels the run.
     if (waitState)
       writeTestWaitState(waitState, {
@@ -341,7 +348,9 @@ export function createTestAdmission(
         timing: "wall",
         pid: process.pid,
         state,
-        queueReason,
+        queueReason: waiting?.queueReason,
+        queueWait: waiting?.queueWait,
+        ...(queueExpired ? { queueExpired } : {}),
         runNowEpoch,
         runNowAcceptedEpoch,
         heartbeat: now,
@@ -416,6 +425,8 @@ export function createTestAdmission(
                 ...(tolerant ? [] : suiteResources),
               ],
           ...(tolerant ? { tolerant: true } : {}),
+          ...(project ? { project } : {}),
+          label,
         });
         advanceClock();
         jobs.set(id, { state: "queued" });
@@ -448,6 +459,7 @@ export function createTestAdmission(
             status = scheduler.poll(id);
           }
           job.queueReason = status.queueReason;
+          job.queueWait = status.queueWait;
           // Before the grant: capacity freed between two polls does not start a
           // group whose time to wait has passed. The ticket is released below.
           if (!cancelled && queueDeadline !== undefined && now() >= queueDeadline)
@@ -461,6 +473,7 @@ export function createTestAdmission(
             advanceClock();
             job.state = "running";
             delete job.queueReason;
+            delete job.queueWait;
             publish();
             break;
           }
@@ -469,8 +482,10 @@ export function createTestAdmission(
             log(`QUEUED ${group.name}: ${lastReason}`);
           }
           if (cancelled) throw new Error("Validation was cancelled while queued");
-          if (now() - queuedAt >= queueTimeout)
+          if (now() - queuedAt >= queueTimeout) {
+            queueExpired = true;
             throw new Error("Host capacity wait expired; tests did not run");
+          }
           // Opt-in gate: only a wait on another complete run's suite lock can
           // be excused, and only while the host has been calm. A wait on any
           // other exclusive resource (an inherited host resource, a whole-host

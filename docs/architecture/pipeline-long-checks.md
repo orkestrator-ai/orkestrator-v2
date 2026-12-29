@@ -82,7 +82,7 @@ passes while the pipeline has detached work or a pending attachment:
   progress. Every worker reply is validated before it is applied.
 - Status comes from the run (`longCheckStatusFromRun`): any failed command is
   `failed`; otherwise any command that did not finish (timed out, cancelled,
-  capacity wait expired) is `incomplete`; a worker that stopped is `error`;
+  capacity wait expired after 12 hours) is `incomplete`; a worker that stopped is `error`;
   otherwise `passed` when all requested commands ran successfully or had
   covering evidence. Failed status reads retain ownership and retry; only an
   authoritative worker outcome or confirmed cancellation settles the check.

@@ -301,6 +301,13 @@ export interface ChangeTestItem {
   /** It already ran a second time because of a machine problem. */
   machineRetried?: true;
   /**
+   * How long it has waited for room on the machine without starting, over all
+   * runs since it last had a result. Waiting is no result: it stays `pending`.
+   */
+  capacityWaitMs?: number;
+  /** Runs that ended at this time limit at one commit, unchanged. */
+  timedOut?: { headRef: string; limitMs: number; runs: number };
+  /**
    * The change caused a failure of it, and it has not passed since, nor failed
    * for a reason that is not the change's. It cannot become a gap by not
    * running any more, or by failing in a way the evidence cannot place.
@@ -373,6 +380,12 @@ export interface ChangeTestState {
   listAsked?: true;
   /** What the list itself still lacks after that: a gap no entry stands for. */
   listGap?: string;
+  /**
+   * The machine had no room for a listed test within the overall limit, so the
+   * step ended without testing the change. It starts again by itself at
+   * `retryAt`. Until those tests ran, the change does not count as tested.
+   */
+  capacityStop?: { reason: string; at: string; retryAt: string };
   /** Fix rounds asked for gaps alone, which do not count towards the round limit. */
   gapRounds?: number;
   /** The build rounds those were, so a rewind drops the ones it takes back. */
@@ -437,6 +450,11 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     optional(value.ticket, (entry) => entry === true) &&
     optional(value.machineProblem, (entry) => filled(entry, limits.note)) &&
     optional(value.machineRetried, (entry) => entry === true) &&
+    optional(value.capacityWaitMs, uint) &&
+    optional(
+      value.timedOut,
+      (entry) => record(entry) && sha(entry.headRef) && uint(entry.limitMs) && uint(entry.runs),
+    ) &&
     optional(value.caused, (entry) => entry === true) &&
     optional(value.fixAsked, (entry) => entry === true) &&
     optional(value.waived, (entry) => entry === true) &&
@@ -510,6 +528,11 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
     optional(value.noTestsReason, (entry) => filled(entry, limits.note)) &&
     optional(value.listAsked, (entry) => entry === true) &&
     optional(value.listGap, (entry) => filled(entry, limits.note)) &&
+    optional(
+      value.capacityStop,
+      (entry) =>
+        record(entry) && filled(entry.reason, limits.note) && date(entry.at) && date(entry.retryAt),
+    ) &&
     optional(value.gapRounds, uint) &&
     optional(
       value.gapIterations,

@@ -274,6 +274,7 @@ export function multiReviewTestStep(workflow: MultiReviewWorkflow): MultiReviewS
     if (workflow.phase === "failed") return step("Failed", "failed");
     const cancelled = cancellationStep(workflow.phase);
     if (cancelled) return cancelled;
+    if (testing.tests?.capacityStop) return step("Waiting for room", "running");
     return step(workflow.validationRun ? "Testing" : "Choosing tests", "running");
   }
   if (testing.outcome === "passed") return step(multiReviewTestsEnded(workflow), "complete");

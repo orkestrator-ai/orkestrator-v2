@@ -19,18 +19,21 @@ import { formatLogError, type Logger } from "@orkestrator/protocol/logger";
 import {
   isReviewValidationRun,
   newReviewValidationRun,
+  REVIEW_VALIDATION_WORKER_LOST,
   type ReviewPackageReference,
   type ReviewValidationRun,
   type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import { parseReviewPackageReference } from "../review/index.js";
 import { validationPreparation } from "../review/validation-service.js";
+import { capacityRetryDue, clearCapacityStop, stopForCapacity } from "./capacity.js";
 import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
 import { planTestRun, runnableItems } from "./planner.js";
 import type { ChangeTestScan } from "./scanner.js";
 import type { TicketChecks } from "./ticket-checks.js";
 import {
+  LOST_WORKER,
   markRunStarted,
   MAX_TEST_RUN_ATTEMPTS,
   requeueUnfinished,
@@ -76,16 +79,27 @@ export interface ChangeTestRunIo {
   /** Writes one file under `.orkestrator/review-artifacts/` in the workspace. */
   writeArtifact(environmentId: string, path: string, contents: Buffer): Promise<void>;
   log: Pick<
-    Logger<"test-step.run-started" | "test-step.commit-moved" | "test-step.report-unavailable">,
+    Logger<
+      | "test-step.worker-lost"
+      | "test-step.no-capacity"
+      | "test-step.run-started"
+      | "test-step.commit-moved"
+      | "test-step.report-unavailable"
+    >,
     "info" | "warn"
   >;
   /** Names the workflow in log lines. */
   logFields: Record<string, string>;
+  /** Wall clock in milliseconds; the real one by default. */
+  now?: () => number;
 }
 
 /**
  * - `waiting`: a run is in progress, or starts on the next pass.
  * - `settled`: every entry has its result, or no further run can give one.
+ * - `no-capacity`: the machine had no room for a listed test within the overall
+ *   limit, so the change is not tested. The workflow may not go on; a pass at or
+ *   after `retryAt` queues the tests again.
  * - `list-problem`: the list cannot run until someone corrects it; `repeated`
  *   once a correction was asked for and did not help, which only a workflow from
  *   before the rules for required checks still meets.
@@ -93,6 +107,7 @@ export interface ChangeTestRunIo {
 export type ChangeTestAdvance =
   | { kind: "waiting" }
   | { kind: "settled" }
+  | { kind: "no-capacity"; reason: string; retryAt: string }
   | { kind: "list-problem"; problem: string; repeated: boolean };
 
 const errorMessage = (error: unknown): string =>
@@ -127,9 +142,11 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     delete item.fixAsked;
     delete item.machineProblem;
     delete item.machineRetried;
+    delete item.timedOut;
   }
   state.attempts = 0;
   state.status = "listed";
+  clearCapacityStop(state);
   delete state.repair;
   delete state.listProblem;
   delete state.listAsked;
@@ -162,8 +179,22 @@ export async function advanceChangeTests(
   const run = subject.run;
   const started = run && state.runs.find((entry) => entry.runId === run.id);
   if (run && started && !started.completedAt) return advanceRun(subject, io, state, run);
+  if (state.capacityStop) {
+    if (!capacityRetryDue(state, clock(io))) return noCapacity(state.capacityStop);
+    clearCapacityStop(state);
+  }
   return startRun(subject, io, state);
 }
+
+const clock = (io: Pick<ChangeTestRunIo, "now">): number => io.now?.() ?? Date.now();
+const noCapacity = ({
+  reason,
+  retryAt,
+}: NonNullable<ChangeTestState["capacityStop"]>): ChangeTestAdvance => ({
+  kind: "no-capacity",
+  reason,
+  retryAt,
+});
 
 /**
  * Checks the list against the committed change and starts a run for what it
@@ -250,10 +281,7 @@ async function advanceRun(
 ): Promise<ChangeTestAdvance> {
   let run = current;
   if (run.status === "planned" || run.status === "running") {
-    const next = await io.invoke<ReviewValidationRun>(
-      run.status === "planned" ? "start_review_validation" : "status_review_validation",
-      { environmentId: subject.environmentId, run },
-    );
+    const next = await followRun(subject, io, run);
     // A long list makes a large record: write it only when something moved.
     const changed = JSON.stringify(next) !== JSON.stringify(run);
     run = next;
@@ -281,8 +309,50 @@ async function advanceRun(
     throw new Error(run.error ?? "The test runner stopped before any listed test finished");
   }
   requeueUnfinished(state);
+  if (stopForCapacity(state, clock(io))) {
+    io.log.info("test-step.no-capacity", {
+      ...io.logFields,
+      runId: run.id,
+      waiting: runnableItems(state).length,
+    });
+    await subject.save();
+    return noCapacity(state.capacityStop!);
+  }
   await subject.save();
   return runnableItems(state).length === 0 ? { kind: "settled" } : { kind: "waiting" };
+}
+
+/**
+ * The run as its worker last recorded it. A worker that is gone, as after a
+ * restart of the machine, can record nothing any more. Cancelling settles its
+ * run once that is certain, so the step goes on with a new one: what had not
+ * started is queued again and what was running is judged like any command the
+ * machine cut off. When it is not certain the failure stands, because a second
+ * worker could then run a command twice.
+ */
+async function followRun(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  run: ReviewValidationRun,
+): Promise<ReviewValidationRun> {
+  const input = { environmentId: subject.environmentId, run };
+  if (run.status === "planned") {
+    return io.invoke<ReviewValidationRun>("start_review_validation", input);
+  }
+  try {
+    return await io.invoke<ReviewValidationRun>("status_review_validation", input);
+  } catch (error) {
+    if (!errorMessage(error).includes(REVIEW_VALIDATION_WORKER_LOST)) throw error;
+    const settled = await io
+      .invoke<unknown>("cancel_review_validation", input)
+      .catch(() => undefined);
+    if (!isReviewValidationRun(settled) || ["planned", "running"].includes(settled.status)) {
+      throw error;
+    }
+    if (settled.status !== "cancelled") return settled;
+    io.log.warn("test-step.worker-lost", { ...io.logFields, runId: run.id });
+    return { ...settled, status: "failed", error: LOST_WORKER };
+  }
 }
 
 /**

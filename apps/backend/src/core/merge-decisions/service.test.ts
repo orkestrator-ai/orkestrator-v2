@@ -258,6 +258,22 @@ describe("a check that cannot go on", () => {
     expect(harness.ended).toEqual(["env-1"]);
   });
 
+  test("holds the merge while the machine has no room for a test, then goes on", async () => {
+    affected();
+    harness.monitored = sha("b");
+    harness.repo.outcomes.set("src/app.test.ts", "no-room");
+    await harness.decide(sha("b"));
+    for (let count = 0; count < 20 && !harness.check!.hold; count += 1) {
+      await harness.service.pass("env-1");
+    }
+    expect(harness.check).toMatchObject({ status: "running", hold: { count: 1 } });
+    expect(harness.environment.prPipelineResult?.reason).toContain("the change is not tested");
+    expect(harness.calls.filter((call) => call.startsWith("push"))).toEqual([]);
+    harness.repo.outcomes.clear();
+    harness.now += 24 * 60 * 60_000;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
   test("the wait between tries is bounded", async () => {
     harness.checkoutError = "No.";
     await harness.decide(sha("b"));

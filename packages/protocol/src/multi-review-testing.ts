@@ -190,6 +190,9 @@ export function multiReviewTestStepText(
   if (!testing) return null;
   const tests = testing.tests;
   const size = tests?.items.length ? changeTestSizeText(tests) : undefined;
+  if (testing.active && tests?.capacityStop) {
+    return "The tests have not run: this machine had no room for them.";
+  }
   if (testing.active) return size ? `Testing ${size}.` : "Choosing the tests this change needs.";
   if (testing.outcome === "passed") {
     const results = multiReviewTestResults(workflow);

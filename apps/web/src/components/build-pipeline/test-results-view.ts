@@ -54,6 +54,7 @@ export function testStepRanNothing(
 
 /** A Test node's one line: what ran, or what was chosen while nothing has. */
 export function testNodeDetail(state: ChangeTestState, results: TestResults): string {
+  if (state.capacityStop) return "Not completed: no room";
   if (!hasTestResults(state)) return changeTestSizeText(state);
   const { tests } = results;
   const ran =

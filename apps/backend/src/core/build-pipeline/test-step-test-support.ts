@@ -1,14 +1,15 @@
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import type { SubmittedTestList } from "@orkestrator/protocol/change-tests";
-import type {
-  ReviewValidationResult,
-  ReviewValidationRun,
-  ReviewValidationTestReport,
+import {
+  REVIEW_VALIDATION_WORKER_LOST,
+  type ReviewValidationResult,
+  type ReviewValidationRun,
+  type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { StorageService } from "../storage/service.js";
-import type { ChangeTestScan } from "../test-selection/index.js";
+import { MAX_CAPACITY_WAIT_MS, type ChangeTestScan } from "../test-selection/index.js";
 import type { BuildPipelineService } from "./service.js";
 import {
   cleanReview,
@@ -64,6 +65,8 @@ type Outcome =
   | "no-tests"
   | "missing-tool"
   | "hangs"
+  /** The machine had no room for its command within the worker's limit. */
+  | "no-room"
   | "skips-itself";
 /** Outcomes whose command exits with a failure. */
 const FAILS: readonly Outcome[] = ["failed", "failed-on-target", "unclear", "missing-tool"];
@@ -91,6 +94,10 @@ export class FakeRepository {
   readonly ran: Array<{ command: string; head: string }> = [];
   /** Commands the validation worker skips, with the reason it records. */
   workerSkips = new Map<string, string>();
+  /** How long a command without room waited in one run. */
+  waitedMs = MAX_CAPACITY_WAIT_MS;
+  /** The worker of the current run is gone, as after a restart of the machine. */
+  workerLost = false;
   /** How many more runs end with the runner itself failing, before any result. */
   runnerCrashes = 0;
   /** What a look at the pull request finds; the harness's open one when unset. */
@@ -159,6 +166,16 @@ export class FakeRepository {
       if (reason) return { ...result, status: "skipped", exitCode: null, limitation: reason };
       const files = this.outcome(result.command);
       const own = this.outcomes.get(result.command) ?? "passed";
+      if (!stopped && (own === "no-room" || files.some((entry) => entry.outcome === "no-room"))) {
+        return {
+          ...result,
+          status: "incomplete",
+          exitCode: null,
+          queuedMs: this.waitedMs,
+          capacityWaitMs: this.waitedMs,
+          limitation: "Host capacity wait expired; command did not run",
+        };
+      }
       const hangs = own === "hangs" || files.some((entry) => entry.outcome === "hangs");
       const all = [own, ...files.map((entry) => entry.outcome)];
       const failed = all.some((outcome) => FAILS.includes(outcome));
@@ -258,6 +275,7 @@ export class FakeRepository {
       }
       case "status_review_validation": {
         const run = args.run as ReviewValidationRun;
+        if (this.workerLost) throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}. It is gone.`);
         if (this.runnerCrashes > 0) {
           this.runnerCrashes -= 1;
           this.currentRun = { ...run, status: "failed", error: "The test runner was killed" };
@@ -267,6 +285,11 @@ export class FakeRepository {
         return this.currentRun;
       }
       case "cancel_review_validation": {
+        if (this.workerLost) {
+          this.workerLost = false;
+          this.currentRun = { ...(args.run as ReviewValidationRun), status: "cancelled" };
+          return this.currentRun;
+        }
         this.currentRun = this.finish(args.run as ReviewValidationRun, true);
         return this.currentRun;
       }

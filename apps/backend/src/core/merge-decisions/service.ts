@@ -556,6 +556,7 @@ export class MergeDecisionService {
           "failed",
           `The affected tests could not run: ${advanced.problem}`,
         );
+      if (advanced.kind === "no-capacity") return await this.hold(record, advanced.reason);
       return await this.settleFailures(record);
     } catch (error) {
       if (error instanceof MergeCheckReplaced) return null;
@@ -832,6 +833,7 @@ export class MergeDecisionService {
       },
       writeArtifact: this.deps.writeArtifact,
       log,
+      now: () => this.now(),
       logFields: { checkId: record.id },
     };
   }

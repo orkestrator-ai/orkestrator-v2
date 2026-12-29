@@ -24,10 +24,19 @@ import type {
 } from "@orkestrator/protocol/review-workflow";
 import { ranWithoutTests } from "@orkestrator/protocol/test-results";
 import type { ValidationFailureVerdict } from "@orkestrator/protocol/validation-failure-triage";
+import { clearCapacityStop, hoursText, keepWaiting, capacityWaitOf } from "./capacity.js";
+import { CHANGE_TEST_RULES_FILE } from "./config.js";
 import { MISSING_TOOL_LIMITATION, NO_TESTS_LIMITATION } from "./missing-tool.js";
 
 /** Runs a test that gives no result may have at one commit. */
 export const MAX_TEST_RUN_ATTEMPTS = 3;
+/** Runs a command may have at one commit that all end at the same time limit. */
+export const MAX_TIMED_OUT_RUNS = 2;
+/** The error of a run whose worker is certainly gone, as after a restart of the machine. */
+export const LOST_WORKER =
+  "The test runner stopped before this finished, for example because the machine restarted.";
+/** Output this recent when the limit ended a command shows that it was still working. */
+const PROGRESS_WINDOW_MS = 5 * 60_000;
 
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
@@ -94,6 +103,8 @@ function settle(
   }
   // A pass ends what was tried for an earlier problem of the machine.
   if (outcome.status === "passed") delete item.machineRetried;
+  delete item.capacityWaitMs;
+  if (!TIMED_OUT.test(result.limitation?.trim() ?? "")) delete item.timedOut;
   if (outcome.alreadyBroken) item.alreadyBroken = true;
   if (outcome.detail) item.detail = clip(outcome.detail, CHANGE_TEST_LIMITS.note);
   if (outcome.machineProblem) {
@@ -104,6 +115,49 @@ function settle(
 /** Why a command gave no result that lies with the command, a stop by a person or the commit. */
 const NOT_THE_MACHINE =
   /^(?:Validation command timed out|Validation command produced no output|Validation output limit|Validation command was interrupted|Validation working directory|Stopped by the user|Covering validation|A prerequisite did not pass|One or more groups|Repository HEAD)/;
+
+const TIMED_OUT = /^Validation command timed out/;
+
+/**
+ * Notes that a command reached its time limit, and says how far it got. Run
+ * again unchanged at the same commit it would most likely end the same way, so
+ * {@link requeueUnfinished} allows that once. A longer limit is a change.
+ */
+function noteTimeout(
+  item: ChangeTestItem,
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+  report: ReviewValidationTestReport | undefined,
+): void {
+  const limitMs = run.plan.commands.find((command) => command.id === result.id)?.timeoutMs;
+  if (limitMs === undefined) return;
+  const { headRef } = run.plan;
+  const before = item.timedOut;
+  const runs = before?.headRef === headRef && limitMs <= before.limitMs ? before.runs + 1 : 1;
+  item.timedOut = { headRef, limitMs, runs };
+  const ended = result.executionUpdatedAt
+    ? Date.parse(result.executionUpdatedAt)
+    : Date.parse(result.startedAt ?? "") + result.durationMs;
+  const silentMs = Math.max(0, ended - Date.parse(result.lastOutputAt ?? ""));
+  const counts = report?.summary;
+  const tests = result.testsRun ?? (counts ? counts.passed + counts.failed : undefined);
+  const progress =
+    silentMs <= PROGRESS_WINDOW_MS
+      ? "It was still making progress"
+      : Number.isFinite(silentMs)
+        ? `It had printed nothing for ${hoursText(silentMs)}`
+        : "It had printed nothing";
+  item.detail = clip(
+    `Too long for its time limit of ${hoursText(limitMs)}${runs > 1 ? `, ${runs} times at this commit` : ""}. ${progress} when it was stopped${tests ? `, after ${tests.toLocaleString("en-US")} ${tests === 1 ? "test" : "tests"}` : ""}. Give it a longer limit under \`timeLimits\` in \`${CHANGE_TEST_RULES_FILE}\`, or split it.`,
+    CHANGE_TEST_LIMITS.note,
+  );
+}
+
+/** Whether another unchanged run at this commit would only reach the same limit again. */
+const tooLong = (item: ChangeTestItem): boolean =>
+  item.timedOut !== undefined &&
+  item.timedOut.headRef === item.headRef &&
+  item.timedOut.runs >= MAX_TIMED_OUT_RUNS;
 
 /** Whether the per-test results hold a failure of their own. */
 const showsFailure = (report: ReviewValidationTestReport | undefined): boolean =>
@@ -593,11 +647,34 @@ export function settleTestRun(
 ): void {
   const strict = requiresChangeTests(state);
   const mine = state.items.filter((item) => item.runId === run.id && item.status === "pending");
+  // A worker that was lost had not started these: the next one does, unless
+  // workers keep getting lost.
+  const lost = run.error === LOST_WORKER && state.attempts < MAX_TEST_RUN_ATTEMPTS;
+  let waited = false;
   for (const result of run.results) {
     const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
     if (own.length === 0) continue;
+    const expired = capacityWaitOf(result, run);
+    if (expired || (lost && (result.status === "pending" || result.status === "queued"))) {
+      waited ||= expired !== undefined;
+      const covering = new Set(own.map((item) => item.id));
+      for (const item of mine) {
+        if (!covering.has(item.id) && !covering.has(item.coveredBy ?? "")) continue;
+        if (expired) keepWaiting(item, expired);
+        else {
+          item.attempts = Math.max(0, (item.attempts ?? 0) - 1);
+          item.rerunReason = "The test runner stopped before it started.";
+        }
+      }
+      continue;
+    }
     const report = reports.get(result.id);
     settleCommand(own, result, run, report, strict);
+    if (TIMED_OUT.test(result.limitation?.trim() ?? "")) {
+      for (const item of own) {
+        if (item.status === "unfinished") noteTimeout(item, result, run, report);
+      }
+    }
     const suite = own.length === 1 && own[0]!.kind === "command" ? own[0]! : undefined;
     if (!suite) continue;
     // Its files cannot stand for a part of it that never ran.
@@ -614,6 +691,10 @@ export function settleTestRun(
       report,
       strict,
     );
+  }
+  // The run gave everything it could start a result, so it counts as no try.
+  if (waited && mine.every((item) => item.status !== "unfinished")) {
+    state.attempts = Math.max(0, state.attempts - 1);
   }
   const leftOut = mine.flatMap((item) => leftOutSuiteNote(item) ?? []);
   state.notCovered = [...new Set([...leftOut, ...state.notCovered])].slice(
@@ -647,7 +728,8 @@ const gaveNoResult = (item: ChangeTestItem): boolean =>
 /**
  * Puts entries without a result back in the queue. Returns how many another
  * run may still settle; at the attempt limit it changes nothing. An entry a
- * problem of the machine stopped runs once more, whatever the limit says.
+ * problem of the machine stopped runs once more, whatever the limit says, and
+ * one that reached its time limit runs once more unchanged, and not again.
  */
 export function requeueUnfinished(state: ChangeTestState): number {
   const spent = state.attempts >= MAX_TEST_RUN_ATTEMPTS;
@@ -655,10 +737,12 @@ export function requeueUnfinished(state: ChangeTestState): number {
   const hopeless = (item: ChangeTestItem): boolean =>
     requiresChangeTests(state) &&
     item.fixAsked === true &&
-    /^Validation command (?:timed out|produced no output)/.test(item.detail ?? "");
+    (item.timedOut !== undefined ||
+      /^Validation command (?:timed out|produced no output)/.test(item.detail ?? ""));
   const items = state.items.filter(
     (item) =>
       gaveNoResult(item) &&
+      !tooLong(item) &&
       (item.machineProblem ? !item.machineRetried : !spent && !hopeless(item)),
   );
   for (const item of items) if (item.machineProblem) item.machineRetried = true;
@@ -675,6 +759,7 @@ export function requeueUnfinished(state: ChangeTestState): number {
  */
 export function requeueForRetry(state: ChangeTestState): number {
   state.attempts = 0;
+  clearCapacityStop(state);
   const items = state.items.filter(
     (item) =>
       (item.status === "unfinished" && item.runId !== undefined) ||
@@ -683,6 +768,7 @@ export function requeueForRetry(state: ChangeTestState): number {
   );
   for (const item of items) {
     delete item.machineRetried;
+    delete item.timedOut;
     delete item.fixAsked;
   }
   return requeue(items, () => "The Test step was retried.");

@@ -141,6 +141,14 @@ describe("a Multi Review's Test step", () => {
     expect(multiReviewTestStepText({})).toBeNull();
     expect(multiReviewTestStepText({ testing: testing() })).toContain("have not run yet");
     expect(multiReviewTestStepText({ testing: testing({ active: true }) })).toContain("Choosing");
+    const at = "2026-12-26T10:00:00.000Z";
+    const waiting = {
+      ...newChangeTestState(),
+      capacityStop: { reason: "No room.", at, retryAt: at },
+    };
+    expect(multiReviewTestStepText({ testing: testing({ active: true, tests: waiting }) })).toBe(
+      "The tests have not run: this machine had no room for them.",
+    );
     // Nothing ran, which is not a pass.
     expect(multiReviewTestStepText({ testing: testing({ outcome: "passed" }) })).toBe(
       "No tests ran. This change needs no test.",

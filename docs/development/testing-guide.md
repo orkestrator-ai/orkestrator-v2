@@ -2275,7 +2275,26 @@ Unrelated small jobs cannot bypass the waiter. This can deliberately leave some
 slots idle briefly. Repeated instances of the same group in one
 worktree also share an exclusive resource; iOS excludes every host job.
 
-Queueing is cancellable and bounded: the default wait budget is 30 minutes,
+A long run cannot keep others out. The scheduler applies three rules at every
+poll, with the reasons and what a pipeline does with them in
+[When the machine is full](../architecture/test-step.md#when-the-machine-is-full):
+
+- **Share.** Once a project or worktree has waited 2 minutes for slots, another
+  one may not start work beyond its equal share.
+- **Trimming.** A command that has run for 5 minutes keeps only what it uses:
+  the busiest of its last five one-minute windows plus a quarter. It can grow
+  back to its grant while slots are free. Memory is not returned.
+- **Starting by itself.** After 10 minutes the longest waiter starts with its
+  smallest size when measured processor load and free memory have room, whatever
+  is reserved.
+
+These use the real load on Linux and macOS, and on Linux a container's own CPU
+and memory limits. Where load cannot be read, nothing starts by itself. Tests
+pass `now`, `readLoad` and `readTreeCpu` to `createHostTestScheduler` and never
+wait (`tests/unit/host-test-scheduler-fairness.test.ts`).
+
+Queueing is cancellable and bounded: the default wait budget is 30 minutes for a
+run a person starts and 12 hours for a validation worker's commands,
 separate from execution watchdogs. A wait expiry or unavailable queue yields
 `INCOMPLETE`, never a passing result or an assertion-failure claim. Queue-only
 failures exit `75`; partial assertion failures remain visible in captured logs.
@@ -2288,8 +2307,8 @@ Configuration (use the same settings in all participating launchers):
 | --- | --- |
 | `ORKESTRATOR_TEST_HOST_WORKERS` | Set the host ceiling in slots. Default: one slot per logical core (at most 256). A positive integer is accepted up to four slots per logical core (at most 256), so values above the core count deliberately oversubscribe; anything else (zero, negative, non-numeric) selects the default |
 | `ORKESTRATOR_TEST_HOST_MEMORY_MIB` | Lower the estimated host memory budget (default and ceiling: 65% of physical memory, at least 512 MiB) |
-| `ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` | Wait deadline, from 1 second to 2 hours |
-| `ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS` | The most a wrapped command may wait in all (default 2 hours), apart from its running deadline |
+| `ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` | Wait deadline, from 1 second to 24 hours (default 30 minutes, 12 hours for a validation worker) |
+| `ORKESTRATOR_TEST_GROUP_WAIT_LIMIT_MS` | The most a wrapped command may wait in all (default 2 hours, or the wait deadline when that is longer), apart from its running deadline |
 | `ORKESTRATOR_TEST_SCHEDULER_DIR` | Private same-user SQLite directory; normally leave unset |
 | `ORKESTRATOR_COOPERATIVE_STARTUP_MS` | First-publish allowance before a cooperative runner is treated as stalled |
 | `ORKESTRATOR_COOPERATIVE_STALE_MS` | Silence after its last channel read before a cooperative runner is treated as stalled |
@@ -2427,7 +2446,7 @@ fails closed: if
 Linux, a kernel without PSI, a container that hides it), the run queues
 exactly as without the variable. A run the gate does not admit queues as
 today and, if its wait expires (`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS`, 30
-minutes by default), ends INCOMPLETE with exit 75, never as a pass. The gate
+minutes by default for a direct run), ends INCOMPLETE with exit 75, never as a pass. The gate
 only decides admission; it signals nothing, and each run signals only the
 processes it spawned.
 
@@ -2521,7 +2540,9 @@ weight (four slots for `weight: 1`, eight for `weight: 2`). After each
 undisturbed run of at least a second, the worker records the command's average
 parallelism (CPU time of its reaped descendants over wall time, from bash's
 `times`) in the host scheduler database, keyed by repository, directory and
-command. Later requests reserve the busiest of its last five runs, rounded up,
+command. A command that reached its time limit, or was stopped after at least 30
+seconds, is measured from its live process tree and recorded too. Later requests
+reserve the busiest of its last five runs, rounded up,
 so every worktree of the repository benefits. The validation table shows each
 command's average cores and the slots it held, which is how to spot commands
 that reserve more than they use.
@@ -2605,8 +2626,9 @@ clock marker are timed from their observed state by the validation worker.
 
 Queue explanations (resource holder, worker slots, estimated memory, or fairness)
 are persisted with command results and survive inactive views and reconnects.
-Only bounded hashed worktree identifiers, process IDs, and resource counts appear
-in diagnostics, never command contents or credentials.
+Only the environment's name (or a hashed worktree identifier), process IDs,
+resource counts and start times appear in them, never command contents or
+credentials.
 
 A cooperative runner's startup (shell profile, toolchain resolution, transpilation) is allowed
 a generous first-publish window before it is considered stalled; staleness is

@@ -62,6 +62,21 @@ describe("a Multi Review", () => {
     expect(evidence({ phase: "failed" })).toMatchObject({ status: "failed" });
   });
 
+  test("says that the machine had no room for the tests, and does not count", () => {
+    const at = "2026-12-26T10:00:00.000Z";
+    const capacityStop = { reason: "No room.", at, retryAt: at };
+    const waiting = { ...tests, status: "listed" as const, capacityStop };
+    const reason = expect.stringContaining("the machine had no room for them");
+    expect(
+      evidence({ phase: "preparing", testing: { ...testing, active: true, tests: waiting } }),
+    ).toMatchObject({ status: "running", reason });
+    expect(
+      buildPipelineEvidence(
+        buildPipelineRecord({ phase: "preparing-package", changeTests: waiting }),
+      ),
+    ).toMatchObject({ status: "running", reason });
+  });
+
   test("blocked only by entries without a result counts, and they are gaps", () => {
     const withItem = (status: "unfinished" | "pending", change = {}) => ({
       ...testing,

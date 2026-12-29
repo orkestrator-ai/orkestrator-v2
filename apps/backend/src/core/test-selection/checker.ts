@@ -53,7 +53,7 @@ import {
   type ListedTests,
   type SelectedTest,
 } from "./selection.js";
-import { leftOutSuiteNote, suiteFailureReason } from "./settle.js";
+import { leftOutSuiteNote, MAX_TIMED_OUT_RUNS, suiteFailureReason } from "./settle.js";
 import { asksForThisChange, sentenceAround, type SuiteRequestChange } from "./suite-request.js";
 import { isCheckCommand, type TicketCheckNote, type TicketChecks } from "./ticket-checks.js";
 import { isRoutineTestCommand } from "./ticket-trust.js";
@@ -151,7 +151,10 @@ function carryResults(
     // committed nothing left without a result: another run there says the same.
     if (
       item.headRef === scan.head &&
-      (item.gap || (strict && item.fixAsked && item.status === "unfinished" && !item.caused))
+      (item.gap ||
+        // Its time limit ended it as often as it may at one commit.
+        (item.status === "unfinished" && (item.timedOut?.runs ?? 0) >= MAX_TIMED_OUT_RUNS) ||
+        (strict && item.fixAsked && item.status === "unfinished" && !item.caused))
     ) {
       return item;
     }

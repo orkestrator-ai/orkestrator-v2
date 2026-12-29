@@ -175,7 +175,7 @@ describe("a build that tests after its fixes", () => {
         const done = await build.until(complete);
         expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
         expect(item(done, "src/slow.test.ts")).toMatchObject({ status: "unfinished" });
-        expect(item(done, "src/slow.test.ts")!.gap).toContain("Validation command timed out");
+        expect(item(done, "src/slow.test.ts")!.gap).toContain("Too long for its time limit");
         // The one that finished is kept through every attempt.
         expect(runs(repo, "src/app.test.ts")).toBe(1);
         // Once more after the Fix, not as often as before it.
@@ -623,6 +623,78 @@ describe("the order a build takes", () => {
       expect(done.changeTests).toBeUndefined();
       expect(invocations.map(({ command }) => command)).not.toContain("scan_change_tests");
       expect(provider.sent[0]!.prompt).not.toContain("testList");
+    });
+  });
+});
+
+describe("a build whose machine is full", () => {
+  const stopped = (value: BuildPipeline) => value.changeTests?.capacityStop !== undefined;
+  const dueNow = (build: NewOrderBuild) =>
+    mutateStored(build.storage, build.id, (snapshot) => {
+      snapshot.changeTests!.capacityStop!.retryAt = new Date(0).toISOString();
+    });
+
+  test("keeps a waiting test queued and passes once it ran", async () => {
+    const repo = repository(["src/app.test.ts", "src/other.test.ts"]);
+    repo.waitedMs = 60 * 60_000;
+    repo.outcomes.set("bun run lint", "no-room");
+    await withNewOrderBuild(repo, async (build) => {
+      const waited = await build.until(
+        (value) =>
+          value.changeTests !== undefined &&
+          (item(value, "bun run lint")?.capacityWaitMs ?? 0) > 2 * 60 * 60_000,
+      );
+      expect(item(waited, "bun run lint")).toMatchObject({ status: "pending" });
+      expect(waited.changeTests!.items.some((entry) => entry.gap)).toBe(false);
+      expect(waited.phase).toBe("preparing-package");
+      repo.outcomes.clear();
+      const done = await build.until(complete);
+      expect(item(done, "bun run lint")).toMatchObject({ status: "passed" });
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+      expect(runs(repo, "src/app.test.ts")).toBe(1);
+    });
+  });
+
+  test("does not pass, verify or open a pull request without them, and goes on by itself", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "no-room");
+    await withNewOrderBuild(repo, async (build) => {
+      const full = await build.until(stopped);
+      expect(full.changeTests!.capacityStop!.reason).toContain("the change is not tested");
+      const asked = repo.ran.length;
+      for (let count = 0; count < 5; count += 1) await build.pass();
+      const still = await build.read();
+      // Not before its time, not paused, and nothing after the Test step.
+      expect(repo.ran).toHaveLength(asked);
+      expect(still.phase).toBe("preparing-package");
+      expect(stages(still)).toEqual(["build", "review"]);
+      expect(still.changeTests!.items.some((entry) => entry.gap)).toBe(false);
+
+      await dueNow(build);
+      await build.until((value) => stopped(value) && repo.ran.length > asked);
+      expect(stages(await build.read())).toEqual(["build", "review"]);
+
+      repo.outcomes.clear();
+      await dueNow(build);
+      const done = await build.until(complete);
+      expect(done.changeTests!.capacityStop).toBeUndefined();
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+    });
+  });
+
+  test("starts a new run by itself once a lost runner is certainly gone", async () => {
+    const repo = repository();
+    await withNewOrderBuild(repo, async (build) => {
+      const first = await build.until(testing);
+      repo.workerLost = true;
+      const next = await build.until(
+        (value) =>
+          value.changeTests!.runs.length > 1 && value.validationRun?.id !== first.validationRun!.id,
+      );
+      expect(item(next, "src/app.test.ts")).toMatchObject({ status: "pending" });
+      const done = await build.until(complete);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
     });
   });
 });

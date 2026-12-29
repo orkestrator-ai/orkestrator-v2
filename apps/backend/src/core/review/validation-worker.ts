@@ -8,17 +8,23 @@ import {
   VALIDATION_RUN_NOW_STARTUP_MS,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "@orkestrator/protocol/node/host-test-scheduler";
+import { isHostTestQueueWait } from "@orkestrator/protocol/host-test-queue";
 import {
   type ReviewValidationRun,
   REVIEW_VALIDATION_ENVIRONMENT_CHANGE_PATH_MAX,
   REVIEW_VALIDATION_ENVIRONMENT_CHANGES_MAX,
+  REVIEW_VALIDATION_WORKER_LOST,
 } from "@orkestrator/protocol/review-workflow";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
 import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
 } from "./validation-test-counts.js";
-import { missingToolLimitation, NO_TESTS_LIMITATION } from "../test-selection/index.js";
+import {
+  MAX_CAPACITY_WAIT_MS,
+  missingToolLimitation,
+  NO_TESTS_LIMITATION,
+} from "../test-selection/index.js";
 import {
   REVIEW_VALIDATION_REPORT_SNAPSHOT,
   REVIEW_VALIDATION_TEST_COLLECTOR,
@@ -45,6 +51,7 @@ const STOPPED_BY_USER = "Stopped by the user before it completed; validation is 
 const STOPPED_BEFORE_START = "Stopped by the user before it started; validation is incomplete";
 // Commands the user stopped individually. The rest of the run continues.
 const stoppedCommands = new Set();
+const isQueueWait = (${isHostTestQueueWait.toString()});
 const hasRunNowRequest = (${hasValidationRunNowRequest.toString()});
 const runNowPath = index => path.join(directory, "scheduler-" + index + ".json${VALIDATION_RUN_NOW_SUFFIX}");
 // Control-only metadata travels in the same atomic snapshot as the results.
@@ -71,7 +78,23 @@ const collectors = new Set();
 const collectionTasks = new Set();
 let collectionTail = Promise.resolve();
 const tickets = new Set();
-const QUEUE_TIMEOUT_MS = Math.max(1000, Math.min(7200000, Number(process.env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || 1800000));
+// A busy machine makes a command wait, not fail: it gives up only after hours.
+const QUEUE_TIMEOUT_MS = Math.max(1000, Math.min(86400000, Number(process.env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS) || ${MAX_CAPACITY_WAIT_MS}));
+// Once one command waited that long without starting, the rest of this run only
+// takes what is free now. The limit would otherwise apply to each in turn.
+let capacityExpired = false;
+const queueLimitMs = () => capacityExpired ? Math.min(QUEUE_TIMEOUT_MS, 60000) : QUEUE_TIMEOUT_MS;
+// How long a command ran before its CPU use says something, by how it ended.
+const LEARN_AFTER_MS = 1000;
+const LEARN_STOPPED_AFTER_MS = 30000;
+// What people call this environment, for whoever waits behind its commands.
+const label = typeof input.label === "string" && input.label ? input.label : undefined;
+let project;
+let projectRead = false;
+function hostProject() {
+  if (!projectRead) { projectRead = true; project = scheduler.project(root); }
+  return project;
+}
 // A cooperative child does real setup before its first publish (shell profile,
 // mise/toolchain resolution, transpilation). That is not a stalled runner, so it
 // gets a generous window; only its last successful read is treated as stale.
@@ -283,16 +306,38 @@ async function execute(cmd, index, readyAt) {
       const minWorkers = Math.max(1, Math.min(workers, profile.minWorkers ?? Math.ceil(workers / 4)));
       // A contention-tolerant command (the repository's profile says so) starts
       // without waiting for free CPU slots; see the host scheduler's admit().
-      ticket = scheduler.enqueue({ owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? workers * 1024)), resources, tolerant: profile.contention === "tolerant" });
-      tickets.add(ticket);
+      const request = { owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? workers * 1024)), resources, tolerant: profile.contention === "tolerant", project: hostProject(), label };
       const hostQueuedAt = Date.now();
+      const giveUp = () => {
+        capacityExpired = true;
+        result.capacityWaitMs = Date.now() - hostQueuedAt;
+        throw new Error("Host capacity wait expired; command did not run");
+      };
       let published = false;
       while (true) {
+        if (!ticket) {
+          try {
+            ticket = scheduler.enqueue(request);
+            tickets.add(ticket);
+          } catch (error) {
+            // A full queue is one more reason to wait, not a failed command.
+            if (!String(error.message).startsWith("Test capacity queue is full")) throw error;
+            result.queueReason = "Waiting for a place in this machine's test queue, which is full";
+            result.queuedMs = Date.now() - queuedAt;
+            persist();
+            if (stopping) throw new Error("Validation was cancelled while queued");
+            if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
+            if (Date.now() - hostQueuedAt >= queueLimitMs()) giveUp();
+            await delay(1000);
+            continue;
+          }
+        }
         if (!stopping && !stoppedCommands.has(cmd.id) &&
-            Date.now() - hostQueuedAt < QUEUE_TIMEOUT_MS &&
+            Date.now() - hostQueuedAt < queueLimitMs() &&
             hasRunNowRequest(fs, runNowPath(index), 0)) scheduler.forceAdmit(ticket);
         const status = scheduler.poll(ticket);
         result.queueReason = status.queueReason;
+        result.queueWait = status.queueWait;
         // Publish the queued state together with its reason, never before it.
         if (!published) {
           published = true;
@@ -305,7 +350,7 @@ async function execute(cmd, index, readyAt) {
         result.queuedMs = Date.now() - queuedAt;
         if (stopping) throw new Error("Validation was cancelled while queued");
         if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
-        if (Date.now() - hostQueuedAt >= QUEUE_TIMEOUT_MS) throw new Error("Host capacity wait expired; command did not run");
+        if (Date.now() - hostQueuedAt >= queueLimitMs()) giveUp();
         await delay(100);
       }
     }
@@ -344,6 +389,7 @@ async function execute(cmd, index, readyAt) {
   if (cmd.command !== result.command) result.executedCommand = cmd.command;
   result.status = "running";
   delete result.queueReason;
+  delete result.queueWait;
   result.startedAt = new Date().toISOString();
   const started = performance.now();
   let testCounts;
@@ -391,13 +437,26 @@ async function execute(cmd, index, readyAt) {
     if (!cooperative && result.reservedWorkers) env.ORKESTRATOR_VALIDATION_GRANTED_WORKERS = String(result.reservedWorkers);
     if (!cooperative) env.ORKESTRATOR_TEST_PARENT_RESERVATION = run.id;
     if (cooperative) env.ORKESTRATOR_VALIDATION_RESOURCES = JSON.stringify(resources);
-    if (cooperative) { env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE = channel; env.ORKESTRATOR_VALIDATION_HEAD_REF = run.plan.headRef; }
+    delete env.ORKESTRATOR_VALIDATION_LABEL;
+    if (cooperative) {
+      env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE = channel;
+      env.ORKESTRATOR_VALIDATION_HEAD_REF = run.plan.headRef;
+      env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS = String(queueLimitMs());
+      if (label) env.ORKESTRATOR_VALIDATION_LABEL = label;
+    }
+    const cooperativeQueueLimitMs = queueLimitMs();
     const child = spawn("bash", ["-lc", shell, "review-validation", cmd.command, String(process.pid), cpuPath], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     let failure;
     let forceKill;
+    // CPU use up to a stop. The shell cannot report it: it is killed too.
+    let cutOff;
     const stopJob = reason => {
       if (failure) return;
       failure = reason;
+      if (!cooperative && child.pid) {
+        const ms = scheduler.treeCpuMs(child.pid);
+        if (ms !== undefined) cutOff = { ms: Math.round(ms), wallMs: performance.now() - started };
+      }
       killTree(child, "SIGTERM");
       forceKill = setTimeout(() => killTree(child, "SIGKILL"), 1000);
     };
@@ -414,7 +473,7 @@ async function execute(cmd, index, readyAt) {
       if (!cooperative) return;
       try {
         const stat = fs.lstatSync(channel);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 4096) throw new Error();
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16384) throw new Error();
         const value = JSON.parse(fs.readFileSync(channel, "utf8"));
         if (value.version !== 1 || !["queued", "running", "completed", "incomplete"].includes(value.state) ||
             !Number.isSafeInteger(value.executionMs) || value.executionMs < 0 || !Number.isSafeInteger(value.queuedMs) || value.queuedMs < 0 ||
@@ -440,9 +499,10 @@ async function execute(cmd, index, readyAt) {
         result.queuedMs = localQueuedMs + value.queuedMs;
         result.executionUpdatedAt = new Date(value.heartbeat).toISOString();
         result.queueReason = typeof value.queueReason === "string" && value.queueReason.length > 0 && value.queueReason.length <= 1024 ? value.queueReason : undefined;
+        result.queueWait = value.state === "queued" && isQueueWait(value.queueWait) ? value.queueWait : undefined;
         const job = active.get(cmd.id);
         if (job) job.weight = value.state === "running" ? cmd.weight : 0;
-        if (value.queuedMs >= QUEUE_TIMEOUT_MS) stopJob("Host capacity wait expired; validation is incomplete");
+        if (value.queuedMs >= cooperativeQueueLimitMs) stopJob("Host capacity wait expired; validation is incomplete");
         if (value.executionMs >= cmd.timeoutMs) stopJob("Validation command timed out");
       } catch {
         if (performance.now() - lastProgressAt > (projection ? COOPERATIVE_STALE_MS : COOPERATIVE_STARTUP_MS)) stopJob("Cooperative test runner stopped reporting scheduling progress; validation is incomplete");
@@ -509,7 +569,13 @@ async function execute(cmd, index, readyAt) {
       // Review Playwright reporters preserve timeout output and use the CLI's
       // interrupted exit status, which wrappers pass through unchanged.
       const interrupted = code === 130 ? "Validation command was interrupted (exit 130); inspect captured output" : null;
-      const unavailable = failure ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
+      // A runner that gave up waiting for the machine says so on its channel.
+      const expired = !failure && projection?.queueExpired === true ? "Host capacity wait expired; validation is incomplete" : null;
+      if (expired || failure?.startsWith("Host capacity wait expired")) {
+        capacityExpired = true;
+        result.capacityWaitMs = Math.max(projection?.queuedMs ?? 0, cooperativeQueueLimitMs);
+      }
+      const unavailable = failure ?? expired ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
       let counted;
       try { counted = testCounts?.finish(); } catch {}
       if (counted && counted.testsRun !== undefined) result.testsRun = counted.testsRun;
@@ -518,6 +584,7 @@ async function execute(cmd, index, readyAt) {
       const ranNoTests = !unavailable && counted ? changedScopeTestCountFailure(cmd.scope, counted) : null;
       result.status = unavailable ? "incomplete" : code === 0 && !ranNoTests ? "passed" : "failed";
       delete result.queueReason;
+      delete result.queueWait;
       // A replaced on-demand suite keeps saying what ran in its place.
       // The shell above calls itself "review-validation", and macOS's bash 3.2
       // adds no "line N", so its message would not read as a shell's.
@@ -528,13 +595,18 @@ async function execute(cmd, index, readyAt) {
       const saidNoTests = !unavailable && !ranNoTests && counted?.testsRun === undefined && counted?.emptyRun ? NO_TESTS_LIMITATION : null;
       result.limitation = [unavailable, missingTool, ranNoTests, saidNoTests, cmd.onDemandNote].filter(Boolean).join(". ").slice(0, 1024) || null;
       result.durationMs = cooperative && projection ? projection.executionMs : Math.round(wallMs);
-      const cpuMs = childCpuMs(cpuPath);
+      const shellCpuMs = childCpuMs(cpuPath);
+      const cpuMs = failure ? cutOff?.ms : shellCpuMs;
       if (cpuMs !== undefined) result.cpuMs = cpuMs;
-      // Only an undisturbed ordinary command teaches the scheduler: a stopped
-      // or cut-short run understates its CPU use, and a cooperative runner
-      // reserves its own groups. Sub-second runs are too noisy to learn from.
-      if (cpuMs !== undefined && !unavailable && !cooperative && wallMs >= 1000) {
-        try { scheduler.recordUsage(usageKey(cmd), cpuMs / wallMs); } catch {}
+      // What an ordinary command used sizes its next reservation, also when its
+      // time limit or a stop ended it: otherwise a command that always reaches
+      // its limit would reserve the same guess every time. A cooperative runner
+      // reserves its own groups. Short runs are too noisy to learn from, and a
+      // stopped one longer, since it may not have left its setup.
+      const measuredMs = failure ? cutOff?.wallMs ?? 0 : wallMs;
+      const learnAfterMs = failure && failure !== "Validation command timed out" ? LEARN_STOPPED_AFTER_MS : LEARN_AFTER_MS;
+      if (cpuMs !== undefined && !cooperative && (failure || !unavailable) && measuredMs >= learnAfterMs) {
+        try { scheduler.recordUsage(usageKey(cmd), cpuMs / measuredMs); } catch {}
       }
       try {
         for (const stream of streams) {
@@ -568,6 +640,7 @@ async function execute(cmd, index, readyAt) {
     // A command that expired or was cancelled while queued never reaches the
     // close handler, so clear its last scheduler explanation here too.
     delete result.queueReason;
+    delete result.queueWait;
     // Never leave one artifact path without the other: preparation rejects a
     // one-sided pair, which would turn this failure into an unparseable result.
     result.stdoutPath = null;
@@ -604,7 +677,7 @@ async function main() {
       if (!ownsLock) {
         run.queueReason = "Waiting for another validation in this workspace";
         if (Date.now() - queuedAt > QUEUE_TIMEOUT_MS) {
-          for (const result of run.results) Object.assign(result, { status: "incomplete", queuedMs: Date.now() - queuedAt, limitation: "Workspace capacity wait expired; command did not run" });
+          for (const result of run.results) Object.assign(result, { status: "incomplete", queuedMs: Date.now() - queuedAt, capacityWaitMs: Date.now() - queuedAt, limitation: "Workspace capacity wait expired; command did not run" });
           run.status = "completed";
           return;
         }
@@ -861,6 +934,8 @@ export function validationControlRequest(
     resultId?: string;
     targetRef?: string;
     longCheck?: boolean;
+    /** What people call the environment; others waiting for the machine see it. */
+    label?: string;
   },
   workerSource = REVIEW_VALIDATION_WORKER,
 ) {
@@ -925,13 +1000,14 @@ function readOwnState(text) {
 function readRecord() {
   const state = readOwnState(readStateText());
   if (["planned", "running"].includes(state.run.status) && Date.now() - state.heartbeat > 30000 && input.action !== "cancel") {
-    throw new Error("Validation worker stopped reporting progress; execution is uncertain and will not be automatically repeated");
+    throw new Error(WORKER_LOST + "; execution is uncertain and will not be automatically repeated");
   }
   return state;
 }
 const read = () => readRecord().run;
 function refuseRunNow(message) { process.stderr.write(message); process.exitCode = 1; }
 const UNSETTLED = ["pending", "queued", "running"];
+const WORKER_LOST = ${JSON.stringify(REVIEW_VALIDATION_WORKER_LOST)};
 // A detached worker that dies before its first snapshot never ran a command.
 // Wait (bounded) for that snapshot or the child's exit, so a launch that was
 // rejected settles the claim instead of leaving it planned until it goes stale.
@@ -1119,7 +1195,7 @@ async function main() {
     // never leaves a claimed run behind.
     const body = Buffer.from(JSON.stringify({
       source: workerSource,
-      input: { root, directory, run: input.run, longCheck: input.longCheck === true, targetRef: input.targetRef },
+      input: { root, directory, run: input.run, longCheck: input.longCheck === true, targetRef: input.targetRef, label: input.label },
     }));
     if (body.length > ${MAX_LAUNCH_BYTES}) throw new Error("Validation worker request is too large");
     // Exactly one control process can claim the job, even across backend restarts.
@@ -1134,5 +1210,10 @@ async function main() {
   }
   process.stdout.write(JSON.stringify(read()));
 }
-return main().catch(() => { process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review"); process.exitCode = 1; });
+return main().catch(error => {
+  // A fixed text only: the caller tells a lost worker from every other failure by it.
+  if (String(error && error.message).startsWith(WORKER_LOST)) process.stderr.write(WORKER_LOST + ". ");
+  process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review");
+  process.exitCode = 1;
+});
 `;

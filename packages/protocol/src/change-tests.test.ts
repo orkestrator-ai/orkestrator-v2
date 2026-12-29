@@ -197,6 +197,16 @@ describe("a change's test state", () => {
         ),
       ).toBe(true);
       expect(isChangeTestState(state({ failedFiles: ["a.test.ts"] }))).toBe(true);
+      const timedOut = { headRef: COMMIT, limitMs: 60_000, runs: 2 };
+      expect(isChangeTestState(state({ capacityWaitMs: 5, timedOut }))).toBe(true);
+      expect(isChangeTestState(state({ capacityWaitMs: -5 }))).toBe(false);
+      expect(isChangeTestState(state({ timedOut: { ...timedOut, headRef: "main" } }))).toBe(false);
+      const at = "2026-12-26T10:00:00.000Z";
+      const capacityStop = { reason: "No room.", at, retryAt: at };
+      expect(isChangeTestState({ ...state(), capacityStop })).toBe(true);
+      expect(isChangeTestState({ ...state(), capacityStop: { ...capacityStop, at: "" } })).toBe(
+        false,
+      );
       expect(isChangeTestState(state({ failedFiles: [""] }))).toBe(false);
       expect(isChangeTestState({ ...state(), gapIterations: [-1] })).toBe(false);
       expect(isChangeTestState(state({ gap: "The cause is unclear." }))).toBe(true);

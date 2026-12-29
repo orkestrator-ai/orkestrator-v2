@@ -66,6 +66,68 @@ export function testsLastPipeline(
   };
 }
 
+/**
+ * A build in its Test step on a machine other pipelines fill. Its command waits
+ * in the queue, or with `stopped` waited so long that the step did not complete.
+ */
+export function fullMachinePipeline(
+  stopped: boolean,
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const pipeline = testsLastPipeline(true, stage, at);
+  const run = pipeline.validationRun!;
+  const list = pipeline.changeTests!;
+  const waiting = { exitCode: null, durationMs: 0, startedAt: undefined };
+  const waitedMs = stopped ? 12 * 60 * 60_000 : 7 * 60_000;
+  run.results[1] = stopped
+    ? {
+        ...run.results[1]!,
+        ...waiting,
+        status: "incomplete",
+        queuedMs: waitedMs,
+        capacityWaitMs: waitedMs,
+        limitation: "Host capacity wait expired; command did not run",
+      }
+    : {
+        ...run.results[1]!,
+        ...waiting,
+        status: "queued",
+        queuedMs: waitedMs,
+        queueReason:
+          "Waiting for worker slots; 16/16 slots and 16384/42598 MiB reserved; needs 1-4 slots and 4096 MiB.",
+        queueWait: {
+          kind: "slots",
+          usedWorkers: 16,
+          totalWorkers: 16,
+          neededWorkers: 1,
+          usedMemoryMiB: 16_384,
+          totalMemoryMiB: 42_598,
+          neededMemoryMiB: 4_096,
+          holders: [
+            { name: "invoice-export", workers: 8, commands: 1, since: Date.parse(at(-9_000)) },
+            { name: "checkout-redesign", workers: 8, commands: 1, since: Date.parse(at(-6_600)) },
+          ],
+          startsItselfAt: Date.parse(at(240 + 600)),
+        },
+      };
+  if (stopped) {
+    run.status = "completed";
+    run.completedAt = at(240 + waitedMs / 1_000);
+    list.status = "listed";
+    for (const item of list.items) {
+      if (item.status === "pending") item.capacityWaitMs = waitedMs;
+    }
+    list.capacityStop = {
+      reason:
+        "The machine had no room for 2 tests and checks this change needs within 12 hours, so the change is not tested. The tests are queued again by themselves and run as soon as there is room.",
+      at: at(240 + waitedMs / 1_000),
+      retryAt: at(840 + waitedMs / 1_000),
+    };
+  }
+  return pipeline;
+}
+
 /** A finished build whose list holds checks without a pass, one for each common reason. */
 export function gapTestPipeline(
   stage: Stage,

@@ -1,6 +1,6 @@
 # Multi-review preparation
 
-Status: Living — multi-review pipeline; queue wait is 30 minutes.
+Status: Living — multi-review pipeline; a command waits up to 12 hours for the machine.
 
 Reviews run validation this way only in projects that chose full validation
 before every review. By default a build pipeline or Multi Review reviews first
@@ -375,7 +375,8 @@ A failed prerequisite skips its dependants, direct and indirect, with an explici
 reason. The run fails with "Validation dependencies could not be scheduled" only
 when nothing is running and a whole scheduling pass settles no command. Independent
 checks continue, preserving useful evidence from a failing suite. Command
-timeouts range from one second to two hours. Cancellation, timeout, and output
+timeouts range from one second to two hours as discovery plans them; a project's
+[`timeLimits`](test-step.md#project-rules) allow up to 12 hours in a Test step. Cancellation, timeout, and output
 overflow terminate the command's process group. A worker-death watchdog also
 terminates its command groups. Intentionally detached commands are unsupported.
 
@@ -403,11 +404,16 @@ target branch, every command runs as planned. This repository marks `test:full`
 ([Choosing validation for a change](../development/testing-guide.md#choosing-validation-for-a-change)).
 
 Each workspace has one validation lock, preventing separate review jobs from
-interfering. Waiting for another job is bounded by
-`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` (default 30 minutes). Backend or UI
+interfering. Waiting for another job, or for room on the machine, is bounded by
+`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS` (default 12 hours). Once one command has
+waited that long, the others of the run wait at most another minute. How long
+waits are kept short is in
+[When the machine is full](test-step.md#when-the-machine-is-full). Backend or UI
 restarts reconnect to the existing run rather than launching duplicate commands.
 An uncertain/stale worker is reported as an error and requires explicit recovery;
-it is never treated as evidence that a command did not run.
+it is never treated as evidence that a command did not run. Only a
+[Test step](test-step.md#running-it) recovers by itself: it cancels the run, and
+goes on when that confirms that nothing of it still runs.
 
 ## Evidence and sealing
 

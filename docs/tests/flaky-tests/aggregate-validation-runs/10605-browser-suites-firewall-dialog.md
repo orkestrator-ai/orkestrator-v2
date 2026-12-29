@@ -50,16 +50,22 @@ not. The failing files were not rerun alone.
   `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, whatever the caller's shell says.
   These suites start no container, so nothing else runs the check. Docker
   qualification and suites with their own configuration are unchanged.
-- **Reproduced:** no — the dialog opens only on a host whose firewall drops
-  Docker's traffic, and at a moment that varies between runs. The pipeline
-  steps that wrote this fix may not run either suite, so neither was started
-  without the fix to provoke it. The launcher tests in
-  `apps/desktop/scripts/dev/isolated-browser.test.ts` failed before the fix (an
-  inherited `on` reached the profiles) and pass after it. That proves the
-  setting reaches the profiles, not that the dialog stays closed on such a host,
-  so it is weaker evidence than a reproduction.
-- **Stress:** none, and no result on an affected host was available when this
-  was committed. The commands to confirm the fix there are the two that failed,
-  `mise run test:agent:browser:isolated` and
-  `mise run test:agent:design:isolated`. Add their passed, failed and skipped
-  counts here once they have run on such a host.
+- **Reproduced:** no. Neither suite was started without the fix to provoke the
+  dialog again; the failures above are the only runs without it. The launcher
+  tests in `apps/desktop/scripts/dev/isolated-browser.test.ts` failed before the
+  fix (an inherited `on` reached the profiles) and pass after it.
+- **Stress:** none. Each suite ran once with the fix (`5278908c8`), in a build
+  pipeline's Test step, on a Linux host with the firewall problem: there, a
+  labelled throwaway container from the check's own probe image timed out
+  reaching a listener on the host that answered locally.
+
+  | Command | Passed | Failed | Skipped |
+  | --- | --- | --- | --- |
+  | `mise run test:agent:browser:isolated` (three shards, one worker each) | 98 | 1 | 159 |
+  | `mise run test:agent:design:isolated` (one worker) | 7 | 0 | 0 |
+
+  All seven tests in the table above passed. The one failure is the capped file
+  tree, [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md),
+  whose page snapshot shows no dialog. One run of each suite is weaker evidence
+  than a reproduction, but with the check off nothing in these suites opens the
+  dialog.

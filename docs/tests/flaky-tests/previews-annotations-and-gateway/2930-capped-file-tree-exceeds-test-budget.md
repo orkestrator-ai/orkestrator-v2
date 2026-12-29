@@ -96,3 +96,31 @@ symptom of the 2026-12-16 sweep, which also saw it with the case run alone. The
 page showed host CPU at 77% in the first run and 67% in the third. The case was
 not rerun alone, so these occurrences have no passing isolated run. On this host
 the failure now looks steady rather than intermittent.
+
+## Recurrence on 2026-12-29, with a cause for the Retry symptom
+
+Linux (beelink), base `b32f25617`, commit `5278908c8`, a branch that changes only
+the isolated suites' launcher, its test and docs. The Test step of a build ran
+`mise run test:agent:browser:isolated` (three shards, one worker each). This case
+hit its 240 s budget at `retry.focus()`, `e2e/agent-testing/browser-gateway.spec.ts:971`,
+the symptom of 2026-12-03, 2026-12-13 and the third run of 2026-12-16. The
+recurrence check says open. The trace again exceeded the 64 MiB sanitizer limit.
+The case was not rerun alone.
+
+- **Evidence:** the assertion before it had seen `Could not load folder.`, but the
+  page snapshot at the timeout shows `.turbo` expanded with `hidden.o` listed and
+  no Retry button. The test was still failing every `get_local_file_subtree` read
+  of that folder, so the contents came another way.
+- **Cause, from the code:** the Files panel's poll (`FILES_PANEL_POLL_INTERVAL_MS`,
+  5 s) reads failed folders too (`filesPanelPollDirectories` in
+  `apps/web/src/lib/files-panel-poll.ts`), inside one `get_files_panel_snapshot`
+  request. The test does not intercept that command. The poll loads the folder and
+  removes the Retry button for good, so the test must focus it and press Enter
+  before the next poll. A page slowed by 5,100 rows can miss that. The app is
+  right to recover by itself; the test's simulated failure is incomplete.
+- **Not explained:** the runs where `Could not load folder.` never appeared. The
+  same poll may have won earlier, but that was not checked.
+- **Next step:** keep the folder failing in the poll as well while the test wants
+  a failure (for example by answering `get_files_panel_snapshot` with the folder
+  in `failedDirectories`), then let both succeed before pressing Enter. Reproduce
+  it first by delaying the focus by more than 5 s. Not tried here.

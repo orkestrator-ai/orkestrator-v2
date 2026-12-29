@@ -465,5 +465,7 @@ export function finalizeTurn(turn: TurnState): void {
   // the foreground is actually free, including when turns settle together.
   reconcileIdleClaudeRuntime(session);
   stream.clearFlushTimer();
-  if (sessions.get(sessionId) === session) syncTurnInFlightMark(session);
+  // A prompt the SDK never took is not the last turn: what is on disk still
+  // describes that one, and the caller was told this one was refused.
+  if (turn.queryStarted && sessions.get(sessionId) === session) syncTurnInFlightMark(session);
 }

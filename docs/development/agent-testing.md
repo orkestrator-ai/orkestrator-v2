@@ -350,7 +350,7 @@ mise run dev:reset --profile codex-refused-qa
 ## Failed-turn bell (refused-login model)
 
 `e2e/agent-testing/failed-turn-bell-live.spec.ts` checks that a failed native
-turn rings "Agent stopped with an error" (`agent_failed`) on the real stack,
+turn rings "Agent failed" (`agent_failed`) on the real stack,
 with no login and nothing billed. The profile's own Claude settings, Codex
 config, Pi `models.json` and OpenCode `opencode.json` are pointed at
 `refused-login-model.ts`, a loopback model that answers every request with
@@ -380,8 +380,12 @@ Every case then opens the tab and reads what it shows below the case's prompt
 (`wrongTabOutcome`). A failed turn must show an error; `bridge-kill` and
 `restart` must show "Turn failed" with a reason in its details, and must not say
 that the user stopped the turn. A container's `restart` (below) loses no turn, so
-its tab must show the refusal's error instead (`tabCase`). `stop` must say that
-the user stopped it and show no error.
+its tab must show the refusal's error instead (`tabCase`). A refused Claude turn
+must show the sign-in failure, not a generic "Turn failed". `stop` must say once
+that the user stopped it and show no error, and `restart` reads the stopped turn
+again when both cases run. One known gap is let through: a stopped OpenCode turn
+says so in two rows
+([8407](../todo/agent-engines/8407-opencode-stopped-turn-says-so-twice.md)).
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \

@@ -17,7 +17,8 @@ export type UnreadAcknowledgement =
  */
 const RECEIPTLESS_TAB_TYPES = new Set(["claude-tmux"]);
 
-function onScreenTabIds(
+/** The tabs on show in the layout; `receiptless` collects those that report no receipt. */
+export function onScreenTabIds(
   layout: EnvironmentPaneState,
   mobile: boolean,
   receiptless?: Set<string>,

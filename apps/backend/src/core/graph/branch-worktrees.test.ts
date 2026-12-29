@@ -5,7 +5,10 @@
  * worktree guard, and the scheduler's per-worktree locks.
  */
 import { GIT_FSMONITOR_DISABLED_ARGS, LOCK_FREE_GIT_READ_ARGS } from "../git/fsmonitor.js";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import nodePath from "node:path";
 import { compile, type CompiledGraphPlan } from "@orkestrator/protocol/graphs/compile";
 import { graphCompetingImplementationsTemplate } from "@orkestrator/protocol/testing/graph-isolation-template";
 import {
@@ -33,6 +36,7 @@ import {
 import { graphRunWorkspaceHold, selectGraphAdmissions } from "./run-scheduling.js";
 import { graphEnvironmentFixture } from "./run-test-support.js";
 import type { Environment } from "../models.js";
+import * as pathSafety from "../path-safety.js";
 import { CommandFailedError } from "../shell.js";
 
 const RUN = "run-403";
@@ -86,6 +90,90 @@ function run(activations: NodeActivation[], overrides: Partial<GraphRun> = {}): 
     ...overrides,
   } as unknown as GraphRun;
 }
+
+test("git is not asked to remove a local branch worktree something is mounted in", async () => {
+  const root = await realpath(await mkdtemp(nodePath.join(tmpdir(), "ork-branch-mounts-")));
+  const relative = graphBranchWorktreePath(RUN, {
+    nodeId: "implement",
+    iteration: 1,
+    branchKey: "sample.1",
+  });
+  await mkdir(nodePath.join(root, relative), { recursive: true });
+  const environment = graphEnvironmentFixture({ worktreePath: root }) as Environment;
+  const commands: string[][] = [];
+  const worktrees = new GraphBranchWorktrees({
+    storage: { getEnvironment: async () => environment },
+    fence,
+    createRunner: () => async (command, args) => {
+      commands.push([command, ...args]);
+      return args[1] === "list" ? `worktree ${root}/${relative}\n` : "";
+    },
+  });
+  const removals = () => commands.filter((command) => command[2] === "remove");
+  let mounted = true;
+  const mount = spyOn(pathSafety, "holdsMount").mockImplementation(
+    async (folder) => mounted && folder === nodePath.join(root, relative),
+  );
+  try {
+    expect(await worktrees.removeWorktrees(environment, [relative])).toBe(1);
+    expect(removals()).toEqual([]);
+    mounted = false;
+    expect(await worktrees.removeWorktrees(environment, [relative])).toBe(0);
+    expect(removals()).toEqual([["git", "worktree", "remove", "--force", "--force", relative]]);
+  } finally {
+    mount.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("nothing of a run is removed while a volume is mounted in or above its folder", async () => {
+  const root = await realpath(await mkdtemp(nodePath.join(tmpdir(), "ork-branch-mounts-")));
+  const position = { nodeId: "implement", iteration: 1, branchKey: "sample.1" };
+  const relative = graphBranchWorktreePath(RUN, position);
+  await mkdir(nodePath.join(root, relative), { recursive: true });
+  const environment = graphEnvironmentFixture({ worktreePath: root }) as Environment;
+  const removals: string[][] = [];
+  const worktrees = new GraphBranchWorktrees({
+    storage: { getEnvironment: async () => environment },
+    fence,
+    createRunner: () => async (command, args) => {
+      if (["remove", "-D"].includes(args[1]!)) removals.push([command, ...args]);
+      if (args[0] === "for-each-ref") return graphBranchWorktreeRef(RUN, position);
+      return args[1] === "list" ? `worktree ${root}/${relative}\n` : "";
+    },
+    removeDirectory: async (_environment, _runner, directory) => {
+      removals.push([directory]);
+    },
+  });
+  try {
+    for (const where of ["above", "in"]) {
+      const above = spyOn(pathSafety, "crossesMount").mockResolvedValue(where === "above");
+      const inside = spyOn(pathSafety, "holdsMount").mockResolvedValue(where === "in");
+      try {
+        expect(await worktrees.removeRun(environment, RUN)).toBe(1);
+        // The janitor's way, one worktree at a time.
+        expect(await worktrees.removeWorktrees(environment, [relative])).toBe(1);
+        expect(removals).toEqual([]);
+        // A folder that is not there has nothing to lose, so a new branch may be made.
+        await worktrees.removeWorktrees(environment, [
+          graphBranchWorktreePath(RUN, { ...position, branchKey: "sample.2" }),
+        ]);
+        expect(removals.splice(0)).toHaveLength(1);
+      } finally {
+        above.mockRestore();
+        inside.mockRestore();
+      }
+    }
+    expect(await worktrees.removeRun(environment, RUN)).toBe(0);
+    expect(removals).toEqual([
+      ["git", "worktree", "remove", "--force", "--force", relative],
+      [`.orkestrator/graph-branches/${RUN}`],
+      ["git", "branch", "-D", "--quiet", graphBranchWorktreeRef(RUN, position)],
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 describe("the container path", () => {
   /**
@@ -223,7 +311,7 @@ describe("the container path", () => {
         { ...world.environment, status: "running" },
         { storage, fence, createRunner },
       ),
-    ).toEqual({ removed: 1, failed: 0 });
+    ).toEqual({ removed: 1, failed: 0, failedRuns: [] });
     expect(world.commands.some((command) => command.join(" ").includes("/plain"))).toBe(false);
     world.commands.length = 0;
     expect(
@@ -231,7 +319,7 @@ describe("the container path", () => {
         { ...world.environment, status: "stopped" },
         { storage, fence, createRunner },
       ),
-    ).toEqual({ removed: 0, failed: 0 });
+    ).toEqual({ removed: 0, failed: 0, failedRuns: [] });
     expect(world.commands).toEqual([]);
   });
 });
@@ -301,7 +389,9 @@ describe("the janitor", () => {
   test("removes each directory once, then the whole run once it ends; mock runs never", async () => {
     const repo = new FakeBranchRepo(new FakeGraphRepo(BASE));
     const worktrees = repo.service();
-    const environment = graphEnvironmentFixture({ worktreePath: "/root" }) as Environment;
+    const environment = graphEnvironmentFixture({
+      worktreePath: "/nonexistent/root",
+    }) as Environment;
     for (const key of ["sample.1", "sample.2"]) {
       await worktrees.create(
         environment,
@@ -341,7 +431,9 @@ describe("the janitor", () => {
 describe("namespaced node ids (item 402)", () => {
   test("an isolated node inlined from a sub-graph gets one worktree directory and a valid branch", async () => {
     const repo = new FakeBranchRepo(new FakeGraphRepo(BASE));
-    const environment = graphEnvironmentFixture({ worktreePath: "/root" }) as Environment;
+    const environment = graphEnvironmentFixture({
+      worktreePath: "/nonexistent/root",
+    }) as Environment;
     const created = await repo
       .service()
       .create(
@@ -367,7 +459,9 @@ describe("the worktree guard", () => {
   ) {
     const main = new FakeGraphRepo(BASE);
     const repo = new FakeBranchRepo(main);
-    const environment = graphEnvironmentFixture({ worktreePath: "/root" }) as Environment;
+    const environment = graphEnvironmentFixture({
+      worktreePath: "/nonexistent/root",
+    }) as Environment;
     const worktree = await repo
       .service()
       .create(

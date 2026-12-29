@@ -505,6 +505,18 @@ export function dropEmptyThinkingParts(parts: NativeMessagePart[]): NativeMessag
 }
 
 /**
+ * Whether a status line of the message already says its `content`.
+ *
+ * A notice row (Pi's and Cursor's interrupted turn, a resume that fell back)
+ * carries the same words in both, `content` being for renderers that predate
+ * the part. Rendering `content` as well would say it twice.
+ */
+export function statusLineSaysContent(message: NativeMessage): boolean {
+  const content = message.content.trim();
+  return message.parts.some((part) => part.type === "status" && part.content.trim() === content);
+}
+
+/**
  * Whether a normalized message renders any visible content.
  *
  * A provider can materialize an assistant message from message-level metadata

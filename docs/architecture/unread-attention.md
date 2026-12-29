@@ -19,8 +19,10 @@ revision and the last-activity time are one write.
   owns: a build pipeline, a graph run, a review or a terminal.
 - **The environment-wide failures** (`unreadEnvironmentFailures`,
   backend-private): at most one per source, each with the source that recorded
-  it and its time. `unreadEnvironmentFailureAt` is the newest one's time and is
-  what clients see.
+  it and its time. Clients see the newest one: its time as
+  `unreadEnvironmentFailureAt` and, when a build recorded it,
+  `unreadEnvironmentFailureSource`, which `toClientEnvironment` works out from
+  the list.
 - **`unreadRevision`**: moves with every change of the mark. It is part of what
   the push layer compares, so a connected machine's row follows a change nobody
   opened.

@@ -1,22 +1,28 @@
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+
+const lines = (page: Page) => page.getByTestId("environment-attention-line");
 
 test("each waiting or unread row says what it needs, and only those rows", async ({ page }) => {
   await page.goto("/environment-attention");
-  const lines = page.getByTestId("environment-attention-line");
+  const rows = lines(page);
   // Working and idle-seen rows have no line, nor does a plain unread finish:
   // its bell beside the name says so on its own.
-  await expect(lines).toHaveCount(5);
-  await expect(lines.nth(0)).toHaveText(
+  await expect(rows).toHaveCount(8);
+  await expect(rows.nth(0)).toHaveText(
     /^Needs approval: Claude wants to run bun install · \d+ min$/,
   );
-  await expect(lines.nth(1)).toHaveText(
+  await expect(rows.nth(1)).toHaveText(
     /^Question: Which API should this use: REST or GraphQL\? · \d+ min · 2 waiting$/,
   );
   // A form that may hold sensitive input keeps its label alone.
-  await expect(lines.nth(2)).toHaveText(/^Needs input · \d+ min$/);
-  await expect(lines.nth(3)).toHaveText("Failed · error unread");
-  await expect(lines.nth(4)).toHaveText("Setup needs your approval");
+  await expect(rows.nth(2)).toHaveText(/^Needs input · \d+ min$/);
+  await expect(rows.nth(3)).toHaveText("Agent failed");
+  await expect(rows.nth(4)).toHaveText("Build failed");
+  await expect(rows.nth(5)).toHaveText(/^Agent failed: usage limit reached, resets/);
+  await expect(rows.nth(6)).toHaveText("Agent failed · last known");
+  await expect(rows.nth(7)).toHaveText("Setup needs your approval");
+  await expect(page.getByText("unread", { exact: false })).toHaveCount(0);
   await expect(page.getByText("Finished · result unread")).toHaveCount(0);
 });
 
@@ -93,8 +99,109 @@ test("clicking a line opens the tab holding the request, not just the row", asyn
   await page.goto("/environment-attention");
   await page.getByRole("button", { name: /^Question: Which API/ }).click();
   await expect(page.getByTestId("attention-opened")).toHaveText("api-client: api-client-agent");
-  await page.getByRole("button", { name: "Failed · error unread" }).click();
-  await expect(page.getByTestId("attention-opened")).toHaveText("flaky-ci: environment");
+  await lines(page).nth(3).click();
+  await expect(page.getByTestId("attention-opened")).toHaveText("flaky-ci: flaky-ci-agent");
+  await lines(page).nth(4).click();
+  await expect(page.getByTestId("attention-opened")).toHaveText("nightly-build: build-pipeline");
+  // What an unreachable machine last reported opens its environment alone.
+  await lines(page).nth(6).click();
+  await expect(page.getByTestId("attention-opened")).toHaveText("remote-report: environment");
+});
+
+test("a failure's bell says what failed, and a long reason is cut short but readable", async ({
+  page,
+}) => {
+  await page.goto("/environment-attention");
+  const sidebar = page.getByTestId("attention-sidebar");
+  await expect(sidebar.getByLabel("Agent failed", { exact: true })).toBeVisible();
+  await expect(sidebar.getByLabel("Build failed", { exact: true })).toBeVisible();
+  await expect(sidebar.getByLabel("Agent failed, last known", { exact: true })).toBeVisible();
+  // The three waiting rows, the finished one and the setup one.
+  await expect(sidebar.getByLabel("New completed activity")).toHaveCount(5);
+  const line = lines(page).nth(5);
+  const words = "Agent failed: usage limit reached, resets at nine in the evening";
+  await expect(line).toHaveAttribute("title", words);
+  await expect(line).toHaveAccessibleName(words);
+  const cut = await line
+    .locator("span.truncate")
+    .evaluate((element) => element.scrollWidth > element.clientWidth);
+  expect(cut).toBe(true);
+  expect(await sidebar.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+    true,
+  );
+});
+
+const preview = (name: string, project: string) =>
+  path.resolve("output/visual-previews", `failure-${name}-${project}.png`);
+
+for (const from of ["line", "row", "bell"] as const) {
+  test(`the ${from} of a failed environment opens the failed tab at its error`, async ({
+    page,
+  }, testInfo) => {
+    await page.goto("/sidebar-drag?unread-failure=tab");
+    const tab = page.getByRole("region", { name: "Selected tab" });
+    const line = lines(page).first();
+    const row = page.getByRole("button", { name: /^checkout-page,/ });
+    const bell = row.getByLabel("Agent failed");
+    await expect(tab).toHaveText("Another environment");
+    await expect(line).toHaveText("Agent failed");
+    if (from === "line") {
+      await page.locator("main").screenshot({ path: preview("sidebar", testInfo.project.name) });
+      await line.click();
+    } else if (from === "bell") await bell.click();
+    else await row.press("Enter");
+    await expect(tab.getByRole("alert")).toBeInViewport();
+    // Told once, by the tab's name, and gone from the row once it was seen.
+    await expect(
+      page.getByText(/“Claude 2 · Rework the checkout form” stopped on an error/),
+    ).toBeVisible();
+    await expect(lines(page)).toHaveCount(0);
+    await expect(bell).toHaveCount(0);
+  });
+}
+
+test("a failed build opens from its line, and again after its tab was closed", async ({ page }) => {
+  await page.goto("/sidebar-drag?unread-failure=build");
+  await expect(lines(page).first()).toHaveText("Build failed");
+  await lines(page).first().click();
+  await expect(page.getByRole("region", { name: "Selected tab" })).toHaveText("Failed build");
+  await expect(lines(page)).toHaveCount(0);
+});
+
+test("a failure whose tab was closed says so once, and is cleared", async ({ page }, testInfo) => {
+  await page.goto("/sidebar-drag?unread-failure=closed");
+  await lines(page).first().click();
+  await expect(page.getByRole("region", { name: "Selected tab" })).toHaveText("Sibling tab");
+  await expect(
+    page.getByText("checkout-page: The tab that failed was closed.", { exact: true }),
+  ).toBeVisible();
+  await expect(page.locator("[data-sonner-toast]")).toHaveCount(1);
+  await expect(lines(page)).toHaveCount(0);
+  await expect(page.getByTestId("sidebar-writes")).toContainText(
+    '"sessionKeys":["env-p-env-1:failed-tab"]',
+  );
+  await page.waitForTimeout(500); // The message slides in.
+  await page.screenshot({ path: preview("closed-tab", testInfo.project.name) });
+});
+
+test("Mark as read clears the line and the bell without opening the environment", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/sidebar-drag?unread-failure=tab");
+  const row = page.getByRole("button", { name: /^checkout-page,/ });
+  await row.click({ button: "right" });
+  const item = page.getByRole("menuitem", { name: "Mark as read" });
+  await expect(item).toBeVisible();
+  await page.screenshot({ path: preview("menu", testInfo.project.name) });
+  await item.click();
+  await expect(lines(page)).toHaveCount(0);
+  await expect(row.getByLabel("Agent failed")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Selected tab" })).toHaveText(
+    "Another environment",
+  );
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem").first()).toBeVisible();
+  await expect(item).toHaveCount(0);
 });
 
 test("the sidebar opens the named question after the layout hydrates", async ({

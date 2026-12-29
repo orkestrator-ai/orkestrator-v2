@@ -31,9 +31,14 @@ import {
   sweepPreLedgerDiskState,
   sweepStrayWorkspaceDirectories,
 } from "./cleanup-reconciler.js";
+import { pendingCleanupFolders } from "./cleanup.js";
+import { listUnfinishedDeletions, unfinishedDeletionReason } from "./unfinished-deletions.js";
 import { EnvironmentLifecycleTaskTracker } from "./lifecycle-tasks.js";
 import { environmentStateDirectory } from "./state-paths.js";
+import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
+import { measureOccupiedSpace } from "../disk-usage.js";
 import type { Environment } from "../models.js";
+import * as pathSafety from "../path-safety.js";
 import { runCommand } from "../shell.js";
 import { StorageService, type CoordinatorsStorage } from "../storage/service.js";
 import { DesignService } from "../design/index.js";
@@ -42,9 +47,18 @@ import { deleteStoredValue, seedStore, seedUnreadableStore } from "../storage/te
 import { BackendRuntime } from "../backend-runtime.js";
 
 const tempDirectories: string[] = [];
+const locked: string[] = [];
+
+/** An administrator is never denied, so these would pass without proving anything. */
+const isAdministrator = process.getuid?.() === 0;
+const deniedTest = test.skipIf(isAdministrator);
+const deniedName = (name: string) =>
+  isAdministrator ? `${name} (skipped: an administrator is never denied)` : name;
 
 afterEach(async () => {
   closeEnvironmentCleanupStorage();
+  // Outermost first: a folder is reachable only once those above it are open.
+  for (const directory of locked.splice(0)) await fs.chmod(directory, 0o700).catch(() => undefined);
   for (const directory of tempDirectories) cancelScheduledEnvironmentCleanup(directory);
   await Promise.all(
     tempDirectories
@@ -268,6 +282,372 @@ describe("environment cleanup reconciler", () => {
     }
     expect(await exists(worktreePath)).toBe(false);
     expect(await ledger.get("gone")).toBeNull();
+  });
+
+  deniedTest(
+    deniedName("an entry that ran out of attempts on a locked folder finishes after an upgrade"),
+    async () => {
+      const { context, dataDir, worktreeDir } = await reconcileContext();
+      const worktreePath = path.join(worktreeDir, "project-gone");
+      const folder = path.join(worktreePath, ".orkestrator/evidence");
+      await fs.mkdir(folder, { recursive: true });
+      await fs.writeFile(path.join(folder, "file"), "x");
+      locked.push(folder);
+      await fs.chmod(folder, 0o555);
+      const ledger = environmentCleanupLedger(dataDir);
+      // As an older version left it: no name, project or reason.
+      await ledger.record(
+        entry({
+          worktreePath,
+          branch: "old-branch",
+          pending: ["worktree"],
+          attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+          attemptedVersions: ["1.0.0"],
+          lastAttemptAt: new Date(0).toISOString(),
+          lastError: "worktree: exit 1",
+        }),
+      );
+      expect(await listUnfinishedDeletions(context, "1.0.0")).toMatchObject([
+        { name: "old-branch", projectName: null, reason: "Unknown reason", bytesLeft: null },
+      ]);
+      // About to be tried again, so there is nothing to tell the user yet.
+      expect(await listUnfinishedDeletions(context, "1.1.0")).toEqual([]);
+
+      expect(
+        (await reconcileEnvironmentCleanup(context, { backendVersion: "1.1.0" })).attempted,
+      ).toBe(1);
+      expect(await exists(worktreePath)).toBe(false);
+      expect(await ledger.get("gone")).toBeNull();
+      expect(await listUnfinishedDeletions(context, "1.1.0")).toEqual([]);
+    },
+  );
+
+  deniedTest(
+    deniedName("tells the user why and how much is left once the last attempt fails"),
+    async () => {
+      const { context, storage, dataDir, worktreeDir } = await reconcileContext();
+      const project = {
+        id: "p1",
+        name: "Pottery",
+        gitUrl: "",
+        localPath: null,
+        addedAt: new Date(0).toISOString(),
+        order: 0,
+      };
+      spyOn(storage, "loadProjects").mockResolvedValue([project]);
+      const worktreePath = path.join(worktreeDir, "project-gone");
+      await fs.mkdir(worktreePath);
+      const file = path.join(worktreePath, "file");
+      await fs.writeFile(file, Buffer.alloc(200 * 1024, 1));
+      // Refuses the worktree itself. Linux keeps the file in it too; macOS empties it first.
+      locked.push(worktreeDir);
+      await fs.chmod(worktreeDir, 0o500);
+      const ledger = environmentCleanupLedger(dataDir);
+      await ledger.record(
+        entry({
+          environmentName: "Glaze tests",
+          projectId: "p1",
+          worktreePath,
+          branch: "glaze",
+          projectPath: null,
+          pending: ["worktree", "branch"],
+          attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS - 2,
+          attemptedVersions: ["1.1.0"],
+          lastAttemptAt: new Date(0).toISOString(),
+        }),
+      );
+      const announced = spyOn(storage, "announceUnfinishedDeletions");
+      const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+      const options = (at: string) => ({ backendVersion: "1.1.0", now: () => new Date(at) });
+      try {
+        await reconcileEnvironmentCleanup(context, options("2026-11-01T00:00:00.000Z"));
+        expect(await listUnfinishedDeletions(context, "1.1.0")).toEqual([]);
+        expect(announced).not.toHaveBeenCalled();
+
+        const last = await reconcileEnvironmentCleanup(
+          context,
+          options("2026-11-02T00:00:00.000Z"),
+        );
+        expect(last.nextDueAt).toBeNull();
+        expect(announced.mock.calls).toEqual([["gone"]]);
+        const [told] = await listUnfinishedDeletions(context, "1.1.0");
+        expect(told).toMatchObject({
+          environmentId: "gone",
+          name: "Glaze tests",
+          projectId: "p1",
+          projectName: "Pottery",
+          // The branch waits for the worktree, which is the one to blame.
+          reason: "Permission denied",
+          bytesLeftPartial: false,
+          failedAt: "2026-11-02T00:00:00.000Z",
+        });
+        const kept = await fs.stat(file).then(
+          (stats) => stats.size,
+          () => 0,
+        );
+        expect(told!.bytesLeft).toBeGreaterThanOrEqual(kept);
+        expect(told!.bytesLeft).toBe((await measureOccupiedSpace([worktreePath]))!.bytes);
+        const written = warn.mock.calls.flat().join("\n");
+        expect(written).toContain("permission-denied");
+        expect(written).toContain("cleanup.exhausted");
+        expect(written).not.toContain("project-gone");
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
+
+  test("an unfinished deletion says why in fixed words, and is not told twice", async () => {
+    const { context, storage, dataDir } = await reconcileContext();
+    await storage.addEnvironment(environment("live"));
+    const ledger = environmentCleanupLedger(dataDir);
+    const exhausted = (environmentId: string, summary: string, reason?: "path-in-use") =>
+      ledger
+        .record(
+          entry({
+            environmentId,
+            environmentName: environmentId,
+            pending: ["worktree"],
+            attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+            attemptedVersions: ["1.0.0"],
+          }),
+        )
+        .then(() => ledger.fail(environmentId, "worktree", summary, reason));
+    await exhausted("busy", "EBUSY", "path-in-use");
+    await exhausted("refused", "worktree is outside the workspaces root");
+    await exhausted("odd", "exit 7");
+    // Its deletion is still under way and shows its own failure.
+    await exhausted("live", "EBUSY", "path-in-use");
+    const told = await listUnfinishedDeletions(context, "1.0.0");
+    expect(Object.fromEntries(told.map(({ name, reason }) => [name, reason]))).toEqual({
+      busy: "Still in use",
+      refused: "Worktree is outside the workspaces root",
+      odd: "Unknown reason (exit 7)",
+    });
+  });
+
+  test("a last attempt that succeeds is never told as a failure", async () => {
+    const { context, storage, dataDir, worktreeDir } = await reconcileContext();
+    const worktreePath = path.join(worktreeDir, "project-gone");
+    await fs.mkdir(worktreePath);
+    const ledger = environmentCleanupLedger(dataDir);
+    await ledger.record(
+      entry({
+        worktreePath,
+        pending: ["worktree"],
+        attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS - 1,
+        attemptedVersions: ["1.0.0"],
+        lastAttemptAt: new Date(0).toISOString(),
+      }),
+    );
+    await ledger.fail("gone", "worktree", "EBUSY", "path-in-use");
+    const announced = spyOn(storage, "announceUnfinishedDeletions");
+    let during: { attempts?: number; told: unknown[] } | null = null;
+    spyOn(context.runtime.diffStats, "pauseForRemoval").mockImplementation(async () => {
+      during = {
+        attempts: (await ledger.get("gone"))?.attempts,
+        told: await listUnfinishedDeletions(context, "1.0.0"),
+      };
+    });
+
+    await reconcileEnvironmentCleanup(context, { backendVersion: "1.0.0" });
+
+    // Its attempts are used up by then, but the last one is still running.
+    expect(during as unknown).toEqual({ attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS, told: [] });
+    expect(await exists(worktreePath)).toBe(false);
+    expect(await listUnfinishedDeletions(context, "1.0.0")).toEqual([]);
+    expect(announced.mock.calls).toEqual([["gone"]]);
+  });
+
+  test("a folder cleanup refuses is never measured, and its size is unknown", async () => {
+    const { context, dataDir, worktreeDir } = await reconcileContext();
+    const outside = await tempDir("ork-reconcile-outside-");
+    await fs.mkdir(path.join(outside, "project-linked"));
+    await fs.symlink(outside, path.join(worktreeDir, "link"));
+    const state = environmentStateDirectory(dataDir, "cursor-bridge-state", "gone");
+    await makeStateDirectory(state, 0);
+    const ledger = environmentCleanupLedger(dataDir);
+    const measured: string[][] = [];
+    for (const [environmentId, worktreePath] of [
+      ["outside", outside],
+      ["linked", path.join(worktreeDir, "link/project-linked")],
+    ] as const) {
+      await ledger.record(
+        entry({
+          environmentId,
+          environmentName: environmentId,
+          worktreePath,
+          pending: ["worktree"],
+          attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS - 1,
+          attemptedVersions: ["1.0.0"],
+          lastAttemptAt: new Date(0).toISOString(),
+        }),
+      );
+    }
+    await reconcileEnvironmentCleanup(context, {
+      backendVersion: "1.0.0",
+      measure: async (paths) => {
+        measured.push(paths);
+        return { bytes: 1, partial: false };
+      },
+    });
+    expect(measured).toEqual([]);
+    const told = await listUnfinishedDeletions(context, "1.0.0");
+    expect(told.map(({ name, bytesLeft }) => [name, bytesLeft]).toSorted()).toEqual([
+      ["linked", null],
+      ["outside", null],
+    ]);
+
+    // Those that may be removed are measured; one whose parent is gone too is left out.
+    const pending = entry({
+      worktreePath: path.join(worktreeDir, "project-gone"),
+      stateDirectories: [state],
+      pending: ["worktree", "state-dirs"],
+    });
+    expect(await pendingCleanupFolders(pending, context)).toEqual([
+      path.join(worktreeDir, "project-gone"),
+      state,
+    ]);
+    expect(
+      await pendingCleanupFolders(
+        { ...pending, worktreePath: path.join(worktreeDir, "gone/project-gone") },
+        context,
+      ),
+    ).toEqual([state]);
+  });
+
+  test("a folder something is mounted in is never measured, and its size is unknown", async () => {
+    const { context, dataDir, worktreeDir } = await reconcileContext();
+    const worktreePath = path.join(worktreeDir, "project-gone");
+    await fs.mkdir(worktreePath);
+    const mounted = entry({
+      worktreePath,
+      pending: ["worktree"],
+      attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS - 1,
+      attemptedVersions: ["1.0.0"],
+      lastAttemptAt: new Date(0).toISOString(),
+    });
+    expect(await pendingCleanupFolders(mounted, context)).toEqual([worktreePath]);
+    await environmentCleanupLedger(dataDir).record(mounted);
+    // No test can mount a filesystem, so these answer as they do for one.
+    const removal = spyOn(pathSafety, "removeConfinedDirectory").mockRejectedValue(
+      Object.assign(new Error("Confined directory cleanup failed (EBUSY)"), { code: "EBUSY" }),
+    );
+    const mount = spyOn(pathSafety, "holdsMount").mockImplementation(
+      async (folder) => folder === worktreePath,
+    );
+    const measured: string[][] = [];
+    try {
+      await reconcileEnvironmentCleanup(context, {
+        backendVersion: "1.0.0",
+        measure: async (paths) => {
+          measured.push(paths);
+          return { bytes: 1, partial: false };
+        },
+      });
+    } finally {
+      removal.mockRestore();
+      mount.mockRestore();
+    }
+    expect(measured).toEqual([]);
+    expect(await listUnfinishedDeletions(context, "1.0.0")).toMatchObject([
+      { reason: "Still in use", bytesLeft: null },
+    ]);
+  });
+
+  test.each([
+    ["ENOTEMPTY", "The folder was not empty"],
+    ["PATH_REPLACED", "The folder was replaced"],
+    ["ENOTDIR", "The folder was replaced"],
+    ["ELOOP", "The folder was replaced"],
+    ["ENAMETOOLONG", "The path is too long"],
+    ["ERANGE", "The path is too long"],
+    ["EINVAL", "The system rejected the request"],
+    ["EMFILE", "Too many files are open"],
+    ["ENFILE", "Too many files are open"],
+    ["ENOMEM", "Out of memory"],
+  ])("tells a removal that failed with %s in plain words", (code, text) => {
+    const failure = Object.assign(new Error(`Confined directory cleanup failed (${code})`), {
+      code,
+    });
+    const { reason } = classifyCommandFailure(failure);
+    expect(
+      unfinishedDeletionReason({
+        pending: ["worktree"],
+        failures: { worktree: { summary: code, reason } },
+      }),
+    ).toBe(text);
+  });
+
+  test("tells every cause once, and not what only waits for another step", async () => {
+    const { context, dataDir } = await reconcileContext();
+    const ledger = environmentCleanupLedger(dataDir);
+    await ledger.record(
+      entry({
+        pending: ["container", "volumes", "network", "worktree", "graph-runs", "branch"],
+        attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+        attemptedVersions: ["1.0.0"],
+      }),
+    );
+    await ledger.fail("gone", "graph-runs", "graph run branches could not be removed");
+    await ledger.fail("gone", "container", "exit 1", "daemon-unavailable");
+    await ledger.fail("gone", "volumes", "container removal is still pending");
+    await ledger.fail("gone", "network", "container removal is still pending");
+    await ledger.fail("gone", "worktree", "EACCES", "permission-denied");
+    const reason = async () => (await listUnfinishedDeletions(context, "1.0.0"))[0]?.reason;
+    expect(await reason()).toBe("Docker is unavailable; Permission denied");
+
+    // Without the container, the other two answer for themselves, in one voice.
+    await ledger.complete("gone", "container");
+    await ledger.fail("gone", "volumes", "exit 1", "daemon-unavailable");
+    await ledger.fail("gone", "network", "docker unreachable");
+    expect(await reason()).toBe("Docker is unavailable; Permission denied");
+  });
+
+  test("an entry from before project ids were recorded finds its project by its checkout", async () => {
+    const { context, storage, dataDir } = await reconcileContext();
+    const project = (id: string, localPath: string | null) => ({
+      id,
+      name: `Project ${id}`,
+      gitUrl: "/work/pottery",
+      localPath,
+      addedAt: new Date(0).toISOString(),
+      order: 0,
+    });
+    spyOn(storage, "loadProjects").mockResolvedValue([
+      project("remote", null),
+      project("other", "/work/pottery-two"),
+      project("pottery", "/work/pottery"),
+    ]);
+    const ledger = environmentCleanupLedger(dataDir);
+    for (const [environmentId, projectPath] of [
+      ["known", "/work/pottery"],
+      ["removed", "/work/removed"],
+      ["pathless", null],
+    ] as const) {
+      await ledger.record(
+        entry({
+          environmentId,
+          projectPath,
+          pending: ["worktree"],
+          attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
+          attemptedVersions: ["1.0.0"],
+        }),
+      );
+    }
+    const told = await listUnfinishedDeletions(context, "1.0.0");
+    expect(
+      Object.fromEntries(
+        told.map(({ environmentId, projectId, projectName }) => [
+          environmentId,
+          [projectId, projectName],
+        ]),
+      ),
+    ).toEqual({
+      known: ["pottery", "Project pottery"],
+      removed: [null, null],
+      pathless: [null, null],
+    });
   });
 
   test("a failure an upgrade did not fix stops again after one more cycle", async () => {

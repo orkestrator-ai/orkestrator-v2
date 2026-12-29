@@ -21,6 +21,7 @@ Paths below are relative to `apps/backend/src/core/`.
 | `commands/servers.ts` | `deleteEnvironment` and `deleteEnvironmentTask` (the queued entry point, also used by merge cleanup) |
 | `environments/cleanup-ledger.ts` | `EnvironmentCleanupLedger`, `ENVIRONMENT_CLEANUP_STEPS`, sweep state |
 | `environments/cleanup.ts` | `buildEnvironmentCleanupEntry`, step runners, `cleanupEnvironmentBranch`, error redaction |
+| `environments/unfinished-deletions.ts` | `listUnfinishedDeletions`: exhausted entries as the user is told about them |
 | `environments/cleanup-reconciler.ts` | Reconciler, retry scheduling and every orphan sweep |
 | `environments/state-paths.ts` | The per-environment data-directory roots and their key scheme |
 | `commands/terminal.ts`, `pty.ts` | `terminateTerminalSessionsForEnvironment` and the PTY handle's `terminate()` |
@@ -124,7 +125,9 @@ Inside the local-server queue:
    remove the isolated branch worktrees and branches of every run that had
    isolated nodes (`removeEnvironmentGraphBranchWorktrees`, item 403): a local
    environment's branches live in the shared repository and would outlive the
-   worktree otherwise. Then clean up claude-tmux sessions while the container
+   worktree otherwise. The runs' records go in step 10, so for a local
+   environment the runs this could not finish are added to the ledger entry, with
+   a `graph-runs` step. Then clean up claude-tmux sessions while the container
    and worktree still exist.
 8. Containers: drain a running container's processes, then run the
    `container`, `volumes` and `network` steps.
@@ -133,7 +136,8 @@ Inside the local-server queue:
    and wait for already-admitted reads and physical scans of that worktree
    (including ad hoc committed-only and alternate-ref reads). Reader ownership
    survives cache invalidation. Only then run the `worktree` step and, if
-   it succeeded, the `branch` step. The tombstone keeps a later diff tracking
+   it succeeded, the `graph-runs` step when it is owed and the `branch` step.
+   The tombstone keeps a later diff tracking
    reconciliation from tracking the environment again, so nothing watches a
    tree while it is removed. The `worktree` step first stops the worktree's
    git fsmonitor daemon, if any
@@ -239,7 +243,9 @@ the row's menu, see the failure across a reload and finish with **Retry**.
 
 The claude-tmux step (step 7, and the same teardown a local move runs before
 it relocates the worktree) reports itself incomplete when the environment
-list cannot be loaded, when restoring the workspace hooks fails, or when
+list cannot be loaded, when restoring the workspace hooks fails (also because
+a volume mounted at the Claude settings or above them brought
+[settings of its own](#volumes-mounted-in-a-worktree)), or when
 `killEnvironmentTmuxSessions` cannot prove a session gone; a move then
 refuses with `claude-tmux cleanup incomplete`, and each branch logs a `tmux
 cleanup.*` warning naming it. When tmux cannot reach its socket, a server may
@@ -456,8 +462,12 @@ mutation. An entry records:
 | `branch`, `prMerged`, `createdFromCommit`, `baseBranches` | What the branch policy needs |
 | `containerId`, `retainedContainers`, `volumes` | Docker resources, including recovery copies and retained storage |
 | `stateDirectories` | Absolute paths from `environmentStateDirectories` |
-| `pending` | Steps still owed, from `ENVIRONMENT_CLEANUP_STEPS`: `container`, `volumes`, `network`, `worktree`, `branch`, `state-dirs` |
+| `graphRuns` | Graph runs whose branches and Git exclusions deletion could not remove, at most 1,000; absent when there are none |
+| `pending` | Steps still owed, from `ENVIRONMENT_CLEANUP_STEPS`: `container`, `volumes`, `network`, `worktree`, `graph-runs`, `branch`, `state-dirs` |
 | `attempts`, `lastAttemptAt`, `lastError` | Retry state; `lastError` is redacted to an errno code, exit status or fixed refusal text, never a path, command output or credential |
+| `failures` | For each pending step that failed, the same redacted text and a reason from the [failure vocabulary](logging.md); absent until a step fails |
+| `environmentName`, `projectId` | So the user can be told which deletion did not finish; absent in older entries, which use the branch or folder name and match the project by `projectPath` |
+| `remaining` | What the worktree and state directories still occupy, measured when the attempts ran out; `partial` when some of it could not be read. Dropped when the entry is re-armed |
 | `attemptedVersions` | Backend versions ordered by most recent attempt, newest last, at most 16; least-recently seen versions are evicted; absent in older entries |
 
 - `buildEnvironmentCleanupEntry` schedules only what applies: `container`
@@ -465,8 +475,9 @@ mutation. An entry records:
   names any, `network` for containerized environments, `worktree` when a path
   exists, `branch` only for a local environment with a worktree, and always
   `state-dirs`. The project home never schedules its directory or branch.
+  Deletion adds `graph-runs` itself, when it finds that it is needed.
 - Recording over an existing entry (a retried deletion) keeps what the earlier
-  attempt still owed and unions the pending steps.
+  attempt still owed and unions the pending steps and the graph runs.
 - Each step that succeeds removes itself from `pending`; the entry is dropped
   when nothing is pending. A failed step records `lastError` and stays
   pending. Step runners never throw, so the environment record is still
@@ -484,11 +495,158 @@ Every step is idempotent and confined:
 - **Worktree.** Refused unless the path resolves, before and after following
   symlinks, inside the recorded `worktreeRoot` (or the backend's worktree
   root for entries that predate it). Skipped if another live environment now
-  uses the same path. `git worktree remove --force`, then
+  uses the same path, and refused with `EBUSY` ("Still in use") while something
+  is mounted inside
+  ([below](#volumes-mounted-in-a-worktree)). `git worktree remove --force`, then
   `removeConfinedDirectory` for anything git did not remove, then
-  `git worktree prune`. Fails if the directory still exists.
+  `git worktree prune`. Fails if the directory still exists. A failed
+  `git worktree remove` is not the step's failure (it stops at a folder it may
+  not change, having already unregistered the worktree); it is logged at debug
+  level with its reason.
+- **Graph runs.** For each run in `graphRuns`, removes its branch worktree
+  registrations, its `orkestrator-graph/<run>/…` branches and its blocks in
+  `info/exclude` from the project's repository (`removeGraphRunBranches`). It
+  needs neither the environment's worktree nor the run's record. Refused when the
+  project checkout is unavailable.
 - **State directories.** Refused unless inside the data directory; removed
   with `removeConfinedDirectory`, so a symlink cannot redirect the removal.
+
+### Volumes mounted in a worktree
+
+`git worktree remove --force` does not look for mounts. It goes into a mounted
+volume, deletes everything on it and fails only on the mount point. So the
+worktree step asks `holdsMount` (`path-safety.ts`) right before it would run git,
+and while something is mounted at the worktree or anywhere below it, removes
+nothing at all. Git runs only after that check: a worktree that was missing then
+and came back is left to the confined removal, which asks once more. The
+reconciler tries again later, and the worktree goes once the volume is detached.
+
+- **Linux** reads `/proc/self/mountinfo`, which names every mount, bind mounts of
+  the same device included. A Btrfs subvolume has a device of its own but is not a
+  mount, so it does not count.
+- **macOS** reads the system's list with `getfsstat` (`macos-mounts.ts`), without
+  waiting for a volume that does not answer.
+- A list that cannot be read counts as a mount, and so does a macOS list without
+  `/`, which was not read correctly.
+
+A volume mounted while git is already running is not noticed. The confined removal
+that follows has its own checks, described below.
+
+The branch worktrees of a graph run lie inside the environment's worktree and are
+removed with git before it, so for a local environment `branch-worktrees.ts` makes
+the same check before each of them. It also asks `crossesMount` whether something
+is mounted between the environment's worktree and theirs, such as a volume at
+`.orkestrator/graph-branches`: such a checkout is on the volume, and git would
+delete it without failing at all. While a volume is mounted in or above a run's
+folder nothing of that run is removed, not even its branches. The `graph-runs` step
+removes those once the worktree is gone.
+
+Restoring the user's Claude settings (the claude-tmux step) would write to a
+volume mounted at `.claude` or above it. When one is there, `restoreWorkspaceHooks`
+restores the settings only if they are exactly what installing the hooks made of
+the backup, so the volume was there from the start. Otherwise it leaves the
+settings and the backup as they are and the step reports itself incomplete. The
+same holds when a session stops and when a local environment moves.
+
+### Folders with blocked permissions
+
+Agents leave folders their owner may not open, search or change (modes such as
+`0555`, `0500`, `0600` and `0000`), and a plain recursive removal stops at the
+first one. `removeConfinedDirectory` (`path-safety.ts`) handles them:
+
+1. It removes the tree as usual. An ordinary tree is never walked for
+   permissions.
+2. Only on `EACCES` or `EPERM` (and `ENAMETOOLONG`, below) it goes through the
+   tree from the top down, gives the owner read, write and search permission on
+   each folder that lacks one of them, and removes once more. Top down, because a
+   folder must be opened before what is inside it can be seen.
+
+The first removal on Linux is Bun's recursive one, which names its cause.
+Everything else, the second removal on Linux and both on macOS, is the helper's
+own walk, which removes one entry at a time and stops at the first one the system
+refuses, with the system's own error. On macOS the recursive removal often
+answers `ENOTEMPTY` for an entry it was denied, and would empty a mounted
+filesystem. So a mode, an access list or an immutable flag that still blocks the
+removal is reported as `EACCES` or `EPERM`, and `ENOTEMPTY` ("The folder was not
+empty") only when a folder that had been emptied was no longer empty. Access lists
+and flags are never cleared.
+
+A process that is still writing causes that last case. The walk then enters the
+folder again, with every check of a first visit, and tries once more. It ends with
+`ENOTEMPTY` after 500 returns in one removal (`REMOVE_RELISTS`, over all folders
+together), once one folder has taken 5 seconds since it was first not empty
+(`REMOVE_RELIST_MS`), or at the first folder that is not empty 15 seconds after the
+first one was (`REMOVE_RELIST_TOTAL_MS`), so a writer that moves from folder to
+folder does not get 5 seconds in each. Measured on macOS with 300 files already in the folder, one
+process that added files without pausing needed up to 256 returns and half a
+second, and one that added a file every 2 ms needed one. Three processes that added
+files faster than they could be removed ended it after about 8 seconds. Bun's
+recursive removal, the first one on Linux, is not repeated.
+
+A path longer than the system accepts does not stop the walk. It holds each folder
+as its working directory and uses the system's own `chdir`: `process.chdir` fails
+with `ERANGE` past the limit, since Bun reads the path back, and is only the
+fallback. A tree is still refused, as "The path is too long", when that fallback
+is all there is, or when it is nested so deep that `../` for every level passes
+the limit itself (about 1,365 levels on Linux, 341 on macOS).
+
+Only real directories inside the confined root change. The mode is changed on
+the directory that was checked, not on whatever has its name by then, so a
+folder, link or hard link swapped in meanwhile is refused and left as it is:
+
+- **Linux** opens the folder (`O_PATH`, which needs no permission on it),
+  compares it with what was read, and changes it through that handle.
+- **macOS** does the same with an ordinary open where the owner may read the
+  folder. It cannot open one the owner may not read, so it names that one by
+  device and inode (`/.vol/<device>/<inode>`). The system turns that into a path
+  itself, so a swap within that one call is not ruled out; one before it is.
+  On a volume without such names the folder is refused.
+
+Links are removed, never followed, and a file's mode is never changed: it is not
+needed to delete the file, and a hard link would carry the change outside. The
+target's device, inode and creation time are compared with those from before the
+first removal, once before anything in it is changed and again before the second
+removal. A folder above the target is not changed either.
+
+The walk checks what it is about to act on, and stops with `PATH_REPLACED`:
+
+- Each folder is compared with the one that was listed, by device, inode and
+  creation time, before it is entered, once inside, and again before it is
+  removed.
+- Before each listing and each change, the folder it is in must still lead up to
+  the target, and the target to the folder that holds it. One moved elsewhere
+  meanwhile keeps its contents.
+- The removal after a restore enters only folders the restore saw. A folder a
+  running process creates meanwhile therefore also stops it, until the next
+  attempt, also when it is found on going back into a folder. New files do not.
+
+No system call removes a name on condition of what it is, so a swap between a
+check and the very next call is not ruled out. Removing a folder then still takes
+only an empty one.
+
+What is mounted inside the tree is not the tree's to delete, and a recursive
+removal would empty it before failing on the mount point. On Linux the helper
+looks for mounts at or below the target before each pass (the first removal, the
+restore and the second removal), bind mounts of the same device included, and
+refuses with `EBUSY`. The walk refuses a folder on another device on every
+platform, and on Linux also one on another mount, before it changes or removes
+anything there. A target that is on a mounted filesystem itself, because something
+is mounted at a folder between the confined root and it, is refused with `EBUSY` as
+well; one that does not exist there is not.
+
+What still fails is reported, not forced: a folder that belongs to another user,
+or an immutable one, answers `EPERM`. The helper runs in its own process and
+says why through its exit status alone, as an errno code from a fixed list, so
+no path or content can leave it. `command-failure-reason.ts` turns the code into
+a reason:
+`permission-denied`, `path-in-use`, `read-only-filesystem`,
+`directory-not-empty`, `path-replaced`, `not-a-directory`, `path-too-long`,
+`operation-invalid`, `too-many-open-files`, `out-of-memory`, `io-error` or
+`disk-full`.
+
+Every caller of `removeConfinedDirectory` gets this, not only the ledger's
+steps: moving an environment, the orphaned state and stray workspace sweeps, Git
+mirrors, workflow run folders and the terminal's staged files.
 
 ## Branch policy
 
@@ -517,14 +675,15 @@ is gone (while it exists, interrupted-deletion recovery owns the delete). Each
 entry runs through the environment lifecycle queue, so it cannot race
 environment creation or shutdown draining.
 
-- Steps run in `ENVIRONMENT_CLEANUP_STEPS` order. `branch` waits until
-  `worktree` has succeeded, since a surviving worktree may still have it
-  checked out.
+- Steps run in `ENVIRONMENT_CLEANUP_STEPS` order. `graph-runs` and `branch` wait
+  until `worktree` has succeeded, since a surviving worktree may still have their
+  branches checked out.
 - Retries back off by attempt count (`environmentCleanupRetryDelayMs`): 1
   minute, doubling, capped at 6 hours.
-- After `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8) passes the entry is kept for
-  inspection, no longer retried, and logged once per process with its pending
-  steps and redacted error.
+- After `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8) passes, about four hours, the
+  entry is kept, no longer retried, and logged once per process with its pending
+  steps and redacted error. The user is told, too
+  ([below](#telling-the-user)).
 - An exhausted entry gets one more cycle of attempts from a backend version
   that has never attempted it (`rearmForVersion` resets `attempts` and
   records the version at once, so a version re-arms an entry at most once,
@@ -541,6 +700,28 @@ environment creation or shutdown draining.
 - `scheduleEnvironmentCleanupReconcile` runs one pass at a time per data
   directory and re-arms an unreferenced timer for the earliest deferred retry.
   It runs at startup and after each successful deletion.
+
+### Telling the user
+
+When the last attempt fails, the reconciler measures what is left with `du` and
+announces an `unfinished-deletion` change. It measures only folders the cleanup
+steps may remove: if one lies outside its root, is reached through a link or has
+something mounted in it, the size is unknown. `list_unfinished_deletions`
+(`environments/unfinished-deletions.ts`) then answers each exhausted entry with
+the environment's and project's names, a reason in fixed words, the space left
+when known, and the time of the last attempt. The reason names each cause once
+("Docker is unavailable; Permission denied") and leaves out a step that only
+waits for another pending one: volumes and network for the container, the graph
+runs and the branch for the worktree. It leaves out an entry whose environment record still exists,
+which shows its own failed deletion, one whose last attempt is still running, and
+one the running version is about to try again.
+
+Every window lists them in the alerts pane under Failures, where a failed
+deletion is shown while its record exists
+(`UnfinishedDeletionAlertObserver.tsx`), and `list_waiting_on_user` lists them
+for a coordinator. A row leaves when the cleanup finishes or is re-armed. One
+that fails again after an update is a new alert, even if the earlier one was
+dismissed.
 
 ## Sweeps without a ledger
 

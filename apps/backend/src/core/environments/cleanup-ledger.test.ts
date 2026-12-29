@@ -84,6 +84,34 @@ describe("environment cleanup ledger", () => {
     });
   });
 
+  test("keeps why each pending step failed, and what an exhausted entry still occupies", async () => {
+    const { ledger } = await ledgerInTempDir();
+    await ledger.record(entry({ environmentName: "Env one", projectId: "p1" }));
+    await ledger.fail("e1", "worktree", "EACCES", "permission-denied");
+    await ledger.fail("e1", "branch", "worktree cleanup has not finished");
+    for (let pass = 0; pass < MAX_ENVIRONMENT_CLEANUP_ATTEMPTS; pass += 1) {
+      await ledger.noteAttempt("e1", new Date("2026-09-26T02:00:00.000Z"), "1.0.0");
+    }
+    await ledger.noteRemaining("e1", { bytes: 4096, partial: true });
+    expect(await ledger.get("e1")).toMatchObject({
+      environmentName: "Env one",
+      projectId: "p1",
+      failures: {
+        worktree: { summary: "EACCES", reason: "permission-denied" },
+        branch: { summary: "worktree cleanup has not finished", reason: "unclassified" },
+      },
+      remaining: { bytes: 4096, partial: true },
+    });
+
+    // Another cycle starts: what was measured then says nothing about it.
+    await ledger.rearmForVersion("e1", "1.1.0");
+    expect(await ledger.get("e1")).not.toHaveProperty("remaining");
+    await ledger.complete("e1", "worktree");
+    expect((await ledger.get("e1"))?.failures).toEqual({
+      branch: { summary: "worktree cleanup has not finished", reason: "unclassified" },
+    });
+  });
+
   test("a retried deletion keeps what the earlier attempt still owed", async () => {
     const { ledger } = await ledgerInTempDir();
     await ledger.record(entry({ containerId: "old-container", pending: ["container"] }));
@@ -94,6 +122,18 @@ describe("environment cleanup ledger", () => {
       pending: ["state-dirs", "container"],
       attempts: 1,
       recordedAt: "2026-09-26T00:00:00.000Z",
+    });
+  });
+
+  test("a retried deletion keeps every graph run an earlier attempt still owed", async () => {
+    const { ledger } = await ledgerInTempDir();
+    await ledger.record(entry({ graphRuns: ["run-1"], pending: ["graph-runs"] }));
+    await ledger.record(entry({ graphRuns: ["run-2", "run-1"], pending: ["graph-runs"] }));
+    expect((await ledger.get("e1"))?.graphRuns).toEqual(["run-2", "run-1"]);
+    await ledger.record(entry({ pending: ["worktree"] }));
+    expect(await ledger.get("e1")).toMatchObject({
+      graphRuns: ["run-2", "run-1"],
+      pending: ["worktree", "graph-runs"],
     });
   });
 
@@ -132,6 +172,24 @@ describe("environment cleanup ledger", () => {
     expect(parsed).toEqual([
       entry({ attempts: 0, pending: ["worktree"], worktreeRoot: null, attemptedVersions: [] }),
     ]);
+    const [reported] = parseEnvironmentCleanupLedger({
+      version: 1,
+      entries: {
+        e1: {
+          ...entry(),
+          failures: {
+            worktree: { summary: "EACCES", reason: "no-longer-a-reason" },
+            branch: { reason: "permission-denied" },
+            "format-disk": { summary: "x", reason: "unclassified" },
+          },
+          remaining: { bytes: -1 },
+        },
+      },
+    });
+    expect(reported?.failures).toEqual({
+      worktree: { summary: "EACCES", reason: "unclassified" },
+    });
+    expect(reported).not.toHaveProperty("remaining");
     const versions = parseEnvironmentCleanupLedger({
       version: 1,
       entries: { e1: { ...entry(), attemptedVersions: ["1.0.0", 7, "", "1.0.0", "1.1.0"] } },

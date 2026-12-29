@@ -1274,7 +1274,7 @@ button):
     over every machine. It leaves out accounts, the tab the message was sent
     from, machines that are not connected and alerts that lead to no tab
     (setup approval, an environment's own failure, work no tab owns, what an
-    automation reported). An
+    automation reported, a deletion that did not finish). An
     agent's wait whose tab the owner has not named yet is kept: it opens the
     environment, then the tab. If the first choice was settled or its machine
     dropped while the message was sending, the next one chosen opens instead.
@@ -1291,6 +1291,10 @@ button):
     questions too, setup approval included. A failure or an account counts
     until it is read or dismissed. Finished work counts only in its own filter.
     A dismissed row is listed and counted nowhere.
+  - An environment that was deleted but whose files could not all be removed is
+    a failure as well ([environment-deletion.md](environment-deletion.md#telling-the-user)).
+    Its record is gone, so it is read from the machine's cleanup records, opens
+    nothing (a click shows its full text) and is no environment for the app icon.
   - The title bar shows the Needs you count. The app icon shows how many
     environments, over every machine, have a question or a failure that
     counts, each once; accounts belong to a machine and are left out.
@@ -1329,10 +1333,20 @@ button):
   for you" when its unread reason is a question), and then names the request
   once its machine reports it: "Needs approval: Run bun install · 5 min",
   "Question: Which API should this use? · 2 min", with "· 3 waiting" when
-  several are pending. Unread work it is no longer blocked on reads "Failed ·
-  error unread", "Asked a question · unread", "Setup needs your approval" and
-  the like, from the record's `unreadReason` (relayed for another machine as
-  the summary's `unreadReason`). A plain unread finish (`agent_finished`,
+  several are pending. Unread work it is no longer blocked on reads "Agent
+  failed", "Asked a question", "Setup needs your approval" and the like, from
+  the record's `unreadReason` (relayed for another machine as the summary's
+  `unreadReason`). The words are one table, `lib/attention-words.ts`, which the
+  attention pane, the message on opening and the desktop notification read too.
+  A failure reads "Agent failed" when a tab failed, "Build failed" when the
+  record says a build did (`unreadEnvironmentFailureSource`, the summary's
+  `environmentFailureSource`), and "Failed" when its machine names neither, as
+  one on an older version does (`failureWords` in the protocol, shared with the
+  coordinator's list). `UnreadFailure.reason` makes it "Agent failed: usage
+  limit reached"; nothing stores a reason yet. The bell is announced with the
+  same words. A row whose machine is unreachable reads "Agent failed · last
+  known", without the failure colour, and opens the environment alone.
+  A plain unread finish (`agent_finished`,
   `terminal_finished`) has no line: the amber bell beside the name marks it,
   and activating the row or clicking its bell opens the newest matching unread
   tab still in the owning machine's restored layout, or the open Notes tab of
@@ -1363,6 +1377,24 @@ button):
   permission approvals each have a fixed label. Bodies, options, URLs and
   answers stay in the interaction card. A machine that predates
   `includePending` keeps the generic wording.
+- A click on a failed row, its line or its bell opens what failed
+  (`WorkspaceWorkTarget` `failure`, resolved by `lib/failure-navigation.ts` on
+  the environment's own node): the newest failed tab still open, scrolled to
+  its error; the build that failed then, with the project's builds read afresh
+  and cancelled ones left out, or for a failure nobody attributed the build or
+  review that failed within two minutes of it; else the environment as it was.
+  A failure in a review's own session, which has no tab key, comes from the
+  environment's record: the row's click includes it (`seenAt`), and a
+  notification finds it by its time. It is cleared once its fix or review tab
+  is on show in a foreground window. A failed tab that was closed is decided
+  from the saved layout: its failure is cleared, since no tab can show it, and
+  the message says so unless a newer failure opened. The message on
+  opening names the failed tab and is shown once per failure in a client
+  (`shownFailureStore`). "Mark as read" in the row's menu
+  (`lib/unread-clearing.ts`) clears what the row showed when it was chosen; a
+  later failure moves the activity token, so it stays unread. So does work past
+  the owner's bound of 32 unread sessions (`unreadSessionOverflow`): the only
+  write that clears it carries no token and would erase a later failure too.
 - A row of the bound machine selects in place. A row of another machine opens
   its machine's workspace; its actions menu adds Open workspace and Copy link to
   the actions every row has, and disables writes while the machine is not

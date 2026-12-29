@@ -24,6 +24,9 @@ import {
 import { StorageDatabase } from "../storage/database.js";
 import { reconcileEnvironmentCleanup } from "../environments/cleanup-reconciler.js";
 import { environmentStateDirectories } from "../environments/state-paths.js";
+import { syncGraphWorktreeExclude } from "../capabilities/index.js";
+import { GraphBranchWorktrees } from "../graph/branch-worktrees.js";
+import * as pathSafety from "../path-safety.js";
 import { setupTerminalSessionId } from "./terminal.js";
 import type { PtyProcess } from "../pty.js";
 import { runCommand } from "../shell.js";
@@ -1330,6 +1333,92 @@ else if (args[1] === "inspect") console.log(JSON.stringify({ app: "orkestrator-v
         await runCommand("git", ["init", worktreePath]);
         service.track(target);
         await service.readTree({ lookup: { worktreePath } });
+      },
+    );
+  });
+
+  // `cleanup-mounts.integration.test.ts` mounts real volumes; here only the check says so.
+  test("removes a graph run's branch once the volume mounted in its worktree is detached", async () => {
+    const runId = "run-mounted";
+    let projectPath = "";
+    let worktreePath = "";
+    const git = async (folder: string, ...args: string[]) =>
+      (await runCommand("git", ["-C", folder, ...args])).stdout.trim();
+    await withDeleteCommand(
+      async (storage) => {
+        projectPath = path.join(storage.getDataDir(), "project");
+        worktreePath = path.join(storage.getDataDir(), "workspaces", "feature");
+        await runCommand("git", ["init", "-q", "-b", "main", projectPath]);
+        await git(projectPath, "config", "user.name", "Test");
+        await git(projectPath, "config", "user.email", "test@example.invalid");
+        await fs.writeFile(path.join(projectPath, "readme"), "base");
+        await git(projectPath, "add", "readme");
+        await git(projectPath, "commit", "-q", "-m", "base");
+        await git(projectPath, "worktree", "add", "-q", "-b", "feature", worktreePath);
+        await storage.addProject({
+          id: "p1",
+          name: "Project",
+          gitUrl: "https://example.invalid/p1.git",
+          localPath: projectPath,
+          addedAt: new Date(0).toISOString(),
+          order: 0,
+        });
+        await storage.addEnvironment(environment({ branch: "feature", worktreePath }));
+      },
+      async (invokeDelete, storage, context) => {
+        const target = (await storage.getEnvironment("e1"))!;
+        const branch = await new GraphBranchWorktrees({
+          storage,
+          fence: context.runtime.environments.fence,
+        }).create(
+          target,
+          { id: runId },
+          { nodeId: "implement", iteration: 1, branchKey: "sample.1" },
+          await git(worktreePath, "rev-parse", "HEAD"),
+        );
+        const exclude = path.join(projectPath, ".git/info/exclude");
+        await syncGraphWorktreeExclude(path.join(projectPath, ".git"), branch.path, [
+          { relative: ".claude/skills/of-the-run", directory: true },
+        ]);
+        expect(await fs.readFile(exclude, "utf8")).toContain("of-the-run");
+        // An unreadable run may have made branches, so deletion looks for them.
+        spyOn(storage.graphRuns, "listGraphRunIds").mockResolvedValue([runId]);
+        spyOn(storage.graphRuns, "getGraphRun").mockResolvedValue(null);
+        const point = path.join(worktreePath, branch.path, "mounted");
+        let attached = true;
+        const mount = spyOn(pathSafety, "holdsMount").mockImplementation(
+          async (folder) => attached && `${point}/`.startsWith(`${folder}/`),
+        );
+        const ledger = environmentCleanupLedger(storage.getDataDir());
+        try {
+          await invokeDelete();
+          expect(await storage.getEnvironment("e1")).toBeNull();
+          expect(await ledger.get("e1")).toMatchObject({
+            pending: ["worktree", "graph-runs"],
+            graphRuns: [runId],
+          });
+          expect(await exists(path.join(worktreePath, branch.path, "readme"))).toBe(true);
+          expect(await git(projectPath, "branch", "--list", branch.branch)).not.toBe("");
+
+          // While it is attached the branch is still checked out, so it is not tried.
+          const hour = 60 * 60_000;
+          await reconcileEnvironmentCleanup(context, { now: () => new Date(Date.now() + hour) });
+          expect((await ledger.get("e1"))?.failures).toEqual({
+            worktree: { summary: "EBUSY", reason: "path-in-use" },
+          });
+
+          attached = false;
+          await reconcileEnvironmentCleanup(context, {
+            now: () => new Date(Date.now() + 3 * hour),
+          });
+        } finally {
+          mount.mockRestore();
+        }
+        expect(await ledger.get("e1")).toBeNull();
+        expect(await exists(worktreePath)).toBe(false);
+        expect(await git(projectPath, "branch", "--list", "orkestrator-graph/*")).toBe("");
+        expect(await git(projectPath, "worktree", "list", "--porcelain")).not.toContain(runId);
+        expect(await fs.readFile(exclude, "utf8")).not.toContain("of-the-run");
       },
     );
   });

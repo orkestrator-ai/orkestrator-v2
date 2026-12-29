@@ -137,6 +137,32 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
     }
   });
 
+  test("add the tests of a whole command group to a change of the contract", () => {
+    // They import the group's list from its domain's index, which a change to
+    // the modules behind it does not touch. The scan finds those in the domain's
+    // own folder; the others need the rule.
+    const domains = "packages/protocol/src/contract/domains";
+    const imports = /import\s*\{([^}]*)\}\s*from\s*"([^"]+)"/g;
+    const checkout = checkoutTree();
+    const outside = [...checkout.files].filter(
+      (file) =>
+        /\.test\.tsx?$/.test(file) &&
+        [...(checkout.read(file) ?? "").matchAll(imports)].some(([, names, from]) => {
+          if (!/\b[A-Z_]+_COMMANDS\b/.test(names!)) return false;
+          const target = from!.startsWith(".")
+            ? path.posix.join(path.posix.dirname(file), from!.replace(/\/index\.js$/, ""))
+            : from!.replace("@orkestrator/protocol/", "packages/protocol/src/");
+          return path.posix.dirname(target) === domains && target !== path.posix.dirname(file);
+        }),
+    );
+    expect(outside).toContain("apps/web/src/test/environments-results.test.ts");
+    expect(outside).toContain(`${domains}/git-pull-requests.test.ts`);
+    const added = config.tests
+      .filter(({ when }) => matchesAny(`${domains}/environments/commands.ts`, when))
+      .flatMap(({ files }) => files);
+    expect(outside.filter((file) => !added.includes(file))).toEqual([]);
+  });
+
   test("name only mise tasks and files that exist", () => {
     const tasks = readFileSync(path.join(root, "mise.toml"), "utf8");
     const commands = [

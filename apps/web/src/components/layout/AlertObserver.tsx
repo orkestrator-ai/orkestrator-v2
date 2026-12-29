@@ -12,6 +12,7 @@ import {
   environmentAttentionItems,
   type AttentionTab,
   type EnvironmentAttentionItems,
+  type UnreadFailure,
 } from "@orkestrator/protocol/attention-list";
 import {
   toNodeEnvironmentSummary,
@@ -25,6 +26,7 @@ import { usePortalState } from "@/components/federation/FederationProvider";
 import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import { loadProjectsFromBackend } from "@/hooks/useProjects";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { unreadFailureWords, unreadWords } from "@/lib/attention-words";
 import { nodeAgentSummarySource } from "@/lib/federation/node-environment-reads";
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -40,7 +42,12 @@ import {
 import { environmentStore, useEnvironmentStore } from "@/stores/environmentStore";
 import { projectStore, useProjectStore } from "@/stores/projectStore";
 import { useConfigStore } from "@/stores/configStore";
+import { inEnvironment } from "@/lib/attention-list";
 import { AutomationObserver, type OnAutomationRead } from "./AutomationAlertObserver";
+import {
+  UnfinishedDeletionObserver,
+  type OnUnfinishedDeletionRead,
+} from "./UnfinishedDeletionAlertObserver";
 
 interface Owner {
   nodeId: BackendId | null;
@@ -205,6 +212,7 @@ function sourceFor(
     interactionId?: string;
     request?: string;
     failureAt?: string;
+    failureSource?: UnreadFailure["source"];
     finishedAt?: string;
     cause?: AlertErrorCause;
     provisional?: true;
@@ -226,6 +234,7 @@ function sourceFor(
       interactionId: details.interactionId,
       failureAt: details.failureAt,
       ...(details.request ? { request: details.request } : {}),
+      ...(details.failureSource ? { failureSource: details.failureSource } : {}),
       ...(details.finishedAt ? { finishedAt: details.finishedAt } : {}),
       ...(details.cause ? { cause: details.cause } : {}),
       ...(details.provisional ? { provisional: true as const } : {}),
@@ -267,9 +276,10 @@ function summarySources(issue: ObservedIssue): AlertSource[] {
   // matched until the marker clears or another turn replaces it.
   for (const turn of failedTurns)
     result.push({
-      ...sourceFor(issue, "error", "Agent turn failed", {
+      ...sourceFor(issue, "error", unreadFailureWords(turn), {
         tabId: turn.tabId,
         failureAt: turn.at,
+        failureSource: turn.source,
         cause: "turn",
         since: since(turn),
       }),
@@ -285,7 +295,7 @@ function summarySources(issue: ObservedIssue): AlertSource[] {
     );
   for (const work of finished)
     result.push(
-      sourceFor(issue, "finished", "Agent finished", {
+      sourceFor(issue, "finished", unreadWords("agent_finished").title, {
         tabId: work.tabId,
         finishedAt: work.at,
         since: since(work),
@@ -390,8 +400,7 @@ function EnvironmentObserver({
       .reconcile(
         (row) =>
           row.nodeId === nodeId &&
-          row.target.kind !== "account" &&
-          row.target.kind !== "automation" &&
+          inEnvironment(row.target) &&
           (complete || known.has(row.target.environmentId)) &&
           (row.target.kind !== "question" ||
             !!row.target.request ||
@@ -409,6 +418,7 @@ function EnvironmentObserver({
 function useAttentionReads(
   accountReads: Readonly<Record<string, AccountRead>>,
   automationReads: Readonly<Record<string, AccountRead>>,
+  deletionReads: Readonly<Record<string, AccountRead>>,
   nodes: ReturnType<typeof useRemoteMachineViews>,
 ): void {
   const scope = useNodeScope();
@@ -436,15 +446,18 @@ function useAttentionReads(
       partial: [] as string[],
     };
     const accounts = { loading: !portalLoaded, failed: [] as string[] };
-    // A machine with automations turned off has none to read, and says nothing here.
-    const automations = {
-      loading: automationsWanted && !automationReads[""],
-      failed: Object.entries(automationReads).flatMap(([key, read]) =>
+    const failedOn = (held: Readonly<Record<string, AccountRead>>) =>
+      Object.entries(held).flatMap(([key, read]) =>
         read !== "failed"
           ? []
           : [key ? (nodes.find((node) => node.backendId === key)?.name ?? key) : "this machine"],
-      ),
+      );
+    // A machine with automations turned off has none to read, and says nothing here.
+    const automations = {
+      loading: automationsWanted && !automationReads[""],
+      failed: failedOn(automationReads),
     };
+    const deletions = { loading: !deletionReads[""], failed: failedOn(deletionReads) };
     const unavailable: UnavailableMachine[] = [];
     if (projectsFailed) environments.failed.push("this machine");
     else if (!projectsLoaded) environments.loading = true;
@@ -471,6 +484,7 @@ function useAttentionReads(
       if (starting && node.loadedAt === null) {
         environments.loading = true;
         accounts.loading = true;
+        deletions.loading = true;
       } else if (
         node.transport !== "connected" ||
         node.freshness === "stale" ||
@@ -482,13 +496,17 @@ function useAttentionReads(
           disabled: node.transport === "disabled",
         });
       if (node.truncated) environments.partial.push(node.name);
-      if (node.transport === "connected") account(node.backendId, node.name);
+      if (node.transport === "connected") {
+        account(node.backendId, node.name);
+        if (!deletionReads[node.backendId]) deletions.loading = true;
+      }
     }
-    return { environments, accounts, automations, unavailable };
+    return { environments, accounts, automations, deletions, unavailable };
   }, [
     accountReads,
     automationReads,
     automationsWanted,
+    deletionReads,
     configFailed,
     nodes,
     projects,
@@ -564,7 +582,12 @@ export function AlertObserver() {
     (nodeId, read) => setAutomationReads((held) => withRead(held, nodeId, read)),
     [],
   );
-  useAttentionReads(accountReads, automationReads, nodes);
+  const [deletionReads, setDeletionReads] = useState<Readonly<Record<string, AccountRead>>>({});
+  const onDeletionRead = useCallback<OnUnfinishedDeletionRead>(
+    (nodeId, read) => setDeletionReads((held) => withRead(held, nodeId, read)),
+    [],
+  );
+  useAttentionReads(accountReads, automationReads, deletionReads, nodes);
   const complete = loaded && projects.every((project) => authoritative.has(project.id));
   useEffect(() => subscribeAlertsAcrossWindows(), []);
   // A machine removed from the roster has no observer left to resolve its
@@ -593,6 +616,7 @@ export function AlertObserver() {
     <>
       <AccountObserver nodeId={null} onRead={onRead} />
       <AutomationObserver nodeId={null} onRead={onAutomationRead} />
+      <UnfinishedDeletionObserver nodeId={null} onRead={onDeletionRead} />
       <EnvironmentObserver nodeId={null} issues={local} complete={complete} />
       {nodes
         .filter((node) => node.transport === "connected")
@@ -602,6 +626,7 @@ export function AlertObserver() {
             node={node}
             onRead={onRead}
             onAutomationRead={onAutomationRead}
+            onDeletionRead={onDeletionRead}
           />
         ))}
     </>
@@ -612,10 +637,12 @@ function RemoteObserver({
   node,
   onRead,
   onAutomationRead,
+  onDeletionRead,
 }: {
   node: ReturnType<typeof useRemoteMachineViews>[number];
   onRead: OnAccountRead;
   onAutomationRead: OnAutomationRead;
+  onDeletionRead: OnUnfinishedDeletionRead;
 }) {
   const issues = useMemo(
     () =>
@@ -633,6 +660,11 @@ function RemoteObserver({
     <>
       <AccountObserver nodeId={node.backendId} machine={node.name} onRead={onRead} />
       <AutomationObserver nodeId={node.backendId} machine={node.name} onRead={onAutomationRead} />
+      <UnfinishedDeletionObserver
+        nodeId={node.backendId}
+        machine={node.name}
+        onRead={onDeletionRead}
+      />
       {node.freshness === "current" && (
         <EnvironmentObserver nodeId={node.backendId} issues={issues} complete={!node.truncated} />
       )}

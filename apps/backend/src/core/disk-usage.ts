@@ -1,5 +1,5 @@
 import { canonicalWorktreePath } from "@orkestrator/protocol/node/worktree-paths";
-import { readFile, readdir } from "node:fs/promises";
+import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 
 import type {
@@ -38,16 +38,23 @@ export type DiskUsageProbes = {
   profilesDirectory: () => string | null;
 };
 
-export async function runDu(
+type DuLimits = { command?: string; timeoutMs?: number; maxOutputBytes?: number };
+
+export async function runDu(args: string[], limits: DuLimits = {}): Promise<string> {
+  return (await duOutput(args, limits)).stdout;
+}
+
+/** `partial` when `du` could not read all of it. */
+async function duOutput(
   args: string[],
-  limits: { command?: string; timeoutMs?: number; maxOutputBytes?: number } = {},
-): Promise<string> {
+  limits: DuLimits = {},
+): Promise<{ stdout: string; partial: boolean }> {
   try {
     const { stdout } = await runCommand(limits.command ?? "du", args, {
       timeoutMs: limits.timeoutMs ?? DU_TIMEOUT_MS,
       maxOutputBytes: limits.maxOutputBytes ?? DU_MAX_OUTPUT_BYTES,
     });
-    return stdout;
+    return { stdout, partial: false };
   } catch (error) {
     // `du` exits 1 when it cannot read part of a tree and still reports what it
     // could; a timeout, kill or overflow leaves totals that are too small.
@@ -58,7 +65,7 @@ export async function runDu(
       !error.signal &&
       !error.outputLimitExceeded
     ) {
-      return error.stdout;
+      return { stdout: error.stdout, partial: true };
     }
     throw error;
   }
@@ -105,6 +112,36 @@ export function parseDuOutput(stdout: string): Map<string, number> {
     if (match) sizes.set(path.resolve(match[2]!), Number(match[1]) * 1024);
   }
   return sizes;
+}
+
+/**
+ * What the given files and folders occupy together, or null when that cannot
+ * be said. `partial` means some of it could not be read, so it is a minimum.
+ */
+export async function measureOccupiedSpace(
+  paths: string[],
+): Promise<{ bytes: number; partial: boolean } | null> {
+  const present: string[] = [];
+  let unreadable = false;
+  for (const target of paths) {
+    try {
+      await lstat(target);
+      present.push(target);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      // Only a path known to be gone holds nothing; any other is still counted on.
+      if (code !== "ENOENT" && code !== "ENOTDIR") unreadable = true;
+    }
+  }
+  if (present.length === 0) return null;
+  try {
+    const { stdout, partial } = await limited(() => duOutput(["-s", "-k", "-x", ...present]));
+    const sizes = [...parseDuOutput(stdout).values()];
+    if (sizes.length === 0) return null;
+    return { bytes: sizes.reduce((sum, size) => sum + size, 0), partial: partial || unreadable };
+  } catch {
+    return null;
+  }
 }
 
 /**

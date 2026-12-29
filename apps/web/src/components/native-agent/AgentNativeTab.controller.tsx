@@ -128,6 +128,7 @@ import { isDirectoryMention } from "@/lib/chat/environment-mentions";
 import { useComposerMountFocus } from "@/hooks/useComposerMountFocus";
 import { useFocusComposerShortcut } from "@/hooks/useFocusComposerShortcut";
 import { useRequestedComposerFocus } from "@/hooks/useRequestedComposerFocus";
+import { useRequestedErrorView } from "@/hooks/useRequestedErrorView";
 import {
   composerHoldsWork,
   uploadComposerFile,
@@ -3784,6 +3785,12 @@ export function SharedNativeAgentController({
     isActive: ownsGlobalShortcuts ?? isActive,
     focus: () => inputRef.current?.focus(),
     questionsTakeFocus: true,
+  });
+  useRequestedErrorView({
+    environmentId: data.environmentId,
+    tabId,
+    ready: isActive && sourceMessages.length > 0,
+    showLatest: scrollToBottom,
   });
   useFocusComposerShortcut({
     isActive: ownsGlobalShortcuts ?? isActive,

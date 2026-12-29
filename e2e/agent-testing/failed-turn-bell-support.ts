@@ -10,7 +10,7 @@ export type BellPlatform = (typeof BELL_PLATFORMS)[number];
 
 /**
  * - `refused`: a turn the loopback model refuses (401) rings `agent_failed`,
- *   and opening the environment shows "Agent stopped with an error".
+ *   and opening the environment shows "Agent failed".
  * - `stop`: a held turn stopped by the user never rings `agent_failed`; it
  *   rings `agent_finished`, as `native-agent/failed-turn-attention.test.ts`
  *   pins for every bridge (only a goal's own Stop rings nothing).
@@ -172,17 +172,29 @@ export function expectedUnread(kind: BellCase): "agent_failed" | "agent_finished
 
 /** The toast title `environmentUnreadToast.tsx` shows for each expected reason. */
 export const TOAST_TITLES = {
-  agent_failed: "Agent stopped with an error",
+  agent_failed: "Agent failed",
   agent_finished: "Agent finished",
 } as const;
 
 /** One transcript item of the open tab: its failure card's reason, if it is one, and its text. */
 export type TabRow = { failure: string | null; text: string };
 
-/** The rows below the newest one showing `prompt`, or undefined while the tab does not show it. */
-export function rowsAfterPrompt(rows: readonly TabRow[], prompt: string): TabRow[] | undefined {
+/**
+ * The rows below the newest one showing `prompt`, or undefined while the tab does
+ * not show it. `nextPrompt` ends them where a later case's turn begins.
+ */
+export function rowsAfterPrompt(
+  rows: readonly TabRow[],
+  prompt: string,
+  nextPrompt?: string,
+): TabRow[] | undefined {
   const start = rows.findLastIndex((row) => row.failure === null && row.text.includes(prompt));
-  return start < 0 ? undefined : rows.slice(start + 1);
+  if (start < 0) return undefined;
+  const after = rows.slice(start + 1);
+  const end = nextPrompt
+    ? after.findIndex((row) => row.failure === null && row.text.includes(nextPrompt))
+    : -1;
+  return end < 0 ? after : after.slice(0, end);
 }
 
 /**
@@ -200,26 +212,51 @@ export const LOST_TURN_REASON = /before this turn finished/;
 export const STOPPED_TURN_TEXT = /(?:stopped|interrupted) by user/i;
 
 /**
+ * OpenCode says a stop in two rows, "Interrupted by user" and "Query stopped by
+ * user." (to-do 8407). Let through only here; remove this with the fix.
+ */
+export const DOUBLE_STOP_PLATFORM: BellPlatform = "opencode";
+
+/**
+ * The platform whose refused-login model always ends in a sign-in failure, so
+ * its refused turn must show that card. A replaced container bridge that lost
+ * the refusal shows a generic "Turn failed" instead, which is still an error.
+ */
+export const SIGN_IN_REFUSAL_PLATFORM: BellPlatform = "claude";
+
+/**
  * What the opened tab gets wrong about how the turn ended, or undefined when
  * it says the right thing. A bell that names this tab is no use when the tab
  * says nothing (ork-1203): a lost turn must show "Turn failed" with its
- * reason and never blame the user, a stopped one must say so and show no error.
+ * reason and never blame the user, a stopped one must say so once and show no
+ * error, and Claude's refused one must ask for the sign-in.
  * `kind` is how the turn ended (`tabCase`), not always the case that ran.
  */
 export function wrongTabOutcome(
   kind: BellCase,
   rows: readonly TabRow[] | undefined,
+  platform?: BellPlatform,
 ): string | undefined {
   if (!rows) return "the tab does not show the prompt";
   const failures = rows.filter((row) => row.failure !== null);
-  const stopped = rows.some((row) => row.failure === null && STOPPED_TURN_TEXT.test(row.text));
+  // Counted in the text, not by row: one row can say it twice.
+  const stops = rows
+    .filter((row) => row.failure === null)
+    .reduce((count, row) => count + row.text.split(STOPPED_TURN_TEXT).length - 1, 0);
+  const stopped = stops > 0;
   if (kind === "stop") {
     if (failures.length) return "a turn the user stopped shows an error";
+    if (stops > 1 && platform !== DOUBLE_STOP_PLATFORM)
+      return "a turn the user stopped says so more than once";
     return stopped ? undefined : "a turn the user stopped does not say so";
   }
   if (!failures.length) return "a failed turn shows no error";
   if (stopped) return "a failed turn says the user stopped it";
-  if (kind === "refused") return undefined;
+  if (kind === "refused") {
+    if (platform !== SIGN_IN_REFUSAL_PLATFORM) return undefined;
+    const other = failures.find((row) => row.failure !== "authentication");
+    return other && `a refused sign-in reads as ${other.failure}`;
+  }
   const lost = failures.at(-1)!;
   if (lost.failure !== "turn-failed") return `a lost turn reads as ${lost.failure}`;
   return LOST_TURN_REASON.test(lost.text) ? undefined : "a lost turn gives no reason";

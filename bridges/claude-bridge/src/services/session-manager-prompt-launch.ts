@@ -204,6 +204,7 @@ function releaseOrphanedForeground(runtime: ClaudeRuntime, error: unknown): void
   session.error = error instanceof Error ? error.message : String(error);
   session.errorCode = undefined;
   session.failedTurn = undefined;
+  session.failedAt = new Date().toISOString();
   session.failureReason = undefined;
   eventEmitter.emit({ type: "session.error", sessionId, data: { error: session.error } });
 }

@@ -62,7 +62,7 @@ import type { EnvironmentCommandRunner } from "../commands/index.js";
 import type { EnvironmentMutationFence } from "../environments/index.js";
 import { graphCommandErrorLine } from "./system-environment.js";
 import type { Environment } from "../models.js";
-import { removeConfinedDirectory } from "../path-safety.js";
+import { crossesMount, holdsMount, removeConfinedDirectory } from "../path-safety.js";
 
 /** The environment root a container's Git runs in. */
 const CONTAINER_ROOT = "/workspace";
@@ -252,6 +252,23 @@ export class GraphBranchWorktrees {
     return exists ? gitCommonDir(defaultGitRunner, root) : null;
   }
 
+  /**
+   * Whether something is mounted in a folder, at it, or between the environment root
+   * and it: in each case removing the folder would delete files of a volume. Only a
+   * local environment's folders can be looked up from here. True when unsure; a
+   * folder that does not exist has nothing to lose.
+   */
+  private async touchesLocalMount(environment: Environment, relative: string): Promise<boolean> {
+    const root = environment.environmentType === "local" ? environment.worktreePath : null;
+    if (!root) return false;
+    try {
+      const folder = await fs.realpath(path.join(root, relative));
+      return (await crossesMount(root, relative)) || (await holdsMount(folder));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
+  }
+
   /** Removes one worktree directory: Git's registration, or a confined leftover. */
   private async removeOne(
     environment: Environment,
@@ -259,6 +276,13 @@ export class GraphBranchWorktrees {
     relative: string,
     listed: readonly GraphListedBranchWorktree[],
   ): Promise<void> {
+    // Git would delete what is on a volume before it fails on the mount point, and
+    // would not fail at all on a checkout that is on the volume itself.
+    if (await this.touchesLocalMount(environment, relative)) {
+      throw new GraphBranchWorktreeError(
+        "Could not remove the branch worktree: it is on or holds a mounted volume",
+      );
+    }
     if (listed.some((entry) => entry.path === relative)) {
       try {
         await this.git(runner, ["worktree", "remove", "--force", "--force", relative]);
@@ -324,9 +348,11 @@ export class GraphBranchWorktrees {
 
   /**
    * Everything a run left: its worktrees, its directory and its branches.
-   * Idempotent; returns how many steps failed.
+   * Idempotent; returns how many steps failed. While a volume is mounted in or
+   * above its directory nothing of the run is removed.
    */
   async removeRun(environment: Environment, runId: string): Promise<number> {
+    if (await this.touchesLocalMount(environment, graphRunBranchWorktreeDirectory(runId))) return 1;
     const runner = this.runner(environment);
     let failed = 0;
     try {
@@ -521,32 +547,69 @@ export async function removeEnvironmentGraphBranchWorktrees(
       };
     };
   },
-): Promise<{ removed: number; failed: number }> {
+): Promise<{ removed: number; failed: number; failedRuns: string[] }> {
+  const runIds: string[] = [];
   try {
-    const runIds: string[] = [];
     for (const runId of await dependencies.storage.graphRuns.listGraphRunIds(environment.id)) {
       // Only runs with isolated nodes ever made branches (an unreadable one may have).
       const run = await dependencies.storage.graphRuns.getGraphRun(runId).catch(() => null);
       if (!run || (!run.mock && run.plan.nodes.some(graphNodeIsolated))) runIds.push(runId);
     }
-    if (runIds.length === 0) return { removed: 0, failed: 0 };
-    if (environment.environmentType !== "local" && environment.status !== "running") {
-      return { removed: 0, failed: 0 };
+    if (
+      runIds.length === 0 ||
+      (environment.environmentType !== "local" && environment.status !== "running")
+    ) {
+      return { removed: 0, failed: 0, failedRuns: [] };
     }
     const worktrees = new GraphBranchWorktrees({
       storage: { getEnvironment: async () => environment },
       fence: dependencies.fence,
       ...(dependencies.createRunner ? { createRunner: dependencies.createRunner } : {}),
     });
-    let removed = 0;
-    let failed = 0;
-    for (const runId of runIds) {
-      const failures = await worktrees.removeRun(environment, runId).catch(() => 1);
-      if (failures === 0) removed++;
-      else failed++;
-    }
-    return { removed, failed };
+    const failedRuns = await failedRunRemovals(worktrees, environment, runIds);
+    return {
+      removed: runIds.length - failedRuns.length,
+      failed: failedRuns.length,
+      failedRuns,
+    };
   } catch {
-    return { removed: 0, failed: 1 };
+    return { removed: 0, failed: 1, failedRuns: runIds };
   }
+}
+
+/** Removes what each run left, and answers the runs that still have some of it. */
+async function failedRunRemovals(
+  worktrees: GraphBranchWorktrees,
+  environment: Environment,
+  runIds: readonly string[],
+): Promise<string[]> {
+  const failed: string[] = [];
+  for (const runId of runIds) {
+    if ((await worktrees.removeRun(environment, runId).catch(() => 1)) > 0) failed.push(runId);
+  }
+  return failed;
+}
+
+/**
+ * Removes what graph runs left in the repository of `checkout` once their
+ * environment and records are gone (a deletion's retry), and answers the runs that
+ * still have some of it. The directories are looked for in `checkout` too: a
+ * project home's runs had theirs there.
+ */
+export function removeGraphRunBranches(
+  checkout: string,
+  runIds: readonly string[],
+  git: (args: string[], timeoutMs: number) => Promise<string>,
+): Promise<string[]> {
+  // Only what says where Git runs: no environment is left to describe.
+  const environment = { environmentType: "local", worktreePath: checkout } as Environment;
+  const worktrees = new GraphBranchWorktrees({
+    storage: { getEnvironment: async () => environment },
+    fence: { beginMutation: () => () => undefined },
+    createRunner: () => async (command, args, timeoutMs) => {
+      if (command !== "git") throw new GraphBranchWorktreeError("Only Git runs here");
+      return git(args, timeoutMs ?? GIT_TIMEOUT_MS);
+    },
+  });
+  return failedRunRemovals(worktrees, environment, runIds);
 }

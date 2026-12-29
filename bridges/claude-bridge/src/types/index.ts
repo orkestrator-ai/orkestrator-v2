@@ -630,6 +630,8 @@ export interface SessionState {
    * cleared with `error`.
    */
   failedTurn?: { id: string; occurredAt: string; resetsAt?: string };
+  /** When `error` happened, read only when no prompt owns it (no `failedTurn`). */
+  failedAt?: string;
   failureReason?: import("@orkestrator/protocol/provider-failures").ProviderFailureReason;
   /**
    * Set beside `status: "error"` when a bridge restart cut the last turn short:
@@ -657,6 +659,13 @@ export interface SessionState {
   turnInFlightMarked?: boolean;
   /** Presence alone does not mean a restored mark belongs to this bridge. */
   turnInFlightMarkOwned?: boolean;
+  /** The failure the preferences file holds, serialized, so it is written once per change. */
+  storedTurnFailure?: string;
+  /**
+   * The write recording how the last turn ended, while it is pending. Reads
+   * that report the session's status wait for it (`turnOutcomeRecorded`).
+   */
+  turnOutcomeWrite?: Promise<void>;
   /** SDK session ID returned from Claude Agent SDK - used for resume */
   sdkSessionId?: string;
   /** Session initialization data (MCP servers, plugins, etc.) */

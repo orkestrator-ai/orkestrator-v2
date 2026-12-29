@@ -10,6 +10,7 @@ import type {
   EnvironmentSetupStartResult,
   ClientEnvironmentSetupStartResult,
 } from "../environments/index.js";
+import { newestUnreadFailureSource } from "../storage/index.js";
 import type { TerminalOutputBuffer, TerminalSessionConfig } from "../terminals/index.js";
 import { createLogger, type LogEventOf, type LogFields } from "@orkestrator/protocol/logger";
 import {
@@ -38,7 +39,7 @@ const log = createLogger("terminal");
 export function toClientEnvironment(environment: Environment): ClientEnvironment {
   const {
     agentActivitySources: _agentActivitySources,
-    unreadEnvironmentFailureSource: _unreadEnvironmentFailureSource,
+    unreadEnvironmentFailureSource: _storedFailureSource,
     unreadEnvironmentFailures: _unreadEnvironmentFailures,
     frontendAgentActivityObservers: _frontendObservers,
     launchRequest: _launchRequest,
@@ -72,12 +73,18 @@ export function toClientEnvironment(environment: Environment): ClientEnvironment
     delete client.initialReasoningEffort;
     delete client.initialFastMode;
   }
+  // The stored list is private; what a client says and opens for the newest
+  // failure needs only this one word of it.
+  const failureSource = newestUnreadFailureSource(environment);
   // The bodies stay backend-only, but their existence does not: the renderer
   // uses this to decide whether the targeted detail read is worth making at all.
   // Always emitted, including `false`, so a renderer can tell "this backend says
   // there are none" apart from "this backend is too old to say".
   return {
     ...client,
+    ...(failureSource === "build-pipeline"
+      ? { unreadEnvironmentFailureSource: failureSource }
+      : {}),
     ...(_launchRequest ? { ownerManagedLaunch: true } : {}),
     hasInitialPromptAttachments: (_attachments?.length ?? 0) > 0,
     ...(_containerLifecycle === undefined

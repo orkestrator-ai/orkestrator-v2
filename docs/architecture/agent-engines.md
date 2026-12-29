@@ -687,8 +687,8 @@ on the idle edge the backend reads the request's run boundary
 (`turnTerminalError`); while the run has none the read is retried. A run that
 stays without one for `OPENCODE2_UNSETTLED_RUN_GRACE_MS` (60 s) while the
 server reads idle belonged to a server that died (killed, or replaced by the
-backend), and is recorded as cut short, so the bell rings "Agent stopped with
-an error" instead of the tab reading working for good (to-do 5160 (retired), measured
+backend), and is recorded as cut short, so the bell rings "Agent
+failed" instead of the tab reading working for good (to-do 5160 (retired), measured
 live at 80 s from the kill). The verdict is kept for the request, so a later
 turn-outcome read (the CLI, a pipeline) gets the same answer at once rather
 than starting a second grace; a boundary row or a busy read replaces it.
@@ -851,7 +851,7 @@ working directory: every character that is not an ASCII letter or digit becomes
 environment move both use). Until 2026-11-16 the tmux code replaced only `/`, so
 a host tab whose worktree path held a space, a dot or an underscore (every macOS
 worktree, under `Application Support`) never found its transcript: a failed turn
-rang "Agent stopped with an error" while the tab showed only "Waiting for
+rang "Agent failed" while the tab showed only "Waiting for
 Claude…" (to-do 5160 (retired) task 7). A reopen reads one bounded page from the tail, and
 earlier history pages in on request, in one `docker exec` per page in a container.
 The file is read from its start only by the poll loop's tail, once per session in
@@ -2655,6 +2655,22 @@ session, under a fresh request id and result slot
   fixed text with no prompt, path or raw error. OpenCode's session record keeps
   the outcome of the run *before* a cut one, so its state read must take the
   cut first, or the tab says "Query stopped by user." about the wrong turn.
+
+  Claude also keeps the failure of a turn that *ended* on one (`turnFailure`
+  in the session preferences, swapped with `turnInFlight` in one write). A
+  container's bridge outlives a backend restart and reports the failure, but
+  opening the tab can replace that bridge, and the rollout holds only the
+  provider's words. The next process restores the failure as it was, so the tab
+  shows the same card.
+  The next turn or a tab close clears it (also a close that reaches a bridge
+  which never loaded the session), and so does a later prompt found in the
+  rollout (the conversation went on in a Claude terminal). Only the rollout's
+  own timestamps count for that, not a made-up one or an idle `/steer` row, and
+  the CLI's own string records (command tags, a compaction summary) are no
+  prompts. A prompt refused before the SDK took it changes nothing on disk.
+  Every route that reports a session's status first waits, for at most 2 s,
+  until the end of the turn is on disk (`turnOutcomeRecorded`), so a bridge
+  replaced on that answer loses nothing.
 
   All four also name the request the restart cut short
   (`interruptedRequestId`): Codex from its dispatch journal record for the

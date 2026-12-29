@@ -11,6 +11,7 @@ import { useLocalEnvironmentAvailable } from "@/hooks/useLocalEnvironmentAvailab
 import { getEnvironmentPortAddress } from "@/lib/environment-address";
 import { isLocalDeletionRetryable } from "@/lib/federation/selected-environments";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
+import { markUnreadWorkRead } from "@/lib/mark-unread-work-read";
 import { mergePrControl } from "@/lib/merge-pr-control";
 import { prefetchPaneLayout } from "@/lib/pane-layout-prefetch";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
@@ -188,12 +189,12 @@ export const EnvironmentItem = memo(function EnvironmentItem({
       }}
       // Reads the pane layout ahead of a likely open; never shown on its own.
       onIntent={isSelected ? undefined : prefetchLayout}
-      onActivate={(modifiers, openUnreadResult) => {
+      onActivate={(modifiers, opening) => {
         onSelect(environment.id, modifiers);
-        if (openUnreadResult) {
+        if (opening) {
           openCoordinatorWorkTarget(
             {
-              type: "unread-result",
+              ...opening,
               projectId: environment.projectId,
               environmentId: environment.id,
             },
@@ -216,6 +217,13 @@ export const EnvironmentItem = memo(function EnvironmentItem({
               },
             }
           : {}),
+        markRead: () =>
+          markUnreadWorkRead(
+            environment.id,
+            environment.lastActivityAt ?? null,
+            backendForScope(scope),
+            scope,
+          ),
         // The dialog lives in `AppDialogHost`, not in this row: in the mobile
         // projects drawer the row unmounts with the drawer, and a modal opened
         // from inside the drawer would be trapped behind it.

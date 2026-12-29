@@ -34,7 +34,7 @@ export class FakeBranchRepo {
   constructor(
     readonly main: FakeGraphRepo,
     /** Where `worktree list` says the environment root is. */
-    readonly root = "/root",
+    readonly root = "/nonexistent/root",
   ) {
     this.initial.add(main.head);
   }

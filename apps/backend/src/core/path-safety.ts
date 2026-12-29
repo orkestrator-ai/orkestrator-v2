@@ -8,6 +8,7 @@ import { dlopen, FFIType, ptr, read, type Pointer } from "bun:ffi";
 import { FILE_WRITE_CONFLICT_MESSAGE } from "@orkestrator/protocol/file-write-precondition";
 import { CommandFailedError, runCommandBuffer } from "./command-capture.js";
 import { APP_SLUG } from "./constants.js";
+import { hasMacosMountWithin, macosMountPoints } from "./macos-mounts.js";
 import { assertNoNestedRepositories } from "./workspace-removal-preflight.js";
 
 export const MAX_BINARY_FILE_BYTES = 10 * 1024 * 1024;
@@ -729,25 +730,393 @@ process.stdin.on("end", () => {
 });
 `;
 
+/**
+ * What the removal helper can say went wrong. It answers with an exit status
+ * (`REMOVE_ERROR_EXIT_BASE` plus the index here) and writes nothing, so no path
+ * or file name can leave it. Keep the range clear of 124 and above, which
+ * shells and `timeout(1)` use.
+ */
+const REMOVE_ERROR_CODES = [
+  "EACCES",
+  "EPERM",
+  "EBUSY",
+  "EROFS",
+  "ENOTEMPTY",
+  "EIO",
+  "ENOSPC",
+  "EDQUOT",
+  "EMFILE",
+  "ENFILE",
+  "ETXTBSY",
+  "ENAMETOOLONG",
+  "ELOOP",
+  "ENOTDIR",
+  "EINVAL",
+  "ENOMEM",
+  "ERANGE",
+] as const;
+const REMOVE_ERROR_EXIT_BASE = 90;
+/** The removal helper found another folder where a checked one had been. */
+const REMOVE_REPLACED_EXIT = 73;
+/**
+ * How often one removal goes back into folders that were not empty when it came to
+ * remove them, over the whole tree. A total, not a count per folder, so that a
+ * process that keeps adding folders cannot extend it. One writer that never pauses
+ * took up to 256.
+ */
+const REMOVE_RELISTS = 500;
+/**
+ * How long one folder is gone back into. Writers that add files faster than they
+ * are removed make every listing longer, so a count alone would take very long.
+ */
+const REMOVE_RELIST_MS = 5_000;
+/**
+ * How long after the first folder that was not empty any folder is still gone back
+ * into. Without it, a writer that moves from folder to folder gets the time of one
+ * folder in each.
+ */
+const REMOVE_RELIST_TOTAL_MS = 15_000;
+
+/**
+ * Whether a mount list in Linux's `mountinfo` format has one at or below `folder`,
+ * or only at it. Self-contained, because the removal helper embeds its source.
+ */
+export function listsMountWithin(mountinfo: string, folder: string, below = true): boolean {
+  // Spaces and the like are written as an octal code.
+  return mountinfo.split("\n").some((line) => {
+    const point = (line.split(" ")[4] ?? "").replace(/\\([0-7]{3})/g, (_, octal: string) =>
+      String.fromCharCode(Number.parseInt(octal, 8)),
+    );
+    return point === folder || (below && point.startsWith(`${folder}/`));
+  });
+}
+
+/**
+ * Removes one directory below its pinned cwd. When that fails on permissions
+ * it gives the owner back rwx on the directories of the tree and tries once
+ * more. It never changes a file, because a hard link may share it, and never
+ * follows a link. The first folder it may not change ends it.
+ *
+ * Both passes of that recovery, and every removal on macOS, are the helper's own
+ * walk. It is top-down (a folder must be opened before its children can be seen)
+ * and holds each directory as its cwd, so names resolve in the folder that was
+ * checked. It stops when a folder is not the one it listed, on the way in and
+ * again before removing it, and when its cwd no longer leads up to the target,
+ * which it asks before each listing and each change. The removal after a restore
+ * accepts only folders the restore saw. No call removes a name on condition of its
+ * identity, so a swap between a check and the very next call is not ruled out;
+ * `rmdir` then still takes only an empty folder.
+ *
+ * What is mounted inside the tree is not the tree's to delete, and a recursive
+ * removal would empty it before failing on the mount point. Linux names every
+ * mount, a bind mount on the same device included, so there the helper refuses
+ * before each pass, and the walk compares each folder's mount. The walk also
+ * refuses a folder on another device, on every platform. A target that lies in a
+ * mount itself, because something is mounted on the way to it, is refused as well.
+ *
+ * On Linux the first removal is Bun's recursive one, which names its cause. On
+ * macOS that one would empty a mount, and often answers ENOTEMPTY for an entry it
+ * was denied. The walk stops at the first entry the system refuses, with the
+ * system's reason (a mode, an access list, an immutable flag), and ENOTEMPTY then
+ * means only that a folder it had emptied was no longer empty. It then enters that
+ * folder again, with every check of a first visit, because a running process may
+ * still be adding files. `REMOVE_RELISTS`, `REMOVE_RELIST_MS` and
+ * `REMOVE_RELIST_TOTAL_MS` end that.
+ *
+ * `process.chdir` fails with ERANGE once the whole path passes the system's
+ * limit, because Bun reads it back. The system call has no such limit, so the walk
+ * uses that and falls back to `process.chdir`, whose error then says why.
+ */
 const PINNED_CWD_REMOVE_DIRECTORY_HELPER = String.raw`
 const fs = require("node:fs");
+const codes = ${JSON.stringify(REMOVE_ERROR_CODES)};
 const [relativePath, expectedDev, expectedIno, childDev, childIno, childBirthtimeMs] = process.argv.slice(1);
-const root = fs.statSync(".");
-if (String(root.dev) !== expectedDev || String(root.ino) !== expectedIno) process.exit(73);
-const segments = relativePath.split("/"), target = segments.pop();
-for (const segment of segments) {
-  let stat; try { stat = fs.lstatSync(segment); } catch { process.exit(0); }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) process.exit(0);
-  process.chdir(segment);
-  const pinned = fs.statSync(".");
-  if (pinned.dev !== stat.dev || pinned.ino !== stat.ino) process.exit(73);
-}
-let final; try { final = fs.lstatSync(target); } catch { process.exit(0); }
-if (final.isSymbolicLink() || !final.isDirectory()) process.exit(0);
-if (childDev && (String(final.dev) !== childDev || String(final.ino) !== childIno)) process.exit(73);
-if (childBirthtimeMs && String(final.birthtimeMs) !== childBirthtimeMs) process.exit(73);
-fs.rmSync(target, { recursive: true, force: true });
+const listsMountWithin = ${listsMountWithin.toString()};
+const onLinux = () => process.platform === "linux";
+const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
+// An inode number can be used again, so a folder is also told by its age.
+const identity = (stat) => stat.dev + ":" + stat.ino + ":" + stat.birthtimeMs;
+const sameFolder = (a, b) => identity(a) === identity(b);
+const replaced = () => process.exit(${REMOVE_REPLACED_EXIT});
+const mounted = () => Object.assign(new Error("mounted"), { code: "EBUSY" });
+const fail = (error) => {
+  const index = codes.indexOf(error && error.code);
+  process.exit(index < 0 ? 1 : ${REMOVE_ERROR_EXIT_BASE} + index);
+};
+const find = (name) => {
+  try { return fs.lstatSync(name); } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+};
+const refuseMounts = (target) => {
+  if (!onLinux()) return;
+  const folder = process.cwd().replace(/\/$/, "") + "/" + target;
+  if (listsMountWithin(fs.readFileSync("/proc/self/mountinfo", "utf8"), folder)) throw mounted();
+};
+// O_PATH needs no permission on the directory itself.
+const openFolder = (name) =>
+  fs.openSync(name, (onLinux() ? 0o10000000 : fs.constants.O_RDONLY) | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+// Which mount a folder is on, where the system says.
+const mountOf = (fd) => {
+  if (!onLinux()) return "";
+  const found = /^mnt_id:\s*(\d+)/m.exec(fs.readFileSync("/proc/self/fdinfo/" + fd, "utf8"));
+  return found ? found[1] : "";
+};
+const mountHere = () => {
+  if (!onLinux()) return "";
+  const fd = openFolder(".");
+  try { return mountOf(fd); } finally { fs.closeSync(fd); }
+};
+let systemChdir;
+const loadSystemChdir = () => {
+  const { dlopen, ptr } = require("bun:ffi");
+  for (const library of ["libc.so.6", "/usr/lib/libSystem.B.dylib"]) {
+    try {
+      const { chdir } = dlopen(library, { chdir: { args: ["ptr"], returns: "i32" } }).symbols;
+      return (name) => {
+        const bytes = Buffer.concat([Buffer.from(name), Buffer.alloc(1)]);
+        return chdir(ptr(bytes)) === 0;
+      };
+    } catch {}
+  }
+  return () => false;
+};
+const changeFolder = (name) => {
+  systemChdir ??= loadSystemChdir();
+  if (!systemChdir(name)) process.chdir(String(name));
+};
+// Changes the directory that was checked, whatever its name means by now.
+const setMode = (name, found, mode, mount) => {
+  if (!onLinux() && (found.mode & 0o400) === 0) {
+    // macOS cannot open a folder its owner may not read, but can name it by its
+    // inode, so what now has the name is left alone.
+    fs.chmodSync("/.vol/" + found.dev + "/" + found.ino, mode);
+    return;
+  }
+  const fd = openFolder(name);
+  try {
+    if (!same(fs.fstatSync(fd), found)) replaced();
+    if (mountOf(fd) !== mount) throw mounted();
+    if (onLinux()) fs.chmodSync("/proc/self/fd/" + fd, mode);
+    else fs.fchmodSync(fd, mode);
+  } finally { fs.closeSync(fd); }
+};
+// Goes through the real folders of the tree, holding each as its cwd. It ends in
+// the folder it started in, also when it fails. Names are bytes: not every one is
+// text.
+const walk = (top, expected, visit) => {
+  const parent = fs.statSync(".");
+  const mount = mountHere();
+  const open = [];
+  const above = (levels) => fs.statSync(Array(levels).fill("..").join("/") || ".");
+  const assertInside = () => {
+    if (open.length === 0) return;
+    if (!same(above(open.length - 1), open[0].found) || !same(above(open.length), parent)) replaced();
+  };
+  const enter = ({ name, folder, since }) => {
+    assertInside();
+    if (!folder) return visit.other(name);
+    const found = find(name);
+    if (!found) return;
+    if (!sameFolder(found, folder) || !found.isDirectory()) replaced();
+    if (found.dev !== parent.dev) throw mounted();
+    visit.before(name, found, mount);
+    changeFolder(name);
+    if (!same(fs.statSync("."), found)) replaced();
+    const entries = [];
+    open.push({ name, found, entries, since });
+    if (mountHere() !== mount) throw mounted();
+    assertInside();
+    for (const child of fs.readdirSync(".", "buffer")) {
+      const stat = find(child);
+      if (stat) entries.push({ name: child, folder: stat.isDirectory() ? stat : null });
+    }
+  };
+  const leave = () => {
+    changeFolder("..");
+    const left = open.pop();
+    if (!same(fs.statSync("."), open.length > 0 ? open[open.length - 1].found : parent)) replaced();
+    return left;
+  };
+  try {
+    enter({ name: top, folder: expected });
+    while (open.length > 0) {
+      const entry = open[open.length - 1].entries.pop();
+      if (entry) { enter(entry); continue; }
+      const left = leave();
+      assertInside();
+      // Not empty since then: entered again, as if for the first time.
+      const since = visit.after(left);
+      if (since !== undefined) enter({ name: left.name, folder: left.found, since });
+    }
+  } catch (error) {
+    // What was just checked is gone, or is of another kind.
+    if (["ENOENT", "ENOTDIR", "ELOOP", "EISDIR"].includes(error.code)) replaced();
+    while (open.length > 0) leave();
+    throw error;
+  }
+};
+const nothing = () => {};
+/** Answers the folders it saw, which are all a later removal may enter. */
+const restoreOwnerAccess = (top, expected) => {
+  const seen = new Set();
+  walk(top, expected, {
+    before: (name, found, mount) => {
+      seen.add(identity(found));
+      if ((found.mode & 0o700) !== 0o700) setMode(name, found, (found.mode & 0o7777) | 0o700, mount);
+    },
+    other: nothing,
+    after: nothing,
+  });
+  return seen;
+};
+let relists = ${REMOVE_RELISTS};
+let firstRelist;
+// Neither call follows a link, and rmdir takes only a folder that is empty.
+const removeEach = (top, expected, seen) => walk(top, expected, {
+  before: (name, found) => {
+    if (seen && !seen.has(identity(found))) replaced();
+  },
+  other: (name) => {
+    try { fs.unlinkSync(name); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  },
+  after: ({ name, found, since }) => {
+    const now = find(name);
+    if (!now || !sameFolder(now, found)) replaced();
+    try { fs.rmdirSync(name); } catch (error) {
+      if (error.code !== "ENOTEMPTY" || relists === 0) throw error;
+      const time = performance.now();
+      since ??= time;
+      firstRelist ??= time;
+      if (time - since >= ${REMOVE_RELIST_MS} || time - firstRelist >= ${REMOVE_RELIST_TOTAL_MS}) throw error;
+      relists -= 1;
+      return since;
+    }
+  },
+});
+try {
+  const root = fs.statSync(".");
+  if (String(root.dev) !== expectedDev || String(root.ino) !== expectedIno) replaced();
+  const segments = relativePath.split("/"), target = segments.pop();
+  const rootMount = mountHere();
+  let crossed = false;
+  for (const segment of segments) {
+    const stat = find(segment);
+    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) process.exit(0);
+    process.chdir(segment);
+    if (!same(fs.statSync("."), stat)) replaced();
+    if (onLinux() ? mountHere() !== rootMount : stat.dev !== root.dev) crossed = true;
+  }
+  const final = find(target);
+  if (!final || final.isSymbolicLink() || !final.isDirectory()) process.exit(0);
+  if (crossed) throw mounted();
+  if (childDev && (String(final.dev) !== childDev || String(final.ino) !== childIno)) replaced();
+  if (childBirthtimeMs && String(final.birthtimeMs) !== childBirthtimeMs) replaced();
+  const removeFirst = () => {
+    refuseMounts(target);
+    if (onLinux()) fs.rmSync(target, { recursive: true, force: true });
+    else removeEach(target, final);
+  };
+  try {
+    removeFirst();
+  } catch (error) {
+    // The walk may also get through a path too long for the recursive removal.
+    if (!["EACCES", "EPERM", "ENAMETOOLONG"].includes(error.code)) throw error;
+    // Again before each pass: something may have been mounted since.
+    refuseMounts(target);
+    const seen = restoreOwnerAccess(target, final);
+    const again = find(target);
+    if (!again) process.exit(0);
+    if (!sameFolder(again, final)) replaced();
+    refuseMounts(target);
+    removeEach(target, final, seen);
+  }
+} catch (error) { fail(error); }
 `;
+
+/**
+ * Whether something is mounted at `folder` or anywhere below it, so what is there
+ * may not be the folder's own. True when that cannot be told. `folder` is a
+ * canonical path; one that does not exist holds no mount.
+ */
+export async function holdsMount(folder: string): Promise<boolean> {
+  let ownDevice: boolean;
+  try {
+    const [own, above] = await Promise.all([fs.lstat(folder), fs.lstat(path.dirname(folder))]);
+    ownDevice = own.dev !== above.dev;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  try {
+    // Linux's list names every mount. A device of its own is not one there: a Btrfs
+    // subvolume has one and is part of the tree.
+    if (process.platform === "linux") {
+      return listsMountWithin(await fs.readFile("/proc/self/mountinfo", "utf8"), folder);
+    }
+    if (ownDevice || process.platform !== "darwin") return ownDevice;
+    return hasMacosMountWithin(macosMountPoints(), folder);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether something is mounted on the way from `root` down to `relativePath`, that
+ * path included, so what is there is on another volume than `root`. A mount at
+ * `root` itself does not count. What does not exist crosses nothing, and neither
+ * does a link: nothing is mounted at one. True when it cannot be told.
+ */
+export async function crossesMount(root: string, relativePath: string): Promise<boolean> {
+  // A device of its own is no mount on Linux; see `holdsMount`.
+  let mountinfo: string | null = null;
+  try {
+    if (process.platform === "linux") {
+      mountinfo = await fs.readFile("/proc/self/mountinfo", "utf8");
+    }
+  } catch {
+    return true;
+  }
+  try {
+    let folder = await fs.realpath(root);
+    const { dev } = await fs.lstat(folder);
+    for (const segment of relativePath.split("/")) {
+      folder = path.join(folder, segment);
+      const found = await fs.lstat(folder);
+      if (found.isSymbolicLink()) return false;
+      if (mountinfo === null ? found.dev !== dev : listsMountWithin(mountinfo, folder, false)) {
+        return true;
+      }
+    }
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+/**
+ * Why a confined removal failed. `code` is one of a fixed list (an errno, or
+ * `PATH_REPLACED` when the folder was swapped); otherwise the helper's exit
+ * status or the signal that ended it is what is known.
+ */
+function confinedRemovalFailure(exitCode: number | null, signal: string | null): Error {
+  const code =
+    exitCode === REMOVE_REPLACED_EXIT
+      ? "PATH_REPLACED"
+      : exitCode === null
+        ? undefined
+        : REMOVE_ERROR_CODES[exitCode - REMOVE_ERROR_EXIT_BASE];
+  const detail = code ?? (exitCode === null ? (signal ?? "no exit status") : `exit ${exitCode}`);
+  return Object.assign(
+    new Error(`Confined directory cleanup failed (${detail})`),
+    code ? { code } : { exitCode, signal },
+  );
+}
+
+/** `aborted` is what the failure classifier reads. */
+function confinedRemovalStopped(): Error {
+  return Object.assign(new Error("Confined directory cleanup stopped"), { aborted: true });
+}
 
 const MAX_HELPER_DIAGNOSTIC_CHARS = 1_024;
 const READY_TOKEN = "ORK_WRITE_READY";
@@ -855,7 +1224,11 @@ async function writeFromPinnedRoot(
   }
 }
 
-/** Removes one directory tree relative to a root-pinned child cwd. */
+/**
+ * Removes one directory tree relative to a root-pinned child cwd, including one
+ * whose directories deny their owner access. A failure carries a `code` that is
+ * safe to store and log; see `confinedRemovalFailure`.
+ */
 export async function removeConfinedDirectory(
   rootPath: string,
   relativePath: string,
@@ -873,7 +1246,7 @@ export async function removeConfinedDirectory(
   const rootStats = await fs.lstat(canonicalRoot);
   if (rootStats.isSymbolicLink() || !rootStats.isDirectory()) return;
   const { signal } = options;
-  if (signal?.aborted) throw new Error("Confined directory cleanup stopped");
+  if (signal?.aborted) throw confinedRemovalStopped();
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -895,11 +1268,11 @@ export async function removeConfinedDirectory(
       signal?.removeEventListener("abort", stop);
       reject(error);
     });
-    child.once("exit", (code) => {
+    child.once("exit", (code, exitSignal) => {
       signal?.removeEventListener("abort", stop);
       if (code === 0) resolve();
-      else if (signal?.aborted) reject(new Error("Confined directory cleanup stopped"));
-      else reject(new Error(`Confined directory cleanup failed (exit ${code})`));
+      else if (signal?.aborted) reject(confinedRemovalStopped());
+      else reject(confinedRemovalFailure(code, exitSignal));
     });
   });
 }

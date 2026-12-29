@@ -25,6 +25,7 @@ import {
 } from "./cleanup-ledger.js";
 import {
   cleanupEnvironmentBranch,
+  pendingCleanupFolders,
   redactCleanupError,
   runEnvironmentCleanupStep,
   type CleanupCommandRunner,
@@ -36,6 +37,7 @@ import {
   isEnvironmentStateKey,
 } from "./state-paths.js";
 import { APP_VERSION } from "../constants.js";
+import { measureOccupiedSpace } from "../disk-usage.js";
 import { isPidAlive } from "../local-server-reaper.js";
 import type { Project } from "../models.js";
 import { removeConfinedDirectory } from "../path-safety.js";
@@ -61,6 +63,8 @@ export type EnvironmentCleanupReconcileOptions = CleanupStepOptions & {
   now?: () => Date;
   /** The running backend's version; tests set it to simulate an upgrade. */
   backendVersion?: string;
+  /** What an unfinished deletion still occupies; tests replace the `du` walk. */
+  measure?: typeof measureOccupiedSpace;
 };
 
 export function environmentCleanupRetryDelayMs(attempts: number): number {
@@ -75,6 +79,43 @@ function retryDueAt(entry: EnvironmentCleanupEntry): number {
 
 /** Process-wide on purpose: it only de-duplicates a log line. */
 const exhaustedWarnings = new Set<string>();
+
+function warnExhaustedOnce(entry: EnvironmentCleanupEntry): void {
+  if (exhaustedWarnings.has(entry.environmentId)) return;
+  exhaustedWarnings.add(entry.environmentId);
+  log.warn("cleanup.exhausted", {
+    environmentId: entry.environmentId,
+    attempts: entry.attempts,
+    lastError: entry.lastError ?? null,
+    pending: entry.pending.join(","),
+  });
+}
+
+/**
+ * The attempts just ran out: measure what is left on this host, then tell the
+ * windows, which list it among the user's alerts (`unfinished-deletions.ts`).
+ */
+async function reportExhausted(
+  context: CommandContext,
+  entry: EnvironmentCleanupEntry,
+  measure: typeof measureOccupiedSpace,
+): Promise<void> {
+  warnExhaustedOnce(entry);
+  const ledger = environmentCleanupLedger(context.storage.getDataDir());
+  try {
+    const left = await pendingCleanupFolders(entry, context);
+    const remaining = left?.length ? await measure(left) : null;
+    if (remaining) await ledger.noteRemaining(entry.environmentId, remaining);
+  } catch (error) {
+    log.warn("cleanup.record-failed", {
+      environmentId: entry.environmentId,
+      summary: redactCleanupError(error),
+      error: formatLogError(error, { message: false }),
+    });
+  }
+  ledger.endLastAttempt(entry.environmentId);
+  context.storage.announceUnfinishedDeletions(entry.environmentId);
+}
 
 export type EnvironmentCleanupReconcileResult = {
   attempted: number;
@@ -115,20 +156,13 @@ export async function reconcileEnvironmentCleanup(
         backendVersion,
         attempts: entry.attempts,
       });
+      context.storage.announceUnfinishedDeletions(entry.environmentId);
       const rearmed = await ledger.get(entry.environmentId);
       if (!rearmed) continue;
       entry = rearmed;
     }
     if (isEnvironmentCleanupExhausted(entry)) {
-      if (!exhaustedWarnings.has(entry.environmentId)) {
-        exhaustedWarnings.add(entry.environmentId);
-        log.warn("cleanup.exhausted", {
-          environmentId: entry.environmentId,
-          attempts: entry.attempts,
-          lastError: entry.lastError ?? null,
-          pending: entry.pending.join(","),
-        });
-      }
+      warnExhaustedOnce(entry);
       continue;
     }
     const dueAt = retryDueAt(entry);
@@ -141,13 +175,16 @@ export async function reconcileEnvironmentCleanup(
       await enqueueEnvironmentLifecycleOperation(entry.environmentId, context, async () => {
         const current = await ledger.get(entry.environmentId);
         if (!current) return;
+        // Counting it makes the entry look given up on while it is still tried.
+        if (isEnvironmentCleanupExhausted({ attempts: current.attempts + 1 }))
+          ledger.beginLastAttempt(current.environmentId);
         await ledger.noteAttempt(current.environmentId, now(), backendVersion);
         let worktreeDone = !current.pending.includes("worktree");
         for (const step of ENVIRONMENT_CLEANUP_STEPS) {
           if (!current.pending.includes(step)) continue;
-          // The branch cannot be judged while a worktree may still have it
-          // checked out.
-          if (step === "branch" && !worktreeDone) continue;
+          // A branch cannot be judged or deleted while a worktree may still have
+          // it checked out.
+          if ((step === "branch" || step === "graph-runs") && !worktreeDone) continue;
           const done = await runEnvironmentCleanupStep(current, step, context, {
             ...options,
             beforeWorktreeRemoval: () =>
@@ -167,13 +204,22 @@ export async function reconcileEnvironmentCleanup(
         error: formatLogError(error, { message: false }),
       });
     }
-    const remaining = await ledger.get(entry.environmentId);
-    if (!remaining && entry.worktreePath) {
-      context.runtime.diffStats.service.completeRemoval({ worktreePath: entry.worktreePath });
-    }
-    if (remaining && !isEnvironmentCleanupExhausted(remaining)) {
-      const due = retryDueAt(remaining);
-      nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
+    try {
+      const remaining = await ledger.get(entry.environmentId);
+      if (!remaining && entry.worktreePath) {
+        context.runtime.diffStats.service.completeRemoval({ worktreePath: entry.worktreePath });
+      }
+      if (remaining && isEnvironmentCleanupExhausted(remaining)) {
+        await reportExhausted(context, remaining, options.measure ?? measureOccupiedSpace);
+      } else if (remaining) {
+        const due = retryDueAt(remaining);
+        nextDueAt = nextDueAt === null ? due : Math.min(nextDueAt, due);
+      } else if (ledger.isOnLastAttempt(entry.environmentId)) {
+        // Another backend on this data directory may have listed it meanwhile.
+        context.storage.announceUnfinishedDeletions(entry.environmentId);
+      }
+    } finally {
+      ledger.endLastAttempt(entry.environmentId);
     }
   }
   return { attempted, nextDueAt };

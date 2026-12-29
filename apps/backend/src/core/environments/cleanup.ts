@@ -23,11 +23,14 @@ import { removeEnvironmentEgressGateways } from "../egress-gateway.js";
 import type { Environment, Project } from "../models.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { stopGitFsmonitorDaemon } from "../git/index.js";
-import { removeConfinedDirectory } from "../path-safety.js";
+import { removeGraphRunBranches } from "../graph/index.js";
+import { holdsMount, removeConfinedDirectory } from "../path-safety.js";
 import { CommandFailedError, pathExists, runCommand } from "../shell.js";
 import { parseContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
 import { DOCKER_LABEL_ENVIRONMENT_ID, DOCKER_LABEL_OWNER } from "../constants.js";
 import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
+
+const log = createLogger("environment");
 
 export type EnvironmentCleanupContext = Pick<
   CommandContext,
@@ -109,6 +112,8 @@ export function buildEnvironmentCleanupEntry(
   return {
     version: 1,
     environmentId: environment.id,
+    environmentName: environment.name,
+    projectId: environment.projectId,
     recordedAt: now.toISOString(),
     projectPath,
     worktreePath,
@@ -169,6 +174,65 @@ async function directoryExists(target: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
+}
+
+/**
+ * The canonical form of an existing path. A real folder is named through its
+ * parent, because one its owner may not open cannot be resolved everywhere.
+ */
+async function canonicalExisting(target: string): Promise<string> {
+  if ((await lstat(target)).isSymbolicLink()) return realpath(target);
+  return path.join(await realpath(path.dirname(target)), path.basename(target));
+}
+
+/**
+ * The folder an entry's worktree is confined to. A recorded one is one the user
+ * chose (or the default at the time) and was validated when the environment was
+ * created; older entries use the startup root every environment was created
+ * under before it was recorded.
+ */
+function worktreeRootOf(
+  entry: Pick<EnvironmentCleanupEntry, "worktreeRoot">,
+  context: EnvironmentCleanupContext,
+): string {
+  return entry.worktreeRoot ? path.resolve(entry.worktreeRoot) : getWorktreeBaseDir(context);
+}
+
+/**
+ * The folders an entry still has to remove, for measuring them. Null when one
+ * is not where its step may remove it (outside its root, or reached through a
+ * link), when something is mounted in it, or when that cannot be told: what is
+ * there is not known to be the environment's, so it must not be read or counted.
+ */
+export async function pendingCleanupFolders(
+  entry: EnvironmentCleanupEntry,
+  context: EnvironmentCleanupContext,
+): Promise<string[] | null> {
+  const pending: Array<[root: string, target: string]> = [];
+  if (entry.pending.includes("worktree") && entry.worktreePath) {
+    pending.push([worktreeRootOf(entry, context), entry.worktreePath]);
+  }
+  if (entry.pending.includes("state-dirs")) {
+    const dataDir = context.storage.getDataDir();
+    for (const directory of entry.stateDirectories) pending.push([dataDir, directory]);
+  }
+  const folders: string[] = [];
+  for (const [root, target] of pending) {
+    const relative = confinedRelativePath(root, target);
+    if (!relative) return null;
+    try {
+      const canonicalRoot = await realpath(root);
+      const folder = path.join(await realpath(path.dirname(target)), path.basename(target));
+      // The same place below the root by both readings, so no link leads there.
+      if (confinedRelativePath(canonicalRoot, folder) !== relative) return null;
+      if (await holdsMount(folder)) return null;
+      folders.push(folder);
+    } catch (error) {
+      // Already gone, so it holds nothing.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
+  }
+  return folders;
 }
 
 async function cleanupContainer(
@@ -277,21 +341,17 @@ async function cleanupWorktree(
   // Once this path is gone, a new environment may be allocated the same one.
   // A late retry must leave it alone.
   const resolved = path.resolve(worktreePath);
-  // A recorded folder is one the user chose (or the default at the time) and
-  // was validated when the environment was created; older entries use the
-  // startup root every environment was created under before it existed.
-  const baseDir = entry.worktreeRoot
-    ? path.resolve(entry.worktreeRoot)
-    : getWorktreeBaseDir(context);
+  const baseDir = worktreeRootOf(entry, context);
   const relative = confinedRelativePath(baseDir, worktreePath);
   if (!relative) throw new CleanupRefusedError("worktree is outside the workspaces root");
-  if (await directoryExists(worktreePath)) {
-    const canonicalRoot = await realpath(baseDir);
-    const canonicalWorktree = await realpath(worktreePath);
-    if (!confinedRelativePath(canonicalRoot, canonicalWorktree)) {
+  const canonicalWorktree = async (): Promise<string> => {
+    const canonical = await canonicalExisting(worktreePath);
+    if (!confinedRelativePath(await realpath(baseDir), canonical)) {
       throw new CleanupRefusedError("worktree is outside the workspaces root");
     }
-  }
+    return canonical;
+  };
+  if (await directoryExists(worktreePath)) await canonicalWorktree();
   const signal = options.signal;
   const environments = await context.storage.loadEnvironments();
   if (
@@ -308,16 +368,35 @@ async function cleanupWorktree(
   throwIfStopped(signal);
   const projectPath =
     entry.projectPath && (await pathExists(entry.projectPath)) ? entry.projectPath : null;
-  // An fsmonitor daemon outlives its worktree and is never reaped, so stop it
-  // while git can still find it. Git exits at once when none is running.
-  if (await directoryExists(worktreePath)) await stopGitFsmonitorDaemon(worktreePath, run);
-  if (projectPath && (await directoryExists(worktreePath))) {
-    await run("git", ["-C", projectPath, "worktree", "remove", "--force", worktreePath], {
-      timeoutMs: 120_000,
-    }).catch(() => undefined);
+  const refuseMounts = async (): Promise<void> => {
+    if (await holdsMount(await canonicalWorktree())) {
+      throw Object.assign(new Error("Something is mounted in the worktree"), { code: "EBUSY" });
+    }
+  };
+  // One lookup for all of this: git must not run on a folder that came back after
+  // the check for mounts was skipped. Such a folder is left to the removal below.
+  if (await directoryExists(worktreePath)) {
+    // An fsmonitor daemon outlives its worktree and is never reaped, so stop it
+    // while git can still find it. Git exits at once when none is running.
+    await stopGitFsmonitorDaemon(worktreePath, run);
+    // Git goes into a mounted volume and deletes what is on it before it fails on
+    // the mount point, so this must be known before git runs.
+    await refuseMounts();
+    if (projectPath) {
+      await run("git", ["-C", projectPath, "worktree", "remove", "--force", worktreePath], {
+        timeoutMs: 120_000,
+      }).catch((error: unknown) => {
+        // Not the step's failure: whatever git left is removed below.
+        log.debug("cleanup.git-remove-failed", {
+          environmentId: entry.environmentId,
+          ...classifyCommandFailure(error, { tools: ["git"] }),
+        });
+      });
+    }
   }
   throwIfStopped(signal);
   if (await directoryExists(worktreePath)) {
+    await refuseMounts();
     // Git refuses to remove a directory it no longer registers, and a process
     // that outlived the terminals can re-create part of the tree after git
     // removed it. Only a path inside the workspaces root is ours to delete.
@@ -332,6 +411,28 @@ async function cleanupWorktree(
   if (await directoryExists(worktreePath)) {
     throw new CleanupRefusedError("worktree directory still exists");
   }
+}
+
+/**
+ * Removes the branches and Git exclusions of graph runs whose own cleanup failed
+ * during deletion, such as one with a volume mounted in a branch worktree. They are
+ * in the project's repository, so the environment's worktree need not exist; a
+ * branch cannot be deleted while a worktree in there still has it checked out.
+ */
+async function cleanupGraphRuns(
+  entry: EnvironmentCleanupEntry,
+  run: CleanupCommandRunner,
+): Promise<void> {
+  const { projectPath, graphRuns = [] } = entry;
+  if (!projectPath || !(await pathExists(projectPath)))
+    throw new CleanupRefusedError("project checkout unavailable");
+  const failed = await removeGraphRunBranches(
+    projectPath,
+    graphRuns,
+    async (args, timeoutMs) =>
+      (await run("git", ["-C", projectPath, ...args], { timeoutMs })).stdout,
+  );
+  if (failed.length > 0) throw new CleanupRefusedError("graph run branches could not be removed");
 }
 
 async function gitPredicate(
@@ -519,8 +620,6 @@ async function cleanupStateDirectories(
   }
 }
 
-const log = createLogger("environment");
-
 /**
  * Runs one step and records the outcome in the ledger. Never throws: a failed
  * step stays pending for the reconciler, which is what makes it safe for
@@ -566,6 +665,7 @@ export async function runEnvironmentCleanupStep(
       if (result === "in-use") throw new CleanupRefusedError("network still has containers");
       if (result === "unreachable") throw new CleanupRefusedError("docker unreachable");
     } else if (step === "worktree") await cleanupWorktree(entry, context, run, options);
+    else if (step === "graph-runs") await cleanupGraphRuns(entry, run);
     else if (step === "branch") {
       const outcome = await cleanupEnvironmentBranch(entry, run);
       if (outcome === "kept") {
@@ -580,18 +680,21 @@ export async function runEnvironmentCleanupStep(
     } else await cleanupStateDirectories(entry, context);
   } catch (error) {
     const summary = redactCleanupError(error);
+    const failure = classifyCommandFailure(error, { tools: ["docker", "git"] });
     log.warn("cleanup.step-failed", {
       environmentId: entry.environmentId,
       step,
       summary,
-      ...classifyCommandFailure(error, { tools: ["docker", "git"] }),
+      ...failure,
       error: formatLogError(error, { message: false }),
     });
-    await ledger.fail(entry.environmentId, step, summary).catch(() => undefined);
+    await ledger.fail(entry.environmentId, step, summary, failure.reason).catch(() => undefined);
     return false;
   }
   if (signal?.aborted) {
-    await ledger.fail(entry.environmentId, step, "deletion deadline passed").catch(() => undefined);
+    await ledger
+      .fail(entry.environmentId, step, "deletion deadline passed", "timed-out")
+      .catch(() => undefined);
     return false;
   }
   await ledger.complete(entry.environmentId, step).catch((error: unknown) => {

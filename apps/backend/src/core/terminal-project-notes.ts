@@ -1,16 +1,12 @@
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import {
-  hasProjectNotes,
-  projectNotesFilePrompt,
-  projectNotesPromptSection,
-} from "@orkestrator/protocol/project-notes";
+import { hasProjectNotes, projectNotesFilePrompt } from "@orkestrator/protocol/project-notes";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import type { StorageService } from "./storage/index.js";
 
 const log = createLogger("terminal");
 
 /**
- * The project's notes for an agent whose first prompt is typed into a terminal
+ * The project's notes for an agent whose prompt is typed into a terminal
  * (docs/architecture/backend-operations.md, "Project notes"). Native tabs are
  * `native-agent/project-notes-delivery.ts`.
  *
@@ -20,24 +16,41 @@ const log = createLogger("terminal");
  * types the same command. The command is built before the workspace may be
  * ready, so the launch writes the file and takes the reference out again when
  * the file does not hold the current notes. A tmux tab's prompts are pasted,
- * so they carry the notes themselves.
+ * so they carry the notes themselves (`tmux/project-notes.ts`).
  */
 
 /** In the workspace, under the Git-excluded `.orkestrator`. */
 export const PROJECT_NOTES_FILE = ".orkestrator/project-notes.md";
 
-type NotesStorage = Pick<StorageService, "getEnvironment"> & {
+export type NotesStorage = Pick<StorageService, "getEnvironment"> & {
   kanban: Pick<StorageService["kanban"], "getProjectNotes">;
 };
 
-async function environmentNotes(storage: NotesStorage, environmentId: string) {
+export interface EnvironmentNotes {
+  /** Empty for a project without notes. */
+  content: string;
+  revision: number;
+}
+
+/** The notes of an environment's project; undefined when the environment is gone. */
+export async function environmentNotes(
+  storage: NotesStorage,
+  environmentId: string,
+): Promise<EnvironmentNotes | undefined> {
   const environment = await storage.getEnvironment(environmentId);
   if (!environment) return undefined;
   const { content, revision } = await storage.kanban.getProjectNotes(environment.projectId);
-  return hasProjectNotes(content) ? { content, revision: revision ?? 0 } : undefined;
+  return { content, revision: revision ?? 0 };
 }
 
-function withFrame(prompt: string, section: string): string {
+/** The notes a launch has to give; undefined without any. */
+async function launchNotes(storage: NotesStorage, environmentId: string) {
+  const notes = await environmentNotes(storage, environmentId);
+  return notes && hasProjectNotes(notes.content) ? notes : undefined;
+}
+
+/** A section beside a prompt, in a frame no transcript shows. */
+export function withNotesFrame(prompt: string, section: string): string {
   return `${prompt}\n\n${wrapSystemInstructions(section)}`;
 }
 
@@ -45,7 +58,7 @@ function withFrame(prompt: string, section: string): string {
  * What a prompt says of the file. It holds nothing a double-quoted shell
  * argument escapes, so a launch line contains it as it is.
  */
-const FILE_REFERENCE = withFrame("", projectNotesFilePrompt(PROJECT_NOTES_FILE));
+const FILE_REFERENCE = withNotesFrame("", projectNotesFilePrompt(PROJECT_NOTES_FILE));
 
 /** In the file when the notes are gone, so an earlier text there guides nobody. */
 const NO_NOTES = "This project has no notes at the moment.\n";
@@ -56,7 +69,7 @@ export async function withShellLaunchNotes<Prompt extends string | undefined>(
   environmentId: string,
   prompt: Prompt,
 ): Promise<Prompt | string> {
-  if (!prompt?.trim() || !(await environmentNotes(storage, environmentId))) return prompt;
+  if (!prompt?.trim() || !(await launchNotes(storage, environmentId))) return prompt;
   return prompt + FILE_REFERENCE;
 }
 
@@ -83,7 +96,7 @@ export async function stageShellLaunchNotes(
   if (withoutNotes === data) return data;
   const put = (text: string) => write(PROJECT_NOTES_FILE, Buffer.from(text, "utf8"));
   try {
-    const notes = await environmentNotes(storage, environmentId);
+    const notes = await launchNotes(storage, environmentId);
     if (notes) {
       await put(notes.content);
       return data;
@@ -97,13 +110,4 @@ export async function stageShellLaunchNotes(
   // Best effort: nothing points this agent at the file any more.
   await put(NO_NOTES).catch(() => undefined);
   return withoutNotes;
-}
-
-export async function withPastedNotes(
-  storage: NotesStorage,
-  environmentId: string,
-  prompt: string,
-): Promise<string> {
-  const notes = await environmentNotes(storage, environmentId);
-  return notes ? withFrame(prompt, projectNotesPromptSection(notes)) : prompt;
 }

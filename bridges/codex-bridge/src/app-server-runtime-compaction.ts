@@ -3,6 +3,7 @@ import {
   noteContextRewritten,
 } from "@orkestrator/protocol/context-generation";
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
+import { injectCompactionNotes } from "./compaction-notes.js";
 import type { EngineEvent } from "./engine/types.js";
 import { createMessageId, type NormalizedMessage } from "./messages/types.js";
 import type { ThreadContext } from "./sessions/thread-registry.js";
@@ -62,6 +63,9 @@ export function handleCompactionEvent(
   }
 
   const turnId = "turnId" in event ? event.turnId : undefined;
+  if (turnId && item && event.kind === "item.completed") {
+    injectCompactionNotes(ctx.options.engine, context, turnId);
+  }
   if (!turnId || context.activeTurn?.turnId === turnId) return legacy;
 
   const recent = context.recentCompactionTurns;

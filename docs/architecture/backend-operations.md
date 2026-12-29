@@ -224,31 +224,46 @@ the notes says how many wait (`undecided`).
 
 ### Which agents get them, and when
 
-| Agent | When | Where in the prompt |
-| --- | --- | --- |
-| Main coordinator, side agents | The first turn; the next turn after the notes changed, the provider session was replaced or its context was rewritten | In the coordinator context block |
-| Agent tabs in an environment (Task, Interactive, job) | The first prompt of the conversation | A system-instructions frame after the prompt, which the transcript leaves out |
-| Claude in tmux | The first prompt that is not a slash command | The same frame |
-| Agents a shell command starts | The first prompt, when the launch has one | The frame names a file, `.orkestrator/project-notes.md` |
-| Build pipelines, reviews, graphs | Each stage's prompt | Beside the ticket |
+Every agent that is given the notes keeps them for its whole conversation: it
+gets them again when they change and when its context is compacted.
 
-- `native-agent/project-notes-delivery.ts` decides for native tabs just before a
-  turn is journaled, and what was given is journaled with the session
-  (`projectNotes`), so a turn that never left does not count. "Rewritten" is the
-  provider's context generation (`contextGeneration`): Claude, Codex, Pi and
-  Cursor report one on `/activity`, and OpenCode's is its newest compaction and
-  staged undo. A provider that reports none (Grok) gets the notes again after 20
-  turns. Codex reports none before its first turn and after an idle detach: the
-  first one it reports becomes the one to compare with, and a different one
-  after a detach gives the notes once more. A failed read changes nothing. When
-  the user removes the notes, a coordinator that had them is told once.
+| Agent | A prompt carries them when | Where in the prompt | After a compaction in a turn |
+| --- | --- | --- | --- |
+| Main coordinator, side agents | It does not hold the current revision, or its context was rewritten since | In the coordinator context block | Yes |
+| Agent tabs in an environment (Task, Interactive, job, the Fix tab of a Multi Review) | The same | A system-instructions frame after the prompt, which the transcript leaves out | Yes |
+| Claude in tmux | The same | The same frame | Yes |
+| Agents of build pipelines (their reviewers included) and graphs | Each stage's prompt | Beside the ticket | Yes |
+| Reviewers and consolidation of a Multi Review | Never | | Yes |
+| Agents a shell command starts | The first prompt, when the launch has one | The frame names a file, `.orkestrator/project-notes.md` | No: the agent can read the file again |
+| Suborks, feature planning, goal checks | Never | | No |
+
+- `native-agent/project-notes-delivery.ts` decides for coordinators and native
+  tabs just before a turn is journaled, and what was given is journaled with the
+  session (`projectNotes`), so a turn that never left does not count. "Rewritten"
+  is the provider's context generation (`contextGeneration`): Claude, Codex, Pi
+  and Cursor report one on `/activity`, and OpenCode's is its newest compaction
+  and staged undo. A provider that reports none (Grok) gets the notes again after
+  20 turns (`NOTES_REFRESH_TURNS`). Codex reports none before its first turn and
+  after an idle detach: the first one it reports becomes the one to compare with,
+  and a different one after a detach gives the notes once more. A failed read
+  changes nothing.
+- A change of the notes alone never touches a running turn: it arrives with the
+  next prompt, or with the next compaction if that comes first. When the user
+  removes the notes, an agent that had them is told once, with its next prompt.
+- A provider command (`/review`) parses its whole prompt and carries nothing. The
+  next ordinary prompt does.
+- `tmux/project-notes.ts` follows the same rule for a Claude tmux tab and keeps
+  what the conversation holds in the session's hook directory, so a restarted
+  backend knows. That directory goes when the tab is closed, so a resumed
+  conversation gets the notes once more. `/clear` sent from Orkestrator counts as
+  a rewritten context; one typed into the pane is not seen.
 - A shell command line is typed into an interactive shell, where a tab or a `!`
   in the notes would act, so `launch_terminal_job` writes the file and the
   prompt names it (`terminal-project-notes.ts`). When the notes were removed
   meanwhile or the file cannot be written, the launch goes on and its prompt
-  does not name the file, so no agent is sent to an earlier text. An agent
-  terminal opened
-  without a prompt gets nothing, and Grok's terminal takes no prompt.
+  does not name the file, so no agent is sent to an earlier text. The file is
+  written again before every launch whose prompt names it. An agent terminal
+  opened without a prompt gets nothing, and Grok's terminal takes no prompt.
 - Up to 32 KiB goes whole. A longer text is cut there and says so, and
   `get_project_notes` reads the rest; every native agent and coordinator has
   that tool. Pipelines, reviews and graphs send the whole text, as before.
@@ -258,6 +273,45 @@ the notes says how many wait (`undecided`).
 - A project without notes adds nothing. The top-level Orkestrator coordinator
   gets no project's notes, and the read tool answers for the caller's own
   project only.
+
+### After a compaction in the middle of a turn
+
+A long turn can be compacted many times before anyone sends a prompt, so the
+notes are put next to the agent ahead of time and the provider's own side adds
+them. Before each prompt that names a project
+(`ProviderSendOptions.notesProjectId`), and when the notes change while a turn
+may be running, `native-agent/compaction-notes.ts` hands the current text to
+whatever runs the session: a bridge through `POST /session/:id/project-notes`,
+OpenCode's provider directly, a tmux tab as a file. Holding it changes nothing
+the agent sees. What was added, and to which context generation, is read back
+before the next prompt (`GET` on the same route), so that prompt does not repeat
+it. The text says that the context was compacted, that nobody needs to answer,
+and quotes the notes as a prompt does. It starts no turn, ends none, and no
+transcript shows it.
+
+| Provider | How a compaction is noticed | How the notes get in during a turn | Limits |
+| --- | --- | --- | --- |
+| Claude (native) | The `SessionStart` hook with source `compact`; the `compact_boundary` frame confirms it | The hook's `additionalContext`, in the first request after the compaction. Claude Code keeps only 2 KB of a hook's text over 10,000 characters, so longer notes go out in numbered parts, one hook each (`claudeHookParts`) | None known |
+| Claude in tmux | The same hook, from the workspace's hook script | The same, from the file the backend keeps in the session's hook directory | A tab started by an older version has no such hook until it is started again |
+| Codex | The completed `contextCompaction` item | `thread/inject_items` with a developer message | It arrives one request after the compaction. If the first answer after it would have ended the turn, the model is asked once more in the same turn. After `/compact` the next prompt carries them |
+| OpenCode | `session.compaction.started` | A `synthetic` message with `delivery: "steer"` and `resume: false` | A very quick compaction can put it one step later. After `/compact` on an idle session the next prompt carries them |
+| Pi | The SDK's `compaction_end` event | A custom message with `display: false`: steered into a run that goes on, else appended without starting one | None known |
+| Cursor | The `summary-completed` update | `run.steer()` with a system-instructions frame, the only way its SDK has | One that comes too late for the run is not sent as a follow-up; the next prompt carries them, as after `/compact` |
+| Grok, Antigravity | Not reported | None | The next prompt after 20 turns |
+
+- Rules for a bridge that serves the route: both methods answer for an unknown
+  session (`POST` holds the notes for it), are signed, and never touch, hydrate or
+  start anything. Only 404 or 405 means that the bridge has no such route.
+- At most once per compaction. An addition that failed, or whose turn was
+  stopped before the model can have read it (Codex), does not count: the next
+  prompt carries the notes.
+- Each compaction adds the notes and about 430 characters around them, plus two
+  for every line. With notes at the 32 KiB limit that is about 34,000
+  characters, and at most about 66,000 when every line is one letter.
+- A backend that restarts in the middle of a turn no longer hands a change to
+  that turn's agent; a compaction then gives the text it was handed last, and the
+  next prompt the current one. Tmux tabs are followed again as soon as their tab
+  is attached.
 
 ### Sharing between machines
 

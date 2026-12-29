@@ -15,6 +15,10 @@
 // `/compact` between turns follows. The output counts records and names no
 // content.
 //
+// The same compactions show that the project notes the bridge's hooks answer
+// with (`compaction-notes.ts`) reach the next request whole. Claude Code cuts
+// one hook's text at an undocumented length, so they are longer than that.
+//
 // A `CLAUDE_CLI_PATH` inside the real data directory is refused
 // (`live-cli-guard.ts`), so point it at a throwaway install:
 //
@@ -25,7 +29,9 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionState } from "../types/index.js";
+import { compactionNotes } from "@orkestrator/protocol/compaction-notes";
 import { setClaudeHomeForTesting } from "./claude-home.js";
+import { compactionNotes as heldNotes, compactionNotesHooks } from "./compaction-notes.js";
 import { earlierHistoryFor, noteHydratedTranscriptStart } from "./earlier-history.js";
 import { refuseRealDataDirClaudeCli } from "./live-cli-guard.js";
 import { claudeExecutableOptions } from "./session-manager-core.js";
@@ -49,6 +55,10 @@ export interface CompactedHistoryResult {
   missing: string[];
   /** Row ids served more than once. */
   duplicateRows: number;
+  /** Requests after the first compaction, and how many held every line of the notes. */
+  notes: { requests: number; whole: number; linesPerRequest: number[] };
+  /** Whether any frame the CLI sent carried the notes. */
+  notesInFrames: boolean;
 }
 
 interface RolloutRecord {
@@ -66,6 +76,14 @@ const TOOL_CALLS = 6;
 const FULL_CONTEXT_TOKENS = 990_000;
 const FULL_AFTER = new Set([2, 4]);
 const WAIT_MS = 60_000;
+/** Longer than one hook's text may be, so it takes several. */
+const NOTE_LINES = 900;
+const NOTES = compactionNotes({
+  content: Array.from({ length: NOTE_LINES }, (_, line) => `PROBE-NOTE ${line} of the notes.`).join(
+    "\n",
+  ),
+  revision: 1,
+})!;
 
 function modelResponse(model: string, id: string, toolCall: number | undefined, full: boolean) {
   const usage = { input_tokens: full ? FULL_CONTEXT_TOKENS : 1_000, output_tokens: 10 };
@@ -139,6 +157,11 @@ async function main(): Promise<void> {
   );
   let issued = 0;
   let responses = 0;
+  let compacted = false;
+  let notesInFrames = false;
+  const linesPerRequest: number[] = [];
+  const probeSession = { id: "probe" };
+  heldNotes.hold(probeSession.id, NOTES);
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -167,6 +190,11 @@ async function main(): Promise<void> {
       }
       // The CLI's own request for a compaction summary is answered with text.
       const summarizing = /<summary>|CRITICAL: Respond with TEXT/i.test(last);
+      if (summarizing) compacted = true;
+      else if (compacted && body.tools?.length) {
+        const lines = JSON.stringify(body.messages).match(/PROBE-NOTE \d+ of the notes/g) ?? [];
+        linesPerRequest.push(new Set(lines).size);
+      }
       if (summarizing || issued >= TOOL_CALLS || !body.tools?.length)
         return modelResponse(body.model, id, undefined, false);
       issued += 1;
@@ -224,6 +252,7 @@ async function main(): Promise<void> {
       hooks: {
         PreToolUse: [{ hooks: [async () => ({})] }],
         PostToolUse: [{ hooks: [async () => ({})] }],
+        SessionStart: [{ matcher: "compact", hooks: compactionNotesHooks(probeSession) }],
       },
       env: environment,
     },
@@ -237,6 +266,7 @@ async function main(): Promise<void> {
     let turns = 0;
     for await (const message of control) {
       if ("session_id" in message && message.session_id) sessionId = message.session_id;
+      if (JSON.stringify(message).includes("PROBE-NOTE")) notesInFrames = true;
       if (message.type === "result") {
         turns += 1;
         turnEnded.resolve();
@@ -306,6 +336,12 @@ async function main(): Promise<void> {
       reachedStart,
       missing: sent.filter((marker) => !loaded.includes(marker)),
       duplicateRows: rows.length - new Set(rows.map((row) => row.id)).size,
+      notes: {
+        requests: linesPerRequest.length,
+        whole: linesPerRequest.filter((lines) => lines === NOTE_LINES).length,
+        linesPerRequest,
+      },
+      notesInFrames,
     };
     process.stdout.write(`${COMPACTED_HISTORY_RESULT_SENTINEL}${JSON.stringify(result)}\n`);
   } finally {

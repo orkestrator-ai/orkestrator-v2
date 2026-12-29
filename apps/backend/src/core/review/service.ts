@@ -787,7 +787,7 @@ export interface MultiReviewServiceOptions extends Omit<
   ) => Promise<BuildPipelineProvider>;
   providerDependencies?: Pick<
     ProviderDependencies,
-    "planUsage" | "claudeDefaultModel" | "usageLimitStops" | "openCodeWorkflow"
+    "planUsage" | "claudeDefaultModel" | "usageLimitStops" | "openCodeWorkflow" | "compactionNotes"
   >;
   /**
    * Content-free observe-stream hints from this service's providers: a
@@ -4589,6 +4589,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         promptWorktreeSnapshot,
       ));
     return {
+      notesProjectId: workflow.projectId,
       beforeResult: (reviewer) => this.prepareReviewerWorkerMail(workflow, token, reviewer),
       workerMailTurn: async (reviewer) =>
         reviewer.sessionKey
@@ -5370,6 +5371,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             : prompt,
           {
             requestId: request.requestId,
+            notesProjectId: workflow.projectId,
             schema: request.resultTransport === "tool-v1" ? undefined : schema,
             ...multiReviewStepTurnOptions(request.kind),
             preventPlanMode: true,

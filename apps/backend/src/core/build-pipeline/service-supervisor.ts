@@ -2178,6 +2178,7 @@ export class BuildPipelineSupervisor {
           : prompt,
         {
           requestId,
+          notesProjectId: pipeline.projectId,
           images,
           schema: resultTransport === "tool-v1" ? undefined : schema,
           model,

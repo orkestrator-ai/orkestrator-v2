@@ -791,6 +791,7 @@ export class BuildPipelineReviewFanout {
       sessionKeyFor: (reviewer) => reviewerSessionKey(pipeline, reviewer),
       sessionLabelFor: (_reviewer, index) => pipelineIndependentReviewLabel(index),
       environmentId: pipeline.environmentId,
+      notesProjectId: pipeline.projectId,
       provider: (selection) => this.deps.provider(pipeline, selection.agent as BuildPipelineAgent),
       providerUnavailable: (selection, provider) =>
         this.deps.providerUnavailable?.(
@@ -1380,6 +1381,7 @@ export class BuildPipelineReviewFanout {
             : prompt,
           {
             requestId: consolidation.requestId,
+            notesProjectId: pipeline.projectId,
             schema:
               consolidation.resultTransport === "tool-v1"
                 ? undefined

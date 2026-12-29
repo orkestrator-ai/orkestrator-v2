@@ -66,6 +66,8 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
     description:
       "The Claude bridge: its routes, sessions, parked interactions and the Agent SDK turn loop.",
     events: {
+      "project-notes.given-after-compaction":
+        "The project notes were added to the context a compaction left. Their revision only.",
       "claude.evicted": "Claude idle transcript sweep released rows.",
       "claude.hydrated": "Claude rollout hydration.",
       "capability-plugins.refused":
@@ -217,6 +219,10 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
   "bridge.codex": {
     description: "The Codex bridge: its routes, sessions and the app-server child it supervises.",
     events: {
+      "project-notes.given-after-compaction":
+        "The project notes were added to the context a compaction left. Their revision only.",
+      "project-notes.injection-failed":
+        "app-server did not take the project notes after a compaction; the next prompt carries them. Revision and error class only.",
       "codex.attached": "Codex thread resume and replay.",
       "account.connector-recovery-failed":
         "Recovering account connectors failed; the account answer stands.",
@@ -344,6 +350,10 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
   "bridge.cursor": {
     description: "The Cursor bridge: its routes, sessions and saved state.",
     events: {
+      "project-notes.given-after-compaction":
+        "The project notes were added to the context a compaction left. Their revision only.",
+      "project-notes.steer-failed":
+        "The run did not take the project notes after a compaction; the next prompt carries them. Revision and error class only.",
       "agent.archive-failed": "Archiving or unarchiving an agent failed.",
       "http.route-failed":
         "An HTTP route failed unexpectedly; its error is not logged because it can hold content.",
@@ -376,6 +386,10 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
   "bridge.pi": {
     description: "The Pi bridge: its routes, sessions and saved state.",
     events: {
+      "project-notes.given-after-compaction":
+        "The project notes were added to the context a compaction left. Their revision only.",
+      "project-notes.add-failed":
+        "Pi did not take the project notes after a compaction; the next prompt carries them. Revision and error class only.",
       "capability-skills.refused":
         "A prompt's Agent Capabilities session plugin was outside the backend's root or was a link; its skills were not loaded (`reason`, `count`).",
       "http.route-failed":

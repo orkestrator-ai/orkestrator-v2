@@ -76,6 +76,12 @@ import {
   type ProviderStatus,
   type ProviderSteerDispatchStatus,
 } from "../agent-provider-contract.js";
+import type { CompactionNotes, CompactionNotesGiven } from "@orkestrator/protocol/compaction-notes";
+import {
+  OpenCode2CompactionNotes,
+  openCode2ContextGeneration,
+  openCode2NotesGiven,
+} from "./compaction-notes.js";
 import { OpenCode2Client, OpenCode2RequestError } from "./client.js";
 import { OpenCode2BackgroundWork } from "./background-subagents.js";
 import { OpenCode2JobTracker, type OpenCode2BackgroundTask } from "./jobs.js";
@@ -225,6 +231,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
   readonly coordinator: OpenCode2CoordinatorSessions | undefined;
   /** Background sub-agents and shells: activity, workflow waits and stop (`background-subagents.ts`). */
   private readonly background: OpenCode2BackgroundWork;
+  private readonly compactionNotes: OpenCode2CompactionNotes;
   /** Background jobs from `experimental.job.updated` events, reconciled on (re)connect and gaps (`jobs.ts`). */
   readonly jobs: OpenCode2JobTracker;
   /**
@@ -239,6 +246,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     private readonly dependencies: OpenCode2ProviderDependencies = {},
   ) {
     this.startedAt = this.now();
+    this.compactionNotes = new OpenCode2CompactionNotes(client, () => this.now());
     this.reads = new OpenCode2SessionReads(
       client,
       () => this.streamConnected,
@@ -300,6 +308,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
     this.features.forget(sessionId);
     this.tracker.forget(sessionId);
     this.reads.forget(sessionId);
+    this.compactionNotes.forget(sessionId);
   }
 
   async createSession(
@@ -650,10 +659,19 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
       sessionId,
       OPENCODE2_EVIDENCE_SCAN_LIMIT,
     );
-    const compaction = rows.findLast(
-      (row) => row.type === "compaction" && (row as { status?: unknown }).status !== "failed",
-    );
-    return `${compaction?.id ?? "none"}:${revert?.messageId ?? "none"}`;
+    return openCode2ContextGeneration(rows, revert?.messageId).generation;
+  }
+
+  async holdCompactionNotes(sessionId: string, notes: CompactionNotes | null): Promise<void> {
+    this.compactionNotes.hold(sessionId, notes);
+  }
+
+  async compactionNotesGiven(sessionId: string): Promise<CompactionNotesGiven | undefined> {
+    const [{ rows, revert }, inbox] = await Promise.all([
+      this.features.visibleHistory(sessionId, OPENCODE2_EVIDENCE_SCAN_LIMIT),
+      this.client.listInbox(sessionId).catch((): OpenCode2InboxItem[] => []),
+    ]);
+    return openCode2NotesGiven(rows, inbox, revert?.messageId);
   }
 
   // ── reads (`reads.ts`) ─────────────────────────────────────────────────────
@@ -1283,6 +1301,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
           body,
           (signal) => {
             if (signal.kind === "desync") {
+              this.compactionNotes.desynced();
               this.reads.transcript.invalidateAll(true);
               this.jobs.invalidate();
               this.reconcileJobs();
@@ -1305,6 +1324,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
               this.reconcileJobsAfterGap();
             }
             this.reads.observe(sessionId, signal.event);
+            this.compactionNotes.observe(sessionId, signal.event);
             if (durable) this.markActivityDirty(sessionId);
           },
           connection.signal,
@@ -1317,6 +1337,7 @@ export class OpenCode2Provider implements NativeAgentRuntimeProvider {
         watchdog.stop();
         this.monitor.signal.removeEventListener("abort", abortConnection);
         this.streamConnected = false;
+        this.compactionNotes.desynced();
         this.jobs.invalidate();
       }
       this.reads.transcript.invalidateAll(true);

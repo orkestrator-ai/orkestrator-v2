@@ -96,6 +96,7 @@ import {
   newContextGeneration,
   noteContextRewritten,
 } from "@orkestrator/protocol/context-generation";
+import { settleCompactionNotes } from "./compaction-notes.js";
 import { handleCompactionEvent } from "./app-server-runtime-compaction.js";
 
 import {
@@ -1324,6 +1325,7 @@ export class CodexRuntimeLifecycle {
       case "turn.completed": {
         const turn = context.activeTurn;
         if (!turn || !turn.accepts(event)) return;
+        settleCompactionNotes(context, turn.turnId, event.status === "completed");
         // A turn that finished proves the login works again; one the API
         // refused for its login asks for a sign-in, which app-server's own
         // recovery never does for a key it holds as signed in.

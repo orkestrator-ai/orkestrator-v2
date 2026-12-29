@@ -62,6 +62,11 @@ import {
   type ProviderTranscriptSnapshot,
 } from "../agent-provider-contract.js";
 import { nonEmptyString } from "../agent-provider-runtime.js";
+import {
+  CompactionNotesHolder,
+  type CompactionNotes,
+  type CompactionNotesGiven,
+} from "@orkestrator/protocol/compaction-notes";
 import { OpenCode2Client, type OpenCode2Connection } from "./client.js";
 import { OPENCODE2_EVIDENCE_SCAN_LIMIT, OpenCode2Provider } from "./provider.js";
 import type { OpenCode2SessionState } from "./session-state.js";
@@ -157,6 +162,7 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
   private readonly liveSessions = new Set<string>();
   private current: { generation: string; gateKey: string; provider: OpenCode2Provider } | undefined;
   private disposed = false;
+  private readonly compactionNotes = new CompactionNotesHolder();
   /** When each request's run was first read unsettled on an idle server. */
   private readonly unsettledSince = new Map<string, number>();
 
@@ -312,6 +318,16 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
 
   async contextGeneration(sessionId: string): Promise<string | undefined> {
     return (await this.required()).contextGeneration(sessionId);
+  }
+
+  /** Kept here as well, for the provider of a replacement server. */
+  async holdCompactionNotes(sessionId: string, notes: CompactionNotes | null): Promise<void> {
+    this.compactionNotes.hold(sessionId, notes);
+    await this.current?.provider.holdCompactionNotes(sessionId, notes);
+  }
+
+  async compactionNotesGiven(sessionId: string): Promise<CompactionNotesGiven | undefined> {
+    return (await this.required()).compactionNotesGiven(sessionId);
   }
 
   async transcriptSnapshot(
@@ -575,10 +591,12 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
   async closeSession(sessionId: string): Promise<void> {
     const provider = await this.observed();
     if (provider) await provider.closeSession(sessionId);
+    this.compactionNotes.forget(sessionId);
     this.liveSessions.delete(sessionId);
   }
 
   releaseSession(sessionId: string): void {
+    this.compactionNotes.forget(sessionId);
     this.liveSessions.delete(sessionId);
     this.current?.provider.releaseSession(sessionId);
   }
@@ -651,7 +669,11 @@ export class OpenCodeEnvironmentProvider implements NativeAgentRuntimeProvider {
       gateKey: openCode2ReloadGateKey(connection),
       provider,
     };
-    for (const sessionId of this.liveSessions) provider.registerSession(sessionId);
+    for (const sessionId of this.liveSessions) {
+      provider.registerSession(sessionId);
+      const notes = this.compactionNotes.heldFor(sessionId);
+      if (notes) void provider.holdCompactionNotes(sessionId, notes);
+    }
     if (previous) {
       void Promise.resolve(previous.provider.dispose()).catch((error: unknown) => {
         log.debug("provider.dispose-failed", { error: formatLogError(error, { message: false }) });

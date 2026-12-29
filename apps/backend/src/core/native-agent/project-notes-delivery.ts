@@ -5,6 +5,7 @@ import {
 import {
   hasProjectNotes,
   projectNotesPromptSection,
+  projectNotesRemovedPrompt,
   type ProjectNotesDelivery,
 } from "@orkestrator/protocol/project-notes";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
@@ -19,12 +20,14 @@ import type {
  * When an agent's prompt carries the project's notes
  * (docs/architecture/backend-operations.md, "Project notes").
  *
- * - A project's coordinator and side agents get them inside the coordinator
- *   context block of the first turn, and again on the next turn after the
- *   notes changed, the provider session was replaced or its context was
- *   rewritten. Turns in between carry nothing.
- * - An agent tab in an environment gets them once per conversation, beside
- *   its first prompt.
+ * A project's coordinator, its side agents and the agent tabs of its
+ * environments follow one rule: a prompt carries them when the conversation
+ * does not hold the current revision, or when its context was rewritten since
+ * they went out. Prompts in between carry nothing. A coordinator gets them
+ * inside its context block, an agent tab beside its prompt.
+ *
+ * After a compaction the provider may have added them already
+ * (`compaction-notes.ts`), which counts as holding them.
  *
  * What an agent was given is journaled with the session in the write that
  * makes its turn dispatched, so a turn that never left does not count.
@@ -38,6 +41,11 @@ export const NOTES_REFRESH_TURNS = 20;
 
 export interface ProjectNotesPlan {
   /**
+   * The project whose notes this agent follows, whether or not this turn
+   * carries them (`ProviderSendOptions.notesProjectId`).
+   */
+  projectId?: string;
+  /**
    * Puts the notes into the turn's prompt; absent when this turn carries none.
    * A function, because an environment's startup prompt is replaced once its
    * files are staged, after this was decided.
@@ -48,17 +56,18 @@ export interface ProjectNotesPlan {
 }
 
 type NotesStorage = { kanban: Pick<StorageService["kanban"], "getProjectNotes"> };
+type NotesProvider = Pick<NativeAgentRuntimeProvider, "contextGeneration" | "compactionNotesGiven">;
 
 /** `undefined`: the provider reports none. `null`: it could not be asked just now. */
 async function contextGeneration(
-  provider: Pick<NativeAgentRuntimeProvider, "contextGeneration">,
+  provider: NotesProvider,
   sessionId: string,
 ): Promise<string | undefined | null> {
   return provider.contextGeneration?.(sessionId).catch(() => null);
 }
 
 /**
- * What to journal for a coordinator that already holds this revision, or
+ * What to journal for an agent that already holds this revision, or
  * `undefined` when its context was rewritten and it needs the notes again.
  */
 function stillHeld(
@@ -84,32 +93,30 @@ function stillHeld(
   return { delivery: { ...rest, contextGeneration: generation } };
 }
 
-async function planForCoordinator(
+/** The one rule. `place` puts a section into the turn's prompt. */
+async function planForSession(
   storage: NotesStorage,
   projectId: string,
-  provider: Pick<NativeAgentRuntimeProvider, "contextGeneration">,
+  provider: NotesProvider,
   session: Pick<PersistedNativeAgentSession, "providerSessionId" | "projectNotes">,
-  prompt: string,
+  place: (section: string) => (prompt: string) => string,
 ): Promise<ProjectNotesPlan> {
-  if (!prompt.includes(COORDINATOR_CONTEXT_CLOSE_TAG)) return {};
   const notes = await storage.kanban.getProjectNotes(projectId);
   const revision = notes.revision ?? 0;
   const { providerSessionId } = session;
+  const journaled = session.projectNotes;
   const held =
-    session.projectNotes?.providerSessionId === providerSessionId
-      ? session.projectNotes
-      : undefined;
-  const insert = (section: string) => (text: string) => {
-    const at = text.indexOf(COORDINATOR_CONTEXT_CLOSE_TAG);
-    return `${text.slice(0, at).trimEnd()}\n\n${section}\n${text.slice(at)}`;
-  };
+    journaled?.providerSessionId === providerSessionId && !journaled.owed ? journaled : undefined;
+  // What the provider added by itself after a compaction. Unknown is nothing.
+  const readGiven = async () =>
+    provider.compactionNotesGiven?.(providerSessionId).catch(() => undefined);
 
   if (!hasProjectNotes(notes.content)) {
-    if (!held || held.revision === revision) return {};
+    if (held?.revision === revision) return {};
+    // Never had any, or was already told.
+    if (!held && !(await readGiven())) return {};
     return {
-      place: insert(
-        `The user removed the project notes (revision ${revision}). The ones you were given no longer apply.`,
-      ),
+      place: place(projectNotesRemovedPrompt(revision)),
       delivery: { providerSessionId, revision },
     };
   }
@@ -118,50 +125,60 @@ async function planForCoordinator(
   const generation = await contextGeneration(provider, providerSessionId);
   const plan = held?.revision === revision ? stillHeld(held, generation) : undefined;
   if (plan) return plan;
+  const delivery: ProjectNotesDelivery = {
+    providerSessionId,
+    revision,
+    ...(typeof generation === "string" ? { contextGeneration: generation } : {}),
+  };
+  if (typeof generation === "string") {
+    const given = await readGiven();
+    if (given?.revision === revision && given.contextGeneration === generation) {
+      return { delivery };
+    }
+  }
   return {
-    place: insert(projectNotesPromptSection({ content: notes.content, revision })),
-    delivery: {
-      providerSessionId,
-      revision,
-      ...(typeof generation === "string" ? { contextGeneration: generation } : {}),
-    },
+    place: place(projectNotesPromptSection({ content: notes.content, revision })),
+    delivery,
   };
 }
 
-/** Whether nothing was ever sent in this session, a turn of unknown outcome included. */
-function neverPrompted(session: PersistedNativeAgentSession): boolean {
-  return (
-    !session.dispatchedRequestIds?.length &&
-    !session.lastDispatchedTurn &&
-    !session.turnOutcomes?.length
-  );
+/** Inside the coordinator context block. */
+function inCoordinatorContext(section: string): (prompt: string) => string {
+  return (prompt) => {
+    const at = prompt.indexOf(COORDINATOR_CONTEXT_CLOSE_TAG);
+    return `${prompt.slice(0, at).trimEnd()}\n\n${section}\n${prompt.slice(at)}`;
+  };
 }
 
-async function planForWorker(
-  storage: NotesStorage,
-  projectId: string,
+/** In a frame the transcript leaves out; a goal's carrier must stay the end of its prompt. */
+function besidePrompt(goalCarrier: boolean): (section: string) => (prompt: string) => string {
+  return (section) => {
+    const frame = wrapSystemInstructions(section);
+    return (prompt) =>
+      goalCarrier ? `${frame}\n\n${prompt}` : `${prompt}\n\n${frame}`.trimStart();
+  };
+}
+
+/** The project whose notes this turn's agent follows; undefined for an agent that gets none. */
+function followedProject(
+  input: DispatchNativeAgentPromptInput,
   session: PersistedNativeAgentSession,
-  options: { command: boolean; goalCarrier: boolean },
-): Promise<ProjectNotesPlan> {
-  const { projectNotes: held, providerSessionId } = session;
-  const due = held
-    ? held.owed || held.providerSessionId !== providerSessionId
-    : neverPrompted(session);
-  if (!due) return {};
-  const notes = await storage.kanban.getProjectNotes(projectId);
-  const revision = notes.revision ?? 0;
-  if (!hasProjectNotes(notes.content)) return {};
-  // A provider command parses its whole prompt; the next ordinary one has room.
-  if (options.command) return { delivery: { providerSessionId, revision, owed: true } };
-  const frame = wrapSystemInstructions(
-    projectNotesPromptSection({ content: notes.content, revision }),
-  );
-  return {
-    // A goal's carrier must stay the end of its prompt.
-    place: (prompt) =>
-      options.goalCarrier ? `${frame}\n\n${prompt}` : `${prompt}\n\n${frame}`.trimStart(),
-    delivery: { providerSessionId, revision },
-  };
+  environment: Pick<Environment, "projectId"> | null | undefined,
+): string | undefined {
+  if (input.owner?.kind === "coordinator") {
+    const { projectId } = input.owner;
+    return projectId === ORKESTRATOR_WORKSPACE_ID ? undefined : projectId;
+  }
+  // Agent tabs only, the Fix tab of a Multi Review among them: a pipeline's
+  // workers and reviewers are prompted elsewhere, and a subork answers one
+  // question for its parent.
+  return environment &&
+    session.origin === "interactive-native" &&
+    [`env-${session.environmentId}:`, "multi-review:"].some((prefix) =>
+      session.logicalSessionKey.startsWith(prefix),
+    )
+    ? environment.projectId
+    : undefined;
 }
 
 /** Decides, just before a turn is journaled and sent, whether it carries the notes. */
@@ -170,28 +187,27 @@ export async function planProjectNotes(
   turn: {
     input: DispatchNativeAgentPromptInput;
     session: PersistedNativeAgentSession;
-    provider: Pick<NativeAgentRuntimeProvider, "contextGeneration">;
+    provider: NotesProvider;
     environment: Pick<Environment, "projectId"> | null | undefined;
     /** The turn runs a provider command rather than a prompt. */
     command: boolean;
     goalCarrier: boolean;
   },
 ): Promise<ProjectNotesPlan> {
-  const { input, session, environment } = turn;
-  // A prompt sent again after a sign-in still carries what it carried.
-  if (input.signInResendOf) return {};
-  if (input.owner?.kind === "coordinator") {
-    if (input.owner.projectId === ORKESTRATOR_WORKSPACE_ID || turn.command) return {};
-    return planForCoordinator(storage, input.owner.projectId, turn.provider, session, input.prompt);
-  }
-  // Agent tabs only: a pipeline's workers and reviewers quote the notes in
-  // their own prompts, and a subork answers one question for its parent.
-  if (
-    !environment ||
-    session.origin !== "interactive-native" ||
-    !session.logicalSessionKey.startsWith(`env-${session.environmentId}:`)
-  ) {
-    return {};
-  }
-  return planForWorker(storage, environment.projectId, session, turn);
+  const { input, session } = turn;
+  const projectId = followedProject(input, session, turn.environment);
+  if (!projectId) return {};
+  // A prompt sent again after a sign-in still carries what it carried, and a
+  // provider command parses its whole prompt: the next ordinary one has room.
+  if (input.signInResendOf || turn.command) return { projectId };
+  const coordinator = input.owner?.kind === "coordinator";
+  if (coordinator && !input.prompt.includes(COORDINATOR_CONTEXT_CLOSE_TAG)) return { projectId };
+  const plan = await planForSession(
+    storage,
+    projectId,
+    turn.provider,
+    session,
+    coordinator ? inCoordinatorContext : besidePrompt(turn.goalCarrier),
+  );
+  return { ...plan, projectId };
 }

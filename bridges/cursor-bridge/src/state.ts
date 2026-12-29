@@ -352,6 +352,8 @@ export interface SessionState {
   contextDrops?: number;
   /** The same rewrites as the backend reads them on `/activity`. In memory only. */
   contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
+  /** Project notes steered in after the latest compaction (`compaction-notes.ts`). In memory only. */
+  compactionNotes?: import("./compaction-notes.js").CompactionNotesSteer;
   /**
    * Detached to adopt a configuration or model change and not yet reattached. The
    * next attach must resume `agentId` or fail; it may never quietly start a

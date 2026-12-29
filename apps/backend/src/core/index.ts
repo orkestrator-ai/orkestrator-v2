@@ -302,7 +302,11 @@ import {
 } from "./native-agent/service.js";
 import { openCode2EnvironmentServer } from "./opencode2/container-server-lifecycle.js";
 import { openCode2WorkerMailbox } from "./opencode2/index.js";
-import { nativeRegistryPending, openCodeWorkflowDependencies } from "./native-agent/index.js";
+import {
+  nativeRegistryPending,
+  openCodeWorkflowDependencies,
+  storedCompactionNotes,
+} from "./native-agent/index.js";
 import { detachWorkflowBridges } from "./native-agent/provider.js";
 import {
   authenticatePipelineWorkerMailCapability,
@@ -1439,6 +1443,7 @@ export class OrkestratorBackend {
       planUsage: this.runtime.accounts.planUsage,
       claudeDefaultModel,
       openCodeWorkflow,
+      compactionNotes: storedCompactionNotes(storage),
     };
     this.nativeAgents = new NativeAgentService(
       storage,

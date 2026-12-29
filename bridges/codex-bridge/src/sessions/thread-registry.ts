@@ -254,6 +254,8 @@ export interface ThreadContext {
    * (`context-generation.ts`, network-bytes 2032). Reported by `/activity`.
    */
   contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
+  /** Project notes added after a compaction in the running turn (`compaction-notes.ts`). */
+  compactionNotes?: import("../compaction-notes.js").CompactionNotesInjection;
   /** Engine-side address; changes when a generation restart re-resumes. */
   engineHandle: string;
   /** Generation this context is currently bound to. */

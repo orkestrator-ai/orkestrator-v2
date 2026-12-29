@@ -2174,6 +2174,7 @@ export class NativeAgentPromptDispatch {
               sending(limits);
               await provider.send(durable.providerSessionId, providerPrompt, {
                 requestId: input.requestId,
+                ...(notes.projectId ? { notesProjectId: notes.projectId } : {}),
                 // Set only by the coordinator trust boundary (network-bytes 3007).
                 ...(input.owner?.kind === "coordinator" && input.coordinatorInstructions
                   ? { coordinatorInstructions: input.coordinatorInstructions }

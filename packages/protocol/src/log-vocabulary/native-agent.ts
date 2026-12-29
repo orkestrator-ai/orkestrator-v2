@@ -4,6 +4,8 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
   "native-agent": {
     description: "Native agent sessions and what the backend reads from their bridges.",
     events: {
+      "project-notes.hand-over-failed":
+        "The project notes for a session's next compaction could not be handed to its provider; the next prompt carries them. Error class only.",
       "session.bridge-replaced-for-policy":
         "An idle bridge was stopped so a resume could apply the user's wider execution policy.",
       "catalogue.outdated-bridge":
@@ -135,6 +137,10 @@ export const NATIVE_AGENT_LOG_AREAS = defineLogAreas({
     description:
       "The OpenCode provider (OpenCode 2.x): its event monitor, steering, session instructions, host and container servers.",
     events: {
+      "project-notes.given-after-compaction":
+        "The project notes were added for a compaction. Their revision only.",
+      "project-notes.add-failed":
+        "The 2.x server did not take the project notes for a compaction; the next prompt carries them. Revision and error class only.",
       "events.dropped":
         "The 2.x event stream ended or failed, so reads go to the server until it reconnects. Error class only.",
       "monitor.silent":

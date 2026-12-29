@@ -1,3 +1,4 @@
+import type { CompactionNotes, CompactionNotesGiven } from "@orkestrator/protocol/compaction-notes";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import type {
   NativeAgentToolOutputRead,
@@ -593,6 +594,13 @@ export interface ProviderWorkerMail {
 }
 
 export interface ProviderSendOptions {
+  /**
+   * The project whose notes this session's agent follows. The provider keeps
+   * them ready for a compaction (`native-agent/compaction-notes.ts`); the
+   * prompt itself carries them or not as its sender decided. Absent for an
+   * agent that gets none: a subork, a goal check, the top-level coordinator.
+   */
+  notesProjectId?: string;
   /** Keep this automated Build request from switching to a plan approval. */
   preventPlanMode?: boolean;
   /** Per-turn mutation boundary; independent of plan/build response semantics. */
@@ -1055,6 +1063,15 @@ export interface AgentSessionProvider {
    * `undefined`, or no such method: the provider gives no such signal.
    */
   contextGeneration?(sessionId: string): Promise<string | undefined>;
+  /**
+   * Hold the project notes this session is given after its next compaction,
+   * replacing what it held; `null` holds nothing. Changes nothing the agent
+   * sees and never starts or touches a turn. A provider with no way to add
+   * them during a turn omits it, or resolves without effect (an older bridge).
+   */
+  holdCompactionNotes?(sessionId: string, notes: CompactionNotes | null): Promise<void>;
+  /** The notes added after the session's latest compaction; undefined: none, or unknown. */
+  compactionNotesGiven?(sessionId: string): Promise<CompactionNotesGiven | undefined>;
   /**
    * Read authoritative activity for several sessions from one provider
    * snapshot. Providers whose upstream API is session-scoped may omit this and

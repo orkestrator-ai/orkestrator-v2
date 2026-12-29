@@ -367,6 +367,10 @@ test("MultiReviewService hands the idle consolidation session to interactive add
       const disposalsAfterReady = provider.disposeCalls;
       const statusCallsAfterReady = provider.statusCalls;
       const sendsAfterReady = provider.sends.size;
+      // Reviewers, preparation and consolidation follow the project's notes.
+      expect(
+        new Set([...provider.sends.values()].map(({ options }) => options.notesProjectId)),
+      ).toEqual(new Set([ready.projectId]));
       expect(
         provider.creates.find((entry) => entry.label === "Multi Review · Consolidation")?.options,
       ).toMatchObject({ mode: "build", readOnly: true });

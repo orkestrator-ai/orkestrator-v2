@@ -33,12 +33,20 @@ import {
   shellDq,
 } from "./shared.js";
 import { TmuxBackend } from "./backend.js";
+import {
+  NO_NOTES_GIVEN,
+  PROJECT_NOTES_HOOK_FILES,
+  PROJECT_NOTES_HOOK_PARTS,
+} from "./project-notes.js";
 import { claudeProjectSlug } from "../claude-project-slug.js";
 import { crossesMount } from "../path-safety.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 
 const log = createLogger("tmux");
+
+/** The hook script's own event: one part of the project notes after a compaction. */
+export const PROJECT_NOTES_HOOK_KIND = "ProjectNotes";
 type CommandContext = shared.CommandContext;
 type AgentToolConnection = shared.AgentToolConnection;
 type Environment = shared.Environment;
@@ -354,6 +362,26 @@ if [ -z "$SESSION_ID" ]; then
 fi
 
 SESSION_DIR="$SESSIONS_DIR/$SESSION_ID"
+
+# One part of the project notes, after a compaction (project-notes.ts). Its
+# own process and no pending file: Claude waits for it, nobody else does.
+if [ "$EVENT_KIND" = "${PROJECT_NOTES_HOOK_KIND}" ]; then
+  PART="$(printf '%s' "\${2:-1}" | tr -cd '0-9')"
+  NOTES_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.staged}"
+  ANSWER="$(sed -n "$((\${PART:-1} + 1))p" "$NOTES_FILE" 2>/dev/null)"
+  if [ "\${PART:-1}" = "1" ]; then
+    REVISION="$(sed -n 1p "$NOTES_FILE" 2>/dev/null | tr -cd '0-9')"
+    if [ -z "$ANSWER" ]; then REVISION=""; fi
+    GIVEN_FILE="$SESSION_DIR/${PROJECT_NOTES_HOOK_FILES.given}"
+    mkdir -p "$SESSION_DIR" 2>/dev/null || true
+    printf '%s %s\n' "$(date +%s)-$$-\${RANDOM}-\${RANDOM}" "\${REVISION:-${NO_NOTES_GIVEN}}" > "$GIVEN_FILE.$$" 2>/dev/null &&
+      mv -f "$GIVEN_FILE.$$" "$GIVEN_FILE"
+  fi
+  if [ -z "$ANSWER" ]; then ANSWER="{}"; fi
+  printf '%s\n' "$ANSWER"
+  exit 0
+fi
+
 PENDING_DIR="$SESSION_DIR/pending"
 RESPONSE_DIR="$SESSION_DIR/response"
 TIMEOUT_DIR="$SESSION_DIR/timeout"
@@ -555,7 +583,17 @@ export function hooksBlock(hookScriptPath: string): unknown {
     StopFailure: [hook("StopFailure")],
     SubagentStop: [hook("SubagentStop")],
     Notification: [hook("Notification")],
-    SessionStart: [hook("SessionStart")],
+    SessionStart: [
+      hook("SessionStart"),
+      // The project notes, back in the context a compaction just rewrote.
+      {
+        matcher: "compact",
+        hooks: PROJECT_NOTES_HOOK_PARTS.map((part) => ({
+          type: "command",
+          command: `${command(PROJECT_NOTES_HOOK_KIND)} ${part}`,
+        })),
+      },
+    ],
   };
 }
 

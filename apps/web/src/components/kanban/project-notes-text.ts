@@ -139,9 +139,9 @@ function scanBlocks(text: string): { starts: number[]; definitions: LinkDefiniti
       if (offset > 0 && !blank && (heading || (afterBlank && !CONTINUES_BLOCK.test(line)))) {
         starts.push(offset);
       }
-      const label =
+      const label: string | null | undefined =
         mayDefine && line.length <= MAX_LINK_DEFINITION ? LINK_DEFINITION.exec(line)?.[1] : null;
-      const key = label ? labelKey(label) : "";
+      const key: string = label ? labelKey(label) : "";
       // The first definition of a label is the one that counts.
       if (key && !definitions.has(key)) {
         definitions.set(key, { offset, source: `${line.trim()}\n\n` });

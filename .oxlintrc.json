@@ -338,6 +338,10 @@
                 "message": "Import the change-tracking domain through change-tracking/index.js."
               },
               {
+                "group": ["**/file-transfers/*", "!**/file-transfers/index.js"],
+                "message": "Import the file-transfers domain through file-transfers/index.js."
+              },
+              {
                 "group": [
                   "**/transcript-artifacts/*",
                   "!**/transcript-artifacts/index.js",
@@ -730,6 +734,13 @@
                   "!**/backend/src/core/change-tracking/index.js"
                 ],
                 "message": "Import the change-tracking domain through change-tracking/index.js."
+              },
+              {
+                "group": [
+                  "**/backend/src/core/file-transfers/*",
+                  "!**/backend/src/core/file-transfers/index.js"
+                ],
+                "message": "Import the file-transfers domain through file-transfers/index.js."
               },
               {
                 "group": [

@@ -31,6 +31,7 @@ import { MCP_LOG_AREAS } from "./mcp.js";
 import { CAPABILITIES_LOG_AREAS } from "./capabilities.js";
 import { DESIGN_LOG_AREAS } from "./design.js";
 import { GRAPH_LOG_AREAS } from "./graph.js";
+import { FILE_TRANSFERS_LOG_AREAS } from "./file-transfers.js";
 import { NODES_LOG_AREAS } from "./nodes.js";
 import { LINEAR_LOG_AREAS } from "./linear.js";
 import { CREDENTIALS_LOG_AREAS } from "./credentials.js";
@@ -103,6 +104,7 @@ export const LOG_VOCABULARY = {
   ...CAPABILITIES_LOG_AREAS,
   ...DESIGN_LOG_AREAS,
   ...GRAPH_LOG_AREAS,
+  ...FILE_TRANSFERS_LOG_AREAS,
   ...NODES_LOG_AREAS,
   ...LINEAR_LOG_AREAS,
   ...CREDENTIALS_LOG_AREAS,

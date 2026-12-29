@@ -9,6 +9,11 @@ const NOTICE_RETRY_BASE_MS = 5_000;
 const NOTICE_RETRY_MAX_MS = 60 * 60_000;
 /** As long as a switch is news: `mailAutoSwitchNotice` drops an older one too. */
 const NOTICE_RETRY_FOR_MS = 24 * 60 * 60_000;
+/**
+ * Records kept per node. One read covers at most 1,000 items, and `retain` drops
+ * the rest as it goes, so only a leaf that numbers its items out of order gets here.
+ */
+export const MAX_NODE_RECORDS = 2 * MAX_OUTBOX_ITEMS;
 /** Kinds of error one item logs at once; any further kind waits for the count. */
 const MAX_LOGGED_KINDS = 8;
 
@@ -41,6 +46,7 @@ interface ItemRecord {
   firstFailedAt?: number;
   retryAt?: number;
   settled?: true;
+  refusedBy?: Set<string>;
 }
 
 /**
@@ -71,7 +77,7 @@ export class NodeMailRetries {
     const records = this.nodes.get(nodeId) ?? new Map<number, ItemRecord>();
     this.nodes.set(nodeId, records);
     records.delete(item.seq);
-    if (records.size >= MAX_OUTBOX_ITEMS) records.delete(records.keys().next().value!);
+    if (records.size >= MAX_NODE_RECORDS) records.delete(records.keys().next().value!);
     const record: ItemRecord = {
       requestId: item.requestId,
       createdAt: item.createdAt,
@@ -133,6 +139,14 @@ export class NodeMailRetries {
   }
 
   /**
+   * The coordinators that refused this notice for good, for its delivery to add
+   * to: while another one is retried, these are not asked again.
+   */
+  noticeRefusedBy(nodeId: BackendId, item: ItemIdentity): Set<string> {
+    return (this.open(nodeId, item).refusedBy ??= new Set());
+  }
+
+  /**
    * This notice needs nothing more here. A leaf offers it again when the
    * acknowledgement was lost, or when it understands only `upTo` and an earlier
    * item still waits; it is then acknowledged again, not delivered again.
@@ -145,11 +159,20 @@ export class NodeMailRetries {
     return this.find(nodeId, item)?.settled === true;
   }
 
-  /** The node's outbox was read to its end and held only these items. */
-  retain(nodeId: BackendId, outstanding: ReadonlySet<number>): void {
+  /**
+   * The node's outbox was read from after `after` up to `through`, and held only
+   * these items there. Called before they are tried, so the records of items the
+   * leaf has dropped never take the room of one that still waits.
+   */
+  retain(
+    nodeId: BackendId,
+    outstanding: ReadonlySet<number>,
+    { after, through }: { after: number; through: number },
+  ): void {
     const records = this.nodes.get(nodeId);
     if (!records) return;
-    for (const seq of Array.from(records.keys())) if (!outstanding.has(seq)) records.delete(seq);
+    for (const seq of Array.from(records.keys()))
+      if (seq > after && seq <= through && !outstanding.has(seq)) records.delete(seq);
     if (records.size === 0) this.nodes.delete(nodeId);
   }
 

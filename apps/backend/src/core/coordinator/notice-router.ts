@@ -150,11 +150,15 @@ export class CoordinatorNoticeRouter {
     }
   }
 
-  /** The main coordinator a notice lands on, started if this event may start one. */
+  /**
+   * The main coordinator a notice lands on, started if this event may start one.
+   * `callerLogs` leaves a failed start to a caller that retries it and bounds
+   * what its retries log.
+   */
   async mainFor(
     projectId: string,
     createSession: boolean,
-    coordinatorId?: string,
+    { coordinatorId, callerLogs = false }: { coordinatorId?: string; callerLogs?: boolean } = {},
   ): Promise<{ workspace: CoordinatorWorkspace; main: CoordinatorConversation } | null> {
     const workspace = await this.storage.coordinators.getCoordinatorWorkspace(projectId);
     if (workspace && coordinatorId && workspace.id !== coordinatorId) return null;
@@ -169,7 +173,8 @@ export class CoordinatorNoticeRouter {
     try {
       return await this.startMain(projectId);
     } catch (error) {
-      log.warn("notice.start-main-failed", { error: formatLogError(error, { message: false }) });
+      if (!callerLogs)
+        log.warn("notice.start-main-failed", { error: formatLogError(error, { message: false }) });
       throw error;
     }
   }
@@ -210,7 +215,7 @@ export class CoordinatorNoticeRouter {
     const target = await this.mainFor(
       notice.projectId,
       notice.createSession && !notice.rideAlong,
-      notice.coordinatorId,
+      notice.coordinatorId ? { coordinatorId: notice.coordinatorId } : {},
     );
     if (!target) return false;
     try {
@@ -317,7 +322,7 @@ export class CoordinatorNoticeRouter {
 
   /** The command node's side: a notice a leaf queued, collected over the node link. */
   readonly fromLeaf: NodeCoordinatorNotices = {
-    deliverFromLeaf: (item, node) => this.deliverFromLeaf(item, node),
+    deliverFromLeaf: (...notice) => this.deliverFromLeaf(...notice),
     takeBack: (item) => this.takeBack(item),
   };
 
@@ -330,6 +335,7 @@ export class CoordinatorNoticeRouter {
   private async deliverFromLeaf(
     item: OutboxItem,
     node: { nodeId: string; name: string },
+    refusedBy?: Set<string>,
   ): Promise<"delivered" | "declined" | "deferred"> {
     const settings = normalizeAgentMessagingSettings(
       (await this.storage.loadConfig()).global.agentMessaging,
@@ -341,6 +347,7 @@ export class CoordinatorNoticeRouter {
     if (notice.kind === "auto-switch") {
       await mailAutoSwitchNotice(this.storage, notice.event, noticeText(node.name) ?? node.nodeId, {
         requireDelivery: true,
+        ...(refusedBy ? { refusedBy } : {}),
         outboxItem: { nodeId: node.nodeId, seq: item.seq },
         hearsHere: async (projectId) => {
           const hint = repositoryHint((await this.storage.getProject(projectId))?.gitUrl);
@@ -402,6 +409,8 @@ export class CoordinatorNoticeRouter {
     const target = await this.mainFor(
       projectId,
       notice.createSession && !quiet && !notice.rideAlong,
+      // Tried on every read of the leaf's outbox: `NodeMailRetries` logs it.
+      { callerLogs: true },
     );
     if (!target) {
       // Awareness with nobody open to hear it is dropped, as it is on one machine:

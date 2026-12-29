@@ -90,13 +90,16 @@ export interface CollectorDeps {
   /**
    * This node's side of coordinator notices. `declined` hands one back to the
    * leaf's own coordinator: this node has no copy of its repository. A throw
-   * leaves it in the leaf's outbox for the next attempt.
+   * leaves it in the leaf's outbox for the next attempt. `refusedBy` holds the
+   * coordinators that refused an account-switch notice for good on an earlier
+   * attempt, and the delivery adds to it.
    */
   notices?: {
     repositoryHints(): Promise<string[]>;
     deliver(
       item: OutboxItem,
       node: { nodeId: string; name: string },
+      refusedBy?: Set<string>,
     ): Promise<"delivered" | "declined" | "deferred">;
   };
 }
@@ -298,6 +301,10 @@ export class NodeMailCollector {
         attachmentMail: true,
         ...(this.deps.deliverHomeReport ? { homeReports: true } : {}),
       })) as { items?: OutboxItem[]; more?: boolean };
+      this.attempts.retain(nodeId, new Set(batch?.items?.map(({ seq }) => seq)), {
+        after,
+        through: batch?.more ? (batch.items?.at(-1)?.seq ?? after) : Infinity,
+      });
       if (!batch?.items?.length) {
         const drained = !batch?.more;
         if (drained) await this.settleOutbox(nodeId, seen);
@@ -433,7 +440,8 @@ export class NodeMailCollector {
     const waitsUntil = attempts.noticeWaitsUntil(node.nodeId, item);
     if (waitsUntil !== null) return waitsUntil;
     try {
-      const outcome = await notices.deliver(item, node);
+      const refusedBy = attempts.noticeRefusedBy(node.nodeId, item);
+      const outcome = await notices.deliver(item, node, refusedBy);
       if (outcome === "declined") return "declined";
       if (outcome === "deferred") throw new Error("The notice was deferred.");
     } catch (error) {
@@ -449,7 +457,6 @@ export class NodeMailCollector {
    * proves the node dropped it, so a lost acknowledgement costs nothing.
    */
   private async settleOutbox(nodeId: BackendId, outstanding: ReadonlySet<number>): Promise<void> {
-    this.attempts.retain(nodeId, outstanding);
     await this.deps.settleOutbox?.(nodeId, outstanding).catch((error: unknown) => {
       log.warn("mail.settle-failed", { error: formatLogError(error, { message: false }) });
     });

@@ -143,7 +143,7 @@ describe("who the notice skips", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
-  test("a refusal that cannot change is not raised, whoever else must be retried", async () => {
+  test("a refusal that cannot change is not raised or asked again, whoever else must be retried", async () => {
     let storeFull = true;
     const send = mock(async (...args: unknown[]) => {
       const message = args[1] as { toTabId: string };
@@ -151,13 +151,16 @@ describe("who the notice skips", () => {
       if (storeFull) throw new AgentMailError("store-full", "no room");
       return {};
     });
+    const refusedBy = new Set<string>();
     const deliver = () =>
-      mailAutoSwitchNotice(storageWith(send), NOTICE, "leaf", { requireDelivery: true });
+      mailAutoSwitchNotice(storageWith(send), NOTICE, "leaf", { requireDelivery: true, refusedBy });
     await expect(deliver()).rejects.toMatchObject({ code: "store-full" });
     expect(send).toHaveBeenCalledTimes(2);
+    expect([...refusedBy]).toEqual(["main-1"]);
     storeFull = false;
     await deliver();
-    expect(send).toHaveBeenCalledTimes(4);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls.at(-1)![1]).toMatchObject({ toTabId: "main-tab-2" });
   });
 
   test("a switch already placed in other words was delivered, so a retry resolves", async () => {

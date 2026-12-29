@@ -2,8 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { AgentMailError } from "@orkestrator/protocol/agent-mail";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { configureLogger, resetLogger } from "@orkestrator/protocol/logger";
-import { MAX_OUTBOX_ITEMS } from "./node-mail.js";
-import { NodeMailRetries } from "./node-mail-retries.js";
+import { MAX_NODE_RECORDS, NodeMailRetries } from "./node-mail-retries.js";
 
 const NODE = "bk_leaf" as BackendId;
 const item = (seq: number, requestId = `r${seq}`) => ({ seq, requestId, createdAt: "then" });
@@ -36,6 +35,15 @@ describe("what repeated failures log", () => {
       );
     // Failure 2 is both the new kind and a power of two.
     expect(lines).toHaveLength(10);
+  });
+
+  test("a new kind of error between two counted failures, once", () => {
+    const retries = new NodeMailRetries();
+    const full = new AgentMailError("store-full", "x");
+    for (const error of [full, full, new Error("x"), full, new Error("x"), full, new Error("x")])
+      retries.failed(NODE, item(1), error);
+    // 1, 2 and 4 by the count; 3 only because it is the first of its kind.
+    expect(lines.map((line) => /failures=(\d+)/.exec(line)?.[1])).toEqual(["1", "2", "3", "4"]);
   });
 
   test("another item, and mail the leaf will not take back, are counted on their own", () => {
@@ -81,14 +89,20 @@ describe("an account-switch notice", () => {
   });
 });
 
-test("only items still in the outbox are remembered, and never more than it can hold", () => {
+test("only items still in the outbox are remembered, and never more than the bound", () => {
   const retries = new NodeMailRetries();
   retries.noticeSettled(NODE, item(1));
   retries.noticeSettled(NODE, item(2));
-  retries.retain(NODE, new Set([2]));
+  retries.noticeSettled(NODE, item(9));
+  // A batch that ends at 2 says nothing about 9.
+  retries.retain(NODE, new Set([2]), { after: 0, through: 2 });
   expect(retries.isSettled(NODE, item(1))).toBe(false);
   expect(retries.isSettled(NODE, item(2))).toBe(true);
-  for (let seq = 3; seq < 3 + MAX_OUTBOX_ITEMS; seq += 1) retries.noticeSettled(NODE, item(seq));
+  expect(retries.isSettled(NODE, item(9))).toBe(true);
+  retries.retain(NODE, new Set(), { after: 2, through: Infinity });
+  expect(retries.isSettled(NODE, item(2))).toBe(true);
+  expect(retries.isSettled(NODE, item(9))).toBe(false);
+  for (let seq = 3; seq < 3 + MAX_NODE_RECORDS; seq += 1) retries.noticeSettled(NODE, item(seq));
   expect(retries.isSettled(NODE, item(2))).toBe(false);
-  expect(retries.isSettled(NODE, item(2 + MAX_OUTBOX_ITEMS))).toBe(true);
+  expect(retries.isSettled(NODE, item(2 + MAX_NODE_RECORDS))).toBe(true);
 });

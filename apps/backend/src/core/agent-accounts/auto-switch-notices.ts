@@ -54,7 +54,8 @@ function isInUse(
  * others hearing. With `requireDelivery` a failure that may pass is raised, so the
  * sender can try again, once every coordinator has been tried. A refusal that
  * cannot change (`refusedForGood`) and a full mailbox are never raised: retrying
- * cannot help.
+ * cannot help. They are logged and added to `refusedBy`, and a retry that passes
+ * the same set does not ask those coordinators again.
  * Nor is a request id already used for this switch: it was delivered. A leaf's
  * notice of a switch over a day old is dropped as delivered: it is no news, and
  * the record that it reached a coordinator may be gone.
@@ -73,6 +74,8 @@ export async function mailAutoSwitchNotice(
     /** Let notices about one limit, such as this and its stop, land as one wake. */
     coalesceMs?: number;
     requireDelivery?: boolean;
+    /** Main conversations that refused this switch on an earlier attempt; added to here. */
+    refusedBy?: Set<string>;
     /** The leaf's outbox item this notice came from. */
     outboxItem?: AgentMailOutboxItem;
   } = {},
@@ -105,13 +108,13 @@ export async function mailAutoSwitchNotice(
     state: "account-switched",
     tone: "info",
   };
-  const refused: unknown[] = [];
   const retryable: unknown[] = [];
   await Promise.all(
     workspaces.map(async (workspace) => {
       const main = coordinatorMainConversation(workspace);
       if (!main || workspace.projectId === options.quietProjectId) return;
       if (workspace.projectId === ORKESTRATOR_WORKSPACE_ID) return;
+      if (options.refusedBy?.has(main.id)) return;
       if (!isInUse(workspace, workflows, now)) return;
       if (options.hearsHere && !(await options.hearsHere(workspace.projectId))) return;
       await storage
@@ -151,17 +154,18 @@ export async function mailAutoSwitchNotice(
           // notice in its outbox and retried it, and every switch after it, for good.
           const full = error instanceof AgentMailError && error.code === "mailbox-backlog-full";
           const canPass = !full && !refusedForGood(error);
-          (options.requireDelivery && canPass ? retryable : refused).push(error);
+          if (options.requireDelivery && canPass) {
+            // The sender logs what it retries.
+            retryable.push(error);
+            return;
+          }
+          options.refusedBy?.add(main.id);
+          log.warn("switch-notice.failed", {
+            audience: "coordinator",
+            ...(error instanceof AgentMailError ? { code: error.code } : {}),
+          });
         });
     }),
   );
-  // The sender logs what it retries; a coordinator that refused is asked again
-  // with it, and is logged once, when the notice is settled.
   if (retryable.length > 0) throw retryable[0];
-  for (const error of refused) {
-    log.warn("switch-notice.failed", {
-      audience: "coordinator",
-      ...(error instanceof AgentMailError ? { code: error.code } : {}),
-    });
-  }
 }

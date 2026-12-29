@@ -10,12 +10,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { configureLogger, resetLogger } from "@orkestrator/protocol/logger";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
-import {
-  emptyNodeMailState,
-  LeafNodeMail,
-  type NodeMailState,
-  type OutboxItem,
-} from "../nodes/node-mail.js";
+import { emptyNodeMailState, LeafNodeMail, type NodeMailState } from "../nodes/node-mail.js";
 import type { PersistedAgentMailStore } from "../storage/agent-mail-store.js";
 import { readStoredValue, seedStore } from "../storage/test-support.js";
 
@@ -98,8 +93,8 @@ async function fleet(options: { ackUpToOnly?: boolean } = {}) {
       },
       notices: {
         repositoryHints: async () => [],
-        deliver: (item: OutboxItem, node: { nodeId: string; name: string }) =>
-          command.coordinator.noticeRouter.fromLeaf.deliverFromLeaf(item, node),
+        deliver: (...notice) =>
+          command.coordinator.noticeRouter.fromLeaf.deliverFromLeaf(...notice),
       },
     });
     cleanups.push(() => collector.dispose());
@@ -217,6 +212,54 @@ describe("a notice that can never be delivered", () => {
 });
 
 describe("a notice that fails for now", () => {
+  test("is retried only with the coordinators that have not refused it for good", async () => {
+    const f = await fleet();
+    const { storage, coordinator, projectId } = f.command;
+    const other = await storage.addProject({
+      ...(await storage.getProject(projectId))!,
+      id: "other-project",
+      gitUrl: "https://example.invalid/other.git",
+    });
+    await coordinator.ensure(other.id);
+    await f.command.mainTookTurn(other.id);
+    const refusing = (await f.command.main()).conversationId!;
+    let full = true;
+    const asked = { refusing: 0, other: 0 };
+    const received: string[] = [];
+    f.refuse();
+    const deliver = f.attempts.getMockImplementation()!;
+    f.attempts.mockImplementation(async (sender, input, options) => {
+      if (input.requestId.includes(refusing)) {
+        asked.refusing += 1;
+        throw refusal("policy-denied");
+      }
+      asked.other += 1;
+      if (full) throw refusal("store-full");
+      const message = await deliver(sender, input, options);
+      received.push(input.requestId);
+      return message;
+    });
+    const refusals = () => warnings().filter((line) => line.includes("switch-notice.failed"));
+
+    await f.queue();
+    await f.collect();
+    expect(asked).toEqual({ refusing: 1, other: 1 });
+    // Logged now: the notice may never be settled by the other one.
+    expect(refusals()).toHaveLength(1);
+    f.clock.now += 5_000;
+    await f.collect();
+    expect(asked).toEqual({ refusing: 1, other: 2 });
+    expect(f.waiting()).toEqual([1]);
+
+    full = false;
+    f.clock.now += 10_000;
+    expect(await f.collect()).toBe(true);
+    expect(asked).toEqual({ refusing: 1, other: 3 });
+    expect(received).toHaveLength(1);
+    expect(refusals()).toHaveLength(1);
+    expect(f.waiting()).toEqual([]);
+  });
+
   test("is retried less and less often, and still delivered once", async () => {
     const f = await fleet();
     f.refuse(refusal("store-full"));

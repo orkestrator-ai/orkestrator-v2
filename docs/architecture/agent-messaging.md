@@ -511,7 +511,7 @@ version the leaf runs (`NodeMailRetries`, `nodes/node-mail-retries.ts`):
 - **A refusal that cannot change settles it** (`refusedForGood`: the coordinator takes no
   such mail, or its tab or the message is gone), as does a full mailbox. It is acknowledged
   like a delivered one, with one `switch-notice.failed` warning. When several coordinators
-  are told, the others are still tried first.
+  are told and another one fails for now, only that one is tried again.
 - **Any other failure is retried** after 5 seconds, doubling to an hour, however often the
   outbox is read meanwhile. It is dropped a day after its first failure
   (`mail.notice-given-up`), or once the switch itself is over a day old.
@@ -521,8 +521,9 @@ version the leaf runs (`NodeMailRetries`, `nodes/node-mail-retries.ts`):
 
 The log does not grow with the retries: `mail.delivery-deferred` and
 `mail.return-deferred` are written for an item's 1st, 2nd, 4th, 8th... failure and for a
-new kind of error, with the count. The counts and waits are in memory, so a restart of the
-command node starts them again.
+new kind of error, with the count. A notice that could not start a coordinator is among
+them, so it writes no `notice.start-main-failed` of its own. The counts, waits and refusals
+are in memory, so a restart of the command node starts them again.
 
 `sendAgentMail`'s `rideAlong` (system senders, and a leaf's relayed notice) is for awareness
 that must not cost a turn: an automatic account switch, or a watched pull request's change

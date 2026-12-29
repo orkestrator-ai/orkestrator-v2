@@ -2,7 +2,7 @@ import { AgentMailError } from "@orkestrator/protocol/agent-mail";
 import { configureLogger, resetLogger, type LogOutput } from "@orkestrator/protocol/logger";
 import { describe, expect, test } from "bun:test";
 import { NodeMailCollector } from "./node-mail-collector.js";
-import { type OutboxItem } from "./node-mail.js";
+import { MAX_OUTBOX_ITEMS, type OutboxItem } from "./node-mail.js";
 
 const item = (seq: number): OutboxItem => ({
   seq,
@@ -631,7 +631,10 @@ describe("node-mail domain client (plan item 1010)", () => {
 });
 
 describe("items that keep failing", () => {
-  function collecting(items: OutboxItem[], deliverNotice: () => Promise<"delivered">) {
+  function collecting(
+    items: OutboxItem[],
+    deliverNotice: (notice: OutboxItem) => Promise<"delivered">,
+  ) {
     let pending = items;
     const clock = { now: 0 };
     const attempts: string[] = [];
@@ -658,11 +661,18 @@ describe("items that keep failing", () => {
         repositoryHints: async () => [],
         deliver: async (notice) => {
           attempts.push(notice.requestId);
-          return deliverNotice();
+          return deliverNotice(notice);
         },
       },
     });
-    return { collector, clock, attempts, afterRead, pending: () => pending.map(({ seq }) => seq) };
+    return {
+      collector,
+      clock,
+      attempts,
+      afterRead,
+      pending: () => pending.map(({ seq }) => seq),
+      queue: (added: OutboxItem) => void (pending = [...pending, added]),
+    };
   }
   const switchNotice = (seq: number): OutboxItem => ({
     ...item(seq),
@@ -710,6 +720,32 @@ describe("items that keep failing", () => {
       expect(world.pending()).toEqual([1]);
       await until(() => world.pending().length === 0);
       expect(world.attempts).toEqual(["r1", "r1"]);
+    } finally {
+      world.collector.dispose();
+    }
+  });
+
+  test("a waiting switch notice keeps its wait while a full outbox turns over", async () => {
+    const full = Array.from({ length: MAX_OUTBOX_ITEMS }, (_, index) => switchNotice(index + 1));
+    const world = collecting(full, async (notice) => {
+      if (notice.seq === 1) throw new AgentMailError("store-full", "no room");
+      return "delivered";
+    });
+    const tries = () => world.attempts.filter((requestId) => requestId === "r1").length;
+    try {
+      await world.collector.collect("bk_leaf" as never);
+      // Each read brings as many new notices as the last one cleared.
+      for (let read = 1; read <= 3; read += 1) {
+        expect(world.pending()).toEqual([1]);
+        for (let added = 1; added < MAX_OUTBOX_ITEMS; added += 1)
+          world.queue(switchNotice(read * MAX_OUTBOX_ITEMS + added));
+        world.clock.now += 1_000;
+        await world.collector.collect("bk_leaf" as never);
+      }
+      expect(tries()).toBe(1);
+      world.clock.now += 2_000;
+      await world.collector.collect("bk_leaf" as never);
+      expect(tries()).toBe(2);
     } finally {
       world.collector.dispose();
     }

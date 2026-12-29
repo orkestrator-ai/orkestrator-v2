@@ -11,8 +11,11 @@ import {
   getPendingQuestions,
   captureEvents,
   createSession,
+  deleteSession,
   getSession,
   getSessionActivity,
+  hydratePersistedSessionMessages,
+  mockSdkGetSessionMessages,
   nextQueryCall,
   materializePersistedSession,
   readSessionPreferences,
@@ -832,6 +835,53 @@ describe("a root turn the warm CLI starts on its own", () => {
       // the whole queue so the read sees the last write.
       await settleSessionPreferenceWritesForTesting();
       expect((await readSessionPreferences(PERSISTED_SDK_ID))?.turnInFlight).toBeDefined();
+    });
+  });
+
+  test("another failure is kept until a later prompt, though no prompt owns it", async () => {
+    await withTemporaryClaudeHome("claude-orphaned-failure-", async () => {
+      controlIdleWindow();
+      const session = await materializePersistedSession();
+      const prompt = sendPrompt(session.id, "work", { requestId: "spontaneous-failure" });
+      const call = await nextQueryCall();
+      call.push({ type: "result", subtype: "success" });
+      await prompt;
+      call.push({
+        type: "assistant",
+        parent_tool_use_id: null,
+        message: {
+          id: "msg-resumed-failure",
+          model: "claude-sonnet-4-6",
+          content: [{ type: "text", text: "Continuing." }],
+        },
+      });
+      await waitFor(() => session.status === "running");
+      call.fail(new Error("CLI broke"));
+      await waitFor(() => session.claudeRuntime === undefined);
+      expect(session).toMatchObject({ status: "error", error: "CLI broke" });
+      expect(session.interruption).toBeUndefined();
+      await settleSessionPreferenceWritesForTesting();
+      const stored = (await readSessionPreferences(PERSISTED_SDK_ID))?.turnFailure;
+      expect(stored).toEqual({ error: "CLI broke", failedAt: expect.any(String) });
+
+      // A new process, after the conversation went on in a terminal.
+      deleteSession(session.id);
+      const restored = await materializePersistedSession();
+      expect(restored).toMatchObject({ status: "error", error: "CLI broke" });
+      mockSdkGetSessionMessages.mockResolvedValue([
+        {
+          type: "user",
+          uuid: "later",
+          session_id: PERSISTED_SDK_ID,
+          message: { role: "user", content: "go on" },
+          parent_tool_use_id: null,
+          timestamp: new Date(Date.parse(stored!.failedAt!) + 1_000).toISOString(),
+        },
+      ]);
+      await hydratePersistedSessionMessages(restored.id);
+      expect(restored.status).toBe("idle");
+      await settleSessionPreferenceWritesForTesting();
+      expect((await readSessionPreferences(PERSISTED_SDK_ID))?.turnFailure).toBeUndefined();
     });
   });
 

@@ -263,6 +263,21 @@ describe("what the tab says about the turn's end", () => {
     expect(wrongTabOutcome(tabCase("restart", "container"), [stopped, refusal])).toBe(
       "a failed turn says the user stopped it",
     );
+    // The replacing bridge must restore the refusal itself: a stale running mark
+    // reads as a restart, whose card is an error too.
+    const restarted = {
+      failure: "turn-failed",
+      text: "Claude restarted before this turn finished",
+    };
+    const judged = tabCase("restart", "container");
+    expect(wrongTabOutcome(judged, [refusal], "claude")).toBeUndefined();
+    expect(wrongTabOutcome(judged, [restarted], "claude")).toBe(
+      "a refused sign-in reads as turn-failed",
+    );
+    expect(wrongTabOutcome(judged, [refusal, restarted], "claude")).toBe(
+      "a refused sign-in reads as turn-failed",
+    );
+    expect(wrongTabOutcome("refused", [restarted], "codex")).toBeUndefined();
     // A local restart takes the bridge with it, so the same card is wrong there.
     expect(wrongTabOutcome(tabCase("restart", "local"), [refusal])).toBe(
       "a lost turn reads as authentication",

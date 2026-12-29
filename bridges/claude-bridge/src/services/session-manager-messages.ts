@@ -1726,6 +1726,12 @@ export function normalizePersistedSessionMessages(
   messages: NormalizedMessage[];
   taskRegistry: TaskRegistry;
   backgroundTasks?: Record<string, BackgroundTaskSnapshot>;
+  /**
+   * When the newest user prompt was sent, by the provider's own clock (ms). A
+   * record without a timestamp never counts: its row's `createdAt` is made up
+   * for display and says nothing about when it was sent.
+   */
+  lastPromptAt?: number;
 } {
   const toolTracker = new ToolTracker();
   const taskRegistry = new TaskRegistry();
@@ -1736,6 +1742,8 @@ export function normalizePersistedSessionMessages(
     content: string;
     orderedParts: OrderedPartEntry[];
     timestamp: string;
+    /** `timestamp` is the provider's, not one made up for display. */
+    providerDated: boolean;
     /** Status rows this record stands for instead of, or beside, a bubble. */
     notices: NormalizedPart[];
     subagentNoticeSource?: string;
@@ -1881,12 +1889,14 @@ export function normalizePersistedSessionMessages(
       content: result.content,
       orderedParts: result.orderedParts,
       timestamp,
+      providerDated: providerTimestamp !== undefined,
       notices,
       ...(emitSubagentNotice && subagentNoticeSource ? { subagentNoticeSource } : {}),
     });
   }
 
   const messages: NormalizedMessage[] = [];
+  let lastPromptAt: number | undefined;
   for (const entry of parsed) {
     entry.notices.forEach((part, index) => {
       if (part.interruption) settleInterruptedTools(messages);
@@ -1910,6 +1920,13 @@ export function normalizePersistedSessionMessages(
     const images = persistedUserImageParts(entry.raw);
     const parts = [...buildMessageParts(entry.orderedParts, toolTracker), ...images];
     if (entry.raw.type === "user" && !entry.content.trim() && images.length === 0) continue;
+    if (
+      entry.raw.type === "user" &&
+      entry.providerDated &&
+      isRootAssistantRecord(entry.raw.parent_tool_use_id, entry.raw.isSidechain)
+    ) {
+      lastPromptAt = Math.max(lastPromptAt ?? 0, Date.parse(entry.timestamp));
+    }
     if (entry.raw.type === "assistant" && parts.length === 0 && !entry.content.trim()) {
       continue;
     }
@@ -1958,5 +1975,10 @@ export function normalizePersistedSessionMessages(
       ),
     );
   }
-  return { messages, taskRegistry, backgroundTasks };
+  return {
+    messages,
+    taskRegistry,
+    backgroundTasks,
+    ...(lastPromptAt !== undefined ? { lastPromptAt } : {}),
+  };
 }

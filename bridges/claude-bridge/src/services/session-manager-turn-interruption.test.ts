@@ -4,7 +4,9 @@ import {
   PERSISTED_SDK_ID,
   abortSession,
   getSession,
+  hydratePersistedSessionMessages,
   materializePersistedSession,
+  mockSdkGetSessionMessages,
   mockSdkListSessions,
   reconcilePersistedSessions,
   createPromptTurnForTesting,
@@ -12,9 +14,11 @@ import {
   nextQueryCall,
   readSessionPreferences,
   sendPrompt,
+  settleSessionPreferenceWritesForTesting,
   updateSessionPreferences,
   waitFor,
   withTemporaryClaudeHome,
+  type SdkSessionMessage,
 } from "./session-manager-test-harness.js";
 import { setClaudeRuntimeIdleTimingForTesting } from "./session-manager-runtime-idle.js";
 import { sessions } from "./session-manager-core.js";
@@ -22,6 +26,7 @@ import {
   type ClaudeTurnFailureRecord,
   type ClaudeTurnInFlightMark,
   MAX_STORED_TURN_ERROR_CHARS,
+  setBeforeOwnedFilePublishForTesting,
 } from "./session-preferences.js";
 import { resetProcessIdentityCacheForTesting } from "./process-identity.js";
 import {
@@ -37,11 +42,12 @@ const {
   CLAUDE_RESTARTED_MID_TURN_MESSAGE,
   bridgeInstanceIdForTesting,
   claudeProcessKilledMessage,
-  dropSupersededTurnFailure,
   killedClaudeProcessSignal,
+  reconcileRestoredTurnFailure,
   syncTurnInFlightMark,
 } = await import("./session-manager-turn-interruption.js");
 const { closeSessionRetainingHistory } = await import("./session-manager-close.js");
+const { answerIdleSteerPrompt } = await import("./session-manager-catalog.js");
 
 /** The mark writes are fire-and-forget, so wait for the file to agree. */
 async function storedMark(
@@ -442,7 +448,38 @@ async function storedFailure(
   }
 }
 
+function failureAt(at: number, error = "Claude ended the turn on an API error.") {
+  return {
+    error,
+    failedTurn: { id: "refused", occurredAt: new Date(at).toISOString() },
+    failureReason: "authentication",
+  } satisfies ClaudeTurnFailureRecord;
+}
+
+/** A prompt as the rollout records it; older emitters left the timestamp out. */
+function rolloutPrompt(uuid: string, at?: number): SdkSessionMessage {
+  return {
+    type: "user",
+    uuid,
+    session_id: PERSISTED_SDK_ID,
+    message: { role: "user", content: `prompt ${uuid}` },
+    parent_tool_use_id: null,
+    ...(at === undefined ? {} : { timestamp: new Date(at).toISOString() }),
+  };
+}
+
+/** A new bridge process opening the tab: restored from disk, then hydrated. */
+async function rehydrate(rollout: SdkSessionMessage[]) {
+  forgetInMemory(`session-${PERSISTED_SDK_ID}`);
+  mockSdkGetSessionMessages.mockResolvedValue(rollout);
+  const state = await materializePersistedSession();
+  await hydratePersistedSessionMessages(state.id);
+  return state;
+}
+
 describe("restoring a session whose last turn failed", () => {
+  afterEach(() => setBeforeOwnedFilePublishForTesting(null));
+
   // A container's bridge outlives the backend, reports the refusal, and is
   // replaced once the restarted backend opens the tab (ork-1207).
   test("a replaced bridge reports the failure as the one that saw it did", async () => {
@@ -499,38 +536,164 @@ describe("restoring a session whose last turn failed", () => {
     });
   });
 
-  test("a turn run elsewhere since then drops it once the transcript is read", async () => {
+  test("a tab reopened right after its close does not see the old error", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-reopen-", async () => {
+      const state = await materializePersistedSession();
+      await refuseTurn(state.id, "refused");
+      await storedFailure("present");
+      setBeforeOwnedFilePublishForTesting(() => Bun.sleep(30));
+      await expect(closeSessionRetainingHistory(state.id)).resolves.toBe("closed");
+      // Not polled for: the answer to the close already means it is gone.
+      expect((await materializePersistedSession()).status).toBe("idle");
+    });
+  });
+
+  test("closing a tab this bridge never loaded clears only its error", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-unloaded-", async () => {
+      const mark = { bridgeInstanceId: "another-bridge", pid: process.ppid, startedAt: 1 };
+      await updateSessionPreferences(PERSISTED_SDK_ID, {
+        planMode: true,
+        dispatchedRequestIds: ["kept"],
+        turnInFlight: mark,
+        turnFailure: failureAt(Date.now() - 60_000),
+      });
+      const bridgeId = `session-${PERSISTED_SDK_ID}`;
+      expect(sessions.has(bridgeId)).toBe(false);
+      await expect(closeSessionRetainingHistory(bridgeId)).resolves.toBe("missing");
+      expect(sessions.has(bridgeId)).toBe(false);
+      expect(await readSessionPreferences(PERSISTED_SDK_ID)).toEqual({
+        planMode: true,
+        dispatchedRequestIds: ["kept"],
+        turnInFlight: mark,
+      });
+      expect((await materializePersistedSession()).status).toBe("idle");
+    });
+  });
+
+  test("only a later prompt the provider dated drops it on hydration", async () => {
     await withTemporaryClaudeHome("claude-turn-failure-superseded-", async () => {
       const failedAt = Date.now() - 60_000;
-      await updateSessionPreferences(PERSISTED_SDK_ID, {
-        turnFailure: {
-          error: "Claude ended the turn on an API error.",
-          failedTurn: { id: "refused", occurredAt: new Date(failedAt).toISOString() },
-          failureReason: "authentication",
-        },
-      });
-      const state = await materializePersistedSession();
-      const prompted = (at: number) => {
-        state.messages = [
-          {
-            id: "prompt",
-            role: "user",
-            content: "work",
-            parts: [{ type: "text", content: "work" }],
-            createdAt: new Date(at).toISOString(),
-          },
-        ];
-      };
-      prompted(failedAt - 5_000);
-      dropSupersededTurnFailure(state);
-      expect(state.status).toBe("error");
+      await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure: failureAt(failedAt) });
+      // An undated record gets a display time near now; it proves nothing.
+      const before = [rolloutPrompt("undated"), rolloutPrompt("refused", failedAt - 5_000)];
+      const kept = await rehydrate(before);
+      expect(kept.messages).toHaveLength(2);
+      expect(kept).toMatchObject({ status: "error", failureReason: "authentication" });
+      await settleSessionPreferenceWritesForTesting();
+      expect(await storedFailure("present")).toEqual(failureAt(failedAt));
 
-      prompted(failedAt + 5_000);
-      dropSupersededTurnFailure(state);
-      expect(state).toMatchObject({ status: "idle" });
-      expect(state.error).toBeUndefined();
-      expect(state.failureReason).toBeUndefined();
+      const dropped = await rehydrate([...before, rolloutPrompt("later", failedAt + 5_000)]);
+      expect(dropped.status).toBe("idle");
+      expect(dropped.error).toBeUndefined();
+      expect(dropped.failureReason).toBeUndefined();
       await storedFailure("absent");
+    });
+  });
+
+  test("a /steer answered here is no later prompt", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-steer-", async () => {
+      const failedAt = Date.now() - 60_000;
+      await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure: failureAt(failedAt) });
+      const state = await rehydrate([]);
+      expect(await answerIdleSteerPrompt(state, "/steer go on", "steer-request")).toBeTruthy();
+
+      const reloaded = await rehydrate([rolloutPrompt("refused", failedAt - 5_000)]);
+      expect(reloaded.messages.map((message) => message.content)).toContain("/steer go on");
+      expect(reloaded.status).toBe("error");
+      await settleSessionPreferenceWritesForTesting();
+      await storedFailure("present");
+
+      expect((await rehydrate([rolloutPrompt("later", failedAt + 5_000)])).status).toBe("idle");
+    });
+  });
+
+  test("a failure without a prompt of its own is dropped by its own time", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-unowned-", async () => {
+      const failedAt = Date.now() - 60_000;
+      await updateSessionPreferences(PERSISTED_SDK_ID, {
+        turnFailure: { error: "CLI broke", failedAt: new Date(failedAt).toISOString() },
+      });
+      const kept = await rehydrate([rolloutPrompt("before", failedAt - 5_000)]);
+      expect(kept).toMatchObject({ status: "error", error: "CLI broke" });
+      expect((await rehydrate([rolloutPrompt("later", failedAt + 5_000)])).status).toBe("idle");
+      await storedFailure("absent");
+    });
+  });
+
+  test("a newer failure another bridge stored is shown, not deleted", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-newer-", async () => {
+      const older = failureAt(Date.now() - 60_000, "older");
+      const newer = failureAt(Date.now() - 20_000, "newer");
+      const between = rolloutPrompt("newer", Date.now() - 40_000);
+      await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure: older });
+      const state = await materializePersistedSession();
+      expect(state.error).toBe("older");
+      await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure: newer });
+      mockSdkGetSessionMessages.mockResolvedValue([between]);
+      await hydratePersistedSessionMessages(state.id);
+      expect(state).toMatchObject({ status: "error", error: "newer" });
+      await settleSessionPreferenceWritesForTesting();
+      expect(await storedFailure("present")).toEqual(newer);
+    });
+  });
+
+  test("dropping an old failure keeps one stored after the transcript was read", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-raced-", async () => {
+      const older = failureAt(Date.now() - 60_000, "older");
+      const newer = failureAt(Date.now() - 20_000, "newer");
+      await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure: older });
+      const state = await materializePersistedSession();
+      await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure: newer });
+      reconcileRestoredTurnFailure(state, {
+        lastPromptAt: Date.now() - 40_000,
+        turnFailure: older,
+      });
+      expect(state.status).toBe("idle");
+      await settleSessionPreferenceWritesForTesting();
+      expect(await storedFailure("present")).toEqual(newer);
+
+      forgetInMemory(state.id);
+      expect((await materializePersistedSession()).error).toBe("newer");
+    });
+  });
+
+  test("a turn that still owes a continuation stores its mark, not a failure", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-owed-", async () => {
+      const state = await materializePersistedSession();
+      Object.assign(state, { status: "error", ...failureAt(Date.now()) });
+      state.retainedContinuationRequestIds = new Set(["owed"]);
+      syncTurnInFlightMark(state);
+      await storedMark("present");
+      await storedFailure("absent");
+
+      state.retainedContinuationRequestIds = undefined;
+      syncTurnInFlightMark(state);
+      await storedFailure("present");
+      await storedMark("absent");
+    });
+  });
+
+  test("a failure left beside a mark does not outlive the turn that continues it", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-both-", async () => {
+      await leaveMarkFromDeadBridge();
+      await updateSessionPreferences(PERSISTED_SDK_ID, {
+        turnFailure: failureAt(Date.now() - 60_000),
+      });
+      const restored = await materializePersistedSession();
+      expect(restored).toMatchObject({ status: "error", interruption: "restart" });
+
+      const prompt = sendPrompt(restored.id, "continue", { requestId: "continuation" });
+      const call = await nextQueryCall();
+      call.push({ type: "result", subtype: "success", result: "done" });
+      call.finish();
+      await prompt;
+      await settleSessionPreferenceWritesForTesting();
+      await storedFailure("absent");
+
+      forgetInMemory(restored.id);
+      const reopened = await materializePersistedSession();
+      expect(reopened.status).toBe("idle");
+      expect(reopened.error).toBeUndefined();
     });
   });
 

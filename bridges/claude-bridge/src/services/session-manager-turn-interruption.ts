@@ -15,6 +15,7 @@
 // once the restarted backend opens the tab, which would otherwise show the
 // refused turn as an ordinary reply.
 
+import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
 import type { SessionState } from "../types/index.js";
 import { eventEmitter } from "./event-emitter.js";
 import { debugLog } from "./logger.js";
@@ -23,10 +24,11 @@ import {
   currentIdentityFields,
   recordedOwnerState,
 } from "./process-identity.js";
-import { sdkSessionIdFromBridgeId } from "./session-manager-core.js";
+import { sdkSessionIdFromBridgeId, sessions } from "./session-manager-core.js";
 import {
   type ClaudeTurnFailureRecord,
   MAX_STORED_TURN_ERROR_CHARS,
+  readSessionPreferences,
   type SessionPreferences,
   updateSessionPreferences,
 } from "./session-preferences.js";
@@ -79,13 +81,18 @@ function turnInFlight(session: SessionState): boolean {
 
 /**
  * The failure a later process should restore. A turn a restart cut short is
- * the mark's to report, not this one's.
+ * the mark's to report, not this one's. Keys in the order `parseTurnFailure`
+ * reads them back, since records are compared serialized.
  */
 function turnFailure(session: SessionState): ClaudeTurnFailureRecord | undefined {
   if (session.status !== "error" || session.interruption || !session.error) return undefined;
   return {
     error: session.error.slice(0, MAX_STORED_TURN_ERROR_CHARS),
-    ...(session.failedTurn ? { failedTurn: session.failedTurn } : {}),
+    ...(session.failedTurn
+      ? { failedTurn: session.failedTurn }
+      : session.failedAt
+        ? { failedAt: session.failedAt }
+        : {}),
     ...(session.errorCode ? { errorCode: session.errorCode } : {}),
     ...(session.failureReason ? { failureReason: session.failureReason } : {}),
   };
@@ -112,12 +119,12 @@ export function syncTurnInFlightMark(
 ): void {
   if (session.deleting) return;
   if (options.started) session.turnInFlightRequestId = options.requestId;
-  writeTurnInFlightMark(
-    session,
-    options.stopped !== true && turnInFlight(session),
-    turnFailure(session),
-    options.started,
-  );
+  const wanted = options.stopped !== true && turnInFlight(session);
+  // While more of the turn is owed the mark alone speaks for it; a failure is
+  // recorded once nothing can continue it.
+  writeTurnInFlightMark(session, wanted, wanted ? undefined : turnFailure(session), {
+    claim: options.started,
+  });
 }
 
 /**
@@ -131,11 +138,59 @@ export function clearTurnInFlightMarkForClose(session: SessionState): void {
   writeTurnInFlightMark(session, false, undefined);
 }
 
+/**
+ * {@link clearTurnInFlightMarkForClose} for a tab whose session this process
+ * never loaded: only the failure an earlier process stored is dropped. The
+ * dispatch journal stays, and so does a mark, which may be a live bridge's.
+ * Best effort; never rejects.
+ */
+export async function clearUnloadedTurnFailure(sessionId: string): Promise<void> {
+  const sdkSessionId = sdkSessionIdFromBridgeId(sessionId);
+  if (!sdkSessionId) return;
+  // The same conversation can be loaded under its other bridge id.
+  for (const session of sessions.values()) {
+    if ((session.sdkSessionId ?? sdkSessionIdFromBridgeId(session.id)) === sdkSessionId) return;
+  }
+  try {
+    // Read first: a conversation with nothing stored gets no write or lock.
+    if (!(await readSessionPreferences(sdkSessionId))?.turnFailure) return;
+    await updateSessionPreferences(sdkSessionId, { turnFailure: undefined });
+  } catch (error) {
+    debugLog(
+      "[session-manager] Failed to clear a closed tab's failure:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+/** How long a read waits for the record of how a turn ended. */
+const TURN_OUTCOME_WAIT_MS = 2_000;
+
+/**
+ * Wait until the disk says what the session does about how its last turn
+ * ended. Every route that reports a session's status awaits this first: a
+ * caller told of a failure may replace this process at once, and the next one
+ * would otherwise still find the mark of a running turn. Bounded, because a
+ * stuck write (a held lock, a full disk) must not hide the outcome.
+ */
+export async function turnOutcomeRecorded(
+  session: Pick<SessionState, "turnOutcomeWrite"> | null | undefined,
+  timeoutMs = TURN_OUTCOME_WAIT_MS,
+): Promise<void> {
+  // The write itself never rejects; see `writeTurnInFlightMark`.
+  if (session?.turnOutcomeWrite) await boundedWait(session.turnOutcomeWrite, timeoutMs);
+}
+
+/**
+ * `claim`: the SDK just took a turn of this process. `superseded`: the failure
+ * is dropped because the conversation moved past it, which says nothing about
+ * a different one another bridge has stored since; that one is kept.
+ */
 function writeTurnInFlightMark(
   session: SessionState,
   wanted: boolean,
   failure: ClaudeTurnFailureRecord | undefined,
-  claim = false,
+  { claim = false, superseded }: { claim?: boolean; superseded?: string } = {},
 ): void {
   // A new turn rewrites a mark it already owns only to name its own request.
   const renamed =
@@ -152,7 +207,9 @@ function writeTurnInFlightMark(
   if (!sdkSessionId) return;
   // One write for both, so no process dying in between leaves neither.
   const update: SessionPreferences = {};
-  if (failureChanged) {
+  // A new mark drops whatever failure is on disk, also one another bridge
+  // stored since this process read the file: this turn is the last one now.
+  if (failureChanged || (markChanged && wanted)) {
     session.storedTurnFailure = serializedFailure;
     update.turnFailure = failure;
   }
@@ -171,12 +228,27 @@ function writeTurnInFlightMark(
         }
       : undefined;
   }
-  void updateSessionPreferences(sdkSessionId, update).catch((error: unknown) => {
+  const write = updateSessionPreferences(sdkSessionId, (stored) => {
+    if (
+      superseded === undefined ||
+      !stored.turnFailure ||
+      JSON.stringify(stored.turnFailure) === superseded
+    )
+      return update;
+    return { ...update, turnFailure: stored.turnFailure };
+  }).catch((error: unknown) => {
     debugLog(
       "[session-manager] Failed to record the turn-in-flight mark:",
       error instanceof Error ? error.message : String(error),
     );
   });
+  // A write that ends a turn; see `turnOutcomeRecorded`.
+  if (!wanted) {
+    session.turnOutcomeWrite = write;
+    void write.then(() => {
+      if (session.turnOutcomeWrite === write) session.turnOutcomeWrite = undefined;
+    });
+  }
 }
 
 /**
@@ -201,6 +273,7 @@ export function restoredTurnInterruption(
   | "error"
   | "errorCode"
   | "failedTurn"
+  | "failedAt"
   | "failureReason"
   | "storedTurnFailure"
   | "interruption"
@@ -209,16 +282,14 @@ export function restoredTurnInterruption(
   | "turnInFlightMarkOwned"
 > {
   const mark = preferences?.turnInFlight;
-  if (!mark) {
-    const failure = preferences?.turnFailure;
-    return failure
-      ? { status: "error", ...failure, storedTurnFailure: JSON.stringify(failure) }
-      : { status: "idle" };
-  }
+  const failure = preferences?.turnFailure;
+  // Carried whatever the mark says, so the next settle clears it.
+  const stored = failure ? { storedTurnFailure: JSON.stringify(failure) } : {};
+  if (!mark) return failure ? { status: "error", ...failure, ...stored } : { status: "idle" };
   if (mark.bridgeInstanceId === BRIDGE_INSTANCE_ID) {
     // Restored by the process that wrote it, after the session left memory.
     // Nothing was cut short; the next settle clears it.
-    return { status: "idle", turnInFlightMarked: true, turnInFlightMarkOwned: true };
+    return { status: "idle", turnInFlightMarked: true, turnInFlightMarkOwned: true, ...stored };
   }
   const writer = recordedOwnerState(
     {
@@ -230,7 +301,7 @@ export function restoredTurnInterruption(
     },
     { slowPath: true },
   );
-  if (writer !== "dead") return { status: "idle" };
+  if (writer !== "dead") return { status: "idle", ...stored };
   return {
     status: "error",
     error: CLAUDE_RESTARTED_MID_TURN_MESSAGE,
@@ -239,28 +310,55 @@ export function restoredTurnInterruption(
     // Stays on disk until a turn settles here, so a second restart before the
     // continuation still reports the turn as cut short.
     turnInFlightMarked: true,
+    ...stored,
   };
 }
 
-/**
- * Drop a restored failure the conversation has moved past. Another process (a
- * Claude terminal resuming the session) can have run turns since, and none of
- * them clears what this bridge stored. Run once the transcript is loaded.
- */
-export function dropSupersededTurnFailure(session: SessionState): void {
-  const failedAt = Date.parse(session.failedTurn?.occurredAt ?? "");
-  if (session.status !== "error" || session.interruption || !Number.isFinite(failedAt)) return;
-  const continued = session.messages.some(
-    (message) => message.role === "user" && Date.parse(message.createdAt) > failedAt,
-  );
-  if (!continued) return;
-  session.status = "idle";
-  session.error = undefined;
-  session.errorCode = undefined;
-  session.failedTurn = undefined;
-  session.failureReason = undefined;
+/** When a failure happened (ms), or NaN when its record does not say. */
+function failureTime(failure: Pick<ClaudeTurnFailureRecord, "failedTurn" | "failedAt">): number {
+  return Date.parse(failure.failedTurn?.occurredAt ?? failure.failedAt ?? "");
+}
+
+function showTurnFailure(session: SessionState, failure: ClaudeTurnFailureRecord | undefined) {
+  session.status = failure ? "error" : "idle";
+  session.error = failure?.error;
+  session.errorCode = failure?.errorCode;
+  session.failedTurn = failure?.failedTurn;
+  session.failedAt = failure?.failedAt;
+  session.failureReason = failure?.failureReason;
   eventEmitter.announceState(session.id);
-  syncTurnInFlightMark(session);
+}
+
+/**
+ * Bring a failure in line with the conversation as just read from disk.
+ * Another process (a Claude terminal, another bridge) can have run turns since
+ * this one learned of the failure, and none of them tells it. A newer stored
+ * failure replaces the one shown; a later prompt drops it.
+ *
+ * `lastPromptAt` is the provider's time for the newest prompt in the rollout.
+ * Rows of `session.messages` are no evidence: an undated record gets a made-up
+ * time, and an idle `/steer` adds a row Claude never saw.
+ */
+export function reconcileRestoredTurnFailure(
+  session: SessionState,
+  read: { lastPromptAt?: number; turnFailure?: ClaudeTurnFailureRecord } | undefined,
+): void {
+  if (!read || session.status !== "error" || session.interruption) return;
+  const newer = read.turnFailure;
+  // An older one on disk is this process's own write still pending.
+  if (
+    newer &&
+    Number.isFinite(failureTime(newer)) &&
+    !(failureTime(newer) <= failureTime(session))
+  ) {
+    session.storedTurnFailure = JSON.stringify(newer);
+    showTurnFailure(session, newer);
+  }
+  // False for a failure without a time: nothing shows the prompt came later.
+  if (!((read.lastPromptAt ?? 0) > failureTime(session))) return;
+  const superseded = session.storedTurnFailure;
+  showTurnFailure(session, undefined);
+  if (superseded !== undefined) writeTurnInFlightMark(session, false, undefined, { superseded });
 }
 
 /** Test-only: the id this process writes into its marks. */

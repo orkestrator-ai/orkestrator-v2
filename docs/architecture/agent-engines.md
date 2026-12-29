@@ -2656,13 +2656,20 @@ session, under a fresh request id and result slot
   the outcome of the run *before* a cut one, so its state read must take the
   cut first, or the tab says "Query stopped by user." about the wrong turn.
 
-  Claude also keeps the failure of a turn that *ended* on one (`turnFailure`,
-  beside `turnInFlight` in the session preferences). A container's bridge
-  outlives a backend restart and reports the failure, but opening the tab can
-  replace that bridge, and the rollout holds only the provider's words. The
-  next process restores the failure as it was, so the tab shows the same card.
-  The next turn or a tab close clears it, and so does a later prompt found in
-  the rollout (the conversation went on in a Claude terminal).
+  Claude also keeps the failure of a turn that *ended* on one (`turnFailure`
+  in the session preferences, swapped with `turnInFlight` in one write). A
+  container's bridge outlives a backend restart and reports the failure, but
+  opening the tab can replace that bridge, and the rollout holds only the
+  provider's words. The next process restores the failure as it was, so the tab
+  shows the same card.
+  The next turn or a tab close clears it (also a close that reaches a bridge
+  which never loaded the session), and so does a later prompt found in the
+  rollout (the conversation went on in a Claude terminal). Only the rollout's
+  own timestamps count for that, not a made-up one or an idle `/steer` row. A
+  prompt refused before the SDK took it changes nothing on disk. Every route
+  that reports a session's status first waits, for at most 2 s, until the end
+  of the turn is on disk (`turnOutcomeRecorded`), so a bridge replaced on that
+  answer loses nothing.
 
   All four also name the request the restart cut short
   (`interruptedRequestId`): Codex from its dispatch journal record for the

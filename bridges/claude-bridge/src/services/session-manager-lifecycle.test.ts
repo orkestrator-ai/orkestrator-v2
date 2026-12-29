@@ -27,9 +27,11 @@ import {
   getSessionInitData,
   getSessionMessages,
   listSessions,
+  materializePersistedSession,
   mockQuery,
   mockSdkGetSessionInfo,
   nextQueryCall,
+  PERSISTED_SDK_ID,
   readSessionPreferences,
   sdkIdForClientKey,
   sdkSessionInfo,
@@ -888,6 +890,52 @@ describe("session lifecycle", () => {
       await releaseTemporaryClaudeHome(directory);
     }
   });
+
+  test.each(["succeeded", "failed"] as const)(
+    "a prompt refused before the SDK query leaves a last turn that %s as it was",
+    async (outcome) => {
+      await withTemporaryClaudeHome("claude-dispatch-outcome-", async (directory) => {
+        const turnFailure = {
+          error: "The last turn's error",
+          failedTurn: { id: "last-turn", occurredAt: "2026-01-01T00:00:00.000Z" },
+          failureReason: "authentication" as const,
+        };
+        if (outcome === "failed") await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure });
+        const lastTurn =
+          outcome === "failed" ? { status: "error", ...turnFailure } : { status: "idle" };
+        const session = await materializePersistedSession();
+        expect(session).toMatchObject(lastTurn);
+
+        const claim = withWorkspaceCwd(directory, () =>
+          claimPromptDispatch(session.id, "refused-before-query", () => {
+            const { promise: started, resolve, reject } = Promise.withResolvers<void>();
+            const completion = sendPrompt(
+              session.id,
+              "Describe this image",
+              {
+                requestId: "refused-before-query",
+                attachments: [{ type: "image", path: join(directory, "missing.png") }],
+              },
+              { onQueryStarted: () => resolve() },
+            );
+            void completion.catch(reject);
+            return { started, completion };
+          }),
+        );
+        await expect(claim).rejects.toMatchObject({ code: "attachment_read_failed" });
+        expect(mockQuery).not.toHaveBeenCalled();
+        expect(session).toMatchObject(lastTurn);
+        expect(session.error).toBe(outcome === "failed" ? turnFailure.error : undefined);
+
+        await settleSessionPreferenceWritesForTesting();
+        deleteSession(session.id);
+        const reopened = await materializePersistedSession();
+        expect(reopened).not.toBe(session);
+        expect(reopened).toMatchObject(lastTurn);
+        expect(reopened.error).toBe(outcome === "failed" ? turnFailure.error : undefined);
+      });
+    },
+  );
 
   test("acknowledges explicit plan mode only after it is durable", async () => {
     const directory = await mkdtemp(join(tmpdir(), "claude-plan-mode-"));

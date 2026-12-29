@@ -225,11 +225,18 @@ export const FALSE_STOP_PLATFORM: BellPlatform = "codex";
 export const DOUBLE_STOP_PLATFORM: BellPlatform = "opencode";
 
 /**
+ * The platform whose refused-login model always ends in a sign-in failure, so
+ * its refused turn must show that card. A replaced container bridge that lost
+ * the refusal shows a generic "Turn failed" instead, which is still an error.
+ */
+export const SIGN_IN_REFUSAL_PLATFORM: BellPlatform = "claude";
+
+/**
  * What the opened tab gets wrong about how the turn ended, or undefined when
  * it says the right thing. A bell that names this tab is no use when the tab
  * says nothing (ork-1203): a lost turn must show "Turn failed" with its
  * reason and never blame the user, a stopped one must say so once and show no
- * error.
+ * error, and Claude's refused one must ask for the sign-in.
  * `kind` is how the turn ended (`tabCase`), not always the case that ran.
  */
 export function wrongTabOutcome(
@@ -253,7 +260,11 @@ export function wrongTabOutcome(
   if (!failures.length) return "a failed turn shows no error";
   const knownFalseStop = kind !== "refused" && platform === FALSE_STOP_PLATFORM;
   if (stopped && !knownFalseStop) return "a failed turn says the user stopped it";
-  if (kind === "refused") return undefined;
+  if (kind === "refused") {
+    if (platform !== SIGN_IN_REFUSAL_PLATFORM) return undefined;
+    const other = failures.find((row) => row.failure !== "authentication");
+    return other && `a refused sign-in reads as ${other.failure}`;
+  }
   const lost = failures.at(-1)!;
   if (lost.failure !== "turn-failed") return `a lost turn reads as ${lost.failure}`;
   return LOST_TURN_REASON.test(lost.text) ? undefined : "a lost turn gives no reason";

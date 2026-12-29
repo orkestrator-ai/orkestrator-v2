@@ -295,6 +295,10 @@ const ProjectNavigationFixture = lazy(async () => ({
   default: (await import("./ProjectNavigationFixture")).ProjectNavigationFixture,
 }));
 
+const ProjectNotesFixture = lazy(async () => ({
+  default: (await import("./ProjectNotesFixture")).ProjectNotesFixture,
+}));
+
 const CoordinatorExplanationsFixture = lazy(async () => ({
   default: (await import("./CoordinatorExplanationsFixture")).CoordinatorExplanationsFixture,
 }));
@@ -2358,6 +2362,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <ProjectNavigationFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/project-notes") {
+    return (
+      <Suspense fallback={null}>
+        <ProjectNotesFixture />
       </Suspense>
     );
   }

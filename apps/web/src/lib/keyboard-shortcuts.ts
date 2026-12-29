@@ -545,7 +545,7 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
       },
       {
         id: "markdown-save",
-        description: "Save the markdown file",
+        description: "Save the markdown file or the project notes",
         mac: ["⌘", "S"],
         other: ["Ctrl", "S"],
       },

@@ -736,12 +736,15 @@ describe("turn lifecycle", () => {
     expect(stopped("user")).toBe("user");
     expect(stopped("session")).toBe("session");
     expect(stopped(undefined, true)).toBe("system");
+    // The user's stop came first; the backend dying after it changes nothing.
+    expect(stopped("user", true)).toBe("user");
     // app-server ended it interrupted although nobody here asked.
     expect(stopped()).toBe("provider");
     const first = accumulator();
     first.markRunning();
-    first.markCancelling("session");
-    first.markCancelling("user");
+    expect(first.markCancelling("session")).toBe("session");
+    // The later ask is told whose stop it joined.
+    expect(first.markCancelling("user")).toBe("session");
     first.complete("interrupted");
     expect(first.interruptionSource).toBe("session");
     const completed = accumulator();
@@ -752,7 +755,7 @@ describe("turn lifecycle", () => {
   test("cancelling cannot resurrect a finished turn", () => {
     const turn = accumulator();
     turn.complete("completed");
-    turn.markCancelling();
+    expect(turn.markCancelling()).toBeUndefined();
 
     expect(turn.phase).toBe("completed");
     expect(turn.cancelRequested).toBe(false);

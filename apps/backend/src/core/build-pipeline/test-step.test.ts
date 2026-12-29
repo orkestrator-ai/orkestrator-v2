@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import { MAX_UNSTARTED_RUNS } from "../test-selection/capacity.js";
 import { mutateStored, pipeline, startInput, withService } from "./service-test-support.js";
 import {
   commit,
@@ -175,7 +176,7 @@ describe("a build that tests after its fixes", () => {
         const done = await build.until(complete);
         expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
         expect(item(done, "src/slow.test.ts")).toMatchObject({ status: "unfinished" });
-        expect(item(done, "src/slow.test.ts")!.gap).toContain("Validation command timed out");
+        expect(item(done, "src/slow.test.ts")!.gap).toContain("Too long for its time limit");
         // The one that finished is kept through every attempt.
         expect(runs(repo, "src/app.test.ts")).toBe(1);
         // Once more after the Fix, not as often as before it.
@@ -623,6 +624,224 @@ describe("the order a build takes", () => {
       expect(done.changeTests).toBeUndefined();
       expect(invocations.map(({ command }) => command)).not.toContain("scan_change_tests");
       expect(provider.sent[0]!.prompt).not.toContain("testList");
+    });
+  });
+});
+
+describe("a build whose machine is full", () => {
+  const stopped = (value: BuildPipeline) => value.changeTests?.capacityStop !== undefined;
+  const dueNow = (build: NewOrderBuild) =>
+    mutateStored(build.storage, build.id, (snapshot) => {
+      snapshot.changeTests!.capacityStop!.retryAt = new Date(0).toISOString();
+    });
+
+  test("keeps a waiting test queued and passes once it ran", async () => {
+    const repo = repository(["src/app.test.ts", "src/other.test.ts"]);
+    repo.waitedMs = 60 * 60_000;
+    repo.outcomes.set("bun run lint", "no-room");
+    await withNewOrderBuild(repo, async (build) => {
+      const waited = await build.until(
+        (value) =>
+          value.changeTests !== undefined &&
+          (item(value, "bun run lint")?.capacityWaitMs ?? 0) > 2 * 60 * 60_000,
+      );
+      expect(item(waited, "bun run lint")).toMatchObject({ status: "pending" });
+      expect(waited.changeTests!.items.some((entry) => entry.gap)).toBe(false);
+      expect(waited.phase).toBe("preparing-package");
+      repo.outcomes.clear();
+      const done = await build.until(complete);
+      expect(item(done, "bun run lint")).toMatchObject({ status: "passed" });
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+      expect(runs(repo, "src/app.test.ts")).toBe(1);
+    });
+  });
+
+  test("does not pass, verify or open a pull request without them, and goes on by itself", async () => {
+    const repo = repository();
+    repo.outcomes.set("src/app.test.ts", "no-room");
+    await withNewOrderBuild(repo, async (build) => {
+      const full = await build.until(stopped);
+      expect(full.changeTests!.capacityStop!.reason).toContain("the change is not tested");
+      const asked = repo.ran.length;
+      for (let count = 0; count < 5; count += 1) await build.pass();
+      const still = await build.read();
+      // Not before its time, not paused, and nothing after the Test step.
+      expect(repo.ran).toHaveLength(asked);
+      expect(still.phase).toBe("preparing-package");
+      expect(stages(still)).toEqual(["build", "review"]);
+      expect(still.changeTests!.items.some((entry) => entry.gap)).toBe(false);
+
+      await dueNow(build);
+      await build.until((value) => stopped(value) && repo.ran.length > asked);
+      expect(stages(await build.read())).toEqual(["build", "review"]);
+
+      repo.outcomes.clear();
+      await dueNow(build);
+      const done = await build.until(complete);
+      expect(done.changeTests!.capacityStop).toBeUndefined();
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+    });
+  });
+
+  test("starts a new run by itself once a lost runner is certainly gone", async () => {
+    const repo = repository();
+    await withNewOrderBuild(repo, async (build) => {
+      const first = await build.until(testing);
+      repo.workerLost = true;
+      const next = await build.until(
+        (value) =>
+          value.changeTests!.runs.length > 1 && value.validationRun?.id !== first.validationRun!.id,
+      );
+      expect(item(next, "src/app.test.ts")).toMatchObject({ status: "pending" });
+      const done = await build.until(complete);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+    });
+  });
+
+  test("ends as not completed when every runner is lost before the test started, and never as a pass", async () => {
+    const repo = repository();
+    repo.startLost = true;
+    repo.startsLost = Infinity;
+    await withNewOrderBuild(repo, async (build) => {
+      const ended = await build.until(stopped);
+      expect(ended.changeTests!.runs).toHaveLength(MAX_UNSTARTED_RUNS);
+      expect(ended.changeTests!.capacityStop!.reason).toContain("could not start");
+      expect(ended.changeTests!.capacityStop!.cause).toBe("runner-lost");
+      expect(ended.changeTests!.items.some((entry) => entry.gap)).toBe(false);
+      expect(repo.ran).toHaveLength(0);
+      for (let count = 0; count < 5; count += 1) await build.pass();
+      const still = await build.read();
+      expect(still.phase).toBe("preparing-package");
+      expect(stages(still)).toEqual(["build", "review"]);
+
+      repo.startLost = false;
+      repo.startsLost = 0;
+      await dueNow(build);
+      const done = await build.until(complete);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(runs(repo, "src/app.test.ts")).toBe(1);
+    });
+  });
+
+  // Whatever kept them from starting: that is decided by whether they started.
+  test.each([
+    [
+      "The validation worker did not start, so this command never ran",
+      "Validation worker could not start; no command ran",
+    ],
+    ["Git status could not be read", undefined],
+    ["Validation reservation could not be recorded", undefined],
+  ])(
+    "a test that never started becomes no gap and opens no pull request: %s",
+    async (why, error) => {
+      const repo = repository();
+      repo.neverStarts = { limitation: why, ...(error ? { error } : {}) };
+      await withNewOrderBuild(repo, async (build) => {
+        let ended = await build.read();
+        const pauses: number[] = [];
+        for (let count = 0; count < 60 && !stopped(ended); count += 1) {
+          ended = await build.pass();
+          const { startAfter } = ended.changeTests ?? {};
+          if (!startAfter) continue;
+          const runCount = ended.changeTests!.runs.length;
+          expect((await build.pass()).changeTests!.runs).toHaveLength(runCount);
+          pauses.push(Math.round((Date.parse(startAfter) - Date.now()) / 30_000));
+          await mutateStored(build.storage, build.id, (snapshot) => {
+            delete snapshot.changeTests!.startAfter;
+          });
+        }
+        expect(stopped(ended)).toBe(true);
+        // The first new run starts at once, the later ones ever later.
+        expect(pauses).toEqual([1, 2, 4]);
+        expect(ended.changeTests!.runs).toHaveLength(MAX_UNSTARTED_RUNS);
+        expect(ended.changeTests!.capacityStop).toMatchObject({
+          cause: "not-started",
+          reason: expect.stringContaining(why),
+        });
+        expect(ended.changeTests!.items.some((entry) => entry.gap)).toBe(false);
+        expect(item(ended, "src/app.test.ts")).toMatchObject({ status: "pending", attempts: 0 });
+        expect(ended.phase).toBe("preparing-package");
+        expect(stages(ended)).toEqual(["build", "review"]);
+
+        repo.neverStarts = undefined;
+        await dueNow(build);
+        const done = await build.until(complete);
+        expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      });
+    },
+  );
+
+  test.each(["throws", "stays-running"] as const)(
+    "a lost run whose cancel settles nothing (%s) keeps the step waiting, then one new run starts",
+    async (cancel) => {
+      const repo = repository();
+      repo.unsettledCancels = [cancel, cancel];
+      await withNewOrderBuild(repo, async (build) => {
+        const first = await build.until(testing);
+        const lost = (value: BuildPipeline) => value.changeTests!.runs[0]!.lost;
+        const askAgain = () =>
+          mutateStored(build.storage, build.id, (snapshot) => {
+            snapshot.changeTests!.runs[0]!.lost!.retryAt = new Date(0).toISOString();
+          });
+        repo.workerLost = true;
+        for (const tries of [1, 2]) {
+          const waits = await build.until((value) => lost(value)?.tries === tries);
+          // Not asked again before its time, not failed, and no second worker.
+          for (let count = 0; count < 3; count += 1) await build.pass();
+          const still = await build.read();
+          expect(lost(still)).toEqual(lost(waits));
+          expect(still.phase).toBe("preparing-package");
+          expect(still.changeTests!.runs).toHaveLength(1);
+          expect(still.validationRun).toMatchObject({
+            id: first.validationRun!.id,
+            status: "running",
+          });
+          expect(Date.parse(lost(still)!.retryAt) - Date.now()).toBeGreaterThan(
+            tries * 30_000 - 15_000,
+          );
+          await askAgain();
+        }
+        const done = await build.until(complete);
+        expect(done.changeTests!.runs).toHaveLength(2);
+        expect(done.changeTests!.runs.some((entry) => entry.lost)).toBe(false);
+        expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+        expect(repo.ran.filter(({ command }) => command.includes("src/app.test.ts"))).toHaveLength(
+          2,
+        );
+      });
+    },
+  );
+
+  test("also when it was lost right after its start was claimed", async () => {
+    const repo = repository();
+    repo.startLost = true;
+    await withNewOrderBuild(repo, async (build) => {
+      const next = await build.until((value) => (value.changeTests?.runs.length ?? 0) > 1);
+      expect(item(next, "src/app.test.ts")).toMatchObject({ status: "pending", attempts: 1 });
+      const done = await build.until(complete);
+      expect(done.changeTests!.runs).toHaveLength(2);
+      expect(runs(repo, "src/app.test.ts")).toBe(1);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+    });
+  });
+
+  test("a runner that was alive after all costs its waiting tests no try", async () => {
+    const repo = repository();
+    repo.lostResults = {
+      status: "incomplete",
+      exitCode: null,
+      limitation: "Validation was cancelled while queued",
+    };
+    await withNewOrderBuild(repo, async (build) => {
+      await build.until(testing);
+      repo.workerLost = true;
+      const next = await build.until((value) => value.changeTests!.runs.length > 1);
+      // The one try is the new run's.
+      expect(item(next, "src/app.test.ts")).toMatchObject({ status: "pending", attempts: 1 });
+      expect(item(next, "src/app.test.ts")!.machineRetried).toBeUndefined();
+      const done = await build.until(complete);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
     });
   });
 });

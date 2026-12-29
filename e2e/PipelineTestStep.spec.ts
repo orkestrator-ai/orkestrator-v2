@@ -45,6 +45,57 @@ test("a build in its Test step names the step and takes no message", async ({ pa
   await shot(page, "running", testInfo.project.name);
 });
 
+test("a waiting command says what it waits for, who holds the slots and since when", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-waiting&view=build");
+  const table = page.getByRole("table", { name: "Validation commands" });
+  await expect(table).toContainText("16 of 16 test slots are taken and it needs one.");
+  await expect(table).toContainText(
+    /Held by invoice-export \(8 slots, since .+\), checkout-redesign/,
+  );
+  await expect(table).toContainText("it starts by itself at");
+  await expect(table.getByRole("button", { name: /^Run .* now$/ })).toBeVisible();
+  await expect(table.getByRole("button", { name: /^Stop / })).toBeVisible();
+  await table.scrollIntoViewIfNeeded();
+  await shot(page, "waiting", testInfo.project.name);
+});
+
+test("a step the machine had no room for reads not completed, never as passed", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-no-room&view=build");
+  await expect(node(page, "Test")).toHaveAttribute("data-flow-state", "running");
+  await expect(node(page, "Test")).toContainText("Not completed");
+  await expect(node(page, "Test")).toHaveAttribute("aria-label", /Waiting for room/);
+  await expect(node(page, "Verify")).toHaveAttribute("data-flow-state", "not-started");
+  const notice = page.getByRole("status", { name: "Tests not completed" });
+  await expect(notice).toContainText("the change is not tested");
+  await expect(notice).toContainText("Next try:");
+  const list = page.getByTestId("pipeline-test-list");
+  await expect(list.getByText("waits for room", { exact: true })).toHaveCount(2);
+  const width = await list.evaluate((element) => element.scrollWidth - element.clientWidth);
+  expect(width).toBeLessThanOrEqual(0);
+  await notice.scrollIntoViewIfNeeded();
+  await shot(page, "no-room", testInfo.project.name);
+});
+
+test("a step whose runners were lost says so, and not that the machine was full", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/pipeline-flow?scenario=tests-last-lost&view=build");
+  await expect(node(page, "Test")).toHaveAttribute("data-flow-state", "running");
+  await expect(node(page, "Test")).toContainText("Not completed: runner lost");
+  await expect(node(page, "Test")).toHaveAttribute("aria-label", /Waiting for a new runner/);
+  const notice = page.getByRole("status", { name: "Tests not completed" });
+  await expect(notice).toContainText("could not start");
+  await expect(notice).not.toContainText("no room");
+  const list = page.getByTestId("pipeline-test-list");
+  await expect(list.getByText("could not start", { exact: true })).toHaveCount(2);
+  await notice.scrollIntoViewIfNeeded();
+  await shot(page, "runner-lost", testInfo.project.name);
+});
+
 test("a test file that skipped itself is shown as open, apart from a suite not needed", async ({
   page,
 }, testInfo) => {

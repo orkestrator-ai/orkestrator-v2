@@ -13,7 +13,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { createHostTestScheduler } from "@orkestrator/protocol/node/host-test-scheduler";
+import {
+  createHostTestScheduler,
+  hostTestQueueRetryReason,
+} from "@orkestrator/protocol/node/host-test-scheduler";
 import { parseGitHubRepositoryRemote } from "@orkestrator/protocol/github-repository";
 import { isReviewPackageReference } from "@orkestrator/protocol/review-workflow";
 import {
@@ -94,20 +97,35 @@ export async function withMergeBaseAdmission<T>(
   resources: string[] = [],
 ): Promise<T | undefined> {
   const capacity = scheduler.capacity();
-  const ticket = scheduler.enqueue({
-    owner,
-    workers: 1,
-    memoryMiB: Math.min(2_048, capacity.memoryMiB),
-    resources,
-  });
   const deadline = performance.now() + queueTimeoutMs;
+  let ticket: string | undefined;
+  /** The answer of the queue, or none yet while it is full or busy. */
+  const ask = <A>(question: () => A): A | undefined => {
+    try {
+      return question();
+    } catch (error) {
+      if (hostTestQueueRetryReason(error) === undefined) throw error;
+      return undefined;
+    }
+  };
+  const enqueue = () =>
+    ask(() =>
+      scheduler.enqueue({
+        owner,
+        workers: 1,
+        memoryMiB: Math.min(2_048, capacity.memoryMiB),
+        resources,
+      }),
+    );
   try {
+    ticket = enqueue();
     while (performance.now() < deadline) {
-      if (scheduler.poll(ticket).state === "running") return await run();
+      const place = (ticket ??= enqueue());
+      if (place && ask(() => scheduler.poll(place))?.state === "running") return await run();
       await Bun.sleep(Math.min(100, Math.max(0, deadline - performance.now())));
     }
   } finally {
-    scheduler.release(ticket);
+    if (ticket) scheduler.release(ticket);
   }
 }
 

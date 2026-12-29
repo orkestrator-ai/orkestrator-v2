@@ -441,8 +441,8 @@ export const DEFAULT_TEST_GROUP_TIMEOUT_MS = 30 * 60 * 1_000;
 /**
  * How long a group may wait for the machine in all. The running limit above
  * leaves that wait out (`test-wait-state.ts`), so it needs a bound of its own.
- * Two hours is the most one queue wait can be configured to
- * (`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS`); a nested run normally gives up first.
+ * A longer queue wait (`ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS`), as review
+ * validation passes to the runs it starts, raises it: a nested run gives up first.
  */
 export const DEFAULT_TEST_GROUP_WAIT_LIMIT_MS = 2 * 60 * 60 * 1_000;
 /**
@@ -679,7 +679,10 @@ export function defaultRunGroup(group: TestGroup, env: NodeJS.ProcessEnv): Promi
     const groupWaitLimitMs = configuredPositiveInteger(
       env,
       TEST_GROUP_WAIT_LIMIT_MS_ENV,
-      DEFAULT_TEST_GROUP_WAIT_LIMIT_MS,
+      Math.max(
+        DEFAULT_TEST_GROUP_WAIT_LIMIT_MS,
+        configuredPositiveInteger(env, "ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS", 0),
+      ),
     );
     const waitStatePath = `${logPath}.wait`;
     rmSync(waitStatePath, { force: true });
@@ -1849,6 +1852,8 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
   let interrupted = false;
   const handleInterrupt = (signal: NodeJS.Signals) => {
     interrupted = true;
+    // Before the signal: afterwards nothing is left to measure.
+    admission?.measureBeforeStop();
     const trees = terminateActiveGroups("SIGTERM");
     dependencies.log(`\nReceived ${signal}; terminating ${trees} group process tree(s)…`);
     // Anything still alive after the grace period is not going to exit on its
@@ -2087,7 +2092,9 @@ export async function runAllTests(overrides: Partial<TestAllDependencies> = {}):
         return { ...first, cpu: undefined };
       };
       const result = await (
-        admission ? admission.run(group, executeLane) : executeLane(group)
+        admission
+          ? admission.run(group, executeLane, { shared: next !== undefined })
+          : executeLane(group)
       ).finally(() => running.delete(group.name));
       if (firstResult) firstResult.result = result;
       else firstResult = finishGroup({ group, result, elapsedMs: Date.now() - groupStartedAt });

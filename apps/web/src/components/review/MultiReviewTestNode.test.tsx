@@ -109,6 +109,27 @@ describe("step states", () => {
     expect(multiReviewTestStep({ ...testing, phase: "failed" })?.state).toBe("failed");
   });
 
+  test("a step without room on the machine says so and stays in progress", () => {
+    const tests = changeTests({
+      capacityStop: { reason: "No room.", at: timestamp, retryAt: timestamp },
+    });
+    const waiting = review({ active: true, tests }, { ...addressed, phase: "preparing" });
+    expect(multiReviewTestStep(waiting)).toEqual({ label: "Waiting for room", state: "running" });
+    expect(multiReviewTestStep({ ...waiting, phase: "paused" })?.state).toBe("paused");
+  });
+
+  test.each([
+    ["runner-lost", "Waiting for a new runner"],
+    ["queue-broken", "Waiting for the test queue"],
+    ["not-started", "Waiting to start again"],
+  ] as const)("a step stopped by something else than a full machine: %s", (cause, label) => {
+    const tests = changeTests({
+      capacityStop: { reason: "It did not run.", at: timestamp, retryAt: timestamp, cause },
+    });
+    const waiting = review({ active: true, tests }, { ...addressed, phase: "preparing" });
+    expect(multiReviewTestStep(waiting)).toEqual({ label, state: "running" });
+  });
+
   test("a review that validates first has no Test step", () => {
     const { testing: _testing, ...before } = review({});
     expect(multiReviewTestStep(before)).toBeNull();

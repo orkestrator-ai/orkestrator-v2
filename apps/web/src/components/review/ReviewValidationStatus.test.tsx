@@ -13,6 +13,7 @@ import {
   VALIDATION_OUTPUT_POLL_INTERVAL_MS,
   VALIDATION_OUTPUT_RESYNC_FAILED,
 } from "./ReviewValidationStatus";
+import { clockText } from "./queue-wait-text";
 
 afterEach(() => {
   cleanup();
@@ -372,6 +373,40 @@ describe("ReviewValidationStatus", () => {
       />,
     );
     expect(screen.queryByRole("button", { name: "Run bun run check now" }) === null).toBe(true);
+  });
+
+  test("says in plain words what a command waits for, who holds it and when it starts", () => {
+    const run = runningValidation();
+    const since = Date.now() - 60 * 60_000;
+    Object.assign(run.results[0]!, {
+      status: "queued",
+      queueReason: "Waiting for worker slots; 16/16 slots reserved.",
+      queueWait: {
+        kind: "slots",
+        usedWorkers: 16,
+        totalWorkers: 16,
+        neededWorkers: 1,
+        usedMemoryMiB: 4_096,
+        totalMemoryMiB: 32_768,
+        neededMemoryMiB: 512,
+        holders: [{ name: "long-suites", workers: 16, commands: 2, since }],
+        startsWhenRoom: true,
+      },
+    });
+    const view = render(<ReviewValidationStatus environmentId="env-1" run={run} />);
+    const reason = () =>
+      view.container.querySelector("[data-slot='validation-queue-reason']")?.textContent;
+    expect(reason()).toContain("16 of 16 test slots are taken and it needs one.");
+    expect(reason()).toContain(
+      `Held by long-suites (16 slots, since ${clockText(since, Date.now())}).`,
+    );
+    expect(reason()).toContain("starts by itself as soon as");
+    expect(reason()).not.toContain("16/16");
+    // Once it runs the wait is over.
+    const started = structuredClone(run);
+    Object.assign(started.results[0]!, { status: "running", queueReason: undefined });
+    view.rerender(<ReviewValidationStatus environmentId="env-1" run={started} />);
+    expect(reason()).toBeUndefined();
   });
 
   test("rehydrates a queued result and later incomplete evidence after an inactive view", () => {

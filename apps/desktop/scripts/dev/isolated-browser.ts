@@ -458,6 +458,12 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     ORKESTRATOR_AGENT_TEST_LIVE_TAB_REQUESTS: "0",
     ORKESTRATOR_TEST_HOST_WORKERS: "2",
     ORKESTRATOR_TEST_HOST_MEMORY_MIB: "2048",
+    // The browser and design suites start no container. On a host whose firewall
+    // drops Docker's traffic, the backend's boot check would open "Docker
+    // containers can't reach Orkestrator" over whichever case is running (flake
+    // 10605). Docker qualification needs the check, and another suite chooses
+    // for itself.
+    ...(options.docker || options.suite ? {} : { ORKESTRATOR_HOST_REACHABILITY_CHECK: "off" }),
     ...options.suite?.env,
     // Specs may restart dev:test without the initial command-line flag.
     ORKESTRATOR_AGENT_TEST_HEADLESS: "1",

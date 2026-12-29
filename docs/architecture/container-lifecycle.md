@@ -2311,14 +2311,20 @@ notice counts only when the CLI is back at its prompt, in one of two ways:
 - **On the screen** (`refusedAtPrompt`). The backend already keeps each
   terminal's screen for its history. The cursor must be in the prompt box (the
   `❯` between two rules) and the notice, as the CLI's own `⎿` row, must be the last
-  activity above it: no later message, tool call, prompt or running spinner. This
-  reads positions, not words, so hints a new CLI version adds do not matter. A
-  dialog replaces the prompt box, so it never matches.
+  activity above it: no later message, tool call, prompt or running spinner, and
+  no other output. Only blank rows, the completed-turn duration line with hints
+  below it, and the CLI's notification row directly above the box may lie
+  between. That row is right-aligned and touches the transcript on a full screen; one
+  aligned differently must follow a blank row. This reads positions, not words,
+  so a reworded hint or one in these places does not matter. A dialog replaces the
+  prompt box, so it never matches.
 - **In the output alone** (`onlyPromptRedraw`), because the user can turn history
   retention off, and then no screen is kept. Only prompt-box punctuation, the
   CLI's fixed bypass-permissions footer, its completed-turn duration line and the
   hint in the empty prompt box may follow the notice; anything else revokes the
   candidate. The hint is recognised by its dim styling, whatever it says. A
+  narrow terminal redraws only the footer cells that changed, so the footer drawn
+  with the hint is compared column by column (`drawsPromptFooter`). A
   hint added elsewhere by a later CLI is not recognised here. A quoted notice
   with nothing but prompt punctuation after it is still ambiguous.
 
@@ -2334,8 +2340,10 @@ previous watch's consumed positions, without its notice evidence. Reads wait
 for an outstanding settle before persisting its result, so its no-bell metadata
 cannot arrive after an idle transition. Failed notice attempts retry on watch
 ticks; absent-demand attempts retry on safety reads. The check keeps only a
-short normalized tail per terminal and answers a boolean: terminal output never reaches a log or a
-metric. A CLI that rewords the notices silently disables the check, so
+bounded tail per terminal in memory (1 KiB of characters, or 16 KiB after a notice; more
+revokes it) and answers a boolean: terminal output never reaches a log or a
+metric. The tail is raw output, so a styled hint or an escape sequence split
+between two checks is still recognised. A CLI that rewords the notices silently disables the check, so
 `claude-terminal-settle.test.ts` reads both out of the pinned CLI build the
 Claude bridge's Agent SDK bundles. The default Docker suite runs the image's own
 CLI through a refused prompt (`container-claude-signed-out.spec.ts`).

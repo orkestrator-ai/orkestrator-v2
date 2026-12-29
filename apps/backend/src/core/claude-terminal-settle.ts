@@ -44,27 +44,45 @@ export const CLAUDE_SIGN_IN_NOTICE_QUIET_MS = 3_000;
 export const CLAUDE_SIGN_IN_NOTICE_CHECK_MS = 1_000;
 export const CLAUDE_STATE_SETTLE_TIMEOUT_MS = 5_000;
 
-/** Normalized text carried between checks, so a notice split across chunks still matches. */
-const NOTICE_TAIL_CHARS = 128;
+/** Raw output kept while no notice was printed, so one split across chunks still matches. */
+const NOTICE_SPLIT_CHARS = 1_024;
+/** Raw output kept after a notice. A prompt box redraw is far shorter; more is a turn that went on. */
+const AFTER_NOTICE_CHARS = 16 * 1_024;
+
+/** What a terminal does not show as a character: escape sequences, control characters, whitespace. */
+const INVISIBLE = new RegExp(
+  [
+    // OSC (title, hyperlinks), terminated by BEL or ST.
+    "\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)?",
+    // CSI, including private and intermediate bytes.
+    "\\x1b\\[[0-?]*[ -/]*[@-~]",
+    // Remaining two- and three-byte escapes (charset selection, save/restore cursor).
+    "\\x1b[ -/]*[0-~]",
+    "[\\s\\x00-\\x1f\\x7f]",
+  ].join("|"),
+  "g",
+);
 
 /**
  * Terminal output reduced to its visible letters: escape sequences, control
- * characters and whitespace removed, lower-cased. The CLI's renderer may move
- * the cursor instead of printing spaces and wrap a line anywhere, so the
+ * characters and whitespace removed, A-Z lower-cased. The CLI's renderer may
+ * move the cursor instead of printing spaces and wrap a line anywhere, so the
  * notice is matched without either.
  */
 export function normalizeTerminalText(text: string): string {
-  return (
-    text
-      // OSC (title, hyperlinks), terminated by BEL or ST.
-      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
-      // CSI, including private and intermediate bytes.
-      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-      // Remaining two- and three-byte escapes (charset selection, save/restore cursor).
-      .replace(/\x1b[ -/]*[0-~]/g, "")
-      .replace(/[\s\x00-\x1f\x7f]/g, "")
-      .toLowerCase()
-  );
+  return text.replace(INVISIBLE, "").replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+}
+
+/** The raw text that follows the first `count` characters {@link normalizeTerminalText} keeps. */
+function rawAfter(text: string, count: number): string {
+  let kept = 0;
+  let from = 0;
+  for (const match of text.matchAll(INVISIBLE)) {
+    if (kept + match.index - from >= count) break;
+    kept += match.index - from;
+    from = match.index + match[0].length;
+  }
+  return text.slice(from + count - kept);
 }
 
 const NORMALIZED_NOTICES = CLAUDE_SIGN_IN_NOTICES.map(normalizeTerminalText);
@@ -104,11 +122,31 @@ export function terminalOutputMarks(
 const NOTICE_ROWS = NORMALIZED_NOTICES.map((notice) => `⎿${notice}`);
 /** The horizontal rules the CLI draws above and below its prompt box. */
 const PROMPT_BOX_RULE = /^─{3}/;
+/** The glyph that starts a message, a tool call, a submitted prompt or a spinner frame. */
+const LATER_ACTIVITY = /^\s*[●⏺❯·✢✳✶✻✽*]/;
+/** A finished turn's line, "✻ Cooked for 1m 2s · done 3:05 AM"; a running spinner has a "…". */
+const FINISHED_TURN = /^\s*[·✢✳✶✻✽*] [^\s…]+ for \d+[dhms](?: \d+[dhms])*(?: ·[^…]*)?$/;
+
 /**
- * A row that shows the turn went on: the start of a message, a tool call or a
- * submitted prompt, or the spinner ("✻ Working…"; a finished turn's line has no "…").
+ * Whether the rows between the notice and the prompt box show nothing the turn
+ * printed. Allowed are blank rows, the finished turn's line with any hints below
+ * it, and the CLI's notification row directly above the box ("Not logged in ·
+ * run /login", "◐ medium · /effort"). That row is known by its place, not its
+ * words: it ends two columns short of the box, and on a full screen it touches
+ * the transcript. One a later version aligns differently must follow a blank row.
  */
-const LATER_ACTIVITY = /^(?:[●⏺❯]|[·✢✳✶✻✽*] \S+…)/;
+function nothingAfterNotice(rows: readonly string[], boxWidth: number): boolean {
+  let finished = false;
+  for (const [index, row] of rows.entries()) {
+    if (row.trim() === "") continue;
+    const aboveBox = index === rows.length - 1;
+    if (aboveBox && row.startsWith("  ") && row.length === boxWidth - 2) continue;
+    if (FINISHED_TURN.test(row)) finished = true;
+    else if (LATER_ACTIVITY.test(row)) return false;
+    else if (!finished && !(aboveBox && rows[index - 1]?.trim() === "")) return false;
+  }
+  return true;
+}
 
 /**
  * Whether the CLI is waiting for input in its prompt box, with the notice as
@@ -116,43 +154,82 @@ const LATER_ACTIVITY = /^(?:[●⏺❯]|[·✢✳✶✻✽*] \S+…)/;
  * so hints a later CLI adds around the prompt box do not matter. A permission
  * dialog or a question replaces the prompt box and takes the cursor (a
  * question even parks it on a `❯` row, but inside no box), and a turn that went
- * on after an earlier notice shows later activity below it.
+ * on after an earlier notice shows later activity or output below it.
  */
 export function refusedAtPrompt({ rows, cursorRow }: ClaudeScreen): boolean {
   const isRule = (row: string) => PROMPT_BOX_RULE.test(row);
   const top = rows.slice(0, cursorRow).findLastIndex(isRule);
   if (top < 0 || isRule(rows[cursorRow] ?? "") || !rows[top + 1]?.startsWith("❯")) return false;
   if (!rows.slice(cursorRow + 1).some(isRule)) return false;
+  // Joined, because a narrow terminal wraps the notice over several rows.
+  const startsWithNotice = (from: number, to: number) => {
+    const text = normalizeTerminalText(rows.slice(from, to).join(""));
+    return NOTICE_ROWS.some((notice) => text.startsWith(notice));
+  };
   for (let row = top - 1; row >= 0; row -= 1) {
-    // Joined, because a narrow terminal wraps the notice over several rows.
-    const text = normalizeTerminalText(rows.slice(row, top).join(""));
-    if (NOTICE_ROWS.some((notice) => text.startsWith(notice))) return true;
-    if (LATER_ACTIVITY.test(rows[row]!)) return false;
+    if (!rows[row]!.trimStart().startsWith("⎿") || !startsWithNotice(row, top)) continue;
+    let end = row + 1;
+    while (!startsWithNotice(row, end)) end += 1;
+    return nothingAfterNotice(rows.slice(end, top), rows[top]!.length);
   }
   return false;
 }
 
+/** The CLI's footer while it waits for input, column by column; a narrow one drops the middle. */
+const PROMPT_FOOTERS = [
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+  "  ⏵⏵ bypass permissions on · ← for agents",
+];
+
 /**
  * The hint in an empty prompt box: the cursor on its first letter, the rest dim.
  * Recognised by that styling whatever it says (2.1.354: "Once fixed, send a
- * message"); text the user typed is not dim and stays.
+ * message"); text the user typed is not dim and stays. A frame that leaves the
+ * `❯` as it was moves the cursor past it instead of printing it. The groups are
+ * the footer the same frame redraws two rows down: its first column and its cells.
  */
 const PROMPT_BOX_HINT =
-  /❯\u00a0(?:\x1b\[[\d;]*m)*\x1b\[7m.\x1b\[27m(?:\x1b\[[\d;]*m)*\x1b\[2m[^\x1b\r\n]*/gu;
+  /(?:❯\u00a0|\r\x1b\[2C(?:\x1b\[\d*B)?)(?:\x1b\[[\d;]*m)*\x1b\[7m.\x1b\[27m(?:\x1b\[[\d;]*m)*\x1b\[2m[^\x1b\r\n]*(?:\r(?:\x1b\[(\d*)C)?\x1b\[2B((?:\x1b\[[\d;]*[mGK]|[^\x00-\x1f\x7f])*))?/gu;
 
-/** Prompt chrome and the CLI's completed-turn duration line, after normalization. */
-function stripPromptGlyphs(text: string): string {
-  return text.replace(/[❯>─━│┃┌┐└┘╭╮╰╯⏵▶▸»]/g, "");
+/**
+ * Whether every cell a frame printed on the footer row shows the waiting
+ * footer. The renderer skips cells that already hold the right letter, so a
+ * narrow terminal gets fragments ("(shift+tab ", then "o cycle)" at column 40).
+ * One too narrow for the whole footer ends it in "…".
+ */
+function drawsPromptFooter(firstColumn: number, cells: string): boolean {
+  const drawn = Array.from(cells.matchAll(/\x1b\[([\d;]*)([mGK])|(.)/gu));
+  const last = drawn.findLast(([, , , letter]) => letter !== undefined);
+  return PROMPT_FOOTERS.some((footer) => {
+    let column = firstColumn;
+    return drawn.every((cell) => {
+      const [, parameter, command, letter] = cell;
+      if (command === "G") column = Number(parameter || 1) - 1;
+      if (letter === undefined) return true;
+      const expected = footer[column];
+      column += 1;
+      return letter === expected || (letter === "…" && cell === last);
+    });
+  });
+}
+
+/** Removes the prompt box hint and the footer drawn with it; any other text stays. */
+function stripPromptBoxHint(raw: string): string {
+  return raw.replace(PROMPT_BOX_HINT, (_, moved: string | undefined, footer = "") =>
+    drawsPromptFooter(moved === undefined ? 0 : Number(moved || 1), footer) ? "" : footer,
+  );
 }
 
 /**
  * The check on output alone, for a terminal whose screen is not kept (history
  * retention is off): nothing but known prompt-box text follows the notice.
  */
-function onlyPromptRedraw(text: string): boolean {
+function onlyPromptRedraw(raw: string): boolean {
   return (
-    stripPromptGlyphs(text)
-      .replaceAll("bypasspermissionson(shift+tabtocycle)", "")
+    normalizeTerminalText(stripPromptBoxHint(raw))
+      // Prompt chrome and the CLI's completed-turn duration line.
+      .replace(/[❯>─━│┃┌┐└┘╭╮╰╯⏵▶▸»]/g, "")
+      .replace(/bypasspermissionson(?:\(shift\+tabtocycle\))?(?:·←foragents)?/g, "")
       .replaceAll("notloggedin·run/login", "")
       .replace(/[✻*][a-z]+for(?:[0-9]+[hms])+·done[0-9]{1,2}:[0-9]{2}(?:am|pm)/g, "") === ""
   );
@@ -160,6 +237,10 @@ function onlyPromptRedraw(text: string): boolean {
 
 type SessionCursor = {
   revision: number;
+  /**
+   * The end of the terminal's raw output. Raw, because a check can fall inside
+   * an escape sequence or a styled hint, which only the next output completes.
+   */
   tail: string;
   changedAt: number;
   /** The notice was printed and `tail` holds everything after it. */
@@ -180,7 +261,7 @@ const newCursor = (revision: number, changedAt: number): SessionCursor => ({
  * Watches one `working` snapshot for the CLI's sign-in notice in any of the
  * container's terminals, printed after `marks` (the output each terminal had
  * when the poll last read a state that was not `working`). Content-free: it
- * keeps only a short normalized tail per terminal and answers a boolean.
+ * keeps only a bounded tail per terminal in memory and answers a boolean.
  */
 export class SignInNoticeWatch {
   private readonly cursors = new Map<string, SessionCursor>();
@@ -221,7 +302,8 @@ export class SignInNoticeWatch {
         for (const delta of screens.retainedOutputDeltas(id)) {
           if (delta.revision > cursor.revision) text = (text + delta.text).slice(-64 * 1024);
         }
-        const normalized = cursor.tail + normalizeTerminalText(text.replace(PROMPT_BOX_HINT, "❯"));
+        const raw = cursor.tail + text;
+        const normalized = normalizeTerminalText(raw);
         if (NOTICE_ROWS.some((notice) => normalized.includes(notice))) cursor.noticeRow = true;
         const noticeEnd = Math.max(
           ...NORMALIZED_NOTICES.map((notice) => {
@@ -229,18 +311,12 @@ export class SignInNoticeWatch {
             return at < 0 ? -1 : at + notice.length;
           }),
         );
-        // Keep the whole bounded suffix, including partial redraws. Arbitrary
-        // later text remains disqualifying; it must not disappear as tails roll.
-        if (noticeEnd >= 0) {
-          cursor.notice = true;
-          cursor.tail = stripPromptGlyphs(normalized.slice(noticeEnd));
-        } else {
-          cursor.tail = cursor.notice ? stripPromptGlyphs(normalized) : normalized;
-        }
-        if (cursor.tail.length > NOTICE_TAIL_CHARS) {
-          cursor.notice = false;
-          cursor.tail = cursor.tail.slice(-NOTICE_TAIL_CHARS);
-        }
+        if (noticeEnd >= 0) cursor.notice = true;
+        cursor.tail = noticeEnd >= 0 ? rawAfter(raw, noticeEnd) : raw;
+        // Everything after a notice is kept, because arbitrary later text must
+        // stay disqualifying; past the bound the candidate is dropped instead.
+        if (cursor.tail.length > AFTER_NOTICE_CHARS) cursor.notice = false;
+        if (!cursor.notice) cursor.tail = cursor.tail.slice(-NOTICE_SPLIT_CHARS);
         cursor.revision = current;
         cursor.changedAt = nowMs;
       }

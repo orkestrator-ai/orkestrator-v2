@@ -18,6 +18,8 @@ import { terminalVisibleText } from "./terminal-visible-text";
  * This is the part of `container-claude-terminal-signal.spec.ts` that needs no
  * login, no model and no opt-in, so the default Docker suite runs it. That spec
  * skips there; it also covers answered turns, a refused login and the sidebar.
+ * On a profile that gave the container a Claude login there is nothing to
+ * refuse, so this one skips; `--no-agent-credentials` keeps the login out.
  *
  * For the test, `~/.claude/settings.json` loses its `StopFailure` hook (the
  * pinned CLI does ring it, which would hide the fallback) and points the CLI at
@@ -101,6 +103,12 @@ test("Docker fixture signed-out Claude CLI prompt stops working and rings failed
   const environment = await findEnvironment();
   expect(environment?.containerId, `${environmentName} has no container`).toBeTruthy();
   const containerId = environment!.containerId!;
+  // Before anything is changed: `dev:test` hands containers the host's login by default.
+  test.skip(
+    asNode(containerId, '[ -s "$HOME/.claude/.credentials.json" ] && echo login || echo none') !==
+      "none",
+    "The container has a Claude login; start the profile with --no-agent-credentials",
+  );
   // An earlier spec's bell must not answer for this one.
   await invoke("set_environment_unread", { environmentId: environment!.id, unread: false });
 
@@ -117,10 +125,6 @@ jq 'del(.hooks.StopFailure, .env.ANTHROPIC_AUTH_TOKEN, .env.ANTHROPIC_API_KEY)
   | .env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"' "$b" > "$s.qa"
 cat "$s.qa" > "$s"; rm -f "$s.qa"`,
     );
-    expect(
-      asNode(containerId, '[ -s "$HOME/.claude/.credentials.json" ] && echo login || echo none'),
-      "this spec needs a profile started with --no-agent-credentials",
-    ).toBe("none");
 
     ({ sessionId } = await invoke<{ sessionId: string }>("create_terminal_session", {
       containerId,

@@ -11,6 +11,9 @@ import { TerminalRuntime } from "../src/core/terminals/runtime.js";
  *
  * - `refused`, `refusedNarrow`: two prompts each, refused while signed out,
  *   with the `StopFailure` hook removed; 120 and 60 columns wide.
+ * - `refusedFullScreen`: three refused prompts, 100 columns by 16 rows, so the
+ *   transcript reaches the prompt box. Recorded from the same CLI build outside
+ *   the image, signed out, with no network.
  * - `permissionDialog`, `question`: the model quotes the notice, then asks to
  *   run a command or asks a question. Both dialogs then stay still.
  * - `running`: the model quotes the notice and keeps working (first 3 s).
@@ -24,6 +27,7 @@ export const CLAUDE_RECORDINGS = (
     recordings: Record<
       | "refused"
       | "refusedNarrow"
+      | "refusedFullScreen"
       | "permissionDialog"
       | "question"
       | "running"

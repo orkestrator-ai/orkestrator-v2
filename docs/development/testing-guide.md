@@ -557,7 +557,9 @@ container's Claude CLI:
 - `container-claude-signed-out.spec.ts` is its credential-free part and **runs by
   default**: the image's CLI refuses a prompt while signed out, and the environment
   must stop working and ring `agent_failed` within 15 s. It takes about
-  seven seconds.
+  seven seconds. It skips when the container has a Claude login, which `dev:test`
+  copies from the host unless the profile was started with
+  `--no-agent-credentials`; `test:agent:docker:isolated` starts it that way.
 
 ### macOS shell-test prerequisites
 

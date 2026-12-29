@@ -176,18 +176,110 @@ describe("SignInNoticeWatch on what Claude Code 2.1.354 really prints", () => {
     return watch.refused(tab.terminals, "c", 1_000 + CLAUDE_SIGN_IN_NOTICE_QUIET_MS);
   }
 
-  const { refused, refusedNarrow, permissionDialog, question, running, answeredWithNotice } =
-    CLAUDE_RECORDINGS;
+  const {
+    refused,
+    refusedNarrow,
+    refusedFullScreen,
+    permissionDialog,
+    question,
+    running,
+    answeredWithNotice,
+  } = CLAUDE_RECORDINGS;
   const HINT = "nce fixed, send a message";
 
-  test("a refused prompt settles, first or later, wide or narrow", async () => {
+  /** A turn's frame up to the idle window title, without the next prompt typed after it. */
+  const IDLE_TITLE = "\x1b]0;✳ Claude Code\x07";
+  const untilIdle = (turn: string) => turn.slice(0, turn.indexOf(IDLE_TITLE) + IDLE_TITLE.length);
+
+  test("a refused prompt settles, first or later, wide or narrow, with or without a screen", async () => {
     expect(refused.turns.every((turn) => turn.includes(HINT))).toBe(true);
     for (const recording of [refused, refusedNarrow]) {
-      expect(await lastTurnRefused({ ...recording, turns: recording.turns.slice(0, 1) })).toBe(
-        true,
-      );
+      const first = { ...recording, turns: recording.turns.slice(0, 1) };
+      expect(first.turns[0]).toContain(IDLE_TITLE);
+      // The screen settles it even with the next prompt typed already.
+      expect(await lastTurnRefused(first)).toBe(true);
       await dispose!();
-      expect(await lastTurnRefused(recording)).toBe(true);
+      expect(await lastTurnRefused(first, { edit: untilIdle, history: false })).toBe(true);
+      await dispose!();
+      for (const history of [true, false]) {
+        expect(await lastTurnRefused(recording, { history })).toBe(true);
+        await dispose!();
+      }
+    }
+  });
+
+  test("a refused prompt settles when the transcript fills the screen", async () => {
+    for (const history of [true, false]) {
+      expect(await lastTurnRefused(refusedFullScreen, { history })).toBe(true);
+      await dispose!();
+    }
+  });
+
+  test("with no screen kept, a frame split between two checks still settles", async () => {
+    for (const recording of [refused, refusedNarrow]) {
+      const { cols, rows, boot, turns } = recording;
+      const turn = turns.at(-1)!;
+      const inverseO = turn.indexOf("\x1b[7mO") + "\x1b[7mO".length;
+      const splits = [
+        turn.indexOf("logged in"),
+        turn.indexOf("\x1b[7mO") + 2,
+        inverseO,
+        inverseO + 2,
+        turn.indexOf(HINT) + 5,
+        turn.indexOf(HINT) + HINT.length + 3,
+      ];
+      for (const split of splits) {
+        const tab = recordedTerminal({ containerId: "c", dataDir, cols, rows, history: false });
+        dispose = tab.dispose;
+        await tab.print(boot + turns.slice(0, -1).join(""));
+        const watch = new SignInNoticeWatch(3, 0, terminalOutputMarks(tab.terminals, "c"), 0);
+        await tab.print(turn.slice(0, split));
+        expect(watch.refused(tab.terminals, "c", 1_000)).toBe(false);
+        await tab.print(turn.slice(split));
+        expect(watch.refused(tab.terminals, "c", 2_000)).toBe(false);
+        expect(watch.refused(tab.terminals, "c", 2_000 + CLAUDE_SIGN_IN_NOTICE_QUIET_MS)).toBe(
+          true,
+        );
+        await dispose!();
+      }
+    }
+  });
+
+  test("with no screen kept, a hint drawn past an unchanged ❯ still settles", async () => {
+    // What the same CLI prints when it refuses before its first spinner frame, by width.
+    const footers = [
+      ["47", " · ← for agents"],
+      ["47", " · ← for a…"],
+      ["26", " · ← for agents"],
+      ["26", " ·"],
+    ];
+    for (const [column, footer] of footers) {
+      const edit = (turn: string) =>
+        turn
+          .replace("\r\x1b[3B❯\u00a0\x1b[7mO", "\r\x1b[2C\x1b[3B\x1b[39m\x1b[7mO")
+          .replace(
+            "\x1b[27C\x1b[2B\x1b[22m\x1b[38;5;248m(shift+tab \x1b[40Go cycle)",
+            `\x1b[${column}C\x1b[2B\x1b[22m\x1b[38;5;248m${footer}`,
+          );
+      const edited = edit(refusedNarrow.turns.at(-1)!);
+      expect(edited).toContain("\x1b[2C\x1b[3B\x1b[39m\x1b[7mO");
+      expect(edited).toContain(footer!);
+      expect(await lastTurnRefused(refusedNarrow, { edit, history: false })).toBe(true);
+      await dispose!();
+    }
+  });
+
+  test("with no screen kept, typed text or another footer still revokes the notice", async () => {
+    for (const edit of [
+      // The hint's words as the user would type them: not dim.
+      (turn: string) => turn.replace(`\x1b[2m${HINT}`, HINT),
+      // The same letters as the footer, in another place.
+      (turn: string) => turn.replace("\x1b[40Go cycle)", "\x1b[41Go cycle)"),
+      (turn: string) => turn.replace("(shift+tab ", "(allow it? "),
+      (turn: string) => `${turn}\x1b[H\r\x1b[12B● Working on it`,
+    ]) {
+      expect(edit(refusedNarrow.turns.at(-1)!)).not.toBe(refusedNarrow.turns.at(-1));
+      expect(await lastTurnRefused(refusedNarrow, { edit, history: false })).toBe(false);
       await dispose!();
     }
   });
@@ -236,8 +328,10 @@ describe("SignInNoticeWatch on what Claude Code 2.1.354 really prints", () => {
   });
 
   test("a turn that went on after a notice row stays working even when it goes quiet", async () => {
-    const later = "\x1b7\x1b[14;1H● Running it\x1b8";
-    expect(await lastTurnRefused(refused, { after: later })).toBe(false);
+    for (const row of ["● Running it", "  ● Running it", "     more of the tool's output"]) {
+      expect(await lastTurnRefused(refused, { after: `\x1b7\x1b[14;1H${row}\x1b8` })).toBe(false);
+      await dispose!();
+    }
   });
 });
 
@@ -271,11 +365,35 @@ describe("refusedAtPrompt", () => {
     ).toBe(true);
   });
 
+  test("allows the notification row directly under the notice, on a full screen", () => {
+    for (const text of ["Not logged in · run /login", "● high · /effort"]) {
+      const rows = ["❯ prompt", NOTICE, text.padStart(RULE.length - 2), ...box.slice(1)];
+      expect(refusedAtPrompt({ rows, cursorRow: 4 })).toBe(true);
+    }
+  });
+
+  test("ordinary or indented output below the notice keeps the turn working", () => {
+    for (const later of [
+      ["  ordinary subsequent output"],
+      ["     more of the tool's output", ""],
+      ["", "  Running it", ""],
+      ["  ● still working"],
+      ["", "  ● still working"],
+      ["  ⎿  $ touch /tmp/zz", ""],
+      ["✢", ""],
+    ]) {
+      const rows = ["❯ prompt", NOTICE, ...later, ...box.slice(1)];
+      expect(refusedAtPrompt({ rows, cursorRow: later.length + 3 })).toBe(false);
+    }
+  });
+
   test("ignores a notice that belongs to an earlier prompt or is quoted", () => {
     for (const transcript of [
       ["❯ prompt", NOTICE, "❯ next prompt"],
       ["❯ prompt", NOTICE, "⏺ Working on it"],
       ["❯ prompt", NOTICE, "", "✻ Working… (3s · esc to interrupt)"],
+      ["❯ prompt", NOTICE, "", "✻ Fixing authentication bug… (3s · esc to interrupt)"],
+      ["❯ prompt", NOTICE, "", "✻ Waiting for 30s… (3s · esc to interrupt)"],
       ["❯ prompt", "● Not logged in · Please run /login"],
       ["❯ prompt", "  ⎿  $ echo 'Not logged in · Please run /login'"],
       ["❯ prompt"],

@@ -1,17 +1,20 @@
-import { defineLogAreas, THROTTLE_LOG_EVENTS } from "./define.js";
+import { defineLogAreas } from "./define.js";
 
 export const NODES_LOG_AREAS = defineLogAreas({
   nodes: {
     description: "Command nodes: links, handovers, leaf mail, ticket sync and project copies.",
     events: {
-      ...THROTTLE_LOG_EVENTS,
       "actions.resume-failed": "Approved actions could not be resumed; a later pass retries.",
       "project-copy.notify-failed": "The coordinator could not be told a project copy finished.",
-      "mail.return-deferred": "The leaf refused returned mail; it remains queued for retry.",
+      "mail.return-deferred":
+        "The leaf refused returned mail; it remains queued for retry. Logged for its 1st, 2nd, 4th, 8th... failure (`failures`) and for a new kind of error.",
       "notices.take-back-failed": "A notice for this node's coordinator stayed in the outbox.",
       "notice.collected-retired":
         "A detached controller owned a notice with ambiguous delivery; retired without redelivery.",
-      "mail.delivery-deferred": "Leaf mail could not reach a coordinator yet.",
+      "mail.delivery-deferred":
+        "Leaf mail could not reach a coordinator yet. Logged for an item's 1st, 2nd, 4th, 8th... failure (`failures`) and for a new kind of error, not for each retry.",
+      "mail.notice-given-up":
+        "An account-switch notice from a leaf could not be delivered for a day and was dropped; nobody waits for it.",
       "mail.settle-failed":
         "Delivery records of mail a leaf has dropped could not be released; the next collection tries again.",
       "mail.home-report-refused":

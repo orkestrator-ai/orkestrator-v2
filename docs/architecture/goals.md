@@ -120,7 +120,8 @@ widen or complete a goal.
 - **Attention:** a turn the goal will follow up rings nothing, and a coordinator is
   not woken by it. The loop rings once when it ends or needs a person. A person's
   own pause or Stop rings nothing, and a failed turn rings `agent_failed` on its
-  own edge. The PR probe, change tracking and mail keep running on every turn end,
+  own edge. A goal that paused because its turn was cut off settles no earlier
+  failure of its tab ([unread-attention.md](unread-attention.md)). The PR probe, change tracking and mail keep running on every turn end,
   because they only read state or deliver what is due.
 - **Permissions:** a goal never changes the permission mode, so an approval parks
   the turn as usual. Unattended goals need a mode that does not ask.

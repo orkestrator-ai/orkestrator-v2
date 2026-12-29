@@ -1695,7 +1695,9 @@ self-timer or the [standing permission](#switching-without-asking) carries it, a
 pins like any other. Each automatic
 switch tells the open main coordinators in use through the mail store: those with
 unfinished work or a turn in the last day, never Orkestrator's own conversation, which
-takes no notices. A leaf's notice of a switch over a day old is dropped. It follows
+takes no notices. A leaf's notice of a switch over a day old is dropped, and one a
+coordinator refuses for good is settled rather than retried
+([Node mail](agent-messaging.md#node-mail)). It follows
 [Who hears a notice](coordinator.md#who-hears-a-notice): on a leaf the command
 node's coordinators hear it through the leaf's outbox, which keeps it across a link
 drop, and the leaf's only for repositories the command node lacks. The leaf no

@@ -114,7 +114,8 @@ not use it** for a one-off failure or for a state that is not a fault:
 waiting message would be noise. A retry that backs off to minutes also suits it
 badly, since every retry falls in a new window: see `PendingRenameFailureLog`,
 which keeps its powers of two. Its count also sets the retry delay, so it must
-exist whatever the level is. The event-loop stall monitor keeps its own rule too,
+exist whatever the level is. `NodeMailRetries` does the same for each item of mail
+between machines. The event-loop stall monitor keeps its own rule too,
 because stalls of 10 seconds or more must always be logged.
 
 ### Keys

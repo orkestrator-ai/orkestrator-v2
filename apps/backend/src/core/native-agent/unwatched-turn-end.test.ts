@@ -809,8 +809,8 @@ describe("a backend restart across a turn", () => {
       withService(
         { prefix: "ork-sibling-retry-", provider: resolve, now: () => now },
         async ({ storage, service }) => {
-          await adopt(storage, "codex", { requestId: "req-failed" });
-          await adopt(storage, "opencode", { requestId: "req-sibling" });
+          await adopt(storage, "codex", { tab: "tab-1", requestId: "req-failed" });
+          await adopt(storage, "opencode", { tab: "tab-2", requestId: "req-sibling" });
           await service.reconcileAgentActivity();
           await service.shutdown();
           ended = true;

@@ -59,6 +59,9 @@ const MAX_TERMINAL_HISTORY_SEGMENTS = 256;
 // reservation was tuned against the 1/10/50-terminal benchmark below.
 const TERMINAL_CELL_ESTIMATED_BYTES = 96;
 
+/** What a terminal shows now: its rows as text, and the row the cursor is on. */
+export type TerminalScreen = { revision: number; rows: string[]; cursorRow: number };
+
 type HistoryRecord = { sequence: number; at: number; text: string };
 /** How output dropped at the queue's bound ended: where the next kept chunk starts. */
 type DroppedOutputEnding = "line-start" | "mid-line" | "after-cr";
@@ -1471,6 +1474,27 @@ export class TerminalHistory {
     await Promise.allSettled(
       excess.map((session) => this.dispose(session.sessionId, false, true, true)),
     );
+  }
+
+  /**
+   * The visible screen, without parsing anything for it. Null when the session
+   * keeps no history or its parser is still behind the output it received.
+   */
+  screen(sessionId: string): TerminalScreen | null {
+    const session = this.sessions.get(sessionId);
+    if (!session || session.disposed || session.appliedRevision !== session.receivedRevision) {
+      return null;
+    }
+    const { rows, buffer } = session.terminal;
+    const { active } = buffer;
+    return {
+      revision: session.appliedRevision,
+      cursorRow: active.cursorY,
+      rows: Array.from(
+        { length: rows },
+        (_, row) => active.getLine(active.baseY + row)?.translateToString(true) ?? "",
+      ),
+    };
   }
 
   async stateSnapshot(sessionId: string): Promise<TerminalStateSnapshot | null> {

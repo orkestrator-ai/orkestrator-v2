@@ -2,6 +2,16 @@ import type { Components } from "react-markdown";
 import { MarkdownLink } from "@/components/chat/MessageMarkdown";
 import { parseLocalFileLinkTarget } from "@/lib/chat/file-url";
 
+/** Whether a link is an absolute web address that a browser can open. */
+export function isWebAddress(href: string): boolean {
+  if (!/^https?:\/\//i.test(href)) return false;
+  try {
+    return new URL(href).hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
 // Mail can come from another environment or an external client. A file path
 // cannot use the active environment's file-tab callback, and an image must
 // not contact a sender-selected host merely because the reader opens mail.
@@ -16,12 +26,7 @@ export const mailMarkdownComponents: Components = {
       );
     }
     // react-markdown strips unsafe schemes, and mail only opens absolute web URLs.
-    if (!/^https?:\/\//i.test(href)) return <span>{children}</span>;
-    try {
-      if (!new URL(href).hostname) return <span>{children}</span>;
-    } catch {
-      return <span>{children}</span>;
-    }
+    if (!isWebAddress(href)) return <span>{children}</span>;
     return <MarkdownLink href={href}>{children}</MarkdownLink>;
   },
   img: ({ alt }) => <span>{alt ? `[Image: ${alt}]` : "[Image omitted]"}</span>,

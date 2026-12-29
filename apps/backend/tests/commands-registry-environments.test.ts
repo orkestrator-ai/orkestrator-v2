@@ -118,6 +118,7 @@ describe("Electron backend environment lifecycle commands", () => {
       isolationPortBase: 20_000,
       prMergeNoticePendingUrl: "https://github.com/example/repo/pull/1",
       unreadEnvironmentFailureSource: "build-pipeline",
+      unreadEnvironmentFailures: [{ source: "build-pipeline", at: "2026-12-17T10:00:00.000Z" }],
     });
     const { context } = createContext(environment);
     const commands = createCommandRegistry();
@@ -133,6 +134,7 @@ describe("Electron backend environment lifecycle commands", () => {
     expect(single).not.toHaveProperty("isolationPortBase");
     expect(single).not.toHaveProperty("prMergeNoticePendingUrl");
     expect(single).not.toHaveProperty("unreadEnvironmentFailureSource");
+    expect(single).not.toHaveProperty("unreadEnvironmentFailures");
     await expect(
       commands.get("get_environment_snapshot")?.({ environmentId: "missing" }, context),
     ).resolves.toBeNull();

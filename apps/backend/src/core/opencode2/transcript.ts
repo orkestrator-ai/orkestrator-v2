@@ -407,6 +407,16 @@ function statusRow(
   };
 }
 
+/**
+ * A step ended by its run being stopped ("Step interrupted"), not by a
+ * failure. Why the run stopped is said elsewhere: by its `idle` row when the
+ * user stopped it, by the session state when the server went away under it
+ * (`restart-cut.ts`).
+ */
+function isInterruptedStep(error: unknown): boolean {
+  return asRecord(error)?.type === "aborted";
+}
+
 function errorText(value: unknown, fallback: string): string {
   const error = asRecord(value);
   return clip(nonEmptyString(error?.message) ?? nonEmptyString(error?.type) ?? fallback, 4_096);
@@ -487,7 +497,7 @@ function assistantRows(row: Record<string, unknown>, id: string, createdAt: stri
       ...model,
     },
   ];
-  if (row.error !== undefined && row.error !== null) {
+  if (row.error !== undefined && row.error !== null && !isInterruptedStep(row.error)) {
     const completed = isoTime(asRecord(row.time)?.completed) ?? createdAt;
     rows.push(
       inlineErrorRow(
@@ -673,7 +683,7 @@ export function normalizeOpenCode2Groups(
     const group = normalizeOpenCode2Group(message, onUnknown);
     if (row?.type === "assistant") {
       lastResponseError =
-        row.error === undefined || row.error === null
+        row.error === undefined || row.error === null || isInterruptedStep(row.error)
           ? undefined
           : errorText(row.error, "OpenCode reported an error");
     } else if (row?.type === "idle") {

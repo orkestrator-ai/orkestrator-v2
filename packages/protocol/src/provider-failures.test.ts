@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  agentConnectionLostMessage,
   boundedRetryAfterMs,
   classifyProviderFailure,
   formatRetryAfter,
@@ -187,6 +188,16 @@ test("a retry's request id is stable for one failure and distinct across failure
     providerFailureRetryRequestId("native-terminal:error:abc", "2026-11-19T11:00:00Z"),
   );
   expect(first).toMatch(/^failure-retry:[0-9a-f]{16}$/);
+});
+
+test("a lost agent process reads as a failed turn, not an unreachable service", () => {
+  for (const agent of ["Pi", "OpenCode"]) {
+    const text = agentConnectionLostMessage(agent);
+    expect(text).toContain(`connection to ${agent} was lost`);
+    const { reason } = classifyProviderFailure({ text });
+    expect(reason).toBe("turn-failed");
+    expect(providerFailurePresentation(reason, agent).title).toBe("Turn failed");
+  }
 });
 
 describe("retry-after", () => {

@@ -8,6 +8,7 @@ import {
   encodeStateWithinBudget,
   loadPersistedState,
   PersistenceClosedError,
+  PI_TURN_LOST_MESSAGE,
   persistBarrier,
   reopenPersistenceForTests,
   schedulePersist,
@@ -27,7 +28,16 @@ import {
   resolveHistoryTarget,
 } from "./history-target.js";
 import { MAX_STATE_FILE_BYTES } from "./config.js";
-import { clientSessionKeys, sessions, type PersistedState } from "./state.js";
+import { dispatchPrompt, requestTurnCancellation } from "./prompt.js";
+import { publicActivity, publicStatus } from "./public.js";
+import {
+  claimPromptTurn,
+  clientSessionKeys,
+  sessions,
+  type BridgeMessage,
+  type PersistedState,
+  type SessionState,
+} from "./state.js";
 import { testApprovalDeadline } from "./testing/approval-fixtures.js";
 
 let directory: string;
@@ -441,7 +451,7 @@ describe("a durability barrier during shutdown", () => {
 });
 
 describe("writing", () => {
-  test("records an unfinished turn as idle and its request id as ambiguous", async () => {
+  test("records an unfinished turn as lost and its request id as ambiguous", async () => {
     const state = newSessionState("tab-1");
     state.status = "running";
     state.sessionFile = "/sessions/one.jsonl";
@@ -463,14 +473,263 @@ describe("writing", () => {
     const persisted = await readState();
     const session = persisted.sessions[0]!;
     // Recording `running` would have the next start report a turn nothing is
-    // executing; recording the id as anything but ambiguous would let the same
+    // executing, and `idle` would hide that it was lost; recording the id as anything but ambiguous would let the same
     // prompt be dispatched twice.
-    expect(session.status).toBe("idle");
+    expect(session).toMatchObject({ status: "error", error: PI_TURN_LOST_MESSAGE });
     expect(session.sessionFile).toBe("/sessions/one.jsonl");
     expect(session.promptJournal).toEqual([
       { requestId: "req-1", state: "ambiguous", acceptedAt: 1 },
       { requestId: "req-2", state: "completed", acceptedAt: 2 },
     ]);
+  });
+
+  /** What the bridge that replaces this process restores and reports. */
+  async function afterRestart(id: string) {
+    schedulePersist();
+    await drainPersistence();
+    reopenPersistenceForTests();
+    return afterKill(id);
+  }
+
+  /** The same after a SIGKILL: only what is already on disk, with no last write. */
+  async function afterKill(id: string) {
+    sessions.clear();
+    clientSessionKeys.clear();
+    await loadPersistedState();
+    const state = sessions.get(id)!;
+    return { state, status: publicStatus(state), activity: publicActivity(state) };
+  }
+
+  function runningTurn(): SessionState {
+    const state = newSessionState("tab-lost");
+    state.status = "running";
+    state.turnStartedAt = 1_700_000_000_000;
+    state.promptJournal.set("req-old", { requestId: "req-old", state: "accepted", acceptedAt: 1 });
+    state.promptJournal.set("req-1", { requestId: "req-1", state: "accepted", acceptedAt: 2 });
+    sessions.set(state.id, state);
+    return state;
+  }
+
+  function userRow(id: string): BridgeMessage {
+    const createdAt = new Date(1_700_000_000_000).toISOString();
+    return {
+      id,
+      role: "user",
+      content: "do the thing",
+      parts: [
+        {
+          type: "text",
+          content: "do the thing",
+          sourcePartId: `${id}:0`,
+          sourceMessageId: id,
+          createdAt,
+        },
+      ],
+      createdAt,
+    };
+  }
+
+  /** The transcript as `[role, content]`, enough to see which rows are there. */
+  function rowsOf(state: SessionState) {
+    return state.messages.map((message) => [message.role, message.content]);
+  }
+  const STOPPED_ROWS = [
+    ["user", "do the thing"],
+    ["assistant", "Interrupted by user"],
+  ];
+
+  const LOST_STATUS = {
+    status: "error",
+    error: PI_TURN_LOST_MESSAGE,
+    failedTurn: { id: "req-1", occurredAt: new Date(1_700_000_000_000).toISOString() },
+    interruption: "restart",
+    interruptedRequestId: "req-1",
+  };
+
+  test("a turn its process died under is reported lost, through a second restart too", async () => {
+    const { id } = runningTurn();
+    const first = await afterRestart(id);
+    expect(first.status).toMatchObject(LOST_STATUS);
+    expect(first.activity).toEqual({ activity: "idle", turnFailed: true });
+    // The id is still never dispatched again.
+    expect(first.state.promptJournal.get("req-1")!.state).toBe("ambiguous");
+
+    const second = await afterRestart(id);
+    expect(second.status).toMatchObject(LOST_STATUS);
+
+    // The next turn replaces it, as it does any earlier failure.
+    second.state.status = "idle";
+    second.state.error = undefined;
+    const third = await afterRestart(id);
+    expect(third.status).toMatchObject({ status: "idle" });
+    expect(third.status.error).toBeUndefined();
+    expect(third.status.interruption).toBeUndefined();
+  });
+
+  test("a prompt still being handed to Pi is lost with the process too", async () => {
+    const state = newSessionState();
+    state.dispatching = true;
+    // Left by an earlier turn the user stopped.
+    state.turnCancelRequested = true;
+    state.promptJournal.set("req-1", {
+      requestId: "req-1",
+      state: "prepared",
+      acceptedAt: 1_700_000_000_000,
+    });
+    sessions.set(state.id, state);
+    expect((await afterRestart(state.id)).status).toMatchObject(LOST_STATUS);
+  });
+
+  test("a turn someone asked to stop is not reported lost", async () => {
+    const stopped = runningTurn();
+    stopped.turnCancelRequested = true;
+    const restored = await afterRestart(stopped.id);
+    expect(restored.status.status).toBe("idle");
+    expect(restored.status.error).toBeUndefined();
+    expect(restored.activity).toEqual({ activity: "idle" });
+
+    // A stop that arrived before Pi had accepted the prompt.
+    const early = runningTurn();
+    early.promptClaim = 7;
+    early.cancelRequestedClaim = 7;
+    expect((await afterRestart(early.id)).status.status).toBe("idle");
+  });
+
+  test("a stop with no cancel handle yet is on disk without a graceful drain", async () => {
+    const state = runningTurn();
+    state.messages.push(userRow("prompt-1"));
+    claimPromptTurn(state);
+    await persistBarrier();
+    expect((await readState()).sessions[0]).toMatchObject({ lostTurn: { requestId: "req-1" } });
+
+    // Pi is still in its preflight: nothing to abort, only the claim to mark.
+    expect(requestTurnCancellation(state, "stopped").cancel).toBeUndefined();
+    await settlePersistenceForTests();
+
+    const restored = await afterKill(state.id);
+    expect(restored.status.status).toBe("idle");
+    expect(restored.status.error).toBeUndefined();
+    expect(restored.status.interruption).toBeUndefined();
+    expect(restored.activity).toEqual({ activity: "idle" });
+    expect(rowsOf(restored.state)).toEqual(STOPPED_ROWS);
+  });
+
+  test("a prompt stopped while it was being prepared is neither lost nor given a row", async () => {
+    const state = newSessionState();
+    state.dispatching = true;
+    claimPromptTurn(state);
+    state.promptJournal.set("req-1", { requestId: "req-1", state: "prepared", acceptedAt: 1 });
+    sessions.set(state.id, state);
+    await persistBarrier();
+    expect((await readState()).sessions[0]).toMatchObject({ status: "error" });
+
+    requestTurnCancellation(state, "stopped");
+    await settlePersistenceForTests();
+
+    const restored = await afterKill(state.id);
+    expect(restored.status.status).toBe("idle");
+    // Its prompt never reached the transcript, so a row would sit under another turn.
+    expect(rowsOf(restored.state)).toEqual([]);
+  });
+
+  test("a stopped turn's running tool is settled by the next process", async () => {
+    const state = runningTurn();
+    const createdAt = new Date(1_700_000_000_000).toISOString();
+    state.messages.push(userRow("prompt-1"), {
+      id: "answer-1",
+      role: "assistant",
+      content: "",
+      parts: [
+        {
+          type: "tool-invocation",
+          content: "bash",
+          toolName: "bash",
+          toolState: "pending",
+          toolUseId: "call-1",
+          sourcePartId: "answer-1:0",
+          sourceMessageId: "answer-1",
+          createdAt,
+        },
+      ],
+      createdAt,
+    });
+    state.turnCancelRequested = true;
+
+    const restored = await afterRestart(state.id);
+    expect(restored.state.messages[1]!.parts[0]).toMatchObject({ toolState: "failure" });
+    expect(restored.state.messages).toHaveLength(3);
+  });
+
+  test("a stop is on disk before Pi has finished aborting, and its row is restored once", async () => {
+    const state = newSessionState();
+    state.status = "running";
+    state.messages.push(userRow("prompt-1"));
+    sessions.set(state.id, state);
+    const run = Promise.withResolvers<void>();
+    const handle = await dispatchPrompt(
+      state,
+      {
+        prompt: (_text: string, options: { preflightResult?: (result: string) => void }) => {
+          queueMicrotask(() => options.preflightResult?.("started"));
+          return run.promise;
+        },
+        abort: () => run.promise,
+        clearQueue: () => ({ steering: [], followUp: [] }),
+        getContextUsage: () => undefined,
+        getSessionStats: () => ({ cost: 0 }),
+        getLastAssistantText: () => undefined,
+        sessionManager: { getBranch: () => [], getEntries: () => [] },
+      } as unknown as AgentSession,
+      { prompt: "do the thing", images: [], requestId: "req-1" },
+    );
+    await persistBarrier();
+    expect((await readState()).sessions[0]).toMatchObject({ status: "error" });
+
+    // The process may die right here, with the abort still pending.
+    const cancelled = state.cancelTurn?.();
+    await settlePersistenceForTests();
+    expect(state.status).toBe("running");
+    expect((await readState()).sessions[0]).toMatchObject({ status: "idle" });
+
+    const first = await afterKill(state.id);
+    expect(first.status.status).toBe("idle");
+    expect(first.status.error).toBeUndefined();
+    expect(rowsOf(first.state)).toEqual(STOPPED_ROWS);
+    // Killed again before it wrote anything, then restarted after a write.
+    expect(rowsOf((await afterKill(state.id)).state)).toEqual(STOPPED_ROWS);
+    expect(rowsOf((await afterRestart(state.id)).state)).toEqual(STOPPED_ROWS);
+
+    // The turn that settles normally writes its own row, and no mark for another.
+    sessions.set(state.id, state);
+    run.resolve();
+    await cancelled;
+    await handle.completion;
+    await settlePersistenceForTests();
+    expect((await readState()).sessions[0]!.stoppedTurn).toBeUndefined();
+  });
+
+  test("other work that claims the session is not a lost turn", async () => {
+    // A branch switch, after a follow-up whose entry outlived its turn.
+    const state = runningTurn();
+    state.status = "idle";
+    state.dispatching = true;
+    expect((await afterRestart(state.id)).status.status).toBe("idle");
+  });
+
+  test("an unusable lost-turn record keeps the session and its error", async () => {
+    for (const lostTurn of [{ startedAt: 1e300 }, { startedAt: "x" }, null, "lost"]) {
+      sessions.clear();
+      await writeState({
+        version: 1,
+        provider: "pi",
+        sessions: [{ id: "s", messages: [], status: "error", error: "boom", lostTurn }],
+      });
+      await loadPersistedState();
+      const status = publicStatus(sessions.get("s")!);
+      expect(status).toMatchObject({ status: "error", error: "boom" });
+      expect(status.failedTurn).toBeUndefined();
+      expect(status.interruption).toBeUndefined();
+    }
   });
 
   test("keeps the lost-write advisory's once-per-session mark across a restart", async () => {

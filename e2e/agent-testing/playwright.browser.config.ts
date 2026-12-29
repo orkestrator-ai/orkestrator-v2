@@ -66,6 +66,7 @@ export default defineConfig({
     "container-terminal-close.spec.ts",
     "container-approval-stop.spec.ts",
     "container-claude-terminal-signal.spec.ts",
+    "container-claude-signed-out.spec.ts",
     "container-multi-review-read-only.spec.ts",
     "container-multi-review-codex-read-only.spec.ts",
     "container-fake-engines.spec.ts",

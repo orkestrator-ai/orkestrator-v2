@@ -433,8 +433,23 @@ describe("what waits on the user on one machine", () => {
         // Stopped since: only the unread marker is left.
         failed("stopped", { status: "stopped" }),
         failed("built", { unreadEnvironmentFailureSource: "build-pipeline" }),
+        // The build's failure is listed as the build; the graph run's is still its own.
+        failed("mixed", {
+          unreadEnvironmentFailures: [
+            { source: "build-pipeline", at: at(1) },
+            { source: "graph-run", at: at(2) },
+          ],
+        }),
       ],
       pipelines: [
+        {
+          record: {
+            id: "p2",
+            environmentId: "mixed",
+            updatedAt: at(5),
+            snapshot: { phase: "failed", taskTitle: "Ship it too" },
+          },
+        },
         {
           record: {
             id: "p1",
@@ -447,9 +462,11 @@ describe("what waits on the user on one machine", () => {
     });
     const answer = await read();
     expect(answer.items.map(({ id, tabId, since }) => [id, tabId, since])).toEqual([
+      ["failed:mixed", undefined, at(2)],
       ["failed:tabless", undefined, at(2)],
       ["failed:tabbed:one", "one", at(3)],
       ["pipeline:p1", undefined, at(4)],
+      ["pipeline:p2", undefined, at(5)],
     ]);
   });
 

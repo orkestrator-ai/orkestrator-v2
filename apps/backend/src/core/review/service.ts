@@ -708,6 +708,38 @@ export function workflowCompletionOutcome(
   return undefined;
 }
 
+const SUCCEEDED_PHASES: readonly MultiReviewWorkflow["phase"][] = [
+  "ready",
+  "interactive",
+  "completed",
+];
+
+/**
+ * {@link workflowCompletionOutcome}, raised to `succeeded` when no review of
+ * the environment is still failed: the unread failure a review recorded is
+ * then replaced. The failures of the tabs a finished review ran are replaced
+ * whatever its siblings did, unless it finished without one of its reviewers.
+ */
+export function workflowCompletion(
+  workflow: MultiReviewWorkflow,
+  siblings: readonly MultiReviewWorkflow[],
+): { completionOutcome?: AgentActivityCompletionOutcome; completedWork?: string[] } {
+  const completionOutcome = workflowCompletionOutcome(workflow);
+  if (completionOutcome !== undefined || !SUCCEEDED_PHASES.includes(workflow.phase)) {
+    return { completionOutcome };
+  }
+  return {
+    completionOutcome: siblings.some(
+      (it) => it.id !== workflow.id && workflowCompletionOutcome(it) === "failed",
+    )
+      ? undefined
+      : "succeeded",
+    completedWork: workflow.reviewers.some((reviewer) => reviewer.status === "failed")
+      ? []
+      : [workflow.id],
+  };
+}
+
 /**
  * The keyed supervisor is Multi Review's only driver: its rollback, the
  * adaptive `WorkflowDueScheduler`, was removed after the busy live profile
@@ -3405,6 +3437,12 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     if (!environment || environment.agentActivitySources?.["multi-review"]?.state === desired) {
       return;
     }
+    const siblings =
+      desired === "idle"
+        ? (await this.storage.listMultiReviewWorkflows(workflow.environmentId)).flatMap((record) =>
+            isMultiReviewWorkflow(record.snapshot) ? [record.snapshot] : [],
+          )
+        : [];
     await this.storage.setEnvironmentAgentActivity(
       workflow.environmentId,
       desired,
@@ -3412,7 +3450,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       "multi-review",
       undefined,
       false,
-      { completionOutcome: workflowCompletionOutcome(workflow) },
+      workflowCompletion(workflow, siblings),
     );
   }
 
@@ -3478,6 +3516,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           return [];
         if (environment.agentActivitySources?.["multi-review"]?.state === desired) return [];
         const ended = lastSaved.get(environment.id);
+        const siblings = records.flatMap(({ snapshot }) =>
+          isMultiReviewWorkflow(snapshot) && snapshot.environmentId === environment.id
+            ? [snapshot]
+            : [],
+        );
         return [
           this.storage.setEnvironmentAgentActivity(
             environment.id,
@@ -3486,7 +3529,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             "multi-review",
             undefined,
             false,
-            { completionOutcome: ended ? workflowCompletionOutcome(ended) : "none" },
+            ended ? workflowCompletion(ended, siblings) : { completionOutcome: "none" },
           ),
         ];
       }),

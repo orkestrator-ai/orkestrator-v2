@@ -22,6 +22,7 @@ import {
 } from "@orkestrator/protocol/node-summaries";
 import { runWithTimeout } from "../abortable-timing.js";
 import type { Environment } from "../models.js";
+import { unreadEnvironmentFailures } from "../storage/index.js";
 import { nativeTabsOfLayout } from "../public-api/index.js";
 import {
   listUnfinishedDeletions,
@@ -397,14 +398,15 @@ class Collector {
       const paused = snapshot.phase === "paused" && snapshot.pauseCause === "supervisor";
       if (!paused && snapshot.phase !== "failed") continue;
       // One failure, one item: the build says what failed. Its own workers' turns
-      // go, and the environment's marker when a build recorded it. A pause
+      // go, and the environment's marker when only builds recorded it. A pause
       // records none, so whatever marker it finds is another agent's failure.
       const same = new Set<string>();
       for (const { sessionKey } of snapshot.sessions ?? []) {
         same.add(`${failedTurnId(environment.id)}:${sessionKey}`);
         same.add(`${failedTurnId(environment.id)}:${pipelineWorkerTabId(sessionKey)}`);
       }
-      if (!paused && environment.unreadEnvironmentFailureSource === "build-pipeline")
+      const failures = unreadEnvironmentFailures(environment);
+      if (!paused && failures.length && failures.every((it) => it.source === "build-pipeline"))
         same.add(failedTurnId(environment.id));
       this.items = this.items.filter((item) => !same.has(item.id));
       this.add({

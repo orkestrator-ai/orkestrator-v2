@@ -544,6 +544,28 @@ build the pinned Playwright needs into the shared cache and does nothing when it
 is already there. It passes `--no-remove`, so builds that worktrees on another
 Playwright version still use are kept.
 
+### What the default Docker suite skips
+
+`test:agent:docker` and `test:agent:docker:isolated` run every `Docker fixture`
+spec, but a spec that needs an opt-in skips and the run still passes. For a
+container's Claude CLI:
+
+- `container-claude-terminal-signal.spec.ts` (a container's **Claude CLI** tab:
+  answered turns, a refused login, the sidebar) is **skipped by default**. Run it
+  after a change to the terminal Claude hooks, `claude-terminal-settle.ts` or the
+  pinned Claude CLI. It needs a profile started with `--agent-platforms claude`
+  and `ORKESTRATOR_AGENT_TEST_FAKE_CLAUDE_API=1`; add
+  `ORKESTRATOR_AGENT_TEST_CLAUDE_TERMINAL_FAILED_TURN=1` for the refused turns
+  (about four minutes; the CLI retries a refused login). Neither uses a login or
+  a paid model. The commands are in
+  [container-qualification.md](container-qualification.md).
+- `container-claude-signed-out.spec.ts` is its credential-free part and **runs by
+  default**: the image's CLI refuses a prompt while signed out, and the environment
+  must stop working and ring `agent_failed` within 15 s. It takes about
+  seven seconds. It skips when the container has a Claude login, which `dev:test`
+  copies from the host unless the profile was started with
+  `--no-agent-credentials`; `test:agent:docker:isolated` starts it that way.
+
 ### macOS shell-test prerequisites
 
 The default root suite executes Linux container scripts in isolated host

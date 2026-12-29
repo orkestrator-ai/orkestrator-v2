@@ -20,6 +20,9 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 const ENV_KEYS = [
@@ -47,6 +50,8 @@ const { claimPromptTurn, sessions } = await import("./state.js");
 const { dispatchPrompt, setStartupTimeoutForTests } = await import("./prompt.js");
 const { denyAllApprovals, requestToolApproval } = await import("./interactions.js");
 const { applySessionEvent } = await import("./translate.js");
+const { loadPersistedState, settlePersistenceForTests } = await import("./persistence.js");
+const { publicStatus } = await import("./public.js");
 const { nativeFetch } = await import("./testing/native-fetch.js");
 
 type SessionState = ReturnType<typeof newSessionState>;
@@ -243,6 +248,49 @@ describe("cancel while Pi's preflight is held", () => {
     } finally {
       pi.settleAll();
       release(state);
+    }
+  });
+
+  test("a bridge killed before Pi answers restores the stop, not a lost turn", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-cancel-preflight-"));
+    process.env.PI_BRIDGE_STATE_DIR = directory;
+    const pi = preflightSession({ holdPreflight: true });
+    const state = seed(pi.session);
+    let prompt: Promise<Response> | undefined;
+    try {
+      prompt = post(`/session/${state.id}/prompt`, {
+        prompt: "cancel me",
+        requestId: "preflight-killed",
+      });
+      await waitFor(() => pi.preflights.length === 1);
+      expect((await post(`/session/${state.id}/cancel`)).status).toBe(202);
+      // Only the writes the routes queued themselves: a kill allows no last one.
+      await settlePersistenceForTests();
+
+      sessions.delete(state.id);
+      await loadPersistedState();
+      const restored = sessions.get(state.id)!;
+      expect(restored).not.toBe(state);
+      const reported = publicStatus(restored);
+      expect(reported.status).toBe("idle");
+      expect(reported.error).toBeUndefined();
+      expect(reported.failedTurn).toBeUndefined();
+      expect(reported.interruption).toBeUndefined();
+      expect(restored.messages.map((message) => [message.role, message.content])).toEqual([
+        ["user", "cancel me"],
+        ["assistant", "Interrupted by user"],
+      ]);
+      // It may have reached Pi, so the id is still never dispatched again.
+      expect(restored.promptJournal.get("preflight-killed")?.state).toBe("ambiguous");
+    } finally {
+      pi.accept();
+      pi.settleAll();
+      await prompt?.catch(() => undefined);
+      await waitFor(() => state.promptClaim === undefined).catch(() => undefined);
+      delete process.env.PI_BRIDGE_STATE_DIR;
+      release(state);
+      await settlePersistenceForTests();
+      await rm(directory, { recursive: true, force: true });
     }
   });
 

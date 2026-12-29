@@ -271,7 +271,7 @@ describe("showEnvironmentUnreadToast", () => {
       }),
     );
     expect(lastToast().title).toBe("Interrupted by an app update");
-    expect(row.attention?.text).toBe(lastToast().title);
+    expect(row.attention?.text).toBe("Interrupted by an app update");
   });
 
   test("a closed tab is said to be closed, and opening does not say otherwise after it", () => {

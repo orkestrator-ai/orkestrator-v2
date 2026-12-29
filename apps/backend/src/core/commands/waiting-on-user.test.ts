@@ -446,7 +446,7 @@ describe("what waits on the user on one machine", () => {
       agentType: "claude",
       phase: "failed",
       sessions: [],
-      currentSessionIndex: 0,
+      currentSessionIndex: -1,
       iteration: 0,
       maxIterations: 3,
       createdAt: at(1),

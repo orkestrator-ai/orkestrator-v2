@@ -7,7 +7,7 @@ import {
 import { finishedUnreadTab, renderedUnreadResults } from "@/lib/unread-result-view";
 import { act, cleanup } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as backend from "@/lib/backend";
 import { environmentStore } from "@/stores/environmentStore";
 import { uiStore } from "@/stores/uiStore";
@@ -15,7 +15,7 @@ import { paneLayoutStore, type EnvironmentPaneState } from "@/stores/paneLayoutS
 import type { TabInfo } from "@/types/paneLayout";
 import type { Environment } from "@/types";
 import { mockToast, resetSonnerMocks } from "../../../../tests/mocks/sonner";
-import { useUnreadEnvironmentSync } from "./useUnreadEnvironmentSync";
+import { loadUnreadToast, useUnreadEnvironmentSync } from "./useUnreadEnvironmentSync";
 import { appCommandStore } from "@/test/app-command-store";
 
 function environment(overrides: Partial<Environment> = {}): Environment {
@@ -31,6 +31,12 @@ function environment(overrides: Partial<Environment> = {}): Environment {
     ...overrides,
   } as Environment;
 }
+
+// The first message, whose code still has to load, is covered in
+// `tests/unit/hooks/useUnreadEnvironmentSync.test.ts`.
+beforeAll(async () => {
+  await loadUnreadToast();
+});
 
 let persistResolvers: Array<(value: Environment) => void>;
 let setUnread: ReturnType<typeof spyOn>;

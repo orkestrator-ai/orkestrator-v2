@@ -109,6 +109,9 @@ const ON_DEMAND_MODULES = [
   // only the Orkestrator-script prompt, by path.
   "prompts/index.ts",
   "../../../packages/protocol/src/pr-prompt.ts",
+  // The message on opening an environment with unread work loads with the first one.
+  "components/environments/environmentUnreadToast.tsx",
+  "lib/agent-tab-name.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",
@@ -313,6 +316,11 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 796 modules and 6,877,308 bytes, so both budgets went down.
  * Merged with main at 33c825cf4 (the inline transcript branch), the graph
  * measures 796 modules and 6,877,923 bytes, under the lowered budget.
+ * The stop reasons branch on main at eedb54fee measured 805 modules and
+ * 6,954,396 bytes, over the bytes. Loading the message on opening an
+ * environment with unread work, and the tab naming it reads (about 13 KB),
+ * with the first such message left 801 modules and 6,941,842 bytes, under the
+ * unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

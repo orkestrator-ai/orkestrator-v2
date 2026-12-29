@@ -34,6 +34,11 @@ const ON_DEMAND_MODULES = [
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
   "components/chat/rich/ArtifactLiveHost.tsx",
+  // Its store and live-session client show nothing until an artifact is opened.
+  "components/chat/rich/LazyArtifactLiveHost.tsx",
+  "stores/artifactLiveHostStore.ts",
+  "lib/chat/artifact-requests.ts",
+  "../../../packages/protocol/src/artifact-frame-channel.ts",
   "components/command-palette/useCommandPalette.ts",
   // Shell features behind a trigger, preloaded when idle (plan item 3003).
   "components/bug-report/BugReportSheet.tsx",
@@ -321,6 +326,13 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * environment with unread work, and the tab naming it reads (about 13 KB),
  * with the first such message left 801 modules and 6,941,842 bytes, under the
  * unchanged budget.
+ * Merged with main at 0e5b1300b, which measures 804 modules and 6,943,082
+ * bytes, the stop reasons branch measured 802 modules and 6,952,373 bytes,
+ * over the bytes. Its own additions stay: they word the sidebar's first rows
+ * and catch notifications from the first event. Loading the interactive
+ * artifact host's store (87 KB in five modules with its wrapper), which only
+ * an opened artifact uses, with the window's observers just after first paint
+ * left 797 modules and 6,865,386 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

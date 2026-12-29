@@ -3,6 +3,7 @@ import { artifactPartSearchSegments, artifactVisibleSummary } from "@/lib/chat/r
 import { cachedArtifactSearchBody } from "@/lib/chat/artifact-requests";
 import { richMarkdownEnabled } from "@/hooks/useTranscriptArtifactCapabilities";
 import { parseLocalFileLinkTarget } from "@/lib/chat/file-url";
+import { statusLineSaysContent } from "@/lib/chat/native-message-adapters";
 import type { NativeMessage, NativeMessagePart } from "@/lib/chat/native-message-types";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import {
@@ -330,6 +331,8 @@ export function getNativeMessageSearchProjection(message: NativeMessage): Search
   const foldJsonPayload = message.role !== "user";
   const sources = textPartSources(message.parts);
   if (sources.length === 0) {
+    // NativeMessage leaves this content to the status line, which is not searched.
+    if (statusLineSaysContent(message)) return { text: "", segments: [] };
     // Legacy content without parts renders through `TextPart`, so it is
     // normalized exactly like a text part of the same role.
     const payload = foldJsonPayload ? parseJsonPayload(message.content) : null;

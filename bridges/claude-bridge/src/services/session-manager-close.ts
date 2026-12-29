@@ -15,7 +15,11 @@ import {
   waitForPendingPromptDispatchClaim,
 } from "./session-manager-lifecycle.js";
 import { takeQueryControls } from "./session-manager-background-tasks.js";
-import { clearTurnInFlightMarkForClose } from "./session-manager-turn-interruption.js";
+import {
+  clearTurnInFlightMarkForClose,
+  clearUnloadedTurnFailure,
+  turnOutcomeRecorded,
+} from "./session-manager-turn-interruption.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { eventEmitter } from "./event-emitter.js";
 
@@ -57,7 +61,8 @@ export type RetainingCloseOptions = {
  * - An id with no live registry entry answers `missing`. It is deliberately not
  *   materialized from disk first: a rollout that is not in memory has no query,
  *   no parked interaction and no dispatch claim, so there is nothing to close,
- *   and adopting it only to drop it again would cost a history read.
+ *   and adopting it only to drop it again would cost a history read. Only the
+ *   failure an earlier process stored for the tab is cleared, on disk.
  * - The claim is taken before the first await, so a prompt cannot slip in on
  *   the next microtask.
  * - Concurrent closes share one operation.
@@ -77,7 +82,7 @@ export function closeSessionRetainingHistory(
   const inFlight = closesInFlight.get(sessionId);
   if (inFlight) return inFlight;
   const session = sessions.get(sessionId);
-  if (!session) return Promise.resolve("missing");
+  if (!session) return closeUnloadedSession(sessionId, options);
   const unconfirmed = stalledCloses.get(session);
   stalledCloses.delete(session);
   session.deleting = true;
@@ -111,6 +116,9 @@ export function closeSessionRetainingHistory(
     forgetPromptDispatchesForSession(sessionId);
     // The close stopped the turn on purpose; a restart did not cut it short.
     clearTurnInFlightMarkForClose(session);
+    // Before the session is let go: a tab reopened right after this answer
+    // reads the file.
+    await turnOutcomeRecorded(session, Math.max(0, deadline - Date.now()));
     if (sessions.get(sessionId) === session) sessions.delete(sessionId);
     return "closed";
   })();
@@ -120,6 +128,21 @@ export function closeSessionRetainingHistory(
   };
   operation.then(release, release);
   return operation;
+}
+
+/**
+ * Not registered in {@link closesInFlight}: a session materialized meanwhile
+ * must get a close of its own, not this answer.
+ */
+async function closeUnloadedSession(
+  sessionId: string,
+  options: RetainingCloseOptions,
+): Promise<RetainingCloseOutcome> {
+  await boundedWait(
+    clearUnloadedTurnFailure(sessionId),
+    options.budgetMs ?? CLOSE_CONFIRMATION_BUDGET_MS,
+  );
+  return "missing";
 }
 
 /** Close each control; answer the ones whose close threw or missed the deadline. */

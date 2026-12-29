@@ -23,7 +23,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { type TurnFailureKind, turnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import type { NativeAgentSteerReading } from "@orkestrator/protocol/native-agent";
+import {
+  type ProviderFailureReason,
+  providerFailureReason,
+} from "@orkestrator/protocol/provider-failures";
 import { claudeSessionPreferencesDir } from "./claude-home.js";
 import {
   currentProcessIdentity,
@@ -103,6 +108,60 @@ export interface SessionPreferences {
    * merge keeps the key and JSON drops it); a malformed value reads as absent.
    */
   turnInFlight?: ClaudeTurnInFlightMark;
+  /**
+   * How the last turn failed, until the next one starts or the tab closes. The
+   * rollout holds only the provider's words, not that the turn ended on them,
+   * so without this a replaced bridge restores a failed session as idle. Never
+   * written beside `turnInFlight`: one write swaps them.
+   */
+  turnFailure?: ClaudeTurnFailureRecord;
+}
+
+/** The session's failure fields, as `GET /session/:id` reports them. */
+export interface ClaudeTurnFailureRecord {
+  error: string;
+  failedTurn?: { id: string; occurredAt: string; resetsAt?: string };
+  /** When it failed, for a failure no prompt of this bridge owns (no `failedTurn`). */
+  failedAt?: string;
+  errorCode?: TurnFailureKind;
+  failureReason?: ProviderFailureReason;
+}
+
+/** The most of an error kept on disk; the backend reads no more of one. */
+export const MAX_STORED_TURN_ERROR_CHARS = 4_000;
+
+function isStoredTime(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 64 && Number.isFinite(Date.parse(value));
+}
+
+function parseTurnFailure(value: unknown): ClaudeTurnFailureRecord | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (typeof record.error !== "string" || record.error.length === 0) return undefined;
+  const turn = record.failedTurn as Record<string, unknown> | null | undefined;
+  const errorCode = turnFailureKind(record.errorCode);
+  const failureReason = providerFailureReason(record.failureReason);
+  // Same key order as the writer (`session-manager-turn-interruption.ts`),
+  // which compares records in serialized form.
+  return {
+    error: record.error.slice(0, MAX_STORED_TURN_ERROR_CHARS),
+    ...(typeof turn?.id === "string" &&
+    turn.id.length > 0 &&
+    turn.id.length <= 512 &&
+    isStoredTime(turn.occurredAt)
+      ? {
+          failedTurn: {
+            id: turn.id,
+            occurredAt: turn.occurredAt,
+            ...(isStoredTime(turn.resetsAt) ? { resetsAt: turn.resetsAt } : {}),
+          },
+        }
+      : isStoredTime(record.failedAt)
+        ? { failedAt: record.failedAt }
+        : {}),
+    ...(errorCode ? { errorCode } : {}),
+    ...(failureReason ? { failureReason } : {}),
+  };
 }
 
 /** Which bridge process had a turn in flight, and since when. */
@@ -678,6 +737,8 @@ function parsePreferences(raw: string): SessionPreferences | undefined {
   }
   const turnInFlight = parseTurnInFlightMark(record.turnInFlight);
   if (turnInFlight) preferences.turnInFlight = turnInFlight;
+  const turnFailure = parseTurnFailure(record.turnFailure);
+  if (turnFailure) preferences.turnFailure = turnFailure;
   if (
     typeof record.writesLostAt === "string" &&
     record.writesLostAt.length <= 64 &&
@@ -839,10 +900,13 @@ async function writePreferencesFile(path: string, preferences: SessionPreference
  * A merge rather than a replace so a future second preference cannot be erased
  * by a caller that only knows about plan mode. Rejections propagate; callers
  * that treat durability as best-effort catch and log.
+ *
+ * A function is given what the file holds, read under the lock, for an update
+ * that depends on it.
  */
 export async function updateSessionPreferences(
   sdkSessionId: string,
-  update: SessionPreferences,
+  change: SessionPreferences | ((stored: Readonly<SessionPreferences>) => SessionPreferences),
 ): Promise<void> {
   const writeKey = normalizedSessionId(sdkSessionId);
   const path = preferencesPath(sdkSessionId);
@@ -860,6 +924,7 @@ export async function updateSessionPreferences(
             "Session preferences are unreadable; refusing to overwrite the durable prompt journal",
           );
         }
+        const update = typeof change === "function" ? change(existing) : change;
         const next = { ...existing, ...update };
         if (update.shellTaskDetails) {
           const details = new Map(

@@ -59,6 +59,40 @@ describe("session preferences", () => {
     setClaudeHomeForTesting(testHome);
   });
 
+  test("an update can depend on what the file holds, read under the lock", async () => {
+    await updateSessionPreferences(SESSION_ID, { planMode: true });
+    // Queued together: the function must see the write queued before it.
+    await Promise.all([
+      updateSessionPreferences(SESSION_ID, { dispatchedRequestIds: ["first"] }),
+      updateSessionPreferences(SESSION_ID, (stored) => ({
+        dispatchedRequestIds: [...(stored.dispatchedRequestIds ?? []), "second"],
+      })),
+    ]);
+    expect(await readSessionPreferences(SESSION_ID)).toEqual({
+      planMode: true,
+      dispatchedRequestIds: ["first", "second"],
+    });
+  });
+
+  test("keeps a turn failure's own time only when no prompt owns it", async () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const failedTurn = { id: "turn", occurredAt: at };
+    for (const [stored, expected] of [
+      [
+        { error: "x", failedAt: at },
+        { error: "x", failedAt: at },
+      ],
+      [{ error: "x", failedAt: "soon" }, { error: "x" }],
+      [
+        { error: "x", failedTurn, failedAt: at },
+        { error: "x", failedTurn },
+      ],
+    ] as const) {
+      await updateSessionPreferences(SESSION_ID, { turnFailure: stored });
+      expect((await readSessionPreferences(SESSION_ID))?.turnFailure).toEqual(expected);
+    }
+  });
+
   test("accepts only canonical UUID-shaped ids and normalizes filename case", async () => {
     await updateSessionPreferences(SESSION_ID.toUpperCase(), {
       planMode: true,

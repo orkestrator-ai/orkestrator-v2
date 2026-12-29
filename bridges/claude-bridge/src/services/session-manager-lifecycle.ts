@@ -430,8 +430,27 @@ export async function claimPromptDispatch(
   // Reserve the turn synchronously before the journal write yields. Without
   // this, another request can start while persistence is in flight, leaving a
   // request id accepted on disk for a turn that sendPrompt later refuses.
-  const previousStatus = session.status;
-  const previousTurnStartedAt = session.turnStartedAt;
+  const before = {
+    status: session.status,
+    turnStartedAt: session.turnStartedAt,
+    error: session.error,
+    errorCode: session.errorCode,
+    failedTurn: session.failedTurn,
+    failureReason: session.failureReason,
+    interruption: session.interruption,
+    interruptedRequestId: session.interruptedRequestId,
+  };
+  // Once only: the journal rollback below waits, and a prompt admitted during
+  // that wait owns these fields.
+  let handedBack = false;
+  const handForegroundBack = () => {
+    if (handedBack || session.deleting) return;
+    handedBack = true;
+    // The failure fields too: a refused prompt is the caller's to report, and
+    // the session's last turn still ended the way it did.
+    Object.assign(session, before);
+    eventEmitter.announceState(sessionId);
+  };
   session.status = "running";
   session.turnStartedAt ??= new Date().toISOString();
   claimedPromptDispatches.set(sessionId, requestId);
@@ -480,11 +499,7 @@ export async function claimPromptDispatch(
       await dispatch.started;
     } catch (error) {
       claimedPromptDispatches.delete(sessionId);
-      if (!session.deleting) {
-        session.status = previousStatus;
-        session.turnStartedAt = previousTurnStartedAt;
-        eventEmitter.announceState(sessionId);
-      }
+      handForegroundBack();
       retainedRequestIds.delete(requestId);
       try {
         await updateSessionPreferences(
@@ -505,11 +520,7 @@ export async function claimPromptDispatch(
     await outcome;
   } catch (error) {
     claimedPromptDispatches.delete(sessionId);
-    if (!session.deleting) {
-      session.status = previousStatus;
-      session.turnStartedAt = previousTurnStartedAt;
-      eventEmitter.announceState(sessionId);
-    }
+    handForegroundBack();
     retainedRequestIds.delete(requestId);
     throw error;
   } finally {

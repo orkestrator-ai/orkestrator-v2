@@ -104,6 +104,7 @@ import {
   type NativeAgentReadiness,
 } from "@orkestrator/protocol/native-agent";
 import { claudeReadiness } from "../services/claude-sign-in.js";
+import { turnOutcomeRecorded } from "../services/session-manager-turn-interruption.js";
 import {
   executionPolicyWidenings,
   policyWideningRefusal,
@@ -361,6 +362,7 @@ session.get("/list", async (c) => {
     log.warn("sessions.reconcile-failed", { error: formatLogError(error) });
   }
   const sessions = listSessions();
+  await Promise.all(sessions.map((s) => turnOutcomeRecorded(s)));
 
   const response: SessionListResponse = {
     sessions: sessions.map((s) => ({
@@ -412,6 +414,7 @@ async function resolveSession(
 session.get("/:id/liveness", async (c) => {
   const resolved = await resolveSession(c.req.param("id"), "Failed to load session");
   if (!resolved.ok) return c.json(resolved.body, resolved.status === 404 ? 500 : resolved.status);
+  await turnOutcomeRecorded(resolved.session);
   return c.json({ status: resolved.session ? resolved.session.status : "missing" });
 });
 
@@ -442,6 +445,9 @@ session.get("/:id", async (c) => {
     }
   }
 
+  // Last, right before the body is built: a caller told that the turn ended may
+  // replace this process at once, and the next one reads only the disk.
+  await turnOutcomeRecorded(sessionData);
   const body = {
     id: sessionData.id,
     title: sessionData.title,

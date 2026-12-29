@@ -32,11 +32,13 @@ import {
   sweepStrayWorkspaceDirectories,
 } from "./cleanup-reconciler.js";
 import { pendingCleanupFolders } from "./cleanup.js";
-import { listUnfinishedDeletions } from "./unfinished-deletions.js";
+import { listUnfinishedDeletions, unfinishedDeletionReason } from "./unfinished-deletions.js";
 import { EnvironmentLifecycleTaskTracker } from "./lifecycle-tasks.js";
 import { environmentStateDirectory } from "./state-paths.js";
+import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 import { measureOccupiedSpace } from "../disk-usage.js";
 import type { Environment } from "../models.js";
+import * as pathSafety from "../path-safety.js";
 import { runCommand } from "../shell.js";
 import { StorageService, type CoordinatorsStorage } from "../storage/service.js";
 import { DesignService } from "../design/index.js";
@@ -512,6 +514,69 @@ describe("environment cleanup reconciler", () => {
         context,
       ),
     ).toEqual([state]);
+  });
+
+  test("a folder something is mounted in is never measured, and its size is unknown", async () => {
+    const { context, dataDir, worktreeDir } = await reconcileContext();
+    const worktreePath = path.join(worktreeDir, "project-gone");
+    await fs.mkdir(worktreePath);
+    const mounted = entry({
+      worktreePath,
+      pending: ["worktree"],
+      attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS - 1,
+      attemptedVersions: ["1.0.0"],
+      lastAttemptAt: new Date(0).toISOString(),
+    });
+    expect(await pendingCleanupFolders(mounted, context)).toEqual([worktreePath]);
+    await environmentCleanupLedger(dataDir).record(mounted);
+    // No test can mount a filesystem, so these answer as they do for one.
+    const removal = spyOn(pathSafety, "removeConfinedDirectory").mockRejectedValue(
+      Object.assign(new Error("Confined directory cleanup failed (EBUSY)"), { code: "EBUSY" }),
+    );
+    const mount = spyOn(pathSafety, "holdsMount").mockImplementation(
+      async (folder) => folder === worktreePath,
+    );
+    const measured: string[][] = [];
+    try {
+      await reconcileEnvironmentCleanup(context, {
+        backendVersion: "1.0.0",
+        measure: async (paths) => {
+          measured.push(paths);
+          return { bytes: 1, partial: false };
+        },
+      });
+    } finally {
+      removal.mockRestore();
+      mount.mockRestore();
+    }
+    expect(measured).toEqual([]);
+    expect(await listUnfinishedDeletions(context, "1.0.0")).toMatchObject([
+      { reason: "Still in use", bytesLeft: null },
+    ]);
+  });
+
+  test.each([
+    ["ENOTEMPTY", "The folder was not empty"],
+    ["PATH_REPLACED", "The folder was replaced"],
+    ["ENOTDIR", "The folder was replaced"],
+    ["ELOOP", "The folder was replaced"],
+    ["ENAMETOOLONG", "The path is too long"],
+    ["ERANGE", "The path is too long"],
+    ["EINVAL", "The system rejected the request"],
+    ["EMFILE", "Too many files are open"],
+    ["ENFILE", "Too many files are open"],
+    ["ENOMEM", "Out of memory"],
+  ])("tells a removal that failed with %s in plain words", (code, text) => {
+    const failure = Object.assign(new Error(`Confined directory cleanup failed (${code})`), {
+      code,
+    });
+    const { reason } = classifyCommandFailure(failure);
+    expect(
+      unfinishedDeletionReason({
+        pending: ["worktree"],
+        failures: { worktree: { summary: code, reason } },
+      }),
+    ).toBe(text);
   });
 
   test("tells every cause once, and not what only waits for another step", async () => {

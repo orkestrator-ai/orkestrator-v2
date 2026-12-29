@@ -504,21 +504,28 @@ Agents leave folders their owner may not open, search or change (modes such as
 first one. `removeConfinedDirectory` (`path-safety.ts`) handles them:
 
 1. It removes the tree as usual. An ordinary tree is never walked for
-   permissions, so it costs what it did.
-2. Only on `EACCES` or `EPERM`, and on macOS also on `ENOTEMPTY`, it goes through
-   the tree from the top down, gives the owner read, write and search permission
-   on each folder that lacks one of them, and removes once more. Top down,
-   because a folder must be opened before what is inside it can be seen.
+   permissions.
+2. Only on `EACCES` or `EPERM` (and `ENAMETOOLONG`, below) it goes through the
+   tree from the top down, gives the owner read, write and search permission on
+   each folder that lacks one of them, and removes once more. Top down, because a
+   folder must be opened before what is inside it can be seen.
 
-`ENOTEMPTY` counts on macOS because Bun's recursive removal often answers it
-there for an entry it was denied. For the same reason the second removal on
-macOS is not that call but the helper's own walk, which removes one entry at a
-time and stops at the first one the system refuses, with the system's own
-error. So a mode, an access list or an immutable flag that still blocks the
-removal is reported as `EACCES` or `EPERM`, and `ENOTEMPTY` ("Files are still
-being added") only when a folder the walk had just emptied was no longer empty.
-Access lists and flags are never cleared. On Linux the recursive removal names
-the cause itself: its `ENOTEMPTY` is passed on without another attempt.
+The first removal on Linux is Bun's recursive one, which names its cause.
+Everything else, the second removal on Linux and both on macOS, is the helper's
+own walk, which removes one entry at a time and stops at the first one the system
+refuses, with the system's own error. On macOS the recursive removal often
+answers `ENOTEMPTY` for an entry it was denied, and would empty a mounted
+filesystem. So a mode, an access list or an immutable flag that still blocks the
+removal is reported as `EACCES` or `EPERM`, and `ENOTEMPTY` ("The folder was not
+empty") only when a folder that had been emptied was no longer empty. Access lists
+and flags are never cleared.
+
+A path longer than the system accepts does not stop the walk. It holds each folder
+as its working directory and uses the system's own `chdir`: `process.chdir` fails
+with `ERANGE` past the limit, since Bun reads the path back, and is only the
+fallback. A tree is still refused, as "The path is too long", when that fallback
+is all there is, or when it is nested so deep that `../` for every level passes
+the limit itself (about 1,365 levels on Linux, 341 on macOS).
 
 Only real directories inside the confined root change. The mode is changed on
 the directory that was checked, not on whatever has its name by then, so a
@@ -536,17 +543,31 @@ Links are removed, never followed, and a file's mode is never changed: it is not
 needed to delete the file, and a hard link would carry the change outside. The
 target's device, inode and creation time are compared with those from before the
 first removal, once before anything in it is changed and again before the second
-removal. The macOS removal checks each folder by identity on the way in and out,
-as the permission walk does. A folder above the target is not changed either.
+removal. A folder above the target is not changed either.
+
+The walk checks what it is about to act on, and stops with `PATH_REPLACED`:
+
+- Each folder is compared with the one that was listed, by device, inode and
+  creation time, before it is entered, once inside, and again before it is
+  removed.
+- Before each listing and each change, the folder it is in must still lead up to
+  the target, and the target to the folder that holds it. One moved elsewhere
+  meanwhile keeps its contents.
+- The removal after a restore enters only folders the restore saw. A folder a
+  running process creates in between therefore also stops it, until the next
+  attempt. New files do not.
+
+No system call removes a name on condition of what it is, so a swap between a
+check and the very next call is not ruled out. Removing a folder then still takes
+only an empty one.
 
 What is mounted inside the tree is not the tree's to delete, and a recursive
 removal would empty it before failing on the mount point. On Linux the helper
-looks for mounts at or below the target before each removal, bind mounts of the
-same device included, and refuses with `EBUSY` before it removes anything. The
-permission walk refuses a folder on another device the same way on every
-platform, and so does the macOS removal after it, so nothing a blocked folder
-was hiding is lost. On macOS the first removal, before any permission changes,
-has no such check.
+looks for mounts at or below the target before each pass (the first removal, the
+restore and the second removal), bind mounts of the same device included, and
+refuses with `EBUSY`. The walk refuses a folder on another device on every
+platform, and on Linux also one on another mount, before it changes or removes
+anything there.
 
 What still fails is reported, not forced: a folder that belongs to another user,
 or an immutable one, answers `EPERM`. The helper runs in its own process and
@@ -554,7 +575,9 @@ says why through its exit status alone, as an errno code from a fixed list, so
 no path or content can leave it. `command-failure-reason.ts` turns the code into
 a reason:
 `permission-denied`, `path-in-use`, `read-only-filesystem`,
-`directory-not-empty`, `path-replaced`, `io-error` or `disk-full`.
+`directory-not-empty`, `path-replaced`, `not-a-directory`, `path-too-long`,
+`operation-invalid`, `too-many-open-files`, `out-of-memory`, `io-error` or
+`disk-full`.
 
 Every caller of `removeConfinedDirectory` gets this, not only the ledger's
 steps: moving an environment, the orphaned state and stray workspace sweeps, Git
@@ -617,8 +640,8 @@ environment creation or shutdown draining.
 
 When the last attempt fails, the reconciler measures what is left with `du` and
 announces an `unfinished-deletion` change. It measures only folders the cleanup
-steps may remove: if one lies outside its root or is reached through a link, the
-size is unknown. `list_unfinished_deletions`
+steps may remove: if one lies outside its root, is reached through a link or has
+something mounted in it, the size is unknown. `list_unfinished_deletions`
 (`environments/unfinished-deletions.ts`) then answers each exhausted entry with
 the environment's and project's names, a reason in fixed words, the space left
 when known, and the time of the last attempt. The reason names each cause once

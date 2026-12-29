@@ -1259,7 +1259,12 @@ command-failure site checks that `reason` comes from the classifier.
 | `read-only-filesystem` | The filesystem is mounted read-only. | `read-only file system`; code `EROFS` |
 | `path-in-use` | A process or mount still uses the path. | Code `EBUSY` or `ETXTBSY` |
 | `path-replaced` | Another folder took the checked one's place. | Code `PATH_REPLACED`, from the confined-removal helper |
-| `directory-not-empty` | Something was added during a removal. | Code `ENOTEMPTY` |
+| `directory-not-empty` | A directory to remove still held something. | Code `ENOTEMPTY` |
+| `not-a-directory` | A file or link is where a directory was expected. | Code `ENOTDIR` or `ELOOP` |
+| `path-too-long` | The path is longer than the OS accepts. | Code `ENAMETOOLONG` or `ERANGE` |
+| `operation-invalid` | The OS rejected the operation as invalid. | Code `EINVAL` |
+| `too-many-open-files` | No file handle was left. | Code `EMFILE` or `ENFILE` |
+| `out-of-memory` | No memory was left. | Code `ENOMEM` |
 | `io-error` | The disk reported an error. | Code `EIO` |
 | `path-not-found` | A needed path does not exist. | `no such file or directory`; code `ENOENT` |
 | `port-in-use` | The port is taken. | `port is already allocated`, `address already in use` |

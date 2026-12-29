@@ -22,7 +22,12 @@ export const COMMAND_FAILURE_REASONS = {
   "path-in-use": "Another process, or a mount, still uses the file or directory.",
   "path-replaced":
     "Another folder took the place of the one that was checked, so it was left alone.",
-  "directory-not-empty": "Something was added to the directory while it was being removed.",
+  "directory-not-empty": "The directory still held something when it was to be removed.",
+  "not-a-directory": "A file or link is where a directory was expected.",
+  "path-too-long": "The path is longer than the operating system accepts.",
+  "operation-invalid": "The operating system rejected the operation as invalid.",
+  "too-many-open-files": "The process or the system had no file handle left.",
+  "out-of-memory": "The system had no memory left for the operation.",
   "io-error": "The disk or filesystem reported a read or write error.",
   "path-not-found": "A file or directory the command needed does not exist.",
   "port-in-use": "The port the command wanted to bind is already taken.",

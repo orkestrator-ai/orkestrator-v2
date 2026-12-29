@@ -23,7 +23,7 @@ import { removeEnvironmentEgressGateways } from "../egress-gateway.js";
 import type { Environment, Project } from "../models.js";
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { stopGitFsmonitorDaemon } from "../git/index.js";
-import { removeConfinedDirectory } from "../path-safety.js";
+import { holdsMount, removeConfinedDirectory } from "../path-safety.js";
 import { CommandFailedError, pathExists, runCommand } from "../shell.js";
 import { parseContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
 import { DOCKER_LABEL_ENVIRONMENT_ID, DOCKER_LABEL_OWNER } from "../constants.js";
@@ -200,8 +200,8 @@ function worktreeRootOf(
 /**
  * The folders an entry still has to remove, for measuring them. Null when one
  * is not where its step may remove it (outside its root, or reached through a
- * link) or that cannot be told: what is there is not known to be the
- * environment's, so it must not be read or counted.
+ * link), when something is mounted in it, or when that cannot be told: what is
+ * there is not known to be the environment's, so it must not be read or counted.
  */
 export async function pendingCleanupFolders(
   entry: EnvironmentCleanupEntry,
@@ -224,6 +224,7 @@ export async function pendingCleanupFolders(
       const folder = path.join(await realpath(path.dirname(target)), path.basename(target));
       // The same place below the root by both readings, so no link leads there.
       if (confinedRelativePath(canonicalRoot, folder) !== relative) return null;
+      if (await holdsMount(folder)) return null;
       folders.push(folder);
     } catch (error) {
       // Already gone, so it holds nothing.

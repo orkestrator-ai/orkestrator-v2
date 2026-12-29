@@ -1,7 +1,7 @@
 # Capped file-tree browser journey runs at its 120 s test budget
 
 - **ID:** 2930
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-02
 - **Test:** `capped file tree loads subtrees, retries failures and refreshes across inactive views and reload`
 - **File:** `e2e/agent-testing/browser-gateway.spec.ts:751`
@@ -178,3 +178,70 @@ The case was not rerun alone.
   a failure (for example by answering `get_files_panel_snapshot` with the folder
   in `failedDirectories`), then let both succeed before pressing Enter. Reproduce
   it first by delaying the focus by more than 5 s. Not tried here.
+
+## Sixth recurrence on 2026-12-29
+
+Linux (beelink), base `377ca41c7`, commit `c99f117b8`, the branch of the fifth.
+The check before the merge ran `mise run test:agent:browser:isolated` (three
+shards, one worker each). `Could not load folder.` was not visible within 30 s
+at `e2e/agent-testing/browser-gateway.spec.ts:969`. In the failure snapshot
+`.turbo` already listed `hidden.o`. The recurrence check says open. An earlier
+run of the suite that evening in the same worktree failed at the same line. The
+case was not rerun alone on that commit.
+
+## Resolution (2026-12-29)
+
+- **Root cause:** the test failed only one of the panel's two ways to read a
+  folder. Since `9689a1d0b` (#2781, 2026-12-12) the 5 s poll is one
+  `get_files_panel_snapshot` request that also re-reads failed folders
+  (`filesPanelPollDirectories` in `apps/web/src/lib/files-panel-poll.ts`). The
+  test intercepted `get_local_file_subtree` alone, so the first poll after the
+  simulated failure loaded `build/.turbo` and removed the error and its Retry
+  button for good. The app is right to recover; the simulation was incomplete.
+- **One cause, two symptoms.** The error stays on the page only until the next
+  poll, at most about 5 s. In a probe it was in the page for 5.5 s, and
+  Playwright first saw it 3.7 s after it appeared. A page or host slower than
+  that sees no error at all (`Could not load folder.` missing); one slightly
+  faster sees the error and then finds no Retry button (`retry.focus()` until
+  the budget ends).
+- **Fix:** in `e2e/agent-testing/browser-gateway.spec.ts` the poll's answer now
+  reports the folder in `failedDirectories`, as the backend does for a folder it
+  cannot read, until the read that Retry starts reaches the gateway. The poll
+  therefore cannot load the folder in Retry's place, and `hidden.o` can appear
+  only because Retry worked. No assertion, skip or app code changed.
+- **A second cause, the whole budget (2026-12-29).** With that fix, the isolated
+  suite at `e76c500dc` still failed this case, at the 240 s test budget with no
+  action or assertion named. Its screenshot shows the last phase: the phone
+  layout after the final reload, with `fresh.o` and `inactive.o` listed, so the
+  error and Retry steps had passed. Other work on the host held the load average
+  between 54 and 131 around that time, and the same part of the suite then ran
+  out of its own 25 minutes. Timing each step at a load of 60 to 137 gave passing runs of 231.3 s, and 213.2 s with tracing
+  off. The time goes to the page rendering the 5,100 rows again after each step
+  (for example 24 to 32 s to show the reopened `build`, 14 to 16 s for the
+  viewport change), not to one stalled step. Fewer rows would no longer exceed
+  the cap under test. So the budget is now 360 s, as a hang watchdog above the
+  measured time; each wait keeps its own 30 s limit.
+- **Reproduced:** yes, both symptoms on the unfixed test, one run each. With 7 s
+  added before `retry.focus()`, the poll's answer removed the button and the
+  focus timed out. With 7 s added before the error check, `Could not load
+  folder.` was missing for the whole 30 s and the snapshot showed `.turbo` with
+  `hidden.o`. With the fix and 12 s added before `retry.focus()`, more
+  than two poll intervals, the case passed (150.8 s).
+- **Stress:** at `e76c500dc`, on a `--headless --fixture --no-agent-credentials
+  --no-host-seed --agent-platforms codex` profile, with other work on the host,
+  `mise run test:logged -- --name files5 -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts -g "capped file tree" --repeat-each=5 --workers=1`
+  passed 5 of 5 in 149 to 175 s each (load average 9 at the start, 12 at the
+  end). The whole owning file passed on a second profile (15 passed, 10 skipped;
+  this case took 185.7 s; load average 37 at the end).
+- **Isolated suite:** at `a0c83fd28`, which adds the 360 s budget,
+  `mise run test:logged -- --name isolated2 -- mise run test:agent:browser:isolated`
+  passed (99 passed, 159 skipped, three shards, one worker each; load average 25
+  to 76). This case took 205.5 s.
+- **Not explained by this cause:** the failures on bases before `9689a1d0b`, when the
+  poll used separate reads that the test did intercept: `hidden.o` or `fresh.o`
+  missing after 30 s (2026-11-06, 2026-11-13, 2026-12-03), the Docker-check
+  overlay (2026-11-13) and the detached Retry button of 2026-12-03. Nor
+  does it explain the one run of 2026-12-16 that missed the truncated-folder
+  message after expanding `build`, a step before the simulated failure. At a load
+  above 100 one 30 s wait came within a second of its limit, so a slower host can
+  still fail this case at a single step.

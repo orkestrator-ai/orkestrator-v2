@@ -229,3 +229,44 @@ title-filtered runs above.
 - **Result:** 12 passed and 2 failed out of 14 executions (7.6 min). Every test ran twice in file order. Both runs of the gateway, guided brief, shortcut, rename, quota recovery and unsent-draft tests passed, including the draft test that runs after quota recovery in the same profile.
 - **Unrelated failure:** both runs of `an image brief drains after enqueue acknowledgement and fallback failure while inactive` failed at its first poll (`tabDispatches` expected 1, received 0). The test also failed 1 of 1 run alone, so this is not a flake. Since #2828 the backend enqueues the brief, and the renderer request this test intercepts is never sent. The failure's invoke-order attachment shows `design_launch` and no `enqueue_prompt_queue_message` or `dispatch_native_agent_intent`. It was tracked as to-do 8387 (retired; `git show 3f2764db5a:docs/todo/design-canvas/8387-inactive-image-brief-test-predates-backend-launch.md`), whose fix rewrote the test against `design_launch`, and it is the baseline image-brief failure recorded under Resolution above.
 - **Tracing:** a probe that turned traces back on for the lighter journeys found that none of them fits under the sanitizer limit. The image brief alone (two page loads) produced a trace over 64 MiB in three runs, including one with `snapshots`, `screenshots` and `sources` all off. Each of those runs also added a teardown `ArtifactBoundError`. Playwright refuses `trace` inside a `describe` block (it forces a new worker), so the spec keeps `trace: "off"` for the whole file. When a test fails, the spec attaches a content-free `invoke-order` log (command names and timings) instead.
+
+## Recurrence and resolution (2026-12-29): brief matched twice after the reload
+
+Reopened and resolved in one change. The recurrence check on base `377ca41c7`
+answered "resolved, and the base contains its fix": a real recurrence of the
+case, though with a new cause.
+
+- **Failure:** Linux (beelink), commit `c99f117b8`, a branch that changes no
+  design, transcript or renderer code. The check before a merge ran
+  `mise run test:agent:browser:isolated` (three shards, one worker each).
+  `a guided design keeps the brief in its transcript across reload` failed after
+  19 s at `e2e/agent-testing/design-canvas.spec.ts:389`, the brief's check after
+  the reload: `strict mode violation … resolved to 2 elements`, a
+  `<p class="sr-only">` and a `<p>`, both inside the transcript. Neither is the
+  panel title of [10213](10213-design-brief-matches-agent-panel-title.md), and
+  the test was nowhere near the 120 s budget of the 2026-12-16 resolution.
+- **Root cause:** since `d2afc5120` (#2905, 2026-12-19) a transcript shows its
+  saved rows while the session reconnects. Those rows are locked (`inert`), and
+  `TranscriptRow` in `apps/web/src/components/chat/VirtualizedMessageList.tsx`
+  puts a screen-reader copy of the text beside each one. The brief is therefore
+  in the transcript twice until the live rows arrive, and a strict locator fails
+  at once instead of waiting. The app behaves as designed; the test's lookup
+  was ambiguous.
+- **Fix:** `liveMessageText` in the spec finds the text only in a message that is
+  not locked, so the check waits for the reconnected conversation. A saved row
+  alone does not satisfy it. The image brief test's lookup had the same flaw and
+  uses the same helper. No assertion, timeout, skip or app code changed.
+- **Reproduced:** yes. Holding `adopt_native_agent_session` back for 5 s after the
+  reload gave the recorded violation on the first run. With the fix and the
+  same delay, the helper matched nothing while the saved rows showed, then the
+  test passed.
+- **Stress:** at `e76c500dc`, on a `--headless --fixture --no-agent-credentials
+  --no-host-seed --agent-platforms codex` profile, with other work on the host,
+  `mise run test:logged -- --name design5 -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts design-canvas.spec.ts -g "a guided design keeps" --repeat-each=5 --workers=1`
+  passed 5 of 5 in 13 to 22 s each (load average 9 at the start, 22 at the end),
+  and the whole owning file passed 7 of 7 (load average 23 at the end).
+- **Isolated suite:** at `a0c83fd28`, which changes only the other spec's budget,
+  `mise run test:logged -- --name isolated2 -- mise run test:agent:browser:isolated`
+  passed (99 passed, 159 skipped, three shards, one worker each; load average 25
+  to 76). This case took 11.4 s. An earlier run at `e76c500dc` reached its
+  25-minute limit at a load above 100 before it started this case.

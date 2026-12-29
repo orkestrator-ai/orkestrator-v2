@@ -380,7 +380,9 @@ Every case then opens the tab and reads what it shows below the case's prompt
 (`wrongTabOutcome`). A failed turn must show an error; `bridge-kill` and
 `restart` must show "Turn failed" with a reason in its details, and must not say
 that the user stopped the turn. `stop` must say that the user stopped it and
-show no error.
+show no error. One known gap is let through: a lost Codex turn also shows
+"Interrupted by user" above its error
+([8403](../todo/agent-engines/8403-codex-lost-turn-says-user-stopped.md)).
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \

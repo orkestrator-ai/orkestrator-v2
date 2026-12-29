@@ -802,7 +802,7 @@ test.describe("failed native turns ring the right bell", () => {
               .poll(
                 async () => {
                   record.tab = rowsAfterPrompt(await tabRows(page), prompt);
-                  return wrongTabOutcome(kind, record.tab);
+                  return wrongTabOutcome(kind, record.tab, platform);
                 },
                 { timeout: 30_000, intervals: [500] },
               )

@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -29,6 +30,8 @@ export class TransferNode {
   readonly root: string;
   readonly checkout: string;
   readonly dataDir: string;
+  /** What the container environments of this node hold. */
+  readonly workspace: string;
   readonly files: NodeFiles;
   readonly transfers: NodeTransfers;
   /** Commands this node was asked to run. */
@@ -39,6 +42,7 @@ export class TransferNode {
   readonly environments = new Map<string, Record<string, unknown>>();
   older = false;
   online = true;
+  private readonly helpers = new Set<ChildProcess>();
   private server: Server | null = null;
   private origin = "";
   readonly link: Record<string, unknown>;
@@ -50,8 +54,10 @@ export class TransferNode {
     /** A real store with its own folders; without one, project `p1` in a temporary folder. */
     own?: StorageService,
   ) {
-    this.root = mkdtempSync(path.join(os.tmpdir(), "ork-node-transfers-"));
+    this.root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "ork-node-transfers-")));
     this.checkout = path.join(this.root, "checkout");
+    this.workspace = path.join(this.root, "workspace");
+    mkdirSync(this.workspace);
     this.dataDir = own?.getDataDir() ?? path.join(this.root, "data");
     const storage = own ?? {
       getDataDir: () => this.dataDir,
@@ -67,6 +73,17 @@ export class TransferNode {
     };
     this.files = new NodeFiles(storage as never, {
       receivingScopes: () => this.transfers.receivingScopes(),
+      // The helper runs beside the test, with a folder for the workspace.
+      startContainerHelper: (_containerId, [command, ...args]) => {
+        const helper = spawn(
+          command!,
+          args.map((arg) => (arg === "/workspace" ? this.workspace : arg)),
+          { stdio: ["pipe", "pipe", "pipe"] },
+        );
+        this.helpers.add(helper);
+        helper.once("close", () => this.helpers.delete(helper));
+        return helper;
+      },
     });
     this.transfers = new NodeTransfers({
       storage: storage as never,
@@ -130,6 +147,17 @@ export class TransferNode {
 
   path(name: string): string {
     return path.join(this.checkout, name);
+  }
+
+  /** What runs in this node's containers ends, as when they stop. */
+  async stopContainers(): Promise<void> {
+    await Promise.all(
+      Array.from(this.helpers, (helper) => {
+        const closed = new Promise((resolve) => helper.once("close", resolve));
+        helper.kill("SIGKILL");
+        return closed;
+      }),
+    );
   }
 
   async stop(): Promise<void> {

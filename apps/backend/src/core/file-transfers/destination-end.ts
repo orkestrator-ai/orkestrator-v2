@@ -11,7 +11,7 @@ import {
   type PendingFile,
   type TransferDestination,
 } from "./ends.js";
-import { fatal, transient, TransferError } from "./errors.js";
+import { asTransferError, fatal, transient, type TransferError } from "./errors.js";
 import type { DestinationFiles, Digest, SmallFile, SourceFile, WriteRules } from "./files.js";
 import { hashBlock } from "./hashing.js";
 import {
@@ -315,6 +315,8 @@ export class DestinationEnd implements TransferDestination {
     open.writing.add(writing);
     try {
       await writing;
+    } catch (error) {
+      throw this.lost(open, error);
     } finally {
       open.writing.delete(writing);
     }
@@ -328,6 +330,15 @@ export class DestinationEnd implements TransferDestination {
       const synced = this.sync(open);
       if (open.unsynced.length >= MAX_UNSYNCED) await synced;
     } else open.timer ??= setTimeout(() => void this.sync(open), SYNC_MS);
+  }
+
+  /**
+   * Files that are not open any more, because their container stopped, are
+   * opened again by the next `begin`. What was not recorded is sent again.
+   */
+  private lost(open: OpenFile, error: unknown): unknown {
+    if (asTransferError(error).code === "not-open") open.failure ??= error;
+    return error;
   }
 
   /** Syncs and records what is written so far. A failure surfaces at the next step. */
@@ -372,7 +383,9 @@ export class DestinationEnd implements TransferDestination {
     if (SETTLED.has(row.status)) return { state: "settled" };
     const open = this.opened(file, version);
     if (open.next < blockCount(open.size, BLOCK_BYTES)) return { state: "incomplete" };
-    const actual = await within(open.digest.sha256, LONG_ANSWER_MS);
+    const actual = await within(open.digest.sha256, LONG_ANSWER_MS).catch((error: unknown) => {
+      throw this.lost(open, error);
+    });
     if (actual === undefined) return { state: "hashing", at: open.digest.at };
     await this.settleWrites(open);
     if (open.failure) throw open.failure;

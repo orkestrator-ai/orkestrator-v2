@@ -11,20 +11,21 @@ import path from "node:path";
 
 import { validateRelativeFilePath } from "../path-safety.js";
 import { PinnedFolder, sameVersion, versionOf, type FileStamp } from "./directory-fds.js";
-import { changed, fatal, TransferError } from "./errors.js";
-import type {
-  DestinationFiles,
-  Digest,
-  ListedFile,
-  OmittedReason,
-  SmallFile,
-  SmallFileResult,
-  SourceFile,
-  SourceFiles,
-  SpaceReading,
-  WriteRules,
+import { changed, fatal, type TransferError } from "./errors.js";
+import {
+  volumeOf,
+  type DestinationFiles,
+  type Digest,
+  type ListedFile,
+  type OmittedReason,
+  type SmallFile,
+  type SmallFileResult,
+  type SourceFile,
+  type SourceFiles,
+  type SpaceReading,
+  type WriteRules,
 } from "./files.js";
-import { followFile, hashBlock, type FileFollower } from "./hashing.js";
+import { followFile, type FileFollower } from "./hashing.js";
 import { PAGE_FILES, UPLOAD_PREFIX } from "./limits.js";
 
 /**
@@ -407,8 +408,8 @@ export class FolderDestination implements DestinationFiles {
 
   async space(): Promise<SpaceReading> {
     const root = await realRoot(this.scope, true);
-    const [space, stats] = await Promise.all([fs.statfs(root), fs.stat(root)]);
-    return { free: space.bavail * space.bsize, volume: String(stats.dev) };
+    const space = await fs.statfs(root);
+    return volumeOf(space.bavail * space.bsize, space.blocks * space.bsize);
   }
 
   async occupied(paths: readonly string[]): Promise<boolean[]> {
@@ -672,25 +673,5 @@ export class FolderDestination implements DestinationFiles {
 
   async close(): Promise<void> {
     for (const name of Array.from(this.files.keys())) await this.release(name);
-  }
-}
-
-/** Reads and hashes one small file whole; null when it is not one any more. */
-export async function readSmall(
-  files: SourceFiles,
-  relativePath: string,
-  maxBytes: number,
-): Promise<{ data: Uint8Array; sha256: string; executable: boolean } | null> {
-  try {
-    const info = await files.open(relativePath);
-    if (info.size > maxBytes) return null;
-    const data = await files.read(relativePath, info.version, 0, info.size);
-    return { data, sha256: await hashBlock(data), executable: info.executable };
-  } catch (error) {
-    // The single-file path then reports what is wrong with it.
-    if (error instanceof TransferError && error.kind !== "transient") return null;
-    throw error;
-  } finally {
-    await files.release(relativePath);
   }
 }

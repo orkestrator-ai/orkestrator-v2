@@ -53,6 +53,9 @@ export const MAX_NAMED_OMISSIONS = 100;
 
 export const UPLOAD_PREFIX = ".orkestrator-upload-";
 
+/** A container's helper that says nothing for this long, while asked, is given up. */
+export const HELPER_SILENCE_MS = 45_000;
+
 export function blockCount(size: number, blockBytes: number): number {
   return Math.ceil(size / blockBytes);
 }

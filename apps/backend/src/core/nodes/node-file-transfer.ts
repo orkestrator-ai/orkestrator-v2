@@ -576,6 +576,8 @@ export class NodeFileTransfer {
 function beyondOlder(error: { code: string; message: string }): string | null {
   if (error.code === "too-large" || /larger than 64 MiB|at most 64 MiB/.test(error.message))
     return "to transfer files of any size";
+  if (error.message.includes("containerized environment"))
+    return "to transfer files into containers";
   // It answers for a folder as for a file that is not there.
   return error.code === "not-found" || error.message.endsWith("is not a regular file.")
     ? "to transfer whole folders"

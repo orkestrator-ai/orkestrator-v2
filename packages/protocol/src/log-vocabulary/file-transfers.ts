@@ -5,6 +5,8 @@ export const FILE_TRANSFERS_LOG_AREAS = defineLogAreas({
     description:
       "File transfers between machines: routes, recovery and clean-up. Never paths, addresses, passes or content.",
     events: {
+      "container.garbled-answer":
+        "The helper in a container answered with something that is no frame; it is started again.",
       "hash-worker.failed":
         "The thread that hashes large files failed; the files it was hashing are read again.",
       "route.changed":

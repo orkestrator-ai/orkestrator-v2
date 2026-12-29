@@ -206,6 +206,75 @@ describe("a transfer nobody waits for", () => {
   });
 });
 
+describe.skipIf(process.platform !== "linux" || !Bun.which("node"))("containers", () => {
+  const box = (change: Record<string, unknown> = {}) => ({
+    id: "box",
+    name: "Box",
+    projectId: "p1",
+    environmentType: "containerized",
+    status: "running",
+    containerId: "container-1",
+    ...change,
+  });
+  const boxed = (nodeId: string) => ({ nodeId, scope: { environmentId: "box" } });
+
+  test("two containers on two leaves exchange files directly between their machines", async () => {
+    world = await TransferNodes.of(SELF, A, B);
+    for (const id of [A, B]) world.node(id).environments.set("box", box());
+    const data = randomBytes(5 * MIB);
+    await Bun.write(`${world.node(A).workspace}/results/data.bin`, data);
+    const receipt = await world.transfer.transfer({
+      ...input(A, B, ["results"]),
+      from: boxed(A),
+      to: boxed(B),
+    });
+    expect(receipt.error).toBeUndefined();
+    expect(receipt.route).toBe("Direct");
+    const arrived = await readFile(`${world.node(B).workspace}/results/data.bin`);
+    expect(arrived.equals(data)).toBe(true);
+  });
+
+  test("a stopped one is not started; the answer says to start it", async () => {
+    world = await TransferNodes.of(SELF, A);
+    await Bun.write(world.node(SELF).path("a.txt"), "a");
+    world.node(A).environments.set("box", box({ status: "stopped" }));
+    const receipt = await world.transfer.transfer({
+      ...input(SELF, A, ["a.txt"], { background: { waitMs: 5_000 } }),
+      to: boxed(A),
+    });
+    expect(receipt.error).toEqual({
+      code: "environment-stopped",
+      message: "Start the environment Box to transfer its files.",
+    });
+  });
+
+  test("one that stops part-way is waited for; a deleted one ends the transfer", async () => {
+    world = await TransferNodes.of(SELF, A);
+    const self = world.node(SELF);
+    await Bun.write(self.path("large.bin"), "");
+    await truncate(self.path("large.bin"), 200 * MIB);
+    self.transfers.setSpeedLimit(20 * MIB);
+    world.node(A).environments.set("box", box());
+    const { transferId } = await world.transfer.transfer({
+      ...input(SELF, A, ["large.bin"], { background: { waitMs: 1_500 } }),
+      to: boxed(A),
+    });
+    world.node(A).environments.set("box", box({ status: "stopped" }));
+    // The helper goes with the container.
+    await world.node(A).stopContainers();
+    const view = async () => (await self.transfers.list(transferId))[0]!;
+    while ((await view()).status !== "waiting") await Bun.sleep(50);
+    expect((await view()).message).toBe("Start the environment Box to transfer its files.");
+
+    world.node(A).environments.delete("box");
+    const ended = await self.transfers.wait(transferId);
+    expect(ended).toMatchObject({
+      status: "failed",
+      failure: { code: "environment-deleted", message: "The environment was deleted." },
+    });
+  });
+});
+
 describe("a node without the engine", () => {
   test("small files still arrive the older way, through the command node", async () => {
     world = await TransferNodes.of(SELF, A);

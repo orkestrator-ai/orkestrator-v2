@@ -394,7 +394,10 @@ export class TransferManager {
         }
         const failure = asTransferError(error);
         if (this.progressed(driven)) pause = FIRST_PAUSE_MS;
-        if (failure.kind === "fatal") {
+        // Nothing here starts an environment, so a transfer that has not begun
+        // says so instead of waiting for one.
+        const stopped = failure.code === "environment-stopped" && !record.sealed;
+        if (failure.kind === "fatal" || stopped) {
           await this.end(record, "failed", failure);
           return;
         }

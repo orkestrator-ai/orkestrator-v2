@@ -69,6 +69,14 @@ export interface SpaceReading {
   volume: string;
 }
 
+/**
+ * A disk is known by its size: a container and a folder on one disk, or two
+ * containers, then share what is free, although each sees a device of its own.
+ */
+export function volumeOf(free: number, total: number): SpaceReading {
+  return { free, volume: String(total) };
+}
+
 export interface SmallFile {
   path: string;
   temp: string;

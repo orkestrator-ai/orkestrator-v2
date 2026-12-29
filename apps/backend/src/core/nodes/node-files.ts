@@ -23,8 +23,13 @@ import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { recordSeedFile, SEED_MANIFEST } from "./node-seed.js";
 import type { StorageService } from "../storage/index.js";
 import {
+  ContainerDestination,
+  ContainerSource,
+  fatal,
   FolderDestination,
   FolderSource,
+  transient,
+  type ContainerWorkspace,
   type DestinationFiles,
   type FolderScope,
   type SourceFiles,
@@ -138,11 +143,15 @@ export class NodeFiles {
       beforeGuardedPublish?: () => Promise<void>;
       /** Scopes the transfer engine is writing into now. */
       receivingScopes?: () => unknown[];
+      /** Starts the transfer helper in a container; Docker unless a test says otherwise. */
+      startContainerHelper?: ContainerWorkspace["start"];
     } = {},
   ) {}
 
   /** The scope's files as the source of an engine transfer. */
   async transferSource(scope: NodeFileScope): Promise<SourceFiles> {
+    const container = await this.transferContainer(scope);
+    if (container) return new ContainerSource(container);
     const folder = this.transferScope(scope);
     await folder.root({ create: false });
     return new FolderSource(folder);
@@ -150,9 +159,41 @@ export class NodeFiles {
 
   /** The scope as the destination of an engine transfer. */
   async transferDestination(scope: NodeFileScope): Promise<DestinationFiles> {
+    const container = await this.transferContainer(scope);
+    if (container) return new ContainerDestination(container);
     const folder = this.transferScope(scope);
     await folder.root({ create: true });
     return new FolderDestination(folder);
+  }
+
+  /**
+   * The container of a containerized environment. It is looked up again after
+   * every interruption, because a restart or rebuild may have replaced it.
+   */
+  private async transferContainer(scope: NodeFileScope): Promise<ContainerWorkspace | null> {
+    if (!("environmentId" in scope)) return null;
+    const { environmentId } = scope;
+    const first = await this.storage.getEnvironment(environmentId);
+    if (!first) throw fatal("environment-deleted", "The environment was deleted.");
+    if (first.environmentType !== "containerized") return null;
+    const container = async () => {
+      const environment = await this.storage.getEnvironment(environmentId);
+      if (!environment) throw fatal("environment-deleted", "The environment was deleted.");
+      if (environment.status !== "running" || !environment.containerId)
+        throw transient(
+          "environment-stopped",
+          `Start the environment ${environment.name} to transfer its files.`,
+        );
+      // Its repository is cloned into the empty workspace first.
+      if (environment.setupPhase === "running")
+        throw transient(
+          "environment-setup",
+          `Waiting for the setup of the environment ${environment.name} to finish.`,
+        );
+      return environment.containerId;
+    };
+    await container();
+    return { container, start: this.options.startContainerHelper };
   }
 
   private transferScope(scope: NodeFileScope): FolderScope {
@@ -264,7 +305,9 @@ export class NodeFiles {
     const environment = await this.storage.getEnvironment(scope.environmentId);
     if (!environment) throw new Error("That environment does not exist on this node.");
     if (environment.environmentType === "containerized") {
-      throw new Error("File transfer into containerized environments is not supported yet.");
+      throw new Error(
+        "Files reach a containerized environment only from a machine with the current file transfer.",
+      );
     }
     if (!environment.worktreePath)
       throw new Error("That environment has no workspace yet; start it first.");

@@ -2061,6 +2061,7 @@ export class CodexRuntimeLifecycle {
             context.threadId,
             turn.turnId,
           );
+          await this.finalizations.get(turn);
           if (reviewOutcome.result === "terminal") {
             this.completeRecoveredTurn(turn, reviewOutcome.status);
             await this.runFinalization(context, turn);
@@ -2093,6 +2094,7 @@ export class CodexRuntimeLifecycle {
           context.threadId,
           turn.providerRequestId ?? turn.requestId,
         );
+        await this.finalizations.get(turn);
         // An ambiguous coordinator follow-up held since its dispatch is proven
         // either way now, which settles whether it supersedes earlier questions.
         this.ctx.registry.settleCoordinatorPrompt(
@@ -2340,15 +2342,24 @@ export class CodexRuntimeLifecycle {
     }
   }
 
+  /**
+   * Each turn's latest finalization; never rejects. A stop Codex ignored restarts
+   * it, so the stop and the recovery can settle one turn at the same time.
+   * Recovery waits here: a finalization that ended after recovery's verdict would
+   * replace it with `idle` and mark a request terminal that may be sent again.
+   */
+  private readonly finalizations = new WeakMap<TurnAccumulator, Promise<void>>();
+
   runFinalization(context: ThreadContext, turn: TurnAccumulator): Promise<void> {
     // A turn settled by recovery rather than `turn/completed` stops its tail here.
     this.takeRefusedCellTail(context.threadId, turn)?.close();
     const work = this.ctx.callbacks.finalizeTurn(context, turn);
     this.ctx.pendingFinalizations.add(work);
-    work.then(
-      () => this.ctx.pendingFinalizations.delete(work),
-      () => this.ctx.pendingFinalizations.delete(work),
+    const settled = work.then(
+      () => void this.ctx.pendingFinalizations.delete(work),
+      () => void this.ctx.pendingFinalizations.delete(work),
     );
+    this.finalizations.set(turn, settled);
     return work;
   }
 

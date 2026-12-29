@@ -363,6 +363,45 @@ describe("a turn the user stopped", () => {
     },
   );
 
+  test("a slow end of the stop does not replace what the restart it caused found", async () => {
+    const { h, sessionId } = await runningTurn({
+      "turn/interrupt": () => {
+        throw new Error("interrupt transport failed");
+      },
+    });
+    const settling = deferredSignal();
+    const release = deferredSignal();
+    const journal = h.runtime.getJournal();
+    const markTerminal = journal.markTerminal.bind(journal);
+    journal.markTerminal = async (...args) => {
+      settling.resolve();
+      await release.promise;
+      await markTerminal(...args);
+    };
+    const reconciled = deferredSignal();
+    const reconcile = h.engine.reconcileRequest.bind(h.engine);
+    h.engine.reconcileRequest = async (...args) => {
+      const outcome = await reconcile(...args);
+      reconciled.resolve();
+      return outcome;
+    };
+
+    // Codex ignores the stop, so it is restarted and has no trace of the turn.
+    await h.runtime.abort(sessionId);
+    await Promise.all([settling.promise, reconciled.promise]);
+    // Long enough for a recovery that did not wait to give its verdict first.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release.resolve();
+    await waitUntil(
+      () => h.runtime.getStatus(sessionId)?.phase === "failed",
+      "the restart's verdict never arrived",
+    );
+    await h.drain();
+    expect(h.runtime.getStatus(sessionId)?.phase).toBe("failed");
+    // The message may be sent again, so its request must not read as finished.
+    expect(journal.get("req-1")).toBeUndefined();
+  });
+
   test("its tab closing after the stop does not make it the session's", async () => {
     const { h, sessionId } = await runningTurn({ "turn/interrupt": () => NO_RESPONSE });
     const recorded = async (times: number) => {

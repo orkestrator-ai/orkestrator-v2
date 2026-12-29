@@ -580,6 +580,8 @@ async function bell(storage: StorageService, environmentId: string) {
   return environment.hasUnreadWork === true ? (environment.unreadReason ?? null) : null;
 }
 
+const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+
 const STALL = { stallWarning: { sessionId: "s1", detectedAt: "2026-10-31T00:00:00.000Z" } };
 
 /** A stalled pipeline whose warned session is still waiting on background work, or not. */
@@ -818,6 +820,129 @@ describe("what a pipeline's end rings", () => {
     expect((await storage.getEnvironment("e1"))!.agentSessionCompletedAt).toBe(completedAt);
     expect((await storage.getEnvironment("e1"))!.agentAttentionKeys).toHaveLength(2);
     observer.stop();
+  });
+
+  describe("a completion after a failure", () => {
+    const failed = (id: string) => pipeline(id, "e1", "failed", { error: "Fix stage failed" });
+
+    /** `p1` fails while watched, which rings the failure. */
+    async function failedOnce() {
+      const storage = await store();
+      const { observer } = watched(storage);
+      await observer.start();
+      await save(storage, pipeline("p1", "e1", "building"));
+      await observer.observe("p1");
+      await save(storage, failed("p1"));
+      await observer.observe("p1");
+      expect(await bell(storage, "e1")).toBe("agent_failed");
+      // An end in the millisecond the source next goes working counts as that work's.
+      const ended = Date.now();
+      while (Date.now() <= ended) await Bun.sleep(1);
+      return { storage, observer };
+    }
+
+    for (const stalled of [false, true]) {
+      test(`the retried pipeline replaces its own failure (stalled=${stalled})`, async () => {
+        const { storage, observer } = await failedOnce();
+        // The failed step's own tab: its retry ran in another one.
+        await storage.recordEnvironmentSessionCompletion(
+          "e1",
+          new Date().toISOString(),
+          "agent_failed",
+          undefined,
+          "pipeline-worker:p1:build:0:first",
+        );
+        await save(storage, pipeline("p1", "e1", "building"));
+        await observer.observe("p1");
+        if (stalled) {
+          await save(storage, pipeline("p1", "e1", "building", STALL));
+          await observer.observe("p1");
+        }
+        expect(await bell(storage, "e1")).toBe("agent_failed");
+        const attention = captureAttention(storage);
+        await save(storage, pipeline("p1", "e1", "complete"));
+        await observer.observe("p1");
+        const environment = (await storage.getEnvironment("e1"))!;
+        expect(environment).toMatchObject({
+          hasUnreadWork: true,
+          unreadReason: "agent_finished",
+          unreadEnvironmentReason: "agent_finished",
+        });
+        expect(environment.unreadSessionEntries).toBeUndefined();
+        expect(environment.unreadEnvironmentFailureAt).toBeUndefined();
+        // The badge was lit already, so the finish says nothing more.
+        expect(attention).not.toHaveBeenCalled();
+      });
+
+      test(`another pipeline that is still failed keeps the failure (stalled=${stalled})`, async () => {
+        const { storage, observer } = await failedOnce();
+        const failedAt = (await storage.getEnvironment("e1"))!.unreadEnvironmentFailureAt;
+        await save(storage, pipeline("p2", "e1", "building"));
+        await observer.observe("p2");
+        if (stalled) {
+          await save(storage, pipeline("p2", "e1", "building", STALL));
+          await observer.observe("p2");
+        }
+        await save(storage, pipeline("p2", "e1", "complete"));
+        await observer.observe("p2");
+        expect(await storage.getEnvironment("e1")).toMatchObject({
+          unreadReason: "agent_failed",
+          unreadEnvironmentFailureAt: failedAt,
+        });
+      });
+    }
+
+    test("a cancelled retry keeps it, and a later failure rings again", async () => {
+      const { storage, observer } = await failedOnce();
+      const first = (await storage.getEnvironment("e1"))!.unreadEnvironmentFailureAt;
+      await save(storage, pipeline("p1", "e1", "building"));
+      await observer.observe("p1");
+      await save(storage, pipeline("p1", "e1", "failed", { error: "Build cancelled" }));
+      await observer.observe("p1");
+      expect(await storage.getEnvironment("e1")).toMatchObject({
+        unreadReason: "agent_failed",
+        unreadEnvironmentFailureAt: first,
+      });
+
+      const attention = captureAttention(storage);
+      await save(storage, pipeline("p1", "e1", "building"));
+      await observer.observe("p1");
+      await save(storage, pipeline("p1", "e1", "complete"));
+      await observer.observe("p1");
+      expect(await bell(storage, "e1")).toBe("agent_finished");
+      expect(attention).not.toHaveBeenCalled();
+      await save(storage, pipeline("p1", "e1", "building"));
+      await observer.observe("p1");
+      await save(storage, failed("p1"));
+      await observer.observe("p1");
+      expect(await bell(storage, "e1")).toBe("agent_failed");
+      expect(attention).toHaveBeenCalledTimes(1);
+      expect((await storage.getEnvironment("e1"))!.unreadEnvironmentFailureAt).not.toBe(first);
+    });
+
+    test("a graph run's or an unknown source's failure is not the pipeline's to replace", async () => {
+      const { storage, observer } = await failedOnce();
+      await storage.setEnvironmentAgentActivity("e1", "working", iso(1_000), "graph-run");
+      await storage.setEnvironmentAgentActivity(
+        "e1",
+        "idle",
+        iso(2_000),
+        "graph-run",
+        undefined,
+        false,
+        {
+          completionOutcome: "failed",
+        },
+      );
+      await save(storage, pipeline("p1", "e1", "building"));
+      await observer.observe("p1");
+      await save(storage, pipeline("p1", "e1", "complete"));
+      await observer.observe("p1");
+      expect(await storage.getEnvironment("e1")).toMatchObject({
+        unreadReason: "agent_failed",
+        unreadEnvironmentFailures: [{ source: "graph-run", at: expect.any(String) }],
+      });
+    });
   });
 
   for (const phases of [

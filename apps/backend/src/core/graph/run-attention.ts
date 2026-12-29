@@ -14,7 +14,9 @@
  *   twice for one wait, and a badge the user cleared stays cleared.
  * - **Ends.** When the source stops `working`, the runs that ended meanwhile
  *   say what the bell reads (`graphRunCompletionOutcome`): a failure as a
- *   failure, and "completed" only when a run did.
+ *   failure, and "completed" only when a run did. A completion replaces the
+ *   unread failure a run recorded, once no run of the environment is still
+ *   failed (docs/architecture/unread-attention.md).
  * - **Hook.** {@link GraphRunAttention.onWaitOpened} tells listeners about
  *   each wait the first time it is recorded (run id, environment and the
  *   pending interactions that are new). The coordinator's status wake reads
@@ -57,7 +59,10 @@ export interface GraphRunAttentionStorage {
     source: "graph-run",
     observerId?: string,
     stale?: boolean,
-    options?: { completionOutcome?: AgentActivityCompletionOutcome },
+    options?: {
+      completionOutcome?: AgentActivityCompletionOutcome;
+      completedWork?: readonly string[];
+    },
   ): Promise<Environment>;
   recordEnvironmentAgentAttention(
     environmentId: string,
@@ -125,6 +130,13 @@ export function graphRunEnvironmentActivity(runs: readonly GraphRun[]): AgentAct
   return waiting ? "waiting" : "idle";
 }
 
+function runsEndedSince(runs: readonly GraphRun[], workingSince: string): GraphRun[] {
+  const since = Date.parse(workingSince);
+  return runs.filter(
+    (run) => isGraphRunTerminal(run.status) && Date.parse(run.finishedAt ?? run.updatedAt) >= since,
+  );
+}
+
 /**
  * How the `graph-run` source's work ended, from the runs that ended since it
  * started `working`: any failure is a failure, and a completed run is a
@@ -135,10 +147,7 @@ export function graphRunCompletionOutcome(
   runs: readonly GraphRun[],
   workingSince: string,
 ): AgentActivityCompletionOutcome | undefined {
-  const since = Date.parse(workingSince);
-  const ended = runs.filter(
-    (run) => isGraphRunTerminal(run.status) && Date.parse(run.finishedAt ?? run.updatedAt) >= since,
-  );
+  const ended = runsEndedSince(runs, workingSince);
   if (ended.some((run) => run.status === "failed")) return "failed";
   return ended.some((run) => run.status === "complete") ? undefined : "none";
 }
@@ -292,10 +301,18 @@ export class GraphRunAttention {
     const source = environment.agentActivitySources?.["graph-run"];
     const current = source?.state;
     if (current === desired || (current === undefined && desired === "idle")) return;
-    const completionOutcome =
-      source && current === "working"
-        ? graphRunCompletionOutcome(runs, source.observedAt ?? source.updatedAt)
-        : undefined;
+    let completionOutcome: AgentActivityCompletionOutcome | undefined;
+    let completedWork: string[] | undefined;
+    if (source && current === "working") {
+      const since = source.observedAt ?? source.updatedAt;
+      completionOutcome = graphRunCompletionOutcome(runs, since);
+      if (completionOutcome === undefined && !runs.some((run) => run.status === "failed")) {
+        completionOutcome = "succeeded";
+        completedWork = runsEndedSince(runs, since)
+          .filter((run) => run.status === "complete")
+          .map((run) => run.id);
+      }
+    }
     await this.storage.setEnvironmentAgentActivity(
       environmentId,
       desired,
@@ -303,7 +320,7 @@ export class GraphRunAttention {
       "graph-run",
       undefined,
       false,
-      { completionOutcome },
+      { completionOutcome, ...(completedWork ? { completedWork } : {}) },
     );
   }
 }

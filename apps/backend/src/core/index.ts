@@ -340,6 +340,7 @@ import {
   EnvironmentLifecycleTaskTracker,
   PendingUserRequestTracker,
   reconcileInterruptedEnvironmentLifecycleTasks,
+  StoredFailureCorrection,
 } from "./environments/index.js";
 import { recoverInterruptedEnvironmentMoves } from "./environments/move.js";
 import { recoverInterruptedProjectMoves } from "./commands/project-move-journal.js";
@@ -459,6 +460,7 @@ export class OrkestratorBackend {
   private readonly graphMock: GraphMockRuns;
   /** Waiting graph runs in the sidebar: activity and attention (item 208). */
   private readonly graphRunAttention: GraphRunAttention;
+  private readonly storedFailureCorrection: StoredFailureCorrection;
   /** Working pipe branches in every sidebar, including other machines'. */
   private readonly buildPipelineActivity: BuildPipelineActivity;
   private readonly agentHumanPrompts: AgentHumanPromptMonitor;
@@ -2155,6 +2157,7 @@ export class OrkestratorBackend {
       artifacts: graphArtifacts,
     });
     this.graphRunAttention = new GraphRunAttention(storage);
+    this.storedFailureCorrection = new StoredFailureCorrection(storage);
     this.buildPipelineActivity = new BuildPipelineActivity(storage);
     context.graphRuns = this.graphRuns;
     // App-owned rich interactions: agent tools on the common server, renderer
@@ -3076,6 +3079,13 @@ export class OrkestratorBackend {
     void this.graphRunAttention.start().catch((error: unknown) => {
       log.warn("startup.step-failed", {
         step: "graph-run-attention",
+        error: formatLogError(error),
+      });
+    });
+    // Failure marks an older backend kept after a success; once, in the background.
+    void this.storedFailureCorrection.run().catch((error: unknown) => {
+      log.warn("startup.step-failed", {
+        step: "stored-failure-correction",
         error: formatLogError(error),
       });
     });
@@ -4007,6 +4017,7 @@ export class OrkestratorBackend {
     );
     stopStepNow("coordinator-status-wakes", () => this.coordinators.stopStatusWakes());
     stopStepNow("usage-limit-notices", () => this.usageLimitNotices.stop());
+    stopStepNow("stored-failure-correction", () => this.storedFailureCorrection.stop());
     stopStepNow("graph-run-attention", () => this.graphRunAttention.stop());
     stopStepNow("build-pipeline-activity", () => this.buildPipelineActivity.stop());
     stopStepNow("agent-human-prompts", () => this.agentHumanPrompts.stop());

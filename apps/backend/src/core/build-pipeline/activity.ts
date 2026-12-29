@@ -20,6 +20,10 @@
  * rings its real end once, keyed by its record (`recordEnvironmentSessionCompletion`).
  * The same fallback covers a working pipeline whose `working` write never
  * reached storage: with the stored source still idle, no edge can ring it.
+ *
+ * On either path a completion also replaces the unread failure a pipeline
+ * recorded, once no pipeline of the environment is still failed
+ * (docs/architecture/unread-attention.md).
  */
 import type { AgentActivityState } from "@orkestrator/protocol/agent-activity";
 import {
@@ -34,7 +38,7 @@ import type {
   Environment,
   PersistedBuildPipeline,
 } from "../models.js";
-import type { ResourceChangeListener } from "../storage/index.js";
+import type { ResourceChangeListener, SourceSuccess } from "../storage/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("build-pipeline");
@@ -62,13 +66,18 @@ export interface BuildPipelineActivityStorage {
     source: "build-pipeline",
     observerId?: string,
     stale?: boolean,
-    options?: { completionOutcome?: AgentActivityCompletionOutcome },
+    options?: {
+      completionOutcome?: AgentActivityCompletionOutcome;
+      completedWork?: readonly string[];
+    },
   ): Promise<Environment>;
   recordEnvironmentSessionCompletion(
     environmentId: string,
     occurredAt: string,
     reason: "agent_finished" | "agent_failed",
     completionKey: string,
+    sessionKey?: undefined,
+    options?: { succeeded?: SourceSuccess },
   ): Promise<Environment>;
 }
 
@@ -119,6 +128,7 @@ export function buildPipelineCompletionOutcome(
 }
 
 interface ObservedPipeline {
+  id: string;
   environmentId: string;
   working: boolean;
   /** Would be working but for a stall warning: not an end, so it rings nothing. */
@@ -146,6 +156,7 @@ function observePipeline(record: PersistedBuildPipeline): ObservedPipeline | nul
   const snapshot = isBuildPipeline(record.snapshot) ? record.snapshot : null;
   const working = snapshot !== null && isWorkingBuildPipeline(snapshot);
   return {
+    id: record.id,
     environmentId: record.environmentId,
     working,
     stalled:
@@ -421,7 +432,11 @@ export class BuildPipelineActivity {
    * working pipeline whose `working` write failed never left idle, so no edge
    * can announce their real ends. Ring each once, keyed by the record.
    */
-  private async announceIdleSourceEnds(environmentId: string): Promise<void> {
+  private async announceIdleSourceEnds(
+    environmentId: string,
+    pipelines: readonly ObservedPipeline[],
+  ): Promise<void> {
+    const stillFailed = pipelines.some((pipeline) => pipeline.end === "failed");
     for (const [pipelineId, ending] of this.endingsFor(environmentId)) {
       if (ending.fromIdleSource && ending.end !== "quiet") {
         await this.storage.recordEnvironmentSessionCompletion(
@@ -429,6 +444,10 @@ export class BuildPipelineActivity {
           this.now(),
           ending.end === "failed" ? "agent_failed" : "agent_finished",
           ending.key,
+          undefined,
+          ending.end === "complete" && !stillFailed
+            ? { succeeded: { source: "build-pipeline", work: [pipelineId] } }
+            : {},
         );
       }
       this.endings.delete(pipelineId);
@@ -479,21 +498,30 @@ export class BuildPipelineActivity {
     this.noteStoredState(environmentId, current);
     if (current === desired || (current === undefined && desired === "idle")) {
       // While the source stays working, an end seen meanwhile waits for its edge.
-      if (desired === "idle") await this.announceIdleSourceEnds(environmentId);
+      if (desired === "idle") await this.announceIdleSourceEnds(environmentId, pipelines);
       return;
     }
     let completionOutcome: AgentActivityCompletionOutcome | undefined;
+    let completedWork: string[] | undefined;
     if (source && current === "working" && desired === "idle") {
       // The ends this process watched, plus stored phase transitions since the
       // source went working: recovery after a restart or another backend.
       // Metadata saves retain that transition time.
       const since = Date.parse(source.observedAt ?? source.updatedAt);
-      completionOutcome = buildPipelineCompletionOutcome([
-        ...this.endingsFor(environmentId).map(([, ending]) => ending.end),
-        ...pipelines.flatMap((pipeline) =>
-          pipeline.end !== undefined && Date.parse(pipeline.endedAt) >= since ? [pipeline.end] : [],
+      const ends = [
+        ...this.endingsFor(environmentId).map(([id, ending]) => ({ id, end: ending.end })),
+        ...pipelines.flatMap(({ id, end, endedAt }) =>
+          end !== undefined && Date.parse(endedAt) >= since ? [{ id, end }] : [],
         ),
-      ]);
+      ];
+      completionOutcome = buildPipelineCompletionOutcome(ends.map(({ end }) => end));
+      if (
+        completionOutcome === undefined &&
+        !pipelines.some((pipeline) => pipeline.end === "failed")
+      ) {
+        completionOutcome = "succeeded";
+        completedWork = ends.filter(({ end }) => end === "complete").map(({ id }) => id);
+      }
     }
     await this.storage.setEnvironmentAgentActivity(
       environmentId,
@@ -502,7 +530,7 @@ export class BuildPipelineActivity {
       "build-pipeline",
       undefined,
       false,
-      { completionOutcome },
+      { completionOutcome, ...(completedWork ? { completedWork } : {}) },
     );
     this.noteStoredState(environmentId, desired);
     if (desired === "idle") this.clearEndings(environmentId);

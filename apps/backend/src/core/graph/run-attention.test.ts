@@ -232,6 +232,51 @@ describe("what a graph run's end rings", () => {
     expect((await storage.getEnvironment("e1"))!.unreadReason).toBe("agent_failed");
   });
 
+  test("a run that completes replaces a run's failure, unless one is still failed", async () => {
+    const { storage, attention, run } = await runningRun();
+    let failed = await storage.graphRuns.saveGraphRun(
+      { ...run, status: "failed", finishedAt: new Date().toISOString() },
+      run.revision,
+    );
+    await attention.observeRun(run.id);
+    const failedAt = (await storage.getEnvironment("e1"))!.unreadEnvironmentFailureAt;
+
+    // An end in the millisecond the source next goes working counts as that work's.
+    const ended = Date.now();
+    while (Date.now() <= ended) await Bun.sleep(1);
+
+    // Another run completes while the first is still failed.
+    const other = await storage.graphRuns.createGraphRun(
+      humanRun("e1", "p1", { id: "run-other", status: "running", activations: [] }),
+    );
+    await attention.observeRun(other.id);
+    await storage.graphRuns.saveGraphRun(
+      { ...other, status: "complete", finishedAt: new Date().toISOString() },
+      other.revision,
+    );
+    await attention.observeRun(other.id);
+    expect(await storage.getEnvironment("e1")).toMatchObject({
+      unreadReason: "agent_failed",
+      unreadEnvironmentFailureAt: failedAt,
+    });
+
+    // The failed run is started again and completes.
+    const { finishedAt: _finishedAt, ...restarted } = failed;
+    failed = await storage.graphRuns.saveGraphRun(
+      { ...restarted, status: "running" },
+      failed.revision,
+    );
+    await attention.observeRun(run.id);
+    await storage.graphRuns.saveGraphRun(
+      { ...failed, status: "complete", finishedAt: new Date().toISOString() },
+      failed.revision,
+    );
+    await attention.observeRun(run.id);
+    const environment = (await storage.getEnvironment("e1"))!;
+    expect(environment.unreadReason).toBe("agent_finished");
+    expect(environment.unreadEnvironmentFailureAt).toBeUndefined();
+  });
+
   test("a cancelled run does not swallow a sibling's wait for input", async () => {
     const { storage, attention, run } = await runningRun();
     await storage.setEnvironmentAgentActivity(

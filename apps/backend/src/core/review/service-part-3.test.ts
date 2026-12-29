@@ -42,7 +42,7 @@ import { MULTI_REVIEW_ADDRESS_FINDINGS_RESULT_JSON_SCHEMA } from "@orkestrator/p
 import { StorageService } from "../storage/service.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
-import { MultiReviewService, workflowCompletionOutcome } from "./service.js";
+import { MultiReviewService, workflowCompletion, workflowCompletionOutcome } from "./service.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import {
   BLOCKED_REASON,
@@ -443,9 +443,16 @@ test("MultiReviewService retries an incomplete legacy Address Findings turn from
     const failed = await snapshot(workflowId);
     expect(failed?.addressFindingsSession?.status).toBe("failed");
     expect(failed?.error).toContain("could not address every finding");
+    expect((await storage.getEnvironment("env-legacy-fix-retry"))?.unreadReason).toBe(
+      "agent_failed",
+    );
 
     const retried = await service.retry(workflowId);
     expect(retried.phase).toBe("ready");
+    // Back to its report with no new work done: nothing has succeeded yet.
+    expect((await storage.getEnvironment("env-legacy-fix-retry"))?.unreadReason).toBe(
+      "agent_failed",
+    );
     expect(retried.addressFindingsSession?.status).toBe("idle");
     expect(retried.activeRequest).toBeUndefined();
     expect(retried.error).toBeUndefined();
@@ -458,25 +465,40 @@ test("MultiReviewService retries an incomplete legacy Address Findings turn from
 test("MultiReviewService bounds repeated reviewer schema corrections", async () => {
   const provider = new Provider();
   provider.invalidReviewerReports = 4;
-  await withService("env-review-repair-bound", provider, async ({ service, start, snapshot }) => {
-    const started = await start();
-    await waitUntil(async () => {
-      await service.advanceNow(started.id);
-      return (await snapshot(started.id))?.phase === "failed";
-    });
+  await withService(
+    "env-review-repair-bound",
+    provider,
+    async ({ service, storage, start, snapshot }) => {
+      const started = await start();
+      await waitUntil(async () => {
+        await service.advanceNow(started.id);
+        return (await snapshot(started.id))?.phase === "failed";
+      });
 
-    const failed = await snapshot(started.id);
-    expect(failed?.reviewers[0]).toMatchObject({
-      status: "failed",
-      schemaRepairAttempts: 3,
-      error: expect.stringContaining("3 repair attempts"),
-    });
-    expect(
-      [...provider.sends.values()].filter((sent) =>
-        sent.prompt.includes("<structured-review-contract-errors-json>"),
-      ),
-    ).toHaveLength(3);
-  });
+      const failed = await snapshot(started.id);
+      expect(failed?.reviewers[0]).toMatchObject({
+        status: "failed",
+        schemaRepairAttempts: 3,
+        error: expect.stringContaining("3 repair attempts"),
+      });
+      expect(
+        [...provider.sends.values()].filter((sent) =>
+          sent.prompt.includes("<structured-review-contract-errors-json>"),
+        ),
+      ).toHaveLength(3);
+      const unread = () => storage.getEnvironment("env-review-repair-bound");
+      expect(await unread()).toMatchObject({ unreadReason: "agent_failed" });
+
+      // The same review, run again, replaces its own failure once it finishes.
+      await service.retry(started.id);
+      await waitUntil(async () => {
+        await service.advanceNow(started.id);
+        return (await snapshot(started.id))?.phase === "ready";
+      });
+      expect(await unread()).toMatchObject({ unreadReason: "agent_finished" });
+      expect((await unread())?.unreadEnvironmentFailureAt).toBeUndefined();
+    },
+  );
 });
 
 test("MultiReviewService clears stale review activity when it rehydrates", async () => {
@@ -601,6 +623,31 @@ test("a workflow's end says failed, nothing, or finished from its own record", (
   // Only an interactive turn ends on its Address Findings session: a completed workflow's
   // result is its own, whatever an older session record says.
   expect(outcome("completed", { status: "failed" })).toBeUndefined();
+});
+
+test("a finished review replaces a review's failure only when none is still failed", () => {
+  const review = (id: string, phase: string, reviewers: { status: string }[] = []) =>
+    ({ id, phase, reviewers }) as unknown as MultiReviewWorkflow;
+  const succeeded = { completionOutcome: "succeeded" as const, completedWork: ["r1"] };
+  for (const phase of ["ready", "interactive", "completed"]) {
+    const done = review("r1", phase);
+    expect(workflowCompletion(done, [done])).toEqual(succeeded);
+    expect(workflowCompletion(done, [done, review("r2", "cancelled")])).toEqual(succeeded);
+    expect(workflowCompletion(done, [done, review("r2", "failed")])).toEqual({
+      completionOutcome: undefined,
+    });
+  }
+  // A stale stored copy of the review itself does not hold its failure.
+  expect(workflowCompletion(review("r1", "ready"), [review("r1", "failed")])).toEqual(succeeded);
+  // The reviewer that failed was not run again, so its tab still says so.
+  expect(
+    workflowCompletion(review("r1", "ready", [{ status: "failed" }, { status: "completed" }]), []),
+  ).toEqual({ completionOutcome: "succeeded", completedWork: [] });
+  expect(workflowCompletion(review("r1", "failed"), [])).toEqual({ completionOutcome: "failed" });
+  expect(workflowCompletion(review("r1", "cancelled"), [])).toEqual({ completionOutcome: "none" });
+  expect(workflowCompletion(review("r1", "reviewing"), [])).toEqual({
+    completionOutcome: undefined,
+  });
 });
 
 test("MultiReviewService rehydrates active review activity without a renderer", async () => {

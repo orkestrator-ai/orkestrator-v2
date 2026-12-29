@@ -486,6 +486,13 @@ test("waiting tmux tabs and an environment-wide failure time are projected, boun
   expect(summary?.waitingTmuxTabs?.[0]).toEqual({ tabId: "a", since: "2026-12-17T10:00:00Z" });
   expect(summary?.waitingTmuxTabs?.length).toBeLessThanOrEqual(32);
   expect(summary?.environmentFailureAt).toBe("2026-12-17T11:00:00Z");
+  // An environment-wide question covers the failure without settling it.
+  const asked = toNodeEnvironmentSummary("bk_test" as BackendId, {
+    ...raw,
+    unreadReason: "agent_question",
+    unreadEnvironmentReason: "agent_question",
+  });
+  expect(asked?.environmentFailureAt).toBe("2026-12-17T11:00:00Z");
   const cleared = toNodeEnvironmentSummary("bk_test" as BackendId, {
     ...raw,
     unreadEnvironmentReason: undefined,

@@ -181,6 +181,12 @@ export {
   type SuborksStorage,
   SuborkStorageError,
 } from "./suborks.js";
+export {
+  type ProvenFailures,
+  type SourceSuccess,
+  unreadEnvironmentFailures,
+  unreadSessions,
+} from "./unread-work.js";
 export type { WatchedPullRequest, WatchedPullRequestReading } from "./watched-pull-requests.js";
 export { promptQueueMessageMatches } from "./prompt-queue-store.js";
 export { transferTarget } from "./prompt-transfer.js";

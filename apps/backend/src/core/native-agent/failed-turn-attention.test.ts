@@ -206,6 +206,155 @@ describe("failed turn unread reason", () => {
   });
 });
 
+describe("the next turn of a tab whose turn failed", () => {
+  type End = "failed" | "finished" | "stopped";
+  type Context = Parameters<Parameters<typeof withService>[1]>[0];
+
+  /** Runs `req-1` to a failure, then hands over a way to run more turns. */
+  async function afterFailure(
+    agent: "codex" | "opencode",
+    body: (
+      context: Context & {
+        failedAt: string;
+        rung: ReturnType<typeof mock>;
+        turn: (requestId: string, end: End, during?: () => Promise<void>) => Promise<void>;
+      },
+    ) => Promise<void>,
+  ) {
+    let activity: "working" | "waiting" | "idle" = "idle";
+    let end: End = "finished";
+    const { provider } = createProviderStub(agent);
+    provider.observeActivity = async () =>
+      activity === "idle" && agent === "codex" && end === "failed"
+        ? { state: "idle", turnFailed: true }
+        : { state: activity };
+    if (agent === "opencode") {
+      provider.turnTerminalError = async () =>
+        end === "failed"
+          ? "Provider failed"
+          : end === "stopped"
+            ? TURN_STOPPED_BY_USER_MESSAGE
+            : null;
+    }
+    await withService(
+      { prefix: "ork-next-turn-", provider: async () => provider },
+      async (context) => {
+        const { storage, service } = context;
+        await storage.adoptNativeAgentSession({
+          key: key(agent),
+          environmentId: "env-1",
+          agent,
+          logicalSessionKey: "tab-1",
+          providerSessionId: "provider-1",
+        });
+        const rung = mock();
+        const unsubscribe = storage.addEnvironmentAttentionListener(rung);
+        const turn = async (requestId: string, how: End, during?: () => Promise<void>) => {
+          await storage.dispatchNativeAgentPromptOnce(key(agent), requestId, async () => {});
+          activity = "working";
+          await service.reconcileAgentActivity();
+          await during?.();
+          activity = "idle";
+          end = how;
+          await service.reconcileAgentActivity();
+        };
+        await turn("req-1", "failed");
+        const [entry] = (await storage.getEnvironment("env-1"))!.unreadSessionEntries!;
+        expect(entry).toMatchObject({ sessionKey: "tab-1", reason: "agent_failed" });
+        expect(rung).toHaveBeenCalledTimes(1);
+        try {
+          await body({ ...context, failedAt: entry!.activityAt, rung, turn });
+        } finally {
+          unsubscribe();
+        }
+      },
+    );
+  }
+  const entries = async ({ storage }: Pick<Context, "storage">) =>
+    (await storage.getEnvironment("env-1"))!.unreadSessionEntries;
+
+  for (const agent of ["codex", "opencode"] as const) {
+    test(`${agent}: a finished turn replaces the failure, and a new failure rings`, async () => {
+      await afterFailure(agent, async ({ storage, turn, rung }) => {
+        await turn("req-2", "finished");
+        expect(await storage.getEnvironment("env-1")).toMatchObject({
+          hasUnreadWork: true,
+          unreadReason: "agent_finished",
+          unreadSessionEntries: [{ sessionKey: "tab-1", reason: "agent_finished" }],
+        });
+        expect(rung).toHaveBeenCalledTimes(1);
+        await turn("req-3", "failed");
+        expect((await storage.getEnvironment("env-1"))!.unreadReason).toBe("agent_failed");
+        expect(rung).toHaveBeenCalledTimes(2);
+      });
+    });
+  }
+
+  const kept = (failedAt: string) => [
+    { sessionKey: "tab-1", reason: "agent_failed" as const, activityAt: failedAt },
+  ];
+
+  test("a stopped turn keeps it, at its own time", async () => {
+    await afterFailure("codex", async ({ storage, turn, failedAt }) => {
+      await turn("req-2", "finished", async () => {
+        await storage.recordNativeAgentTurnInterrupt(key("codex"), "provider-1", "req-2");
+      });
+      expect(await entries({ storage })).toEqual(kept(failedAt));
+    });
+  });
+
+  test("so does a stop storage has not recorded yet", async () => {
+    await afterFailure("codex", async ({ storage, service, turn, failedAt }) => {
+      await turn("req-2", "finished", async () => {
+        collaborators(service).promptQueues.fenceTurnInterrupt(key("codex"), "provider-1", "req-2");
+      });
+      expect(await entries({ storage })).toEqual(kept(failedAt));
+    });
+  });
+
+  test("so does a stop only the provider reports", async () => {
+    await afterFailure("opencode", async ({ storage, turn, failedAt }) => {
+      await turn("req-2", "stopped");
+      expect(await entries({ storage })).toEqual(kept(failedAt));
+    });
+  });
+
+  test("so does a turn cut off by a stop of its runtime", async () => {
+    await afterFailure("codex", async ({ storage, service, turn, failedAt }) => {
+      await turn("req-2", "finished", () => service.runtimeStopRequested("env-1"));
+      expect(await entries({ storage })).toEqual(kept(failedAt));
+    });
+  });
+
+  test("a question covers it until the turn is stopped or finishes", async () => {
+    await afterFailure("codex", async ({ storage, turn, failedAt }) => {
+      const ask = () =>
+        storage
+          .recordEnvironmentAgentAttention(
+            "env-1",
+            [`question-${Math.random()}`],
+            new Date().toISOString(),
+            "agent_question",
+            "tab-1",
+          )
+          .then(async () => {
+            expect(await entries({ storage })).toMatchObject([
+              { reason: "agent_question", failedAt },
+            ]);
+          });
+      await turn("req-2", "finished", async () => {
+        await ask();
+        await storage.recordNativeAgentTurnInterrupt(key("codex"), "provider-1", "req-2");
+      });
+      expect(await entries({ storage })).toEqual(kept(failedAt));
+      await turn("req-3", "finished", ask);
+      const [entry] = (await entries({ storage }))!;
+      expect(entry).toMatchObject({ reason: "agent_finished" });
+      expect(entry).not.toHaveProperty("failedAt");
+    });
+  });
+});
+
 describe("completion outcome reconciliation", () => {
   for (const agent of ["opencode", "grok"] as const) {
     test(`${agent}: an unavailable outcome retries the idle edge once evidence settles`, async () => {

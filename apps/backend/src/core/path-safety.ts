@@ -771,6 +771,13 @@ const REMOVE_REPLACED_EXIT = 73;
  * mount, a bind mount on the same device included, so there the helper refuses
  * before each removal. The walk sees every folder and refuses one on another
  * device, on every platform, so nothing it opened up is removed from there.
+ *
+ * On macOS Bun's recursive removal often answers ENOTEMPTY for a folder or file
+ * it was denied, so that starts the recovery there too, and the one more removal
+ * is the helper's own walk: it stops at the first entry the system refuses, with
+ * the system's reason (a mode, an access list, an immutable flag). ENOTEMPTY then
+ * means only that something was added to a folder it had just emptied. On Linux
+ * the recursive removal names the cause itself.
  */
 const PINNED_CWD_REMOVE_DIRECTORY_HELPER = String.raw`
 const fs = require("node:fs");
@@ -826,32 +833,54 @@ const setMode = (name, found, mode) => {
     else fs.fchmodSync(fd, mode);
   } finally { fs.closeSync(fd); }
 };
-const restoreOwnerAccess = (top, expected, filesystem) => {
+// Goes through the real folders of the tree, holding each as its cwd.
+const walk = (top, expected, filesystem, visit) => {
   const parent = fs.statSync(".");
   const open = [];
   const enter = (name) => {
     const found = find(name);
     if (open.length === 0 && found && !sameTarget(found, expected)) process.exit(${REMOVE_REPLACED_EXIT});
-    if (!found || found.isSymbolicLink() || !found.isDirectory()) return;
+    if (!found || found.isSymbolicLink() || !found.isDirectory()) {
+      if (found) visit.other(name);
+      return;
+    }
     if (found.dev !== filesystem) throw mounted();
-    if ((found.mode & 0o700) !== 0o700) setMode(name, found, (found.mode & 0o7777) | 0o700);
+    visit.before(name, found);
     process.chdir(name);
     if (!same(fs.statSync("."), found)) process.exit(${REMOVE_REPLACED_EXIT});
-    const names = fs.readdirSync(".", { withFileTypes: true })
-      .filter((entry) => !entry.isFile() && !entry.isSymbolicLink())
-      .map((entry) => entry.name);
-    open.push({ found, names });
+    const names = fs.readdirSync(".", { withFileTypes: true }).filter(visit.wanted).map((entry) => entry.name);
+    open.push({ name, found, names });
   };
   enter(top);
   while (open.length > 0) {
     const name = open[open.length - 1].names.pop();
     if (name !== undefined) { enter(name); continue; }
-    open.pop();
+    const left = open.pop();
     process.chdir("..");
     const above = open.length > 0 ? open[open.length - 1].found : parent;
     if (!same(fs.statSync("."), above)) process.exit(${REMOVE_REPLACED_EXIT});
+    visit.after(left.name);
   }
 };
+const nothing = () => {};
+const restoreOwnerAccess = (top, expected, filesystem) => walk(top, expected, filesystem, {
+  wanted: (entry) => !entry.isFile() && !entry.isSymbolicLink(),
+  before: (name, found) => {
+    if ((found.mode & 0o700) !== 0o700) setMode(name, found, (found.mode & 0o7777) | 0o700);
+  },
+  other: nothing,
+  after: nothing,
+});
+const unlessGone = (remove) => {
+  try { remove(); } catch (error) { if (error.code !== "ENOENT") throw error; }
+};
+// Neither call follows a link, and rmdir takes only a folder that is empty.
+const removeEach = (top, expected, filesystem) => walk(top, expected, filesystem, {
+  wanted: () => true,
+  before: nothing,
+  other: (name) => unlessGone(() => fs.unlinkSync(name)),
+  after: (name) => unlessGone(() => fs.rmdirSync(name)),
+});
 try {
   const root = fs.statSync(".");
   if (String(root.dev) !== expectedDev || String(root.ino) !== expectedIno) process.exit(${REMOVE_REPLACED_EXIT});
@@ -873,12 +902,14 @@ try {
   try {
     remove();
   } catch (error) {
-    if (error.code !== "EACCES" && error.code !== "EPERM") throw error;
+    const vague = process.platform !== "linux" && error.code === "ENOTEMPTY";
+    if (error.code !== "EACCES" && error.code !== "EPERM" && !vague) throw error;
     restoreOwnerAccess(target, final, root.dev);
     const again = find(target);
     if (!again) process.exit(0);
     if (!sameTarget(again, final)) process.exit(${REMOVE_REPLACED_EXIT});
-    remove();
+    if (process.platform === "linux") remove();
+    else removeEach(target, final, root.dev);
   }
 } catch (error) { fail(error); }
 `;

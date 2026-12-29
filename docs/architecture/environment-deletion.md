@@ -505,10 +505,20 @@ first one. `removeConfinedDirectory` (`path-safety.ts`) handles them:
 
 1. It removes the tree as usual. An ordinary tree is never walked for
    permissions, so it costs what it did.
-2. Only on `EACCES` or `EPERM`, it goes through the tree from the top down, gives
-   the owner read, write and search permission on each folder that lacks one of
-   them, and removes once more. Top down, because a folder must be opened before
-   what is inside it can be seen.
+2. Only on `EACCES` or `EPERM`, and on macOS also on `ENOTEMPTY`, it goes through
+   the tree from the top down, gives the owner read, write and search permission
+   on each folder that lacks one of them, and removes once more. Top down,
+   because a folder must be opened before what is inside it can be seen.
+
+`ENOTEMPTY` counts on macOS because Bun's recursive removal often answers it
+there for an entry it was denied. For the same reason the second removal on
+macOS is not that call but the helper's own walk, which removes one entry at a
+time and stops at the first one the system refuses, with the system's own
+error. So a mode, an access list or an immutable flag that still blocks the
+removal is reported as `EACCES` or `EPERM`, and `ENOTEMPTY` ("Files are still
+being added") only when a folder the walk had just emptied was no longer empty.
+Access lists and flags are never cleared. On Linux the recursive removal names
+the cause itself: its `ENOTEMPTY` is passed on without another attempt.
 
 Only real directories inside the confined root change. The mode is changed on
 the directory that was checked, not on whatever has its name by then, so a
@@ -526,20 +536,23 @@ Links are removed, never followed, and a file's mode is never changed: it is not
 needed to delete the file, and a hard link would carry the change outside. The
 target's device, inode and creation time are compared with those from before the
 first removal, once before anything in it is changed and again before the second
-removal. A folder above the target is not changed either.
+removal. The macOS removal checks each folder by identity on the way in and out,
+as the permission walk does. A folder above the target is not changed either.
 
 What is mounted inside the tree is not the tree's to delete, and a recursive
 removal would empty it before failing on the mount point. On Linux the helper
 looks for mounts at or below the target before each removal, bind mounts of the
 same device included, and refuses with `EBUSY` before it removes anything. The
 permission walk refuses a folder on another device the same way on every
-platform, so nothing a blocked folder was hiding is lost. On macOS the first
-removal, before any permission changes, has no such check.
+platform, and so does the macOS removal after it, so nothing a blocked folder
+was hiding is lost. On macOS the first removal, before any permission changes,
+has no such check.
 
-What still fails is reported, not forced: a folder that belongs to another user
-answers `EPERM`. The helper runs in its own process and says why through its exit
-status alone, as an errno code from a fixed list, so no path or content can
-leave it. `command-failure-reason.ts` turns the code into a reason:
+What still fails is reported, not forced: a folder that belongs to another user,
+or an immutable one, answers `EPERM`. The helper runs in its own process and
+says why through its exit status alone, as an errno code from a fixed list, so
+no path or content can leave it. `command-failure-reason.ts` turns the code into
+a reason:
 `permission-denied`, `path-in-use`, `read-only-filesystem`,
 `directory-not-empty`, `path-replaced`, `io-error` or `disk-full`.
 

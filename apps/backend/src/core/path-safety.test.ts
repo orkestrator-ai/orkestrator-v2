@@ -766,7 +766,133 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
     },
   );
 
-  for (const code of ["EBUSY", "EROFS", "ENOTEMPTY"]) {
+  /** The first removal answers what Bun's often does on macOS for a denied entry. */
+  const vagueFirstRemoval = (after = "") =>
+    instrumentHelper(
+      "fs.rmSync(target",
+      `${AS_MACOS} ${after} throw Object.assign(new Error("/private/path"), { code: "ENOTEMPTY" });`,
+    );
+
+  /** `tree/a/b` with a file in each folder. */
+  async function createTree(root: string): Promise<string[]> {
+    const levels = ["tree", "tree/a", "tree/a/b"].map((level) => path.join(root, level));
+    await fs.mkdir(levels.at(-1)!, { recursive: true });
+    for (const level of levels) await fs.writeFile(path.join(level, "file"), "x");
+    return levels;
+  }
+
+  for (const [mode, volfs] of [
+    [0o500, ""],
+    [0o400, ""],
+    [0o300, WITH_VOLFS],
+    [0, WITH_VOLFS],
+  ] as const) {
+    deniedTest(
+      deniedName(
+        `macOS: removes a blocked folder of mode ${mode.toString(8).padStart(3, "0")} reported as not empty`,
+      ),
+      async () => {
+        const root = await createWorktree();
+        const outside = await createWorktree();
+        await fs.writeFile(path.join(outside, "kept"), "kept", { mode: 0o440 });
+        await lock(outside, 0o500);
+        const [, , blocked] = await createTree(root);
+        await fs.symlink(outside, path.join(blocked!, "link"));
+        await fs.link(path.join(outside, "kept"), path.join(blocked!, "hard-link"));
+        await lock(blocked!, mode);
+        await vagueFirstRemoval(volfs);
+
+        await removeConfinedDirectory(root, "tree");
+
+        expect(await fs.readdir(root)).toEqual([]);
+        expect(await modeOf(outside)).toBe(0o500);
+        expect(await modeOf(path.join(outside, "kept"))).toBe(0o440);
+        expect(await fs.readFile(path.join(outside, "kept"), "utf8")).toBe("kept");
+      },
+    );
+  }
+
+  test("macOS: removes a tree reported as not empty with nothing blocked in it", async () => {
+    const root = await createWorktree();
+    await createTree(root);
+    await fs.writeFile(path.join(root, "beside"), "kept");
+    await vagueFirstRemoval("fs.chmodSync = fs.fchmodSync = () => process.exit(98);");
+    await removeConfinedDirectory(root, "tree");
+    expect(await fs.readdir(root)).toEqual(["beside"]);
+  });
+
+  /** Runs `body` before the removal of the folder `b`, once it has been emptied. */
+  const beforeRemovingB = (body: string) =>
+    `const rmdir = fs.rmdirSync; fs.rmdirSync = (name) => { if (name === "b") { ${body} } rmdir(name); };`;
+
+  test("macOS: says not empty only when something really was added, and tries once", async () => {
+    const root = await createWorktree();
+    const [, , inner] = await createTree(root);
+    await vagueFirstRemoval(beforeRemovingB('fs.writeFileSync("b/added", "x");'));
+    await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+      code: "ENOTEMPTY",
+      message: "Confined directory cleanup failed (ENOTEMPTY)",
+    });
+    expect(await fs.readdir(inner!)).toEqual(["added"]);
+  });
+
+  // An access list or an immutable flag leaves the mode as it is and refuses the
+  // entry itself. Neither can be set here, so these answer as the system does.
+  for (const [what, code, stand] of [
+    [
+      "a file an access list protects",
+      "EACCES",
+      `const unlink = fs.unlinkSync; fs.unlinkSync = (name) => { if (process.cwd().endsWith("/b")) throw Object.assign(new Error(), { code: "EACCES" }); unlink(name); };`,
+    ],
+    [
+      "an immutable folder",
+      "EPERM",
+      beforeRemovingB('throw Object.assign(new Error(), { code: "EPERM" });'),
+    ],
+  ] as const) {
+    test(`macOS: says ${code} for ${what}, not that files are being added`, async () => {
+      const root = await createWorktree();
+      const [, , inner] = await createTree(root);
+      await vagueFirstRemoval(stand);
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code });
+      expect(await exists(inner!)).toBe(true);
+    });
+  }
+
+  deniedTest(
+    deniedName("macOS: says permission was denied when the folder above refuses"),
+    async () => {
+      const root = await createWorktree();
+      await fs.mkdir(path.join(root, "parent/tree"), { recursive: true });
+      await lock(path.join(root, "parent"), 0o555);
+      await vagueFirstRemoval();
+      await expect(removeConfinedDirectory(root, "parent/tree")).rejects.toMatchObject({
+        code: "EACCES",
+      });
+      expect(await modeOf(path.join(root, "parent"))).toBe(0o555);
+    },
+  );
+
+  test("macOS: removes nothing from a folder swapped in during the last removal", async () => {
+    const root = await createWorktree();
+    const outside = await createWorktree();
+    await fs.writeFile(path.join(outside, "kept"), "kept");
+    const [, , inner] = await createTree(root);
+    const moved = path.join(root, "moved");
+    // The second time "b" is entered is the removal; the first restores access.
+    await vagueFirstRemoval(
+      `let entered = 0; const chdir = process.chdir; process.chdir = (name) => { if (name === "b" && ++entered === 2) { fs.renameSync(${JSON.stringify(inner)}, ${JSON.stringify(moved)}); fs.symlinkSync(${JSON.stringify(outside)}, ${JSON.stringify(inner)}); } chdir(name); };`,
+    );
+    await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+      code: "PATH_REPLACED",
+    });
+    expect(await fs.readFile(path.join(outside, "kept"), "utf8")).toBe("kept");
+    expect(await fs.readFile(path.join(moved, "file"), "utf8")).toBe("x");
+  });
+
+  // Elsewhere "not empty" may hide a refusal, so there it is looked into.
+  const passedOut = ["EBUSY", "EROFS", ...(process.platform === "linux" ? ["ENOTEMPTY"] : [])];
+  for (const code of passedOut) {
     test(`passes ${code} out without trying again`, async () => {
       const root = await createWorktree();
       await fs.mkdir(path.join(root, "tree"));

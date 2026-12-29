@@ -35,6 +35,7 @@ import { pendingCleanupFolders } from "./cleanup.js";
 import { listUnfinishedDeletions } from "./unfinished-deletions.js";
 import { EnvironmentLifecycleTaskTracker } from "./lifecycle-tasks.js";
 import { environmentStateDirectory } from "./state-paths.js";
+import { measureOccupiedSpace } from "../disk-usage.js";
 import type { Environment } from "../models.js";
 import { runCommand } from "../shell.js";
 import { StorageService, type CoordinatorsStorage } from "../storage/service.js";
@@ -334,8 +335,9 @@ describe("environment cleanup reconciler", () => {
       spyOn(storage, "loadProjects").mockResolvedValue([project]);
       const worktreePath = path.join(worktreeDir, "project-gone");
       await fs.mkdir(worktreePath);
-      await fs.writeFile(path.join(worktreePath, "file"), Buffer.alloc(200 * 1024, 1));
-      // Nothing inside the worktree can be opened up to remove it from here.
+      const file = path.join(worktreePath, "file");
+      await fs.writeFile(file, Buffer.alloc(200 * 1024, 1));
+      // Refuses the worktree itself. Linux keeps the file in it too; macOS empties it first.
       locked.push(worktreeDir);
       await fs.chmod(worktreeDir, 0o500);
       const ledger = environmentCleanupLedger(dataDir);
@@ -377,7 +379,12 @@ describe("environment cleanup reconciler", () => {
           bytesLeftPartial: false,
           failedAt: "2026-11-02T00:00:00.000Z",
         });
-        expect(told!.bytesLeft).toBeGreaterThanOrEqual(200 * 1024);
+        const kept = await fs.stat(file).then(
+          (stats) => stats.size,
+          () => 0,
+        );
+        expect(told!.bytesLeft).toBeGreaterThanOrEqual(kept);
+        expect(told!.bytesLeft).toBe((await measureOccupiedSpace([worktreePath]))!.bytes);
         const written = warn.mock.calls.flat().join("\n");
         expect(written).toContain("permission-denied");
         expect(written).toContain("cleanup.exhausted");

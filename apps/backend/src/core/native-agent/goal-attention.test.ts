@@ -6,7 +6,12 @@
  */
 import { describe, expect, mock, test } from "bun:test";
 import type { BuildPipelineAgent } from "@orkestrator/protocol/build-pipeline";
-import { sessionGoal, type NativeAgentGoal } from "@orkestrator/protocol/native-agent-goal";
+import {
+  NATIVE_AGENT_GOAL_REASONS,
+  sessionGoal,
+  type NativeAgentGoal,
+  type NativeAgentGoalReason,
+} from "@orkestrator/protocol/native-agent-goal";
 import {
   claudeConnection,
   codexConnection,
@@ -15,6 +20,7 @@ import {
   httpProvider,
   piConnection,
 } from "../agent-provider-test-support.js";
+import type { NativeAgentGoalHost } from "./goal-service.js";
 import type { BridgeConnection, NativeAgentRuntimeProvider } from "./provider.js";
 import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { createProviderStub, withService } from "./service-projection-test-support.js";
@@ -240,6 +246,57 @@ describe("goal attention", () => {
       expect(reason).toBe("agent_finished");
     });
   }
+
+  describe("a goal that stops in a tab with an unread failure", () => {
+    /** Every reason a goal rings for, by whether its last turn is known to have ended. */
+    const CUT_OFF = new Set<NativeAgentGoalReason>([
+      "outcome-unknown",
+      "runtime-stopped",
+      "environment-stopped",
+      "session-replaced",
+    ]);
+    // A person's own stop never rings, and these two are failures themselves.
+    const OTHERS: readonly NativeAgentGoalReason[] = [
+      "user-paused",
+      "user-stopped",
+      "turn-failed",
+      "continuation-failed",
+    ];
+    for (const statusReason of NATIVE_AGENT_GOAL_REASONS) {
+      if (OTHERS.includes(statusReason)) continue;
+      const keeps = CUT_OFF.has(statusReason);
+      test(`${statusReason}: ${keeps ? "keeps" : "replaces"} it`, async () => {
+        const stub = createProviderStub("claude");
+        await withService(
+          { prefix: "orkestrator-goal-failure-", provider: async () => stub.provider },
+          async ({ storage, service }) => {
+            await storage.adoptNativeAgentSession({
+              key: key("claude"),
+              environmentId: "env-1",
+              agent: "claude",
+              logicalSessionKey: "tab-1",
+              providerSessionId: "provider-1",
+            });
+            const failed = await storage.recordEnvironmentSessionCompletion(
+              "env-1",
+              new Date().toISOString(),
+              "agent_failed",
+              undefined,
+              "tab-1",
+            );
+            const { host } = service.goals as unknown as { host: NativeAgentGoalHost };
+            await host.ringAttention(
+              (await storage.getNativeAgentSession(key("claude")))!,
+              goal({ status: "paused", statusReason }),
+            );
+            const { unreadSessionEntries } = (await storage.getEnvironment("env-1"))!;
+            if (keeps) expect(unreadSessionEntries).toEqual(failed.unreadSessionEntries!);
+            else expect(unreadSessionEntries).toMatchObject([{ reason: "agent_finished" }]);
+          },
+        );
+      });
+    }
+  });
 
   test("a typed /goal in the queue sets the goal, journals nothing and empties the queue", async () => {
     const stub = createProviderStub("claude");

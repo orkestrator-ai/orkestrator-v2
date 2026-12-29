@@ -663,8 +663,9 @@ export function toNodeEnvironmentSummary(
       : undefined;
   const userRequests = userRequestsFor(raw);
   const waitingTmuxTabs = waitingTmuxTabsFor(raw);
+  // Kept beside an environment-wide question or wait, which does not settle it.
   const environmentFailureAt =
-    raw.hasUnreadWork === true && raw.unreadEnvironmentReason === "agent_failed"
+    raw.hasUnreadWork === true && raw.unreadEnvironmentReason
       ? summaryTimestamp(raw.unreadEnvironmentFailureAt)
       : undefined;
   return {

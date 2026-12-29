@@ -2,7 +2,7 @@
  * Waiting graph runs in the sidebar (item 208): the environment's
  * `graph-run` activity and one attention mark per wait, on a real store.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -17,6 +17,10 @@ import {
   type GraphRunWaitOpened,
 } from "./run-attention.js";
 import { graphEnvironmentFixture } from "./run-test-support.js";
+import { environmentAttentionItems } from "@orkestrator/protocol/attention-list";
+import type { BackendId } from "@orkestrator/protocol/federation";
+import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
+import type { Environment } from "../models.js";
 import { StorageService } from "../storage/service.js";
 
 const T1 = "2026-10-29T12:00:00.000Z";
@@ -230,6 +234,149 @@ describe("what a graph run's end rings", () => {
       "native-agent",
     );
     expect((await storage.getEnvironment("e1"))!.unreadReason).toBe("agent_failed");
+  });
+
+  test("a run that completes replaces a run's failure, unless one is still failed", async () => {
+    const { storage, attention, run } = await runningRun();
+    let failed = await storage.graphRuns.saveGraphRun(
+      { ...run, status: "failed", finishedAt: new Date().toISOString() },
+      run.revision,
+    );
+    await attention.observeRun(run.id);
+    const failedAt = (await storage.getEnvironment("e1"))!.unreadEnvironmentFailureAt;
+
+    // An end in the millisecond the source next goes working counts as that work's.
+    const ended = Date.now();
+    while (Date.now() <= ended) await Bun.sleep(1);
+
+    // Another run completes while the first is still failed.
+    const other = await storage.graphRuns.createGraphRun(
+      humanRun("e1", "p1", { id: "run-other", status: "running", activations: [] }),
+    );
+    await attention.observeRun(other.id);
+    await storage.graphRuns.saveGraphRun(
+      { ...other, status: "complete", finishedAt: new Date().toISOString() },
+      other.revision,
+    );
+    await attention.observeRun(other.id);
+    expect(await storage.getEnvironment("e1")).toMatchObject({
+      unreadReason: "agent_failed",
+      unreadEnvironmentFailureAt: failedAt,
+    });
+
+    // The failed run is started again and completes.
+    const { finishedAt: _finishedAt, ...restarted } = failed;
+    failed = await storage.graphRuns.saveGraphRun(
+      { ...restarted, status: "running" },
+      failed.revision,
+    );
+    await attention.observeRun(run.id);
+    await storage.graphRuns.saveGraphRun(
+      { ...failed, status: "complete", finishedAt: new Date().toISOString() },
+      failed.revision,
+    );
+    await attention.observeRun(run.id);
+    const environment = (await storage.getEnvironment("e1"))!;
+    expect(environment.unreadReason).toBe("agent_finished");
+    expect(environment.unreadEnvironmentFailureAt).toBeUndefined();
+  });
+
+  describe("a failed run that is started again and completes without a finishing edge", () => {
+    const later = () => new Date(Date.now() + 1_000).toISOString();
+    const failuresShown = (environment: Environment) =>
+      environmentAttentionItems(
+        toNodeEnvironmentSummary("bk_test" as BackendId, { ...environment })!,
+      ).failedTurns.length;
+
+    /** A run that failed, with the failed tab of one of its agents. */
+    async function failedRun() {
+      const { storage, attention, run } = await runningRun();
+      const save = async (current: GraphRun, fields: Partial<GraphRun>) => {
+        const { finishedAt: _finishedAt, ...rest } = current;
+        const saved = await storage.graphRuns.saveGraphRun(
+          { ...rest, ...fields },
+          current.revision,
+        );
+        await attention.observeRun(saved.id);
+        return saved;
+      };
+      const failed = await save(run, { status: "failed", finishedAt: new Date().toISOString() });
+      await storage.recordEnvironmentSessionCompletion(
+        "e1",
+        new Date().toISOString(),
+        "agent_failed",
+        undefined,
+        `env-e1:graph-run-session:${run.id}:build#1.1`,
+      );
+      const environment = async () => (await storage.getEnvironment("e1"))!;
+      expect(failuresShown(await environment())).toBe(2);
+      const waiting = (id: string) =>
+        storage.graphRuns
+          .createGraphRun(humanRun("e1", "p1", { id, activations: [humanActivation("first", T1)] }))
+          .then(async (created) => {
+            await attention.observeRun(created.id);
+            return created;
+          });
+      const state = async () => (await environment()).agentActivitySources?.["graph-run"]?.state;
+      return { storage, save, failed, environment, waiting, state };
+    }
+
+    test("from its own wait: nothing more rings, and no failure is left", async () => {
+      const { storage, save, failed, environment, state } = await failedRun();
+      const waited = await save(failed, {
+        status: "waiting",
+        activations: [humanActivation("first", T1)],
+      });
+      expect(await state()).toBe("waiting");
+      const rung = mock();
+      storage.addEnvironmentAttentionListener(rung);
+      const { lastActivityAt } = await environment();
+      await save(waited, {
+        status: "complete",
+        finishedAt: later(),
+        activations: [humanActivation("first", T1, { answered: true })],
+      });
+      expect(await state()).toBe("idle");
+      const after = await environment();
+      expect(after.unreadEnvironmentFailureAt).toBeUndefined();
+      expect(failuresShown(after)).toBe(0);
+      expect(after).toMatchObject({ hasUnreadWork: true, lastActivityAt });
+      expect(rung).not.toHaveBeenCalled();
+    });
+
+    for (const observedWorking of [true, false]) {
+      test(`beside a run that waits, which goes on waiting (observedWorking=${observedWorking})`, async () => {
+        const { save, failed, environment, waiting, state } = await failedRun();
+        await waiting("run-waiting");
+        expect(await state()).toBe("waiting");
+        const restarted = observedWorking ? await save(failed, { status: "running" }) : failed;
+        expect(await state()).toBe(observedWorking ? "working" : "waiting");
+        await save(restarted, { status: "complete", finishedAt: later() });
+        expect(await state()).toBe("waiting");
+        const after = await environment();
+        expect(after.unreadEnvironmentFailureAt).toBeUndefined();
+        expect(failuresShown(after)).toBe(0);
+        expect(after).toMatchObject({ agentActivityState: "waiting", hasUnreadWork: true });
+        expect(["agent_question", "agent_waiting"]).toContain(after.unreadReason!);
+      });
+    }
+
+    test("a sibling that completes beside a wait leaves it while the run is still failed", async () => {
+      const { save, failed, environment, waiting, state } = await failedRun();
+      const sibling = await waiting("run-sibling");
+      await waiting("run-waiting");
+      const { unreadEnvironmentFailureAt } = await environment();
+      expect(unreadEnvironmentFailureAt).toBeString();
+      await save(sibling, { status: "complete", finishedAt: later(), activations: [] });
+      expect(await state()).toBe("waiting");
+      const after = await environment();
+      expect(after.unreadEnvironmentFailureAt).toBe(unreadEnvironmentFailureAt);
+      expect(failuresShown(after)).toBe(2);
+      // Cancelling the failed run is no success either.
+      await save(failed, { status: "cancelled", finishedAt: later() });
+      expect((await environment()).unreadEnvironmentFailureAt).toBe(unreadEnvironmentFailureAt);
+      expect(failuresShown(await environment())).toBe(2);
+    });
   });
 
   test("a cancelled run does not swallow a sibling's wait for input", async () => {

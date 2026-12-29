@@ -39,6 +39,7 @@ export function toClientEnvironment(environment: Environment): ClientEnvironment
   const {
     agentActivitySources: _agentActivitySources,
     unreadEnvironmentFailureSource: _unreadEnvironmentFailureSource,
+    unreadEnvironmentFailures: _unreadEnvironmentFailures,
     frontendAgentActivityObservers: _frontendObservers,
     launchRequest: _launchRequest,
     initialPromptAttachments: _attachments,

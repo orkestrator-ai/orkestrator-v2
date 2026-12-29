@@ -197,6 +197,8 @@ export interface NativeAgentLaunchActivityReconcilerHost {
     session: PersistedNativeAgentSession,
     provider: NativeAgentRuntimeProvider,
   ): Promise<{ answered: number; remaining: number } | null>;
+  /** The user asked to stop this request, and storage has not recorded it yet. */
+  turnInterruptPending?(sessionKey: string, requestId: string): boolean;
   /** The service's public prompt dispatch. */
   dispatchPrompt(input: DispatchNativeAgentPromptInput): Promise<PersistedNativeAgentSession>;
   /** Prompt dispatch with a preparation step run against the resolved session. */
@@ -361,8 +363,8 @@ export class NativeAgentLaunchActivityReconciler {
   }
 
   /**
-   * Whether a session whose bridge has gone lost a running turn, asked only on
-   * a completion edge. A session seen working did not finish, unless the user
+   * How the turn of a session whose bridge has gone ended, asked only on a
+   * completion edge. A session seen working did not finish, unless the user
    * had already stopped that turn. A session this process never saw has no
    * edge of its own: it counts only where the durable aggregate says something
    * was working, and only with a dispatched turn that has no recorded end.
@@ -370,22 +372,39 @@ export class NativeAgentLaunchActivityReconciler {
   private bridgeLostTurn(
     session: PersistedNativeAgentSession,
     unwatchedWorking: boolean,
-  ): () => Promise<boolean> {
+  ): () => Promise<TurnEnd> {
     return async () => {
       const observed = this.observedSessionActivity.get(session.key);
       // The stop's write may be newer than the sweep's session list.
       const current = (await this.storage.getNativeAgentSession(session.key)) ?? session;
-      if (this.runtimeStopPending(current)) return false;
-      if (observed?.providerSessionId === session.providerSessionId && observed.state === "working")
-        return (
-          !latestTurnStopped(current) &&
-          !current.turnOutcomes?.some(
-            (entry) =>
-              entry.requestId === latestRequestId(current) && entry.outcome === "completed",
-          )
-        );
-      return observed === undefined && unwatchedWorking && hasUnsettledTurn(current);
+      if (this.runtimeStopPending(current)) return "unproven";
+      const completed = current.turnOutcomes?.some(
+        (entry) => entry.requestId === latestRequestId(current) && entry.outcome === "completed",
+      );
+      const lost =
+        observed?.providerSessionId === session.providerSessionId && observed.state === "working"
+          ? !latestTurnStopped(current) && !completed
+          : observed === undefined && unwatchedWorking && hasUnsettledTurn(current);
+      return lost ? "failed" : completed ? "finished" : "unproven";
     };
+  }
+
+  /**
+   * Whether the turn that just went idle may have been stopped: it rings like
+   * any other end, but is no success and leaves the tab's unread failure. A
+   * session with no request of ours runs a workflow's turns, whose stops are
+   * not recorded here; the workflow's own success clears those.
+   */
+  private async turnStopped(session: PersistedNativeAgentSession): Promise<boolean> {
+    // The stop's write may be newer than the sweep's session list.
+    const current = (await this.storage.getNativeAgentSession(session.key)) ?? session;
+    const requestId = latestRequestId(current);
+    return (
+      requestId === undefined ||
+      latestTurnStopped(current) ||
+      this.runtimeStopPending(current) ||
+      this.host.turnInterruptPending?.(session.key, requestId) === true
+    );
   }
 
   /** Forget a provider group's back-off when its provider is retired. */
@@ -972,7 +991,7 @@ export class NativeAgentLaunchActivityReconciler {
             completionPending?: boolean;
             inlineQuestionIds?: readonly string[];
             contentRevision?: string;
-            readTurnFailed?: () => Promise<boolean>;
+            readTurnEnd?: () => Promise<TurnEnd>;
             providerObserved?: boolean;
           } = {},
         ): Promise<void> => {
@@ -991,7 +1010,7 @@ export class NativeAgentLaunchActivityReconciler {
             () => runtimeStillCurrent() && this.observations.accepts(ticket, session.key),
             details.completionPending,
             details.contentRevision,
-            details.readTurnFailed,
+            details.readTurnEnd,
             unwatchedWorking,
             details.providerObserved === true,
             details.inlineQuestionIds,
@@ -1034,7 +1053,7 @@ export class NativeAgentLaunchActivityReconciler {
         const applyBridgeGone = async (): Promise<void> => {
           for (const session of group) {
             await applyObservation(session, "idle", {
-              readTurnFailed: this.bridgeLostTurn(session, unwatchedWorking),
+              readTurnEnd: this.bridgeLostTurn(session, unwatchedWorking),
             });
           }
         };
@@ -1196,17 +1215,16 @@ export class NativeAgentLaunchActivityReconciler {
                   ? { contentRevision: observation.contentRevision }
                   : {}),
                 inlineQuestionIds: inlineQuestionPending ? pendingIds : [],
-                readTurnFailed: async () => {
+                readTurnEnd: async () => {
                   const outcome = session.turnOutcomes?.find(
                     (entry) => entry.requestId === latestRequestId(session),
                   );
-                  if (outcome) return outcome.outcome === "failed";
-                  if (observation?.turnFailed === true) return true;
+                  if (outcome) return outcome.outcome === "failed" ? "failed" : "finished";
+                  if (observation?.turnFailed === true) return "failed";
                   try {
-                    return (
-                      (await readTurnTerminalFailure(groupProvider, session)) ||
-                      (await readTurnLost(groupProvider, session))
-                    );
+                    const end = await readTurnTerminalEnd(groupProvider, session);
+                    if (end !== "finished") return end;
+                    return await readJournaledTurnEnd(groupProvider, session);
                   } catch (error) {
                     nonProviderReadFailed = true;
                     throw error;
@@ -1557,13 +1575,13 @@ export class NativeAgentLaunchActivityReconciler {
     completionPending?: boolean,
     contentRevision?: string,
     /**
-     * Whether the turn this edge ends failed, asked only on a completion edge:
+     * How the turn this edge ends ended, asked only on a completion edge:
      * the activity observation's `turnFailed`, or for a provider that keeps a
      * failure off its lifecycle, a read of the turn's outcome. Also asked for
      * a session first answering idle where `unwatchedWorking` holds; there a
      * successful end also belongs to the session the sweep identified.
      */
-    readTurnFailed?: () => Promise<boolean>,
+    readTurnEnd?: () => Promise<TurnEnd>,
     unwatchedWorking = false,
     providerObserved = false,
     inlineQuestionIds: readonly string[] = [],
@@ -1618,12 +1636,9 @@ export class NativeAgentLaunchActivityReconciler {
       completionPending !== true;
     let attentionRecorded = false;
     if ((durableAttentionEdge || unwatchedTurnEnd) && owner === "environment") {
+      const end = state === "waiting" ? undefined : ((await readTurnEnd?.()) ?? "finished");
       const reason =
-        state === "waiting"
-          ? "agent_waiting"
-          : (await readTurnFailed?.())
-            ? "agent_failed"
-            : "agent_finished";
+        end === undefined ? "agent_waiting" : end === "failed" ? "agent_failed" : "agent_finished";
       if (stillApplicable && !stillApplicable())
         return { completed: false, attentionRecorded: false };
       // A turn the goal loop will follow up is not the agent finishing. The
@@ -1637,12 +1652,15 @@ export class NativeAgentLaunchActivityReconciler {
         reason === "agent_failed" ||
         (providerObserved && hasUnsettledTurn(session))
       ) {
+        const stopped =
+          reason === "agent_finished" && (end === "unproven" || (await this.turnStopped(session)));
         await this.storage.recordEnvironmentSessionCompletion(
           session.environmentId,
           new Date(this.host.now()).toISOString(),
           reason,
           state === "waiting" ? undefined : completionKey(session),
           session.logicalSessionKey,
+          { stopped },
         );
         attentionRecorded = true;
       }
@@ -2484,56 +2502,63 @@ export class NativeAgentLaunchActivityReconciler {
   }
 }
 
+/** `unproven`: someone stopped the turn, or nothing shows how it ended. */
+type TurnEnd = "finished" | "failed" | "unproven";
+
 /**
- * The failure a provider keeps off its lifecycle: OpenCode reads idle after a
+ * The end a provider keeps off its lifecycle: OpenCode reads idle after a
  * failed turn and keeps the error on the request's answer; Grok's bridge
  * journals a turn it cut short. Read only on a completion edge, from the latest
  * dispatched request's outcome, never a session touch. The user's own stop is
  * not a failure. An unavailable outcome must reject so the group retries
  * without consuming its completion edge.
  */
-async function readTurnTerminalFailure(
+async function readTurnTerminalEnd(
   provider: NativeAgentRuntimeProvider,
   session: PersistedNativeAgentSession,
-): Promise<boolean> {
+): Promise<TurnEnd> {
   const requestId = session.dispatchedRequestIds?.at(-1);
-  if (!requestId || !provider.turnTerminalError) return false;
+  if (!requestId || !provider.turnTerminalError) return "finished";
   const terminalError = await provider.turnTerminalError(session.providerSessionId, requestId);
-  return terminalError !== null && terminalError !== TURN_STOPPED_BY_USER_MESSAGE;
+  if (terminalError === null) return "finished";
+  return terminalError === TURN_STOPPED_BY_USER_MESSAGE ? "unproven" : "failed";
 }
 
 /**
- * Whether the bridge answering now says an earlier process of it took the
- * session's latest request and left no outcome: its turn was cut short, however
- * idle the restored session reads. Cursor, Grok and Pi restore such a session
- * with no error, so this is the only trace. Best effort: every other answer,
- * and a failed read, leaves the turn reported as it would have been. OpenCode
- * has no such journal: it never answers `lost`, and asking reads its transcript.
+ * What the bridge's dispatch journal says about the end of the session's latest
+ * request. `lost` means an earlier process of the bridge took it and left no
+ * outcome: its turn was cut short, however idle the restored session reads.
+ * Cursor, Grok and Pi restore such a session with no error, so this is the only
+ * trace. Only `dispatched` rules that out: a failed read, or any other answer,
+ * proves no success. The turn still rings as a finish, but replaces no failure.
+ * OpenCode has no such journal: it never answers `lost`, and asking reads its
+ * transcript.
  * Claude's restored dispatch claims also include successfully completed turns;
  * only its explicit interruption evidence can prove that a turn failed.
  */
-async function readTurnLost(
+async function readJournaledTurnEnd(
   provider: NativeAgentRuntimeProvider,
   session: PersistedNativeAgentSession,
-): Promise<boolean> {
+): Promise<TurnEnd> {
   const requestId = session.dispatchedRequestIds?.at(-1);
   if (
     !["codex", "cursor", "grok", "pi", "antigravity"].includes(session.agent) ||
     !requestId ||
     !provider.dispatchStatus
   )
-    return false;
+    return "finished";
   if (
     session.turnOutcomes?.some(
       (outcome) => outcome.requestId === requestId && outcome.outcome === "completed",
     )
   )
-    return false;
-  if (latestTurnStopped(session)) return false;
+    return "finished";
+  if (latestTurnStopped(session)) return "unproven";
   const status = await provider
     .dispatchStatus(session.providerSessionId, requestId)
     .catch(() => "unknown" as const);
-  return status === "lost";
+  if (status === "lost") return "failed";
+  return status === "dispatched" ? "finished" : "unproven";
 }
 
 function latestRequestId(session: PersistedNativeAgentSession): string | undefined {

@@ -79,10 +79,10 @@ function reviewFailures(environment: Environment | undefined): ReviewFailure[] {
  * The failures the user clicked. A machine on an older version says only that
  * one happened; what it was then comes from the environment's record.
  *
- * So does a failure in a review's own session, which no row or event names. It
- * was clicked when the whole row was and it had happened by then (`seenAt`), or
- * when a notification gives its exact time. An alert or a notification about
- * another failure leaves it alone.
+ * So does a failure in a review's own session, which a row or event gives only
+ * the time of. It was clicked when the whole row was and it had happened by
+ * then (`seenAt`), or when what was clicked gives its exact time. An alert or
+ * a notification about another failure leaves it alone.
  */
 function knownFailures(
   { failures: shown, seenAt }: FailureTarget,
@@ -90,20 +90,22 @@ function knownFailures(
 ): Failure[] {
   if (!environment) return newestFailuresFirst(shown);
   const reviews = reviewFailures(environment);
+  const isReviews = (failure: UnreadFailure, review: ReviewFailure) =>
+    !failure.tabId && !failure.source && timeOf(failure.at) === timeOf(review.at);
+  const reviewOwned = (failure: UnreadFailure) =>
+    reviews.some((review) => isReviews(failure, review));
   const told = shown.filter(({ tabId, at }) => tabId || at);
   if (!told.length) {
     const recorded: Failure[] = [
       ...recordUnreadFailures(environment as unknown as Record<string, unknown>).filter(
-        ({ tabId, at }) => tabId || at,
+        (failure) => (failure.tabId || failure.at) && !reviewOwned(failure),
       ),
       ...reviews,
     ];
     return newestFailuresFirst(recorded.length ? recorded : shown);
   }
-  const isReviews = (failure: UnreadFailure, review: ReviewFailure) =>
-    !failure.tabId && !failure.source && timeOf(failure.at) === timeOf(review.at);
   return newestFailuresFirst<Failure>([
-    ...told.filter((failure) => !reviews.some((review) => isReviews(failure, review))),
+    ...told.filter((failure) => !reviewOwned(failure)),
     ...reviews.filter(
       (review) =>
         coveredBy(review.at, seenAt ?? null) || told.some((failure) => isReviews(failure, review)),

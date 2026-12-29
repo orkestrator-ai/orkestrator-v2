@@ -1,4 +1,10 @@
-import { AlertCircle, CheckCircle2, MessageCircleQuestion, ShieldAlert } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  CirclePause,
+  MessageCircleQuestion,
+  ShieldAlert,
+} from "lucide-react";
 import type { AgentPendingInteractionSummary } from "@orkestrator/protocol/agent-registry";
 import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { cn } from "@/lib/utils";
@@ -57,6 +63,7 @@ const TONE_CLASS: Record<EnvironmentRowAttention["tone"], string> = {
   waiting: "text-amber-500",
   setup: "text-amber-500",
   failed: "text-failure",
+  interrupted: "text-amber-500",
   unread: "text-zinc-400",
 };
 
@@ -69,6 +76,8 @@ function AttentionIcon({
 }) {
   const className = "h-3 w-3 shrink-0";
   if (attention.tone === "failed") return <AlertCircle className={className} aria-hidden="true" />;
+  if (attention.tone === "interrupted")
+    return <CirclePause className={className} aria-hidden="true" />;
   if (attention.tone === "unread") return <CheckCircle2 className={className} aria-hidden="true" />;
   if (attention.tone === "setup") return <ShieldAlert className={className} aria-hidden="true" />;
   const question = pending
@@ -85,7 +94,8 @@ function AttentionIcon({
  * The second line of an environment row that needs the user: what a waiting
  * agent waits on ("Needs approval: Run bun install · 8 min"), or unread work
  * the bell alone does not explain ("Agent failed", with its reason when one is
- * stored: "Agent failed: usage limit reached"). A plain unread finish has no
+ * stored: "Agent failed: usage limit reached", or "Interrupted by an app
+ * update", in amber, for work a planned stop cut off). A plain unread finish has no
  * line; its bell is enough. Clicking it opens the tab holding the request; for
  * anything else the row decides what `null` opens (`model.opening`). Words cut
  * short in a narrow sidebar are whole on hover and to a screen reader.

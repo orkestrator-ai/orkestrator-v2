@@ -14,6 +14,7 @@ export type { SetupApprovalsStorage } from "./setup-approvals.js";
 export type { CapabilitiesStorage } from "./capabilities.js";
 export type { EnvironmentIsolationStorage } from "./environment-isolation.js";
 export type { MachineLoadHistoryStorage } from "./machine-load-history.js";
+export type { PlannedStopsStorage } from "./planned-stops.js";
 export type { WorkHistoryStorage } from "./work-history.js";
 export type {
   HomeStatusRound,
@@ -39,6 +40,7 @@ import type {
   CoordinatorWakeAttentionEvent,
   EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
+import type { FailureReason } from "@orkestrator/protocol/failure-reasons";
 import type { EventLedger } from "../automation-events/index.js";
 import type { ScheduledJobStore } from "../scheduled-jobs/index.js";
 import type { PermissionRuleStore } from "../permission-rules/index.js";
@@ -80,6 +82,7 @@ import type { WorkHistoryStorage } from "./work-history.js";
 import type { CompletedWork, ProvenFailures } from "./unread-work.js";
 import type { KeptTestResultsStorage } from "./kept-test-results.js";
 import type { MachineLoadHistoryStorage } from "./machine-load-history.js";
+import type { PlannedStopsStorage } from "./planned-stops.js";
 import type { HomeStatusRoundsStorage } from "./home-status-rounds.js";
 import type { WatchedPullRequestsStorage } from "./watched-pull-requests.js";
 import type { PromptQueueEditsStorage } from "./prompt-queue-edits.js";
@@ -235,6 +238,7 @@ export class StorageService {
   readonly watchedPullRequests: WatchedPullRequestsStorage;
   /** This machine's load history (`machine-load.ts`, #2287). */
   readonly machineLoadHistory: MachineLoadHistoryStorage;
+  readonly plannedStops: PlannedStopsStorage;
   /** What finished builds and Multi Reviews left behind (`work-history.ts`). */
   readonly workHistory: WorkHistoryStorage;
   /** What their tests gave, with the end of each output (`kept-test-results.ts`). */
@@ -279,6 +283,7 @@ export class StorageService {
     this.environmentIsolation = this.repos.environmentIsolation;
     this.watchedPullRequests = this.repos.watchedPullRequests;
     this.machineLoadHistory = this.repos.machineLoadHistory;
+    this.plannedStops = this.repos.plannedStops;
     this.workHistory = this.repos.workHistory;
     this.keptTestResults = this.repos.keptTestResults;
     this.homeStatusRounds = this.repos.homeStatusRounds;
@@ -711,6 +716,7 @@ export class StorageService {
       completionAttention?: boolean;
       completionOutcome?: AgentActivityCompletionOutcome;
       completedWork?: readonly string[];
+      failureReason?: FailureReason;
       hasWaitingNativeTab?: boolean;
     } = {},
   ): Promise<Environment> {
@@ -760,7 +766,7 @@ export class StorageService {
     > = "agent_finished",
     completionKey?: string,
     sessionKey?: string,
-    options?: { stopped?: boolean; completed?: CompletedWork },
+    options?: { stopped?: boolean; completed?: CompletedWork; failureReason?: FailureReason },
   ): Promise<Environment> {
     return this.repos.projects.recordEnvironmentSessionCompletion(
       environmentId,

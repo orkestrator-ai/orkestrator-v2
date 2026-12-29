@@ -352,7 +352,7 @@ test.describe("a refused login in a claude-tmux tab rings the failed bell", () =
 
         await goto(bell.name);
         await expect(
-          page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.agent_failed, { exact: true }),
+          page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.refused, { exact: true }),
         ).toBeVisible({
           timeout: 10_000,
         });

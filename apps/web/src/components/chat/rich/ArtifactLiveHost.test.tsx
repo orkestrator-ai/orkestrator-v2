@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { lazy, Suspense } from "react";
 import { TRANSCRIPT_ARTIFACT_COMMANDS } from "@orkestrator/protocol/transcript-artifact-commands";
 import { ARTIFACT_FRAME_CHANNEL } from "@orkestrator/protocol/artifact-frame-channel";
 import { FRONTEND_RENDER_POLICY } from "@orkestrator/protocol/rich-content-policy";
@@ -22,6 +23,7 @@ import { uiStore } from "@/stores/uiStore";
 import type { Environment } from "@/types";
 import { LazyArtifactLiveHost } from "./LazyArtifactLiveHost";
 import { ArtifactLiveHost, ArtifactLivePlaceholder } from "./ArtifactLiveHost";
+import { loadArtifactLiveHost } from "@/lib/window-view-loaders";
 import { appCommandStore } from "@/test/app-command-store";
 
 import { resetArtifactNetworkBlock } from "@/lib/chat/artifact-network-block";
@@ -288,6 +290,22 @@ describe("ArtifactLiveHost (browser mode)", () => {
     await waitFor(() => expect(frame().getAttribute("src")).toContain("/shell/a"));
     fireEvent.click(screen.getByRole("button", { name: "Keep current" }));
     expect(useArtifactLiveHostStore.getState().pendingSwitch).toBeNull();
+  });
+
+  test("an artifact opened before the window loaded its host is shown once it has", async () => {
+    const arrived = Promise.withResolvers<void>();
+    const Host = lazy(() => arrived.promise.then(loadArtifactLiveHost));
+    render(
+      <Suspense fallback={null}>
+        <Host />
+      </Suspense>,
+    );
+    act(() => {
+      useArtifactLiveHostStore.getState().request(owner(), target("a"));
+    });
+    expect(document.querySelectorAll("[data-artifact-live-host]")).toHaveLength(0);
+    arrived.resolve();
+    await waitFor(() => expect(frame().getAttribute("src")).toContain("/shell/a"));
   });
 
   test("loads the trusted viewer shell, never the document, sandboxed with no referrer", async () => {

@@ -1,6 +1,6 @@
 import { preferredUnreadReason } from "@orkestrator/protocol/environment-attention";
 import { useEffect, useRef } from "react";
-import { showEnvironmentUnreadToast } from "@/components/environments/environmentUnreadToast";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { useNodeScope, useSignal } from "@/lib/node-scope/providers";
 import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { scopeSnapshotSync } from "@/lib/node-scope/snapshot-sync";
@@ -16,6 +16,34 @@ import { createLogger, formatLogError } from "@/lib/logger";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
 const log = createLogger("web.environment");
+
+type UnreadToast = typeof import("@/components/environments/environmentUnreadToast");
+let unreadToast: UnreadToast | undefined;
+
+/** The message's code. Nothing needs it before an environment with unread work is opened. */
+export function loadUnreadToast(): Promise<UnreadToast> {
+  return import("@/components/environments/environmentUnreadToast").then(
+    (module) => (unreadToast = module),
+  );
+}
+
+/** Tells what lit the bell: at once, except the first time, when its code has to load. */
+function tellUnread(environment: Environment, scope: NodeScope): void {
+  if (unreadToast) {
+    unreadToast.showEnvironmentUnreadToast(environment, scope);
+    return;
+  }
+  loadUnreadToast()
+    .then(({ showEnvironmentUnreadToast }) => {
+      if (!scope.disposed) showEnvironmentUnreadToast(environment, scope);
+    })
+    .catch((error: unknown) => {
+      log.warn("unread.message-failed", {
+        environmentId: environment.id,
+        error: formatLogError(error),
+      });
+    });
+}
 
 /** The response may be applied only if no newer activity arrived meanwhile. */
 function persistedIsCurrent(current: Environment, persisted: Environment): boolean {
@@ -97,7 +125,7 @@ export function useUnreadEnvironmentSync(): void {
     // The tabs are not known yet; decide once the layout has been restored.
     if (acknowledgement.kind === "pending") return;
     pendingActivationRef.current = null;
-    if (activated) showEnvironmentUnreadToast(environment, scope);
+    if (activated) tellUnread(environment, scope);
     if (acknowledgement.kind === "none") return;
 
     const observedActivityAt = environment.lastActivityAt ?? null;

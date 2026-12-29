@@ -10,15 +10,18 @@ export type BellPlatform = (typeof BELL_PLATFORMS)[number];
 
 /**
  * - `refused`: a turn the loopback model refuses (401) rings `agent_failed`,
- *   and opening the environment shows "Agent failed".
+ *   and opening the environment shows "Agent failed: sign-in needed".
  * - `stop`: a held turn stopped by the user never rings `agent_failed`; it
  *   rings `agent_finished`, as `native-agent/failed-turn-attention.test.ts`
  *   pins for every bridge (only a goal's own Stop rings nothing).
  * - `bridge-kill`: a held turn whose bridge is killed rings `agent_failed`.
  * - `restart`: a held turn across a killed and restarted backend (its local
  *   bridge goes with it) rings `agent_failed`.
+ * - `planned-restart`: the same, but the backend is asked to stop, as the app
+ *   does when it quits or updates. The turn is interrupted, not failed; its
+ *   unread reason stays `agent_failed` so that an older client keeps the mark.
  */
-export const BELL_CASES = ["refused", "stop", "bridge-kill", "restart"] as const;
+export const BELL_CASES = ["refused", "stop", "bridge-kill", "restart", "planned-restart"] as const;
 export type BellCase = (typeof BELL_CASES)[number];
 
 function selection<T extends string>(
@@ -54,7 +57,10 @@ export type BellEnvironment = "local" | "container";
 
 /** A container run covers native Claude only, the platform its fake serves. */
 export const CONTAINER_BELL_PLATFORMS = ["claude"] as const satisfies readonly BellPlatform[];
-/** `bridge-kill` signals a host process, so a container run cannot select it. */
+/**
+ * `bridge-kill` signals a host process, and no stop of the app ends a
+ * container's turn, so a container run can select neither of those cases.
+ */
 export const CONTAINER_BELL_CASES = [
   "refused",
   "stop",
@@ -170,11 +176,26 @@ export function expectedUnread(kind: BellCase): "agent_failed" | "agent_finished
   return kind === "stop" ? "agent_finished" : "agent_failed";
 }
 
-/** The toast title `environmentUnreadToast.tsx` shows for each expected reason. */
+/** The toast title `environmentUnreadToast.tsx` shows for each way a turn ended (`tabCase`). */
 export const TOAST_TITLES = {
-  agent_failed: "Agent failed",
-  agent_finished: "Agent finished",
-} as const;
+  refused: "Agent failed: sign-in needed",
+  stop: "Agent finished",
+  "bridge-kill": "Agent failed: lost connection to the agent",
+  restart: "Agent failed: lost connection to the agent",
+  "planned-restart": "Interrupted by a restart",
+} as const satisfies Record<BellCase, string>;
+
+/**
+ * What the message on opening the environment gets wrong about its tab, which
+ * is already the open one, or undefined when it says the right thing: it must
+ * name the tab as the tab strip does and not say to open it.
+ */
+export function wrongToastTab(description: string, tabTitle: string): string | undefined {
+  if (!description.includes(`“${tabTitle}”`)) return `it does not name the tab “${tabTitle}”`;
+  return /\bOpen (?:that|its) tab\b/.test(description)
+    ? "it says to open the tab that is open"
+    : undefined;
+}
 
 /** One transcript item of the open tab: its failure card's reason, if it is one, and its text. */
 export type TabRow = { failure: string | null; text: string };

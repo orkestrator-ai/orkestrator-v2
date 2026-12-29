@@ -23,6 +23,7 @@
  */
 
 import { classifyUsageLimitError, turnFailureKind } from "./agent-usage-limits.js";
+import type { FailureCause } from "./failure-reasons.js";
 
 export const PROVIDER_FAILURE_REASONS = [
   "authentication",
@@ -208,7 +209,7 @@ const RATE_PATTERNS: readonly RegExp[] = [
   /\(HTTP 429\)/,
 ];
 
-const UNAVAILABLE_PATTERNS: readonly RegExp[] = [
+const SERVICE_PATTERNS: readonly RegExp[] = [
   /\boverloaded(?:_error)?\b/i,
   /\bserverOverloaded\b/,
   /\binternal server error\b/i,
@@ -216,6 +217,10 @@ const UNAVAILABLE_PATTERNS: readonly RegExp[] = [
   /\bbad gateway\b|\bgateway time-?out\b/i,
   /\b(?:api error|http|status(?: code)?)[: ]+5\d\d\b/i,
   /\(HTTP 5\d\d\)/,
+];
+
+/** The request never got an answer: the network between here and the provider. */
+const NETWORK_PATTERNS: readonly RegExp[] = [
   /\bECONNRESET\b|\bECONNREFUSED\b|\bETIMEDOUT\b|\bENOTFOUND\b|\bEAI_AGAIN\b/,
   /\bfetch failed\b|\bnetwork error\b|\bsocket hang up\b/i,
   /\b(?:connection|stream) (?:was )?(?:reset|refused|closed|dropped|disconnected|failed|error)\b/i,
@@ -256,7 +261,7 @@ function classifyText(
   if (RATE_PATTERNS.some((pattern) => pattern.test(text))) {
     return { reason: "rate-limit", signal: "text" };
   }
-  if (UNAVAILABLE_PATTERNS.some((pattern) => pattern.test(text))) {
+  if ([...SERVICE_PATTERNS, ...NETWORK_PATTERNS].some((pattern) => pattern.test(text))) {
     return { reason: "provider-unavailable", signal: "text" };
   }
   return null;
@@ -295,6 +300,40 @@ export function classifyProviderFailure(input: {
     ...(hint ? { resetHint: hint } : {}),
     ...(resetsAt ? { resetsAt } : {}),
   };
+}
+
+/** Every bridge's fixed text for a turn lost with the process that ran it. */
+const TURN_LOST_PATTERN =
+  /\b(?:was lost|restarted|stopped|was stopped \([A-Z0-9]+\)) before this turn finished\b/;
+
+/** What Claude Code says when it cannot reach the API at all. */
+const UNREACHABLE_API_PATTERN = /\bunable to connect to api\b/i;
+
+/**
+ * Why a turn failed, as the code an environment's record may keep, or
+ * undefined when nothing names the cause. The same classification as the
+ * tab's failure card, told apart further where the text proves it: a turn lost
+ * with its process, and a network problem, which the card calls an
+ * unreachable provider.
+ */
+export function turnFailureCause(
+  input: Parameters<typeof classifyProviderFailure>[0] & {
+    /** The bridge said a restart cut the turn off. */
+    interruption?: unknown;
+  },
+): FailureCause | undefined {
+  const text = typeof input.text === "string" ? input.text.slice(0, 4_000) : "";
+  const { reason } = classifyProviderFailure(input);
+  if (reason === "turn-failed" || reason === "provider-unavailable") {
+    if (input.interruption === "restart" || TURN_LOST_PATTERN.test(text)) return "connection-lost";
+    if (
+      UNREACHABLE_API_PATTERN.test(text) ||
+      (NETWORK_PATTERNS.some((pattern) => pattern.test(text)) &&
+        !SERVICE_PATTERNS.some((pattern) => pattern.test(text)))
+    )
+      return "network-problem";
+  }
+  return reason === "turn-failed" ? undefined : reason;
 }
 
 export interface ProviderFailurePresentation {

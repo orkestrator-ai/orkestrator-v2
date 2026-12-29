@@ -13,7 +13,7 @@
  * project search matches on: a directory's last segment, never its path.
  */
 
-import { unreadFailures, type UnreadFailure } from "./attention-list.js";
+import { newestFailuresFirst, unreadFailures, type UnreadFailure } from "./attention-list.js";
 import {
   environmentKey,
   environmentRef,
@@ -25,6 +25,7 @@ import {
 } from "./federation.js";
 import type { NodeView } from "./command-nodes.js";
 import { isFinishedAttentionReason } from "./environment-attention.js";
+import { failureReason, type FailureReason } from "./failure-reasons.js";
 import type { NegotiatedDomains } from "./node-client.js";
 import type { GitHubPullRequestMergeability } from "./github-pull-requests.js";
 import {
@@ -143,6 +144,11 @@ export interface NodeEnvironmentSummary {
     tabId: string;
     reason: "agent_failed" | "agent_question" | "agent_waiting";
     activityAt?: string;
+    /**
+     * Why it failed: a code of `failure-reasons.ts`, never text. Absent when
+     * the node does not know, and from nodes that predate it.
+     */
+    failureReason?: FailureReason;
   }[];
   /**
    * Finished work nobody has looked at: the tabs it is in and when each
@@ -153,8 +159,10 @@ export interface NodeEnvironmentSummary {
   /** Unread finished work that no tab owns. */
   environmentFinished?: true;
   /**
-   * When an environment-wide agent failure (one no tab owns) was recorded, so
-   * a later failure is a new alert rather than the dismissed one.
+   * When the newest agent failure no tab owns was recorded, so a later failure
+   * is a new alert rather than the dismissed one. It is the environment's own
+   * (a build, a review) or a session's without a tab, such as the one that
+   * fixes a review's findings.
    */
   environmentFailureAt?: string;
   /**
@@ -162,6 +170,8 @@ export interface NodeEnvironmentSummary {
    * absent for any other failure and from nodes that predate it.
    */
   environmentFailureSource?: "build-pipeline";
+  /** Why the failure of `environmentFailureAt` happened, as in `alertTabs`. */
+  environmentFailureReason?: FailureReason;
   /**
    * Claude tmux tabs waiting on the user and when each prompt appeared, kept
    * apart from `activity`, which reports working while any sibling works.
@@ -555,7 +565,12 @@ export function isNodeUnreadReason(value: unknown): value is NodeUnreadReason {
   return (NODE_UNREAD_REASONS as readonly unknown[]).includes(value);
 }
 
-type UnreadTab = { tabId: string; reason: NodeUnreadReason; activityAt?: string };
+type UnreadTab = {
+  tabId: string;
+  reason: NodeUnreadReason;
+  activityAt?: string;
+  failureReason?: FailureReason;
+};
 
 /** As in the owner's unread-session list, at most 32 logical sessions. */
 function unreadTabsFor(raw: Record<string, unknown>): UnreadTab[] {
@@ -583,7 +598,13 @@ function unreadTabsFor(raw: Record<string, unknown>): UnreadTab[] {
       continue;
     if (!isNodeUnreadReason(reason)) continue;
     const activityAt = summaryTimestamp(entry.activityAt);
-    tabs.push({ tabId: key.slice(prefix.length), reason, ...(activityAt ? { activityAt } : {}) });
+    const why = reason === "agent_failed" ? failureReason(entry.failureReason) : undefined;
+    tabs.push({
+      tabId: key.slice(prefix.length),
+      reason,
+      ...(activityAt ? { activityAt } : {}),
+      ...(why ? { failureReason: why } : {}),
+    });
   }
   return tabs;
 }
@@ -643,16 +664,51 @@ const alertTab = ({ reason, ...tab }: UnreadTab): AlertTab[] =>
     ? [{ ...tab, reason }]
     : [];
 
+/** The newest failed session that is not a tab's, which `unreadTabsFor` leaves out. */
+function tablessSessionFailure(
+  raw: Record<string, unknown>,
+): Pick<UnreadFailure, "at" | "reason"> | undefined {
+  if (!Array.isArray(raw.unreadSessionEntries)) return undefined;
+  const [newest] = newestFailuresFirst(
+    raw.unreadSessionEntries.slice(-32).flatMap((entry) => {
+      const key: unknown = entry?.sessionKey;
+      return typeof key === "string" &&
+        !key.startsWith(`env-${raw.id}:`) &&
+        entry.reason === "agent_failed"
+        ? [{ at: summaryTimestamp(entry.activityAt), reason: failureReason(entry.failureReason) }]
+        : [];
+    }),
+  );
+  return newest;
+}
+
+/**
+ * The one failure without a tab a summary carries: the environment's own or a
+ * session's no tab owns, whichever is newer. Its time, source and reason are
+ * always the same failure's, so it sorts among the failed tabs by when it
+ * happened and never shows one failure's cause beside another's time.
+ */
 function environmentFailure(
   raw: Record<string, unknown>,
-): Pick<NodeEnvironmentSummary, "environmentFailureAt" | "environmentFailureSource"> {
+): Pick<
+  NodeEnvironmentSummary,
+  "environmentFailureAt" | "environmentFailureSource" | "environmentFailureReason"
+> {
   // Kept beside an environment-wide question or wait, which does not settle it.
-  if (raw.hasUnreadWork !== true || !raw.unreadEnvironmentReason) return {};
-  const at = summaryTimestamp(raw.unreadEnvironmentFailureAt);
-  if (!at) return {};
+  if (raw.hasUnreadWork !== true) return {};
+  const ownAt = raw.unreadEnvironmentReason
+    ? summaryTimestamp(raw.unreadEnvironmentFailureAt)
+    : undefined;
+  const session = tablessSessionFailure(raw);
+  const own = ownAt
+    ? { at: ownAt, reason: failureReason(raw.unreadEnvironmentFailureReason) }
+    : undefined;
+  const failure = own && session ? newestFailuresFirst([own, session])[0]! : (own ?? session);
+  if (!failure) return {};
   return {
-    environmentFailureAt: at,
-    ...(raw.unreadEnvironmentFailureSource === "build-pipeline"
+    ...(failure.at ? { environmentFailureAt: failure.at } : {}),
+    ...(failure.reason ? { environmentFailureReason: failure.reason } : {}),
+    ...(failure === own && raw.unreadEnvironmentFailureSource === "build-pipeline"
       ? { environmentFailureSource: "build-pipeline" as const }
       : {}),
   };

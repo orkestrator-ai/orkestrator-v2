@@ -62,6 +62,7 @@ describe("main.ts service composition", () => {
       "stdout:ready",
       "maintenance:ready",
       "updater:start",
+      "planned-stop:recorded",
       "preview:dispose",
       "gateway:stop",
       "descriptor:close",
@@ -70,6 +71,16 @@ describe("main.ts service composition", () => {
       "node-log:stopped",
       "exit:0",
     ]);
+  });
+  test("an update's restart is recorded once, before anything stops", () => {
+    const events = run("updater-restarts");
+    expect(events.filter((event) => event === "planned-stop:recorded")).toHaveLength(1);
+    expect(events.indexOf("planned-stop:recorded")).toBeLessThan(events.indexOf("preview:dispose"));
+  });
+  test("a parent that died is a crash: no planned stop, also when a signal follows", () => {
+    const events = run("parent-dies");
+    expect(events).not.toContain("planned-stop:recorded");
+    expect(events).toContain("backend:shutdown");
   });
   test("a failed descriptor publication leaves the standalone updater pending", () => {
     expect(run("descriptor-fails")).toEqual([
@@ -86,6 +97,7 @@ describe("main.ts service composition", () => {
       "descriptor:identity",
       "descriptor:publish",
       "stdout:ready",
+      "planned-stop:recorded",
       "preview:dispose",
       "gateway:stop",
       "descriptor:close",
@@ -107,6 +119,7 @@ describe("main.ts service composition", () => {
       "backend:init",
       "gateway:start",
       "preview:start",
+      "planned-stop:recorded",
       "preview:dispose",
       "gateway:stop",
       "backend:shutdown",

@@ -645,7 +645,10 @@ test("a finished review replaces a review's failure only when none is still fail
   expect(
     workflowCompletion(review("r1", "ready", [{ status: "failed" }, { status: "completed" }]), []),
   ).toEqual({ completionOutcome: "succeeded", completedWork: [] });
-  expect(workflowCompletion(review("r1", "failed"), [])).toEqual({ completionOutcome: "failed" });
+  expect(workflowCompletion(review("r1", "failed"), [])).toEqual({
+    completionOutcome: "failed",
+    failureReason: "review",
+  });
   expect(workflowCompletion(review("r1", "cancelled"), [])).toEqual({ completionOutcome: "none" });
   expect(workflowCompletion(review("r1", "reviewing"), [])).toEqual({
     completionOutcome: undefined,

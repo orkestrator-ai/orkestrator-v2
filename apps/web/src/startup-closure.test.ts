@@ -34,6 +34,11 @@ const ON_DEMAND_MODULES = [
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
   "components/chat/rich/ArtifactLiveHost.tsx",
+  // Its store and live-session client show nothing until an artifact is opened.
+  "components/chat/rich/LazyArtifactLiveHost.tsx",
+  "stores/artifactLiveHostStore.ts",
+  "lib/chat/artifact-requests.ts",
+  "../../../packages/protocol/src/artifact-frame-channel.ts",
   "components/command-palette/useCommandPalette.ts",
   // Shell features behind a trigger, preloaded when idle (plan item 3003).
   "components/bug-report/BugReportSheet.tsx",
@@ -109,6 +114,9 @@ const ON_DEMAND_MODULES = [
   // only the Orkestrator-script prompt, by path.
   "prompts/index.ts",
   "../../../packages/protocol/src/pr-prompt.ts",
+  // The message on opening an environment with unread work loads with the first one.
+  "components/environments/environmentUnreadToast.tsx",
+  "lib/agent-tab-name.ts",
   // Rehydrates owner-recorded environment work once a list has arrived.
   "lib/portal/environment-work-observer.ts",
   "lib/terminal-xterm.ts",
@@ -313,6 +321,18 @@ const ON_DEMAND_PACKAGES = ["@xterm/", "dompurify", "marked", "react-markdown", 
  * 796 modules and 6,877,308 bytes, so both budgets went down.
  * Merged with main at 33c825cf4 (the inline transcript branch), the graph
  * measures 796 modules and 6,877,923 bytes, under the lowered budget.
+ * The stop reasons branch on main at eedb54fee measured 805 modules and
+ * 6,954,396 bytes, over the bytes. Loading the message on opening an
+ * environment with unread work, and the tab naming it reads (about 13 KB),
+ * with the first such message left 801 modules and 6,941,842 bytes, under the
+ * unchanged budget.
+ * Merged with main at 0e5b1300b, which measures 804 modules and 6,943,082
+ * bytes, the stop reasons branch measured 802 modules and 6,952,373 bytes,
+ * over the bytes. Its own additions stay: they word the sidebar's first rows
+ * and catch notifications from the first event. Loading the interactive
+ * artifact host's store (87 KB in five modules with its wrapper), which only
+ * an opened artifact uses, with the window's observers just after first paint
+ * left 797 modules and 6,865,386 bytes, under the unchanged budget.
  */
 const STARTUP_BUDGET = { modules: 810, sourceBytes: 6_950_000 };
 

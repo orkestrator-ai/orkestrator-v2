@@ -495,6 +495,12 @@ describe("a failure no tab owns", () => {
       expect(clears).toEqual([]);
     });
 
+    test("opens for a click on a row that gives its time beside an older tab's", async () => {
+      open({ tabId: "failed", at: T1 }, { at: T2, reason: "interrupted-update" });
+      await waitFor(() => expect(shownTab()).toBe(fixTab));
+      await waitFor(() => expect(clears.at(-1)).toMatchObject({ sessionKeys: [sessionKey] }));
+    });
+
     test("opens for its own notification, which gives only the time", async () => {
       open({ at: T2 });
       await waitFor(() => expect(shownTab()).toBe(fixTab));

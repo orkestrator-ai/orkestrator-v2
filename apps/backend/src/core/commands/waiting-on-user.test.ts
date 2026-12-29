@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { isBuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { ORKESTRATOR_WORKSPACE_ID } from "@orkestrator/protocol/coordinator";
 import { APP_VERSION } from "../constants.js";
 import {
@@ -84,7 +85,15 @@ function request(
 function world(options: {
   environments?: unknown[];
   workspaces?: unknown[];
-  pipelines?: unknown[];
+  /** Persisted records: the pipeline itself is each one's `snapshot`. */
+  pipelines?: {
+    record: {
+      id: string;
+      environmentId: string;
+      updatedAt: string;
+      snapshot: Record<string, unknown>;
+    };
+  }[];
   layouts?: Record<string, unknown>;
   activity?: Record<string, string>;
   requests?: Record<string, unknown[] | Error>;
@@ -113,6 +122,11 @@ function world(options: {
       },
       listBuildPipelineSummaries: async (projectId: string) =>
         projectId === "app" ? (options.pipelines ?? []) : [],
+      // As stored: a record without a snapshot is one no storage would answer.
+      getBuildPipeline: async (id: string) => {
+        const row = (options.pipelines ?? []).find(({ record }) => record.id === id);
+        return row ? structuredClone(row.record) : null;
+      },
       coordinators: { listCoordinatorWorkspaces: async () => options.workspaces ?? [] },
     },
     nativeAgents: {
@@ -427,7 +441,12 @@ describe("what waits on the user on one machine", () => {
         failed("tabbed", {
           unreadEnvironmentReason: undefined,
           unreadSessionEntries: [
-            { sessionKey: "env-tabbed:one", reason: "agent_failed", activityAt: at(3) },
+            {
+              sessionKey: "env-tabbed:one",
+              reason: "agent_failed",
+              activityAt: at(3),
+              failureReason: "interrupted-update",
+            },
           ],
         }),
         // Stopped since: only the unread marker is left.
@@ -464,7 +483,7 @@ describe("what waits on the user on one machine", () => {
     expect(answer.items.map(({ id, tabId, since, title }) => [id, tabId, since, title])).toEqual([
       ["failed:mixed", undefined, at(2), "Failed"],
       ["failed:tabless", undefined, at(2), "Failed"],
-      ["failed:tabbed:one", "one", at(3), "Agent failed"],
+      ["failed:tabbed:one", "one", at(3), "Interrupted by an app update"],
       ["pipeline:p1", undefined, at(4), "Build failed: Ship it"],
       ["pipeline:p2", undefined, at(5), "Build failed: Ship it too"],
     ]);
@@ -516,6 +535,100 @@ describe("what waits on the user on one machine", () => {
       "failed:worker:chat",
     ]);
     expect(answer.projects[0]).toMatchObject({ count: 6 });
+  });
+
+  test("a failed build says the step it stopped in, from its whole record", async () => {
+    const snapshot = {
+      id: "p1",
+      controller: "backend",
+      taskId: "task-1",
+      projectId: "app",
+      environmentId: "one",
+      environmentType: "local",
+      agentType: "claude",
+      phase: "failed",
+      sessions: [],
+      currentSessionIndex: -1,
+      iteration: 0,
+      maxIterations: 3,
+      createdAt: at(1),
+      taskTitle: "Ship it",
+      taskSnapshot: {
+        title: "Ship it",
+        description: "",
+        acceptanceCriteria: "",
+        comments: [],
+        images: [],
+      },
+      backendRevision: 1,
+      error: "token ghp_secret was refused",
+      failureContext: { phase: "verifying", kind: "stage-transition" },
+    };
+    // A snapshot that is not a whole pipeline is not read for a reason.
+    expect(isBuildPipeline(snapshot)).toBe(true);
+    const { read } = world({
+      environments: [environment("one")],
+      pipelines: [{ record: { id: "p1", environmentId: "one", updatedAt: at(4), snapshot } }],
+    });
+    const answer = await read();
+    expect(answer.items.map(({ title }) => title)).toEqual([
+      "Build failed in the Verify step: Ship it",
+    ]);
+    expect(JSON.stringify(answer)).not.toContain("ghp_secret");
+  });
+
+  test("a failure without a tab says why, as the environment's row does", async () => {
+    const failed = (id: string, extra: Record<string, unknown>) =>
+      environment(id, {
+        hasUnreadWork: true,
+        unreadReason: "agent_failed",
+        unreadEnvironmentReason: "agent_failed",
+        unreadEnvironmentFailureAt: at(3),
+        ...extra,
+      });
+    const reviewSession = (minute: number) => ({
+      sessionKey: "multi-review:review-1:interactive",
+      reason: "agent_failed",
+      activityAt: at(minute),
+      failureReason: "interrupted-update",
+    });
+    const build = { source: "build-pipeline", at: at(3), reason: "step-verify" };
+    const review = { source: "multi-review", at: at(2), reason: "review:tests-failed" };
+    const pipeline = (environmentId: string) => ({
+      record: {
+        id: `p-${environmentId}`,
+        environmentId,
+        updatedAt: at(5),
+        snapshot: { phase: "failed", taskTitle: environmentId },
+      },
+    });
+    const { read } = world({
+      environments: [
+        failed("review", { unreadEnvironmentFailures: [{ ...review, at: at(3) }] }),
+        failed("build", { unreadEnvironmentFailures: [build] }),
+        failed("session", {
+          unreadEnvironmentFailures: [build],
+          unreadSessionEntries: [reviewSession(4)],
+        }),
+        // The build stands for its own failure; the older review's is still listed.
+        failed("both", { unreadEnvironmentFailures: [review, build] }),
+        failed("both-session", {
+          unreadEnvironmentFailures: [build],
+          unreadSessionEntries: [reviewSession(1)],
+        }),
+      ],
+      pipelines: [pipeline("both"), pipeline("both-session")],
+    });
+    const titles = Object.fromEntries((await read()).items.map(({ id, title }) => [id, title]));
+    expect(titles).toEqual({
+      "failed:review": "Review failed: tests failed",
+      "failed:build": "Build failed in the Verify step",
+      "failed:session": "Interrupted by an app update",
+      "failed:both": "Review failed: tests failed",
+      "failed:both-session": "Interrupted by an app update",
+      "pipeline:p-both": "Build failed: both",
+      "pipeline:p-both-session": "Build failed: both-session",
+    });
   });
 
   test("a build is listed once, only while its newest run needs the user", async () => {

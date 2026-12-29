@@ -61,6 +61,7 @@ import {
   type ProviderTranscriptPage,
   type ProviderTranscriptSnapshot,
 } from "../agent-provider-contract.js";
+import { nonEmptyString } from "../agent-provider-runtime.js";
 import { OpenCode2Client, type OpenCode2Connection } from "./client.js";
 import { OPENCODE2_EVIDENCE_SCAN_LIMIT, OpenCode2Provider } from "./provider.js";
 import type { OpenCode2SessionState } from "./session-state.js";
@@ -704,5 +705,6 @@ export function openCode2TurnTerminalError(
   }
   if (boundary.outcome === "succeeded") return null;
   if (boundary.outcome === "interrupted") return TURN_STOPPED_BY_USER_MESSAGE;
-  return "OpenCode 2 reported that the turn failed";
+  // The provider's own words, as the tab shows them, so a reader can name the cause.
+  return nonEmptyString(boundary.error?.message) ?? "OpenCode 2 reported that the turn failed";
 }

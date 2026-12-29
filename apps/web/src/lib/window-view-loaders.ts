@@ -16,6 +16,11 @@ export async function loadContainerHostReachabilityNotice() {
   };
 }
 
+// Its store runs an opened artifact, so one opened before this mounts shows once it has.
+export async function loadArtifactLiveHost() {
+  return { default: (await import("@/components/layout/window-observers")).LazyArtifactLiveHost };
+}
+
 export async function loadHostUpdateBanner() {
   return { default: (await import("@/components/layout/window-observers")).HostUpdateBanner };
 }

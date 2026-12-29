@@ -242,6 +242,7 @@ export async function withService(
     suborks?: NativeAgentServiceOptions["suborks"];
     changeTracking?: NativeAgentServiceOptions["changeTracking"];
     usageLimitStops?: NativeAgentServiceOptions["usageLimitStops"];
+    plannedStops?: NativeAgentServiceOptions["plannedStops"];
   },
   run: (context: { storage: StorageService; service: NativeAgentService }) => Promise<void>,
 ): Promise<void> {
@@ -251,6 +252,7 @@ export async function withService(
   const service = new NativeAgentService(storage, setup.invoke ?? refusingInvoke, {
     ...(setup.provider ? { provider: setup.provider } : {}),
     ...(setup.suborks ? { suborks: setup.suborks } : {}),
+    ...(setup.plannedStops ? { plannedStops: setup.plannedStops } : {}),
     ...(setup.environmentFence ? { environmentFence: setup.environmentFence } : {}),
     ...(setup.now ? { now: setup.now } : {}),
     ...(setup.delay ? { delay: setup.delay } : {}),

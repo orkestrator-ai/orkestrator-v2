@@ -94,6 +94,9 @@ export type PortProtocol = typeof PortProtocolSchema.Type;
  * - `agent_finished`: an agent turn ended.
  * - `agent_failed`: an agent turn ended with the provider's terminal error
  *   (a refused login, a provider error, a restart mid-turn), not an answer.
+ *   Work cut off by an update or restart of Orkestrator is recorded as this
+ *   too, told apart by its failure reason (`failure-reasons.ts`), so that a
+ *   client which predates the reason still shows the mark.
  * - `agent_ready`: no longer recorded; rows written before the readiness bell
  *   was retired may still carry it (the composer was free while background
  *   work continued).
@@ -564,6 +567,11 @@ export const clientEnvironmentFields = {
    * names the build instead of listing its failure twice.
    */
   unreadEnvironmentFailureSource: Schema.optional(Schema.Literal("build-pipeline")),
+  /**
+   * Why it failed: a code of `failure-reasons.ts`, never text. An open string,
+   * so a client reads a code it does not know as no reason.
+   */
+  unreadEnvironmentFailureReason: optionalString,
   /** As `unreadEnvironmentFailureAt`, for finished work that no tab owns. */
   unreadEnvironmentFinishedAt: optionalString,
   /** Bounded per-session reasons and the activity each session view must cover. */
@@ -578,6 +586,8 @@ export const clientEnvironmentFields = {
          * is shown instead. Only a turn that then finishes well drops it.
          */
         failedAt: optionalString,
+        /** Why that turn failed, as `unreadEnvironmentFailureReason`. Kept with `failedAt`. */
+        failureReason: optionalString,
       }),
     ),
   ),

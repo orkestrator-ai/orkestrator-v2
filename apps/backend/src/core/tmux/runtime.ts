@@ -1,3 +1,4 @@
+import type { FailureCause } from "@orkestrator/protocol/failure-reasons";
 import type { CommandContext } from "../commands/index.js";
 import { recurringDiagnosticsRegistry } from "../recurring/index.js";
 import {
@@ -125,6 +126,7 @@ export class TmuxRuntime {
     environmentId: string,
     completionKey: string,
     tabId?: string,
+    failureReason?: FailureCause,
   ): Promise<void> {
     const storage = context.storage as unknown as {
       recordEnvironmentSessionCompletion?: CommandContext["storage"]["recordEnvironmentSessionCompletion"];
@@ -137,6 +139,7 @@ export class TmuxRuntime {
       "agent_failed",
       completionKey,
       tabId ? `env-${environmentId}:${tabId}` : undefined,
+      failureReason ? { failureReason } : undefined,
     );
     await this.persistEnvironmentActivity(context, environmentId);
     this.unexplainedEnds.delete(environmentId);

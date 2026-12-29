@@ -39,6 +39,8 @@ export type CommandContext = {
   /** Backend rollout switch for web annotations (enabled / read-only / disabled). */
   webAnnotationRollout?: import("../web-annotations/index.js").WebAnnotationRollout;
   storage: StorageService;
+  /** The notification a planned stop's cut-off turns raise, until a window takes it. */
+  interruptionNotice?: import("../interruption-notice.js").InterruptionNotice;
   emit: BackendEmit;
   appRoot: string;
   resourceRoot: string;

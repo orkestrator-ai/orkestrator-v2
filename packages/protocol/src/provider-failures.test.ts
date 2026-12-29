@@ -11,6 +11,7 @@ import {
   providerFailureReason,
   providerFailureRetryRequestId,
   supportedProviderFailureRemedies,
+  turnFailureCause,
   type ProviderFailureReason,
 } from "./provider-failures.js";
 
@@ -198,6 +199,49 @@ test("a lost agent process reads as a failed turn, not an unreachable service", 
     expect(reason).toBe("turn-failed");
     expect(providerFailurePresentation(reason, agent).title).toBe("Turn failed");
   }
+});
+
+describe("the cause an environment's record keeps", () => {
+  const cause = (text: string, more: Partial<Parameters<typeof turnFailureCause>[0]> = {}) =>
+    turnFailureCause({ text, ...more });
+
+  test("a named cause is the card's own reason", () => {
+    expect(cause("You've hit your limit · resets 3pm")).toBe("usage-limit");
+    expect(cause("Invalid API key · Please run /login")).toBe("authentication");
+    expect(cause("anything", { reason: "billing" })).toBe("billing");
+    expect(cause("API Error: 529 overloaded_error")).toBe("provider-unavailable");
+  });
+
+  test("a request that never got an answer is a network problem, the card's unreachable provider", () => {
+    for (const text of [
+      "getaddrinfo ENOTFOUND api.example.com",
+      "TypeError: fetch failed",
+      "socket hang up",
+      "Unable to connect to API (ConnectionRefused)",
+    ])
+      expect(cause(text)).toBe("network-problem");
+    expect(classifyProviderFailure({ text: "TypeError: fetch failed" }).reason).toBe(
+      "provider-unavailable",
+    );
+    // The service answered, so the network is not what failed.
+    expect(cause("HTTP 503 Service Unavailable: connection reset")).toBe("provider-unavailable");
+  });
+
+  test("a turn lost with its process says the connection was lost, in every bridge's words", () => {
+    for (const text of [
+      agentConnectionLostMessage("Pi"),
+      "Codex restarted before this turn finished, so its work stopped partway.",
+      "Claude Code was stopped (SIGKILL) before this turn finished, so its work stopped partway.",
+      "OpenCode stopped before this turn finished, so its work stopped partway.",
+    ])
+      expect(cause(text)).toBe("connection-lost");
+    expect(cause("unknown", { interruption: "restart" })).toBe("connection-lost");
+  });
+
+  test("an unnamed cause stays unnamed", () => {
+    expect(cause("Something odd happened in /home/someone")).toBeUndefined();
+    expect(turnFailureCause({})).toBeUndefined();
+  });
 });
 
 describe("retry-after", () => {

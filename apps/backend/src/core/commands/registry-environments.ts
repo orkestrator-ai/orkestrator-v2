@@ -59,6 +59,7 @@ import {
   stopEnvironmentCommand,
   syncAllEnvironmentsWithDockerCommand,
   syncEnvironmentStatusCommand,
+  takeInterruptionNoticeCommand,
   updateEnvironmentAgentSettingsCommand,
   updateEnvironmentAllowedDomainsCommand,
   updateEnvironmentResourcesCommand,
@@ -199,6 +200,10 @@ export function registerEnvironmentCommands(
   register(cleanupLogsCommand, (_args, { storage }) => {
     return cleanupLogStorage(storage.getLogDirectory());
   });
+  register(
+    takeInterruptionNoticeCommand,
+    async (_args, { interruptionNotice }) => (await interruptionNotice?.take()) ?? null,
+  );
 
   register(getEnvironmentsCommand, async (args, context) => {
     const { projectId, omitSettledInitialPrompt } = args;

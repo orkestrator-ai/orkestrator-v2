@@ -54,6 +54,9 @@ interface Subscription {
 }
 const subscriptions = new Map<string, Subscription[]>();
 let subscribe: ReturnType<typeof spyOn>;
+/** Calls the window routes to another node; each node's interruption notice, taken once. */
+let routed: ReturnType<typeof spyOn>;
+const notices = new Map<string, unknown>();
 
 function live(nodeId: string): Subscription | undefined {
   return subscriptions.get(nodeId)?.find((entry) => !entry.released);
@@ -117,6 +120,16 @@ beforeEach(() => {
       return entry.stop;
     },
   );
+  notices.clear();
+  routed = spyOn(portalStore, "invokeOnNode").mockImplementation((async (
+    nodeId: string,
+    command: string,
+  ) => {
+    if (command !== "take_interruption_notice") return null;
+    const notice = notices.get(nodeId) ?? null;
+    notices.delete(nodeId);
+    return notice;
+  }) as never);
   useRemoteWorkspaceStore.setState({ active: null, openNodes: [] });
   playConfiguredNotificationSound.mockReset();
   playConfiguredNotificationSound.mockResolvedValue(true);
@@ -160,6 +173,7 @@ afterEach(() => {
   for (const scope of leafScopes.splice(0)) scope.dispose();
   getWindowScope().select(null);
   subscribe.mockRestore();
+  routed.mockRestore();
   portalStore.store.setState(initialPortal, true);
   useRemoteWorkspaceStore.setState({ active: null, openNodes: [] });
   if (notificationDescriptor) Object.defineProperty(window, "Notification", notificationDescriptor);
@@ -261,6 +275,25 @@ describe("through the notification sound service", () => {
       projectId: "leaf-project",
       environmentId: "leaf-env",
     });
+  });
+
+  test("another node's own update is told once, silently, when its link is back", async () => {
+    await mounted();
+    live("bk_leaf")!.subscriber.onResync();
+    await flush();
+    expect(shown).toHaveLength(0);
+    notices.set("bk_leaf", {
+      ...attention("cut-off", "agent_failed"),
+      failureReason: "interrupted-update",
+    });
+    live("bk_leaf")!.subscriber.onResync();
+    await flush();
+    live("bk_leaf")!.subscriber.onResync();
+    await flush();
+    expect(shown.map(({ title, options }) => [title, options.silent])).toEqual([
+      ["Interrupted by an app update", true],
+    ]);
+    expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
   });
 
   test("the same attention id on two nodes is two alerts", async () => {

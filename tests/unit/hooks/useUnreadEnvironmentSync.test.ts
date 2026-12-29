@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { act } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 import { renderHookInAppCommandScope } from "@/test/render-in-node-scope";
 import { useUnreadEnvironmentSync } from "@/hooks/useUnreadEnvironmentSync";
 import { environmentStore } from "@/stores/environmentStore";
@@ -7,6 +7,7 @@ import { uiStore } from "@/stores/uiStore";
 import * as backend from "@/lib/backend";
 import type { Environment } from "@/types";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
+import { mockToast, resetSonnerMocks } from "../../mocks/sonner";
 
 const setEnvironmentUnreadMock = mock<typeof backend.setEnvironmentUnread>(
   async (_environmentId: string, _unread: boolean, _expectedLastActivityAt?: string | null) =>
@@ -44,10 +45,27 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetSonnerMocks();
   appCommandStore(uiStore).setState({ selectedEnvironmentId: null });
 });
 
 describe("useUnreadEnvironmentSync", () => {
+  // First in the file: the message's code has not been loaded yet.
+  test("the first message loads its code and still tells what was unread on opening", async () => {
+    appCommandStore(environmentStore).setState({
+      environments: [environment({ hasUnreadWork: true, unreadReason: "agent_finished" })],
+    });
+    appCommandStore(uiStore).setState({ selectedEnvironmentId: "env-1" });
+
+    renderHookInAppCommandScope(() => useUnreadEnvironmentSync());
+
+    // Clearing the badge does not wait for the message.
+    expect(setEnvironmentUnreadMock).toHaveBeenCalledTimes(1);
+    expect(mockToast).not.toHaveBeenCalled();
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(mockToast.mock.calls[0]?.[0]).toBe("Agent finished");
+  });
+
   test("clears the badge in the backend when the unread environment is opened", async () => {
     appCommandStore(environmentStore).setState({
       environments: [environment({ hasUnreadWork: true })],

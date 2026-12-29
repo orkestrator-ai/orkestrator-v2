@@ -851,8 +851,10 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
 }) => {
   // 5,100 rows, two reloads and a viewport change. With these rows on a busy host
   // the page has taken 17 s to handle a response it already had, so a default 5 s
-  // wait can end first (flake 2930).
-  test.setTimeout(240_000);
+  // wait can end first (flake 2930). Rendering those rows again after each step adds
+  // up: healthy runs took 149 to 231 s at load 10 to 137, so the total is a hang
+  // watchdog above that and each wait below keeps its own limit.
+  test.setTimeout(360_000);
   const treeExpect = expect.configure({ timeout: 30_000 });
   const status = await profileStatus();
   expect(status.status).toBe("ready");

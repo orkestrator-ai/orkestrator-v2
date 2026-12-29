@@ -211,10 +211,12 @@ plan and a record to save.
    environment. It compares the branch with its merge base, finds every test
    file, and finds those that use the change *directly*
    ([how](#how-tests-are-found)), with the import tracer failure triage uses
-   (`import-tracing.ts`). Tests that reach the change only through other files
-   are not added.
+   (`import-tracing.ts`). It also finds [nearby tests](#nearby-tests), which
+   reach the change through one other file in its folder. Tests that reach it
+   any other way are not added.
 2. **Check** (`checker.ts`). Keeps every entry an agent named and adds the
-   [nearest](#how-long-the-list-gets) direct tests and each test and suite a
+   [nearest](#how-long-the-list-gets) direct tests, the nearby tests there is
+   room for, and each test and suite a
    project rule asks for. Later lists extend the
    earlier one, so no agent can take an entry off. A listed file that does not
    exist stays without a result until it is written, and so does a command,
@@ -274,13 +276,60 @@ runs nothing of the project and needs no Rust or Python installed.
 
 | Change | Tests found |
 | --- | --- |
-| JavaScript or TypeScript file | Tests that are changed, import it or name its path. A test that does both counts as naming it, so no limit cuts it |
+| JavaScript or TypeScript file | Tests that are changed, import it or name its path. A test that does both counts as naming it, so no limit cuts it. When the change deletes the file, those that still import it by a relative path are found |
 | Rust file (`rust-tracing.ts`) | The tests of its Cargo package, as one `cargo test -p <package>`, and a changed integration test by file. Packages that only depend on it are named as not covered. Packages are told apart by folder, since two projects may use one name |
 | Python module (`python-tracing.ts`) | Changed test files and those that import it, also when the change deletes it, run with the project's own framework: pytest, or unittest when nothing points to pytest |
 | Any file in a folder a test searches (`source-search.ts`) | That test. It lists the folder's files and imports none of them. The folder may be found from the test's own place or be named in the listing call, as in `readdirSync("src")` |
 | `package.json` (`settings-change.ts`) | What changed in it decides. A version or description adds nothing. A script adds tests that name it; one with a plain name such as `build` counts only where a command runs it (`npm run build`). An entry point adds the tests of the file behind it. A dependency adds the nearest tests of the packages that use it, in the same language. A new or deleted manifest counts as all its dependencies |
 | `bun.lock`, `package-lock.json`, `yarn.lock`, `uv.lock`, `Cargo.lock` and the like | The tests of the packages that use a dependency whose entry changed. A change to a lock file that cannot be read is named as not covered |
 | Test setup, runner or compiler settings, `conftest.py`, and what a test preload imports | Tests that check the file itself, and up to 3 for each package it is setup for. For Rust settings every package they reach, up to the limit below. The result says that a full run covers the rest, and names a package where no test can run to stand for it |
+
+#### Nearby tests
+
+A change often breaks a test that uses the changed file through another one:
+`reads.test.ts` imports `server.ts`, which imports the changed `rate-guard.ts`.
+Such a test is found when all three files lie in the same folder and exactly one
+file is between the test and the change. Only the test's own imports count: one
+that gets to `server.ts` through a test helper is two files away.
+
+- **Direct tests come first.** Nearby tests only fill the places that the tests
+  importing or naming a changed file leave free, and never replace one. The
+  [limits](#how-long-the-list-gets) hold for them as well.
+- **A test that runs anyway takes no place.** That is one a step, the ticket or a
+  project rule asks for, a direct test of another changed file, or a nearby test
+  another changed file added. The next nearest gets the place, and the result
+  does not name the test as left out.
+- **JavaScript, TypeScript and Python** follow the rule. Rust needs none: a
+  changed file runs every test of its Cargo package. Shared files (manifests,
+  lock files, test setup and other settings) have their own rows above and add no
+  nearby tests, also when a file beside them imports them: they concern the
+  packages that use what changed, not the files beside them. A
+  changed entry point adds only direct tests of the file behind it, because that
+  file itself did not change.
+- **Browser tests are left out.** Their imports do not show what they drive.
+- **A failure counts like a direct test's.** The
+  [triage](review-preparation.md#failure-triage) ties a failing JavaScript or
+  TypeScript test to a change within two imports, which is where these are.
+- **The result says so.** "Where the tests came from" counts those "reaching a
+  changed file through one other file in its folder", each entry names the
+  changed file and the file between, and "not covered" counts the ones a limit
+  left out and names the first three. One that is also past the limit for direct
+  tests is counted there only.
+
+What the rule can still miss, all left to a full run:
+
+- a test two or more files away from the change;
+- a test, or a file between, in another folder. That includes a project that
+  keeps its tests in a folder of their own, such as `tests/` or `__tests__/`:
+  there the rule adds next to nothing;
+- a nearby test past a limit, above all for a changed file with 25 direct tests;
+- a use that imports do not show, such as a program the test starts or a module
+  loaded by a computed name;
+- a deleted JavaScript or TypeScript file that is imported through a path alias
+  or a package name, because only a relative path still says which file it was.
+
+A test for such a case belongs on the list an agent hands over, or in a `tests`
+[rule](#project-rules) of the project.
 
 Other languages are not traced; a changed file in one is named as not covered.
 So is any changed code file for which no test was found.
@@ -342,6 +391,7 @@ Orkestrator finds are limited (`selection.ts`), nearest first:
 | Reason | Limit |
 | --- | --- |
 | Uses one changed file, or names a changed script | 25 for each file or script |
+| Reaches a changed file through one other file in its folder ([nearby](#nearby-tests)) | The places that file's direct tests leave free of its 25, 50 together |
 | Uses a changed dependency | 25 for each package, 100 together |
 | Sample for changed test setup | 3 for each package, 100 together |
 | Rust packages that use a changed dependency or setting | 20 together; the others are named |
@@ -350,11 +400,14 @@ Orkestrator finds are limited (`selection.ts`), nearest first:
 
 Nearest means a test named after the file first, then by how many folders lie
 between the two; between equals the test that uses the fewest other files wins.
-Where a limit leaves tests out, the result says how many
+For a nearby test the file between counts as well as
+the changed one, and where the 50 places are not enough each changed file's
+nearest go first. Where a limit leaves tests out, the result says how many
 were left to a full run. Orkestrator's own finds stop where the list holds 1,500
 test files. Those asked for by name, also as a folder, and those with a result
 stay up to 6,000 (`CHANGE_TEST_LIMITS`); what is past that did not run and is a
-[gap](#test-gaps).
+[gap](#test-gaps). A test a project rule asks for counts as asked for, also when
+Orkestrator found it as well.
 
 Each list records how its tests came onto it (`notes`, "Where the tests came
 from") and what it does not cover (`notCovered`): browser tests, files whose
@@ -402,6 +455,43 @@ after them:
 | #3026 `tests/unit/merge-drivers/contract-manifest-merge.test.ts` | Listed | Listed |
 | #3033 `EnvironmentRebuildSection.events.test.tsx` and #3034 `DockerSettings.test.tsx`, both registered flakes | Missed | Missed |
 | `main` after #3033: `apps/backend/src/core/path-safety.test.ts`, which uses nothing that pull request changed | Missed | Missed |
+
+Nearby tests were measured on 2026-12-28 with the 20 commits merged before them
+(#3038 to #3057), again with an empty handed-over list. Time is one worker's,
+added up: the average per file of a full CI run, taken apart for the backend and
+the other packages and for files that wait for a quiet machine. It is an
+estimate, not a run of these lists, and `test:files` runs four files at once.
+The code review of this change then altered which tests take a place, left
+shared files out and followed deleted ones, and the counts were not taken again:
+
+| Pull request | Changed files | Test files before | Test files now | Left out by a limit | Time before | Time now |
+| --- | --- | --- | --- | --- | --- | --- |
+| #3057 | 29 | 13 | 13 | 0 | 11 s | 11 s |
+| #3056 | 86 | 267 | 316 | 35 | 352 s | 401 s |
+| #3055, a release | 27 | 52 | 52 | 0 | 105 s | 105 s |
+| #3053 | 40 | 122 | 168 | 32 | 167 s | 219 s |
+| #3054 | 97 | 173 | 178 | 0 | 366 s | 370 s |
+| #3052 | 24 | 110 | 110 | 0 | 261 s | 261 s |
+| #3049 | 20 | 47 | 51 | 1 | 86 s | 89 s |
+| #3051 | 92 | 391 | 440 | 101 | 506 s | 547 s |
+| #3050 | 78 | 217 | 267 | 90 | 265 s | 303 s |
+| #3048 | 62 | 71 | 79 | 0 | 156 s | 160 s |
+| #3045 | 63 | 203 | 238 | 21 | 236 s | 268 s |
+| #3046 | 55 | 194 | 215 | 0 | 283 s | 297 s |
+| #3043 | 19 | 51 | 51 | 0 | 210 s | 210 s |
+| #3044 | 106 | 345 | 395 | 88 | 445 s | 494 s |
+| #3047 | 45 | 189 | 192 | 6 | 359 s | 362 s |
+| #3042 | 13 | 16 | 16 | 0 | 59 s | 59 s |
+| #3040 | 10 | 60 | 64 | 5 | 115 s | 117 s |
+| #3041 | 100 | 259 | 284 | 4 | 308 s | 339 s |
+| #3039, a release | 17 | 52 | 52 | 0 | 122 s | 122 s |
+| #3038 | 121 | 251 | 301 | 87 | 370 s | 409 s |
+| Together | | 3,083 | 3,482 | | 4,781 s | 5,142 s |
+
+That is 13% more files and 8% more time, at most 52 seconds of one worker for a
+commit. The change that showed the gap went from 175 to 221 files, and both tests
+it had broken are among them. Without the limit of 50 the largest commit would
+have added 82.
 
 ### Project rules
 
@@ -679,11 +769,25 @@ the counts, the gaps and any reason no pull request opened
   cannot be traced relies on its agents' list and its own rules, and the result
   says so. `before-review` brings the full validation back.
 
-**Direct users only, not everything that reaches the change.**
+**Direct users and nearby tests, not everything that reaches the change.**
 - Everything reachable: catches indirect breaks. In this repository most
   changes would then run most of the suite.
-- Direct users (chosen): small lists, and the agent and project rules cover the
-  rest. An indirect break can pass here and appear in a later full run.
+- Direct users only, as before: the smallest lists, but a pipeline passed a
+  change that broke two tests in the changed files' own folder.
+- One file further in any folder: finds more, but added about twice as many
+  tests in a simulation on ten earlier commits (about 635 against 331, before
+  the limit of 50).
+- One file further in the same folder (chosen): finds those two for little time.
+  The agent and project rules cover the rest, and a break
+  [further away](#nearby-tests) can pass here and appear in a later full run.
+
+**Nearby tests have one limit of 50 for the whole change.**
+- The 25 places of each changed file alone: a change to many files in one large
+  folder added up to 82.
+- 25 together: cuts 7 of the 20 measured commits, and the change that showed the
+  gap, which needs 46 places.
+- 50 together (chosen): cuts 4 of the 20, and costs a commit under a minute of
+  one worker.
 
 **The full suite runs only when the project, its ticket or its rules ask for
 it.** Decided by the user on 2026-12-25.

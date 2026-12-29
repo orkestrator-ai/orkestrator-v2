@@ -46,7 +46,13 @@ import {
 } from "./config.js";
 import { commandCovers, filesCommandFits, fullSuiteCovers } from "./command-coverage.js";
 import type { ChangeTestScan } from "./scanner.js";
-import { howChosen, RUST_PACKAGES, selectTests, type SelectedTest } from "./selection.js";
+import {
+  howChosen,
+  RUST_PACKAGES,
+  selectTests,
+  type ListedTests,
+  type SelectedTest,
+} from "./selection.js";
 import { leftOutSuiteNote, suiteFailureReason } from "./settle.js";
 import { asksForThisChange, sentenceAround, type SuiteRequestChange } from "./suite-request.js";
 import { isCheckCommand, type TicketCheckNote, type TicketChecks } from "./ticket-checks.js";
@@ -490,6 +496,17 @@ export function checkTestList(input: {
           delete existing.detail;
         }
       }
+      // A test the project asks for is not one of Orkestrator's own finds, also
+      // when the search found it first: a long list drops those that have not run.
+      if (
+        kind === "file" &&
+        addedBy === "project-rule" &&
+        existing.addedBy === "orkestrator" &&
+        existing.headRef === undefined
+      ) {
+        existing.addedBy = addedBy;
+        if (!existing.ticket) existing.reason = clip(reason, limits.reason);
+      }
       return existing;
     }
     nextId += 1;
@@ -687,6 +704,22 @@ export function checkTestList(input: {
     );
   }
 
+  /** The test files on the list, and those the project's rules are about to add. */
+  function listedTests(): ListedTests {
+    const requestedFiles = new Set(
+      config.tests
+        .filter((rule) => changed.some((file) => matchesAny(file, rule.when)))
+        .flatMap((rule) => rule.files),
+    );
+    const found = new Set<string>();
+    for (const item of items) {
+      if (item.kind !== "file") continue;
+      const own = item.addedBy === "orkestrator" && item.ticket !== true;
+      (own ? found : requestedFiles).add(item.target);
+    }
+    return { requested: requestedFiles, found };
+  }
+
   /** Tests the project's rules tie to the changed files. */
   function addRuledTests(): void {
     const absent = new Set<string>();
@@ -864,7 +897,7 @@ export function checkTestList(input: {
   if (!documentationOnly || strict) addRequestedSuite();
   const selected = documentationOnly
     ? { tests: [], left: [] }
-    : selectTests(scan, new Set(config.tests.flatMap((rule) => rule.files)), canRun);
+    : selectTests(scan, new Set(config.tests.flatMap((rule) => rule.files)), canRun, listedTests());
   if (!documentationOnly) {
     for (const test of selected.tests) addFile(test.file, "orkestrator", test.reason);
     addRuledTests();

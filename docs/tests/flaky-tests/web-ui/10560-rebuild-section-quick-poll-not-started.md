@@ -1,7 +1,7 @@
 # Rebuild section: quick poll not yet started when the test reads it
 
 - **ID:** 10560
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-22
 - **Base:** `8ae5a2a96e7facd8d803bd20a21c228fb848dc1a`.
 - **Observed head:** `database-rollback-853b47ae3c68-r1` at `f525ec35e`. The
@@ -72,13 +72,50 @@ preparation's `mise run test` on macOS (Apple M5 Pro, 18 CPUs).
 coordinator prompt text, not the section, its test or the coordinated poll. The
 runner's one-file rerun passed (`PASSED ALONE`, 973 ms).
 
-## Recurrence, 2026-12-28 (`completed-work-wait`)
+## Recurrences, 2026-12-28 (three GitHub runs in a row)
 
-The same assertion on line 278 failed the same way (an empty list, after
-13.23 ms) on branch `completed-work-wait-d9fb76a1d466-r1` at `bf9f19c3f`, base
-`536a1a2e9`, in GitHub's `Tests (workspace)` job of run 52374976960.
-`flaky:recurrence` verdict: open. The branch changes coordinator and control MCP
-code, nothing under `apps/web`. It was the only failure in that job (web:
-19,125 pass, 1 fail, 10 skip). The runner's one-file rerun passed
-(`PASSED ALONE`, 390 ms), and so did the file alone on a 16-CPU x64 Linux host
-(8 pass).
+The same assertion on line 278 received an empty list in the
+`Tests (workspace)` job of three consecutive CI runs, all on base `536a1a2e9`.
+`flaky:recurrence` verdict: open. It was the only failed test in each job's
+log, and the runner's one-file rerun passed each time (`PASSED ALONE`). Neither
+pull request changes the section, its test or the coordinated poll.
+
+| Run | Pull request | Head | Failed after | Alone |
+| --- | --- | --- | --- | --- |
+| 52374976960 | #3058 | `bf9f19c3f` | 13.23 ms | 390 ms |
+| 52379133258 | #3058 | `238ca8cf1` | 18.12 ms | 524 ms |
+| 52384457172 | #3060 | `857b18725` | 19.75 ms | 497 ms |
+
+#3058 is branch `completed-work-wait-d9fb76a1d466-r1`, which changes coordinator
+and control MCP code, nothing under `apps/web`. In run 52374976960 the job's web
+suite counted 19,125 pass, 1 fail, 10 skip, and the owning file also passed alone
+on a 16-CPU x64 Linux host (8 pass).
+
+## Resolution (2026-12-28)
+
+- **Root cause:** the hypothesis above, now confirmed. The test waited for the
+  rebuild's text and then read the recorded polls at once. React commits the
+  text before it runs the passive effect that calls `startCoordinatedPoll`, so
+  on a starved host the list was still empty. The section is not at fault: that
+  effect starts a poll for every running rebuild, with or without a live
+  subscription.
+- **Fix:** the test now waits until the quick poll has started, and only then
+  checks that the slow backstop poll has not. Both assertions are kept. The
+  file's other tests were read for the same pattern; none reads the polls
+  before waiting for one.
+- **Reproduced:** yes, in two ways.
+  - Injected delay: with the poll's start held back 60 ms in a temporary copy of
+    the section, the old test failed 10 of 10 with the recorded error and the
+    fixed test passed 10 of 10.
+  - CPU contention, whole file, on a 16-CPU x64 Linux host: the old test failed
+    7 of 150 runs with the command above, and 7 of 300 when split over four
+    cores as below. Every failure was this test with an empty list. The rate is
+    lower than the 65 of 150 measured on 2026-12-23.
+- **Still catches the fault:** the fixed test failed 10 of 10 against each of
+  three broken temporary copies of the section: one that treats the failed
+  subscription as live, one that starts no poll without a subscription, and one
+  that starts the quick poll and then moves to the slow one.
+- **Stress:** from `apps/web`,
+  `bun ../../scripts/test-under-contention.ts --core <N> -- bun test ./src/components/environments/EnvironmentRebuildSection.events.test.tsx --rerun-each=75`,
+  run at the same time on cores 12, 13, 14 and 15, passed 300 of 300 runs of the
+  whole file after the fix.

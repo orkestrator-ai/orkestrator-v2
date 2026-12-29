@@ -274,9 +274,9 @@ describe("environment rebuild section lifecycle events", () => {
     renderSection();
     await screen.findByText(/Copying and verifying files/);
 
-    const delays = pollDelays(intervals);
-    expect(delays).toContain(REBUILD_POLL_MS);
-    expect(delays).not.toContain(REBUILD_BACKSTOP_POLL_MS);
+    // The text commits before the effect that starts the poll runs.
+    await waitFor(() => expect(pollDelays(intervals)).toContain(REBUILD_POLL_MS));
+    expect(pollDelays(intervals)).not.toContain(REBUILD_BACKSTOP_POLL_MS);
   });
 
   test("a rebuild's poll stops while the window is hidden and reads on return", async () => {

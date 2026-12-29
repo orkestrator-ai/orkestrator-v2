@@ -7,8 +7,8 @@ import { createSourceSearch } from "./source-search.js";
 
 /**
  * Environment-side scan behind a change's test list: which files the change
- * touches, which test files use them directly, and which earlier results a
- * later commit may have made out of date.
+ * touches, which test files use them directly or are one file away in the same
+ * folder, and which earlier results a later commit may have made out of date.
  *
  * It reads Git and source files and never runs a test, nor needs the project's
  * tools: JavaScript and TypeScript are traced by `import-tracing.ts`, Python by
@@ -57,6 +57,17 @@ export interface TestUse {
   name?: string;
 }
 
+/** A test that imports a file which imports a changed one, all three in one folder. */
+export interface NearbyUse {
+  file: string;
+  /** The changed file. */
+  via: string;
+  /** The file between the two. */
+  through: string;
+  /** Lower is nearer. */
+  distance: number;
+}
+
 /** The tests of one Rust package a change reaches. Cargo runs them, not a file. */
 export interface ChangedRustPackage {
   name: string;
@@ -91,6 +102,11 @@ export interface ChangeTestScan {
   bunProject: boolean;
   /** Test files that use the change directly, with the changed file each one uses. */
   direct: Array<{ file: string; via: string; reason: DirectTestReason; uses?: TestUse[] }>;
+  /**
+   * Tests one file away from a changed one they do not use directly. Browser
+   * tests are left out, and so is Rust, whose packages always run whole.
+   */
+  nearby?: NearbyUse[];
   /** Languages besides JavaScript and TypeScript the scan followed. */
   traced?: Array<"python" | "rust">;
   /** Rust packages the change reaches. */
@@ -115,7 +131,7 @@ export interface ChangeTestScan {
   }>;
   /** Changed code files no scanned test uses directly. */
   untested: string[];
-  /** The owning package and runner of every direct and listed test file. */
+  /** The owning package and runner of every direct, nearby and listed test file. */
   files: Array<{
     file: string;
     package: string;
@@ -203,11 +219,11 @@ export function scanChangeTests(
       ] as const;
     }),
   );
-  const tracer = importTracer(root, req, outOfTime);
-  const { isHelperFile, isRepositoryFile } = tracer;
   const removed = [changedFiles, ...laterChanges.values()].flatMap((changes) =>
     (changes ?? []).filter(({ deleted }) => deleted).map((change) => change.path),
   );
+  const tracer = importTracer(root, req, outOfTime, removed);
+  const { isHelperFile, isRepositoryFile } = tracer;
   const python = pythonTracer(root, req, tracer, removed);
   const rust = rustTracer(req, tracer);
   const settings = settingsReader(req, tracer, python, rust);
@@ -662,6 +678,52 @@ export function scanChangeTests(
     }
   }
 
+  /** The tests that reach a changed file through one other file, without leaving its folder. */
+  function nearbyTests(): NearbyUse[] {
+    // Keeps the output small where a huge folder changes as a whole.
+    const NEARBY_PAIRS = 20_000;
+    const found: NearbyUse[] = [];
+    const folders = new Map<string, Set<string>>();
+    for (const file of changedSet) {
+      // A changed test runs itself, and what a shared file changes decides its tests.
+      if (isTestFile(file) || settings.isSettings(file)) continue;
+      const folder = path.posix.dirname(file);
+      folders.set(folder, (folders.get(folder) ?? new Set<string>()).add(file));
+    }
+    for (const test of traced) {
+      const folder = path.posix.dirname(test);
+      const changed = folders.get(folder);
+      if (!changed || changedSet.has(test)) continue;
+      if (outOfTime()) break;
+      const direct = new Set(
+        (uses.get(test) ?? [])
+          .filter(({ reason }) => reason === "imports" || reason === "names-path")
+          .map(({ group }) => group),
+      );
+      const nearest = new Map<string, NearbyUse>();
+      for (const through of dependenciesOf(test).deps) {
+        if (path.posix.dirname(through) !== folder) continue;
+        for (const via of dependenciesOf(through).deps) {
+          if (!changed.has(via) || via === through || direct.has(via)) continue;
+          const distance = Math.min(distanceTo(test, via, false), distanceTo(test, through, false));
+          const known = nearest.get(via);
+          if (!known || distance < known.distance) {
+            nearest.set(via, { file: test, via, through, distance });
+          }
+        }
+      }
+      if (nearest.size === 0 || isBrowserSpec(test)) continue;
+      if (found.length + nearest.size > NEARBY_PAIRS) {
+        unread.push(
+          "More tests reach the changed files through one other file than Orkestrator compares, so some of them were not considered.",
+        );
+        break;
+      }
+      found.push(...nearest.values());
+    }
+    return found;
+  }
+
   // Cargo builds and runs tests by package.
   const rustPackages = new Map<string, ChangedRustPackage>();
   const changedPackage = (
@@ -863,6 +925,7 @@ export function scanChangeTests(
     // The list says that the rules could not be read.
   }
   addSamples();
+  const nearby = nearbyTests();
   const direct: ChangeTestScan["direct"] = [...uses].map(([file, all]) => {
     const sorted = [...all].sort((left, right) => left.distance - right.distance);
     // What the test does with the change says more than a shared setting.
@@ -895,7 +958,7 @@ export function scanChangeTests(
     // The list says that the rules could not be read.
   }
   const described = new Map<string, ChangeTestScan["files"][number]>();
-  for (const file of [...direct.map((entry) => entry.file), ...listed]) {
+  for (const file of [...direct, ...nearby].map((entry) => entry.file).concat(listed)) {
     if (described.has(file)) continue;
     if (isRepositoryFile(file) && fs.existsSync(path.join(root, file))) {
       described.set(file, describe(file));
@@ -1004,6 +1067,7 @@ export function scanChangeTests(
       /(?:^|\/)(?:bun\.lockb?|bunfig\.toml)$/.test(file),
     ),
     direct: direct.filter((entry) => described.has(entry.file)),
+    ...(nearby.length > 0 ? { nearby: nearby.filter((entry) => described.has(entry.file)) } : {}),
     untested,
     files: [...described.values()],
     missing,

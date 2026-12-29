@@ -182,7 +182,8 @@ export function sidebarNavigator(page: Page, projectName: string) {
       await dismissSidebarTooltip(page, projectName);
     }
     await entry.click();
-    const closeDrawer = page.getByRole("button", { name: "Close projects and environments" });
-    if (await closeDrawer.first().isVisible()) await closeDrawer.first().click();
+    // Choosing an environment closes the drawer. Clicking Close here as well
+    // would race with that and could wait for a button that is gone.
+    if (mobile) await expect(openDrawer).toBeVisible({ timeout: 30_000 });
   };
 }

@@ -6,7 +6,7 @@ installed 2.43.0-beta
 echo beta >channel
 publish beta 2 '2.43.1-beta full'
 publish release 3 '2.44.0-alpha.1 full'
-"$command" ssh on >output 2>&1
+must "$command" ssh on
 : >ts-calls
 attended '' 0 update
 on_release 2 2.43.1-beta
@@ -29,14 +29,14 @@ lacks calls 'volume rm ork-worker-home'
 echo 'ok - one update brings container, backend and command to one release and keeps access'
 
 : >calls
-"$command" update >output 2>&1
+must "$command" update
 has output 'already uses the newest release'
 has output 'The container, backend and ork-worker command are on 2.43.1-beta.'
 lacks output 'Updated the ork-worker command.'
 lacks calls 'stop '
 echo 2.43.0-beta >backend
 id=$(cid)
-"$command" update >output 2>&1
+must "$command" update
 has output 'Updating the backend from 2.43.0-beta to 2.43.1-beta'
 [ "$(cid)" = "$id" ] || abort 'a backend update replaced the container'
 on_release 2 2.43.1-beta
@@ -45,7 +45,7 @@ environments_run
 settled
 : >calls
 sed 3d released-command >"$command"
-"$command" update >output 2>&1
+must "$command" update
 has output 'Updated the ork-worker command.'
 cmp -s "$command" released-command || abort 'an older command was not refreshed'
 [ -x "$command" ] || abort 'the refreshed command is not executable'
@@ -64,8 +64,8 @@ for restart in stop missing limits; do
   : >ts-calls
   signed_in
   case $restart in
-    stop) "$command" stop >output 2>&1; "$command" ssh off >output 2>&1; attended '' 0 ;;
-    missing) "$command" ssh on >output 2>&1; rm c.ork-worker; attended '' 0 ;;
+    stop) must "$command" stop; must "$command" ssh off; attended '' 0 ;;
+    missing) must "$command" ssh on; rm c.ork-worker; attended '' 0 ;;
     limits) attended '' 0 limits 2 4g 4096 ;;
   esac
   kept_access
@@ -76,7 +76,7 @@ for restart in stop missing limits; do
 done
 environments_run
 echo offline >signin
-"$command" >output 2>&1
+must "$command"
 has output 'Tailscale has not connected yet'
 signed_in
 attended '' 0 pair
@@ -92,7 +92,7 @@ installed 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 echo 2.43.9-beta >backend
 touch keepnewer
-"$command" update >output 2>&1
+must "$command" update
 on_release 2 2.43.9-beta
 has output 'The backend keeps 2.43.9-beta.'
 settled
@@ -109,7 +109,7 @@ settled
 installed 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 rm inner
-"$command" update >output 2>&1
+must "$command" update
 lacks calls start-environments
 [ ! -s inner ] || abort 'stopped environments were started'
 echo 'ok - only environments that were running start again, and a failure is reported'
@@ -130,7 +130,7 @@ kept_access
 on_release 3 2.43.2-beta
 legacy 2.43.0-beta
 publish release 2 2.43.1-beta
-"$command" update >output 2>&1
+must "$command" update
 has output 'predates full updates. Only the container changes.'
 has output 'Start them in Orkestrator.'
 lacks calls 'worker-admin activate'
@@ -168,7 +168,7 @@ failure
 has output 'Run ork-worker to finish the reset.'
 rm forgetfail
 : >calls
-"$command" >output 2>&1
+must "$command"
 if cmp -s token token.before; then abort 'an unfinished reset was forgotten'; fi
 [ "$(grep -nE '^start |worker-admin forget' calls | sed 's/^[0-9]*://' | awk 'NR == 1 { print $1 }')" = run ] ||
   abort 'the worker started before the reset finished'

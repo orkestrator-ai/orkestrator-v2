@@ -12,11 +12,16 @@
 # The update helper really runs, as a process group whose ID is in p.<id>.
 # survived names a helper that could not be killed. killat asks for a kill, and
 # killed then names the process, or as a negative number the group, that it is
-# for. The kill is over once that has ended. slowcall delays the call before it.
+# for. The kill is over once that has ended. slowcall holds the call before it for
+# as long as it exists.
 # endpoint is this host's Docker endpoint and sockets lists the paths a
 # container can mount a usable socket from (default /var/run/docker.sock).
 # hangpull and hangprobe hold a download or a sandbox check for as long as they
 # exist, and timelimit makes the time limit of a download pass at once.
+# runtime links to the memory of the running worker, runtime.<random>. Each start
+# gets a new one, as in Docker, so an exec that began before it cannot reach it.
+# heldexec holds an exec of the worker's helper step once it has begun, which
+# execheld then shows.
 set -eu
 cd "$HOME"
 # Kill ork-worker, like a lost session or a power cut, before or after a call.
@@ -68,7 +73,7 @@ if kill_here "$@"; then
     echo "$holder" >killed
     rm killat
     if [ "$when" = before ]; then kill_holder "$holder"; exit 1; fi
-    if [ -f slowcall ]; then /bin/sleep 0.5; fi
+    while [ -f slowcall ]; do /bin/sleep 0.05; done
     status=0
     "$0" "$@" || status=$?
     kill_holder "$holder"
@@ -121,9 +126,10 @@ alone() {
 # What the worker does with the volume at each start.
 boot() {
   alone "$1"
-  # The runtime directory is in memory.
+  # The runtime directory is in memory. An exec of the worker's last run can still
+  # write to the old one here, where Docker would have ended it.
   rm -rf inner runtime
-  mkdir runtime
+  ln -s "$(mktemp -d runtime.XXXXXXXX)" runtime
   if [ ! -f backend ]; then
     release "$2"
     echo "${released% full}" >backend
@@ -488,11 +494,20 @@ case "$1" in
         [ ! -f listfail ] || { echo 'engine secret-canary' >&2; exit 1; }
         if [ -f inner ]; then cat inner; fi ;;
       *' worker-helper '*)
-        by_id "$2" >/dev/null || exit 1
+        # In this order: a worker that still runs now had this memory.
+        memory=$(readlink runtime) || exit 1
+        file=$(by_id "$2") || exit 1
+        read -r _ status _ <"$file"
+        [ "$status" = running ] || exit 1
+        if [ -f heldexec ]; then
+          touch execheld
+          # Also over once the checks have failed and clean up.
+          while [ -f heldexec ] && [ -e "$0" ]; do /bin/sleep 0.05; done
+        fi
         shift 3
         # The real step, without its wait.
         if [ "$1" = off ]; then set -- off; else shift; set -- 0 "$@"; fi
-        XDG_RUNTIME_DIR=$HOME/runtime bash "${workerhelper:?}" "$@" ;;
+        XDG_RUNTIME_DIR=$HOME/$memory bash "${workerhelper:?}" "$@" ;;
       *' worker-admin '*)
         file=$(by_id "$2") || exit 1
         read -r _ _ _ image _ <"$file"

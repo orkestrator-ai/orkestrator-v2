@@ -158,3 +158,12 @@ file was stopped at five minutes, without a verdict.
   The longest check was `interruptions-before-updates` under bash each time. The
   silences are those of the checks that run to their end; the limits are 150 s
   for a check and 60 s for a silence.
+
+## Not a recurrence (2026-12-28)
+
+`helper-recovery` under dash failed in CI on `536a1a2e9`, which contains this fix.
+It was not stopped by a limit: a race in the fake engine made an update fail. That
+is [10601](10601-portable-worker-exec-outlives-worker.md). It also changed `await`,
+which now waits for 45 s without progress instead of 45 s in all, and records
+the cases under dash and bash under load, at the commit with all of these fixes.
+The 60 s of silence and the 150 s for a check still hold there.

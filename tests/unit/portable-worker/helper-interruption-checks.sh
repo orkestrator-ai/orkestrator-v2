@@ -4,6 +4,7 @@
 
 # Kill the helper around every Docker call of its update. Then either Docker
 # restarts it, or the host runs ork-worker with the helper down.
+# shellcheck disable=SC2317,SC2329 # Called by beside.
 helper_killed() {
   when=$1 then=$2 at=$3
   HOME=$HOME-$when-$then-$at
@@ -17,7 +18,7 @@ helper_killed() {
   PATH=$host_path cp -R "$HOME" "$HOME.start"
   forward=0 back=0
   while :; do
-    round
+    round "$when call $at"
     PATH=$host_path find "$HOME" -mindepth 1 -delete
     PATH=$host_path cp -R "$HOME.start/." "$HOME"
     serving=$(helper_id)
@@ -69,12 +70,9 @@ with_helper 2.43.0-beta
 publish release 2 '2.43.1-beta full'
 # Every round starts from this prepared update, with its helper restarted.
 ask one no
-await reported one ready
-# The step that prepared it still makes calls after that report.
-await unlocked
+await_ready one
 stop_here
 start=$HOME
-running=
 count_rounds
 # Each run mostly waits, so every one takes a third of the calls.
 shards=3
@@ -85,14 +83,10 @@ for when in $phases; do
     for at in 1 2 3; do
       shard=$when-$then-$at
       PATH=$host_path cp -R "$start" "$start-$shard"
-      (helper_killed "$when" "$then" "$at") >"$fixture/helper-$shard" 2>&1 &
-      running="$running $!:helper-$shard"
+      beside "helper-$shard" helper_killed "$when" "$then" "$at"
     done
   done
 done
-for run in $running; do
-  wait "${run%%:*}" || { cat "$fixture/${run#*:}"; exit 1; }
-done
-stop_counting
+finish_beside
 unset HELPER_PAUSE
 echo 'ok - a helper killed around any Docker call of its update leaves one worker and one helper'

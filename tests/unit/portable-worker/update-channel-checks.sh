@@ -30,7 +30,7 @@ CASES
 installed 2.43.0-beta
 echo beta >channel
 publish beta 2 '2.43.1 full'
-"$command" update >output 2>&1
+must "$command" update
 on_release 2 2.43.1
 # A beta tag that a failed promotion left behind does not hold Beta back, and
 # neither does the order of the tags.
@@ -45,7 +45,7 @@ for newest in beta release latest; do
     release) publish release 5 '2.43.2-beta full' ;;
     latest) publish latest 5 '2.43.2 full' ;;
   esac
-  "$command" update >output 2>&1
+  must "$command" update
   on_release 5 "$(sed 's/ full//' "r.$(printf '%064d' 5)")"
   has output "Newest worker release for this channel: $(cat backend) "
   settled
@@ -56,7 +56,7 @@ echo beta >channel
 touch none.beta
 publish release 4 '2.44.0-alpha.1 full'
 publish latest 2 '2.42.9 full'
-"$command" update >output 2>&1
+must "$command" update
 has output 'Skipping 2.44.0-alpha.1, which this update channel does not accept.'
 on_release 2 2.42.9
 echo 'ok - each channel installs only what it accepts and nothing is downgraded'
@@ -66,7 +66,7 @@ touch nochannel
 publish latest 2 '2.42.9 full'
 publish beta 3 '2.43.1-beta full'
 publish release 4 '2.44.0-alpha.1 full'
-"$command" update >output 2>&1
+must "$command" update
 has output "Could not read this machine's update channel. Checking Stable releases only."
 lacks calls 'worker:beta'
 lacks calls 'worker:release'
@@ -74,7 +74,7 @@ on_release 2 2.42.9
 safe
 rm nochannel
 echo 'nightly secret-canary' >channel
-"$command" update >output 2>&1
+must "$command" update
 has output 'Checking Stable releases only.'
 safe
 echo 'ok - an unreadable channel falls back to Stable and says so'

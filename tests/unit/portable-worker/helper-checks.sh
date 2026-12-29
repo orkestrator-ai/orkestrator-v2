@@ -4,16 +4,16 @@
 
 installed 2.43.0-beta
 publish release 2 '2.43.1-beta full'
-"$command" helper >output
+"$command" helper >output || abort 'helper without an argument'
 has output 'Update helper: off'
 has output 'administrator access'
 ask one no
-"$command" >output 2>&1
-"$command" update >output 2>&1
+must "$command"
+must "$command" update
 no_helper
 lacks calls helper-
 lacks calls worker-helper
-"$command" doctor >output 2>&1
+must "$command" doctor
 has output 'Update helper: off'
 safe
 fresh
@@ -91,12 +91,12 @@ echo 'ok - helper on refuses a socket it cannot find or use, and changes nothing
 # With Docker Desktop the endpoint of the host is no path the engine knows.
 installed 2.43.0-beta
 echo unix:///Users/me/.docker/run/docker.sock >endpoint
-"$command" helper on >output 2>&1
+must "$command" helper on
 has "$config/helper" /var/run/docker.sock
 installed 2.43.0-beta
 echo unix:///run/user/1000/docker.sock >endpoint
 echo /run/user/1000/docker.sock >sockets
-"$command" helper on >output 2>&1
+must "$command" helper on
 has output 'effectively administrator access'
 has output 'Turn the helper off with ork-worker helper off'
 safe
@@ -117,10 +117,10 @@ done
 # The worker never gets the socket, whether or not the helper is on.
 rm c.ork-worker
 : >calls
-"$command" >output 2>&1
+must "$command"
 if grep -F -- '--name ork-worker ' calls | grep -qF docker.sock; then abort 'the worker got the socket'; fi
 [ -L "$command" ] || abort 'the command is not linked'
-"$command" helper >output
+"$command" helper >output || abort 'helper without an argument'
 has output 'Update helper: on, container running'
 echo 'ok - helper on finds the socket and gives the helper only that and its own directory'
 

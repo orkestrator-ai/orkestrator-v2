@@ -96,7 +96,7 @@ if "$command" >output 2>&1; then abort 'recovery with a stuck replacement'; fi
 lacks calls 'worker-admin restore'
 sound
 rm rmfail
-"$command" >output 2>&1
+must "$command"
 [ "$(cid)" = "$id" ] || abort 'previous container not restored'
 on_release 1 2.43.0-beta
 kept_access

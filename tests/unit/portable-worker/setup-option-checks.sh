@@ -4,13 +4,13 @@
 
 # Limits from the first setup on, a failed save, PATH entries and worker-login.
 fresh
-sh "$installer" limits 3 unlimited 8192 >output 2>&1
+must sh "$installer" limits 3 unlimited 8192
 has "$config/settings" '3 unlimited 8192'
 has calls '--cpus 3 --pids-limit 8192'
 lacks calls '--memory'
 : >calls
 printf '%064d\n' 4 >sha
-"$command" update >output 2>&1
+must "$command" update
 has calls '--cpus 3 --pids-limit 8192'
 lacks calls '--memory'
 has "$config/settings" "standard sha256:$(cat sha) 3 unlimited 8192"
@@ -32,7 +32,7 @@ for axis in cpu memory pids; do
 done
 rm discard
 touch v1
-"$command" limits 2 4096m 4096 >output 2>&1
+must "$command" limits 2 4096m 4096
 has "$config/settings" '2 4096m 4096'
 rm v1
 echo 'ok - enforce all finite axes before stopping, including v1 and MiB values'
@@ -61,9 +61,9 @@ for action in start limits; do
   echo "fedc97 running 2026-12-18T12:00:00Z $repo@sha256:$(cat sha) $(cat v.ork-worker-home) unlimited:unlimited:unlimited" >c.ork-worker
   : >calls
   if [ "$action" = start ]; then
-    "$command" >output 2>&1
+    must "$command"
   else
-    "$command" limits 2 4096m 4096 >output 2>&1
+    must "$command" limits 2 4096m 4096
   fi
   has calls 'rm fedc97'
   has calls '--cpus 2 --memory 4096m --pids-limit 4096'
@@ -71,7 +71,7 @@ for action in start limits; do
 done
 field 6 ''
 : >calls
-"$command" >output 2>&1
+must "$command"
 lacks calls 'stop '
 echo 'ok - settings failure rolls back and interrupted limits reconcile without a previous worker'
 
@@ -79,12 +79,12 @@ fresh
 mkdir -p "$fixture/other"
 printf '#!/bin/sh\necho other\n' >"$fixture/other/ork-worker"
 chmod +x "$fixture/other/ork-worker"
-PATH="$fixture/other:$bin" sh "$installer" >output 2>&1
+PATH="$fixture/other:$bin" sh "$installer" >output 2>&1 || abort 'setup with another directory on PATH'
 has output "another ork-worker comes first on your PATH: $fixture/other/ork-worker"
 has output "Run $command instead"
 has output 'Worker started.'
 fresh
-PATH="$HOME/.local/bin:$bin" sh "$installer" >output 2>&1
+PATH="$HOME/.local/bin:$bin" sh "$installer" >output 2>&1 || abort 'setup with its own directory on PATH'
 lacks output 'another ork-worker'
 lacks output 'Use that path'
 [ ! -e .zshrc ] || abort 'PATH entry added although the command resolves'
@@ -95,17 +95,17 @@ fresh
 # shellcheck disable=SC2016
 entry='export PATH="$PATH:$HOME/.local/bin"'
 echo '# own login profile' >.bash_profile
-SHELL=/bin/bash sh "$installer" >output 2>&1
+SHELL=/bin/bash sh "$installer" >output 2>&1 || abort 'setup with bash as the login shell'
 has .bashrc "$entry"
 has .bash_profile "$entry"
 has .bash_profile '# own login profile'
 [ ! -e .profile ] || abort 'created .profile beside .bash_profile'
 [ "$(PATH=$bin sh -c '. "$HOME/.bash_profile"; command -v ork-worker')" = "$command" ] ||
   abort 'login profile does not resolve ork-worker'
-SHELL=/bin/bash sh "$installer" >output 2>&1
+SHELL=/bin/bash sh "$installer" >output 2>&1 || abort 'a second setup with bash as the login shell'
 [ "$(grep -c 'local/bin' .bash_profile)" = 1 ] || abort 'login profile edited twice'
 fresh
-SHELL=/bin/bash sh "$installer" >output 2>&1
+SHELL=/bin/bash sh "$installer" >output 2>&1 || abort 'setup with bash and no login profile'
 has .profile "$entry"
 [ ! -e .bash_profile ] || abort 'created .bash_profile, which would mask .profile'
 echo 'ok - Bash login shells find the command without masking an existing profile'

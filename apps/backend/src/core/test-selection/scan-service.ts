@@ -42,6 +42,7 @@ export function isChangeTestScan(value: unknown): value is ChangeTestScan {
     typeof value.testFileCount === "number" &&
     typeof value.browserTestCount === "number" &&
     entries(value.direct, "file", "via", "reason") &&
+    (value.nearby === undefined || entries(value.nearby, "file", "via", "through")) &&
     strings(value.untested) &&
     entries(value.files, "file", "package", "runner") &&
     strings(value.missing) &&

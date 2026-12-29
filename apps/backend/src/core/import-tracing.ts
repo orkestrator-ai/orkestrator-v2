@@ -34,7 +34,13 @@ export interface ImportTracer {
   transpilerFor(loader: "ts" | "tsx"): any;
 }
 
-export function createImportTracer(root: string, req: any, outOfTime: () => boolean): ImportTracer {
+export function createImportTracer(
+  root: string,
+  req: any,
+  outOfTime: () => boolean,
+  /** Files a change removed. A relative import of one still leads to it. */
+  removed: readonly string[] = [],
+): ImportTracer {
   const fs = req("node:fs");
   const path = req("node:path");
   const childProcess = req("node:child_process");
@@ -157,6 +163,23 @@ export function createImportTracer(root: string, req: any, outOfTime: () => bool
   type Dependencies = { deps: string[]; incomplete: boolean; packages: string[] };
   const dependencyCache = new Map<string, Dependencies>();
 
+  const removedFiles = new Set(removed.filter((file) => !repositoryFileSet.has(file)));
+  /** The removed file a relative import named, by the spellings that led to it. */
+  function removedFile(specifier: string, relative: string): string | undefined {
+    if (removedFiles.size === 0 || !/^\.{1,2}(?:\/|$)/.test(specifier)) return undefined;
+    const target = path.posix.join(path.posix.dirname(relative), specifier.replace(/[?#].*$/, ""));
+    // TypeScript is often imported by the name of the JavaScript it becomes.
+    const source = target.replace(/\.([cm]?)js(x?)$/, ".$1ts$2");
+    const extensions = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "json"];
+    return [
+      target,
+      source,
+      source.replace(/\.ts$/, ".tsx"),
+      ...extensions.map((extension) => `${target}.${extension}`),
+      ...extensions.map((extension) => path.posix.join(target, `index.${extension}`)),
+    ].find((file) => removedFiles.has(file));
+  }
+
   function dependenciesOf(relative: string): Dependencies {
     const cached = dependencyCache.get(relative);
     if (cached) return cached;
@@ -199,6 +222,11 @@ export function createImportTracer(root: string, req: any, outOfTime: () => bool
       try {
         resolved = BunRuntime.resolveSync(specifier, directory);
       } catch {
+        const gone = removedFile(specifier, relative);
+        if (gone !== undefined) {
+          result.deps.push(gone);
+          continue;
+        }
         const local =
           specifier.startsWith(".") ||
           specifier.startsWith("/") ||

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:38429c5120d4132c6fdda4bf6a82538a7c30310c2f6caf05cef2fff7affc70fd",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "after": {
+          "type": "number"
+        },
+        "transferId": {
+          "type": "string"
+        }
+      },
+      "required": ["after", "transferId"],
+      "type": "object"
+    }
+  }
+}

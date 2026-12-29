@@ -16,6 +16,7 @@ import {
   nodeFilesOverInvoker,
   type NodeFileInvoker,
   type NodeFilesFor,
+  type TransferEngine,
 } from "./node-file-transfer.js";
 import { NodeFiles } from "./node-files.js";
 import type { NodePortal } from "./node-portal.js";
@@ -69,6 +70,8 @@ export class NodeProjectFiles {
       nodes: NodeService;
       portal: NodePortal;
       local: NodeFiles;
+      /** Carries files between nodes that have it. */
+      engine?: TransferEngine;
       /** Local file commands by name (the same ones a leaf registers). */
       localInvoke: <T>(command: string, args: Record<string, unknown>) => Promise<T>;
       deliverToConversation(input: {
@@ -83,6 +86,7 @@ export class NodeProjectFiles {
     this.transfer = new NodeFileTransfer({
       invokerFor: this.invokerFor,
       filesFor: this.filesFor,
+      ...(options.engine ? { engine: options.engine } : {}),
     });
   }
 

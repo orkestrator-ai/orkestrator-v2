@@ -21,6 +21,8 @@ export const NODES_LOG_AREAS = defineLogAreas({
         "Orkestrator will never accept a leaf's project update (its handoff ended or its conversation was replaced); the item left the outbox.",
       "command.post-step-failed": "A step after a routed command failed.",
       "seed-files.incomplete": "Seed files for a leaf environment were not all copied.",
+      "file-transfers.resume-failed":
+        "File transfers a restart interrupted could not be read; they stay as they are until the next start.",
       "file-sync.finished":
         "The user synced a file across machines; counts of each outcome only, never paths or content.",
       "home-status.attempt-failed":

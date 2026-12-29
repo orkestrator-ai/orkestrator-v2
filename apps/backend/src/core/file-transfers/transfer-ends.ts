@@ -427,6 +427,7 @@ export class TransferEnds {
       } else await live?.source?.close();
       if (parked) {
         if (this.meta(transferId, role)) this.saveMeta(transferId, role, { parked: true });
+        if (role === "destination") this.journal.forgetRestarts(transferId);
       } else this.journal.removeEnd(transferId, role);
     }
     if (!live) return;

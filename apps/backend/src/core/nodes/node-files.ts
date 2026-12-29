@@ -22,6 +22,13 @@ import {
 import { isProjectHomeEnvironment } from "../project-home-environment.js";
 import { recordSeedFile, SEED_MANIFEST } from "./node-seed.js";
 import type { StorageService } from "../storage/index.js";
+import {
+  FolderDestination,
+  FolderSource,
+  type DestinationFiles,
+  type FolderScope,
+  type SourceFiles,
+} from "../file-transfers/index.js";
 
 /**
  * File operations a command node uses on a node (including itself) for
@@ -129,8 +136,59 @@ export class NodeFiles {
       uploadTtlMs?: number;
       execContainer?: typeof dockerExec;
       beforeGuardedPublish?: () => Promise<void>;
+      /** Scopes the transfer engine is writing into now. */
+      receivingScopes?: () => unknown[];
     } = {},
   ) {}
+
+  /** The scope's files as the source of an engine transfer. */
+  async transferSource(scope: NodeFileScope): Promise<SourceFiles> {
+    const folder = this.transferScope(scope);
+    await folder.root({ create: false });
+    return new FolderSource(folder);
+  }
+
+  /** The scope as the destination of an engine transfer. */
+  async transferDestination(scope: NodeFileScope): Promise<DestinationFiles> {
+    const folder = this.transferScope(scope);
+    await folder.root({ create: true });
+    return new FolderDestination(folder);
+  }
+
+  private transferScope(scope: NodeFileScope): FolderScope {
+    return {
+      root: async (options) => {
+        this.assertNotMoving(scope);
+        return this.root(scope, options);
+      },
+      reserved: (relativePath) => relativePath === SEED_MANIFEST,
+      published: async (relativePath) => {
+        if ("seedEnvironmentId" in scope) await this.recordSeed(scope, relativePath);
+      },
+    };
+  }
+
+  private assertNotMoving(scope: NodeFileScope): void {
+    if (Array.from(this.movingProjects).some(([id, envs]) => scopeInProject(scope, id, envs)))
+      throw new Error("The project folder is being moved. Try again when it finishes.");
+  }
+
+  private receiving(): NodeFileScope[] {
+    return (this.options.receivingScopes?.() ?? []).map((scope) => parseNodeFileScope(scope));
+  }
+
+  /** A delivered seed file joins the setup copy list, one after another. */
+  private async recordSeed(scope: NodeFileScope, relativePath: string): Promise<void> {
+    const root = await this.root(scope);
+    const previous = this.envWrites.get(root) ?? Promise.resolve();
+    const record = previous.catch(() => undefined).then(() => recordSeedFile(root, relativePath));
+    this.envWrites.set(root, record);
+    const cleanup = () => {
+      if (this.envWrites.get(root) === record) this.envWrites.delete(root);
+    };
+    void record.then(cleanup, cleanup);
+    await record;
+  }
 
   /** Receiving-only nodes must also expire transfers abandoned before delivery. */
   async sweepMailAttachments(): Promise<void> {
@@ -139,6 +197,9 @@ export class NodeFiles {
       Date.now(),
       (batch) =>
         Array.from(this.committingMailBatches.values()).includes(batch) ||
+        this.receiving().some(
+          (scope) => "mailAttachments" in scope && scope.mailAttachments === batch,
+        ) ||
         Array.from(this.uploads.values()).some(
           (upload) => "mailAttachments" in upload.scope && upload.scope.mailAttachments === batch,
         ),
@@ -407,8 +468,7 @@ export class NodeFiles {
     }
     if (this.uploads.size + this.openingUploads >= 64)
       throw new Error("Too many open file uploads.");
-    if (Array.from(this.movingProjects).some(([id, envs]) => scopeInProject(input.scope, id, envs)))
-      throw new Error("The project folder is being moved. Try again when it finishes.");
+    this.assertNotMoving(input.scope);
     this.openingUploads += 1;
     this.openingScopes.add(input.scope);
     try {
@@ -426,7 +486,11 @@ export class NodeFiles {
    * while one is open and new ones are refused until the returned release.
    */
   reserveProjectMove(projectId: string, environmentIds: ReadonlySet<string>): () => void {
-    const scopes = [...this.openingScopes, ...Array.from(this.uploads.values(), (u) => u.scope)];
+    const scopes = [
+      ...this.openingScopes,
+      ...Array.from(this.uploads.values(), (u) => u.scope),
+      ...this.receiving(),
+    ];
     if (scopes.some((scope) => scopeInProject(scope, projectId, environmentIds)))
       throw new Error("A file transfer into this project is in progress.");
     if (this.movingProjects.has(projectId)) throw new Error("Another move is already running.");
@@ -565,19 +629,8 @@ export class NodeFiles {
           });
         }
       });
-      if ("seedEnvironmentId" in upload.scope) {
-        const root = await this.root(upload.scope);
-        const previous = this.envWrites.get(root) ?? Promise.resolve();
-        const record = previous
-          .catch(() => undefined)
-          .then(() => recordSeedFile(root, upload.relativePath));
-        this.envWrites.set(root, record);
-        const cleanup = () => {
-          if (this.envWrites.get(root) === record) this.envWrites.delete(root);
-        };
-        void record.then(cleanup, cleanup);
-        await record;
-      }
+      if ("seedEnvironmentId" in upload.scope)
+        await this.recordSeed(upload.scope, upload.relativePath);
       return { bytes: upload.written, sha256: upload.sha256 };
     } finally {
       this.uploads.delete(uploadId);

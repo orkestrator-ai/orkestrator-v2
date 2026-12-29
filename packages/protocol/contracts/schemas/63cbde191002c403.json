@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:63cbde191002c40345fc3713417cbfd14700543cc96698ff42f10845cc646564",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "peerKey": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "transferId": {
+          "type": "string"
+        }
+      },
+      "required": ["peerKey", "role", "transferId"],
+      "type": "object"
+    }
+  }
+}

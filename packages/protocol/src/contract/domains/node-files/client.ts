@@ -32,6 +32,16 @@ import {
   writeNodeFilesCommand,
 } from "./commands.js";
 import { nodeFilesDomain } from "./domain.js";
+import {
+  addTransferEndFilesCommand,
+  closeTransferEndCommand,
+  getTransferEndCommand,
+  issueTransferPassCommand,
+  listTransferEndFilesCommand,
+  openTransferEndCommand,
+  probeTransferRoutesCommand,
+  runTransferEndCommand,
+} from "./transfer-commands.js";
 
 type Call<C extends AnyCommandDef> = (args: ArgsOf<C>) => Promise<ResultOf<C>>;
 
@@ -65,4 +75,29 @@ export function nodeFilesApi(call: CommandCall): NodeFilesApi {
 
 export const nodeFilesClient = domainClient(nodeFilesDomain, {
   1: nodeFilesApi,
+});
+
+/** The transfer engine's end commands on one node (`node-transfers` capability). */
+export interface TransferEndsApi {
+  open: Call<typeof openTransferEndCommand>;
+  list: Call<typeof listTransferEndFilesCommand>;
+  add: Call<typeof addTransferEndFilesCommand>;
+  pass: Call<typeof issueTransferPassCommand>;
+  probe: Call<typeof probeTransferRoutesCommand>;
+  run: Call<typeof runTransferEndCommand>;
+  status: Call<typeof getTransferEndCommand>;
+  close: Call<typeof closeTransferEndCommand>;
+}
+
+export const transferEndsClient = domainClient(nodeFilesDomain, {
+  1: (call): TransferEndsApi => ({
+    open: (args) => call(openTransferEndCommand, args),
+    list: (args) => call(listTransferEndFilesCommand, args),
+    add: (args) => call(addTransferEndFilesCommand, args),
+    pass: (args) => call(issueTransferPassCommand, args),
+    probe: (args) => call(probeTransferRoutesCommand, args),
+    run: (args) => call(runTransferEndCommand, args),
+    status: (args) => call(getTransferEndCommand, args),
+    close: (args) => call(closeTransferEndCommand, args),
+  }),
 });

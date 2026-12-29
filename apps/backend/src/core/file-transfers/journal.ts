@@ -190,6 +190,7 @@ export class TransferJournal {
   clearFiles(id: string, role: EndRole): void {
     this.db.transaction(() => {
       this.db.query("DELETE FROM files WHERE id = ? AND role = ?").run(id, role);
+      if (role === "destination") return;
       this.db.query("DELETE FROM omitted WHERE id = ?").run(id);
       this.db.query("UPDATE ends SET omitted = 0 WHERE id = ? AND role = ?").run(id, role);
     })();
@@ -250,6 +251,13 @@ export class TransferJournal {
          WHERE id = ? AND role = ? AND file = ?`,
       )
       .run(...values, id, role, file);
+  }
+
+  /** Continuing counts a file's fresh starts from zero again. */
+  forgetRestarts(id: string): void {
+    this.db
+      .query("UPDATE files SET restarts = 0 WHERE id = ? AND role = 'destination' AND restarts > 0")
+      .run(id);
   }
 
   /** Several small files settled in one commit. */

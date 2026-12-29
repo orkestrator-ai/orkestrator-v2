@@ -1,5 +1,5 @@
 import { eventSink } from "../backend-emit.js";
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +18,7 @@ import { readNodeFileBatch, checkNodeFileBatch, writeNodeFileBatch } from "./nod
 import { NodeFileTransfer } from "./node-file-transfer.js";
 import { NodeFiles, type NodeFileScope } from "./node-files.js";
 import { NodeProjectCopies } from "./node-project-copy.js";
+import { TransferNode } from "./node-transfers-test-support.js";
 
 jest.setTimeout(60_000);
 
@@ -136,12 +137,18 @@ async function machine(root: string, id: string, originDir: string): Promise<Mac
   return { id, name: `${id} machine`, storage, invoke };
 }
 
-async function network() {
+const engines: TransferNode[] = [];
+afterEach(async () => {
+  for (const engine of engines.splice(0)) await engine.stop();
+});
+
+/** Two machines; with `engine`, both have the transfer engine, as current ones do. */
+async function network({ engine = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-project-copy-"));
   roots.push(root);
   const originDir = await origin(root);
-  const a = await machine(root, "a", originDir);
-  const b = await machine(root, "b", originDir);
+  const a = await machine(root, engine ? "bk_a" : "a", originDir);
+  const b = await machine(root, engine ? "bk_b" : "b", originDir);
   const machines = new Map([
     [a.id, a],
     [b.id, b],
@@ -154,22 +161,30 @@ async function network() {
   };
   const summaries = async (): Promise<NodeSummariesResult> =>
     ({
-      selfId: "a",
-      nodes: [{ nodeId: "b", available: true, view: { displayName: b.name } }],
+      selfId: a.id,
+      nodes: [{ nodeId: b.id, available: true, view: { displayName: b.name } }],
     }) as unknown as NodeSummariesResult;
+  const nodes = new Map<string, TransferNode>();
+  for (const { id, storage } of engine ? [a, b] : []) {
+    const node = new TransferNode(id, nodes, storage);
+    nodes.set(id, node);
+    engines.push(node);
+    await node.start();
+  }
+  const transfers = nodes.get(a.id)?.transfers;
   const copies = new NodeProjectCopies({
-    selfId: async () => "a",
+    selfId: async () => a.id,
     selfName: async () => a.name,
     summaries,
     invokerFor,
-    transfer: new NodeFileTransfer({ invokerFor }),
+    transfer: new NodeFileTransfer({ invokerFor, ...(transfers ? { engine: transfers } : {}) }),
     emit: eventSink((event, payload) => events.push({ event, payload })),
     sleep: () => new Promise((resolve) => setTimeout(resolve, 10)),
   });
   // The source project on A, with files Git does not carry.
   const source = await a.invoke<{ id: string; localPath: string }>("add_project", {
     gitUrl: REMOTE,
-    localPath: path.join(root, "a", "projects", "site"),
+    localPath: path.join(root, a.id, "projects", "site"),
   });
   await fs.writeFile(path.join(source.localPath, ".env"), "SECRET=1\n");
   await fs.mkdir(path.join(source.localPath, "config", "deep"), {
@@ -191,7 +206,7 @@ async function network() {
       pipelineTestOrder: "before-review",
     },
   });
-  return { root, a, b, copies, events, source };
+  return { root, a, b, copies, events, source, nodes };
 }
 
 async function projectsOn(m: Machine) {
@@ -242,6 +257,50 @@ describe("NodeProjectCopies", () => {
     expect(copies.get(started.copyId)?.target.location).toBe("/moved");
     // The source is untouched.
     expect(await fs.readFile(path.join(source.localPath, ".env"), "utf8")).toBe("SECRET=1\n");
+  });
+
+  test("a file over 64 MiB is copied, and a failed copy goes on with what had arrived", async () => {
+    const { a, b, copies, source, nodes } = await network({ engine: true });
+    const MIB = 1024 * 1024;
+    const model = path.join(source.localPath, "model.bin");
+    await fs.writeFile(model, "weights");
+    await fs.truncate(model, 200 * MIB);
+    const options = await copies.copyOptions({ nodeId: a.id, projectId: source.id });
+    expect(options.targets[0]).toMatchObject({ nodeId: b.id, largeFiles: true });
+
+    const { transfers } = nodes.get(a.id)!;
+    const start = spyOn(transfers, "start");
+    const retry = spyOn(transfers, "retry");
+    transfers.setSpeedLimit(40 * MIB);
+    const request = {
+      requestKey: "copy-large",
+      source: { nodeId: a.id, projectId: source.id },
+      target: { nodeId: b.id },
+      paths: [".env", "config/", "config/local.json", "model.bin"],
+      rememberFiles: true,
+    };
+    const first = await copies.start(request);
+    while ((copies.get(first.copyId)?.progress.bytes ?? 0) < 20 * MIB) await Bun.sleep(20);
+    expect(start.mock.calls[0]![0].paths).toEqual([".env", "config", "model.bin"]);
+    const { transferId } = await (start.mock.results[0]!.value as ReturnType<
+      typeof transfers.start
+    >);
+    await transfers.change(transferId, false);
+    await copies.settled(first.copyId);
+    expect(copies.get(first.copyId)?.error?.code).toBe("cancelled");
+
+    transfers.setSpeedLimit(0);
+    const again = await copies.start(request);
+    await copies.settled(again.copyId);
+    expect(retry).toHaveBeenCalledWith(transferId);
+    const done = copies.get(again.copyId)!;
+    expect(done.error).toBeUndefined();
+    expect(done).toMatchObject({ stage: "completed", tooLarge: [] });
+    const [copy] = await projectsOn(b);
+    expect((await fs.stat(path.join(copy!.localPath!, "model.bin"))).size).toBe(200 * MIB);
+    const more = path.join(copy!.localPath!, "config", "deep", "more.json");
+    expect(await fs.readFile(more, "utf8")).toBe("[]");
+    expect((await b.storage.getRepositoryConfig(copy!.id)).filesToCopy).toContain("model.bin");
   });
 
   for (const rememberFiles of [false, true]) {

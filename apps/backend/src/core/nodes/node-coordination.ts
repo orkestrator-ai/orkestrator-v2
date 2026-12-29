@@ -77,6 +77,7 @@ import { NodeFiles } from "./node-files.js";
 import type { NodePortal } from "./node-portal.js";
 import { NodeProjectFiles } from "./node-project-files.js";
 import { NodeFileSync } from "./node-file-sync.js";
+import { NodeTransfers } from "./node-transfers.js";
 import { NodeProjectCopies } from "./node-project-copy.js";
 import type { ProjectCopyRecord } from "@orkestrator/protocol/project-copy";
 import type { NodeService } from "./node-service.js";
@@ -233,6 +234,8 @@ export class NodeCoordination {
   readonly actions: NodeActionRequests;
   readonly files: NodeFiles;
   readonly projectFiles: NodeProjectFiles;
+  /** The file-transfer engine: this node's ends and, on a command node, its transfers. */
+  readonly transfers: NodeTransfers;
   readonly copies: NodeProjectCopies;
   /** Syncing one file across machines from the All Files browser (the user's action). */
   readonly fileSync: NodeFileSync;
@@ -342,6 +345,11 @@ export class NodeCoordination {
     this.ticketSyncTimer.unref?.();
     // What a previous run queued or was handed back is still in the outbox.
     void this.takeBackNotices();
+    void this.transfers.resume().catch((error: unknown) => {
+      log.warn("file-transfers.resume-failed", {
+        error: formatLogError(error, { message: false }),
+      });
+    });
   }
 
   /**
@@ -619,8 +627,21 @@ export class NodeCoordination {
         })
         .catch(() => undefined);
     });
-    this.files = new NodeFiles(storage);
+    this.files = new NodeFiles(storage, {
+      receivingScopes: () => this.transfers.receivingScopes(),
+    });
+    this.transfers = new NodeTransfers({
+      storage,
+      nodes,
+      files: this.files,
+      emit: options.emit,
+      onNodeConnected: (listener) => this.onNodeConnected(listener),
+    });
+    nodes.onControllerDetached?.((controllerId) => {
+      void this.transfers.controllerDetached(controllerId).catch(() => undefined);
+    });
     this.projectFiles = new NodeProjectFiles({
+      engine: this.transfers,
       storage,
       nodes,
       portal,
@@ -1765,7 +1786,7 @@ export class NodeCoordination {
           toTabId: request.requestedBy.coordinatorTabId,
           subject: `Project copy ${done ? "finished" : "failed"}: ${what}`.slice(0, 200),
           body: done
-            ? `Copied ${what}: ${record.progress.files - (record.progress.existing ?? 0)} file(s) besides the clone${record.tooLarge.length ? `; ${record.tooLarge.length} file(s) over 64 MiB were not copied` : ""}. Its environments can now be launched there with nodeId ${record.target.nodeId}.`
+            ? `Copied ${what}: ${record.progress.files - (record.progress.existing ?? 0)} file(s) besides the clone${record.tooLarge.length ? `; ${record.tooLarge.length} file(s) over 64 MiB were not copied, which needs the current Orkestrator on both machines` : ""}. Its environments can now be launched there with nodeId ${record.target.nodeId}.`
             : `Copying ${what} failed: ${record.error?.message ?? "unknown error"}`,
         },
       )

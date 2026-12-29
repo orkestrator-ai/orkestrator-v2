@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
-import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -146,6 +146,19 @@ describe("listProjectCopyFiles", () => {
     const list = await listProjectCopyFiles(root, ["linked/secret.txt"]);
 
     expect(list).toEqual({ files: [], totalBytes: 0, skipped: 1, tooLarge: [] });
+  });
+
+  test("a file over 64 MiB is listed only for machines that transfer any size", async () => {
+    const root = await repository({ "README.md": "x", "model.bin": "" }, ["README.md"]);
+    await truncate(path.join(root, "model.bin"), 65 * 1024 * 1024);
+
+    const older = await listProjectCopyFiles(root, ["model.bin"]);
+    expect(older).toMatchObject({ files: [], tooLarge: ["model.bin"] });
+    const current = await listProjectCopyFiles(root, ["model.bin"], true);
+    expect(current).toMatchObject({
+      files: [{ path: "model.bin", bytes: 65 * 1024 * 1024 }],
+      tooLarge: [],
+    });
   });
 
   test("refuses paths that leave the project", async () => {

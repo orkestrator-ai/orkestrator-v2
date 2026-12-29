@@ -61,6 +61,11 @@ export interface StartTransfer {
   hidden?: boolean;
   /** Who is told when it ends; the engine only stores it. */
   notify?: Record<string, unknown>;
+  /**
+   * Someone waits for the answer: it fails after this long without progress
+   * instead of a day, and nothing is kept to continue from.
+   */
+  patienceMs?: number;
 }
 
 export interface TransferRecord extends StartTransfer {
@@ -93,6 +98,9 @@ interface Driven {
   /** Settles a wait early: a machine is back. */
   wake: (() => void) | null;
   samples: Array<{ at: number; bytes: number }>;
+  /** The most bytes seen at the destination, and when that last grew. */
+  furthest: number;
+  progressAt: number;
 }
 
 export interface TransferManagerOptions {
@@ -145,8 +153,19 @@ export class TransferManager {
   resume(): void {
     if (this.disposed) return;
     for (const record of this.all().values()) {
-      if (nodeTransferActive(record)) this.begin(record);
-      else {
+      if (nodeTransferActive(record)) {
+        if (record.patienceMs) {
+          void this.end(
+            record,
+            "failed",
+            fatal("interrupted", "Orkestrator restarted during the transfer."),
+          ).catch(() => undefined);
+          continue;
+        }
+        // Whatever showed it is gone with the earlier run.
+        delete record.hidden;
+        this.begin(record);
+      } else {
         if (record.toClose) this.closeRemaining(record);
         this.tell(record);
       }
@@ -216,6 +235,18 @@ export class TransferManager {
     return structuredClone(this.record(transferId));
   }
 
+  /**
+   * Has `notify` told when the transfer ends, for a caller that stops waiting.
+   * One that has ended is only returned.
+   */
+  async notifyLater(transferId: string, notify: Record<string, unknown>): Promise<TransferRecord> {
+    const record = this.record(transferId);
+    if (!nodeTransferActive(record)) return this.wait(transferId);
+    record.notify = notify;
+    this.save(record);
+    return structuredClone(record);
+  }
+
   /** The record once the transfer ended, or as it is after `ms`. */
   async wait(transferId: string, ms?: number): Promise<TransferRecord> {
     const record = this.record(transferId);
@@ -281,7 +312,9 @@ export class TransferManager {
       leftOut: record.omissions.count,
       ...(record.omissions.named.length > 0 ? { leftOutPaths: record.omissions.named } : {}),
       ...(record.restarted > 0 ? { restartedFiles: record.restarted } : {}),
-      ...(record.status === "failed" || record.status === "cancelled" ? { canRetry: true } : {}),
+      ...((record.status === "failed" || record.status === "cancelled") && !record.patienceMs
+        ? { canRetry: true }
+        : {}),
     };
   }
 
@@ -328,6 +361,8 @@ export class TransferManager {
       done: Promise.resolve(),
       wake: null,
       samples: [],
+      furthest: -1,
+      progressAt: this.now(),
     };
     this.driven.set(record.transferId, driven);
     driven.done = this.drive(driven)
@@ -346,8 +381,6 @@ export class TransferManager {
     const { record, stop } = driven;
     const { signal } = stop;
     let pause = FIRST_PAUSE_MS;
-    let progressAt = this.now();
-    let furthest = -1;
     for (;;) {
       try {
         await this.attempt(driven);
@@ -360,21 +393,18 @@ export class TransferManager {
           return;
         }
         const failure = asTransferError(error);
-        const reached = record.progress ? record.progress.bytesDone + record.progress.bytesOpen : 0;
-        if (reached > furthest) {
-          furthest = reached;
-          progressAt = this.now();
-          pause = FIRST_PAUSE_MS;
-        }
+        if (this.progressed(driven)) pause = FIRST_PAUSE_MS;
         if (failure.kind === "fatal") {
           await this.end(record, "failed", failure);
           return;
         }
-        if (this.now() - progressAt > NO_PROGRESS_LIMIT_MS) {
+        if (this.outOfPatience(driven)) {
           await this.end(
             record,
             "failed",
-            fatal("no-progress", `Nothing has arrived for 24 hours. ${failure.message}`),
+            record.patienceMs
+              ? failure
+              : fatal("no-progress", `Nothing has arrived for 24 hours. ${failure.message}`),
           );
           return;
         }
@@ -383,6 +413,20 @@ export class TransferManager {
         pause = Math.min(pause * 2, LONGEST_PAUSE_MS);
       }
     }
+  }
+
+  /** Notes how far the destination is; whether that is further than before. */
+  private progressed(driven: Driven): boolean {
+    const { progress } = driven.record;
+    const reached = progress ? progress.bytesDone + progress.bytesOpen : 0;
+    if (reached <= driven.furthest) return false;
+    driven.furthest = reached;
+    driven.progressAt = this.now();
+    return true;
+  }
+
+  private outOfPatience({ record, progressAt }: Driven): boolean {
+    return this.now() - progressAt > (record.patienceMs ?? NO_PROGRESS_LIMIT_MS);
   }
 
   private waiting(record: TransferRecord, message: string): void {
@@ -468,6 +512,8 @@ export class TransferManager {
       if (!slot) {
         this.waiting(record, "Waiting for other transfers of these machines to finish.");
         slot = await this.slots.acquire([from.nodeId, to.nodeId], bytes - bytesDone, signal);
+        // Its turn came now; the time in the queue says nothing about the route.
+        driven.progressAt = this.now();
       }
       await this.move(driven, keys, adopted);
     } finally {
@@ -555,6 +601,7 @@ export class TransferManager {
           )
         : transient("waiting", "The connection between the machines was lost.");
       if (run.state === "failed") throw failure;
+      if (this.outOfPatience(driven)) throw failure;
       const direct = chosen.route.kind === "direct" && this.routes.isLeafPair(from, to);
       // A machine that restarted forgot the pass: both ends are opened again.
       if (run.state === "needs-pass") throw failure;
@@ -602,6 +649,9 @@ export class TransferManager {
       bytes: (progress?.bytesDone ?? 0) + (progress?.bytesOpen ?? 0),
     });
     while (samples.length > 2 && now - samples[0]!.at > SPEED_WINDOW_MS) samples.shift();
+    this.progressed(driven);
+    // The end of a large file is checked without another byte arriving.
+    if (record.patienceMs && status.run?.state === "running") driven.progressAt = now;
     if (status.run?.state === "running" && record.status !== "running") {
       record.status = "running";
       delete record.waitingFor;
@@ -618,7 +668,7 @@ export class TransferManager {
     status: "completed" | "failed" | "cancelled",
     failure?: TransferError,
   ): Promise<void> {
-    const parked = status !== "completed";
+    const parked = status !== "completed" && !record.patienceMs;
     await this.routes.stopRelay(record.transferId);
     record.toClose = [
       { nodeId: record.from.nodeId, role: "source", parked },
@@ -693,14 +743,6 @@ export class TransferManager {
       });
     this.closing.add(telling);
     void telling.finally(() => this.closing.delete(telling));
-  }
-
-  /** Transfers with an end at this scope, for whoever is about to move or remove it. */
-  activeIn(matches: (place: TransferPlace) => boolean): number {
-    let count = 0;
-    for (const { record } of this.driven.values())
-      if (matches(record.from) || matches(record.to)) count += 1;
-    return count;
   }
 
   /** Stops following; the ends go on by themselves and are found again by `resume`. */

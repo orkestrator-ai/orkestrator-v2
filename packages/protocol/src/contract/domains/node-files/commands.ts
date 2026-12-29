@@ -15,6 +15,7 @@
 import * as Schema from "effect/Schema";
 import { defineCommand } from "../../command.js";
 import { nodeFilesDomain } from "./domain.js";
+import { NODE_TRANSFER_COMMANDS } from "./transfer-commands.js";
 
 const optionalString = Schema.optionalKey(Schema.String);
 const optionalBoolean = Schema.optionalKey(Schema.Boolean);
@@ -230,6 +231,10 @@ export const transferNodeFilesCommand = defineCommand({
     toDirectory: optionalUnknown,
     overwrite: optionalUnknown,
     actor: optionalUnknown,
+    /** Answer after this long at most; the receipt then says `running`. */
+    waitMs: optionalUnknown,
+    /** The coordinator conversation to wake when a running transfer ends. */
+    notify: optionalUnknown,
   }),
   result: NodeTransferReceiptSchema,
   critical: [],
@@ -259,4 +264,5 @@ export const NODE_FILES_COMMANDS = [
   writeNodeFilesCommand,
   transferNodeFilesCommand,
   listNodeTransfersCommand,
+  ...NODE_TRANSFER_COMMANDS,
 ] as const;

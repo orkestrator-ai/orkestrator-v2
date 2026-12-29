@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:63fd1e7af09b3926c39e26905eff470a3ef60b67ec262ea40259a49dad82b68d",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "publicKey": {
+          "type": "string"
+        },
+        "transferId": {
+          "type": "string"
+        },
+        "urls": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": ["installationId", "publicKey", "transferId", "urls"],
+      "type": "object"
+    }
+  }
+}

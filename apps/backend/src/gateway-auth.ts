@@ -400,6 +400,13 @@ export class GatewayAuth {
     )
       return;
 
+    // File data between machines: a signed pass opens it, never a login.
+    if (
+      url.pathname.startsWith(`${API_PREFIX}/transfer/`) &&
+      (await this.ctx.nodeHooks?.serveTransfer?.(request, response, url))
+    )
+      return;
+
     if (url.pathname === PAIR_PATH && portableWorker(this.ctx.env)) {
       if (
         listenerKind !== "browser" ||
@@ -702,6 +709,7 @@ export class GatewayAuth {
       capabilities[BACKEND_CAPABILITIES.nodeMailReturn] = 1;
       capabilities[BACKEND_CAPABILITIES.ticketSync] = 1;
       capabilities[BACKEND_CAPABILITIES.nodeFileSync] = 1;
+      capabilities[BACKEND_CAPABILITIES.nodeTransfers] = 1;
       capabilities[BACKEND_CAPABILITIES.coordinatorWorkerPlans] = 1;
     }
     const hello: BackendHello = {

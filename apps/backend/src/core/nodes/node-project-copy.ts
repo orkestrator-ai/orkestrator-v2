@@ -93,6 +93,8 @@ export class NodeProjectCopies {
   private readonly starting = new Map<string, Promise<ProjectCopyRecord>>();
   /** Runs per copy, so a run again clones under a fresh key rather than replaying a failure. */
   private readonly attempts = new Map<string, number>();
+  /** The file transfer a failed copy can go on with. */
+  private readonly unfinished = new Map<string, string>();
 
   constructor(private readonly deps: NodeProjectCopiesOptions) {}
 
@@ -191,7 +193,7 @@ export class NodeProjectCopies {
     const folder = repositoryName(gitUrl ?? "", name);
     const targets = await Promise.all(
       machines.map(async (machine): Promise<ProjectCopyOptions["targets"][number]> => {
-        const base = {
+        const base: ProjectCopyOptions["targets"][number] = {
           ...machine,
           hasProject: false,
           projectId: null,
@@ -205,6 +207,8 @@ export class NodeProjectCopies {
         }
         try {
           const existing = await this.targetProject(machine.nodeId, hint);
+          if (await this.deps.transfer.anySize(input.nodeId, machine.nodeId))
+            base.largeFiles = true;
           if (existing) {
             return {
               ...base,
@@ -355,7 +359,9 @@ export class NodeProjectCopies {
       );
       const retained = new Set(historySlots ? terminal.slice(-historySlots) : []);
       for (const entry of terminal) {
-        if (!retained.has(entry)) this.attempts.delete(entry.copyId);
+        if (retained.has(entry)) continue;
+        this.attempts.delete(entry.copyId);
+        this.unfinished.delete(entry.copyId);
       }
       this.records = this.records.filter(
         (entry) => !terminal.includes(entry) || retained.has(entry),
@@ -432,9 +438,11 @@ export class NodeProjectCopies {
     };
     if (record.paths.length > 0) {
       this.update(record, { stage: "listing" });
+      const anySize = await this.deps.transfer.anySize(record.source.nodeId, record.target.nodeId);
       list = await source<ProjectCopyFileList>("list_project_copy_files", {
         projectId: record.source.projectId,
         paths: record.paths,
+        ...(anySize ? { largeFiles: true } : {}),
       }).catch((error: unknown) => {
         if (unknownCommand(error, "list_project_copy_files")) {
           throw new Error(`Update Orkestrator on ${record.source.nodeName} to copy its projects.`);
@@ -453,7 +461,7 @@ export class NodeProjectCopies {
         },
       });
       const sizes = new Map(list.files.map((file) => [file.path, file.bytes]));
-      for (const batch of batches(list.files)) {
+      const copy = async (files: string[], continues?: string) => {
         const receipt = await this.deps.transfer.transfer({
           from: {
             nodeId: record.source.nodeId,
@@ -463,10 +471,19 @@ export class NodeProjectCopies {
             nodeId: record.target.nodeId,
             scope: { projectId: targetProjectId },
           },
-          files: batch.map((file) => file.path),
+          files,
           overwrite: false,
           skipExisting: true,
           actor: `project copy ${record.copyId}`,
+          background: { hidden: true, ...(continues ? { continues } : {}) },
+          onProgress: ({ files, bytes, skipped, skippedBytes }) => {
+            Object.assign(record.progress, {
+              files: files + skipped,
+              bytes: bytes + skippedBytes,
+              ...(skipped > 0 ? { existing: skipped, existingBytes: skippedBytes } : {}),
+            });
+            this.publish(record);
+          },
           onFile: (file) => {
             // A skipped file counts as listed: the one there may differ in size.
             const bytes = file.skipped ? (sizes.get(file.path) ?? file.bytes) : file.bytes;
@@ -480,11 +497,20 @@ export class NodeProjectCopies {
           },
         });
         if (receipt.status !== "completed") {
+          if (anySize) this.unfinished.set(record.copyId, receipt.transferId);
           throw Object.assign(new Error(receipt.error?.message ?? "Copying files failed."), {
             code: receipt.error?.code ?? "failed",
           });
         }
-      }
+      };
+      const earlier = this.unfinished.get(record.copyId);
+      this.unfinished.delete(record.copyId);
+      if (anySize && list.files.length > 0) {
+        const paths = pickedPaths(record.paths, list.files);
+        // What the failed run had listed goes on first; then anything new since.
+        if (earlier) await copy(paths, earlier);
+        await copy(paths);
+      } else for (const batch of batches(list.files)) await copy(batch.map((file) => file.path));
     }
 
     // 3. Repository settings.
@@ -596,7 +622,20 @@ export class NodeProjectCopies {
   }
 }
 
-/** Groups of files under one transfer's limits. */
+/** The picked files and folders that hold a listed file, without one inside another. */
+function pickedPaths(picked: readonly string[], files: ProjectCopyFileList["files"]): string[] {
+  const chosen = new Set(picked.map((entry) => entry.replace(/\/+$/, "")));
+  const used = new Set<string>();
+  for (const { path } of files) {
+    // The outermost picked folder that holds it, or the file itself.
+    let end = path.indexOf("/");
+    while (end !== -1 && !chosen.has(path.slice(0, end))) end = path.indexOf("/", end + 1);
+    used.add(end === -1 ? path : path.slice(0, end));
+  }
+  return [...used];
+}
+
+/** Groups of files under the limits of one transfer the older way. */
 function batches(files: ProjectCopyFileList["files"]): Array<ProjectCopyFileList["files"]> {
   const result: Array<ProjectCopyFileList["files"]> = [];
   let current: ProjectCopyFileList["files"] = [];

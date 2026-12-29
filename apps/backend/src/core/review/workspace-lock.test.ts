@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:f
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createWorkspaceLock, type LockHolder } from "./workspace-lock.js";
+import { createWorkspaceLock, type LockHolder, WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
 import { heldLock, lockIn, SECOND, stateOf } from "./workspace-lock-test-support.js";
 
 const directories: string[] = [];
@@ -25,6 +25,7 @@ function workspace(
     return createWorkspaceLock(createRequire(import.meta.url), {
       artifacts,
       runId,
+      ...WORKSPACE_LOCK_LOOKS,
       isGone: () => gone,
       ...(endSilent ? { endSilent } : {}),
       ...(leftNothing ? { leftNothing } : {}),

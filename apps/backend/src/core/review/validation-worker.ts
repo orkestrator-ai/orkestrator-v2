@@ -38,7 +38,7 @@ import {
   workerLeftNothing,
 } from "./validation-worker-ends.js";
 import { createWorkerRecords } from "./validation-worker-record.js";
-import { createWorkspaceLock } from "./workspace-lock.js";
+import { createWorkspaceLock, WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
 import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
@@ -74,6 +74,7 @@ const workerIdentity = (${workerIdentity.toString()});
 const processStartedAt = (${processStartedAt.toString()});
 const processIsAlive = (${processIsAlive.toString()});
 const workerIsGone = (${workerIsGone.toString()});
+const WORKSPACE_LOCK_LOOKS = ${JSON.stringify(WORKSPACE_LOCK_LOOKS)};
 const createWorkspaceLock = (${createWorkspaceLock.toString()});
 const listProcesses = (${listProcesses.toString()});
 const endSilentWorker = (${endSilentWorker.toString()});
@@ -188,7 +189,7 @@ const oldRunnerLeftOut = (${oldRunnerLeftOut.toString()});
 const reportsFailedGroup = (${reportsFailedGroup.toString()});
 const reportsTimedOutGroup = (${reportsTimedOutGroup.toString()});
 const MISSED_GROUPS = ${JSON.stringify(MISSED_GROUPS_LIMITATION)};
-const workspaceLock = createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, isGone, leftNothing, endSilent: (record, directory) => Date.now() - record.heartbeat > ${REVIEW_VALIDATION_WORKER_SILENT_MS} && endSilent(record, directory) });
+const workspaceLock = createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, ...WORKSPACE_LOCK_LOOKS, isGone, leftNothing, endSilent: (record, directory) => Date.now() - record.heartbeat > ${REVIEW_VALIDATION_WORKER_SILENT_MS} && endSilent(record, directory) });
 const active = new Map();
 const COMMAND_GUARD = ${JSON.stringify(COMMAND_GUARD)};
 const FAILURE_WAIT_MS = Math.min(${FAILURE_WAIT_MS}, Number(process.env.ORKESTRATOR_TEST_FAILURE_WAIT_MS) || ${FAILURE_WAIT_MS});
@@ -1416,7 +1417,7 @@ function endRun(record, error, stoppedId) {
   const temp = statePath + ".cancel-" + process.pid;
   fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
   fs.renameSync(temp, statePath);
-  createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, isGone }).abandon();
+  createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, ...WORKSPACE_LOCK_LOOKS, isGone }).abandon();
   workerRecords.forget(directory);
   return run;
 }

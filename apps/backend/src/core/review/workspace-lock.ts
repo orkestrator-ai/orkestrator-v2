@@ -5,6 +5,9 @@ export interface LockHolder {
   heartbeat: number;
 }
 
+/** How the validation worker and its control look at a lock that is held. */
+export const WORKSPACE_LOCK_LOOKS = { lookMs: 1000, silentLooks: 10 };
+
 /**
  * The lock that lets one validation run at a time work in a workspace: the
  * directory `.validation-lock` beside the runs' own, with the holder's run id in
@@ -37,6 +40,14 @@ export function createWorkspaceLock(
      * is still there. True once nothing of it is left.
      */
     endSilent?: (record: LockHolder, directory: string) => boolean;
+    /** How often a held lock is looked at. */
+    lookMs: number;
+    /**
+     * Looks in a row that have to find the same last sign of life. After the
+     * machine slept every worker looks silent, until it has had a moment to write
+     * again.
+     */
+    silentLooks: number;
   },
 ) {
   const fs = runtimeRequire("node:fs") as typeof import("node:fs");
@@ -47,10 +58,6 @@ export function createWorkspaceLock(
   // A live worker rewrites its state twice a second; an older version creates
   // the lock a moment before it writes its owner.
   const UNREADABLE_MS = 30000;
-  const LOOK_MS = 1000;
-  // Looks in a row that found the same last sign of life. After the machine
-  // slept every worker looks silent, until it has had a moment to write again.
-  const SILENT_LOOKS = 10;
   let lookedAt = 0;
   let silent = { heartbeat: Number.NaN, looks: 0 };
   // A worker that was held and then killed ended just now, however old its last
@@ -107,7 +114,7 @@ export function createWorkspaceLock(
         heartbeat: record.heartbeat,
         looks: record.heartbeat === silent.heartbeat ? silent.looks + 1 : 1,
       };
-      return silent.looks >= SILENT_LOOKS && options.endSilent?.(record, directory) === true;
+      return silent.looks >= options.silentLooks && options.endSilent?.(record, directory) === true;
     } catch {
       return false;
     }
@@ -149,7 +156,7 @@ export function createWorkspaceLock(
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         return take();
       }
-      if (Math.abs(Date.now() - lookedAt) < LOOK_MS) return false;
+      if (Math.abs(Date.now() - lookedAt) < options.lookMs) return false;
       lookedAt = Date.now();
       const owner = ownerOf();
       if (owner) return ownerIsGone(owner) && setAside(abandoned(owner)) && take();

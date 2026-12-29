@@ -114,13 +114,15 @@ export default defineConfig({
   testIgnore: "**/drafts/**",
 });
 `;
-  /** The file, and how the scan describes it. */
+  /** Each listed file, and how the scan describes it, without the other tests it found. */
   const describedAs = (root: string, listed: string[]) =>
     Object.fromEntries(
-      scan(root, { listed }).files.map(({ file, runner, notATest, unsure }) => [
-        file,
-        `${runner}${notATest ? " none" : unsure ? " unsure" : ""}`,
-      ]),
+      scan(root, { listed })
+        .files.filter(({ file }) => listed.includes(file))
+        .map(({ file, runner, notATest, unsure }) => [
+          file,
+          `${runner}${notATest ? " none" : unsure ? " unsure" : ""}`,
+        ]),
     );
 
   test("is known by its fixture or by the runner's settings, and reaches the plan", () => {

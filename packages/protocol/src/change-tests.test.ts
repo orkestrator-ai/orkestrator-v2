@@ -307,7 +307,7 @@ describe("a change's test state", () => {
         withRun({ stillQueued: [{ commandId: "", waitedMs: 0 }] }),
         withRun({ stillQueued: [{ commandId: "test-01", waitedMs: -1 }] }),
         withRun({ endAgain: { tries: 1, at: "soon" } }),
-        state({ knownBroken: "yes" }),
+        { ...state(), items: [{ ...state().items[0], knownBroken: "yes" }] },
         { ...state(), leftOut: [{ target: "e2e/orders.ts", reason: "Covers it." }] },
         { ...state(), leftOut: leftOut[0] },
       ]) {

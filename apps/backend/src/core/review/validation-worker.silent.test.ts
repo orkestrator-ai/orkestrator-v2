@@ -27,6 +27,7 @@ import {
   observeUntil,
   workersDirectory,
 } from "./validation-worker-test-support.js";
+import { WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
 
 setDefaultTimeout(60_000);
 const runtimeRequire = createRequire(import.meta.url);
@@ -195,9 +196,9 @@ test("another run takes the workspace from it without a signal, and its place in
     commands: [command("next", "printf next", exclusive)],
   });
   // The looks that tell a hanging worker from a machine that slept, without the wait.
-  const impatient = REVIEW_VALIDATION_WORKER.replace("LOOK_MS = 1000", "LOOK_MS = 10").replace(
-    "SILENT_LOOKS = 10",
-    "SILENT_LOOKS = 2",
+  const impatient = REVIEW_VALIDATION_WORKER.replace(
+    JSON.stringify(WORKSPACE_LOCK_LOOKS),
+    JSON.stringify({ lookMs: 10, silentLooks: 2 }),
   );
   expect(impatient).not.toBe(REVIEW_VALIDATION_WORKER);
   await control(root, next, "start", {}, undefined, impatient);

@@ -3,6 +3,7 @@ import {
   parseNativeAgentInterruption,
   type NativeAgentInterruption,
 } from "@orkestrator/protocol/native-agent";
+import type { TurnStopCause } from "../sessions/turn-stops.js";
 import type { NormalizedPart } from "./types.js";
 
 /**
@@ -32,8 +33,9 @@ export function turnInterruptionItemId(turnId: string): string {
 /**
  * Who stopped a turn, from the rollout's `turn_aborted` reason: Codex writes
  * `interrupted` for a `turn/interrupt` (the Stop button, or a tab closing its
- * turn: the rollout cannot tell them apart) and `replaced` when a new turn
- * took over. Anything else is the provider's own doing. A reason other than
+ * turn) and for a turn its own shutdown cut short, which only the bridge's
+ * record tells apart ({@link replayedInterruptionPart}), and `replaced` when a
+ * new turn took over. Anything else is the provider's own doing. A reason other than
  * `interrupted` is kept as the row's bounded `reason` label.
  */
 export function rolloutInterruption(reason: unknown): NativeAgentInterruption {
@@ -46,9 +48,21 @@ export function rolloutInterruption(reason: unknown): NativeAgentInterruption {
   return { source, ...(label ? { reason: label } : {}) };
 }
 
-/** The reload's interruption row for a `turn_aborted` record, as the live turn writes it. */
-export function interruptionStatusPart(reason: unknown): NormalizedPart {
-  const interruption = rolloutInterruption(reason);
+/**
+ * The reload's interruption row for a `turn_aborted` record, as the live turn
+ * writes it. `recorded` is what the bridge knows about the turn
+ * (`sessions/turn-stops.ts`): a turn lost with its process gets no row, because
+ * nobody stopped it and its error already says what happened.
+ */
+export function replayedInterruptionPart(
+  reason: unknown,
+  recorded: TurnStopCause | undefined,
+): NormalizedPart | undefined {
+  if (reason !== "interrupted" || !recorded) return interruptionPart(rolloutInterruption(reason));
+  return recorded === "restart" ? undefined : interruptionPart({ source: recorded });
+}
+
+function interruptionPart(interruption: NativeAgentInterruption): NormalizedPart {
   return {
     type: "status",
     content: interruptionNoticeText(interruption),

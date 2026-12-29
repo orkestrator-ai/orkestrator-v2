@@ -129,12 +129,12 @@ export class CodexCapacityRetry {
    * wait is over and the turn ends interrupted, exactly as a stopped turn
    * does, and the caller must not interrupt an app-server turn that already
    * ended. A stop while the continuation is starting interrupts it once
-   * app-server names it.
+   * app-server names it. `source` is who asked, as for `TurnAccumulator.markCancelling`.
    */
-  stop(context: ThreadContext, turn: TurnAccumulator): boolean {
+  stop(context: ThreadContext, turn: TurnAccumulator, source: "user" | "session"): boolean {
     const entry = this.pending.get(turn);
     if (!entry) return false;
-    turn.markCancelling();
+    turn.markCancelling(source);
     this.ctx.registry.setPhase(context, "cancelling");
     this.lifecycle.emitStatus(context);
     if (entry.stage === "starting") {
@@ -148,7 +148,7 @@ export class CodexCapacityRetry {
   /** A last-tab close: end the wait the way Stop does. */
   async cancelForClose(context: ThreadContext, turn: TurnAccumulator): Promise<boolean> {
     const entry = this.pending.get(turn);
-    if (!entry || !this.stop(context, turn)) return false;
+    if (!entry || !this.stop(context, turn, "session")) return false;
     // Keep the session and engine binding addressable until start and its
     // deferred interrupt have settled. Unsubscribe removes that binding.
     await entry.work;

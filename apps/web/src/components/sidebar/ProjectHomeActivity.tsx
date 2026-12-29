@@ -1,3 +1,5 @@
+import { newestFailuresFirst, type UnreadFailure } from "@orkestrator/protocol/attention-list";
+import { recordUnreadFailures } from "@orkestrator/protocol/node-summaries";
 import { Loader2 } from "lucide-react";
 import { UnreadBellIcon } from "@/components/environments/UnreadBellIcon";
 import { useEnvironmentPendingTarget } from "@/components/environments/EnvironmentAttentionLine";
@@ -6,6 +8,7 @@ import {
   type AgentSummarySource,
 } from "@/components/environments/EnvironmentAgentSummary";
 import { environmentAttentionParts } from "@/components/environments/environment-row-model";
+import { unreadFailureWords } from "@/lib/attention-words";
 import { useMinuteClock } from "@/hooks/useMinuteClock";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { useAgentActivityStore } from "@/stores/agentActivityStore";
@@ -22,6 +25,8 @@ export interface ProjectHomeStatus {
   /** The spinner shows whenever it works, even while it also needs the user. */
   working: boolean;
   waiting: boolean;
+  /** Its unread failures, once nothing in it waits for an answer. */
+  failures?: readonly UnreadFailure[];
 }
 
 /**
@@ -35,12 +40,18 @@ export function projectHomeStatus(home: {
   activity: "idle" | "working" | "waiting";
   hasUnreadWork: boolean;
   hasWaitingNativeTab?: boolean;
+  failures?: readonly UnreadFailure[];
 }): ProjectHomeStatus | null {
   const working = home.buildActive || home.activity === "working";
   const waiting = home.activity === "waiting" || home.hasWaitingNativeTab === true;
   const needsAttention = waiting || home.hasUnreadWork;
   if (home.deleting || (!working && !needsAttention)) return null;
-  return { label: needsAttention ? "needs attention" : "working", working, waiting };
+  return {
+    label: needsAttention ? "needs attention" : "working",
+    working,
+    waiting,
+    ...(!waiting && home.failures?.length ? { failures: home.failures } : {}),
+  };
 }
 
 /** The home's activity button, in a project header (compact) or the activity list. */
@@ -58,7 +69,8 @@ export function ProjectHomeActivityButton({
   environmentId: string;
   source: AgentSummarySource;
   lastActivityAt?: string;
-  onOpen: (tabId?: string, interactionId?: string) => void;
+  /** Opens the tab that asks, or what failed, or the home itself. */
+  onOpen: (tabId?: string, interactionId?: string, failures?: readonly UnreadFailure[]) => void;
   compact?: boolean;
 }) {
   const target = useEnvironmentPendingTarget(environmentId, status.waiting ? source : null);
@@ -69,19 +81,22 @@ export function ProjectHomeActivityButton({
     now.getTime(),
     target?.total,
   );
-  const attention = tail ? `${head} · ${tail}` : head;
+  const { failures } = status;
+  const failed = failures ? unreadFailureWords(newestFailuresFirst(failures)[0]) : null;
+  const attention = failed ?? (tail ? `${head} · ${tail}` : head);
+  const detailed = target !== null || failed !== null;
   const label = `${projectName} home ${status.label}`;
   return (
     <button
       type="button"
-      aria-label={target ? `${label}, ${attention}` : label}
-      title={target ? attention : `Open project home — ${status.label}`}
+      aria-label={detailed ? `${label}, ${attention}` : label}
+      title={detailed ? attention : `Open project home — ${status.label}`}
       className={
         compact
           ? "shrink-0 rounded-md p-1 text-amber-400 hover:bg-hover"
           : "mx-3 flex w-[calc(100%-1.5rem)] items-center gap-2 rounded-md px-2 py-2 text-sm hover:bg-hover"
       }
-      onClick={() => onOpen(target?.tabId, target?.pending.interactionId)}
+      onClick={() => onOpen(target?.tabId, target?.pending.interactionId, failures)}
     >
       {status.working ? (
         <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
@@ -90,7 +105,7 @@ export function ProjectHomeActivityButton({
       )}
       {!compact && (
         <span className="min-w-0 truncate">
-          {projectName} home — {target ? attention : status.label}
+          {projectName} home — {detailed ? attention : status.label}
         </span>
       )}
     </button>
@@ -123,6 +138,7 @@ export function ProjectHomeActivity({
     activity,
     hasUnreadWork: home.hasUnreadWork === true,
     hasWaitingNativeTab: home.status === "running" && home.hasWaitingNativeTab,
+    failures: recordUnreadFailures(home as unknown as Record<string, unknown>),
   });
   if (!status) return null;
   return (
@@ -133,7 +149,7 @@ export function ProjectHomeActivity({
       source={LOCAL_AGENT_SUMMARY_SOURCE}
       lastActivityAt={home.lastActivityAt}
       compact={compact}
-      onOpen={(tabId, interactionId) => {
+      onOpen={(tabId, interactionId, failures) => {
         if (
           scope.store(projectStore).getState().deletingProjects.has(home.projectId) ||
           scope.store(environmentStore).getState().isDeleting(home.id)
@@ -154,6 +170,12 @@ export function ProjectHomeActivity({
           );
         } else {
           ui.selectProjectAndEnvironment(home.projectId, home.id);
+          if (failures)
+            openCoordinatorWorkTarget(
+              { type: "failure", projectId: home.projectId, environmentId: home.id, failures },
+              undefined,
+              scope,
+            );
         }
         ui.setProjectBoardTab("home");
       }}

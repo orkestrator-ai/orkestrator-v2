@@ -1,6 +1,6 @@
 /**
- * A refused login in a host `claude-tmux` tab rings "Agent stopped with an
- * error", live (#2317). Opt-in
+ * A refused login in a host `claude-tmux` tab rings "Agent
+ * failed", live (#2317). Opt-in
  * (`ORKESTRATOR_AGENT_TEST_LIVE_FAILED_TURN_BELL_TMUX=1`) against a running
  * credential-free agent-test profile with Claude in its toolchain. No login
  * and nothing billed: the profile's own Claude directory
@@ -351,7 +351,9 @@ test.describe("a refused login in a claude-tmux tab rings the failed bell", () =
         expect(settled?.agentActivityState).not.toBe("working");
 
         await goto(bell.name);
-        await expect(page.getByText(TOAST_TITLES.agent_failed, { exact: true })).toBeVisible({
+        await expect(
+          page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.agent_failed, { exact: true }),
+        ).toBeVisible({
           timeout: 10_000,
         });
         summary.toast = true;

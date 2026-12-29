@@ -30,6 +30,7 @@ function facts(overrides: Partial<EnvironmentRowFacts> = {}): EnvironmentRowFact
     busy: false,
     hasUnreadWork: false,
     unreadReason: null,
+    failures: [],
     lastActivityAt: "2026-11-19T09:52:00Z",
     prMergeState: null,
     machine: null,
@@ -96,7 +97,12 @@ describe("a row's attention line", () => {
         hasUnreadWork: true,
         unreadReason: "agent_waiting",
       }),
-    ).toMatchObject({ tone: "unread", text: "Stopped for input · unread", readsPending: false });
+    ).toMatchObject({
+      tone: "unread",
+      text: "Stopped for input",
+      readsPending: false,
+      lastKnown: true,
+    });
   });
 
   test("unread work says what finished", () => {
@@ -104,21 +110,81 @@ describe("a row's attention line", () => {
       attention({ hasUnreadWork: true, unreadReason });
     expect(text("agent_ready")).toMatchObject({
       tone: "unread",
-      text: "Ready for input · unread",
+      text: "Ready for input",
     });
-    expect(text("agent_waiting")?.text).toBe("Stopped for input · unread");
-    expect(text("agent_failed")).toMatchObject({ tone: "failed", text: "Failed · error unread" });
-    expect(text("agent_question")?.text).toBe("Asked a question · unread");
+    expect(text("agent_waiting")?.text).toBe("Stopped for input");
+    expect(text("agent_failed")).toMatchObject({ tone: "failed", text: "Failed" });
+    expect(text("agent_question")?.text).toBe("Asked a question");
     expect(text("setup_approval")).toMatchObject({
       tone: "setup",
       text: "Setup needs your approval",
     });
     expect(text("marked_unread")?.text).toBe("Marked unread");
-    expect(text(null)?.text).toBe("New activity · unread");
+    expect(text(null)?.text).toBe("New activity");
     // Pending detail never replaces unread wording.
-    expect(environmentAttentionText(text("agent_ready")!, pending, NOW)).toBe(
-      "Ready for input · unread",
+    expect(environmentAttentionText(text("agent_ready")!, pending, NOW)).toBe("Ready for input");
+  });
+
+  const at = "2026-11-19T09:40:00Z";
+  const later = "2026-11-19T09:50:00Z";
+  const failed = (overrides: Partial<EnvironmentRowFacts> = {}) =>
+    environmentRowModel(
+      facts({
+        hasUnreadWork: true,
+        unreadReason: "agent_failed",
+        failures: [{ tabId: "one", at }],
+        ...overrides,
+      }),
     );
+
+  test("a failure says whose it is, and why once a reason is stored", () => {
+    const text = (...failures: EnvironmentRowFacts["failures"]) =>
+      failed({ failures }).attention?.text;
+    expect(text({ tabId: "one", at })).toBe("Agent failed");
+    expect(text({ at, source: "build-pipeline" })).toBe("Build failed");
+    expect(text({ at })).toBe("Failed");
+    // The newest one is the line's, and a time beats none.
+    expect(text({ tabId: "one", at }, { at: later, source: "build-pipeline" })).toBe(
+      "Build failed",
+    );
+    expect(text({ tabId: "one", at, reason: " usage limit\n reached " })).toBe(
+      "Agent failed: usage limit reached",
+    );
+  });
+
+  test("the bell announces a failure as one, also while the row shows something else", () => {
+    expect(failed().bellLabel).toBe("Agent failed");
+    expect(failed({ activity: "working" })).toMatchObject({
+      attention: null,
+      bellLabel: "Agent failed",
+    });
+    expect(
+      environmentRowModel(facts({ hasUnreadWork: true, unreadReason: "agent_finished" })).bellLabel,
+    ).toBe("New completed activity");
+    expect(environmentRowModel(facts()).bellLabel).toBeNull();
+  });
+
+  test("an unreachable machine's failure is its last known one, and opens nothing by itself", () => {
+    const model = failed({ live: false, writable: false });
+    expect(environmentAttentionText(model.attention!, null, NOW)).toBe("Agent failed · last known");
+    expect(model).toMatchObject({
+      bellLabel: "Agent failed, last known",
+      opening: null,
+      menu: { markReadDisabled: true },
+    });
+  });
+
+  test("a click opens the failures, or the finished result, but a question comes first", () => {
+    const failures = [{ tabId: "one", at }];
+    expect(failed().opening).toEqual({ type: "failure", failures });
+    expect(failed({ activity: "working" }).opening).toEqual({ type: "failure", failures });
+    const asked = failed({ activity: "waiting", unreadReason: "agent_question" });
+    expect(asked.attention?.text).toBe("Question for you");
+    expect(asked).toMatchObject({ opening: null, bellLabel: "Agent failed" });
+    expect(failed({ deleting: true }).opening).toBeNull();
+    const finished = { hasUnreadWork: true, unreadReason: "agent_finished" } as const;
+    expect(environmentRowModel(facts(finished)).opening).toEqual({ type: "unread-result" });
+    expect(environmentRowModel(facts()).opening).toBeNull();
   });
 
   test("a plain unread finish draws no line: the bell beside the name marks it", () => {

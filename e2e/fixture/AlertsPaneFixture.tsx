@@ -49,8 +49,8 @@ const SOURCES: AlertSource[] = [
   work("question", "Question awaiting an answer", "webapp", "sign-in-flow", 3),
   work("question", "Credential request", "webapp", "deps-upgrade", 8, undefined, "credential"),
   work("question", "Question awaiting an answer", "api", "rate-limits", 14, "Mac mini"),
-  work("error", "Agent turn failed", "webapp", "flaky-ci", 21),
-  work("error", "Agent turn failed", "api", "search-index", 32, "Mac mini"),
+  work("error", "Agent failed", "webapp", "flaky-ci", 21),
+  work("error", "Agent failed", "api", "search-index", 32, "Mac mini"),
   {
     nodeId: leaf,
     machine: "Mac mini",

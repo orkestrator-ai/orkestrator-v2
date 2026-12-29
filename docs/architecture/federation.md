@@ -1329,10 +1329,20 @@ button):
   for you" when its unread reason is a question), and then names the request
   once its machine reports it: "Needs approval: Run bun install · 5 min",
   "Question: Which API should this use? · 2 min", with "· 3 waiting" when
-  several are pending. Unread work it is no longer blocked on reads "Failed ·
-  error unread", "Asked a question · unread", "Setup needs your approval" and
-  the like, from the record's `unreadReason` (relayed for another machine as
-  the summary's `unreadReason`). A plain unread finish (`agent_finished`,
+  several are pending. Unread work it is no longer blocked on reads "Agent
+  failed", "Asked a question", "Setup needs your approval" and the like, from
+  the record's `unreadReason` (relayed for another machine as the summary's
+  `unreadReason`). The words are one table, `lib/attention-words.ts`, which the
+  attention pane, the message on opening and the desktop notification read too.
+  A failure reads "Agent failed" when a tab failed, "Build failed" when the
+  record says a build did (`unreadEnvironmentFailureSource`, the summary's
+  `environmentFailureSource`), and "Failed" when its machine names neither, as
+  one on an older version does (`failureWords` in the protocol, shared with the
+  coordinator's list). `UnreadFailure.reason` makes it "Agent failed: usage
+  limit reached"; nothing stores a reason yet. The bell is announced with the
+  same words. A row whose machine is unreachable reads "Agent failed · last
+  known", without the failure colour, and opens the environment alone.
+  A plain unread finish (`agent_finished`,
   `terminal_finished`) has no line: the amber bell beside the name marks it,
   and activating the row or clicking its bell opens the newest matching unread
   tab still in the owning machine's restored layout, or the open Notes tab of
@@ -1363,6 +1373,17 @@ button):
   permission approvals each have a fixed label. Bodies, options, URLs and
   answers stay in the interaction card. A machine that predates
   `includePending` keeps the generic wording.
+- A click on a failed row, its line or its bell opens what failed
+  (`WorkspaceWorkTarget` `failure`, resolved by `lib/failure-navigation.ts` on
+  the environment's own node): the newest failed tab still open, scrolled to
+  its error; the build, or for a failure nobody attributed the build or review
+  that failed within two minutes of it; else the environment as it was. A
+  failed tab that was closed is decided from the saved layout: the message
+  says so and the failure is cleared, since no tab can show it. The message on
+  opening names the failed tab and is shown once per failure in a client
+  (`shownFailureStore`). "Mark as read" in the row's menu
+  (`lib/unread-clearing.ts`) clears what the row showed when it was chosen; a
+  later failure moves the activity token, so it stays unread.
 - A row of the bound machine selects in place. A row of another machine opens
   its machine's workspace; its actions menu adds Open workspace and Copy link to
   the actions every row has, and disables writes while the machine is not

@@ -1,3 +1,4 @@
+import type { UnreadFailure } from "@orkestrator/protocol/attention-list";
 import type { NodeSelection } from "@/lib/node-scope/window-scope";
 import type { ProjectBoardTab } from "@/stores/uiStore";
 
@@ -35,6 +36,19 @@ export type WorkspaceDialog = (typeof WORKSPACE_DIALOGS)[number];
 export type WorkspaceWorkTarget =
   /** Resolve the finished result from the owning node's environment and layout. */
   | { type: "unread-result"; projectId: string; environmentId: string }
+  /**
+   * What failed, in a selected environment: the failed tab with its error in
+   * view, the build or the review. The failures are those shown where it was
+   * clicked, because opening the environment clears one that no tab owns.
+   */
+  | {
+      type: "failure";
+      projectId: string;
+      environmentId: string;
+      failures: readonly UnreadFailure[];
+      /** As a worker tab's: move the keyboard to the failed tab's composer. */
+      focusComposer?: true;
+    }
   /** A worker environment, at the delegated tab when known. */
   | {
       type: "worker-tab";

@@ -38,7 +38,6 @@ const log = createLogger("terminal");
 export function toClientEnvironment(environment: Environment): ClientEnvironment {
   const {
     agentActivitySources: _agentActivitySources,
-    unreadEnvironmentFailureSource: _unreadEnvironmentFailureSource,
     frontendAgentActivityObservers: _frontendObservers,
     launchRequest: _launchRequest,
     initialPromptAttachments: _attachments,

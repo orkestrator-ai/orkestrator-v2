@@ -51,7 +51,7 @@ function setLeafAvailable(available: boolean) {
 const remoteError: AlertSource = {
   nodeId: leaf,
   machine: "Build machine",
-  title: "Agent turn failed",
+  title: "Agent failed",
   subtitle: "app · feature",
   target: {
     kind: "error",
@@ -86,15 +86,16 @@ test("an alert on an unavailable machine stays unread until it can be opened", (
   setMobileViewport(false);
   setLeafAvailable(false);
   renderInAppCommandScope(<AlertsView />);
-  fireEvent.click(screen.getByText("Agent turn failed"));
+  fireEvent.click(screen.getByText("Agent failed"));
   expect(alerts().counts["needs-you"]).toBe(1);
   expect(useRemoteWorkspaceStore.getState().requests[leaf]).toBeUndefined();
 
   setLeafAvailable(true);
-  fireEvent.click(screen.getByText("Agent turn failed"));
+  fireEvent.click(screen.getByText("Agent failed"));
   expect(useRemoteWorkspaceStore.getState().requests[leaf]?.request.workTarget).toMatchObject({
+    type: "failure",
     environmentId: "e",
-    tabId: "worker",
+    failures: [{ tabId: "worker" }],
   });
   expect(alerts().counts["needs-you"]).toBe(0);
 });
@@ -104,7 +105,7 @@ test("on mobile a row click closes the panel it was opened from", () => {
   setLeafAvailable(true);
   act(() => useFilesPanelChromeStore.getState().openPanel());
   renderInAppCommandScope(<AlertsView />);
-  fireEvent.click(screen.getByText("Agent turn failed"));
+  fireEvent.click(screen.getByText("Agent failed"));
   expect(useFilesPanelChromeStore.getState().isOpen).toBe(false);
   expect(alerts().counts["needs-you"]).toBe(0);
 });
@@ -243,7 +244,7 @@ test("an open question has no way off the list but an answer", () => {
   renderInAppCommandScope(<AlertsView />);
   fireEvent.contextMenu(screen.getByText("Question awaiting an answer"));
   expect(screen.getByText("Question awaiting an answer")).toBeDefined();
-  fireEvent.contextMenu(screen.getByText("Agent turn failed"));
-  expect(screen.queryByText("Agent turn failed") === null).toBe(true);
+  fireEvent.contextMenu(screen.getByText("Agent failed"));
+  expect(screen.queryByText("Agent failed") === null).toBe(true);
   expect(alerts().counts["needs-you"]).toBe(1);
 });

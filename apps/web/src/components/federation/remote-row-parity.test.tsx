@@ -245,6 +245,45 @@ test("a remote finished row asks its owning workspace to open the unread result"
   });
 });
 
+test("a remote failure opens from its line, its row and its bell, with the failed tab named", async () => {
+  const at = "2026-12-22T10:00:00Z";
+  const row = environment("feature", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    alertTabs: [{ tabId: "broken", reason: "agent_failed", activityAt: at }],
+  });
+  renderWithFederation(<RemoteEnvironmentItem machine={machineView([row])} environment={row} />);
+  await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
+  const line = screen.getByTestId("environment-attention-line");
+  expect(line.textContent).toBe("Agent failed");
+  for (const target of [line, screen.getByLabelText("Agent failed"), screen.getByText("feature")]) {
+    useRemoteWorkspaceStore.setState({ requests: {} });
+    fireEvent.click(target);
+    expect(useRemoteWorkspaceStore.getState().requests.a?.request.workTarget).toEqual({
+      type: "failure",
+      projectId: "project-1",
+      environmentId: "feature",
+      failures: [{ tabId: "broken", at }],
+    });
+  }
+});
+
+test("an unreachable machine's failed row is last known, and opens the environment alone", async () => {
+  const row = environment("feature", { hasUnreadWork: true, unreadReason: "agent_failed" });
+  const machine = { ...machineView([row]), transport: "reconnecting" as const };
+  renderWithFederation(<RemoteEnvironmentItem machine={machine} environment={row} />);
+  await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
+  const line = screen.getByTestId("environment-attention-line");
+  expect(line.textContent).toBe("Failed · last known");
+  expect(line.className).not.toContain("text-failure");
+  fireEvent.click(line);
+  expect(useRemoteWorkspaceStore.getState().requests.a?.request.workTarget).toBeUndefined();
+  fireEvent.contextMenu(screen.getByText("feature"));
+  expect(
+    (await screen.findByRole("menuitem", { name: "Mark as read" })).getAttribute("aria-disabled"),
+  ).toBe("true");
+});
+
 test("another machine's repository heading shows its home's activity and no mail count", async () => {
   const home = environment("home", {
     isProjectHome: true,
@@ -445,6 +484,7 @@ test("a machine-qualified row describes change counts along with unread work and
         subtitle="app activity"
         onActivate={() => {}}
         actions={{
+          markRead: () => {},
           openSettings: () => {},
           fork: () => {},
           start: () => {},

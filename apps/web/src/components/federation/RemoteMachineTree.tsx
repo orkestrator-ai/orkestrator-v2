@@ -1,3 +1,4 @@
+import { unreadFailures } from "@orkestrator/protocol/attention-list";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -221,15 +222,16 @@ export function RemoteEnvironmentItem({
         checked,
         onToggle: () => applySidebarModifierSelection(selectionId, { metaKey: true }),
       }}
-      onActivate={(modifiers, openUnreadResult) => {
+      onActivate={(modifiers, opening) => {
         if (applySidebarModifierSelection(selectionId, modifiers)) return;
         // As on this window's rows, a plain click ends a multi-selection and opens the row.
         clearMultiSelection();
-        if (openUnreadResult) actions.openUnreadResult();
+        if (opening) actions.openUnread(opening);
         else actions.open();
       }}
       actions={{
         open: actions.open,
+        markRead: actions.markRead,
         copyLink: actions.copyLink,
         openSettings: actions.openSettings,
         fork: actions.fork,
@@ -280,6 +282,7 @@ export function RemoteProjectHomeActivity({
     activity: environment.activity,
     hasUnreadWork: environment.hasUnreadWork,
     hasWaitingNativeTab: environment.status === "running" && environment.hasWaitingNativeTab,
+    failures: environment.hasUnreadWork ? unreadFailures(environment) : [],
   });
   if (!status) return null;
   const {
@@ -294,7 +297,7 @@ export function RemoteProjectHomeActivity({
       source={nodeAgentSummarySource(backendId)}
       lastActivityAt={environment.lastActivityAt}
       compact={compact}
-      onOpen={(tabId, interactionId) =>
+      onOpen={(tabId, interactionId, failures) =>
         openMachineWorkspace({
           connectionId: machine.connectionId,
           projectId,
@@ -303,7 +306,9 @@ export function RemoteProjectHomeActivity({
           title: projectName,
           ...(tabId
             ? { workTarget: { type: "worker-tab", projectId, environmentId, tabId, interactionId } }
-            : {}),
+            : failures
+              ? { workTarget: { type: "failure", projectId, environmentId, failures } }
+              : {}),
         })
       }
     />

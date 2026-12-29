@@ -1,75 +1,86 @@
+import {
+  failureSource,
+  newestFailuresFirst,
+  type UnreadFailure,
+} from "@orkestrator/protocol/attention-list";
+import { recordUnreadFailures } from "@orkestrator/protocol/node-summaries";
 import { toast } from "sonner";
-import type { Environment, EnvironmentUnreadReason } from "@/types";
+import { agentTabName } from "@/lib/agent-tab-name";
+import { unreadFailureWords, unreadWords } from "@/lib/attention-words";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { failureShown, noteFailureShown } from "@/stores/shownFailureStore";
+import type { Environment } from "@/types";
 import { UnreadBellIcon } from "./UnreadBellIcon";
-
-interface UnreadReasonCopy {
-  title: string;
-  description: string;
-}
-
-const UNREAD_REASON_COPY: Record<EnvironmentUnreadReason, UnreadReasonCopy> = {
-  agent_finished: {
-    title: "Agent finished",
-    description: "The agent completed its work.",
-  },
-  agent_failed: {
-    title: "Agent stopped with an error",
-    description: "The agent's turn failed before it finished. Open the tab to see the error.",
-  },
-  agent_ready: {
-    title: "Agent ready for input",
-    description: "You can send another message while background work continues.",
-  },
-  agent_waiting: {
-    title: "Agent needs your input",
-    description: "The agent stopped and is waiting for you to respond.",
-  },
-  agent_question: {
-    title: "Agent asked a question",
-    description: "The agent asked a question for you to answer.",
-  },
-  terminal_finished: {
-    title: "Terminal agent finished",
-    description: "An agent running in a terminal finished.",
-  },
-  marked_unread: {
-    title: "Marked unread",
-    description: "This environment was marked unread.",
-  },
-  setup_approval: {
-    title: "Setup needs your approval",
-    description: "This branch changes the setup commands. Review them before they run.",
-  },
-};
-
-const UNKNOWN_REASON_COPY: UnreadReasonCopy = {
-  title: "New activity",
-  description: "There is activity here you have not seen yet.",
-};
-
-export function describeUnreadReason(
-  reason: EnvironmentUnreadReason | undefined,
-): UnreadReasonCopy {
-  return (reason && UNREAD_REASON_COPY[reason]) || UNKNOWN_REASON_COPY;
-}
-
-function environmentLabel(environment: Environment): string {
-  return environment.projectHome && environment.name === "project-home"
-    ? "Project home"
-    : environment.name;
-}
+import { environmentDisplayName } from "./environment-row-model";
 
 /**
- * Tells the user what lit an environment's bell as they open it. Keyed by
- * environment so a repeated activation replaces rather than stacks the toast;
- * the shared Toaster dismisses it on click or after the default duration.
+ * Keyed by environment, so a repeated activation replaces rather than stacks
+ * the toast; the shared Toaster dismisses it on click or after the default
+ * duration.
  */
-export function showEnvironmentUnreadToast(environment: Environment): void {
-  const copy = describeUnreadReason(environment.unreadReason);
-  toast(copy.title, {
+function showToast(environment: Environment, title: string, description: string): void {
+  const label = environmentDisplayName(environment.name, environment.projectHome === true);
+  toast(title, {
     id: `environment-unread:${environment.id}`,
-    description: `${environmentLabel(environment)}: ${copy.description}`,
+    description: `${label}: ${description}`,
     icon: <UnreadBellIcon aria-hidden="true" className="size-4" />,
     position: "top-right",
   });
+}
+
+const ref = (scope: NodeScope, environment: Environment) => ({
+  backendId: scope.nodeId,
+  environmentId: environment.id,
+});
+
+/**
+ * Tells the user what lit an environment's bell as they open it. A failure
+ * names the tab it happened in, and is told once: it stays unread until its
+ * tab is seen, which must not repeat the message at every visit.
+ */
+export function showEnvironmentUnreadToast(environment: Environment, scope: NodeScope): void {
+  if (environment.unreadReason !== "agent_failed") {
+    const words = unreadWords(environment.unreadReason);
+    showToast(environment, words.title, words.description);
+    return;
+  }
+  const [failure] = newestFailuresFirst(
+    recordUnreadFailures(environment as unknown as Record<string, unknown>),
+  );
+  const at = failure?.at ?? environment.lastActivityAt;
+  if (at) {
+    if (failureShown(ref(scope, environment), at)) return;
+    noteFailureShown(ref(scope, environment), at);
+  }
+  const words = unreadWords("agent_failed", failure);
+  const tab =
+    failure && failureSource(failure) === "agent" && failure.tabId
+      ? agentTabName(scope, environment.id, failure.tabId)
+      : null;
+  showToast(
+    environment,
+    words.title,
+    tab ? `“${tab}” stopped on an error. Open that tab to see it.` : words.description,
+  );
+}
+
+/**
+ * Says that the tabs `failures` happened in were closed, so there is no error
+ * to open. `newestAt` is the environment's newest failure: the message on
+ * opening it must not replace this one.
+ */
+export function showFailedTabClosedToast(
+  environment: Environment,
+  failures: readonly UnreadFailure[],
+  newestAt: string | undefined,
+  scope: NodeScope,
+): void {
+  const [newest] = newestFailuresFirst(failures);
+  const at = newestAt ?? environment.lastActivityAt;
+  if (at) noteFailureShown(ref(scope, environment), at);
+  showToast(
+    environment,
+    unreadFailureWords(newest),
+    failures.length > 1 ? "The tabs that failed were closed." : "The tab that failed was closed.",
+  );
 }

@@ -10,7 +10,7 @@ export type BellPlatform = (typeof BELL_PLATFORMS)[number];
 
 /**
  * - `refused`: a turn the loopback model refuses (401) rings `agent_failed`,
- *   and opening the environment shows "Agent stopped with an error".
+ *   and opening the environment shows "Agent failed".
  * - `stop`: a held turn stopped by the user never rings `agent_failed`; it
  *   rings `agent_finished`, as `native-agent/failed-turn-attention.test.ts`
  *   pins for every bridge (only a goal's own Stop rings nothing).
@@ -172,7 +172,7 @@ export function expectedUnread(kind: BellCase): "agent_failed" | "agent_finished
 
 /** The toast title `environmentUnreadToast.tsx` shows for each expected reason. */
 export const TOAST_TITLES = {
-  agent_failed: "Agent stopped with an error",
+  agent_failed: "Agent failed",
   agent_finished: "Agent finished",
 } as const;
 

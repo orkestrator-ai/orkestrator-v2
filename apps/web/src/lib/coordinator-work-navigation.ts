@@ -37,6 +37,10 @@ import { uiStore, type SelectEnvironmentOptions } from "@/stores/uiStore";
 import type { CoordinatorWorkTarget } from "./coordinator-work-items";
 import type { Environment } from "@/types";
 import type { PersistedPaneLayout } from "@/types/paneLayout";
+import { newestFailuresFirst } from "@orkestrator/protocol/attention-list";
+import { createLogger, formatLogError } from "@/lib/logger";
+
+const log = createLogger("web.environment");
 
 export interface CoordinatorWorkNavigation {
   openPullRequest: (url: string) => void;
@@ -86,7 +90,7 @@ function selectEnvironment(
  * the sidebar does not bring the annotation client into the startup bundle
  * (plan item 3003).
  */
-function activateTab(scope: NodeScope, environmentId: string, tabId: string): boolean {
+export function activateTab(scope: NodeScope, environmentId: string, tabId: string): boolean {
   const panes = scope.store(paneLayoutStore).getState();
   const pane = panes.findPaneWithTab(tabId, environmentId);
   if (!pane) return false;
@@ -157,6 +161,8 @@ interface CoordinatorNavigationState {
   // a restored tab only after the authoritative snapshot has been installed.
   readonly pendingReviews: Map<string, ReviewTarget>;
   offReviews: (() => void) | undefined;
+  /** The failure being opened; any later navigation ends it. */
+  failure: AbortController | undefined;
 }
 
 const navigationState = defineScopedSlot<CoordinatorNavigationState>(
@@ -171,6 +177,7 @@ const navigationState = defineScopedSlot<CoordinatorNavigationState>(
       offLinks: undefined,
       pendingReviews: new Map(),
       offReviews: undefined,
+      failure: undefined,
     };
     scope.onDispose("coordinator-work-navigation", () => {
       state.offTabs?.();
@@ -179,6 +186,8 @@ const navigationState = defineScopedSlot<CoordinatorNavigationState>(
       state.offLinks = undefined;
       state.offReviews?.();
       state.offReviews = undefined;
+      state.failure?.abort();
+      state.failure = undefined;
       state.pendingTabs.clear();
       state.shownNotes.clear();
       state.pendingReviews.clear();
@@ -342,8 +351,43 @@ function queueTabActivation(scope: NodeScope, environmentId: string, pending: Pe
   void reportMissingTab(state, environmentId, pending);
 }
 
+/** Brings a tab to the front, once the environment's layout has it. */
+export function showTabWhenOpen(scope: NodeScope, environmentId: string, tabId: string): void {
+  queueTabActivation(scope, environmentId, { kind: "named", tabId });
+}
+
+/**
+ * Opens what failed (`failure-navigation`, loaded on the first such click).
+ * Leaving the environment or opening anything else meanwhile ends it.
+ */
+function openFailureTarget(
+  scope: NodeScope,
+  target: Extract<CoordinatorWorkTarget, { type: "failure" }>,
+): void {
+  const { environmentId, failures } = target;
+  const state = navigationState(scope);
+  const request = new AbortController();
+  state.failure = request;
+  const ui = scope.store(uiStore);
+  const offSelection = ui.subscribe(({ selectedEnvironmentId }) => {
+    if (selectedEnvironmentId !== environmentId) request.abort();
+  });
+  request.signal.addEventListener("abort", offSelection, { once: true });
+  void import("./failure-navigation")
+    .then(({ openFailure }) => openFailure(target, scope, request.signal))
+    .catch((error: unknown) => {
+      log.warn("failure.open-failed", { environmentId, error: formatLogError(error) });
+      const tabId = newestFailuresFirst(failures)[0]?.tabId;
+      if (tabId && !request.signal.aborted) showTabWhenOpen(scope, environmentId, tabId);
+    })
+    .finally(() => {
+      request.abort();
+      if (state.failure === request) state.failure = undefined;
+    });
+}
+
 /** An environment still being set up can name a tab its layout does not hold yet. */
-function settingUp(environment: Environment): boolean {
+export function settingUp(environment: Environment): boolean {
   return (
     environment.pendingAgentLaunch === true ||
     environment.status === "creating" ||
@@ -447,7 +491,14 @@ export function openCoordinatorWorkTarget(
   navigation: CoordinatorWorkNavigation = defaultNavigation,
   scope: NodeScope = appCommandScope(),
 ): void {
+  const navigating = navigationState(scope);
+  navigating.failure?.abort();
+  navigating.failure = undefined;
   switch (target.type) {
+    case "failure":
+      // As below: the environment is already selected.
+      openFailureTarget(scope, target);
+      return;
     case "unread-result":
       // Sidebar selection has already run. Read the owning scope after hydration
       // so a late clear or a closed tab cannot redirect the user.

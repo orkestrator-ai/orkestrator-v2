@@ -132,7 +132,8 @@ describe("Electron backend environment lifecycle commands", () => {
     expect(single).not.toHaveProperty("pendingRenamePrompt");
     expect(single).not.toHaveProperty("isolationPortBase");
     expect(single).not.toHaveProperty("prMergeNoticePendingUrl");
-    expect(single).not.toHaveProperty("unreadEnvironmentFailureSource");
+    // The words and the click of an unread failure depend on it.
+    expect(single.unreadEnvironmentFailureSource).toBe("build-pipeline");
     await expect(
       commands.get("get_environment_snapshot")?.({ environmentId: "missing" }, context),
     ).resolves.toBeNull();

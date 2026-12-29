@@ -8,6 +8,7 @@
  * and a new fact must be supplied by both or the code does not compile.
  * `environment-row-model.parity.test.ts` checks the two adapters agree.
  */
+import { newestFailuresFirst, type UnreadFailure } from "@orkestrator/protocol/attention-list";
 import type { AgentPendingInteractionSummary } from "@orkestrator/protocol/agent-registry";
 import {
   NODE_DELETE_FAILURE,
@@ -17,8 +18,10 @@ import {
 } from "@orkestrator/protocol/node-summaries";
 import type { PrState } from "@orkestrator/protocol/pr-monitor";
 import type { EnvironmentTooltipMachine } from "./EnvironmentTooltipBody";
+import { unreadFailureWords, unreadWords } from "@/lib/attention-words";
 import { environmentNameSignal, type EnvironmentNameSignal } from "@/lib/environment-name-signal";
 import type { PrMergeState } from "@/lib/pr-merge-readiness";
+import { isUnreadFinishReason } from "@/lib/unread-result-view";
 
 export interface EnvironmentRowMachine {
   name: string;
@@ -64,6 +67,8 @@ export interface EnvironmentRowFacts {
   hasUnreadWork: boolean;
   /** What lit `hasUnreadWork`, when its machine says. */
   unreadReason: NodeUnreadReason | null;
+  /** Its unread failures, also those a question on the same row outranks. */
+  failures: readonly UnreadFailure[];
   /** The last prompt, completion or waiting edge (the owner's clock). */
   lastActivityAt: string | null;
   prMergeState: PrMergeState | null;
@@ -105,6 +110,10 @@ export interface EnvironmentRowModel {
    * bell beside the name marks on its own.
    */
   attention: EnvironmentRowAttention | null;
+  /** What the unread bell is announced as; `null` draws no bell. */
+  bellLabel: string | null;
+  /** What a plain click on the row, its bell or its failure line brings to the front. */
+  opening: EnvironmentRowOpening | null;
   /** Multi-select can take it: not a delete in flight. */
   selectable: boolean;
   /** What the row's button announces after its name, e.g. "Working". */
@@ -122,8 +131,17 @@ export interface EnvironmentRowModel {
     powerDisabled: boolean;
     restartDisabled: boolean;
     deleteDisabled: boolean;
+    markReadDisabled: boolean;
   };
 }
+
+/**
+ * Unread work a click on the row opens, beyond the environment itself. It
+ * carries the failures as the row showed them: opening the environment already
+ * clears one that no tab owns, and the click must still find its build.
+ */
+export type EnvironmentRowOpening =
+  { type: "unread-result" } | { type: "failure"; failures: readonly UnreadFailure[] };
 
 /**
  * A row's attention line before its pending interaction is known.
@@ -140,25 +158,18 @@ export interface EnvironmentRowAttention {
   since: string | null;
   /** The agent is blocked now, so the tab and request it waits on are worth reading. */
   readsPending: boolean;
+  /** Its machine cannot be reached, so this is what it last reported, not what is so now. */
+  lastKnown?: true;
 }
 
-/**
- * Words for unread work the agent is no longer blocked on. `null` draws no
- * line: a plain finish is marked by the unread bell beside the name alone.
- */
-const UNREAD_TEXT: Record<
-  NodeUnreadReason,
-  { tone: EnvironmentRowAttention["tone"]; text: string } | null
-> = {
-  agent_finished: null,
-  agent_ready: { tone: "unread", text: "Ready for input · unread" },
-  terminal_finished: null,
-  agent_failed: { tone: "failed", text: "Failed · error unread" },
-  agent_waiting: { tone: "unread", text: "Stopped for input · unread" },
-  agent_question: { tone: "unread", text: "Asked a question · unread" },
-  marked_unread: { tone: "unread", text: "Marked unread" },
-  setup_approval: { tone: "setup", text: "Setup needs your approval" },
-};
+/** Said after what an unreachable machine last reported. */
+const LAST_KNOWN = "last known";
+
+/** The tone of unread work the agent is no longer blocked on; its words are `unreadWords`. */
+function unreadTone(reason: NodeUnreadReason | null): EnvironmentRowAttention["tone"] {
+  if (reason === "agent_failed") return "failed";
+  return reason === "setup_approval" ? "setup" : "unread";
+}
 
 function rowAttention(facts: EnvironmentRowFacts): EnvironmentRowAttention | null {
   if (facts.deleting || facts.deleteFailure) return null;
@@ -181,10 +192,40 @@ function rowAttention(facts: EnvironmentRowFacts): EnvironmentRowAttention | nul
   if (!facts.hasUnreadWork || (facts.running && facts.live && facts.activity === "working")) {
     return null;
   }
-  const unread = facts.unreadReason
-    ? UNREAD_TEXT[facts.unreadReason]
-    : { tone: "unread" as const, text: "New activity · unread" };
-  return unread ? { ...unread, since: null, readsPending: false } : null;
+  const text = unreadWords(facts.unreadReason, newestFailure(facts)).line;
+  // A plain finish has no line: the unread bell beside the name marks it alone.
+  if (text === null) return null;
+  return {
+    tone: unreadTone(facts.unreadReason),
+    text,
+    since: null,
+    readsPending: false,
+    ...(facts.live ? {} : { lastKnown: true as const }),
+  };
+}
+
+function newestFailure({ failures }: EnvironmentRowFacts): UnreadFailure | undefined {
+  return newestFailuresFirst(failures)[0];
+}
+
+function rowBellLabel(facts: EnvironmentRowFacts): string | null {
+  if (!facts.hasUnreadWork) return null;
+  const failure = newestFailure(facts);
+  if (!failure) return "New completed activity";
+  const words = unreadFailureWords(failure);
+  return facts.live ? words : `${words}, ${LAST_KNOWN}`;
+}
+
+function rowOpening(
+  facts: EnvironmentRowFacts,
+  attention: EnvironmentRowAttention | null,
+): EnvironmentRowOpening | null {
+  // An unreachable machine cannot say what became of it: open what is known.
+  if (!facts.live || facts.deleting || facts.deleteFailure || !facts.hasUnreadWork) return null;
+  // A question comes first; its line opens the tab that asks.
+  if (attention?.tone === "waiting") return null;
+  if (facts.unreadReason === "agent_failed") return { type: "failure", failures: facts.failures };
+  return !attention && isUnreadFinishReason(facts.unreadReason) ? { type: "unread-result" } : null;
 }
 
 const MINUTE_MS = 60_000;
@@ -202,8 +243,8 @@ export function formatWaitingDuration(sinceMs: number, nowMs: number): string | 
 
 /**
  * The attention line's text in two parts: `head` says what is needed and may
- * be cut short in a narrow sidebar; `tail` (how long, how many) is short and
- * always shown. A waiting row names the request it waits on when its machine
+ * be cut short in a narrow sidebar; `tail` (how long, how many, "last known"
+ * for an unreachable machine) is short and always shown. A waiting row names the request it waits on when its machine
  * reported one ("Needs approval: Run bun install", "8 min"), and otherwise its
  * generic wording with how long it has waited.
  */
@@ -214,7 +255,8 @@ export function environmentAttentionParts(
   /** Pending requests across the environment's tabs, this one included. */
   pendingCount = pending?.count ?? 0,
 ): { head: string; tail: string | null } {
-  if (attention.tone !== "waiting") return { head: attention.text, tail: null };
+  if (attention.tone !== "waiting")
+    return { head: attention.text, tail: attention.lastKnown ? LAST_KNOWN : null };
   const head = pending
     ? `${pending.label}${pending.detail ? `: ${pending.detail}` : ""}`
     : attention.text;
@@ -269,6 +311,7 @@ export function environmentRowModel(facts: EnvironmentRowFacts): EnvironmentRowM
       });
   const blocked = !facts.writable || facts.busy;
   const machine = facts.machine;
+  const attention = rowAttention(facts);
   return {
     environmentId: facts.environmentId,
     displayName,
@@ -288,7 +331,9 @@ export function environmentRowModel(facts: EnvironmentRowFacts): EnvironmentRowM
           ? facts.deleteFailure
           : `Delete failed: ${facts.deleteFailure}`
         : null,
-    attention: rowAttention(facts),
+    attention,
+    bellLabel: rowBellLabel(facts),
+    opening: rowOpening(facts, attention),
     selectable: !(facts.deletionPending ?? facts.deleting) || facts.deletionRetryable,
     activityText,
     accessibleLabel: machine ? `${displayName}, on ${machine.name}, ${activityText}` : undefined,
@@ -335,6 +380,7 @@ export function environmentRowModel(facts: EnvironmentRowFacts): EnvironmentRowM
         !facts.running,
       // A deletion that failed keeps its marker; deleting again retries it.
       deleteDisabled: blocked,
+      markReadDisabled: blocked,
     },
   };
 }

@@ -12,6 +12,7 @@ import {
   environmentAttentionItems,
   type AttentionTab,
   type EnvironmentAttentionItems,
+  type UnreadFailure,
 } from "@orkestrator/protocol/attention-list";
 import {
   toNodeEnvironmentSummary,
@@ -25,6 +26,7 @@ import { usePortalState } from "@/components/federation/FederationProvider";
 import { useEnvironmentActions } from "@/hooks/useEnvironments";
 import { loadProjectsFromBackend } from "@/hooks/useProjects";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
+import { unreadFailureWords, unreadWords } from "@/lib/attention-words";
 import { nodeAgentSummarySource } from "@/lib/federation/node-environment-reads";
 import { subscribeCommandNodeEvents, subscribeNodeEvents } from "@/lib/federation/node-events";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -205,6 +207,7 @@ function sourceFor(
     interactionId?: string;
     request?: string;
     failureAt?: string;
+    failureSource?: UnreadFailure["source"];
     finishedAt?: string;
     cause?: AlertErrorCause;
     provisional?: true;
@@ -226,6 +229,7 @@ function sourceFor(
       interactionId: details.interactionId,
       failureAt: details.failureAt,
       ...(details.request ? { request: details.request } : {}),
+      ...(details.failureSource ? { failureSource: details.failureSource } : {}),
       ...(details.finishedAt ? { finishedAt: details.finishedAt } : {}),
       ...(details.cause ? { cause: details.cause } : {}),
       ...(details.provisional ? { provisional: true as const } : {}),
@@ -267,9 +271,10 @@ function summarySources(issue: ObservedIssue): AlertSource[] {
   // matched until the marker clears or another turn replaces it.
   for (const turn of failedTurns)
     result.push({
-      ...sourceFor(issue, "error", "Agent turn failed", {
+      ...sourceFor(issue, "error", unreadFailureWords(turn), {
         tabId: turn.tabId,
         failureAt: turn.at,
+        failureSource: turn.source,
         cause: "turn",
         since: since(turn),
       }),
@@ -285,7 +290,7 @@ function summarySources(issue: ObservedIssue): AlertSource[] {
     );
   for (const work of finished)
     result.push(
-      sourceFor(issue, "finished", "Agent finished", {
+      sourceFor(issue, "finished", unreadWords("agent_finished").title, {
         tabId: work.tabId,
         finishedAt: work.at,
         since: since(work),

@@ -97,7 +97,7 @@ export function useUnreadEnvironmentSync(): void {
     // The tabs are not known yet; decide once the layout has been restored.
     if (acknowledgement.kind === "pending") return;
     pendingActivationRef.current = null;
-    if (activated) showEnvironmentUnreadToast(environment);
+    if (activated) showEnvironmentUnreadToast(environment, scope);
     if (acknowledgement.kind === "none") return;
 
     const observedActivityAt = environment.lastActivityAt ?? null;

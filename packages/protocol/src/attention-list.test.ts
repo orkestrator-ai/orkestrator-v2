@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { environmentAttentionItems } from "./attention-list.js";
+import { environmentAttentionItems, failureSource, newestFailuresFirst } from "./attention-list.js";
 import type { BackendId } from "./federation.js";
 import { toNodeEnvironmentSummary } from "./node-summaries.js";
 
@@ -62,6 +62,25 @@ test("work no tab owns is still listed, a failure by the time its owner recorded
   expect(items({ hasUnreadWork: true, unreadReason: "terminal_finished" }).finished).toEqual([{}]);
   // The environment's own reason covers its tabs, not a further finish.
   expect(items(unread(["a", "agent_finished"])).finished).toEqual([{ tabId: "a", at }]);
+});
+
+test("a build's failure says so, and the newest failure is told first", () => {
+  const later = "2026-12-22T11:00:00Z";
+  const { failedTurns } = items({
+    ...unread(["a", "agent_failed"]),
+    unreadEnvironmentReason: "agent_failed",
+    unreadEnvironmentFailureAt: later,
+    unreadEnvironmentFailureSource: "build-pipeline",
+  });
+  expect(failedTurns).toEqual([
+    { tabId: "a", at },
+    { at: later, source: "build-pipeline" },
+  ]);
+  expect(newestFailuresFirst([{}, ...failedTurns]).map(failureSource)).toEqual([
+    "build-pipeline",
+    "agent",
+    "unknown",
+  ]);
 });
 
 test("work no tab owns stands beside the tabs' own, whatever reason the badge shows", () => {

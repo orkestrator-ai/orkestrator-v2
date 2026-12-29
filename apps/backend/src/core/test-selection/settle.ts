@@ -24,7 +24,13 @@ import type {
 } from "@orkestrator/protocol/review-workflow";
 import { ranWithoutTests } from "@orkestrator/protocol/test-results";
 import type { ValidationFailureVerdict } from "@orkestrator/protocol/validation-failure-triage";
-import { clearCapacityStop, hoursText, keepWaiting, capacityWaitOf } from "./capacity.js";
+import {
+  capacityWaitOf,
+  clearCapacityStop,
+  hoursText,
+  keepUnstarted,
+  keepWaiting,
+} from "./capacity.js";
 import { CHANGE_TEST_RULES_FILE } from "./config.js";
 import { MISSING_TOOL_LIMITATION, NO_TESTS_LIMITATION } from "./missing-tool.js";
 
@@ -104,6 +110,7 @@ function settle(
   // A pass ends what was tried for an earlier problem of the machine.
   if (outcome.status === "passed") delete item.machineRetried;
   delete item.capacityWaitMs;
+  delete item.unstarted;
   if (!TIMED_OUT.test(result.limitation?.trim() ?? "")) delete item.timedOut;
   if (outcome.alreadyBroken) item.alreadyBroken = true;
   if (outcome.detail) item.detail = clip(outcome.detail, CHANGE_TEST_LIMITS.note);
@@ -661,24 +668,21 @@ export function settleTestRun(
 ): void {
   const strict = requiresChangeTests(state);
   const mine = state.items.filter((item) => item.runId === run.id && item.status === "pending");
-  // A worker that was lost had not started these: the next one does, unless
-  // workers keep getting lost.
-  const lost = run.error === LOST_WORKER && state.attempts < MAX_TEST_RUN_ATTEMPTS;
+  // What a lost worker had not started costs no try, however often that happens:
+  // `stopForCapacity` ends the step when it keeps happening.
+  const lost = run.error === LOST_WORKER;
   let waited = false;
   for (const result of run.results) {
     const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
     if (own.length === 0) continue;
     const expired = capacityWaitOf(result, run);
     if (expired || (lost && hadNotStarted(result))) {
-      waited ||= expired !== undefined;
+      waited = true;
       const covering = new Set(own.map((item) => item.id));
       for (const item of mine) {
         if (!covering.has(item.id) && !covering.has(item.coveredBy ?? "")) continue;
         if (expired) keepWaiting(item, expired);
-        else {
-          item.attempts = Math.max(0, (item.attempts ?? 0) - 1);
-          item.rerunReason = "The test runner stopped before it started.";
-        }
+        else keepUnstarted(item, LOST_WORKER, result.queuedMs);
       }
       continue;
     }

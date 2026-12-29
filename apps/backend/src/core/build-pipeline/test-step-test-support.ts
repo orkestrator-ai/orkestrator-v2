@@ -100,6 +100,8 @@ export class FakeRepository {
   workerLost = false;
   /** It went down right after the start was claimed, before the app heard of it. */
   startLost = false;
+  /** How many starts after that one are lost the same way. */
+  startsLost = 0;
   /**
    * What a lost worker's cancelled run says of its commands. One that is alive
    * after all marks what it kept waiting; one that is gone leaves them as they were.
@@ -295,7 +297,8 @@ export class FakeRepository {
       case "cancel_review_validation": {
         if (this.workerLost || this.startLost) {
           this.workerLost = false;
-          this.startLost = false;
+          this.startLost = this.startsLost > 0;
+          this.startsLost = Math.max(0, this.startsLost - 1);
           const run = args.run as ReviewValidationRun;
           this.currentRun = {
             ...run,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import { MAX_UNSTARTED_RUNS } from "../test-selection/capacity.js";
 import { mutateStored, pipeline, startInput, withService } from "./service-test-support.js";
 import {
   commit,
@@ -695,6 +696,30 @@ describe("a build whose machine is full", () => {
       expect(item(next, "src/app.test.ts")).toMatchObject({ status: "pending" });
       const done = await build.until(complete);
       expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+    });
+  });
+
+  test("ends as not completed when every runner is lost before the test started, and never as a pass", async () => {
+    const repo = repository();
+    repo.startLost = true;
+    repo.startsLost = Infinity;
+    await withNewOrderBuild(repo, async (build) => {
+      const ended = await build.until(stopped);
+      expect(ended.changeTests!.runs).toHaveLength(MAX_UNSTARTED_RUNS);
+      expect(ended.changeTests!.capacityStop!.reason).toContain("could not start");
+      expect(ended.changeTests!.items.some((entry) => entry.gap)).toBe(false);
+      expect(repo.ran).toHaveLength(0);
+      for (let count = 0; count < 5; count += 1) await build.pass();
+      const still = await build.read();
+      expect(still.phase).toBe("preparing-package");
+      expect(stages(still)).toEqual(["build", "review"]);
+
+      repo.startLost = false;
+      repo.startsLost = 0;
+      await dueNow(build);
+      const done = await build.until(complete);
+      expect(item(done, "src/app.test.ts")).toMatchObject({ status: "passed" });
+      expect(runs(repo, "src/app.test.ts")).toBe(1);
     });
   });
 

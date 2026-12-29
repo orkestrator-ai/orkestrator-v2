@@ -305,6 +305,11 @@ export interface ChangeTestItem {
    * runs since it last had a result. Waiting is no result: it stays `pending`.
    */
   capacityWaitMs?: number;
+  /**
+   * Runs in a row that ended before it could start, for another reason than a
+   * full machine, and how the last one ended.
+   */
+  unstarted?: { runs: number; reason: string };
   /** Runs that ended at this time limit at one commit, unchanged. */
   timedOut?: { headRef: string; limitMs: number; runs: number };
   /**
@@ -451,6 +456,10 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     optional(value.machineProblem, (entry) => filled(entry, limits.note)) &&
     optional(value.machineRetried, (entry) => entry === true) &&
     optional(value.capacityWaitMs, uint) &&
+    optional(
+      value.unstarted,
+      (entry) => record(entry) && uint(entry.runs) && filled(entry.reason, limits.note),
+    ) &&
     optional(
       value.timedOut,
       (entry) => record(entry) && sha(entry.headRef) && uint(entry.limitMs) && uint(entry.runs),

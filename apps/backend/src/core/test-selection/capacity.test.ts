@@ -6,6 +6,7 @@ import {
   newChangeTestState,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import { HOST_TEST_QUEUE_BROKEN } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
   newReviewValidationRun,
   type ReviewValidationResult,
@@ -16,6 +17,7 @@ import {
   clearCapacityStop,
   hoursText,
   MAX_CAPACITY_WAIT_MS,
+  MAX_UNSTARTED_RUNS,
   stopForCapacity,
 } from "./capacity.js";
 import { checkTestList } from "./checker.js";
@@ -151,6 +153,19 @@ describe("a test the machine had no room for", () => {
   });
 });
 
+test("a broken test queue is no try either, and says what is wrong once the step ends", () => {
+  const { state } = checked();
+  const broken = `${HOST_TEST_QUEUE_BROKEN} 10 minutes, so this did not run; another process keeps it locked`;
+  for (let count = 0; count < MAX_UNSTARTED_RUNS; count += 1) {
+    expect(stopForCapacity(state, NOW)).toBe(false);
+    runAll(state, scanOf({}, [FILE]), () => ({ ...noRoom(0), limitation: broken }));
+    requeueUnfinished(state);
+  }
+  expect(entry(state, FILE)).toMatchObject({ status: "pending", attempts: 0 });
+  expect(stopForCapacity(state, NOW)).toBe(true);
+  expect(state.capacityStop!.reason).toEndWith(`The last run: ${broken}.`);
+});
+
 describe("a run whose worker is gone", () => {
   const lose = (
     state: ChangeTestState,
@@ -211,12 +226,56 @@ describe("a run whose worker is gone", () => {
     });
   });
 
-  test("does not go on for ever when every worker is lost", () => {
+  test("ends the step as not completed when every worker is lost, and never as a gap", () => {
     const { state } = checked();
-    for (let count = 0; count < 4 && entry(state, FILE).status === "pending"; count += 1) {
-      lose(state, scanOf({}, [FILE]));
+    const scan = scanOf({}, [FILE]);
+    for (let runs = 1; runs <= MAX_UNSTARTED_RUNS; runs += 1) {
+      expect(stopForCapacity(state, NOW)).toBe(false);
+      lose(state, scan);
+      expect(entry(state, FILE)).toMatchObject({
+        status: "pending",
+        attempts: 0,
+        unstarted: { runs, reason: LOST_WORKER },
+      });
     }
-    expect(entry(state, FILE).status).toBe("unfinished");
+    expect(state.attempts).toBe(0);
+    expect(stopForCapacity(state, NOW)).toBe(true);
+    expect(state.capacityStop!.reason).toStartWith(
+      "In 5 runs in a row one test this change needs could not start, so the change is not tested. The tests are queued again by themselves.",
+    );
+    expect(isChangeTestState(JSON.parse(JSON.stringify(state)))).toBe(true);
+    recordTestGaps(state, true);
+    expect(entry(state, FILE).gap).toBeUndefined();
+    // The next attempt counts afresh, and a worker that lives runs it.
+    expect(capacityRetryDue(state, NOW + CAPACITY_RETRY_MS)).toBe(true);
+    clearCapacityStop(state);
+    expect(entry(state, FILE).unstarted).toBeUndefined();
+    runAll(state, scan);
+    expect(entry(state, FILE)).toMatchObject({ status: "passed" });
+  });
+
+  test("counts only runs in a row, and the hours they waited", () => {
+    const { state } = checked();
+    const scan = scanOf({}, [FILE]);
+    for (let count = 1; count < MAX_UNSTARTED_RUNS; count += 1) {
+      lose(state, scan, { status: "queued", queuedMs: HOUR });
+    }
+    // This worker lived to say that the machine is full.
+    runAll(state, scan, () => noRoom(HOUR));
+    expect(entry(state, FILE).unstarted).toBeUndefined();
+    lose(state, scan, { status: "queued", queuedMs: HOUR });
+    expect(entry(state, FILE).capacityWaitMs).toBe((MAX_UNSTARTED_RUNS + 1) * HOUR);
+    expect(stopForCapacity(state, NOW)).toBe(false);
+    lose(state, scan, { status: "queued", queuedMs: MAX_CAPACITY_WAIT_MS });
+    expect(stopForCapacity(state, NOW)).toBe(true);
+  });
+
+  test("a command that did start stays judged by its own tries", () => {
+    const { state } = checked();
+    const running = { status: "running" as const, startedAt, durationMs: 4_000 };
+    lose(state, scanOf({}, [FILE]), running);
+    lose(state, scanOf({}, [FILE]), running);
+    expect(entry(state, FILE)).toMatchObject({ status: "unfinished", attempts: 2 });
   });
 });
 

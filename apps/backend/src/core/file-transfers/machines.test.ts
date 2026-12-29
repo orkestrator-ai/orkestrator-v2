@@ -233,7 +233,6 @@ describe("recovery", () => {
 
   test("a list built anew never mixes up the files, and keeps what was put in place", async () => {
     world = await World.of("command", "north", "south");
-    slowly("north", "south");
     const north = world.machine("north");
     mkdirSync(north.file("tree"));
     const hashes = new Map<string, string>();
@@ -257,11 +256,19 @@ describe("recovery", () => {
         },
       });
     await north.restart();
-    slowly("north");
+    // Every file has two blocks and four files are open at once, so a file is in
+    // place after eight blocks at the latest. No later block gets an answer: the
+    // transfer is under way when it is cancelled, however late that is noticed.
+    let blocks = 0;
+    world.interfere = async (_from, _to, op) => {
+      if (op !== "block" && op !== "write") return;
+      blocks += 1;
+      if (blocks > 8) await new Promise(() => undefined);
+    };
     const id = world.transfer("north", "south", ["tree"]);
-    await arrived(id, 4 * BLOCK_BYTES);
     while ((world.manager.get(id).progress?.filesDone ?? 0) === 0) await Bun.sleep(20);
-    await world.manager.cancel(id);
+    expect((await world.manager.cancel(id)).status).toBe("cancelled");
+    world.interfere = null;
     const inPlace = readdirSync(world.machine("south").file("tree")).filter(
       (name) => !name.startsWith("."),
     );

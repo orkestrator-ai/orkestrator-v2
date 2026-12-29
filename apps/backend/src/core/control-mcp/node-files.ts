@@ -196,6 +196,8 @@ export function registerNodeFileTools(
         });
         return result({ receipt });
       }
+      // Without a mailbox the transfer still runs, but nobody is told of its end.
+      const notify = await mailbox().catch(() => null);
       const receipt = await invoke<JsonRecord>("transfer_node_files", {
         from: await endpoint(input.from, self),
         to: await endpoint(input.to, self, true),
@@ -204,16 +206,15 @@ export function registerNodeFileTools(
         overwrite: input.overwrite,
         actor,
         waitMs: ANSWER_WITHIN_MS,
-        ...(await mailbox().then(
-          (notify) => ({ notify }),
-          () => ({}),
-        )),
+        ...(notify ? { notify } : {}),
       });
       return result({
         receipt,
         ...(receipt.status === "running"
           ? {
-              note: "Still copying in the background. One message arrives here when it ends; do not wait or poll. get_file_transfer shows its progress and cancel_file_transfer stops it.",
+              note: notify
+                ? "Still copying in the background. One message arrives here when it ends; do not wait or poll. get_file_transfer shows its progress and cancel_file_transfer stops it."
+                : "Still copying in the background. This conversation's mailbox could not be reached, so no message arrives when it ends: look with get_file_transfer later, before you rely on the files. cancel_file_transfer stops it.",
             }
           : {}),
       });

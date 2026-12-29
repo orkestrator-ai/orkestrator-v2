@@ -20,11 +20,15 @@ const commandStatus: NodeStatus = {
 function harness(status: NodeStatus = commandStatus, leafHasProject = true) {
   const tools = new Map<string, Handler>();
   const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
-  /** Answers that replace the ones below. */
+  /** Answers that replace the ones below; an error is thrown. */
   const answers = new Map<string, unknown>();
   const invoke = async <T>(command: string, args: Record<string, unknown> = {}): Promise<T> => {
     calls.push({ command, args });
-    if (answers.has(command)) return answers.get(command) as T;
+    if (answers.has(command)) {
+      const answer = answers.get(command);
+      if (answer instanceof Error) throw answer;
+      return answer as T;
+    }
     switch (command) {
       case "get_node_status":
         return status as T;
@@ -112,6 +116,19 @@ describe("transfers in the background", () => {
         coordinatorEnvironmentId: expect.any(String),
       },
     });
+  });
+
+  test("no message is promised when the conversation's mailbox was not found", async () => {
+    const { call, calls, answers } = harness();
+    answers.set("get_project_coordinator", new Error("The store is busy."));
+    answers.set("transfer_node_files", { transferId: "t9", status: "running", files: [] });
+    const { note } = await call("transfer_files", input);
+    expect(note).toContain("no message arrives");
+    expect(note).toContain("get_file_transfer");
+    expect(note).not.toContain("do not wait or poll");
+    expect(calls.find(({ command }) => command === "transfer_node_files")!.args).not.toHaveProperty(
+      "notify",
+    );
   });
 
   test("a coordinator sees and stops its own transfers only", async () => {

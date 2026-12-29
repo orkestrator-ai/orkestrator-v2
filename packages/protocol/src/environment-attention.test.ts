@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { isEnvironmentAttentionEvent } from "./environment-attention.js";
+import { failureWords, isEnvironmentAttentionEvent } from "./environment-attention.js";
 
 test("an attention event may name its tab, bounded, and older ones without it stay valid", () => {
   const event = {
@@ -13,4 +13,11 @@ test("an attention event may name its tab, bounded, and older ones without it st
   expect(isEnvironmentAttentionEvent({ ...event, tabId: "worker" })).toBe(true);
   for (const tabId of ["", 7, null, "x".repeat(2049)])
     expect(isEnvironmentAttentionEvent({ ...event, tabId })).toBe(false);
+});
+
+test("a failure is worded by its source, with its reason on one line when there is one", () => {
+  expect(failureWords("agent")).toBe("Agent failed");
+  expect(failureWords("build-pipeline")).toBe("Build failed");
+  expect(failureWords("unknown", "  ")).toBe("Failed");
+  expect(failureWords("agent", "usage limit\nreached")).toBe("Agent failed: usage limit reached");
 });

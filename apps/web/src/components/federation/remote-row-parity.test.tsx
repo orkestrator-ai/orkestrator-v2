@@ -245,6 +245,104 @@ test("a remote finished row asks its owning workspace to open the unread result"
   });
 });
 
+test("a remote failure opens from its line, its row and its bell, with the failed tab named", async () => {
+  const at = "2026-12-22T10:00:00Z";
+  const row = environment("feature", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    lastActivityAt: at,
+    alertTabs: [{ tabId: "broken", reason: "agent_failed", activityAt: at }],
+  });
+  renderWithFederation(<RemoteEnvironmentItem machine={machineView([row])} environment={row} />);
+  await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
+  const line = screen.getByTestId("environment-attention-line");
+  expect(line.textContent).toBe("Agent failed");
+  for (const target of [line, screen.getByLabelText("Agent failed"), screen.getByText("feature")]) {
+    useRemoteWorkspaceStore.setState({ requests: {} });
+    fireEvent.click(target);
+    expect(useRemoteWorkspaceStore.getState().requests.a?.request.workTarget).toEqual({
+      type: "failure",
+      projectId: "project-1",
+      environmentId: "feature",
+      failures: [{ tabId: "broken", at }],
+      seenAt: at,
+    });
+  }
+});
+
+test("marking another machine's row as read clears there what the row showed, and only that", async () => {
+  const seen = "2026-12-22T10:00:00.000Z";
+  const later = "2026-12-22T11:00:00.000Z";
+  const entry = (tabId: string, activityAt: string) => ({
+    sessionKey: `env-feature:${tabId}`,
+    reason: "agent_failed",
+    activityAt,
+  });
+  const row = environment("feature", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    lastActivityAt: seen,
+    alertTabs: [{ tabId: "broken", reason: "agent_failed", activityAt: seen }],
+  });
+  // The machine has a later failure that this row does not show yet.
+  const record = {
+    id: "feature",
+    projectId: "project-1",
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    lastActivityAt: later,
+    unreadSessionEntries: [entry("broken", seen), entry("newer", later)],
+  };
+  const desktop = installDesktopFake({
+    list: connectionList([
+      remoteConnection("a", "Machine A", "teal"),
+      remoteConnection("b", "Machine B", "teal"),
+    ]),
+    datasets: { a: sharedIdDataset("working"), b: sharedIdDataset("working") },
+    respond: ({ command }) =>
+      command === "get_environment"
+        ? record
+        : command === "set_environment_unread"
+          ? { ...record, unreadSessionEntries: [entry("newer", later)] }
+          : undefined,
+  });
+  renderInAppCommandScope(
+    <FederationProvider>
+      <RemoteEnvironmentItem machine={machineView([row])} environment={row} />
+    </FederationProvider>,
+  );
+  await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
+  fireEvent.contextMenu(screen.getByText("feature"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Mark as read" }));
+  const clears = () => desktop.calls.filter(({ command }) => command === "set_environment_unread");
+  await waitFor(() => expect(clears()).toHaveLength(1));
+  expect(clears()[0]).toMatchObject({
+    connectionId: "a",
+    args: {
+      environmentId: "feature",
+      unread: false,
+      expectedLastActivityAt: later,
+      sessionKeys: ["env-feature:broken"],
+    },
+  });
+});
+
+test("an unreachable machine's failed row is last known, and opens the environment alone", async () => {
+  const row = environment("feature", { hasUnreadWork: true, unreadReason: "agent_failed" });
+  const machine = { ...machineView([row]), transport: "reconnecting" as const };
+  renderWithFederation(<RemoteEnvironmentItem machine={machine} environment={row} />);
+  await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
+  const line = screen.getByTestId("environment-attention-line");
+  expect(line.textContent).toBe("Failed · last known");
+  expect(line.className).not.toContain("text-failure");
+  fireEvent.click(line);
+  expect(useRemoteWorkspaceStore.getState().requests.a?.request.workTarget).toBeUndefined();
+  fireEvent.contextMenu(screen.getByText("feature"));
+  expect(
+    (await screen.findByRole("menuitem", { name: "Mark as read" })).getAttribute("aria-disabled"),
+  ).toBe("true");
+});
+
 test("another machine's repository heading shows its home's activity and no mail count", async () => {
   const home = environment("home", {
     isProjectHome: true,
@@ -445,6 +543,7 @@ test("a machine-qualified row describes change counts along with unread work and
         subtitle="app activity"
         onActivate={() => {}}
         actions={{
+          markRead: () => {},
           openSettings: () => {},
           fork: () => {},
           start: () => {},

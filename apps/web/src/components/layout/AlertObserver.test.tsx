@@ -209,11 +209,12 @@ test("a remote error opens its own tab despite identical local ids, and right-cl
   const remote = await screen.findByText(/Build machine · app · feature/);
   expect(alerts().counts["needs-you"]).toBe(2);
   fireEvent.contextMenu(screen.getByText("Local · environment"));
-  expect(screen.getAllByText("Agent turn failed")).toHaveLength(1);
+  expect(screen.getAllByText("Agent failed")).toHaveLength(1);
   fireEvent.click(remote);
   expect(useRemoteWorkspaceStore.getState().requests.bk_leaf?.request.workTarget).toMatchObject({
     environmentId,
-    tabId: "worker",
+    type: "failure",
+    failures: [{ tabId: "worker" }],
   });
   expect(alerts().counts["needs-you"]).toBe(0);
 });
@@ -488,7 +489,7 @@ test("failures no tab owns are told apart by the owner's time, and the environme
       .rows.filter((row) => row.active && !row.removed)
       .map((row) => row.title)
       .sort(),
-  ).toEqual(["Agent turn failed", "Environment error"]);
+  ).toEqual(["Environment error", "Failed"]);
 });
 
 test("a machine removed from the roster retires its alerts, but an unread roster keeps them", async () => {

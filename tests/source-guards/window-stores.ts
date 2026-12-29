@@ -42,6 +42,7 @@ export const WINDOW_STORES: readonly WindowStore[] = [
   { store: "project-copy", module: "stores/projectCopyStore" },
   { store: "remote-workspace", module: "stores/remoteWorkspaceStore" },
   { store: "rich-content-view", module: "stores/richContentViewStore" },
+  { store: "shown-failure", module: "stores/shownFailureStore" },
   { store: "sidebar-action", module: "stores/sidebarActionStore" },
   { store: "static-html-frame-slots", module: "stores/staticHtmlFrameSlots" },
   { store: "terminal-portal", module: "stores/terminalPortalStore" },

@@ -558,6 +558,12 @@ export const clientEnvironmentFields = {
    * failure without settling it.
    */
   unreadEnvironmentFailureAt: optionalString,
+  /**
+   * What recorded `unreadEnvironmentFailureAt`, when a build pipeline did, so
+   * a client can say "Build failed" and open that build. The coordinator's list
+   * names the build instead of listing its failure twice.
+   */
+  unreadEnvironmentFailureSource: Schema.optional(Schema.Literal("build-pipeline")),
   /** As `unreadEnvironmentFailureAt`, for finished work that no tab owns. */
   unreadEnvironmentFinishedAt: optionalString,
   /** Bounded per-session reasons and the activity each session view must cover. */

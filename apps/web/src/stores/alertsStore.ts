@@ -48,6 +48,8 @@ export interface AlertSource {
         request?: string;
         /** The owner's time for this failure; a new time is a new alert. */
         failureAt?: string;
+        /** What recorded a failure no tab owns, so the click finds its build. */
+        failureSource?: "build-pipeline";
         /** The owner's time for this finished work; a new time is new work. */
         finishedAt?: string;
         cause?: AlertErrorCause;

@@ -9,6 +9,9 @@ import {
   useSidebarActionStore,
 } from "@/stores/sidebarActionStore";
 import { toast } from "sonner";
+import type { EnvironmentRowOpening } from "@/components/environments/environment-row-model";
+import { markUnreadWorkRead } from "@/lib/mark-unread-work-read";
+import { routedUnreadOwner } from "@/lib/portal/routed-unread-owner";
 import { FEDERATED_LINK_PARAM, encodeResourceLink } from "@orkestrator/protocol/federation";
 import { isMachineWritable, type MachineView } from "@/lib/federation/aggregate";
 import type { FederatedEnvironment, FederatedProject } from "@/lib/federation/summaries";
@@ -30,7 +33,10 @@ export interface FederatedEnvironmentActions {
   writable: boolean;
   /** Selects a row of this window's machine; switches to another machine's workspace. */
   open: () => void;
-  openUnreadResult: () => void;
+  /** As `open`, then brings the unread work the row shows to the front. */
+  openUnread: (opening: EnvironmentRowOpening) => void;
+  /** Clears, on its own machine, the unread work the row shows now. */
+  markRead: () => void;
   /** As `open`, then shows one of its tabs (the one an attention line names). */
   openTab: (tabId: string, interactionId?: string) => void;
   copyLink: () => void;
@@ -186,12 +192,20 @@ export function useFederatedEnvironmentActions(
     busy,
     writable: isMachineWritable(machine),
     open: () => openEnvironment(),
-    openUnreadResult: () =>
+    openUnread: (opening) =>
       openEnvironment({
-        type: "unread-result",
+        ...opening,
         projectId: environment.projectId,
         environmentId: environment.ref.environmentId,
       }),
+    markRead: () => {
+      const { backendId, environmentId } = environment.ref;
+      markUnreadWorkRead(
+        environmentId,
+        environment.lastActivityAt ?? null,
+        routedUnreadOwner(portal, backendId),
+      );
+    },
     openTab: (tabId, interactionId) =>
       openEnvironment({
         type: "worker-tab",

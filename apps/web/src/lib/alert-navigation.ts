@@ -2,6 +2,7 @@
  * Opens what an alert is about, on whichever machine it is. Shared by every
  * surface that walks the attention list (`./attention-list`).
  */
+import type { UnreadFailure } from "@orkestrator/protocol/attention-list";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { toast } from "sonner";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
@@ -115,6 +116,16 @@ function openAlert(row: WindowAlert, { focusComposer }: OpenAlertOptions): boole
     // A guessed tab is not opened: the owner's answer may name another one.
     tabId: tabKnown(row) ? target.tabId : undefined,
     interactionId: target.interactionId,
+    // The environment's own failure has no turn to open.
+    ...(target.kind === "error" && target.cause === "turn"
+      ? {
+          failure: {
+            ...(target.tabId ? { tabId: target.tabId } : {}),
+            ...(target.failureAt ? { at: target.failureAt } : {}),
+            ...(target.failureSource ? { source: target.failureSource } : {}),
+          },
+        }
+      : {}),
     focusComposer,
     home: target.home,
     title: row.title,
@@ -124,7 +135,9 @@ function openAlert(row: WindowAlert, { focusComposer }: OpenAlertOptions): boole
 
 /**
  * Opens an environment at the tab that needs the user, on whichever machine it
- * is. Work no tab owns opens the environment alone: any tab would be a guess.
+ * is. A failure opens as it does from the environment's row: its tab with the
+ * error in view, its build or its review. Other work no tab owns opens the
+ * environment alone: any tab would be a guess.
  */
 export function openAttentionWork(work: {
   /** null is this window's own node. */
@@ -134,18 +147,28 @@ export function openAttentionWork(work: {
   tabId?: string;
   interactionId?: string;
   focusComposer?: boolean;
+  /** Set when an agent, a build or a review failed. */
+  failure?: UnreadFailure;
   home?: boolean;
   title: string;
 }): void {
-  const { nodeId, projectId, environmentId, tabId } = work;
-  const workTarget: WorkspaceWorkTarget = {
-    type: "worker-tab",
-    projectId,
-    environmentId,
-    tabId,
-    interactionId: work.interactionId,
-    ...(work.focusComposer ? { focusComposer: true as const } : {}),
-  };
+  const { nodeId, projectId, environmentId, tabId, failure } = work;
+  const workTarget: WorkspaceWorkTarget = failure
+    ? {
+        type: "failure",
+        projectId,
+        environmentId,
+        failures: [failure],
+        ...(work.focusComposer ? { focusComposer: true as const } : {}),
+      }
+    : {
+        type: "worker-tab",
+        projectId,
+        environmentId,
+        tabId,
+        interactionId: work.interactionId,
+        ...(work.focusComposer ? { focusComposer: true as const } : {}),
+      };
   openMachineWorkspace({
     connectionId: nodeId ?? "",
     projectId,
@@ -154,7 +177,7 @@ export function openAttentionWork(work: {
     boardTab: work.home ? "home" : undefined,
     workTarget,
   });
-  if (!nodeId && tabId) openCoordinatorWorkTarget(workTarget);
+  if (!nodeId && (tabId || failure)) openCoordinatorWorkTarget(workTarget);
 }
 
 /** A click on an alert: opens it, and marks it read once it could be opened. */

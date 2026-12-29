@@ -461,12 +461,12 @@ describe("what waits on the user on one machine", () => {
       ],
     });
     const answer = await read();
-    expect(answer.items.map(({ id, tabId, since }) => [id, tabId, since])).toEqual([
-      ["failed:mixed", undefined, at(2)],
-      ["failed:tabless", undefined, at(2)],
-      ["failed:tabbed:one", "one", at(3)],
-      ["pipeline:p1", undefined, at(4)],
-      ["pipeline:p2", undefined, at(5)],
+    expect(answer.items.map(({ id, tabId, since, title }) => [id, tabId, since, title])).toEqual([
+      ["failed:mixed", undefined, at(2), "Failed"],
+      ["failed:tabless", undefined, at(2), "Failed"],
+      ["failed:tabbed:one", "one", at(3), "Agent failed"],
+      ["pipeline:p1", undefined, at(4), "Build failed: Ship it"],
+      ["pipeline:p2", undefined, at(5), "Build failed: Ship it too"],
     ]);
   });
 

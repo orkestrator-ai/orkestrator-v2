@@ -29,6 +29,12 @@ import { prMonitorStore } from "@/stores/prMonitorStore";
 import { type ActivitySortOrder, useUIChromeStore } from "@/stores/uiChromeStore";
 import type { Project, Environment } from "@/types";
 import { appCommandStore } from "@/test/app-command-store";
+import {
+  answerFailureCommand,
+  failureFields,
+  installFailure,
+  UnreadFailureWorkspace,
+} from "@/test/SidebarFailureFixture";
 
 const ALIGNMENT_ICON =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
@@ -130,6 +136,7 @@ function install() {
   const alignment = params.has("alignment");
   const attentionTarget = params.has("attention-target");
   const unreadResult = params.get("unread-result");
+  const unreadFailure = params.get("unread-failure");
   const activitySort = params.has("activity-sort");
   // `?project-recency`: three projects whose "Most recent" order (s, q, p)
   // differs from their manual one (p, q, s): q has the newest environment
@@ -243,6 +250,9 @@ function install() {
           ...(unreadResult && project.id === "p" && index === 1
             ? { lastActivityAt: RESULT_AT, ...unreadFields }
             : {}),
+          ...(unreadFailure && project.id === "p" && index === 1
+            ? failureFields(unreadFailure)
+            : {}),
           ...(projectRecency
             ? {
                 lastUserInteractionAt:
@@ -265,6 +275,16 @@ function install() {
     ...window.orkestrator!,
     listen: () => () => {},
     invoke: async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+      const failed = environments.find((env) => env.id === args?.environmentId);
+      const answer =
+        unreadFailure &&
+        failed?.id === UNREAD_ENVIRONMENT &&
+        answerFailureCommand(unreadFailure, failed, command, args);
+      if (answer) {
+        if (command === "set_environment_unread")
+          calls.setState((state) => ({ writes: [...state.writes, { command, args }] }));
+        return answer.result as T;
+      }
       switch (command) {
         case "get_host_maintenance":
           return {
@@ -535,6 +555,7 @@ function install() {
     if (unreadResult !== "terminal")
       appCommandStore(uiStore).getState().selectProjectAndEnvironment("p", UNREAD_ENVIRONMENT);
   }
+  if (unreadFailure) installFailure(unreadFailure);
   useUIChromeStore.setState({
     environmentSortMode: activitySort || crossMachine ? "activity" : "project",
     activitySortOrder: (params.get("order") as ActivitySortOrder | null) ?? "priority",
@@ -678,6 +699,7 @@ export function SidebarDragFixture() {
   const params = new URLSearchParams(location.search);
   const attentionTarget = params.has("attention-target");
   const unreadResult = params.has("unread-result");
+  const unreadFailure = params.has("unread-failure");
   const projectRecency = params.has("project-recency");
   useEffect(() => {
     if (!projectRecency) return;
@@ -697,13 +719,14 @@ export function SidebarDragFixture() {
               {!attentionTarget && (
                 <output
                   data-testid="sidebar-writes"
-                  className={unreadResult ? "sr-only" : undefined}
+                  className={unreadResult || unreadFailure ? "sr-only" : undefined}
                 >
                   {JSON.stringify(writes)}
                 </output>
               )}
               {attentionTarget && <AttentionTargetTranscript />}
               {unreadResult && <UnreadResultWorkspace />}
+              {unreadFailure && <UnreadFailureWorkspace />}
               {params.has("coordinator-activity") && (
                 <select
                   aria-label="Fixture coordinator activity"

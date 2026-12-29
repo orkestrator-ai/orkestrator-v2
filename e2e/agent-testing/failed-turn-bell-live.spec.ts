@@ -1,5 +1,5 @@
 /**
- * Failed native turns ring "Agent stopped with an error", live (to-do 5160 (retired)
+ * Failed native turns ring "Agent failed", live (to-do 5160 (retired)
  * task 4). Opt-in (`ORKESTRATOR_AGENT_TEST_LIVE_FAILED_TURN_BELL=1`) against a
  * running credential-free agent-test profile. No login and nothing billed:
  * the profile's own Claude settings, Codex config, Pi `models.json` and
@@ -391,7 +391,9 @@ async function viewUnreadCodexResult(
     const result = panes.getByRole("tab", { name: /codex bell/ });
     await expect(other).toHaveAttribute("aria-selected", "true");
     expect(await unread()).toBe("agent_failed");
-    await expect(page.getByText(TOAST_TITLES.agent_failed, { exact: true })).toBeVisible();
+    await expect(
+      page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.agent_failed, { exact: true }),
+    ).toBeVisible();
     await page.getByRole("button", { name: "Open projects and environments", exact: true }).click();
     await capture("mobile-unseen");
     await page
@@ -784,7 +786,11 @@ test.describe("failed native turns ring the right bell", () => {
               record.toast = true;
             } else {
               await goto(bell.name);
-              await expect(page.getByText(TOAST_TITLES[expected], { exact: true })).toBeVisible({
+              await expect(
+                page
+                  .locator("[data-sonner-toast]")
+                  .getByText(TOAST_TITLES[expected], { exact: true }),
+              ).toBeVisible({
                 timeout: 10_000,
               });
               record.toast = true;

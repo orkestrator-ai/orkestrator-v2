@@ -18,6 +18,7 @@ import {
   Laptop,
   Link2,
   Loader2,
+  MailOpen,
   MoreVertical,
   PanelRight,
   Play,
@@ -61,7 +62,6 @@ import {
   projectionTitle,
 } from "@/lib/changes/labels";
 import { writeText } from "@/lib/native/clipboard";
-import { isUnreadFinishReason } from "@/lib/unread-result-view";
 import { useSidebarActionStore } from "@/stores/sidebarActionStore";
 import {
   dismissEnvironmentCreateNotice,
@@ -88,6 +88,7 @@ import {
   environmentRowModel,
   type EnvironmentRowFacts,
   type EnvironmentRowModel,
+  type EnvironmentRowOpening,
 } from "./environment-row-model";
 
 // Shown only once Restart is chosen, so it loads then (startup closure, WEB-9).
@@ -301,6 +302,8 @@ export interface EnvironmentRowActions {
   mergePr?: { run: () => void; disabled: boolean };
   /** A machine-qualified link to the environment. */
   copyLink?: () => void;
+  /** Clears the unread work the row shows now, but nothing that arrives later. */
+  markRead: () => void;
   openSettings: () => void;
   /** Present when the environment publishes a host address. */
   copyAddress?: () => void;
@@ -381,6 +384,17 @@ export function environmentRowMenuItems(
           },
           { key: "merge-pr-separator", separator: true },
         ] satisfies EnvironmentMenuItem[])
+      : []),
+    ...(model.bellLabel
+      ? [
+          {
+            key: "mark-read",
+            label: "Mark as read",
+            icon: <MailOpen className={icon} />,
+            onSelect: actions.markRead,
+            disabled: model.menu.markReadDisabled,
+          },
+        ]
       : []),
     ...(actions.copyLink
       ? [
@@ -478,10 +492,13 @@ export interface EnvironmentRowProps {
   subtitle?: string;
   /** The sidebar's multi-select; `id` is this row's id in it (`lib/sidebar-selection.ts`). */
   multiSelect?: { id: string; active: boolean; checked: boolean; onToggle: () => void };
-  /** Click or Enter/Space on the row. */
+  /**
+   * Click or Enter/Space on the row, or a click on its failure line. `opening`
+   * is the unread work to bring to the front once the environment is shown.
+   */
   onActivate: (
     modifiers: { shiftKey: boolean; metaKey: boolean },
-    openUnreadResult: boolean,
+    opening: EnvironmentRowOpening | null,
   ) => void;
   actions: EnvironmentRowActions;
   changes: EnvironmentRowChanges | null;
@@ -561,7 +578,7 @@ export function EnvironmentRow({
   const stateDescriptionId = useId();
   const changesDescriptionId = useId();
   const stateDescription = [
-    facts.hasUnreadWork && "New completed activity",
+    model.bellLabel,
     facts.prState && `Pull request ${facts.prState}`,
     facts.autoMerge && "Auto-merge enabled",
     subtitle,
@@ -603,13 +620,7 @@ export function EnvironmentRow({
     if (!model.selectable && modified) return;
     onActivate(
       { shiftKey: event.shiftKey, metaKey: event.metaKey || event.ctrlKey },
-      !modified &&
-        facts.live &&
-        !facts.deleting &&
-        !facts.deleteFailure &&
-        !model.attention &&
-        facts.hasUnreadWork &&
-        isUnreadFinishReason(facts.unreadReason),
+      modified ? null : model.opening,
     );
     disarmDeleteShortcut();
     if (!modified) onOpened?.();
@@ -782,8 +793,8 @@ export function EnvironmentRow({
                         shape={model.isLocal ? "circle" : "square"}
                       />
                     )}
-                  {facts.hasUnreadWork && (
-                    <UnreadBellIcon className="h-3 w-3" aria-label="New completed activity" />
+                  {model.bellLabel && (
+                    <UnreadBellIcon className="h-3 w-3" aria-label={model.bellLabel} />
                   )}
                 </span>
                 {subtitle && (
@@ -877,7 +888,9 @@ export function EnvironmentRow({
               attention={model.attention}
               source={facts.live ? attentionSource : null}
               onOpen={(tabId, interactionId) => {
-                onOpenAttention(tabId, interactionId);
+                if (!tabId && model.opening?.type === "failure")
+                  onActivate({ shiftKey: false, metaKey: false }, model.opening);
+                else onOpenAttention(tabId, interactionId);
                 onOpened?.();
               }}
               describedBy={nameId}

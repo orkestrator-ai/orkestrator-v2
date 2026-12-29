@@ -204,7 +204,8 @@ export interface Environment extends Omit<
   unreadEnvironmentFailures?: UnreadEnvironmentFailure[];
   /**
    * What recorded `unreadEnvironmentFailureAt`, when a build pipeline did. Only
-   * read, from records written before `unreadEnvironmentFailures`.
+   * read, from records written before `unreadEnvironmentFailures`; a client's
+   * copy is worked out from that list (`toClientEnvironment`).
    */
   unreadEnvironmentFailureSource?: "build-pipeline";
   /** Backend-internal observations used to derive the aggregate state. */

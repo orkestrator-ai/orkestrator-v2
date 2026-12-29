@@ -15,6 +15,7 @@ import { createEnvironment, StorageService } from "./service.js";
 import {
   attributeUnreadWork,
   MAX_UNREAD_SESSION_KEYS,
+  newestUnreadFailureSource,
   unreadEnvironmentFailures,
 } from "./unread-work.js";
 
@@ -146,11 +147,13 @@ describe("a source", () => {
 
   test("the newest remaining failure's own time is what is shown", async () => {
     const pipelineAt = (await run("build-pipeline", "failed")).unreadEnvironmentFailureAt;
-    await run("multi-review", "failed");
-    expect(await run("multi-review", "succeeded")).toMatchObject({
+    expect(newestUnreadFailureSource(await run("multi-review", "failed"))).toBe("multi-review");
+    const kept = await run("multi-review", "succeeded");
+    expect(kept).toMatchObject({
       unreadReason: "agent_failed",
       unreadEnvironmentFailureAt: pipelineAt,
     });
+    expect(newestUnreadFailureSource(kept)).toBe("build-pipeline");
   });
 
   test("a terminal that finished, or a failure without a source, settles nothing", async () => {

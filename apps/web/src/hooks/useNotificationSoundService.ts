@@ -32,7 +32,6 @@ import {
   primeNotificationSounds,
   type NotificationSoundKind,
 } from "@/lib/notification-sounds";
-import { showAttentionDesktopNotification } from "@/lib/attention-desktop-notification";
 import {
   claimAttentionNotification,
   commandNodeKeyId,
@@ -137,7 +136,7 @@ function notify(input: AttentionInput, context: AttentionContext, playback: Prom
       environmentId,
     });
     if (!(await claimAttentionNotification(attentionId, key))) return;
-    showAttentionDesktopNotification({
+    const notification = {
       environmentId,
       projectId,
       reason,
@@ -145,7 +144,12 @@ function notify(input: AttentionInput, context: AttentionContext, playback: Prom
       occurredAt,
       silent,
       ...(nodeId ? { remote: remoteAttentionTarget(nodeId, projectId, environmentId) } : {}),
-    });
+    };
+    // Loaded with the first notification, so startup does without it.
+    const { notificationReady, showAttentionDesktopNotification } =
+      await import("@/lib/attention-desktop-notification");
+    await notificationReady(notification);
+    showAttentionDesktopNotification(notification);
   });
 }
 

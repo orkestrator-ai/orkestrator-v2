@@ -48,6 +48,10 @@ describe("features loaded on demand (3003, LA-7)", () => {
       </TerminalProvider>,
     );
     expect(screen.getByRole("status", { name: "Loading files panel" })).toBeTruthy();
+    // Await that load itself: on a busy host it can outlast the wait's timeout.
+    await act(async () => {
+      await import("@/components/layout/shell-features");
+    });
     await waitFor(() =>
       expect(screen.queryByRole("status", { name: "Loading files panel" }) === null).toBe(true),
     );

@@ -1,7 +1,7 @@
 # Files panel: the cold lazy load outlasts the default wait under load
 
 - **ID:** 10535
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-22
 - **Base:** `5892f4afa287569e71d7b1e779041991ba499b2f`.
 - **Observed head:** `node-registry-warning-282563342ce3-r1` while merging that
@@ -47,3 +47,25 @@ merged the base that added this case. The number 10545 stays claimed.
   file passed once beside three other files.
 - **Recurrence check:** `open`.
 - **Next evidence:** the import's duration when the wait gives up.
+
+## Recurrence (2026-12-29)
+
+- **Branch and base:** `fault-tolerant-file-cedcc5c8be21-r1` at `9293ee71d`, base
+  `d8e28d1761f48191437df426ad3f744fe0dd1fb3`. The branch adds one dialog to the
+  `shell-features.ts` graph.
+- **Command:** the 12-file run that [10611](10611-handover-dialog-choices-read-before-loaded.md)
+  describes, on a starved Linux host with 16 CPUs.
+- **Failure:** the same wait gave up after 1,426 ms with the placeholder still
+  shown.
+
+## Resolution (2026-12-29)
+
+- **Root cause:** the hypothesis above. The wait's default 1 s also had to cover
+  the cold import of the whole `shell-features.ts` graph.
+- **Fix:** after it has checked the placeholder, the test awaits that import
+  inside `act`, as `LazyCommandHandoverDialog.test.tsx` does, and then waits for
+  the panel. Both assertions are kept.
+- **Reproduced:** no — the fixing stage may not run tests. Three recorded
+  failures, all on busy hosts and all with the placeholder still shown, fit the
+  cause.
+- **Stress:** not run.

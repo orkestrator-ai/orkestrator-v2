@@ -1210,7 +1210,8 @@ describe("The title bar's command-node switcher", () => {
     // Machine B does not control Machine A yet: the user chooses what goes with it.
     const dialog = await screen.findByTestId("command-handover-dialog");
     expect(within(dialog).getByText("Make Machine B the command node")).toBeTruthy();
-    expect(within(dialog).getByRole("checkbox", { name: "Machine A" })).toBeTruthy();
+    // The dialog opens before it knows which machines Machine B controls.
+    expect(await within(dialog).findByRole("checkbox", { name: "Machine A" })).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: /Make command node/ }));
 
     await waitFor(() =>

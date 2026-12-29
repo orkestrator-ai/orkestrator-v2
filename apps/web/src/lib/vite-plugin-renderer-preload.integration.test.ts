@@ -14,6 +14,13 @@ import {
   WIDE_STARTUP_OUTPUT_BUDGET,
 } from "../../vite-plugin-startup-chunks";
 
+/**
+ * How long one production build may take. It needs about 20 s of CPU time, and
+ * nothing can be awaited in its place; on a starved host it took over a minute
+ * (flake 10615).
+ */
+const RENDERER_BUILD_MS = 180_000;
+
 test("the built startup document preloads the renderer's static closure after its CSP", async () => {
   const web = resolve(import.meta.dir, "../..");
   const out = await mkdtemp(join(tmpdir(), "ork-renderer-preload-"));
@@ -34,7 +41,7 @@ test("the built startup document preloads the renderer's static closure after it
         env: { ...process.env, NODE_ENV: "production" },
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 60_000,
+        timeout: RENDERER_BUILD_MS,
       },
     );
     const [exit, stdout, stderr] = await Promise.all([
@@ -112,4 +119,4 @@ test("the built startup document preloads the renderer's static closure after it
   } finally {
     await rm(out, { recursive: true, force: true });
   }
-}, 70_000);
+}, 200_000);

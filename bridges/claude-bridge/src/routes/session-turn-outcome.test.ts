@@ -67,15 +67,32 @@ describe("reporting the end of a turn", () => {
         await expect(prompt).rejects.toThrow();
         expect(state.status).toBe("error");
 
-        let answered = false;
+        // Resolves once the route looks at the pending write; a route that does
+        // not wait for it never does, and the test times out.
+        const waiting = Promise.withResolvers<void>();
+        let pending = state.turnOutcomeWrite;
+        expect(pending).toBeDefined();
+        Object.defineProperty(state, "turnOutcomeWrite", {
+          configurable: true,
+          enumerable: true,
+          get: () => {
+            waiting.resolve();
+            return pending;
+          },
+          set: (write: typeof pending) => {
+            pending = write;
+          },
+        });
+        const order: string[] = [];
         const read = Promise.resolve(app.request(path)).then((response) => {
-          answered = true;
+          order.push("answered");
           return response.json();
         });
-        await Bun.sleep(50);
-        expect(answered).toBe(false);
+        await waiting.promise;
+        order.push("written");
         held.resolve();
         expect(await read).toMatchObject(expected);
+        expect(order).toEqual(["written", "answered"]);
 
         // Replaced on that answer, with no further wait.
         sessions.delete(state.id);

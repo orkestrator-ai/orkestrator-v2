@@ -330,6 +330,19 @@ function showTurnFailure(session: SessionState, failure: ClaudeTurnFailureRecord
 }
 
 /**
+ * Whether a user record is a prompt typed into a Claude terminal. The terminal
+ * records those as a bare string, like the CLI's own rows, which all start with
+ * a tag (`<command-name>`, `<local-command-stdout>`, a task report) or are a
+ * compaction summary. Such a prompt has no row in the tab; it still shows that
+ * the conversation went on.
+ */
+export function isTerminalPrompt(raw: { message: unknown }): boolean {
+  if ((raw as { isCompactSummary?: unknown }).isCompactSummary === true) return false;
+  const content = (raw.message as { content?: unknown } | null | undefined)?.content;
+  return typeof content === "string" && /^\s*[^\s<]/.test(content);
+}
+
+/**
  * Bring a failure in line with the conversation as just read from disk.
  * Another process (a Claude terminal, another bridge) can have run turns since
  * this one learned of the failure, and none of them tells it. A newer stored

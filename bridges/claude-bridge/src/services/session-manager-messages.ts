@@ -47,6 +47,7 @@ import {
   persistedWorkflowLaunch,
   reducePersistedBackgroundTaskMessage,
 } from "./session-manager-task-records.js";
+import { isTerminalPrompt } from "./session-manager-turn-interruption.js";
 
 // The task record readers moved to their own module; existing importers keep
 // reaching them here.
@@ -1828,7 +1829,14 @@ export function normalizePersistedSessionMessages(
           parsed[earlierIndex]!.notices = [notice];
         } else {
           if (toolUseId) informationalRowsByToolUse.set(toolUseId, parsed.length);
-          parsed.push({ raw, content: "", orderedParts: [], timestamp, notices: [notice] });
+          parsed.push({
+            raw,
+            content: "",
+            orderedParts: [],
+            timestamp,
+            providerDated: providerTimestamp !== undefined,
+            notices: [notice],
+          });
         }
       }
       continue;
@@ -1919,14 +1927,16 @@ export function normalizePersistedSessionMessages(
     if (entry.raw.type === "user" && isExternalEventDelivery(entry.raw.origin)) continue;
     const images = persistedUserImageParts(entry.raw);
     const parts = [...buildMessageParts(entry.orderedParts, toolTracker), ...images];
-    if (entry.raw.type === "user" && !entry.content.trim() && images.length === 0) continue;
+    const showsPrompt = Boolean(entry.content.trim()) || images.length > 0;
     if (
       entry.raw.type === "user" &&
       entry.providerDated &&
-      isRootAssistantRecord(entry.raw.parent_tool_use_id, entry.raw.isSidechain)
+      isRootAssistantRecord(entry.raw.parent_tool_use_id, entry.raw.isSidechain) &&
+      (showsPrompt || isTerminalPrompt(entry.raw))
     ) {
       lastPromptAt = Math.max(lastPromptAt ?? 0, Date.parse(entry.timestamp));
     }
+    if (entry.raw.type === "user" && !showsPrompt) continue;
     if (entry.raw.type === "assistant" && parts.length === 0 && !entry.content.trim()) {
       continue;
     }

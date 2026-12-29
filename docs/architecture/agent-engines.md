@@ -2665,11 +2665,12 @@ session, under a fresh request id and result slot
   The next turn or a tab close clears it (also a close that reaches a bridge
   which never loaded the session), and so does a later prompt found in the
   rollout (the conversation went on in a Claude terminal). Only the rollout's
-  own timestamps count for that, not a made-up one or an idle `/steer` row. A
-  prompt refused before the SDK took it changes nothing on disk. Every route
-  that reports a session's status first waits, for at most 2 s, until the end
-  of the turn is on disk (`turnOutcomeRecorded`), so a bridge replaced on that
-  answer loses nothing.
+  own timestamps count for that, not a made-up one or an idle `/steer` row, and
+  the CLI's own string records (command tags, a compaction summary) are no
+  prompts. A prompt refused before the SDK took it changes nothing on disk.
+  Every route that reports a session's status first waits, for at most 2 s,
+  until the end of the turn is on disk (`turnOutcomeRecorded`), so a bridge
+  replaced on that answer loses nothing.
 
   All four also name the request the restart cut short
   (`interruptedRequestId`): Codex from its dispatch journal record for the

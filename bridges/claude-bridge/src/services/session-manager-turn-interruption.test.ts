@@ -462,7 +462,7 @@ function rolloutPrompt(uuid: string, at?: number): SdkSessionMessage {
     type: "user",
     uuid,
     session_id: PERSISTED_SDK_ID,
-    message: { role: "user", content: `prompt ${uuid}` },
+    message: { role: "user", content: [{ type: "text", text: `prompt ${uuid}` }] },
     parent_tool_use_id: null,
     ...(at === undefined ? {} : { timestamp: new Date(at).toISOString() }),
   };
@@ -616,6 +616,31 @@ describe("restoring a session whose last turn failed", () => {
       const kept = await rehydrate([rolloutPrompt("before", failedAt - 5_000)]);
       expect(kept).toMatchObject({ status: "error", error: "CLI broke" });
       expect((await rehydrate([rolloutPrompt("later", failedAt + 5_000)])).status).toBe("idle");
+      await storedFailure("absent");
+    });
+  });
+
+  test("a prompt typed in a terminal drops it; what the CLI writes itself does not", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-terminal-", async () => {
+      const failedAt = Date.now() - 60_000;
+      await updateSessionPreferences(PERSISTED_SDK_ID, { turnFailure: failureAt(failedAt) });
+      const after = (content: string, extra = {}): SdkSessionMessage => ({
+        ...rolloutPrompt("later", failedAt + 5_000),
+        message: { role: "user", content },
+        ...extra,
+      });
+      for (const record of [
+        after("<command-name>/login</command-name>"),
+        after("<local-command-stdout>Login successful</local-command-stdout>"),
+        after("This session is being continued.", { isCompactSummary: true }),
+        after("asked by the main agent", { parent_tool_use_id: "toolu_1" }),
+      ]) {
+        expect((await rehydrate([record])).status).toBe("error");
+      }
+      await settleSessionPreferenceWritesForTesting();
+      await storedFailure("present");
+
+      expect((await rehydrate([after("go on")])).status).toBe("idle");
       await storedFailure("absent");
     });
   });

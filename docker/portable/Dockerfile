@@ -7,6 +7,7 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.l
     apt-get update && apt-get install -y --no-install-recommends \
       libatomic1 busybox-static ca-certificates git gh openssh-client bash curl jq tmux tini zsh \
       xz-utils zip unzip wget gnupg2 locales ripgrep fzf less man-db nano vim sudo dnsutils inotify-tools python3 \
+      build-essential pkg-config libssl-dev \
       iptables iproute2 slirp4netns uidmap procps libcap2-bin && \
     sed -i '/en_US.UTF-8/s/^# //g' /etc/locale.gen && locale-gen && \
     rm -rf /var/lib/apt/lists/* && \

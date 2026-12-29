@@ -624,8 +624,25 @@ blanket trust for the home volume or other projects.
 - The shell uses Starship and `en_US.UTF-8`. The image includes ripgrep,
   fzf, git-delta, less, man-db, nano, vim, dnsutils, inotify-tools and
   python3 (the standard library, without pip or venv).
+- Native code compiles without installing anything: `build-essential` (gcc, g++,
+  make and the linker), `pkg-config` and `libssl-dev` (the OpenSSL headers and
+  library). Language toolchains such as Rust are not included.
 - Installers can use xz-utils, zip, unzip, wget and gnupg2. The sudo package
   is installed without granting `bun` passwordless root access.
+
+`bun` cannot install system packages. When a project needs one that the image
+lacks, the owner of the Docker host can add it to the running worker from that
+host. Replace `PACKAGE` with the Debian package name:
+
+```sh
+docker exec --user root --env HOME=/root ork-worker sh -c \
+  'apt-get update && apt-get install -y --no-install-recommends "$@"' sh PACKAGE
+```
+
+This is a stopgap. The package lives in the container, not on the home volume,
+so it survives a restart but not a new container. An update that replaces the
+container, from `ork-worker update` or the helper, removes it, and so does a
+change of [limits](#worker-limits). Install the package again afterwards.
 
 ### GitHub access
 
@@ -916,8 +933,9 @@ From a checkout with the built image, run
 It uses a disposable container with networking disabled and the standard
 sandbox. It runs a local mise setup offline, checks interactive zsh and
 trust isolation, checks the tools and locale, and launches Chromium as
-`bun`. It also checks the profile against its baseline, probe diagnostics,
-refusal before setup, offline Tailscale and its SSH switch, pairing and replay,
+`bun`. It compiles, links and runs small C, C++ and OpenSSL programs, and names
+a build tool that is missing. It also checks the profile against its baseline,
+probe diagnostics, refusal before setup, offline Tailscale and its SSH switch, pairing and replay,
 leaf status, the standalone updater, launcher restart, the Bun record after
 an image change, the same token after reseeding the worker on the same home,
 and its rejection after a reset. A second container runs `start` past preflight with only

@@ -1212,7 +1212,12 @@ export class CodexRuntimePrompt {
     context: ThreadContext,
     requestId: string,
     assistantMessageId: string,
-    options: { forgetIfAbsent?: boolean; suppressAsyncQuestions?: boolean } = {},
+    options: {
+      forgetIfAbsent?: boolean;
+      suppressAsyncQuestions?: boolean;
+      /** Someone asked an earlier bridge process to stop this turn. */
+      stoppedBy?: "user" | "session";
+    } = {},
   ): Promise<AmbiguousDispatchResolution> {
     this.ctx.registry.setPhase(context, "recovering");
     let accumulator = context.activeTurn;
@@ -1240,6 +1245,7 @@ export class CodexRuntimePrompt {
         ),
       });
       accumulator.markRunning();
+      if (options.stoppedBy) accumulator.markCancelling(options.stoppedBy);
       context.activeTurn = accumulator;
       // `recovering` was set before the accumulator existed. Re-apply it so the
       // registry can adopt the recovered backend/rollout timestamp immediately.
@@ -1302,8 +1308,8 @@ export class CodexRuntimePrompt {
     this.ctx.registry.settleCoordinatorPrompt(context, requestId, outcome.result === "terminal");
     if (outcome.result === "terminal") {
       if (outcome.status === "interrupted") {
-        // This unresolved record survived a bridge-process restart. A user
-        // cancellation would already have made its journal entry terminal.
+        // This unresolved record survived a bridge-process restart. A stop
+        // whose turn never settled before it arrives here as `stoppedBy`.
         context.activeTurn = accumulator;
         accumulator.turnId = outcome.turnId ?? accumulator.turnId;
         this.lifecycle.completeRecoveredTurn(accumulator, "interrupted");

@@ -102,12 +102,17 @@ export class CodexRuntimeTail {
     }
     this.ctx.threadState.get(context.threadId)?.refusedCellTail?.tail.close();
     turn.markCancelling(source);
+    // Written down at once, beside the interrupt rather than before it: if this
+    // bridge dies before the turn ends, the next one must still know it was
+    // stopped, not lost.
+    const recorded = this.lifecycle.recordTurnStop(context.threadId, turn.turnId, source);
     this.ctx.registry.setPhase(context, "cancelling");
     this.lifecycle.emitStatus(context);
 
     const handle = context.engineHandle;
     const turnId = turn.turnId;
     await this.ctx.options.engine.interruptTurn(handle, turnId).catch(() => undefined);
+    await recorded;
 
     void (async () => {
       const status = await this.ctx.options.engine.waitForTurnTerminal(handle, turnId, {

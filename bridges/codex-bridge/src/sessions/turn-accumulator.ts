@@ -214,6 +214,12 @@ export class TurnAccumulator {
    */
   stoppedByShutdown = false;
   /**
+   * Codex's process or the bridge went away under this turn and nobody had
+   * asked it to stop. Its rollout may still say `interrupted`, so
+   * `finalizeTurn` records that no user did (`sessions/turn-stops.ts`).
+   */
+  lostWithProcess = false;
+  /**
    * Set by prompt dispatch on a turn the bridge may continue after a model
    * capacity refusal (`app-server-runtime-capacity-retry.ts`): what the
    * continuation re-sends, and which attempt is running (1 is the prompt).
@@ -445,14 +451,14 @@ export class TurnAccumulator {
    * Who stopped an interrupted turn, for its interruption row (the
    * provider-neutral `NativeAgentInterruption.source`). app-server's
    * `turn/completed` names no cause, so the bridge's own record decides: a
-   * stop it sent (`markCancelling`), a stop because the owning backend died
-   * (`stoppedByShutdown`, `system`), or neither (`provider`). Undefined unless
-   * the turn ended interrupted.
+   * stop it sent (`markCancelling`, also when the owning backend died after
+   * it), a stop because that backend died (`stoppedByShutdown`, `system`), or
+   * neither (`provider`). Undefined unless the turn ended interrupted.
    */
   get interruptionSource(): "user" | "session" | "system" | "provider" | undefined {
     if (this.phase !== "interrupted") return undefined;
-    if (this.stoppedByShutdown) return "system";
-    return this.cancelRequested ? (this.cancelSource ?? "user") : "provider";
+    if (this.cancelRequested) return this.cancelSource ?? "user";
+    return this.stoppedByShutdown ? "system" : "provider";
   }
 
   onItemStarted(started: EngineItem, startedAtMs?: number): void {

@@ -804,7 +804,7 @@ test.describe("failed native turns ring the right bell", () => {
               .poll(
                 async () => {
                   record.tab = rowsAfterPrompt(await tabRows(page), prompt);
-                  return wrongTabOutcome(tabCase(kind, ENVIRONMENT), record.tab, platform);
+                  return wrongTabOutcome(tabCase(kind, ENVIRONMENT), record.tab);
                 },
                 { timeout: 30_000, intervals: [500] },
               )

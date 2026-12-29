@@ -200,13 +200,6 @@ export const LOST_TURN_REASON = /before this turn finished/;
 export const STOPPED_TURN_TEXT = /(?:stopped|interrupted) by user/i;
 
 /**
- * Codex writes a turn it loses with its bridge down as stopped, so its tab shows
- * "Interrupted by user" above the right error (to-do 8403). Only that row is let
- * through, only here; remove this with the fix.
- */
-export const FALSE_STOP_PLATFORM: BellPlatform = "codex";
-
-/**
  * What the opened tab gets wrong about how the turn ended, or undefined when
  * it says the right thing. A bell that names this tab is no use when the tab
  * says nothing (ork-1203): a lost turn must show "Turn failed" with its
@@ -216,7 +209,6 @@ export const FALSE_STOP_PLATFORM: BellPlatform = "codex";
 export function wrongTabOutcome(
   kind: BellCase,
   rows: readonly TabRow[] | undefined,
-  platform?: BellPlatform,
 ): string | undefined {
   if (!rows) return "the tab does not show the prompt";
   const failures = rows.filter((row) => row.failure !== null);
@@ -226,8 +218,7 @@ export function wrongTabOutcome(
     return stopped ? undefined : "a turn the user stopped does not say so";
   }
   if (!failures.length) return "a failed turn shows no error";
-  const knownFalseStop = kind !== "refused" && platform === FALSE_STOP_PLATFORM;
-  if (stopped && !knownFalseStop) return "a failed turn says the user stopped it";
+  if (stopped) return "a failed turn says the user stopped it";
   if (kind === "refused") return undefined;
   const lost = failures.at(-1)!;
   if (lost.failure !== "turn-failed") return `a lost turn reads as ${lost.failure}`;

@@ -20,6 +20,7 @@ import {
   MAX_STEER_REQUESTS,
 } from "./app-server-runtime-base.js";
 import { inheritCommandChanges } from "./sessions/command-changes.js";
+import { inheritTurnStops } from "./sessions/turn-stops.js";
 import { inheritTypedPrompts } from "./sessions/typed-prompts.js";
 import {
   isNativeAgentExecutionPolicy,
@@ -367,6 +368,7 @@ export class CodexRuntimeSessions {
       context.materialized = true;
       // Before the first replay, so the fork's own reloads show what was typed too.
       await inheritTypedPrompts(this.ctx.options.codexHome, parent.threadId, fork.id);
+      await inheritTurnStops(this.ctx.options.codexHome, parent.threadId, fork.id);
       const hydrated = await hydrateMessagesFromPersistedSession(fork.id, {
         structuredOutputTurns: this.ctx.structuredOutputTurnsForThread(fork.id),
       });

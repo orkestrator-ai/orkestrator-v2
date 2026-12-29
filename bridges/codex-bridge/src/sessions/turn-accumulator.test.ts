@@ -736,6 +736,8 @@ describe("turn lifecycle", () => {
     expect(stopped("user")).toBe("user");
     expect(stopped("session")).toBe("session");
     expect(stopped(undefined, true)).toBe("system");
+    // The user's stop came first; the backend dying after it changes nothing.
+    expect(stopped("user", true)).toBe("user");
     // app-server ended it interrupted although nobody here asked.
     expect(stopped()).toBe("provider");
     const first = accumulator();

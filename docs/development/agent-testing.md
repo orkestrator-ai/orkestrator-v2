@@ -381,9 +381,7 @@ Every case then opens the tab and reads what it shows below the case's prompt
 `restart` must show "Turn failed" with a reason in its details, and must not say
 that the user stopped the turn. A container's `restart` (below) loses no turn, so
 its tab must show the refusal's error instead (`tabCase`). `stop` must say that
-the user stopped it and show no error. One known gap is let through: a lost Codex
-turn also shows "Interrupted by user" above its error
-([8403](../todo/agent-engines/8403-codex-lost-turn-says-user-stopped.md)).
+the user stopped it and show no error.
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \

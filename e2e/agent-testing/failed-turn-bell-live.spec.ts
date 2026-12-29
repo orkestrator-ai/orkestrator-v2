@@ -377,7 +377,6 @@ function containerBridgePid(containerId: string): number | undefined {
 async function viewUnreadCodexResult(
   page: Page,
   identity: { environmentId: string; logicalSessionKey: string },
-  environmentName: string,
   open: () => Promise<void>,
   unread: () => Promise<string | null>,
 ) {
@@ -393,8 +392,10 @@ async function viewUnreadCodexResult(
     released = true;
     resolveHeld();
   };
+  // Found by id: another environment in the profile may show the same failure.
+  const rowButton = `[data-environment-selection-id="${identity.environmentId}"]`;
+  const row = page.locator(rowButton);
   const capture = async (name: string) => {
-    const row = page.getByRole("button", { name: new RegExp(`^${environmentName}\\b`) }).first();
     const shot = path.join(
       repositoryRoot,
       "output",
@@ -404,10 +405,19 @@ async function viewUnreadCodexResult(
     mkdirSync(path.dirname(shot), { recursive: true });
     await row.screenshot({ path: shot });
   };
-  /** The sidebar's line under the failed environment, gone once the failure is read. */
+  /**
+   * The sidebar's line under the failed environment, gone once the failure is
+   * read. It is the next sibling of the element that holds the row's button.
+   */
   const failureLine = page
-    .getByTestId("environment-attention-line")
+    .locator(`:has(> ${rowButton}) + [data-testid="environment-attention-line"]`)
     .getByText(TOAST_TITLES.refused, { exact: true });
+  /** Names a clear the page sent too early before the bare unread mismatch it causes. */
+  const expectStillUnread = async () => {
+    const reason = await unread();
+    expect(clearedEarly, "the failure was cleared before its result was shown").toBe(false);
+    expect(reason).toBe("agent_failed");
+  };
   // The backend rings before the page hears of it, and only a row that shows
   // the failure opens the failed tab.
   await expect(failureLine).toBeVisible({ timeout: 30_000 });
@@ -452,7 +462,7 @@ async function viewUnreadCodexResult(
     await expect(result).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
     await expect(other).toHaveAttribute("aria-selected", "false");
     await expect.poll(() => requested, { timeout: 30_000 }).toBe(true);
-    expect(await unread()).toBe("agent_failed");
+    await expectStillUnread();
     await page.getByRole("button", { name: "Open projects and environments", exact: true }).click();
     await expect(failureLine).toBeVisible();
     await capture("mobile-unseen");
@@ -461,12 +471,13 @@ async function viewUnreadCodexResult(
       .first()
       .click();
     await expect(result).toHaveAttribute("aria-selected", "true");
-    expect(await unread()).toBe("agent_failed");
-    expect(clearedEarly, "the failure was cleared before its result was shown").toBe(false);
+    await expectStillUnread();
 
     release();
     await expect.poll(unread, { timeout: 30_000 }).toBeNull();
     await page.getByRole("button", { name: "Open projects and environments", exact: true }).click();
+    // Without the row, a line that is not there would prove nothing.
+    await expect(row).toBeVisible();
     await expect(failureLine).toHaveCount(0);
     await capture("mobile-viewed");
     await page
@@ -847,7 +858,7 @@ test.describe("failed native turns ring the right bell", () => {
                 environmentId: bell.id,
               });
               expect(layout?.activePaneId).toBe("other-bell-pane");
-              await viewUnreadCodexResult(page, identity, bell.name, () => goto(bell.name), unread);
+              await viewUnreadCodexResult(page, identity, () => goto(bell.name), unread);
               record.toast = true;
             } else {
               await goto(bell.name);

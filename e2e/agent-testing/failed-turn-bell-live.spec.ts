@@ -44,10 +44,16 @@
  * container traffic to the profile needs the `docker:disposable
  * --host-loopback` daemon, as `container-claude-terminal-signal.spec.ts` does.
  *
+ * Every case then opens the tab and reads what it shows below the case's
+ * prompt: a failed or lost turn its error, and a lost one its reason ("Turn
+ * failed", never "stopped by user"); a stopped turn that it was stopped, and
+ * no error (`wrongTabOutcome`).
+ *
  * Only processes under this profile's backend are signalled, after their
  * command line is checked. Each platform writes
  * `output/agent-testing/<run>/failed-turn-bell/<platform>.json`, and the
- * toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`.
+ * toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`,
+ * with the tab in `…-<case>-tab.png`.
  */
 import { expect, test, type Page } from "./browser-test";
 import type { Route } from "@playwright/test";
@@ -87,9 +93,12 @@ import {
   loggedBridgePid,
   parseProcessRows,
   removeEnvironments,
+  rowsAfterPrompt,
   TOAST_TITLES,
+  wrongTabOutcome,
   type BellCase,
   type BellPlatform,
+  type TabRow,
 } from "./failed-turn-bell-support";
 import { invokeRequestBody } from "./invoke-request";
 
@@ -125,6 +134,8 @@ type CaseRecord = {
   turnPhase?: string;
   turnError?: string;
   toast?: boolean;
+  /** What the opened tab shows below the case's prompt. */
+  tab?: TabRow[];
   bridge?: string;
   /** The environment's activity states sampled for 6 s while the model held the turn. */
   activityWhileHeld?: string[];
@@ -406,6 +417,18 @@ async function viewUnreadCodexResult(
   }
 }
 
+/** The open tab's transcript items, in order, with each failure card's hidden details. */
+async function tabRows(page: Page): Promise<TabRow[]> {
+  return page.locator("[data-transcript-item]").evaluateAll((items) =>
+    items
+      .filter((item) => item.getClientRects().length > 0)
+      .map((item) => ({
+        failure: item.getAttribute("data-provider-failure"),
+        text: (item.textContent ?? "").slice(0, 600),
+      })),
+  );
+}
+
 async function dismissStartupDialogs(page: Page) {
   for (const name of ["Continue without Claude", "Continue without Docker", "Hide"]) {
     const button = page.getByRole("button", { name, exact: true });
@@ -645,11 +668,12 @@ test.describe("failed native turns ring the right bell", () => {
             const control = model!;
             await control.hold(hold);
             const before = await control.stats();
+            const prompt = `Reply with only OK (${kind}).`;
             const dispatch = await invoke<{ outcome: string; error?: string }>(
               "dispatch_native_agent_intent",
               {
                 ...identity,
-                prompt: `Reply with only OK (${kind}).`,
+                prompt,
                 requestId: randomUUID(),
                 ...(platform === "pi" ? {} : { mode: "build" }),
               },
@@ -773,6 +797,17 @@ test.describe("failed native turns ring the right bell", () => {
             );
             mkdirSync(path.dirname(shot), { recursive: true });
             if (!checkSplitUnread || kind !== "refused") await page.screenshot({ path: shot });
+            // The message sends the user here, so the tab must say what happened.
+            await expect
+              .poll(
+                async () => {
+                  record.tab = rowsAfterPrompt(await tabRows(page), prompt);
+                  return wrongTabOutcome(kind, record.tab);
+                },
+                { timeout: 30_000, intervals: [500] },
+              )
+              .toBeUndefined();
+            await page.screenshot({ path: shot.replace(/\.png$/, "-tab.png") });
             record.ms = Date.now() - startedAt;
             record.result = "passed";
             writeSummary();

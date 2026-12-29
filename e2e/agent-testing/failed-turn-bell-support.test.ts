@@ -12,6 +12,8 @@ import {
   parseProcessRows,
   refusedLoginTmuxSettings,
   removeEnvironments,
+  rowsAfterPrompt,
+  wrongTabOutcome,
 } from "./failed-turn-bell-support";
 
 const ROOT = "/work/orkestrator";
@@ -213,5 +215,46 @@ describe("removing a run's environments", () => {
     );
     expect(failures).toEqual([]);
     expect(deleted).toEqual(["a"]);
+  });
+});
+
+describe("what the tab says about the turn's end", () => {
+  const text = (value: string) => ({ failure: null, text: value });
+  const lost = {
+    failure: "turn-failed",
+    text: "Turn failed The connection to Pi was lost before this turn finished",
+  };
+  const stopped = text("Query stopped by user.");
+
+  test("reads only the rows below the case's own prompt", () => {
+    const rows = [text("Reply (stop)."), stopped, text("Reply (restart)."), lost];
+    expect(rowsAfterPrompt(rows, "Reply (restart).")).toEqual([lost]);
+    expect(rowsAfterPrompt(rows, "Reply (refused).")).toBeUndefined();
+    // A failure card quoting the prompt is not the prompt.
+    expect(rowsAfterPrompt([{ ...lost, text: "Reply (stop)." }], "Reply (stop).")).toBeUndefined();
+  });
+
+  test("a lost turn needs its error and reason, and never the user's stop", () => {
+    for (const kind of ["bridge-kill", "restart"] as const) {
+      expect(wrongTabOutcome(kind, [lost])).toBeUndefined();
+      expect(wrongTabOutcome(kind, [])).toBe("a failed turn shows no error");
+      expect(wrongTabOutcome(kind, [stopped])).toBe("a failed turn shows no error");
+      expect(wrongTabOutcome(kind, [stopped, lost])).toBe("a failed turn says the user stopped it");
+      expect(wrongTabOutcome(kind, [{ ...lost, text: "Turn failed" }])).toBe(
+        "a lost turn gives no reason",
+      );
+      expect(wrongTabOutcome(kind, [{ ...lost, failure: "provider-unavailable" }])).toBe(
+        "a lost turn reads as provider-unavailable",
+      );
+      expect(wrongTabOutcome(kind, undefined)).toBe("the tab does not show the prompt");
+    }
+    expect(wrongTabOutcome("refused", [{ failure: "authentication", text: "" }])).toBeUndefined();
+  });
+
+  test("a stopped turn says so and shows no error", () => {
+    expect(wrongTabOutcome("stop", [stopped])).toBeUndefined();
+    expect(wrongTabOutcome("stop", [text("Interrupted by user")])).toBeUndefined();
+    expect(wrongTabOutcome("stop", [])).toBe("a turn the user stopped does not say so");
+    expect(wrongTabOutcome("stop", [stopped, lost])).toBe("a turn the user stopped shows an error");
   });
 });

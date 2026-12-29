@@ -363,7 +363,12 @@ export async function dispatchPrompt(
   let cancelling: Promise<void> | undefined;
   const cancelTurn = (reason: CancellationReason = "user"): Promise<void> => {
     if (cancelling) return cancelling;
-    if (reason === "user") state.turnCancelRequested = true;
+    if (reason === "user") {
+      state.turnCancelRequested = true;
+      // On disk before the abort settles, or a process that dies in between
+      // would have the next one call this stop a lost turn.
+      schedulePersist();
+    }
     state.turnAbortSource ??= reason === "user" ? "user" : "system";
     const operation = (async () => {
       if (commandRun) {
@@ -391,6 +396,7 @@ export async function dispatchPrompt(
         cancelling = undefined;
         if (reason === "user" && state.cancelTurn === cancelTurn) {
           state.turnCancelRequested = undefined;
+          schedulePersist();
         }
       }
     });

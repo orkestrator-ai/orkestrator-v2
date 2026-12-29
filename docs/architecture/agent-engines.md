@@ -2622,7 +2622,7 @@ session, under a fresh request id and result slot
   before the restart still counts. Otherwise the turn gets one
   `workflowRestartContinuationPrompt` (`restartContinuationSent`), which asks
   the model to continue rather than resubmit, and a second interruption fails
-  it. Two bridges report one:
+  it. These report one:
   - **Codex**, on `/session/:id/status` beside `phase: "failed"`, when an
     app-server restart stopped the turn.
   - **Claude**, on `GET /session/:id`, in two cases
@@ -2638,11 +2638,26 @@ session, under a fresh request id and result slot
     that error (`errorClass: "process_killed_by_signal"`, pinned in
     `sdk-compatibility.test.ts`). A non-zero exit is not a restart, because it
     is as likely a launch or sign-in fault.
+  - **Pi**, on `/session/:id/status`, when its bridge process died under the
+    turn. The bridge writes the turn into its state file while it runs
+    (`lostTurn` in `persistence.ts`), and the next process reports it failed.
+    A turn someone had asked to stop is not written, so a restart is never
+    blamed for a stop; a cancel therefore persists before its abort settles.
+  - **OpenCode**, from the provider, when the server died under the run
+    (`opencode2/restart-cut.ts`).
 
-  Both bridges also name the request the restart cut short
+  A tab shows the same failure as any other: the shared "Turn failed" card,
+  with the reason in its details. For Pi and OpenCode that reason is
+  `agentConnectionLostMessage` (`@orkestrator/protocol/provider-failures`),
+  fixed text with no prompt, path or raw error. OpenCode's session record keeps
+  the outcome of the run *before* a cut one, so its state read must take the
+  cut first, or the tab says "Query stopped by user." about the wrong turn.
+
+  All four also name the request the restart cut short
   (`interruptedRequestId`): Codex from its dispatch journal record for the
   interrupted turn, Claude from the request id the `turnInFlight` mark (or the
-  killed turn) carries. Status is per session, so until the continuation's
+  killed turn) carries, Pi from its own prompt journal, OpenCode from the cut
+  run's newest input. Status is per session, so until the continuation's
   turn starts the notice still describes the earlier request; given the
   watched request id, `readProviderStatus` reads a notice that names another
   request, while the provider's dispatch journal reports the watched one

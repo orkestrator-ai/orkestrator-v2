@@ -297,7 +297,8 @@ That exact message can start a turn while the previous error is still visible,
 as a direct message or a missed user steer can. An edit, removal, delivery or
 new failure clears the retry. Older backends ignore the optional marker and
 may park the message again. A turn a provider restart cut short (`status: "error"` with
-`interruption: "restart"`, which the Claude and Codex bridges report) is not
+`interruption: "restart"`, which the Claude, Codex and Pi bridges and the OpenCode
+provider report) is not
 a model failure: the drain sends the head at once, as after an idle turn, so
 a prompt queued before the restart still goes out before one typed after it.
 Added 2026-11-13 (7120 (retired), task 1); the live check

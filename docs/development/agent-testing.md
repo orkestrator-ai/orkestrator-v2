@@ -376,6 +376,12 @@ the page sits on a second environment, and the cases
   turn as active; a backend that dies inside its first sweep interval after
   a dispatch keeps `agent_finished`, by design (`hasUnsettledTurn`).
 
+Every case then opens the tab and reads what it shows below the case's prompt
+(`wrongTabOutcome`). A failed turn must show an error; `bridge-kill` and
+`restart` must show "Turn failed" with a reason in its details, and must not say
+that the user stopped the turn. `stop` must say that the user stopped it and
+show no error.
+
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY ORKESTRATOR_HOST_REACHABILITY_CHECK=off \
   mise run dev:test --profile ork-bell --fixture --no-agent-credentials --no-host-seed \
@@ -389,7 +395,8 @@ mise run dev:reset --profile ork-bell
 ```
 
 Each platform writes `output/agent-testing/<run>/failed-turn-bell/<platform>.json`
-and the toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`.
+and the toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`,
+with the tab in `…-<case>-tab.png`.
 On beelink on 2026-11-14 (to-do 5160 (retired) task 4) all sixteen cases passed:
 the refused turn rang within 4 to 16 s on every platform, the bridge kill
 within 13 to 14 s for Claude, Codex and Pi and 80 s for OpenCode (its

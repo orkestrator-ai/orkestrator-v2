@@ -16,14 +16,17 @@ import {
   isNativeAgentExecutionPolicy,
   isNativeAgentInterruptionSource,
 } from "@orkestrator/protocol/native-agent";
+import { agentConnectionLostMessage } from "@orkestrator/protocol/provider-failures";
 import { MAX_STATE_FILE_BYTES, stateFilePath } from "./config.js";
 import { captureHistoryEntries, MAX_HISTORY_TARGETS } from "./history-target.js";
 import { emptyComposer } from "./models.js";
 import { readTodos } from "./tool-rendering.js";
 import {
+  cancelRequestedFor,
   clientSessionKeys,
   isObject,
   isPendingRemoval,
+  type LostTurn,
   nonBlank,
   setSteerJournal,
   sessions,
@@ -257,7 +260,54 @@ async function persistNow(write: PersistWriteForTests = { barrier: false }): Pro
   await rename(temporary, stateFile);
 }
 
+/** The error of a turn that was running when the bridge process died. Fixed text. */
+export const PI_TURN_LOST_MESSAGE = agentConnectionLostMessage("Pi");
+
+/**
+ * The turn a death of this process would lose, or the one an earlier death
+ * already did while its error still stands (a second restart must not hide it).
+ *
+ * A prompt still being handed to Pi counts: its journal entry is durable
+ * before Pi can take it. A turn someone asked to stop does not, because a
+ * restart must not be blamed for a stop. Nor does other work that claims the
+ * session (a branch switch, a compaction, a local reply): it has no entry.
+ */
+function lostTurn(state: SessionState): LostTurn | undefined {
+  const running = state.status === "running";
+  // Newest first. A queued follow-up can stay `accepted` after its turn, so
+  // outside a running turn only an entry still being handed over counts.
+  const unfinished = Array.from(state.promptJournal.values())
+    .reverse()
+    .find(
+      (entry) =>
+        !entry.local && (entry.state === "prepared" || (running && entry.state === "accepted")),
+    );
+  if (running || (state.dispatching && unfinished)) {
+    // Until this turn runs, `turnCancelRequested` still describes the last one.
+    if (running && state.turnCancelRequested) return undefined;
+    if (cancelRequestedFor(state, state.promptClaim)) return undefined;
+    return {
+      ...(unfinished ? { requestId: unfinished.requestId } : {}),
+      startedAt:
+        (running ? state.turnStartedAt : undefined) ?? unfinished?.acceptedAt ?? Date.now(),
+    };
+  }
+  const failed = state.failedTurn;
+  return state.status === "error" && failed?.lost && failed.error === state.error
+    ? failed.lost
+    : undefined;
+}
+
+function restoreLostTurn(value: unknown): LostTurn | undefined {
+  if (!isObject(value)) return undefined;
+  const { startedAt, requestId } = value;
+  // `Date` holds no later time, and an unusable one must not lose the session.
+  if (typeof startedAt !== "number" || !(startedAt >= 0 && startedAt <= 8.64e15)) return undefined;
+  return { startedAt, ...(nonBlank(requestId) ? { requestId } : {}) };
+}
+
 function toPersisted(state: SessionState): PersistedSession {
+  const lost = lostTurn(state);
   if (state.session) captureHistoryEntries(state, state.session.sessionManager);
   return {
     ...(state.historyEntries?.size ? { historyEntries: Array.from(state.historyEntries) } : {}),
@@ -275,9 +325,13 @@ function toPersisted(state: SessionState): PersistedSession {
       : {}),
     // A session that was mid-turn when the process died is not running now.
     // Recording it as `running` would have the next start report a turn that
-    // nothing is executing.
-    status: state.status === "running" ? "idle" : state.status,
-    ...(state.error ? { error: state.error } : {}),
+    // nothing is executing; recording it as `idle` would hide that it was lost.
+    status: lost ? "error" : state.status === "running" ? "idle" : state.status,
+    ...(lost
+      ? { error: PI_TURN_LOST_MESSAGE, lostTurn: lost }
+      : state.error
+        ? { error: state.error }
+        : {}),
     ...(state.title ? { title: state.title } : {}),
     messages: state.messages,
     droppedMessages: state.droppedMessages,
@@ -395,6 +449,15 @@ function restoreSession(entry: unknown): SessionState | undefined {
   }
   state.status = entry.status === "error" ? "error" : "idle";
   if (nonBlank(entry.error)) state.error = entry.error;
+  const lost = restoreLostTurn(entry.lostTurn);
+  if (lost && state.status === "error" && state.error) {
+    state.failedTurn = {
+      id: lost.requestId ?? `${state.id}:${lost.startedAt}`,
+      occurredAt: new Date(lost.startedAt).toISOString(),
+      error: state.error,
+      lost,
+    };
+  }
   if (nonBlank(entry.title)) state.title = entry.title;
   state.messages = Array.isArray(entry.messages)
     ? (entry.messages as SessionState["messages"])

@@ -361,6 +361,16 @@ export function providerFailurePresentation(
 }
 
 /**
+ * The error of a turn that was lost with the process running it (a killed
+ * bridge or server, or a restart), for a provider with no words of its own for
+ * it. Fixed text: it never carries the prompt, a path or the process's error.
+ * It must keep classifying as `turn-failed`, not as an unreachable service.
+ */
+export function agentConnectionLostMessage(agentLabel: string): string {
+  return `The connection to ${agentLabel} was lost before this turn finished, so its work stopped partway. Send a message to continue.`;
+}
+
+/**
  * The prompt a Retry action sends. The failed turn is already in the
  * conversation, so a retry asks the agent to carry on rather than repeating
  * the user's words, the same shape the usage-limit resend uses.

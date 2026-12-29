@@ -270,6 +270,9 @@ CONTAINER
 # The supervisor itself: everything after preflight. Only the parts that need
 # a nested engine (preflight, rootlesskit, docker) are replaced by shims; the
 # seed, Tailscale daemon and standalone launcher are the shipped ones.
+# The host half must also parse in macOS's Bash 3.2. That is why the case patterns
+# in this $(...) open with a parenthesis, and why the heredocs piped to docker run
+# below belong to the whole { } group, not to the cat in it.
 supervisor=$(cat <<'CONTAINER'
 umask 077
 shims=$(mktemp -d)
@@ -279,11 +282,11 @@ printf '#!/bin/sh\nwhile [ ! -e /tmp/stop-engine ]; do sleep .2; done\nexit 1\n'
 cat > "$shims/docker" <<'SHIM'
 #!/bin/bash
 case $1 in
-  info) if [[ $* == *CgroupDriver* ]]; then echo systemd; else echo '["name=rootless"]'; fi ;;
-  import) cat > /dev/null; echo import >> /tmp/engine.log ;;
-  run) echo run >> /tmp/engine.log ;;
-  image) echo cleanup >> /tmp/engine.log ;;
-  *) exit 1 ;;
+  (info) if [[ $* == *CgroupDriver* ]]; then echo systemd; else echo '["name=rootless"]'; fi ;;
+  (import) cat > /dev/null; echo import >> /tmp/engine.log ;;
+  (run) echo run >> /tmp/engine.log ;;
+  (image) echo cleanup >> /tmp/engine.log ;;
+  (*) exit 1 ;;
 esac
 SHIM
 chmod 755 "$shims"/*
@@ -328,7 +331,7 @@ CONTAINER
 # one whose Bun cache belongs to root, as images up to 2.43.5-beta left it.
 # --rm also removes the fresh home, which is an anonymous volume.
 supervisor_checks() {
-{ printf '%s\n' "$supervisor"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+{ printf '%s\n' "$supervisor"; cat; } <<'CONTAINER' | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
   --mount "type=volume,${2:+src=$2,}dst=/home/bun" -i "$image" bash -seu -s "$1"
 kind=$1
 tree() { (cd "$1" && find . \( -path ./worker -o -path ./.ork-worker \) -prune -o -printf '%P %l %i %U:%G %m %s %T@\n' | sort | sha256sum); }
@@ -439,7 +442,7 @@ CONTAINER
 # Two containers after each other on one home, as an update leaves them. The
 # sign-in is made up and offline: tailscaled loads it but cannot connect.
 identity_checks() {
-{ printf '%s\n' "$supervisor"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+{ printf '%s\n' "$supervisor"; cat; } <<'CONTAINER' | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
   --mount "type=volume,src=$1,dst=/home/bun" -i "$image" bash -seu -s "$2"
 state=$HOME/.ork-worker
 saved=$state/tailscale/tailscaled.state
@@ -567,7 +570,7 @@ CONTAINER
 }
 # The backend half of a full update, with real releases and the real launcher.
 update_checks() {
-{ printf '%s\n' "$supervisor" "$older_release"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+{ printf '%s\n' "$supervisor" "$older_release"; cat; } <<'CONTAINER' | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
   --mount type=volume,dst=/home/bun -i "$image" bash -seu
 command=/usr/local/share/ork-worker-command
 test "$(sed -n 2p "$command")" = '# Orkestrator portable worker launcher'

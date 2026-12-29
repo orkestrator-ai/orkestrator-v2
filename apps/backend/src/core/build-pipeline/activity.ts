@@ -32,6 +32,7 @@ import {
   isCancelledBuildPipeline,
   isWorkingBuildPipeline,
 } from "@orkestrator/protocol/build-pipeline";
+import type { FailureReason } from "@orkestrator/protocol/failure-reasons";
 import type { ResourceChange } from "@orkestrator/protocol/resource-events";
 import type {
   AgentActivityCompletionOutcome,
@@ -40,6 +41,7 @@ import type {
 } from "../models.js";
 import type { CompletedWork, ResourceChangeListener } from "../storage/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { buildFailureReason } from "../workflow-failure-reason.js";
 
 const log = createLogger("build-pipeline");
 
@@ -69,6 +71,7 @@ export interface BuildPipelineActivityStorage {
     options?: {
       completionOutcome?: AgentActivityCompletionOutcome;
       completedWork?: readonly string[];
+      failureReason?: FailureReason;
     },
   ): Promise<Environment>;
   recordEnvironmentSessionCompletion(
@@ -77,7 +80,7 @@ export interface BuildPipelineActivityStorage {
     reason: "agent_finished" | "agent_failed",
     completionKey: string,
     sessionKey?: undefined,
-    options?: { completed?: CompletedWork },
+    options?: { completed?: CompletedWork; failureReason?: FailureReason },
   ): Promise<Environment>;
 }
 
@@ -134,6 +137,8 @@ interface ObservedPipeline {
   /** Would be working but for a stall warning: not an end, so it rings nothing. */
   stalled: boolean;
   end?: BuildPipelineEnd;
+  /** Why a failed pipeline failed, where its record says. */
+  failureReason?: FailureReason;
   endedAt: string;
   revision: number;
 }
@@ -142,6 +147,8 @@ interface ObservedPipeline {
 interface ObservedEnding {
   environmentId: string;
   end: BuildPipelineEnd;
+  failureReason?: FailureReason;
+  endedAt: string;
   /**
    * No `working -> idle` edge will announce it: the pipeline was stalled, so
    * the source had already gone idle without ringing, or it was working but
@@ -164,6 +171,7 @@ function observePipeline(record: PersistedBuildPipeline): ObservedPipeline | nul
       snapshot?.stallWarning !== undefined &&
       isWorkingBuildPipeline({ phase: snapshot.phase }),
     end: snapshot ? buildPipelineEnd(snapshot) : undefined,
+    failureReason: snapshot ? buildFailureReason(snapshot) : undefined,
     endedAt: record.activityEndedAt ?? record.updatedAt,
     revision: record.revision,
   };
@@ -418,6 +426,8 @@ export class BuildPipelineActivity {
     this.endings.set(pipelineId, {
       environmentId: observed.environmentId,
       end: observed.end,
+      failureReason: observed.failureReason,
+      endedAt: observed.endedAt,
       fromIdleSource,
       key: `build-pipeline:${pipelineId}:${observed.revision}`,
     });
@@ -453,7 +463,9 @@ export class BuildPipelineActivity {
                   settled: !stillFailed,
                 },
               }
-            : {},
+            : ending.end === "failed"
+              ? { failureReason: ending.failureReason }
+              : {},
         );
       }
       this.endings.delete(pipelineId);
@@ -509,15 +521,23 @@ export class BuildPipelineActivity {
     }
     let completionOutcome: AgentActivityCompletionOutcome | undefined;
     let completedWork: string[] | undefined;
+    let failureReason: FailureReason | undefined;
     if (source && current === "working" && desired === "idle") {
       // The ends this process watched, plus stored phase transitions since the
       // source went working: recovery after a restart or another backend.
       // Metadata saves retain that transition time.
       const since = Date.parse(source.observedAt ?? source.updatedAt);
       const ends = [
-        ...this.endingsFor(environmentId).map(([id, ending]) => ({ id, end: ending.end })),
-        ...pipelines.flatMap(({ id, end, endedAt }) =>
-          end !== undefined && Date.parse(endedAt) >= since ? [{ id, end }] : [],
+        ...this.endingsFor(environmentId).map(([id, ending]) => ({
+          id,
+          end: ending.end,
+          failureReason: ending.failureReason,
+          endedAt: ending.endedAt,
+        })),
+        ...pipelines.flatMap(({ id, end, failureReason, endedAt }) =>
+          end !== undefined && Date.parse(endedAt) >= since
+            ? [{ id, end, failureReason, endedAt }]
+            : [],
         ),
       ];
       completionOutcome = buildPipelineCompletionOutcome(ends.map(({ end }) => end));
@@ -527,6 +547,11 @@ export class BuildPipelineActivity {
       ) {
         completionOutcome = "succeeded";
       }
+      // One mark stands for them all: the newest failure's reason.
+      failureReason = ends
+        .filter(({ end }) => end === "failed")
+        .sort((a, b) => Date.parse(a.endedAt) - Date.parse(b.endedAt))
+        .at(-1)?.failureReason;
       // Now or never: no later edge names a pipeline that already ended.
       completedWork = ends.filter(({ end }) => end === "complete").map(({ id }) => id);
     }
@@ -537,7 +562,11 @@ export class BuildPipelineActivity {
       "build-pipeline",
       undefined,
       false,
-      { completionOutcome, ...(completedWork ? { completedWork } : {}) },
+      {
+        completionOutcome,
+        ...(completedWork ? { completedWork } : {}),
+        ...(failureReason ? { failureReason } : {}),
+      },
     );
     this.noteStoredState(environmentId, desired);
     if (desired === "idle") this.clearEndings(environmentId);

@@ -24,6 +24,7 @@ import { SetupApprovalsRepository } from "./setup-approvals.js";
 import { EnvironmentIsolationRepository } from "./environment-isolation.js";
 import { WatchedPullRequestsRepository } from "./watched-pull-requests.js";
 import { MachineLoadHistoryRepository } from "./machine-load-history.js";
+import { PlannedStopsRepository } from "./planned-stops.js";
 import { WorkHistoryRepository } from "./work-history.js";
 import { KeptTestResultsRepository } from "./kept-test-results.js";
 import { HomeStatusRoundsRepository } from "./home-status-rounds.js";
@@ -109,6 +110,7 @@ export class StorageRepositories {
   readonly environmentIsolation: EnvironmentIsolationRepository;
   readonly watchedPullRequests: WatchedPullRequestsRepository;
   readonly machineLoadHistory: MachineLoadHistoryRepository;
+  readonly plannedStops: PlannedStopsRepository;
   readonly homeStatusRounds: HomeStatusRoundsRepository;
   readonly workHistory: WorkHistoryRepository;
   readonly keptTestResults: KeptTestResultsRepository;
@@ -168,6 +170,7 @@ export class StorageRepositories {
     this.environmentIsolation = new EnvironmentIsolationRepository(context, this);
     this.watchedPullRequests = new WatchedPullRequestsRepository(context);
     this.machineLoadHistory = new MachineLoadHistoryRepository(context);
+    this.plannedStops = new PlannedStopsRepository(context);
     this.homeStatusRounds = new HomeStatusRoundsRepository(context);
     this.workHistory = new WorkHistoryRepository(context, this);
     this.keptTestResults = new KeptTestResultsRepository(context, this);

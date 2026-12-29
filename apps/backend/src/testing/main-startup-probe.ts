@@ -111,9 +111,11 @@ stub("../ssh-agent-socket.ts", {
 mock.module("@orkestrator/toolchain/manager", () => ({
   leaseActivatedToolchainSet: async () => {},
 }));
+let parentDied: () => void = () => {};
 mock.module("@orkestrator/protocol/parent-watchdog", () => ({
-  startReparentWatchdog: () => {
+  startReparentWatchdog: ({ onReparented }: { onReparented: () => void }) => {
     event("watchdog:armed");
+    parentDied = onReparented;
   },
 }));
 mock.module("@orkestrator/protocol/node/host-cpu-times", () => ({
@@ -134,6 +136,9 @@ stub("../core/index.ts", {
     async init() {
       event("backend:init");
       if (scenario === "init-fails") throw new Error("fixture init failure");
+    }
+    recordPlannedStop() {
+      event("planned-stop:recorded");
     }
     async shutdown() {
       event("backend:shutdown");
@@ -195,7 +200,12 @@ stub("../instance-descriptor-publication.ts", {
   }),
 });
 stub("../host-standalone-updater.ts", {
-  createStandaloneUpdater: () => ({ start: () => event("updater:start") }),
+  createStandaloneUpdater: ({ shutdown }: { shutdown: () => void }) => ({
+    start: () => {
+      event("updater:start");
+      if (scenario === "updater-restarts") shutdown();
+    },
+  }),
 });
 
 // Observe the real machine-readable announcement without putting even fixture
@@ -210,7 +220,9 @@ process.stdout.write = ((chunk: string | Uint8Array) => {
 }) as typeof process.stdout.write;
 try {
   await import("../main.js");
-  process.emit("SIGTERM");
+  if (scenario === "parent-dies") parentDied();
+  // A failed startup has already exited.
+  if (!events.some((name) => name.startsWith("exit:"))) process.emit("SIGTERM");
   await exited.promise;
   write(JSON.stringify({ events }) + "\n");
 } finally {

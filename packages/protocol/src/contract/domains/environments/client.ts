@@ -86,6 +86,7 @@ import {
   teardownTabCommand,
   reconcileTabTeardownsCommand,
   reconcileOrphanedTabResourcesCommand,
+  takeInterruptionNoticeCommand,
 } from "./commands.js";
 import { environmentsDomain } from "./domain.js";
 
@@ -158,6 +159,7 @@ export interface EnvironmentsApi {
   teardownTab: Call<typeof teardownTabCommand>;
   reconcileTabTeardowns: Call<typeof reconcileTabTeardownsCommand>;
   reconcileOrphanedTabResources: Call<typeof reconcileOrphanedTabResourcesCommand>;
+  takeInterruptionNotice: Call<typeof takeInterruptionNoticeCommand>;
 }
 
 /** The API over any command call: both adapters. */
@@ -230,6 +232,7 @@ export function environmentsApi(call: CommandCall): EnvironmentsApi {
     teardownTab: (args) => call(teardownTabCommand, args),
     reconcileTabTeardowns: (args) => call(reconcileTabTeardownsCommand, args),
     reconcileOrphanedTabResources: (args) => call(reconcileOrphanedTabResourcesCommand, args),
+    takeInterruptionNotice: (args) => call(takeInterruptionNoticeCommand, args),
   };
 }
 

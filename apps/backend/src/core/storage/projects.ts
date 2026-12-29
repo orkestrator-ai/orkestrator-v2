@@ -27,6 +27,7 @@ import {
   isEnvironmentAttentionReason,
   isInputNeededAttentionReason,
 } from "@orkestrator/protocol/environment-attention";
+import { isInterruption, type FailureReason } from "@orkestrator/protocol/failure-reasons";
 import { MAX_USER_REQUESTS, isEnvironmentDeletionStep } from "@orkestrator/protocol/node-summaries";
 import type { AgentActivityCompletionOutcome, EnvironmentUnreadReason } from "../models.js";
 import {
@@ -448,6 +449,8 @@ function prResolveIdentity(environment: Environment): PrResolveIdentity {
 
 export class ProjectsRepository {
   private readonly environmentsSnapshot: FrozenStoreSnapshot<Environment[]>;
+  /** This process has announced the turns its predecessor's planned stop cut off. */
+  private interruptionAnnounced = false;
 
   constructor(
     private readonly context: StorageContext,
@@ -2159,6 +2162,8 @@ export class ProjectsRepository {
       completionOutcome?: AgentActivityCompletionOutcome;
       /** The source's work that ended well: the failures of the tabs it ran are replaced. */
       completedWork?: readonly string[];
+      /** For the outcome `failed`: why, when the source knows. */
+      failureReason?: FailureReason;
       hasWaitingNativeTab?: boolean;
     } = {},
   ): Promise<Environment> {
@@ -2310,7 +2315,12 @@ export class ProjectsRepository {
         settled: successfulEnd && options.completionOutcome === "succeeded",
       };
       if (failedEnd) {
-        attributeUnreadWork(environment, { reason: "agent_failed", source, completed });
+        attributeUnreadWork(environment, {
+          reason: "agent_failed",
+          source,
+          failureReason: options.failureReason,
+          completed,
+        });
       } else if (completionTransition) {
         attributeUnreadWork(environment, {
           reason: nextAggregate === "waiting" ? "agent_waiting" : "agent_finished",
@@ -2328,7 +2338,11 @@ export class ProjectsRepository {
       if (agentActivityStructureFingerprint(environment) !== structureBefore) {
         this.context.changes.announce("environment", environmentId, environment.projectId);
       }
-      if (failedEnd) this.notifyAttention(environment, { reason: "agent_failed" });
+      if (failedEnd)
+        this.notifyAttention(environment, {
+          reason: "agent_failed",
+          failureReason: options.failureReason,
+        });
       else if (
         environment.hasUnreadWork === true &&
         raisesAttention(unreadBefore, reasonBefore, environment.unreadReason)
@@ -2527,7 +2541,8 @@ export class ProjectsRepository {
    *
    * A finish replaces that session's own failure, unless `options.stopped` says
    * someone stopped the turn. Without a session key it replaces only what
-   * `options.completed` names.
+   * `options.completed` names. `options.failureReason` says why a failure
+   * happened, when the caller knows.
    */
   async recordEnvironmentSessionCompletion(
     environmentId: string,
@@ -2538,7 +2553,11 @@ export class ProjectsRepository {
     > = "agent_finished",
     completionKey?: string,
     sessionKey?: string,
-    options: { stopped?: boolean; completed?: CompletedWork } = {},
+    options: {
+      stopped?: boolean;
+      completed?: CompletedWork;
+      failureReason?: FailureReason;
+    } = {},
   ): Promise<Environment> {
     if (!isAgentActivityTimestamp(occurredAt)) {
       throw new Error("occurredAt must be a valid ISO timestamp");
@@ -2581,7 +2600,12 @@ export class ProjectsRepository {
       this.saveEnvironment(environment);
       this.context.changes.announce("environment", environmentId, environment.projectId);
       // Every failure is its own event, even under a badge that is already lit.
-      if (reason === "agent_failed") this.notifyAttention(environment, { reason, sessionKey });
+      if (reason === "agent_failed")
+        this.notifyAttention(environment, {
+          reason,
+          sessionKey,
+          failureReason: options.failureReason,
+        });
       else if (raisesAttention(unreadBefore, reasonBefore, environment.unreadReason)) {
         this.notifyAttention(environment, { sessionKey });
       }
@@ -2660,12 +2684,25 @@ export class ProjectsRepository {
    * failure, or for a newly recorded credential request. A client marking the
    * environment unread emits nothing. `reason` names an event the badge itself
    * may not show, such as a failure under an unread question.
+   *
+   * Turns cut off by one planned stop are found together, right after the next
+   * start, so the first of this process speaks for all of them. No client is
+   * connected by then: `InterruptionNotice` keeps the event for one that is.
    */
   private notifyAttention(
     environment: Environment,
-    options: { credentialRequest?: true; reason?: "agent_failed"; sessionKey?: string } = {},
+    options: {
+      credentialRequest?: true;
+      reason?: "agent_failed";
+      sessionKey?: string;
+      failureReason?: FailureReason;
+    } = {},
   ): void {
-    const { credentialRequest, sessionKey } = options;
+    const { credentialRequest, sessionKey, failureReason } = options;
+    if (isInterruption(failureReason)) {
+      if (this.interruptionAnnounced) return;
+      this.interruptionAnnounced = true;
+    }
     const reason =
       options.reason ?? (credentialRequest ? "agent_question" : environment.unreadReason);
     if (!isEnvironmentAttentionReason(reason)) return;
@@ -2679,6 +2716,7 @@ export class ProjectsRepository {
       occurredAt: environment.lastActivityAt ?? shared.nowIso(),
       ...(credentialRequest ? { credentialRequest } : {}),
       ...(tabId && tabId.length <= MAX_UNREAD_SESSION_KEY_LENGTH ? { tabId } : {}),
+      ...(failureReason ? { failureReason } : {}),
     });
   }
 

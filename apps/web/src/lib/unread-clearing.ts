@@ -144,6 +144,7 @@ export function applyUnreadRecord(scope: NodeScope, record: Environment | null):
     unreadEnvironmentReason: record.unreadEnvironmentReason,
     unreadEnvironmentFailureAt: record.unreadEnvironmentFailureAt,
     unreadEnvironmentFailureSource: record.unreadEnvironmentFailureSource,
+    unreadEnvironmentFailureReason: record.unreadEnvironmentFailureReason,
     unreadEnvironmentFinishedAt: record.unreadEnvironmentFinishedAt,
     unreadSessionOverflow: record.unreadSessionOverflow,
     unreadRevision: record.unreadRevision,

@@ -83,6 +83,7 @@ const ENVIRONMENTS_COMMAND_NAMES = [
   "stop_environment",
   "sync_all_environments_with_docker",
   "sync_environment_status",
+  "take_interruption_notice",
   "teardown_tab",
   "update_environment_agent_settings",
   "update_environment_allowed_domains",
@@ -141,6 +142,7 @@ describe("environments commands", () => {
           "list_environment_work",
           "list_unfinished_deletions",
           "run_environment_lifecycle",
+          "take_interruption_notice",
         ].includes(command.name)
           ? 2
           : 1,

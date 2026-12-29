@@ -8,6 +8,7 @@ import type {
   AgentActivityState,
   FrontendAgentActivityObserverSnapshot,
 } from "@orkestrator/protocol/agent-activity";
+import type { FailureReason } from "@orkestrator/protocol/failure-reasons";
 import type { TabTeardownKind } from "@orkestrator/protocol/tab-teardown";
 import type { EnvironmentContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
 import type {
@@ -116,6 +117,8 @@ export interface UnreadEnvironmentFailure {
   source?: AgentActivitySource;
   /** When it was recorded. Never moved while the failure is kept. */
   at: string;
+  /** Why, when it was known then. Absent is unknown, and the words stay general. */
+  reason?: FailureReason;
 }
 
 /** The port fields the stored record keeps narrower than the client form. */

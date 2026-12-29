@@ -8,7 +8,7 @@ test("each waiting or unread row says what it needs, and only those rows", async
   const rows = lines(page);
   // Working and idle-seen rows have no line, nor does a plain unread finish:
   // its bell beside the name says so on its own.
-  await expect(rows).toHaveCount(8);
+  await expect(rows).toHaveCount(12);
   await expect(rows.nth(0)).toHaveText(
     /^Needs approval: Claude wants to run bun install · \d+ min$/,
   );
@@ -19,9 +19,13 @@ test("each waiting or unread row says what it needs, and only those rows", async
   await expect(rows.nth(2)).toHaveText(/^Needs input · \d+ min$/);
   await expect(rows.nth(3)).toHaveText("Agent failed");
   await expect(rows.nth(4)).toHaveText("Build failed");
-  await expect(rows.nth(5)).toHaveText(/^Agent failed: usage limit reached, resets/);
+  await expect(rows.nth(5)).toHaveText("Agent failed: lost connection to the agent");
   await expect(rows.nth(6)).toHaveText("Agent failed · last known");
   await expect(rows.nth(7)).toHaveText("Setup needs your approval");
+  await expect(rows.nth(8)).toHaveText("Agent failed: usage limit reached");
+  await expect(rows.nth(9)).toHaveText("Build failed in the Review step");
+  await expect(rows.nth(10)).toHaveText("Interrupted by an app update");
+  await expect(rows.nth(11)).toHaveText("Interrupted by a restart");
   await expect(page.getByText("unread", { exact: false })).toHaveCount(0);
   await expect(page.getByText("Finished · result unread")).toHaveCount(0);
 });
@@ -118,8 +122,10 @@ test("a failure's bell says what failed, and a long reason is cut short but read
   await expect(sidebar.getByLabel("Agent failed, last known", { exact: true })).toBeVisible();
   // The three waiting rows, the finished one and the setup one.
   await expect(sidebar.getByLabel("New completed activity")).toHaveCount(5);
+  // Every reason fits the usual sidebar; one the user made narrow cuts it.
+  await sidebar.evaluate((element) => (element.style.width = "200px"));
   const line = lines(page).nth(5);
-  const words = "Agent failed: usage limit reached, resets at nine in the evening";
+  const words = "Agent failed: lost connection to the agent";
   await expect(line).toHaveAttribute("title", words);
   await expect(line).toHaveAccessibleName(words);
   const cut = await line
@@ -133,6 +139,51 @@ test("a failure's bell says what failed, and a long reason is cut short but read
 
 const preview = (name: string, project: string) =>
   path.resolve("output/visual-previews", `failure-${name}-${project}.png`);
+
+test("work an update cut off is amber like a wait, not red like a failure", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/environment-attention");
+  const colour = (index: number) =>
+    lines(page)
+      .nth(index)
+      .evaluate((element) => getComputedStyle(element).color);
+  expect(await colour(10)).toBe(await colour(0));
+  expect(await colour(10)).not.toBe(await colour(3));
+  await expect(lines(page).nth(10)).toHaveAttribute("data-tone", "interrupted");
+  await page
+    .getByTestId("attention-sidebar")
+    .screenshot({ path: preview("reasons", testInfo.project.name) });
+});
+
+test("an interrupted tab says its work may be unfinished, and opens", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/sidebar-drag?unread-failure=interrupted");
+  const line = lines(page).first();
+  await expect(line).toHaveText("Interrupted by an app update");
+  await line.click();
+  await expect(page.getByRole("region", { name: "Selected tab" }).getByRole("alert")).toBeVisible();
+  await expect(page.getByText(/“Claude 2 · Rework the checkout form” was cut off/)).toBeVisible();
+  await expect(page.getByText(/stopped on an error|Agent failed/)).toHaveCount(0);
+  await page.waitForTimeout(500); // The message slides in.
+  await page.screenshot({ path: preview("interrupted-message", testInfo.project.name) });
+});
+
+test("a failed tab that is already open is not said to need opening", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/sidebar-drag?unread-failure=open");
+  await page.getByRole("button", { name: /^checkout-page,/ }).press("Enter");
+  await expect(
+    page.getByText("checkout-page: “Claude 1 · Rework the checkout form” stopped on an error.", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(page.getByText(/Open that tab/)).toHaveCount(0);
+  await page.waitForTimeout(500); // The message slides in.
+  await page.screenshot({ path: preview("already-open", testInfo.project.name) });
+});
 
 for (const from of ["line", "row", "bell"] as const) {
   test(`the ${from} of a failed environment opens the failed tab at its error`, async ({

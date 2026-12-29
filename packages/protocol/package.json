@@ -336,6 +336,7 @@
     "./apt-packages": "./src/apt-packages.ts",
     "./attention-list": "./src/attention-list.ts",
     "./environment-attention": "./src/environment-attention.ts",
+    "./failure-reasons": "./src/failure-reasons.ts",
     "./notification-sounds": "./src/notification-sounds.ts",
     "./opencode-message-id": "./src/opencode-message-id.ts",
     "./opencode-provider-auth": "./src/opencode-provider-auth.ts",

@@ -77,7 +77,7 @@ async function endTurn(
 
 /**
  * A bridge that answers its no-touch activity route (single and batch) and the
- * dispatch journal, nothing else: the turn-end edge must not read the session.
+ * dispatch journal, nothing else: only a failed turn may read the session.
  */
 function bridge(
   connection: BridgeConnection,
@@ -132,8 +132,11 @@ describe("failed turn unread reason", () => {
     test(`${connection.agent}: a turn that ended on an error rings agent_failed`, async () => {
       const { provider, finish, paths } = bridge(connection, { turnFailed: true });
       expect(await endTurn(connection.agent, provider, finish)).toBe("agent_failed");
-      // Read from the no-touch observation: no status, session or transcript.
-      expect(paths().every((path) => NO_TOUCH_PATHS.has(path))).toBe(true);
+      // Failed by the no-touch observation. Its cause is one read of the
+      // session's own state, which this bridge refuses without losing the mark.
+      expect(paths().filter((path) => !NO_TOUCH_PATHS.has(path))).toEqual([
+        connection.agent === "claude" ? "/session/provider-1" : "/session/provider-1/status",
+      ]);
     });
 
     test(`${connection.agent}: a finished or user-stopped turn rings agent_finished`, async () => {

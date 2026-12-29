@@ -86,6 +86,7 @@ export function environmentsResultFixture(command: string): unknown {
     case "sync_all_environments_with_docker":
     case "get_environment_extensions":
       return [];
+    case "take_interruption_notice":
     case "get_environment_snapshot":
     case "get_environment":
     case "get_claude_terminal_state":

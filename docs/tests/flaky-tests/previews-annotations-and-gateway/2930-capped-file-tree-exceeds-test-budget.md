@@ -126,7 +126,20 @@ the Linux run of the same day, so a read the test does not intercept may have
 filled the folder before the test pressed Retry (not confirmed). The trace
 again exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
 
-## Third recurrence on 2026-12-29, with a cause for the Retry symptom
+## Third recurrence on 2026-12-29
+
+Linux (beelink2), base `eedb54fee`, branch `agent-stop-reason-a33ab1c96c6f-r1`
+at `0a9644c39`, which changes no file-tree, files-panel or gateway code. The
+Test step of a build ran `mise run test:agent:browser:isolated` once.
+`Could not load folder.` appeared, then the 240 s budget expired at
+`retry.focus()` (`e2e/agent-testing/browser-gateway.spec.ts:971`), the symptom
+of 2026-12-03 and 2026-12-13. In the failure snapshot the Retry button was gone:
+`.turbo` already listed `hidden.o` although the test was still answering its
+own subtree reads with an error, as in the first recurrence of this date. The
+page showed host CPU at 83%, and the trace exceeded the 64 MiB sanitizer bound.
+The case was not rerun alone.
+
+## Fourth recurrence on 2026-12-29, with a cause for the Retry symptom
 
 Linux (beelink), base `b32f25617`, commit `5278908c8`, a branch that changes only
 the isolated suites' launcher, its test and docs. The Test step of a build ran

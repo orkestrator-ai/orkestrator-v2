@@ -10,6 +10,7 @@
  */
 import { newestFailuresFirst, type UnreadFailure } from "@orkestrator/protocol/attention-list";
 import type { AgentPendingInteractionSummary } from "@orkestrator/protocol/agent-registry";
+import { isInterruption } from "@orkestrator/protocol/failure-reasons";
 import {
   NODE_DELETE_FAILURE,
   type AgentActivity,
@@ -149,10 +150,12 @@ export type EnvironmentRowOpening =
  *
  * `waiting`: the agent needs input, even if it is still working (amber). `unread`: work
  * finished that nobody has opened. `failed`: a turn ended in an error nobody
- * has opened. `setup`: setup commands wait for approval.
+ * has opened. `interrupted`: an update or restart of Orkestrator cut a turn
+ * off, which is no error but may leave work unfinished (amber). `setup`: setup
+ * commands wait for approval.
  */
 export interface EnvironmentRowAttention {
-  tone: "waiting" | "unread" | "failed" | "setup";
+  tone: "waiting" | "unread" | "failed" | "interrupted" | "setup";
   /** The text when no pending interaction adds detail, e.g. "Waiting for you". */
   text: string;
   /** When it started waiting, for "· 8 min"; only for `waiting`. */
@@ -167,8 +170,11 @@ export interface EnvironmentRowAttention {
 const LAST_KNOWN = "last known";
 
 /** The tone of unread work the agent is no longer blocked on; its words are `unreadWords`. */
-function unreadTone(reason: NodeUnreadReason | null): EnvironmentRowAttention["tone"] {
-  if (reason === "agent_failed") return "failed";
+function unreadTone(
+  reason: NodeUnreadReason | null,
+  failure: UnreadFailure | undefined,
+): EnvironmentRowAttention["tone"] {
+  if (reason === "agent_failed") return isInterruption(failure?.reason) ? "interrupted" : "failed";
   return reason === "setup_approval" ? "setup" : "unread";
 }
 
@@ -193,11 +199,12 @@ function rowAttention(facts: EnvironmentRowFacts): EnvironmentRowAttention | nul
   if (!facts.hasUnreadWork || (facts.running && facts.live && facts.activity === "working")) {
     return null;
   }
-  const text = unreadWords(facts.unreadReason, newestFailure(facts)).line;
+  const failure = newestFailure(facts);
+  const text = unreadWords(facts.unreadReason, failure).line;
   // A plain finish has no line: the unread bell beside the name marks it alone.
   if (text === null) return null;
   return {
-    tone: unreadTone(facts.unreadReason),
+    tone: unreadTone(facts.unreadReason, failure),
     text,
     since: null,
     readsPending: false,

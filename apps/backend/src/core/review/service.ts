@@ -4,6 +4,8 @@ import {
   addressFindingsPreExistingFailurePolicy,
   type AddressFindingsPreExistingFailurePolicy,
 } from "@orkestrator/protocol/address-findings-pre-existing";
+import type { FailureReason } from "@orkestrator/protocol/failure-reasons";
+import { reviewWorkflowFailureReason } from "../workflow-failure-reason.js";
 import { MultiReviewWorkerMail } from "./worker-mail.js";
 import {
   addressFindingsReportPrompt,
@@ -723,8 +725,15 @@ const SUCCEEDED_PHASES: readonly MultiReviewWorkflow["phase"][] = [
 export function workflowCompletion(
   workflow: MultiReviewWorkflow,
   siblings: readonly MultiReviewWorkflow[],
-): { completionOutcome?: AgentActivityCompletionOutcome; completedWork?: string[] } {
+): {
+  completionOutcome?: AgentActivityCompletionOutcome;
+  completedWork?: string[];
+  failureReason?: FailureReason;
+} {
   const completionOutcome = workflowCompletionOutcome(workflow);
+  if (completionOutcome === "failed") {
+    return { completionOutcome, failureReason: reviewWorkflowFailureReason(workflow) };
+  }
   if (completionOutcome !== undefined || !SUCCEEDED_PHASES.includes(workflow.phase)) {
     return { completionOutcome };
   }

@@ -31,6 +31,8 @@ export const WEB_ENVIRONMENT_LOG_AREAS = defineLogAreas({
       "rename.received": "An environment-renamed event arrived.",
       "rename.pr-state-cleared": "A rename changed the branch, so stale PR state was cleared.",
       "unread.clear-failed": "An environment's unread work could not be cleared on the backend.",
+      "unread.message-failed":
+        "The code for the message on opening an environment with unread work did not load.",
       "unread.mark-read-failed": "Marking an environment as read from its menu failed.",
       "failure.open-failed": "Finding the tab, build or review of an unread failure failed.",
       "create.completed":

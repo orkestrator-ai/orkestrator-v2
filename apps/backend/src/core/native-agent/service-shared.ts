@@ -100,6 +100,7 @@ import {
   RecoverableDispatchChangedError,
 } from "../storage/index.js";
 import type { CheckoutChanges } from "../project-git-service.js";
+import type { PlannedStops } from "../planned-stop.js";
 import type { DirectHistoryPageCacheLimits } from "./direct-history.js";
 import type { ProjectedMessageCacheLimits } from "./projection-entries.js";
 import type { ArtifactLedgerReader } from "./service-projection-artifacts.js";
@@ -607,6 +608,8 @@ export interface NativeAgentServiceOptions {
    * because the tracking service is attached after this one is built.
    */
   changeTracking?: () => NativeAgentChangeTrackingHooks | null | undefined;
+  /** Stops Orkestrator was asked to make, which are no failure of the turns they cut off. */
+  plannedStops?: Pick<PlannedStops, "stopping" | "previous">;
   /** Account a live local Claude or Codex bridge (`<agent>:<environmentId>`) was launched on. */
   localBridgeAccountId?: (key: string) => string | undefined;
   /**

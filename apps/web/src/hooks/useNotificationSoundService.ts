@@ -9,10 +9,13 @@ import {
   type EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
 import { normalizeNotificationSoundSettings } from "@orkestrator/protocol/notification-sounds";
+import { isInterruption } from "@orkestrator/protocol/failure-reasons";
 import { environmentKey, type BackendId } from "@orkestrator/protocol/federation";
 import { BoundedKeySet } from "@/lib/bounded-hydration";
 import { isWindowForeground } from "@/lib/window-foreground";
-import { listen, type UnlistenFn } from "@/lib/native/events";
+import { commandBackendClient } from "@/lib/backend/client";
+import { takeInterruptionNotice } from "@/lib/interruption-notice";
+import { listen, NATIVE_EVENT_STREAM_CONNECTED_EVENT, type UnlistenFn } from "@/lib/native/events";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { configStore, useConfigStore } from "@/stores/configStore";
 import { appCommandScope } from "@/lib/node-scope-slots";
@@ -105,6 +108,7 @@ type AttentionInput = Pick<
   | "tabId"
   | "occurredAt"
   | "credentialRequest"
+  | "failureReason"
 >;
 
 interface AttentionContext {
@@ -129,7 +133,7 @@ function cue(lastCue: { current: LastCue }, kind: NotificationSoundKind): Promis
  */
 function notify(input: AttentionInput, context: AttentionContext, playback: Promise<boolean>) {
   const { nodeId, windowScope } = context;
-  const { attentionId, environmentId, projectId, reason, tabId, occurredAt } = input;
+  const { attentionId, environmentId, projectId, reason, tabId, occurredAt, failureReason } = input;
   void playback.then(async (silent) => {
     const key = environmentKey({
       backendId: (nodeId as BackendId | undefined) ?? commandNodeKeyId(windowScope),
@@ -142,6 +146,7 @@ function notify(input: AttentionInput, context: AttentionContext, playback: Prom
       reason,
       tabId,
       occurredAt,
+      ...(failureReason ? { failureReason } : {}),
       silent,
       ...(nodeId ? { remote: remoteAttentionTarget(nodeId, projectId, environmentId) } : {}),
     };
@@ -167,6 +172,9 @@ function notify(input: AttentionInput, context: AttentionContext, playback: Prom
  * environment is on screen, and a desktop notification behind the setting for
  * that outcome, unless the user is looking at it: a window left behind another
  * application still notifies.
+ *
+ * Work that an update or restart of Orkestrator cut off comes as one event per
+ * machine and is told quietly: no cue, and a silent notification.
  */
 function alertAttention(input: AttentionInput, context: AttentionContext): void {
   const { visibleEnvironmentId, lastCue } = context;
@@ -181,7 +189,8 @@ function alertAttention(input: AttentionInput, context: AttentionContext): void 
     if (settings.questionDesktopNotification && !viewed) notify(input, context, playback);
     return;
   }
-  if (!onScreen && settings.agentStopped) playback = cue(lastCue, "agent-stopped");
+  if (isInterruption(input.failureReason)) playback = Promise.resolve(true);
+  else if (!onScreen && settings.agentStopped) playback = cue(lastCue, "agent-stopped");
   const wanted = isFinishedAttentionReason(reason)
     ? settings.finishedDesktopNotification
     : settings.failureDesktopNotification;
@@ -200,7 +209,9 @@ function alertAttention(input: AttentionInput, context: AttentionContext): void 
  * back browser-local state with no synced default for a new client.
  *
  * An event missed while disconnected is not replayed, because a late sound is
- * not state.
+ * not state. The one exception is silent: the node keeps what an update or
+ * restart cut off until a window asks for it, which this one does once it
+ * listens and whenever the node's stream opens anew.
  *
  * Plays the "coordinator report" cue from `coordinator-wake-attention` on the
  * same terms: once per wake, quiet while that coordinator's page is on screen in
@@ -282,12 +293,10 @@ export function useNotificationSoundService(): void {
 
   useEffect(() => {
     let disposed = false;
-    let stop: UnlistenFn | null = null;
     const seen = new BoundedKeySet(ATTENTION_DEDUPE_LIMIT);
-    void listen<unknown>(ENVIRONMENT_ATTENTION_EVENT, (event) => {
+    const receive = (attention: unknown) => {
       // The payload crosses a process boundary; validate rather than trust.
-      if (!isEnvironmentAttentionEvent(event.payload)) return;
-      const attention = event.payload;
+      if (!isEnvironmentAttentionEvent(attention)) return;
       if (!seen.add(attention.attentionId)) return;
       deliver(() =>
         alertAttention(attention, {
@@ -296,15 +305,24 @@ export function useNotificationSoundService(): void {
           lastCue: lastCueRef,
         }),
       );
-    })
-      .then((unlisten) => {
+    };
+    // Shown even if this effect ends first: the node has given it away.
+    const takeNotice = () => void takeInterruptionNotice(commandBackendClient).then(receive);
+    const stops: UnlistenFn[] = [];
+    const subscribe = (event: string, handler: (payload: unknown) => void) =>
+      listen<unknown>(event, ({ payload }) => handler(payload)).then((unlisten) => {
         if (disposed) unlisten();
-        else stop = unlisten;
+        else stops.push(unlisten);
+      });
+    void subscribe(ENVIRONMENT_ATTENTION_EVENT, receive)
+      .then(() => {
+        if (!disposed) takeNotice();
       })
       .catch(() => undefined);
+    void subscribe(NATIVE_EVENT_STREAM_CONNECTED_EVENT, takeNotice).catch(() => undefined);
     return () => {
       disposed = true;
-      stop?.();
+      for (const stop of stops) stop();
     };
   }, [deliver]);
 

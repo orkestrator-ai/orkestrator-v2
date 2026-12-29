@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   assertBase64PayloadWithinLimit,
   base64DecodedByteLength,
+  crossesMount,
   holdsMount,
   listsMountWithin,
   MAX_BASE64_PAYLOAD_BYTES,
@@ -13,6 +14,7 @@ import {
   removeConfinedDirectory,
   writeConfinedFile,
 } from "./path-safety.js";
+import * as macosMounts from "./macos-mounts.js";
 
 /**
  * `writeConfinedFile` is the only writer behind every command that puts an
@@ -810,6 +812,23 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
     expect(await modeOf(mounted)).toBe(0o755);
   });
 
+  /** Where a folder on the way to the target has been entered and is compared with the root. */
+  const ON_THE_WAY = "if (onLinux() ? mountHere() !== rootMount";
+
+  test("macOS: removes nothing from a filesystem the target itself is on", async () => {
+    const root = await createWorktree();
+    const run = path.join(root, "above/mounted/run");
+    await fs.mkdir(run, { recursive: true });
+    await fs.writeFile(path.join(run, "kept"), "kept");
+    await asMacos([ON_THE_WAY, 'if (segment === "mounted") stat.dev += 1;']);
+    await expect(removeConfinedDirectory(root, "above/mounted/run")).rejects.toMatchObject({
+      code: "EBUSY",
+    });
+    expect(await fs.readFile(path.join(run, "kept"), "utf8")).toBe("kept");
+    // There is nothing to refuse for a target that is not there.
+    await removeConfinedDirectory(root, "above/mounted/gone");
+  });
+
   const linuxTest = test.skipIf(process.platform !== "linux");
   const linuxDeniedTest = test.skipIf(process.platform !== "linux" || isAdministrator);
   /** Answers Linux's mount list with one mount, on the same device as the rest. */
@@ -836,6 +855,26 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
       await instrumentHelper(standIn(mountedAt(path.join(root, "tree-beside"))));
       await removeConfinedDirectory(root, "tree");
       expect(await exists(path.join(root, "tree"))).toBe(false);
+    },
+  );
+
+  linuxTest(
+    "removes nothing from a mount the target itself is on, same device or not",
+    async () => {
+      const root = await fs.realpath(await createWorktree());
+      const mounted = path.join(root, "above/mounted");
+      await fs.mkdir(path.join(mounted, "run"), { recursive: true });
+      await fs.writeFile(path.join(mounted, "run/kept"), "kept");
+      await instrumentHelper(
+        standIn(
+          `const read = fs.readFileSync; fs.readFileSync = (file, ...rest) => file.startsWith("/proc/self/fdinfo/") && fs.readlinkSync(file.replace("fdinfo", "fd")) === ${quoted(mounted)} ? "mnt_id:\\t0\\n" : read(file, ...rest);`,
+        ),
+      );
+      await expect(removeConfinedDirectory(root, "above/mounted/run")).rejects.toMatchObject({
+        code: "EBUSY",
+      });
+      expect(await fs.readFile(path.join(mounted, "run/kept"), "utf8")).toBe("kept");
+      await removeConfinedDirectory(root, "above/mounted/gone");
     },
   );
 
@@ -1002,6 +1041,101 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
     expect(await fs.readdir(inner!)).toEqual(["added"]);
   });
 
+  test("macOS: goes back into a folder until the files stop coming", async () => {
+    const root = await createWorktree();
+    await createTree(root);
+    await instrumentHelper(
+      standIn(
+        `${AS_MACOS} let added = 0; ${beforeRemovingB('if (added++ < 20) { fs.mkdirSync("b/new" + added); fs.writeFileSync("b/new" + added + "/file", "x"); }')}`,
+      ),
+    );
+    await removeConfinedDirectory(root, "tree");
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+
+  for (const [what, clock, removals] of [
+    ["a fixed number of times", "performance.now = () => 0;", 501],
+    ["for a fixed time", "let clock = 0; performance.now = () => (clock += 2_000);", 4],
+  ] as const) {
+    test(`macOS: goes back into a folder that never stays empty only ${what}`, async () => {
+      const root = await createWorktree();
+      const tried = path.join(await createWorktree(), "tried");
+      const [, , inner] = await createTree(root);
+      await instrumentHelper(
+        standIn(
+          `${AS_MACOS} ${clock} ${beforeRemovingB(`fs.writeFileSync("b/added", "x"); fs.appendFileSync(${quoted(tried)}, ".");`)}`,
+        ),
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+        code: "ENOTEMPTY",
+      });
+      expect((await fs.readFile(tried, "utf8")).length).toBe(removals);
+      expect(await fs.readdir(inner!)).toEqual(["added"]);
+    });
+  }
+
+  // Each folder stays within its own limits here; only those of the whole removal end it.
+  for (const [what, clock, folders, each, removals] of [
+    ["number of times", "performance.now = () => 0;", 2, 300, 501],
+    ["time", "let clock = 0; performance.now = () => (clock += 2_000);", 10, 2, 9],
+  ] as const) {
+    test(`macOS: every folder together is gone back into only a fixed ${what}`, async () => {
+      const root = await createWorktree();
+      const tried = path.join(await createWorktree(), "tried");
+      for (let index = 0; index < folders; index += 1) {
+        await fs.mkdir(path.join(root, `tree/busy${index}`), { recursive: true });
+      }
+      await instrumentHelper(
+        standIn(
+          `${AS_MACOS} ${clock} const added = {}; const rmdir = fs.rmdirSync; fs.rmdirSync = (name) => { const at = String(name); if (at.startsWith("busy") && (added[at] = (added[at] ?? 0) + 1) <= ${each}) { fs.writeFileSync(at + "/added", "x"); fs.appendFileSync(${quoted(tried)}, "."); } rmdir(name); };`,
+        ),
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+        code: "ENOTEMPTY",
+      });
+      expect((await fs.readFile(tried, "utf8")).length).toBe(removals);
+    });
+  }
+
+  for (const [what, code, body] of [
+    [
+      "a folder that took its place",
+      "PATH_REPLACED",
+      (outside: string, moved: string) =>
+        `fs.renameSync(name, ${quoted(moved)}); fs.renameSync(${quoted(outside)}, name);`,
+    ],
+    [
+      "a link that took its place",
+      "PATH_REPLACED",
+      (outside: string, moved: string) =>
+        `fs.renameSync(name, ${quoted(moved)}); fs.symlinkSync(${quoted(outside)}, name);`,
+    ],
+    [
+      "another filesystem mounted there since",
+      "EBUSY",
+      (outside: string) =>
+        `fs.renameSync(${quoted(outside)}, "b/mounted"); const find = fs.lstatSync; fs.lstatSync = (at) => { const stat = find(at); if (String(at) === "mounted") stat.dev += 1; return stat; };`,
+    ],
+  ] as const) {
+    test(`macOS: going back into a folder removes nothing from ${what}`, async () => {
+      const root = await createWorktree();
+      const holder = await createWorktree();
+      const outside = path.join(holder, "outside");
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, "kept"), "kept");
+      const [, , inner] = await createTree(root);
+      // The folder is not empty the first time, and changes before it is entered again.
+      await instrumentHelper(
+        standIn(
+          `${AS_MACOS} const rmdir = fs.rmdirSync; fs.rmdirSync = (name) => { if (String(name) !== "b") return rmdir(name); fs.writeFileSync("b/added", "x"); try { rmdir(name); } catch (error) { ${body(outside, path.join(root, "moved"))} throw error; } };`,
+        ),
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code });
+      const kept = code === "EBUSY" ? path.join(inner!, "mounted/kept") : path.join(inner!, "kept");
+      expect(await fs.readFile(kept, "utf8")).toBe("kept");
+    });
+  }
+
   // An access list or an immutable flag leaves the mode as it is and refuses the
   // entry itself. Neither can be set here, so these answer as the system does.
   for (const [what, code, stand] of [
@@ -1151,6 +1285,91 @@ describe("mounts in a folder", () => {
     expect(listsMountWithin(list, "/work/my")).toBe(false);
     expect(listsMountWithin(list, "/work/my tree/inner/below")).toBe(false);
     expect(listsMountWithin("", "/work")).toBe(false);
+    expect(listsMountWithin(list, "/work/my tree/inner", false)).toBe(true);
+    expect(listsMountWithin(list, "/work/my tree", false)).toBe(false);
+  });
+
+  /**
+   * Answers as another system would: its name, its mount list (null when it cannot be
+   * read), and a device of its own for everything in `apart`.
+   */
+  async function onSystem<T>(
+    system: { platform: "linux" | "darwin"; mounts: string[] | null; apart?: string },
+    body: () => Promise<T>,
+  ): Promise<T> {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const { lstat, readFile } = fs;
+    const mounts = () => {
+      if (!system.mounts) throw Object.assign(new Error("unreadable"), { code: "ENOENT" });
+      return system.mounts;
+    };
+    const spies = [
+      spyOn(fs, "readFile").mockImplementation((async (file: string, ...rest: []) =>
+        file === "/proc/self/mountinfo"
+          ? mounts()
+              .map((point) => `36 25 0:31 / ${point} rw - btrfs /dev/sda rw\n`)
+              .join("")
+          : readFile(file, ...rest)) as unknown as typeof fs.readFile),
+      spyOn(fs, "lstat").mockImplementation((async (file: string) => {
+        const stat = await lstat(file);
+        if (system.apart && `${file}/`.startsWith(`${system.apart}/`)) stat.dev += 1;
+        return stat;
+      }) as typeof fs.lstat),
+      spyOn(macosMounts, "macosMountPoints").mockImplementation(mounts),
+    ];
+    Object.defineProperty(process, "platform", { ...platform, value: system.platform });
+    try {
+      return await body();
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      for (const spy of spies) spy.mockRestore();
+    }
+  }
+
+  test("Linux: a device of its own is a mount only when the mount list has it", async () => {
+    const root = await fs.realpath(await createWorktree());
+    const folder = path.join(root, "subvolume");
+    await fs.mkdir(folder);
+    const holds = (mounts: string[], apart?: string) =>
+      onSystem({ platform: "linux", mounts, apart }, () => holdsMount(folder));
+    expect(await holds([], folder)).toBe(false);
+    expect(await holds([path.join(root, "beside")], folder)).toBe(false);
+    expect(await holds([folder], folder)).toBe(true);
+    // A bind mount of the same device is one as well.
+    expect(await holds([folder])).toBe(true);
+  });
+
+  test("a mount list that cannot be read counts as a mount", async () => {
+    const root = await fs.realpath(await createWorktree());
+    await fs.mkdir(path.join(root, "folder"));
+    for (const platform of ["linux", "darwin"] as const) {
+      expect(await onSystem({ platform, mounts: null }, () => holdsMount(root))).toBe(true);
+      expect(await onSystem({ platform, mounts: [] }, () => holdsMount(root))).toBe(false);
+    }
+    expect(
+      await onSystem({ platform: "linux", mounts: null }, () => crossesMount(root, "folder")),
+    ).toBe(true);
+  });
+
+  test("a mount on the way down to a folder is crossed; one above, below or beside is not", async () => {
+    const root = await fs.realpath(await createWorktree());
+    await fs.mkdir(path.join(root, "a/b/c/d"), { recursive: true });
+    await fs.symlink(path.join(root, "a"), path.join(root, "link"));
+    const onLinux = (mount: string, relative = "a/b/c") =>
+      onSystem({ platform: "linux", mounts: [path.join(root, mount)] }, () =>
+        crossesMount(root, relative),
+      );
+    for (const mount of ["a", "a/b", "a/b/c"]) expect(await onLinux(mount)).toBe(true);
+    for (const mount of ["", "a/b/c/d", "a/beside"]) expect(await onLinux(mount)).toBe(false);
+    // What is missing may be missing on the volume.
+    expect(await onLinux("a", "a/missing/c")).toBe(true);
+    expect(await onLinux("a/b", "missing/b")).toBe(false);
+    expect(await onLinux("a", "link/b")).toBe(false);
+
+    const onMacos = (apart?: string) =>
+      onSystem({ platform: "darwin", mounts: [], apart }, () => crossesMount(root, "a/b/c"));
+    expect(await onMacos(path.join(root, "a/b"))).toBe(true);
+    expect(await onMacos()).toBe(false);
   });
 
   test("a mount point holds one; an ordinary or missing folder does not", async () => {

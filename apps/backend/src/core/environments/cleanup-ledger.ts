@@ -16,6 +16,7 @@ export const ENVIRONMENT_CLEANUP_STEPS = [
   "volumes",
   "network",
   "worktree",
+  "graph-runs",
   "branch",
   "state-dirs",
 ] as const;
@@ -76,6 +77,12 @@ export interface EnvironmentCleanupEntry {
    * environment.
    */
   volumes: string[];
+  /**
+   * Graph runs whose branches and Git exclusions deletion could not remove from the
+   * project's repository. Their records are gone, so this is all that names them.
+   * Absent when there are none.
+   */
+  graphRuns?: string[];
   stateDirectories: string[];
   pending: EnvironmentCleanupStep[];
   attempts: number;
@@ -138,6 +145,9 @@ export function isEnvironmentCleanupRetryableByVersion(
  */
 const MAX_LEDGER_ENTRIES = 1_000;
 
+/** Graph runs one entry names; far more than an environment is expected to hold. */
+const MAX_GRAPH_RUNS = 1_000;
+
 function emptyLedger(): EnvironmentCleanupLedgerFile {
   return { version: 1, entries: {} };
 }
@@ -187,6 +197,7 @@ function parseEntry(value: unknown): EnvironmentCleanupEntry | null {
   const projectId = stringOrNull(record.projectId);
   const failures = parseFailures(record.failures);
   const remaining = parseRemaining(record.remaining);
+  const graphRuns = strings(record.graphRuns).slice(0, MAX_GRAPH_RUNS);
   return {
     version: 1,
     environmentId,
@@ -194,6 +205,7 @@ function parseEntry(value: unknown): EnvironmentCleanupEntry | null {
     ...(projectId ? { projectId } : {}),
     ...(failures ? { failures } : {}),
     ...(remaining ? { remaining } : {}),
+    ...(graphRuns.length > 0 ? { graphRuns } : {}),
     recordedAt: stringOrNull(record.recordedAt) ?? new Date(0).toISOString(),
     projectPath: stringOrNull(record.projectPath),
     worktreePath: stringOrNull(record.worktreePath),
@@ -386,6 +398,7 @@ export class EnvironmentCleanupLedger {
   async record(entry: EnvironmentCleanupEntry): Promise<void> {
     this.mutate((ledger) => {
       const existing = ledger.entries[entry.environmentId];
+      const graphRuns = [...new Set([...(entry.graphRuns ?? []), ...(existing?.graphRuns ?? [])])];
       ledger.entries[entry.environmentId] = existing
         ? {
             ...entry,
@@ -401,6 +414,7 @@ export class EnvironmentCleanupLedger {
             stateDirectories: [
               ...new Set([...entry.stateDirectories, ...existing.stateDirectories]),
             ],
+            ...(graphRuns.length > 0 ? { graphRuns } : {}),
             pending: [...new Set([...entry.pending, ...existing.pending])],
             attempts: existing.attempts,
             attemptedVersions: existing.attemptedVersions ?? [],

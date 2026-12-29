@@ -24,6 +24,7 @@ import {
   testsLastPipeline,
   fullMachinePipeline,
   lostRunnerPipeline,
+  silentRunnerPipeline,
   twiceTestedPipeline,
   untestedPipeline,
 } from "./tests-last-pipeline";
@@ -67,6 +68,7 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  *   again after a fix; `tests-last-waiting` waits for a full machine, and
  *   `tests-last-no-room` waited so long that its Test step did not complete;
  *   `tests-last-lost` did not complete because each of its runners was lost.
+ *   `tests-last-silent` runs on a test runner that does not answer.
  * - `error-notice`: a failed pipeline with multi-line diagnostics.
  *   `&unbrokenError` starts with a single long error token instead.
  *
@@ -530,6 +532,7 @@ function scenario(): BuildPipeline {
     return base(fullMachinePipeline(name === "tests-last-no-room", stage, at));
   }
   if (name === "tests-last-lost") return base(lostRunnerPipeline(stage, at));
+  if (name === "tests-last-silent") return base(silentRunnerPipeline(stage, at));
   if (name === "tests-last-skipped") return base(skippedTestPipeline(stage, at));
   if (name === "tests-last-gaps") return base(gapTestPipeline(stage, at));
   if (name === "tests-last-none") return base(untestedPipeline(stage, at));

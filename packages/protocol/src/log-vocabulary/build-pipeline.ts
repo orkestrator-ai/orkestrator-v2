@@ -58,7 +58,7 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
       "test-step.worker-uncertain":
         "The runner of a build's tests stopped reporting, but it is not certain yet that nothing of it still runs; the step waits and asks again.",
       "test-step.worker-lost":
-        "The runner of a build's tests was gone; the tests it had not finished run again.",
+        "The runner of a build's tests was gone, or did not answer and was ended; the tests it had not finished run again.",
       "test-step.no-capacity":
         "A build's tests did not run, because the machine had no room within the overall limit or they could not start (`cause`; `waiting` counts them); they are queued again by themselves.",
       "test-step.report-unavailable":

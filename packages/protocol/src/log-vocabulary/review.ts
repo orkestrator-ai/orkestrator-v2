@@ -13,7 +13,7 @@ export const REVIEW_LOG_AREAS = defineLogAreas({
       "test-step.worker-uncertain":
         "The runner of a Multi Review's tests stopped reporting, but it is not certain yet that nothing of it still runs; the step waits and asks again.",
       "test-step.worker-lost":
-        "The runner of a Multi Review's tests was gone; the tests it had not finished run again.",
+        "The runner of a Multi Review's tests was gone, or did not answer and was ended; the tests it had not finished run again.",
       "test-step.report-unavailable":
         "The per-test report of one Test step command could not be read; its exit status decides.",
       "test-step.finished":
@@ -95,7 +95,7 @@ export const REVIEW_LOG_AREAS = defineLogAreas({
       "test-step.worker-uncertain":
         "The runner of tests before a merge stopped reporting, but it is not certain yet that nothing of it still runs; the step waits and asks again.",
       "test-step.worker-lost":
-        "The runner of tests before a merge was gone; the tests it had not finished run again.",
+        "The runner of tests before a merge was gone, or did not answer and was ended; the tests it had not finished run again.",
       "test-step.report-unavailable":
         "One command's per-test results could not be read before a merge; its exit status still decides.",
       "monitor.detection-failed": "Checking an environment for its pull request failed.",

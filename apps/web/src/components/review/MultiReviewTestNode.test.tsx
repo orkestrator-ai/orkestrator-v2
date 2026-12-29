@@ -130,6 +130,18 @@ describe("step states", () => {
     expect(multiReviewTestStep(waiting)).toEqual({ label, state: "running" });
   });
 
+  test("a step whose runner does not answer says so", () => {
+    const run = { runId: "run-1", headRef: "a".repeat(40), startedAt: timestamp, items: 1 };
+    const tests = changeTests({
+      runs: [{ ...run, lost: { tries: 0, retryAt: timestamp, since: timestamp } }],
+    });
+    const waiting = review({ active: true, tests }, { ...addressed, phase: "preparing" });
+    expect(multiReviewTestStep(waiting)).toEqual({
+      label: "Runner does not answer",
+      state: "running",
+    });
+  });
+
   test("a review that validates first has no Test step", () => {
     const { testing: _testing, ...before } = review({});
     expect(multiReviewTestStep(before)).toBeNull();

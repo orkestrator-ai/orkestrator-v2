@@ -139,7 +139,19 @@ own subtree reads with an error, as in the first recurrence of this date. The
 page showed host CPU at 83%, and the trace exceeded the 64 MiB sanitizer bound.
 The case was not rerun alone.
 
-## Fourth recurrence on 2026-12-29, with a cause for the Retry symptom
+## Fourth recurrence on 2026-12-29
+
+Linux (the host of the first), base `5dc320918`, branch `failed-turn-test-9bc7ab686043-r1` at
+`cddb3dbdf`, which changes only another live spec, a sidebar helper this spec
+does not import, and documents. The Test step of a build ran
+`mise run test:agent:browser:isolated` once, with its three parts side by side.
+`Could not load folder.` was not visible within 30 s at
+`e2e/agent-testing/browser-gateway.spec.ts:969`, the symptom of the first
+recurrence of this date. In the failure snapshot `.turbo` already listed
+`hidden.o` instead of the injected error, and the page showed host CPU at 100%.
+The trace exceeded the 64 MiB sanitizer bound. The case was not rerun alone.
+
+## Fifth recurrence on 2026-12-29, with a cause for the Retry symptom
 
 Linux (beelink), base `b32f25617`, commit `5278908c8`, a branch that changes only
 the isolated suites' launcher, its test and docs. The Test step of a build ran

@@ -138,6 +138,32 @@ describe("starting by itself", () => {
     expect(scheduler.poll(waiting).state).toBe("running");
   });
 
+  test("only the memory of its smallest size has to be free, and it reserves all of it", () => {
+    const { host, scheduler } = full({ busyCores: 1, freeMemoryMiB: 18_799 });
+    const request = { owner: id("b"), workers: 16, minWorkers: 4, memoryMiB: 24_000 };
+    const waiting = scheduler.enqueue({ ...request, minMemoryMiB: 6_000 });
+    // Fewer workers do not help this one: it needs its memory whatever it gets.
+    const rigid = scheduler.enqueue({ ...request, owner: id("c") });
+    host.pass(30 * MINUTE);
+    expect(scheduler.poll(waiting).state).toBe("queued");
+    // The 6,000 MiB, and the tenth of the machine that always stays free.
+    host.load!.freeMemoryMiB = 18_800;
+    expect(scheduler.poll(waiting)).toMatchObject({ state: "running", workers: 4 });
+    host.pass(30 * MINUTE);
+    expect(scheduler.poll(rigid)).toMatchObject({
+      state: "queued",
+      queueWait: { usedMemoryMiB: 24_001, neededMemoryMiB: 24_000 },
+    });
+  });
+
+  test("a smallest size that needs more memory than the whole is refused", () => {
+    const { scheduler } = machine();
+    for (const minMemoryMiB of [0, 1.5, 11])
+      expect(() =>
+        scheduler.enqueue({ owner: id("a"), workers: 1, memoryMiB: 10, minMemoryMiB }),
+      ).toThrow("exceeds the host budget");
+  });
+
   test("a few start at a time, a minute apart", () => {
     const { host, scheduler } = full({ busyCores: 2 });
     const waiting = Array.from({ length: 6 }, () =>
@@ -469,6 +495,24 @@ describe("the real load", () => {
       freeMemoryMiB: 3_500,
       totalMemoryMiB: 16_384,
     });
+  });
+
+  test("counts the copies of files macOS keeps, also those in use", () => {
+    const { scheduler, work } = reader("darwin", {
+      vmStat: [
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+        "Pages free:                               64000.",
+        "Pages active:                            700000.",
+        "Pages inactive:                           20000.",
+        "Pages speculative:                        12000.",
+        // Some of them are inactive too, so these are not added to those.
+        "File-backed pages:                       256000.",
+      ].join("\n"),
+    });
+    scheduler.hostLoad();
+    work();
+    // 320,000 pages of 16 KiB.
+    expect(scheduler.hostLoad()).toMatchObject({ freeMemoryMiB: 5_000 });
   });
 
   test("can be read on this machine", async () => {

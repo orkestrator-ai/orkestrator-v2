@@ -368,7 +368,11 @@ the page sits on a second environment, and the cases
 (`ORKESTRATOR_AGENT_TEST_BELL_CASES`) are:
 
 - `refused`: a turn dispatched from outside the view is refused; the
-  environment rings `agent_failed` and opening it shows the toast.
+  environment rings `agent_failed` and opening it shows the toast. A local Codex
+  run keeps its tab in a split pane behind another one and opens the environment
+  on a narrow screen, where only one pane shows: the click must bring the failed
+  tab to the front, and with the read of its result held back the failure must
+  stay unread until that result is shown.
 - `stop`: a held turn is stopped (the Stop button's command); it rings
   `agent_finished`, never `agent_failed`. Only a goal's own Stop rings nothing.
 - `bridge-kill`: the environment's own bridge (from the backend's

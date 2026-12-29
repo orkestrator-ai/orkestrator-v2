@@ -21,6 +21,9 @@
  *
  * - `refused`: a turn dispatched from outside the view is refused. The
  *   environment must ring `agent_failed`, and opening it must show the toast.
+ *   A local Codex run holds its tab in a split pane behind another one: opening
+ *   the environment on a narrow screen must bring the failed tab to the front,
+ *   and the failure must stay unread until that tab's result is shown.
  * - `stop`: a turn held at the model is stopped (the Stop button's command).
  *   It must ring `agent_finished`, never `agent_failed` (the unit tests'
  *   rule for every bridge; only a goal's own Stop rings nothing).
@@ -365,22 +368,34 @@ function containerBridgePid(containerId: string): number | undefined {
   return result.status === 0 && Number.isInteger(pid) && pid > 0 ? pid : undefined;
 }
 
-/** Keep the real provider read pending while the mobile pane switcher changes views. */
+/**
+ * Open a failed Codex environment on a narrow screen, where only one pane shows
+ * and the other one is in front. The click must bring the failed tab to the
+ * front. The real provider read is held there, so the tab is open while its
+ * result is not shown: the failure must stay unread until the read is released.
+ */
 async function viewUnreadCodexResult(
   page: Page,
-  identity: { logicalSessionKey: string },
-  environmentName: string,
+  identity: { environmentId: string; logicalSessionKey: string },
   open: () => Promise<void>,
   unread: () => Promise<string | null>,
 ) {
   const gateway = "**/__orkestrator/invoke";
   let requested = false;
-  let release!: () => void;
+  let released = false;
+  let clearedEarly = false;
+  let resolveHeld!: () => void;
   const held = new Promise<void>((resolve) => {
-    release = resolve;
+    resolveHeld = resolve;
   });
+  const release = () => {
+    released = true;
+    resolveHeld();
+  };
+  // Found by id: another environment in the profile may show the same failure.
+  const rowButton = `[data-environment-selection-id="${identity.environmentId}"]`;
+  const row = page.locator(rowButton);
   const capture = async (name: string) => {
-    const row = page.getByRole("button", { name: new RegExp(`^${environmentName}\\b`) }).first();
     const shot = path.join(
       repositoryRoot,
       "output",
@@ -390,9 +405,33 @@ async function viewUnreadCodexResult(
     mkdirSync(path.dirname(shot), { recursive: true });
     await row.screenshot({ path: shot });
   };
+  /**
+   * The sidebar's line under the failed environment, gone once the failure is
+   * read. It is the next sibling of the element that holds the row's button.
+   */
+  const failureLine = page
+    .locator(`:has(> ${rowButton}) + [data-testid="environment-attention-line"]`)
+    .getByText(TOAST_TITLES.refused, { exact: true });
+  /** Names a clear the page sent too early before the bare unread mismatch it causes. */
+  const expectStillUnread = async () => {
+    const reason = await unread();
+    expect(clearedEarly, "the failure was cleared before its result was shown").toBe(false);
+    expect(reason).toBe("agent_failed");
+  };
+  // The backend rings before the page hears of it, and only a row that shows
+  // the failure opens the failed tab.
+  await expect(failureLine).toBeVisible({ timeout: 30_000 });
   await capture("desktop-unseen");
   const delayResult = async (route: Route) => {
     const body = invokeRequestBody(route.request());
+    if (
+      body?.command === "set_environment_unread" &&
+      body.args?.environmentId === identity.environmentId &&
+      body.args?.unread === false &&
+      !released
+    ) {
+      clearedEarly = true;
+    }
     if (
       body?.command !== "get_native_agent_transcript_update" ||
       body.args?.logicalSessionKey !== identity.logicalSessionKey ||
@@ -408,29 +447,38 @@ async function viewUnreadCodexResult(
   await page.route(gateway, delayResult);
   try {
     await page.setViewportSize({ width: 390, height: 844 });
+    // Until the narrow layout replaces the wide one there is no drawer to open.
+    await expect(
+      page.getByRole("button", { name: /^(Open|Close) projects and environments$/ }).first(),
+    ).toBeVisible({ timeout: 30_000 });
     await open();
     const panes = page.getByRole("tablist", { name: "Split panes" });
     const other = panes.getByRole("tab", { name: /Other pane/ });
     const result = panes.getByRole("tab", { name: /codex bell/ });
-    await expect(other).toHaveAttribute("aria-selected", "true");
-    expect(await unread()).toBe("agent_failed");
+    // The message closes by itself, so it is read before the wait for the tab.
     await expect(
       page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.refused, { exact: true }),
     ).toBeVisible();
+    await expect(result).toHaveAttribute("aria-selected", "true", { timeout: 30_000 });
+    await expect(other).toHaveAttribute("aria-selected", "false");
+    await expect.poll(() => requested, { timeout: 30_000 }).toBe(true);
+    await expectStillUnread();
     await page.getByRole("button", { name: "Open projects and environments", exact: true }).click();
+    await expect(failureLine).toBeVisible();
     await capture("mobile-unseen");
     await page
       .getByRole("button", { name: "Close projects and environments", exact: true })
       .first()
       .click();
-
-    await result.click();
     await expect(result).toHaveAttribute("aria-selected", "true");
-    await expect.poll(() => requested).toBe(true);
-    expect(await unread()).toBe("agent_failed");
+    await expectStillUnread();
+
     release();
     await expect.poll(unread, { timeout: 30_000 }).toBeNull();
     await page.getByRole("button", { name: "Open projects and environments", exact: true }).click();
+    // Without the row, a line that is not there would prove nothing.
+    await expect(row).toBeVisible();
+    await expect(failureLine).toHaveCount(0);
     await capture("mobile-viewed");
     await page
       .getByRole("button", { name: "Close projects and environments", exact: true })
@@ -805,7 +853,12 @@ test.describe("failed native turns ring the right bell", () => {
             record.turnError = turn?.error?.slice(0, 200);
             expect(record.unreadReason).toBe(expected);
             if (checkSplitUnread && kind === "refused") {
-              await viewUnreadCodexResult(page, identity, bell.name, () => goto(bell.name), unread);
+              // Nothing but the click below may bring the failed tab to the front.
+              const layout = await invoke<{ activePaneId?: string } | null>("get_pane_layout", {
+                environmentId: bell.id,
+              });
+              expect(layout?.activePaneId).toBe("other-bell-pane");
+              await viewUnreadCodexResult(page, identity, () => goto(bell.name), unread);
               record.toast = true;
             } else {
               await goto(bell.name);
@@ -833,8 +886,6 @@ test.describe("failed native turns ring the right bell", () => {
                   .toBeUndefined();
               }
             }
-            // Let the toast finish sliding in before the screenshot.
-            await sleep(800);
             const shot = path.join(
               repositoryRoot,
               "output",
@@ -842,7 +893,11 @@ test.describe("failed native turns ring the right bell", () => {
               `5160-bell-${platform}-${kind}.png`,
             );
             mkdirSync(path.dirname(shot), { recursive: true });
-            if (!checkSplitUnread || kind !== "refused") await page.screenshot({ path: shot });
+            if (!checkSplitUnread || kind !== "refused") {
+              // Let the toast finish sliding in before the screenshot.
+              await sleep(800);
+              await page.screenshot({ path: shot });
+            }
             // The message sends the user here, so the tab must say what happened.
             await expect
               .poll(

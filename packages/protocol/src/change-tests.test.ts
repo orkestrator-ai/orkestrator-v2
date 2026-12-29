@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   blockingChangeTestFailures,
   CHANGE_TEST_STOP_CAUSES,
+  changeTestFailuresForFix,
+  changeTestHoldWords,
   changeTestSizeText,
   changeTestStopWords,
   countChangeTests,
@@ -13,6 +15,7 @@ import {
   openChangeTests,
   parseSubmittedTestList,
   requiresChangeTests,
+  silentTestRunner,
   splitSuiteDetail,
   suitePassedWhole,
   unsettledChangeTests,
@@ -153,6 +156,64 @@ describe("a change's test state", () => {
     expect(isChangeTestState({ ...state, items: [item, item] })).toBe(false);
   });
 
+  const state = (items: Partial<ChangeTestItem>[]): ChangeTestState => ({
+    ...newChangeTestState("required"),
+    status: "running",
+    items: items.map((item, index) => ({
+      id: `t${index + 1}`,
+      kind: "file",
+      target: `src/${index + 1}.test.ts`,
+      addedBy: "build",
+      reason: "",
+      status: "pending",
+      ...item,
+    })),
+  });
+  const at = "2026-12-26T10:00:00.000Z";
+  const running = { runId: "run-1", headRef: "a".repeat(40), startedAt: at, items: 1 };
+
+  test("knows since when its runner does not answer, until that run is over", () => {
+    const silent = state([{}]);
+    expect(silentTestRunner(silent)).toBeUndefined();
+    expect(changeTestHoldWords(silent)).toBeUndefined();
+    // A runner whose process is gone is only asked about again.
+    silent.runs = [{ ...running, lost: { tries: 1, retryAt: at } }];
+    expect(changeTestHoldWords(silent)).toBeUndefined();
+    silent.runs = [{ ...running, lost: { tries: 0, retryAt: at, since: at } }];
+    expect(isChangeTestState(silent)).toBe(true);
+    expect(silentTestRunner(silent)).toBe(at);
+    expect(changeTestHoldWords(silent)).toEqual({
+      short: "runner hangs",
+      step: "Runner does not answer",
+      because: "their test runner does not answer",
+    });
+    // A stop that names its own reason comes first.
+    silent.capacityStop = { reason: "Lost.", at, retryAt: at, cause: "runner-lost" };
+    expect(changeTestHoldWords(silent)!.because).toBe(
+      "their runner was lost before they could start",
+    );
+    delete silent.capacityStop;
+    silent.runs[0]!.completedAt = at;
+    expect(changeTestHoldWords(silent)).toBeUndefined();
+    silent.runs = [{ ...running, lost: { tries: 0, retryAt: at, since: "now" } }];
+    expect(isChangeTestState(silent)).toBe(false);
+  });
+
+  test("offers Fix the failures it can start on, each unclear one once", () => {
+    const failures = (items: Partial<ChangeTestItem>[]) =>
+      changeTestFailuresForFix(state(items)).map((item) => item.id);
+    expect(
+      failures([
+        { status: "failed", verdict: "related" },
+        { status: "failed", verdict: "undetermined" },
+        { status: "failed", verdict: "undetermined", fixAsked: true },
+        { status: "failed", verdict: "unrelated" },
+        { status: "pending" },
+        { status: "passed" },
+      ]),
+    ).toEqual(["t1", "t2"]);
+  });
+
   test("a file that skipped every test needs a result; a suite left out does not", () => {
     const item = (id: string, kind: "file" | "command") => ({
       id,
@@ -229,6 +290,29 @@ describe("a change's test state", () => {
       const lost = { tries: 1, retryAt: at };
       expect(isChangeTestState({ ...state(), runs: [{ ...run, lost }] })).toBe(true);
       expect(isChangeTestState({ ...state(), runs: [{ ...run, lost: { tries: 1 } }] })).toBe(false);
+      const withRun = (extra: object) => ({ ...state(), runs: [{ ...run, ...extra }] });
+      const leftOut = [{ target: "e2e/orders.ts", addedBy: "build", reason: "Covers it." }];
+      for (const good of [
+        withRun({ lost: { ...lost, ended: true, hung: true } }),
+        withRun({ endedEarly: true, stillQueued: [{ commandId: "test-01", waitedMs: 0 }] }),
+        withRun({ endAgain: { tries: 1, at } }),
+        state({ knownBroken: true }),
+        { ...state(), leftOut },
+      ]) {
+        expect(isChangeTestState(good)).toBe(true);
+      }
+      for (const bad of [
+        withRun({ lost: { ...lost, ended: "yes" } }),
+        withRun({ lost: { ...lost, hung: 1 } }),
+        withRun({ stillQueued: [{ commandId: "", waitedMs: 0 }] }),
+        withRun({ stillQueued: [{ commandId: "test-01", waitedMs: -1 }] }),
+        withRun({ endAgain: { tries: 1, at: "soon" } }),
+        { ...state(), items: [{ ...state().items[0], knownBroken: "yes" }] },
+        { ...state(), leftOut: [{ target: "e2e/orders.ts", reason: "Covers it." }] },
+        { ...state(), leftOut: leftOut[0] },
+      ]) {
+        expect(isChangeTestState(bad)).toBe(false);
+      }
       // A stop from before there were causes was always for lack of room.
       expect(changeTestStopWords(capacityStop)).toEqual(changeTestStopWords({ cause: "no-room" }));
       expect(isChangeTestState(state({ failedFiles: [""] }))).toBe(false);

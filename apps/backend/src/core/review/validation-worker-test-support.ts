@@ -23,6 +23,8 @@ import {
 
 export const fixtures: Array<{ root: string; run: ReviewValidationRun }> = [];
 export const extraRoots: string[] = [];
+/** Where this fixture's workers say which process they are; outside the workspace in the app. */
+export const workersDirectory = (root: string) => path.join(root, ".orkestrator", "workers");
 export async function gitOnPath(script: string): Promise<Record<string, string>> {
   const bin = await mkdtemp(path.join(tmpdir(), "review-validation-git-"));
   extraRoots.push(bin);
@@ -95,6 +97,7 @@ export async function uncheckedControl(
     env: {
       ...process.env,
       ORKESTRATOR_TEST_SCHEDULER_DIR: path.join(root, ".orkestrator", "scheduler"),
+      ORKESTRATOR_VALIDATION_WORKERS_DIR: workersDirectory(root),
       // The host budget defaults to the logical core count, and an unmeasured
       // command asks for four slots. On a four-core CI runner the first
       // command took every slot, so commands these tests expect to overlap

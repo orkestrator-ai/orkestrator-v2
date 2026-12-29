@@ -17,20 +17,28 @@ import {
   REVIEW_VALIDATION_ENVIRONMENT_CHANGE_PATH_MAX,
   REVIEW_VALIDATION_ENVIRONMENT_CHANGES_MAX,
   REVIEW_VALIDATION_WORKER_LOST,
+  REVIEW_VALIDATION_WORKER_SILENT_MS,
 } from "@orkestrator/protocol/review-workflow";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
+import { FAILURE_WAIT_MS } from "../test-selection/run-id.js";
 import { createCapacityBudget } from "./capacity-budget.js";
 import {
+  endSilentWorker,
+  listProcesses,
+  lostWorkerNote,
   OLD_RUNNER_WAIT_MS,
   oldRunnerLeftOut,
   processIsAlive,
   processStartedAt,
   reportsFailedGroup,
+  reportsTimedOutGroup,
   stoppedAtItsLimit,
   workerIdentity,
   workerIsGone,
+  workerLeftNothing,
 } from "./validation-worker-ends.js";
-import { createWorkspaceLock } from "./workspace-lock.js";
+import { createWorkerRecords } from "./validation-worker-record.js";
+import { createWorkspaceLock, WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
 import {
   changedScopeTestCountFailure,
   createValidationTestCountScanner,
@@ -46,19 +54,105 @@ import {
   REVIEW_VALIDATION_TEST_COLLECTOR,
 } from "./validation-test-collector.js";
 
-/** What the worker and its control both know about a worker and the workspace's lock. */
+/**
+ * How long a control waits for a worker to obey a stop before it ends one that
+ * wrote nothing in all that time.
+ */
+const VALIDATION_STOP_WAIT_MS = 10_000;
+/**
+ * The longest a stop can take: that wait, the end of the worker and its commands
+ * and a second try, on a machine that is slow because it is busy.
+ */
+export const VALIDATION_STOP_TIMEOUT_MS = 60_000;
+
+/**
+ * What the worker and its control both know about a worker and the workspace's
+ * lock. `root` is the workspace, which each of them defines.
+ */
 const WORKER_LIFETIME = String.raw`
 const workerIdentity = (${workerIdentity.toString()});
 const processStartedAt = (${processStartedAt.toString()});
 const processIsAlive = (${processIsAlive.toString()});
 const workerIsGone = (${workerIsGone.toString()});
+const WORKSPACE_LOCK_LOOKS = ${JSON.stringify(WORKSPACE_LOCK_LOOKS)};
 const createWorkspaceLock = (${createWorkspaceLock.toString()});
-const isGone = record => workerIsGone(record, {
-  alive: processIsAlive,
+const listProcesses = (${listProcesses.toString()});
+const endSilentWorker = (${endSilentWorker.toString()});
+const workerLeftNothing = (${workerLeftNothing.toString()});
+const workerRecords = (${createWorkerRecords.toString()})(require);
+const createScheduler = (${HOST_TEST_SCHEDULER_SOURCE});
+const queueRetryReason = (${hostTestQueueRetryReason.toString()});
+const fencePath = directory => require("node:path").join(directory, "fenced");
+// Tells a worker and its commands that their work was given away.
+const fence = directory => require("node:fs").writeFileSync(fencePath(directory), "", { mode: 0o600, flag: "a" });
+const processes = {
+  self: process.pid,
+  alive: pid => processIsAlive(require, pid),
   identity: pid => workerIdentity(require, pid),
   startedAt: pid => processStartedAt(require, pid),
-});
+  list: () => listProcesses(require),
+  signal: (pid, signal) => process.kill(pid, signal),
+  wait: ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },
+};
+// The worker's own record names it, when there is one. The state in the
+// workspace only does so for a look at a process, never for a signal.
+const isGone = (record, directory) => {
+  const kept = workerRecords.read(directory);
+  return workerIsGone(kept ? { heartbeat: record.heartbeat, pid: kept.pid, identity: kept.identity } : record, processes);
+};
+// Whether the commands of a worker that is gone or marked have ended. Without a
+// record, as from an older version, only their watchdog's time says so.
+const commandsEnded = directory => {
+  const kept = workerRecords.read(directory);
+  return !kept || workerRecords.isFromEarlierBoot(kept) || workerLeftNothing(kept, processes);
+};
+const leftNothing = directory => { fence(directory); return commandsEnded(directory); };
+// A worker that stays frozen would keep its places in the machine's test queue.
+const releaseQueue = pid => {
+  let queue;
+  try {
+    queue = createScheduler({ openWaitMs: 1000 });
+    queue.releaseWorker(queue.owner(root), pid);
+    return true;
+  } catch (error) {
+    // A busy queue is asked again. A broken one must not hold the workspace.
+    return queueRetryReason(error) === undefined;
+  } finally { queue?.close(); }
+};
+// Ends a silent worker that still has a process. The mark comes first: whatever
+// cannot be ended by a signal finds it before it starts or records anything.
+const endSilent = (record, directory) => {
+  fence(directory);
+  const kept = workerRecords.read(directory);
+  const pid = kept?.pid ?? record.pid;
+  const ended = endSilentWorker({ pid, identity: kept?.identity ?? null, fenced: record.fenced }, {
+    ...processes,
+    remember: left => workerRecords.write(directory, { ...kept, groups: [...kept.groups, ...left.groups], processes: left.processes }),
+  });
+  if (!ended) return false;
+  for (let look = 0; !commandsEnded(directory); look++) {
+    if (look === 10) return false;
+    processes.wait(200);
+  }
+  return releaseQueue(pid);
+};
 `;
+
+/**
+ * Starts every command's shell, which gets the worker's process id as `$2` and
+ * the path of the mark that ends the worker's say as `$4`. Its watchdog ends the
+ * command once the worker is gone or marked, and the command does not start
+ * when that happened while the login scripts ran. `kill -0` also finds a worker
+ * that has ended but was not collected, so its state is read as well: from
+ * Linux's own record, and from `ps` where there is none, as on macOS.
+ */
+export const COMMAND_GUARD =
+  '__orkestrator_abandoned() { [ ! -e "$2" ] || return 0; kill -0 "$1" 2>/dev/null || return 0; ' +
+  'local stat=""; if [ -r "/proc/$1/stat" ]; then { read -r stat < "/proc/$1/stat"; } 2>/dev/null; ' +
+  'case "$stat" in *") Z "*|*") X "*) return 0;; esac; ' +
+  'else case "$(ps -o stat= -p "$1" 2>/dev/null)" in Z*|X*) return 0;; esac; fi; return 1; }; ' +
+  '( until __orkestrator_abandoned "$2" "$4"; do sleep 1; done; kill -KILL -- -$$ ) ' +
+  "</dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; ";
 
 /**
  * Environment-side worker, launched with the application's Bun runtime from a
@@ -89,19 +183,20 @@ const runNowPath = index => path.join(directory, "scheduler-" + index + ".json${
 // Epoch zero is for this worker. A cooperative child advertises its own epoch.
 const admission = run.results.map(() => ({ epoch: 0 }));
 // The process id alone would name whatever process gets the id next.
-const identity = workerIdentity(require, process.pid);
+let identity = workerIdentity(require, process.pid);
 const stoppedAtItsLimit = (${stoppedAtItsLimit.toString()});
 const oldRunnerLeftOut = (${oldRunnerLeftOut.toString()});
 const reportsFailedGroup = (${reportsFailedGroup.toString()});
+const reportsTimedOutGroup = (${reportsTimedOutGroup.toString()});
 const MISSED_GROUPS = ${JSON.stringify(MISSED_GROUPS_LIMITATION)};
-const workspaceLock = createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, isGone });
+const workspaceLock = createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, ...WORKSPACE_LOCK_LOOKS, isGone, leftNothing, endSilent: (record, directory) => Date.now() - record.heartbeat > ${REVIEW_VALIDATION_WORKER_SILENT_MS} && endSilent(record, directory) });
 const active = new Map();
-const createScheduler = (${HOST_TEST_SCHEDULER_SOURCE});
+const COMMAND_GUARD = ${JSON.stringify(COMMAND_GUARD)};
+const FAILURE_WAIT_MS = Math.min(${FAILURE_WAIT_MS}, Number(process.env.ORKESTRATOR_TEST_FAILURE_WAIT_MS) || ${FAILURE_WAIT_MS});
 const HOST_TEST_QUEUE_BROKEN = ${JSON.stringify(HOST_TEST_QUEUE_BROKEN)};
 const QUEUE_STUCK_MS = ${HOST_TEST_QUEUE_STUCK_MS};
 // Opening the queue blocks this process, which has a heartbeat to write.
 const QUEUE_OPEN_WAIT_MS = 1000;
-const queueRetryReason = (${hostTestQueueRetryReason.toString()});
 let scheduler;
 let policy = { cooperativeCommands: [], profiles: {} };
 // Set when the repository's scheduling config was unusable. It is reported on
@@ -117,6 +212,9 @@ const NO_TESTS_LIMITATION = ${JSON.stringify(NO_TESTS_LIMITATION)};
 const collectorSource = ${JSON.stringify(REVIEW_VALIDATION_TEST_COLLECTOR)};
 const snapshotSource = ${JSON.stringify(REVIEW_VALIDATION_REPORT_SNAPSHOT)};
 const collectors = new Set();
+const children = new Set();
+// Their process groups, as this worker's record outside the workspace names them.
+const groups = new Map();
 const collectionTasks = new Set();
 let collectionTail = Promise.resolve();
 const tickets = new Set();
@@ -150,10 +248,28 @@ let stopping = false;
 let stateWrites = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Another worker may do this run's work now. Nothing this one still starts or
+// writes would count, so it ends together with whatever it has running.
+function endIfFenced() {
+  if (!fs.existsSync(fencePath(directory))) return;
+  for (const child of children) killTree(child, "SIGKILL");
+  for (const child of collectors) child.kill("SIGKILL");
+  process.exit(1);
+}
 function persist() {
+  endIfFenced();
   const temp = statePath + "." + process.pid + "." + (++stateWrites);
-  fs.writeFileSync(temp, JSON.stringify({ run, heartbeat: Date.now(), pid: process.pid, identity, runNowVersion: 2, admission }), { mode: 0o600, flag: "wx" });
+  fs.writeFileSync(temp, JSON.stringify({ run, heartbeat: Date.now(), pid: process.pid, identity, fenced: 1, runNowVersion: 2, admission }), { mode: 0o600, flag: "wx" });
+  // This process can be held anywhere here, for as long as it takes to settle its
+  // run. Whoever does that marks the run and then removes every file like this
+  // one. One written later meets the mark in this look, and one written earlier
+  // is gone, so an old state never replaces the settled one.
+  endIfFenced();
   fs.renameSync(temp, statePath);
+}
+function recordWorker() {
+  // Without a record this worker gets no signal when it hangs, only the mark.
+  try { workerRecords.write(directory, { pid: process.pid, identity, groups: [...groups.values()], processes: [] }); } catch {}
 }
 function killTree(child, signal) {
   try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
@@ -358,11 +474,12 @@ async function execute(cmd, index, readyAt) {
         if (reason === undefined) throw error;
         result.queueReason = reason;
         result.queuedMs = Date.now() - queuedAt;
+        result.capacityWaitMs = Date.now() - (openingSince ??= Date.now());
         persist();
         if (stopping) throw new Error("Validation was cancelled while queued");
         if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
         if (capacityBudget.isOver(queuedAt)) giveUp(queuedAt);
-        if (Date.now() - (openingSince ??= Date.now()) >= QUEUE_STUCK_MS) throw new Error(HOST_TEST_QUEUE_BROKEN + " " + Math.round(QUEUE_STUCK_MS / 60000) + " minutes, so this did not run");
+        if (Date.now() - openingSince >= QUEUE_STUCK_MS) throw new Error(HOST_TEST_QUEUE_BROKEN + " " + Math.round(QUEUE_STUCK_MS / 60000) + " minutes, so this did not run");
         await delay(1000);
       }
     }
@@ -383,7 +500,10 @@ async function execute(cmd, index, readyAt) {
       const workers = profile.workers === undefined ? wanted : Math.max(minWorkers, Math.min(wanted, estimateWorkers(cmd) ?? wanted));
       // A contention-tolerant command (the repository's profile says so) starts
       // without waiting for free CPU slots; see the host scheduler's admit().
-      const request = { owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? wanted * 1024)), resources, tolerant: profile.contention === "tolerant", project: hostProject(), label };
+      const memoryMiB = Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? wanted * 1024));
+      // Fewer workers need less memory, which lets a small part start by itself.
+      const minMemoryMiB = Math.max(1, Math.ceil(memoryMiB * minWorkers / wanted));
+      const request = { owner, workers, minWorkers, memoryMiB, minMemoryMiB, resources, tolerant: profile.contention === "tolerant", project: hostProject(), label };
       const hostQueuedAt = Date.now();
       // A full or busy queue is one more reason to wait, not a failed command.
       const askAgain = async error => {
@@ -392,6 +512,7 @@ async function execute(cmd, index, readyAt) {
         result.queueReason = reason;
         delete result.queueWait;
         result.queuedMs = Date.now() - queuedAt;
+        result.capacityWaitMs = Date.now() - hostQueuedAt;
         persist();
         if (stopping) throw new Error("Validation was cancelled while queued");
         if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
@@ -428,13 +549,17 @@ async function execute(cmd, index, readyAt) {
           persist();
         }
         if (status.state === "running") {
+          delete result.capacityWaitMs;
           result.reservedWorkers = status.workers;
           // A suite that mostly waits reserves less than the workers it runs. It
           // still runs all of them, unless the machine had only a part to give.
-          grantedWorkers = Math.max(status.workers, Math.floor(wanted * status.workers / workers));
+          // One that started early got its smallest size, because the machine had
+          // room for just that.
+          grantedWorkers = status.selfStarted ? status.workers : Math.max(status.workers, Math.floor(wanted * status.workers / workers));
           break;
         }
         result.queuedMs = Date.now() - queuedAt;
+        result.capacityWaitMs = Date.now() - hostQueuedAt;
         if (stopping) throw new Error("Validation was cancelled while queued");
         if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
         if (capacityBudget.isOver(hostQueuedAt)) giveUp(hostQueuedAt);
@@ -483,6 +608,7 @@ async function execute(cmd, index, readyAt) {
   result.status = "running";
   delete result.queueReason;
   delete result.queueWait;
+  delete result.capacityWaitMs;
   result.startedAt = new Date().toISOString();
   const started = performance.now();
   let testCounts;
@@ -505,7 +631,7 @@ async function execute(cmd, index, readyAt) {
     const watchOutput = !cooperative && profile.noProgressTimeoutMs !== undefined;
     const signalStart = watchOutput ? "printf '' >> \"$3\" || exit 75; " : "";
     // Only the command is lowered: this supervisor's heartbeat must stay prompt.
-    const shell = "${LOW_PRIORITY_SHELL_PREFIX}( while kill -0 \"$2\" 2>/dev/null; do sleep 1; done; kill -KILL -- -$$ ) </dev/null >/dev/null 2>&1 & __orkestrator_validation_watchdog=$!; trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; { times; } 2>/dev/null >\"$3\" || true' EXIT; " + signalStart + "eval \"$1\"";
+    const shell = "${LOW_PRIORITY_SHELL_PREFIX}" + COMMAND_GUARD + "trap 'kill \"$__orkestrator_validation_watchdog\" 2>/dev/null || true; { times; } 2>/dev/null >\"$3\" || true' EXIT; if __orkestrator_abandoned \"$2\" \"$4\"; then exit 75; fi; unset -f __orkestrator_abandoned; " + signalStart + "eval \"$1\"";
     // Do not leak an outer command's cooperative channel into unrelated nested
     // runners. A declared cooperative command owns this private channel only.
     const env = { ...process.env };
@@ -538,15 +664,27 @@ async function execute(cmd, index, readyAt) {
       env.ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS = String(cooperativeQueueLimitMs);
       if (label) env.ORKESTRATOR_VALIDATION_LABEL = label;
     }
-    const child = spawn("bash", ["-lc", shell, "review-validation", cmd.command, String(process.pid), cpuPath], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    endIfFenced();
+    const child = spawn("bash", ["-lc", shell, "review-validation", cmd.command, String(process.pid), cpuPath, fencePath(directory)], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     spawned = child.pid !== undefined;
+    children.add(child);
+    if (child.pid) {
+      groups.set(child.pid, { pid: child.pid, identity: workerIdentity(require, child.pid) });
+      recordWorker();
+      // Its shell took the watchdog along, so the record has to name what is left.
+      child.once("exit", recordWorker);
+    }
     let failure;
     let forceKill;
+    let waitingSince;
+    // It was stopped while none of its groups ran, so the rest never got room.
+    let cutWaiting = false;
     // CPU use up to a stop. The shell cannot report it: it is killed too.
     let cutOff;
     const stopJob = reason => {
       if (failure) return;
       failure = reason;
+      cutWaiting = waitingSince !== undefined;
       if (!cooperative && child.pid) {
         const ms = scheduler.treeCpuMs(child.pid);
         if (ms !== undefined) cutOff = { ms: Math.round(ms), wallMs: performance.now() - started };
@@ -558,7 +696,7 @@ async function execute(cmd, index, readyAt) {
     try { if (ticket && child.pid) scheduler.registerChild(ticket, child.pid); }
     catch { stopJob("Validation reservation could not record its child; evidence is incomplete"); }
     let projection;
-    let waitingSince;
+    let endedForFailure = false;
     let legacyAt = performance.now(), legacyExecutionMs = 0, legacyQueuedMs = 0;
     // Measure staleness from the last successful read, not from spawn. Before
     // the first publish the channel does not exist, so every read fails; a cold
@@ -595,12 +733,19 @@ async function execute(cmd, index, readyAt) {
         result.executionUpdatedAt = new Date(value.heartbeat).toISOString();
         result.queueReason = typeof value.queueReason === "string" && value.queueReason.length > 0 && value.queueReason.length <= 1024 ? value.queueReason : undefined;
         result.queueWait = value.state === "queued" && isQueueWait(value.queueWait) ? value.queueWait : undefined;
+        if (value.state === "queued") result.capacityWaitMs = value.queuedMs;
+        else delete result.capacityWaitMs;
         const job = active.get(cmd.id);
         if (job) job.weight = value.state === "running" ? cmd.weight : 0;
         // Its own limit ends one group's wait. This one ends the whole command's,
         // also when another command used up the time after this one started.
         waitingSince = value.state === "queued" ? waitingSince ?? Date.now() : undefined;
         if (capacityBudget.isCooperativeOver(waitingSince, value.queuedMs)) stopJob("Host capacity wait expired; validation is incomplete");
+        // A group that failed is work for Fix, which the wait of the others would hold back.
+        else if (cmd.endsForFailure === true && value.groupFailed === true && waitingSince !== undefined && Date.now() - waitingSince >= FAILURE_WAIT_MS) {
+          endedForFailure = true;
+          stopJob("Host capacity wait expired; validation is incomplete");
+        }
         if (value.executionMs >= cmd.timeoutMs) stopJob("Validation command timed out");
       } catch {
         if (performance.now() - lastProgressAt > (projection ? COOPERATIVE_STALE_MS : COOPERATIVE_STARTUP_MS)) stopJob("Cooperative test runner stopped reporting scheduling progress; validation is incomplete");
@@ -660,8 +805,11 @@ async function execute(cmd, index, readyAt) {
       clearTimeout(timeout);
       if (noProgress) clearInterval(noProgress);
       updateClock();
+      delete result.capacityWaitMs;
       // Clean up descendants even if their parent exited without waiting for them.
       killTree(child, "SIGKILL");
+      children.delete(child);
+      if (groups.delete(child.pid)) recordWorker();
       if (forceKill) clearTimeout(forceKill);
       result.exitCode = typeof code === "number" ? code : null;
       // Review Playwright reporters preserve timeout output and use the CLI's
@@ -677,20 +825,26 @@ async function execute(cmd, index, readyAt) {
       const report = cooperative && code !== 0 ? runnerReport(streams[0].file) : "";
       const leftOut = !failure && !expired && !queueBroken && cooperative ? oldRunnerLeftOut({ exitCode: code, state: projection?.state, output: report }) : undefined;
       const gaveUp = !leftOut ? null : leftOut === "expired" ? "Host capacity wait expired; validation is incomplete" : "Test capacity queue is " + leftOut + "; command did not run";
-      const waitEnded = failure?.startsWith("Host capacity wait expired") === true;
       // A group that failed is a result, whatever kept the others from running.
-      const missedGroups = (expired || queueBroken || gaveUp || waitEnded) && (projection?.groupFailed === true || reportsFailedGroup(report))
-        ? MISSED_GROUPS + ", because " + (queueBroken || leftOut === "busy" ? "this machine's test queue did not answer" : "the machine had no room for them") + ", and another one failed; inspect captured output" : null;
+      const groupFailed = projection?.groupFailed === true || reportsFailedGroup(report);
+      const waitEnded = failure?.startsWith("Host capacity wait expired") === true ||
+        cutWaiting && groupFailed && failure === "Validation was cancelled";
+      // One that its time limit ended is none, but it did not lack room either.
+      const besides = [groupFailed && "another one failed", (projection?.groupTimedOut === true || reportsTimedOutGroup(report)) && "another one reached its time limit"].filter(Boolean);
+      const leftGroups = (expired || queueBroken || gaveUp || waitEnded) && besides.length
+        ? MISSED_GROUPS + ", because " + (queueBroken || leftOut === "busy" ? "this machine's test queue did not answer" : "the machine had no room for them") + ", and " + besides.join(", and ") + "; inspect captured output" : null;
+      const missedGroups = groupFailed ? leftGroups : null;
       if (gaveUp) {
         // Only one that gave up waited for its own, shorter limit. It ends no
         // other command's wait, so the others keep theirs.
         result.capacityWaitMs = Math.max(projection?.queuedMs ?? 0, leftOut === "expired" ? Math.min(${OLD_RUNNER_WAIT_MS}, cooperativeQueueLimitMs) : 0);
       } else if (expired || waitEnded) {
-        capacityBudget.expire();
+        // Without room for a minute, not for the whole limit: the others go on waiting.
+        if (!endedForFailure && !stopping) capacityBudget.expire();
         // A group that gave up waited for the whole limit, even while others ran.
         result.capacityWaitMs = Math.max(projection?.queuedMs ?? 0, expired ? cooperativeQueueLimitMs : 0);
       }
-      const unavailable = missedGroups ? null : failure ?? expired ?? queueBroken ?? gaveUp ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
+      const unavailable = missedGroups ? null : leftGroups ?? failure ?? expired ?? queueBroken ?? gaveUp ?? interrupted ?? (code === null ? "Validation command ended without an exit code" : code === 75 ? "Validation reported infrastructure unavailability (exit 75); inspect captured output" : cooperative && (!projection || !["completed", "incomplete"].includes(projection.state)) ? "Cooperative runner did not seal its scheduling result" : projection?.state === "incomplete" ? "One or more groups could not complete; inspect captured output" : null);
       let counted;
       try { counted = testCounts?.finish(); } catch {}
       if (counted && counted.testsRun !== undefined) result.testsRun = counted.testsRun;
@@ -776,9 +930,18 @@ async function execute(cmd, index, readyAt) {
 async function main() {
   run.status = "running";
   if (fs.existsSync(cancelPath)) stopping = true;
+  workerRecords.forgetOld();
+  recordWorker();
   persist();
+  let identityAt = Date.now();
   const heartbeat = setInterval(() => {
     try {
+      // Without it a worker that hangs cannot be proven to be this one.
+      if (identity === null && Date.now() - identityAt >= 10000) {
+        identityAt = Date.now();
+        identity = workerIdentity(require, process.pid);
+        if (identity !== null) recordWorker();
+      }
       if (fs.existsSync(cancelPath)) stop("Validation was cancelled");
       stopRequestedCommands();
       persist();
@@ -1001,7 +1164,10 @@ async function main() {
     scheduler?.close();
     run.completedAt = new Date().toISOString();
     try { persist(); }
-    finally { if (ownsLock) workspaceLock.release(); }
+    finally {
+      if (ownsLock) workspaceLock.release();
+      workerRecords.forget(directory);
+    }
   }
 }
 main().catch(() => { stop("Validation worker failed"); process.exitCode = 1; });
@@ -1114,16 +1280,22 @@ function readOwnState(text) {
 }
 function readRecord() {
   const state = readOwnState(readStateText());
-  if (["planned", "running"].includes(state.run.status) && Date.now() - state.heartbeat > 30000 && input.action !== "cancel") {
-    throw new Error(WORKER_LOST + "; execution is uncertain and will not be automatically repeated");
+  // Cancelling and stopping a command deal with a silent worker themselves.
+  if (UNFINISHED.includes(state.run.status) && Date.now() - state.heartbeat > 30000 && !["cancel", "stop-command"].includes(input.action)) {
+    throw new Error(WORKER_LOST + lostWorkerNote(state.heartbeat, isGone(state, directory)));
   }
   return state;
 }
 const read = () => readRecord().run;
 function refuseRunNow(message) { process.stderr.write(message); process.exitCode = 1; }
 const UNSETTLED = ["pending", "queued", "running"];
+const UNFINISHED = ["planned", "running"];
 ${WORKER_LIFETIME}
 const WORKER_LOST = ${JSON.stringify(REVIEW_VALIDATION_WORKER_LOST)};
+const lostWorkerNote = (${lostWorkerNote.toString()});
+// How long a worker gets to obey a stop. One that wrote nothing in all that time
+// is ended, whatever it was silent for before.
+const STOP_WAIT_MS = Math.min(${VALIDATION_STOP_WAIT_MS}, Number(process.env.ORKESTRATOR_VALIDATION_STOP_WAIT_MS) || ${VALIDATION_STOP_WAIT_MS});
 // A detached worker that dies before its first snapshot never ran a command.
 // Wait (bounded) for that snapshot or the child's exit, so a launch that was
 // rejected settles the claim instead of leaving it planned until it goes stale.
@@ -1196,6 +1368,59 @@ async function launchWorker(body, claim) {
     // heartbeat check reports it later; it is never launched a second time.
   } finally { child.unref(); }
 }
+// Watches a worker that was told to stop. It is over with one that is gone, or
+// that was ended here after it wrote nothing for the whole wait.
+function watchSilence() {
+  let seen, since, looks = 0, goneSince, attempts = 0;
+  return {
+    look(record) {
+      if (record.heartbeat !== seen) { seen = record.heartbeat; since = Date.now(); looks = 0; }
+      looks++;
+    },
+    /** Whether there is a reason to go on watching past the ordinary wait. */
+    unbroken: () => since !== undefined && (goneSince !== undefined
+      // Its commands may take a moment to end. The next stop asks again.
+      ? Date.now() - goneSince < STOP_WAIT_MS + 5000
+      : attempts < 2 && looks > 1 && Date.now() - seen >= 3000),
+    isOver(record) {
+      // A later process may have got the worker's id. While that is unsure it
+      // counts as the worker, because a second one could run a command twice.
+      if (isGone(record, directory)) {
+        // One that was held and then killed ended just now, however old its last
+        // sign of life is, and its commands' watchdog needs a moment to see it.
+        const leftRunning = record.pid && record.run.results.some(result => result.startedAt !== undefined && ["queued", "running"].includes(result.status));
+        goneSince ??= Date.now();
+        return leftNothing(directory) && (!leftRunning || Date.now() - goneSince >= 3000);
+      }
+      goneSince = undefined;
+      // The number of looks tells silence from a machine that slept meanwhile.
+      if (since === undefined || looks < 10 || Date.now() - since < STOP_WAIT_MS) return false;
+      attempts++;
+      return endSilent(record, directory);
+    },
+  };
+}
+// Settles the run of a worker that is certainly gone.
+function endRun(record, error, stoppedId) {
+  const run = record.run;
+  run.status = "cancelled";
+  run.completedAt = new Date().toISOString();
+  run.error = error;
+  const stopped = run.results.find(result => result.id === stoppedId);
+  if (stopped) Object.assign(stopped, { status: "incomplete", limitation: "Stopped by the user before it completed; validation is incomplete" });
+  // The old worker can be held between its last look for the mark and the write of
+  // its state. That write moves a file into place, which is gone from here on.
+  fence(directory);
+  for (const name of fs.readdirSync(directory)) {
+    if (/^state\.json\.\d+\.\d+$/.test(name)) fs.rmSync(path.join(directory, name), { force: true });
+  }
+  const temp = statePath + ".cancel-" + process.pid;
+  fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
+  fs.renameSync(temp, statePath);
+  createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, ...WORKSPACE_LOCK_LOOKS, isGone }).abandon();
+  workerRecords.forget(directory);
+  return run;
+}
 async function main() {
   root = fs.realpathSync(input.root);
   directory = path.join(root, ".orkestrator", "review-artifacts", input.run.id);
@@ -1208,17 +1433,25 @@ async function main() {
     const id = input.resultId;
     if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) || !input.run.plan.commands.some(cmd => cmd.id === id)) throw new Error("Validation command is unavailable");
     if (!fs.existsSync(statePath)) throw new Error("Validation state is missing");
-    const settled = run => !["planned", "running"].includes(run.status) || !UNSETTLED.includes(run.results.find(result => result.id === id)?.status);
-    let current = read();
-    if (!settled(current)) {
+    const settled = run => !UNFINISHED.includes(run.status) || !UNSETTLED.includes(run.results.find(result => result.id === id)?.status);
+    let current = readRecord();
+    if (!settled(current.run)) {
       fs.writeFileSync(path.join(directory, "cancel-command-" + id), "", { mode: 0o600, flag: "a" });
+      const watch = watchSilence();
       const deadline = Date.now() + 5000;
-      while (!settled(current) && Date.now() < deadline) {
+      // A worker that writes nothing gets the longer wait, and is then ended.
+      while (!settled(current.run) && (Date.now() < deadline || watch.unbroken())) {
+        if (watch.isOver(current)) {
+          current.run = endRun(current, "The validation worker did not answer and was ended", id);
+          break;
+        }
         await new Promise(resolve => setTimeout(resolve, 100));
-        current = read();
+        current = readRecord();
+        watch.look(current);
       }
+      if (!settled(current.run) && Date.now() - current.heartbeat > 30000) throw new Error(WORKER_LOST + lostWorkerNote(current.heartbeat, isGone(current, directory)));
     }
-    process.stdout.write(JSON.stringify(current));
+    process.stdout.write(JSON.stringify(current.run));
     return;
   }
   if (input.action === "run-now") {
@@ -1228,7 +1461,7 @@ async function main() {
     let current = readRecord();
     const index = current.run.results.findIndex(result => result.id === id);
     const status = () => current.run.results[index]?.status;
-    const active = () => ["planned", "running"].includes(current.run.status);
+    const active = () => UNFINISHED.includes(current.run.status);
     const admission = () => current.admission?.[index];
     if (active() && status() === "pending") {
       return refuseRunNow("Run is available once the command is waiting for capacity.");
@@ -1268,26 +1501,18 @@ async function main() {
   if (input.action === "cancel") {
     // Persistent tombstone also prevents a delayed launcher from starting work.
     fs.writeFileSync(path.join(directory, "cancel"), "", { mode: 0o600, flag: "a" });
-    const deadline = Date.now() + 10000;
-    while (fs.existsSync(statePath) && Date.now() < deadline) {
+    const watch = watchSilence();
+    const deadline = Date.now() + STOP_WAIT_MS;
+    while (fs.existsSync(statePath)) {
       // One validated read. A settled run (a completed run, or a launch that
       // was confirmed failed) is returned unchanged: stale recovery below is
       // only for runs that may still be executing.
       const record = readRecord();
       const run = record.run;
-      if (!["planned", "running"].includes(run.status)) { process.stdout.write(JSON.stringify(run)); return; }
-      // A later process may have got the worker's id. While that is unsure it
-      // counts as the worker, because a second one could run a command twice.
-      if (isGone(record)) {
-        run.status = "cancelled";
-        run.completedAt = new Date().toISOString();
-        run.error = "Validation worker stopped; unfinished command results are uncertain";
-        const temp = statePath + ".cancel-" + process.pid;
-        fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
-        fs.renameSync(temp, statePath);
-        createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, isGone }).abandon();
-      }
-      if (!["planned", "running"].includes(run.status)) { process.stdout.write(JSON.stringify(run)); return; }
+      if (!UNFINISHED.includes(run.status)) { process.stdout.write(JSON.stringify(run)); return; }
+      watch.look(record);
+      if (watch.isOver(record)) { process.stdout.write(JSON.stringify(endRun(record, "Validation worker stopped; unfinished command results are uncertain"))); return; }
+      if (Date.now() >= deadline && !watch.unbroken()) break;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     if (fs.existsSync(statePath)) throw new Error("Validation cancellation has not settled");
@@ -1321,7 +1546,7 @@ async function main() {
 }
 return main().catch(error => {
   // A fixed text only: the caller tells a lost worker from every other failure by it.
-  if (String(error && error.message).startsWith(WORKER_LOST)) process.stderr.write(WORKER_LOST + ". ");
+  if (String(error && error.message).startsWith(WORKER_LOST)) process.stderr.write(error.message + ". ");
   process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review");
   process.exitCode = 1;
 });

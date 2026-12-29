@@ -57,10 +57,10 @@ import {
 import { parseReviewPackageReference } from "../review/index.js";
 import {
   buildTicketChecks,
-  clearCapacityStop,
   nameItems,
   recordTestGaps,
   requeueForRetry,
+  resumeCapacityWait,
 } from "../test-selection/index.js";
 import {
   advanceChangeTests,
@@ -250,7 +250,7 @@ export class BuildPipelineTestStep {
     const state = pipeline.changeTests ?? newChangeTestState(pipeline.testRules);
     state.attempts = 0;
     state.status = "listed";
-    clearCapacityStop(state);
+    resumeCapacityWait(state);
     pipeline.changeTests = state;
     pipeline.phase = "preparing-package";
     delete pipeline.stallWarning;
@@ -371,8 +371,8 @@ export class BuildPipelineTestStep {
       logFields: { pipelineId: pipeline.id },
     });
     if (advanced.kind === "waiting") return;
-    if (advanced.kind === "settled") {
-      await this.finish(pipeline);
+    if (advanced.kind === "settled" || advanced.kind === "failures") {
+      await this.finish(pipeline, advanced.kind === "failures");
       return;
     }
     if (advanced.kind === "no-capacity") {
@@ -435,17 +435,21 @@ export class BuildPipelineTestStep {
    * Only what the change has to answer for can stop the build here. Under the
    * rules for required checks everything else without a pass becomes a gap,
    * after at most one Fix.
+   *
+   * While others still wait for the machine (`waiting`) a failure goes to Fix all
+   * the same, and they run against the repaired code. Nothing but Fix, or a stop
+   * for the failure itself, may follow then: the change is not tested yet.
    */
-  private async finish(pipeline: BuildPipeline): Promise<void> {
+  private async finish(pipeline: BuildPipeline, waiting = false): Promise<void> {
     const state = pipeline.changeTests!;
-    state.status = "finished";
+    if (!waiting) state.status = "finished";
     if (await this.host.finishMergedPullRequest(pipeline)) return;
     const strict = requiresChangeTests(state);
     if (strict) recordTestGaps(state);
     const config = await this.ctx.storage.loadConfig();
     const repairsBroken = addressFindingsPreExistingFailurePolicy(config.global) === "repair";
     const asked = new Set(state.repair?.targets ?? []);
-    const open = openChangeTests(state);
+    const open = openChangeTests(state).filter((item) => !waiting || item.status !== "pending");
     // Fix has to resolve these however often they come back.
     const required = open.filter((item) =>
       strict ? needsChangeTestPass(item) : item.status !== "failed" || item.verdict === "related",
@@ -456,7 +460,12 @@ export class BuildPipelineTestStep {
       ...(repairsBroken ? state.items.filter((item) => item.alreadyBroken) : []),
     ].filter((item) => !asked.has(item.target) || (strict && !item.alreadyBroken));
     const goOn = async (): Promise<void> => {
+      // What gets no Fix any more is a gap. What waits goes on waiting.
       recordTestGaps(state, true);
+      if (waiting) {
+        await this.ctx.save(pipeline, pipeline.backendRevision);
+        return;
+      }
       await this.host.startStage(pipeline, "verify", "verifying");
     };
     if (required.length === 0 && once.length === 0) {
@@ -514,6 +523,9 @@ export class BuildPipelineTestStep {
         ...new Set([...(state.repair?.targets ?? []), ...items.map((item) => item.target)]),
       ].slice(-1_000),
     };
+    // Tests that waited for the machine keep that time, and wait on after the repair.
+    state.status = "finished";
+    resumeCapacityWait(state);
     archiveValidationRun(pipeline);
     // The Fix prompt reads these to tell a rejected verdict from failed tests.
     delete pipeline.verificationResult;

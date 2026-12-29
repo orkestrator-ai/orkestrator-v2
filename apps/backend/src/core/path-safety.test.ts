@@ -1002,6 +1002,78 @@ process.exit(Bun.spawnSync([${JSON.stringify(realExecPath)}, ...args], { stdio: 
     expect(await fs.readdir(inner!)).toEqual(["added"]);
   });
 
+  test("macOS: goes back into a folder until the files stop coming", async () => {
+    const root = await createWorktree();
+    await createTree(root);
+    await instrumentHelper(
+      standIn(
+        `${AS_MACOS} let added = 0; ${beforeRemovingB('if (added++ < 20) { fs.mkdirSync("b/new" + added); fs.writeFileSync("b/new" + added + "/file", "x"); }')}`,
+      ),
+    );
+    await removeConfinedDirectory(root, "tree");
+    expect(await fs.readdir(root)).toEqual([]);
+  });
+
+  for (const [what, clock, removals] of [
+    ["a fixed number of times", "performance.now = () => 0;", 501],
+    ["for a fixed time", "let clock = 0; performance.now = () => (clock += 2_000);", 3],
+  ] as const) {
+    test(`macOS: goes back into a folder that never stays empty only ${what}`, async () => {
+      const root = await createWorktree();
+      const tried = path.join(await createWorktree(), "tried");
+      const [, , inner] = await createTree(root);
+      await instrumentHelper(
+        standIn(
+          `${AS_MACOS} ${clock} ${beforeRemovingB(`fs.writeFileSync("b/added", "x"); fs.appendFileSync(${quoted(tried)}, ".");`)}`,
+        ),
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({
+        code: "ENOTEMPTY",
+      });
+      expect((await fs.readFile(tried, "utf8")).length).toBe(removals);
+      expect(await fs.readdir(inner!)).toEqual(["added"]);
+    });
+  }
+
+  for (const [what, code, body] of [
+    [
+      "a folder that took its place",
+      "PATH_REPLACED",
+      (outside: string, moved: string) =>
+        `fs.renameSync(name, ${quoted(moved)}); fs.renameSync(${quoted(outside)}, name);`,
+    ],
+    [
+      "a link that took its place",
+      "PATH_REPLACED",
+      (outside: string, moved: string) =>
+        `fs.renameSync(name, ${quoted(moved)}); fs.symlinkSync(${quoted(outside)}, name);`,
+    ],
+    [
+      "another filesystem mounted there since",
+      "EBUSY",
+      (outside: string) =>
+        `fs.renameSync(${quoted(outside)}, "b/mounted"); const find = fs.lstatSync; fs.lstatSync = (at) => { const stat = find(at); if (String(at) === "mounted") stat.dev += 1; return stat; };`,
+    ],
+  ] as const) {
+    test(`macOS: going back into a folder removes nothing from ${what}`, async () => {
+      const root = await createWorktree();
+      const holder = await createWorktree();
+      const outside = path.join(holder, "outside");
+      await fs.mkdir(outside);
+      await fs.writeFile(path.join(outside, "kept"), "kept");
+      const [, , inner] = await createTree(root);
+      // The folder is not empty the first time, and changes before it is entered again.
+      await instrumentHelper(
+        standIn(
+          `${AS_MACOS} const rmdir = fs.rmdirSync; fs.rmdirSync = (name) => { if (String(name) !== "b") return rmdir(name); fs.writeFileSync("b/added", "x"); try { rmdir(name); } catch (error) { ${body(outside, path.join(root, "moved"))} throw error; } };`,
+        ),
+      );
+      await expect(removeConfinedDirectory(root, "tree")).rejects.toMatchObject({ code });
+      const kept = code === "EBUSY" ? path.join(inner!, "mounted/kept") : path.join(inner!, "kept");
+      expect(await fs.readFile(kept, "utf8")).toBe("kept");
+    });
+  }
+
   // An access list or an immutable flag leaves the mode as it is and refuses the
   // entry itself. Neither can be set here, so these answer as the system does.
   for (const [what, code, stand] of [

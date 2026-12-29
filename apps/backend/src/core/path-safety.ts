@@ -8,6 +8,7 @@ import { dlopen, FFIType, ptr, read, type Pointer } from "bun:ffi";
 import { FILE_WRITE_CONFLICT_MESSAGE } from "@orkestrator/protocol/file-write-precondition";
 import { CommandFailedError, runCommandBuffer } from "./command-capture.js";
 import { APP_SLUG } from "./constants.js";
+import { hasMacosMountWithin, macosMountPoints } from "./macos-mounts.js";
 import { assertNoNestedRepositories } from "./workspace-removal-preflight.js";
 
 export const MAX_BINARY_FILE_BYTES = 10 * 1024 * 1024;
@@ -757,6 +758,18 @@ const REMOVE_ERROR_CODES = [
 const REMOVE_ERROR_EXIT_BASE = 90;
 /** The removal helper found another folder where a checked one had been. */
 const REMOVE_REPLACED_EXIT = 73;
+/**
+ * How often one removal goes back into folders that were not empty when it came to
+ * remove them, over the whole tree. A total, not a count per folder, so that a
+ * process that keeps adding folders cannot extend it. One writer that never pauses
+ * took up to 256.
+ */
+const REMOVE_RELISTS = 500;
+/**
+ * How long one folder is gone back into. Writers that add files faster than they
+ * are removed make every listing longer, so a count alone would take very long.
+ */
+const REMOVE_RELIST_MS = 5_000;
 
 /**
  * Whether a mount list in Linux's `mountinfo` format has one at or below `folder`.
@@ -798,7 +811,9 @@ export function listsMountWithin(mountinfo: string, folder: string): boolean {
  * macOS that one would empty a mount, and often answers ENOTEMPTY for an entry it
  * was denied. The walk stops at the first entry the system refuses, with the
  * system's reason (a mode, an access list, an immutable flag), and ENOTEMPTY then
- * means only that a folder it had emptied was no longer empty.
+ * means only that a folder it had emptied was no longer empty. It then enters that
+ * folder again, with every check of a first visit, because a running process may
+ * still be adding files. `REMOVE_RELISTS` and `REMOVE_RELIST_MS` end that.
  *
  * `process.chdir` fails with ERANGE once the whole path passes the system's
  * limit, because Bun reads it back. The system call has no such limit, so the walk
@@ -891,7 +906,7 @@ const walk = (top, expected, visit) => {
     if (open.length === 0) return;
     if (!same(above(open.length - 1), open[0].found) || !same(above(open.length), parent)) replaced();
   };
-  const enter = ({ name, folder }) => {
+  const enter = ({ name, folder, since }) => {
     assertInside();
     if (!folder) return visit.other(name);
     const found = find(name);
@@ -902,7 +917,7 @@ const walk = (top, expected, visit) => {
     changeFolder(name);
     if (!same(fs.statSync("."), found)) replaced();
     const entries = [];
-    open.push({ name, found, entries });
+    open.push({ name, found, entries, since });
     if (mountHere() !== mount) throw mounted();
     assertInside();
     for (const child of fs.readdirSync(".", "buffer")) {
@@ -923,7 +938,9 @@ const walk = (top, expected, visit) => {
       if (entry) { enter(entry); continue; }
       const left = leave();
       assertInside();
-      visit.after(left);
+      // Not empty since then: entered again, as if for the first time.
+      const since = visit.after(left);
+      if (since !== undefined) enter({ name: left.name, folder: left.found, since });
     }
   } catch (error) {
     // What was just checked is gone, or is of another kind.
@@ -946,6 +963,7 @@ const restoreOwnerAccess = (top, expected) => {
   });
   return seen;
 };
+let relists = ${REMOVE_RELISTS};
 // Neither call follows a link, and rmdir takes only a folder that is empty.
 const removeEach = (top, expected, seen) => walk(top, expected, {
   before: (name, found) => {
@@ -954,10 +972,15 @@ const removeEach = (top, expected, seen) => walk(top, expected, {
   other: (name) => {
     try { fs.unlinkSync(name); } catch (error) { if (error.code !== "ENOENT") throw error; }
   },
-  after: ({ name, found }) => {
+  after: ({ name, found, since = performance.now() }) => {
     const now = find(name);
     if (!now || !sameFolder(now, found)) replaced();
-    fs.rmdirSync(name);
+    try { fs.rmdirSync(name); } catch (error) {
+      const ended = relists === 0 || performance.now() - since >= ${REMOVE_RELIST_MS};
+      if (error.code !== "ENOTEMPTY" || ended) throw error;
+      relists -= 1;
+      return since;
+    }
   },
 });
 try {
@@ -997,21 +1020,26 @@ try {
 `;
 
 /**
- * Whether something is mounted at `folder`, or on Linux anywhere below it, so what
- * is there may not be the folder's own. True when that cannot be told. `folder`
- * is a canonical path; one that does not exist holds no mount.
+ * Whether something is mounted at `folder` or anywhere below it, so what is there
+ * may not be the folder's own. True when that cannot be told. `folder` is a
+ * canonical path; one that does not exist holds no mount.
  */
 export async function holdsMount(folder: string): Promise<boolean> {
+  let ownDevice: boolean;
   try {
     const [own, above] = await Promise.all([fs.lstat(folder), fs.lstat(path.dirname(folder))]);
-    if (own.dev !== above.dev) return true;
+    ownDevice = own.dev !== above.dev;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ENOENT";
   }
-  // Only Linux can mount a folder of the same device; its list names every mount.
-  if (process.platform !== "linux") return false;
   try {
-    return listsMountWithin(await fs.readFile("/proc/self/mountinfo", "utf8"), folder);
+    // Linux's list names every mount. A device of its own is not one there: a Btrfs
+    // subvolume has one and is part of the tree.
+    if (process.platform === "linux") {
+      return listsMountWithin(await fs.readFile("/proc/self/mountinfo", "utf8"), folder);
+    }
+    if (ownDevice || process.platform !== "darwin") return ownDevice;
+    return hasMacosMountWithin(macosMountPoints(), folder);
   } catch {
     return true;
   }

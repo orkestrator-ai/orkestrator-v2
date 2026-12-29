@@ -368,7 +368,14 @@ async function cleanupWorktree(
     entry.projectPath && (await pathExists(entry.projectPath)) ? entry.projectPath : null;
   // An fsmonitor daemon outlives its worktree and is never reaped, so stop it
   // while git can still find it. Git exits at once when none is running.
-  if (await directoryExists(worktreePath)) await stopGitFsmonitorDaemon(worktreePath, run);
+  if (await directoryExists(worktreePath)) {
+    await stopGitFsmonitorDaemon(worktreePath, run);
+    // Git goes into a mounted volume and deletes what is on it before it fails on
+    // the mount point, so this must be known before git runs.
+    if (await holdsMount(await canonicalExisting(worktreePath))) {
+      throw Object.assign(new Error("Something is mounted in the worktree"), { code: "EBUSY" });
+    }
+  }
   if (projectPath && (await directoryExists(worktreePath))) {
     await run("git", ["-C", projectPath, "worktree", "remove", "--force", worktreePath], {
       timeoutMs: 120_000,

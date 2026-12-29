@@ -62,7 +62,7 @@ import type { EnvironmentCommandRunner } from "../commands/index.js";
 import type { EnvironmentMutationFence } from "../environments/index.js";
 import { graphCommandErrorLine } from "./system-environment.js";
 import type { Environment } from "../models.js";
-import { removeConfinedDirectory } from "../path-safety.js";
+import { holdsMount, removeConfinedDirectory } from "../path-safety.js";
 
 /** The environment root a container's Git runs in. */
 const CONTAINER_ROOT = "/workspace";
@@ -252,6 +252,19 @@ export class GraphBranchWorktrees {
     return exists ? gitCommonDir(defaultGitRunner, root) : null;
   }
 
+  /** Only a local environment's folders can be looked up from here. True when unsure. */
+  private async localWorktreeHoldsMount(
+    environment: Environment,
+    relative: string,
+  ): Promise<boolean> {
+    if (environment.environmentType !== "local" || !environment.worktreePath) return false;
+    try {
+      return await holdsMount(await fs.realpath(path.join(environment.worktreePath, relative)));
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
+  }
+
   /** Removes one worktree directory: Git's registration, or a confined leftover. */
   private async removeOne(
     environment: Environment,
@@ -260,6 +273,12 @@ export class GraphBranchWorktrees {
     listed: readonly GraphListedBranchWorktree[],
   ): Promise<void> {
     if (listed.some((entry) => entry.path === relative)) {
+      // Git would delete what is on a volume mounted inside before it fails.
+      if (await this.localWorktreeHoldsMount(environment, relative)) {
+        throw new GraphBranchWorktreeError(
+          "Could not remove the branch worktree: something is mounted in it",
+        );
+      }
       try {
         await this.git(runner, ["worktree", "remove", "--force", "--force", relative]);
       } catch (error) {

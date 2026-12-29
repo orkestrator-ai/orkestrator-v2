@@ -488,7 +488,9 @@ Every step is idempotent and confined:
 - **Worktree.** Refused unless the path resolves, before and after following
   symlinks, inside the recorded `worktreeRoot` (or the backend's worktree
   root for entries that predate it). Skipped if another live environment now
-  uses the same path. `git worktree remove --force`, then
+  uses the same path, and refused with `EBUSY` ("Still in use") while something
+  is mounted inside
+  ([below](#volumes-mounted-in-a-worktree)). `git worktree remove --force`, then
   `removeConfinedDirectory` for anything git did not remove, then
   `git worktree prune`. Fails if the directory still exists. A failed
   `git worktree remove` is not the step's failure (it stops at a folder it may
@@ -496,6 +498,29 @@ Every step is idempotent and confined:
   level with its reason.
 - **State directories.** Refused unless inside the data directory; removed
   with `removeConfinedDirectory`, so a symlink cannot redirect the removal.
+
+### Volumes mounted in a worktree
+
+`git worktree remove --force` does not look for mounts. It goes into a mounted
+volume, deletes everything on it and fails only on the mount point. So the
+worktree step asks `holdsMount` (`path-safety.ts`) right before it would run git,
+and while something is mounted at the worktree or anywhere below it, removes
+nothing at all. The reconciler tries again later, and the worktree goes once the
+volume is detached.
+
+- **Linux** reads `/proc/self/mountinfo`, which names every mount, bind mounts of
+  the same device included. A Btrfs subvolume has a device of its own but is not a
+  mount, so it does not count.
+- **macOS** reads the system's list with `getfsstat` (`macos-mounts.ts`), without
+  waiting for a volume that does not answer.
+- A list that cannot be read counts as a mount.
+
+A volume mounted while git is already running is not noticed. The confined removal
+that follows has its own checks, described below.
+
+The branch worktrees of a graph run lie inside the environment's worktree and are
+removed with git before it, so for a local environment `branch-worktrees.ts` makes
+the same check before each of them.
 
 ### Folders with blocked permissions
 
@@ -519,6 +544,16 @@ filesystem. So a mode, an access list or an immutable flag that still blocks the
 removal is reported as `EACCES` or `EPERM`, and `ENOTEMPTY` ("The folder was not
 empty") only when a folder that had been emptied was no longer empty. Access lists
 and flags are never cleared.
+
+A process that is still writing causes that last case. The walk then enters the
+folder again, with every check of a first visit, and tries once more. It ends with
+`ENOTEMPTY` after 500 returns in one removal (`REMOVE_RELISTS`, over all folders
+together) or once one folder has taken 5 seconds since it was first not empty
+(`REMOVE_RELIST_MS`). Measured on macOS with 300 files already in the folder, one
+process that added files without pausing needed up to 256 returns and half a
+second, and one that added a file every 2 ms needed one. Three processes that added
+files faster than they could be removed ended it after about 8 seconds. Bun's
+recursive removal, the first one on Linux, is not repeated.
 
 A path longer than the system accepts does not stop the walk. It holds each folder
 as its working directory and uses the system's own `chdir`: `process.chdir` fails
@@ -554,8 +589,8 @@ The walk checks what it is about to act on, and stops with `PATH_REPLACED`:
   the target, and the target to the folder that holds it. One moved elsewhere
   meanwhile keeps its contents.
 - The removal after a restore enters only folders the restore saw. A folder a
-  running process creates in between therefore also stops it, until the next
-  attempt. New files do not.
+  running process creates meanwhile therefore also stops it, until the next
+  attempt, also when it is found on going back into a folder. New files do not.
 
 No system call removes a name on condition of what it is, so a swap between a
 check and the very next call is not ruled out. Removing a folder then still takes

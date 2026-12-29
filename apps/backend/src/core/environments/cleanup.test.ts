@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -19,6 +19,7 @@ import {
 } from "./cleanup.js";
 import { environmentStateDirectories } from "./state-paths.js";
 import type { Environment } from "../models.js";
+import * as pathSafety from "../path-safety.js";
 import { CommandFailedError, runCommand } from "../shell.js";
 import { StorageService } from "../storage/service.js";
 import { dockerOwnerNamespace } from "../containers/ownership.js";
@@ -443,6 +444,44 @@ describe("environment cleanup steps", () => {
     expect(await runEnvironmentCleanupStep(cleanup, "worktree", context)).toBe(true);
     await expect(fs.stat(worktreePath)).rejects.toThrow();
     expect(await git(projectPath, "worktree", "list", "--porcelain")).not.toContain(worktreePath);
+    expect(await environmentCleanupLedger(dataDir).get(ENV_ID)).toBeNull();
+  });
+
+  // `cleanup-mounts.integration.test.ts` does this with a real volume.
+  test("never asks git to remove a worktree something is mounted in", async () => {
+    const { context, dataDir, worktreeDir } = await cleanupContext();
+    const { projectPath, base } = await project();
+    const worktreePath = path.join(worktreeDir, "project-feature");
+    await git(projectPath, "worktree", "add", "-q", "-b", BRANCH, worktreePath, base);
+    const cleanup = entry({ projectPath, worktreePath, branch: BRANCH, pending: ["worktree"] });
+    await environmentCleanupLedger(dataDir).record(cleanup);
+    const calls: string[][] = [];
+    const run: CleanupCommandRunner = async (command, args, options) => {
+      calls.push([command, ...args]);
+      return runCommand(command, args, options);
+    };
+    const asked: string[] = [];
+    const mount = spyOn(pathSafety, "holdsMount").mockImplementation(async (folder) => {
+      asked.push(folder);
+      return true;
+    });
+    const removal = spyOn(pathSafety, "removeConfinedDirectory");
+    try {
+      expect(await runEnvironmentCleanupStep(cleanup, "worktree", context, { run })).toBe(false);
+      expect(removal).not.toHaveBeenCalled();
+    } finally {
+      mount.mockRestore();
+      removal.mockRestore();
+    }
+    expect(asked).toEqual([worktreePath]);
+    expect(calls.filter((call) => call.includes("worktree"))).toEqual([]);
+    expect(await fs.readFile(path.join(worktreePath, "README.md"), "utf8")).toBe("README.md\n");
+    expect((await environmentCleanupLedger(dataDir).get(ENV_ID))?.failures).toEqual({
+      worktree: { summary: "EBUSY", reason: "path-in-use" },
+    });
+
+    expect(await runEnvironmentCleanupStep(cleanup, "worktree", context, { run })).toBe(true);
+    await expect(fs.stat(worktreePath)).rejects.toThrow();
     expect(await environmentCleanupLedger(dataDir).get(ENV_ID)).toBeNull();
   });
 

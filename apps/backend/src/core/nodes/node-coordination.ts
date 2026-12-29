@@ -209,10 +209,11 @@ export async function localCoordinatorContact(
 
 /** What node mail needs from the coordinator notices; set once both exist. */
 export interface NodeCoordinatorNotices {
-  /** A leaf's notice, collected by this command node. */
+  /** A leaf's notice, collected by this command node. `refusedBy` as in `CollectorDeps`. */
   deliverFromLeaf(
     item: OutboxItem,
     node: { nodeId: string; name: string },
+    refusedBy?: Set<string>,
   ): Promise<"delivered" | "declined" | "deferred">;
   /** A notice this node queued that its own coordinator should take after all. */
   takeBack(item: OutboxItem): Promise<void>;
@@ -502,9 +503,9 @@ export class NodeCoordination {
         receiveCollectedHomeReport(storage, nodeId, report, body, seq),
       notices: {
         repositoryHints: () => this.repositoryHints(),
-        deliver: (item, node) => {
+        deliver: (...notice) => {
           if (!this.coordinatorNotices) throw new Error("Coordinator notices are not ready.");
-          return this.coordinatorNotices.deliverFromLeaf(item, node);
+          return this.coordinatorNotices.deliverFromLeaf(...notice);
         },
       },
     });

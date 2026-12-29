@@ -10,6 +10,7 @@ import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import { coordinatorMainConversation } from "@orkestrator/protocol/coordinator";
 import { usageLimitAccountKey } from "@orkestrator/protocol/coordinator-notices";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { configureLogger, resetLogger } from "@orkestrator/protocol/logger";
 import { repositoryHint } from "@orkestrator/protocol/node-summaries";
 import type { LimitedAccountMove, UsageLimitStopReport } from "../agent-accounts/auto-switch.js";
 import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";
@@ -210,6 +211,7 @@ async function fleet(
   };
   const nodeCollector = new NodeMailCollector({
     retryDelayMs: 100_000,
+    now: () => now,
     selfId: async () => COMMAND,
     nodeName: async () => "Leaf one",
     link: () =>
@@ -250,8 +252,7 @@ async function fleet(
         (await command.storage.loadProjects())
           .map((project) => repositoryHint(project.gitUrl))
           .filter((hint): hint is string => Boolean(hint)),
-      deliver: (item: OutboxItem, node: { nodeId: string; name: string }) =>
-        command.coordinator.noticeRouter.fromLeaf.deliverFromLeaf(item, node),
+      deliver: (...notice) => command.coordinator.noticeRouter.fromLeaf.deliverFromLeaf(...notice),
     },
   });
   return {
@@ -515,6 +516,7 @@ describe("a machine-wide notice on a leaf", () => {
     placedEarlier.mockRestore();
     expect(f.store.state.outbox[COMMAND]?.items).toHaveLength(1);
 
+    f.advance(60_000);
     await f.collect();
     expect(f.store.state.outbox[COMMAND]?.items ?? []).toHaveLength(0);
     const received = await inbox(f.command, await f.command.main());
@@ -595,6 +597,44 @@ describe("the link", () => {
     expect(f.store.state.outbox[COMMAND]?.items).toHaveLength(1);
     f.dispose();
   });
+});
+
+test("a leaf's notice that cannot start a coordinator stays queued, with few warnings", async () => {
+  const f = await fleet();
+  const warned: string[] = [];
+  let start: { mockRestore(): void } | undefined;
+  try {
+    await f.collect();
+    await f.command.closeMain();
+    await f.leaf.coordinator.noticeRouter.deliver(repositoryNotice(f.leaf));
+    const failing = spyOn(f.command.coordinator, "ensureMainConversation").mockRejectedValue(
+      new Error("too many conversations are open"),
+    );
+    start = failing;
+    configureLogger({ sink: ({ method, line }) => void (method === "warn" && warned.push(line)) });
+    for (let read = 0; read < 100; read += 1) await f.collect();
+    expect(failing).toHaveBeenCalledTimes(100);
+    expect(f.store.state.outbox[COMMAND]!.items).toHaveLength(1);
+    // The 1st, 2nd, 4th ... 64th failure, and nothing from the router beside them.
+    expect(warned).toHaveLength(7);
+    for (const line of warned) expect(line).toContain("mail.delivery-deferred");
+
+    // On its own machine nobody else reports the failure, so the router does.
+    warned.length = 0;
+    await expect(
+      f.command.coordinator.noticeRouter.deliver(repositoryNotice(f.command)),
+    ).rejects.toThrow("too many conversations");
+    expect(warned.filter((line) => line.includes("notice.start-main-failed"))).toHaveLength(1);
+
+    start.mockRestore();
+    await f.collect();
+    expect(f.store.state.outbox[COMMAND]!.items).toHaveLength(0);
+    expect(await inbox(f.command, await f.command.main())).toHaveLength(1);
+  } finally {
+    start?.mockRestore();
+    resetLogger();
+    f.dispose();
+  }
 });
 
 describe("an awareness notice from a leaf", () => {

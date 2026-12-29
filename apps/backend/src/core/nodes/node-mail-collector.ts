@@ -12,6 +12,7 @@ import {
   type HomeReport,
 } from "./node-mail.js";
 import { linkDomainApi, type EnvelopeLink } from "./node-domain-clients.js";
+import { NodeMailRetries } from "./node-mail-retries.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("nodes");
@@ -22,6 +23,8 @@ const log = createLogger("nodes");
  * reconnect, collect it, deliver each item to the right coordinator
  * conversation here, and only then acknowledge it on the leaf. A delivery
  * that fails leaves the item in the leaf's outbox for the next attempt.
+ * `NodeMailRetries` bounds what those attempts log, and spaces out and ends
+ * those of an account-switch notice, which nobody waits for.
  *
  * The leaf is called through the `node-mail` domain client
  * (`@orkestrator/protocol/contract/domains/node-mail`, plan item 1010).
@@ -33,6 +36,8 @@ export interface CollectorLink extends EnvelopeLink {
 
 export interface CollectorDeps {
   retryDelayMs?: number;
+  /** The clock account-switch notices are retried by. */
+  now?: () => number;
   /**
    * File a leaf's project update in Orkestrator's conversation. `refused`
    * means it never will be (its handoff is gone or belongs to a replaced
@@ -85,13 +90,16 @@ export interface CollectorDeps {
   /**
    * This node's side of coordinator notices. `declined` hands one back to the
    * leaf's own coordinator: this node has no copy of its repository. A throw
-   * leaves it in the leaf's outbox for the next attempt.
+   * leaves it in the leaf's outbox for the next attempt. `refusedBy` holds the
+   * coordinators that refused an account-switch notice for good on an earlier
+   * attempt, and the delivery adds to it.
    */
   notices?: {
     repositoryHints(): Promise<string[]>;
     deliver(
       item: OutboxItem,
       node: { nodeId: string; name: string },
+      refusedBy?: Set<string>,
     ): Promise<"delivered" | "declined" | "deferred">;
   };
 }
@@ -108,9 +116,18 @@ interface CollectionResult {
    * here, false when one had another cause.
    */
   failedSenders: ReadonlyMap<string, number | false>;
+  /** Read again after the node's own retry delay. */
+  retry: boolean;
+  /** When the first account-switch notice still waiting is due again. */
+  noticeDueAt?: number;
 }
 
-const NOT_DRAINED: CollectionResult = { complete: false, drained: false, failedSenders: new Map() };
+const NOT_DRAINED: CollectionResult = {
+  complete: false,
+  drained: false,
+  failedSenders: new Map(),
+  retry: true,
+};
 
 function senderKey(environmentId: string, tabId: string): string {
   return `${environmentId}\0${tabId}`;
@@ -126,8 +143,12 @@ export class NodeMailCollector {
     { timer: ReturnType<typeof setTimeout>; delay: number }
   >();
   private readonly delays = new Map<BackendId, number>();
+  private readonly attempts: NodeMailRetries;
+  private readonly noticeTimers = new Map<BackendId, ReturnType<typeof setTimeout>>();
 
-  constructor(private readonly deps: CollectorDeps) {}
+  constructor(private readonly deps: CollectorDeps) {
+    this.attempts = new NodeMailRetries(deps.now);
+  }
 
   private retry(nodeId: BackendId): void {
     if (this.disposed || this.retries.has(nodeId) || !this.deps.link(nodeId)?.connected) return;
@@ -144,8 +165,27 @@ export class NodeMailCollector {
     this.retries.set(nodeId, { timer, delay });
   }
 
+  /** Read the outbox again when a waiting account-switch notice is due. */
+  private retryNoticeAt(nodeId: BackendId, dueAt: number | undefined): void {
+    clearTimeout(this.noticeTimers.get(nodeId));
+    this.noticeTimers.delete(nodeId);
+    if (dueAt === undefined || this.disposed) return;
+    const timer = setTimeout(
+      () => {
+        this.noticeTimers.delete(nodeId);
+        void this.collect(nodeId);
+      },
+      Math.max(0, dueAt - (this.deps.now ?? Date.now)()),
+    );
+    timer.unref?.();
+    this.noticeTimers.set(nodeId, timer);
+  }
+
   dispose(): void {
     this.disposed = true;
+    for (const timer of this.noticeTimers.values()) clearTimeout(timer);
+    this.noticeTimers.clear();
+    this.attempts.clear();
     for (const { timer } of this.retries.values()) clearTimeout(timer);
     this.retries.clear();
     this.delays.clear();
@@ -202,19 +242,23 @@ export class NodeMailCollector {
     }
     const run = (async (): Promise<CollectionResult> => {
       let complete = true;
+      let retry = false;
       let last = NOT_DRAINED;
       for (let pass = 0; pass < 20; pass++) {
         this.again.delete(nodeId);
         last = await this.collectOnce(nodeId).catch(() => NOT_DRAINED);
         complete = last.complete && complete;
+        retry = last.retry || retry;
         if (!this.again.has(nodeId) || this.disposed) break;
       }
       // A caller joined after the last pass read the outbox: its mail may be unread.
       if (this.again.delete(nodeId)) {
         complete = false;
+        retry = true;
         last = NOT_DRAINED;
       }
-      if (!complete) this.retry(nodeId);
+      if (retry) this.retry(nodeId);
+      if (last.drained) this.retryNoticeAt(nodeId, last.noticeDueAt);
       if (this.disposed) return NOT_DRAINED;
       return { ...last, complete };
     })().finally(() => {
@@ -234,10 +278,20 @@ export class NodeMailCollector {
     let failed = false;
     let deliveredPrefix = 0;
     let deferred = false;
+    /** Some item before this one stays in the outbox, so `upTo` cannot pass it. */
+    let kept = false;
+    let noticeDueAt: number | undefined;
     const failedSenders = new Map<string, number | false>();
     const seen = new Set<number>();
     const notices = this.deps.notices;
     const repositoryHints = notices ? await notices.repositoryHints() : [];
+    const result = (drained: boolean): CollectionResult => ({
+      complete: drained && !failed && noticeDueAt === undefined,
+      drained,
+      failedSenders,
+      retry: !drained || failed,
+      ...(noticeDueAt === undefined ? {} : { noticeDueAt }),
+    });
     for (let round = 0; round < 20; round += 1) {
       const batch = (await mail.collectOutbox({
         controllerId,
@@ -247,10 +301,14 @@ export class NodeMailCollector {
         attachmentMail: true,
         ...(this.deps.deliverHomeReport ? { homeReports: true } : {}),
       })) as { items?: OutboxItem[]; more?: boolean };
+      this.attempts.retain(nodeId, new Set(batch?.items?.map(({ seq }) => seq)), {
+        after,
+        through: batch?.more ? (batch.items?.at(-1)?.seq ?? after) : Infinity,
+      });
       if (!batch?.items?.length) {
         const drained = !batch?.more;
         if (drained) await this.settleOutbox(nodeId, seen);
-        return { complete: drained && !failed, drained, failedSenders };
+        return result(drained);
       }
       const delivered: number[] = [];
       const declined: number[] = [];
@@ -268,21 +326,35 @@ export class NodeMailCollector {
             );
             if (outcome === "refused") log.warn("mail.home-report-refused", { seq: item.seq });
             delivered.push(item.seq);
-            if (!failed && !deferred) deliveredPrefix = item.seq;
+            if (!kept) deliveredPrefix = item.seq;
             continue;
           }
           if (item.coordinatorNotice) {
             if (!notices) throw new Error("This node does not take coordinator notices.");
+            if (item.coordinatorNotice.kind === "auto-switch") {
+              const outcome = await this.deliverSwitchNotice(notices, item, { nodeId, name });
+              if (typeof outcome === "number") {
+                noticeDueAt = Math.min(noticeDueAt ?? outcome, outcome);
+                failedSenders.set(senderKey(item.fromEnvironmentId, item.fromTabId), false);
+                kept = true;
+                continue;
+              }
+              if (outcome === "declined") declined.push(item.seq);
+              else delivered.push(item.seq);
+              if (!kept) deliveredPrefix = item.seq;
+              continue;
+            }
             const outcome = await notices.deliver(item, { nodeId, name });
             if (outcome === "deferred") {
               this.retry(nodeId);
               // Do not acknowledge this item or advance the contiguous prefix across it.
               deferred = true;
+              kept = true;
               continue;
             }
             if (outcome === "declined") declined.push(item.seq);
             else delivered.push(item.seq);
-            if (!failed && !deferred) deliveredPrefix = item.seq;
+            if (!kept) deliveredPrefix = item.seq;
             continue;
           }
           await this.deps.deliver({
@@ -311,17 +383,18 @@ export class NodeMailCollector {
             },
           });
           delivered.push(item.seq);
-          if (!failed && !deferred) deliveredPrefix = item.seq;
+          if (!kept) deliveredPrefix = item.seq;
         } catch (error) {
           const alreadyDelivered =
             error instanceof AgentMailError && error.code === "already-delivered";
-          if (alreadyDelivered || (await this.handBack(mail, controllerId, item, error))) {
+          if (alreadyDelivered || (await this.handBack(mail, controllerId, nodeId, item, error))) {
             delivered.push(item.seq);
-            if (!failed && !deferred) deliveredPrefix = item.seq;
+            if (!kept) deliveredPrefix = item.seq;
             continue;
           }
-          log.warn("mail.delivery-deferred", { error: formatLogError(error, { message: false }) });
+          this.attempts.failed(nodeId, item, error);
           failed = true;
+          kept = true;
           const sender = senderKey(item.fromEnvironmentId, item.fromTabId);
           const onlyRoom = refusedForRoom(error) && failedSenders.get(sender) !== false;
           failedSenders.set(sender, onlyRoom && item.seq);
@@ -345,11 +418,38 @@ export class NodeMailCollector {
       if (!batch.more) {
         if (!failed && !deferred) this.delays.delete(nodeId);
         await this.settleOutbox(nodeId, seen);
-        return { complete: !failed, drained: true, failedSenders };
+        return result(true);
       }
     }
     this.retry(nodeId);
     return NOT_DRAINED;
+  }
+
+  /**
+   * Awareness nobody waits for, so unlike every other item it is tried less and
+   * less often while it fails, however often the outbox is read, and is given
+   * up after a day. A number says when it is due again.
+   */
+  private async deliverSwitchNotice(
+    notices: NonNullable<CollectorDeps["notices"]>,
+    item: OutboxItem,
+    node: { nodeId: BackendId; name: string },
+  ): Promise<"settled" | "declined" | number> {
+    const { attempts } = this;
+    if (attempts.isSettled(node.nodeId, item)) return "settled";
+    const waitsUntil = attempts.noticeWaitsUntil(node.nodeId, item);
+    if (waitsUntil !== null) return waitsUntil;
+    try {
+      const refusedBy = attempts.noticeRefusedBy(node.nodeId, item);
+      const outcome = await notices.deliver(item, node, refusedBy);
+      if (outcome === "declined") return "declined";
+      if (outcome === "deferred") throw new Error("The notice was deferred.");
+    } catch (error) {
+      const dueAt = attempts.noticeFailed(node.nodeId, item, error);
+      if (dueAt !== null) return dueAt;
+    }
+    attempts.noticeSettled(node.nodeId, item);
+    return "settled";
   }
 
   /**
@@ -371,6 +471,7 @@ export class NodeMailCollector {
   private async handBack(
     mail: NodeMailApi,
     controllerId: BackendId,
+    nodeId: BackendId,
     item: OutboxItem,
     error: unknown,
   ): Promise<boolean> {
@@ -384,16 +485,9 @@ export class NodeMailCollector {
     }
     return mail
       .returnOutboxMail({ controllerId, seq: item.seq })
-      .then(() => {
-        log.recovered("mail.return-deferred", `${controllerId}:${item.seq}`);
-        return true;
-      })
+      .then(() => true)
       .catch((error: unknown) => {
-        log.throttled("warn", "mail.return-deferred", {
-          scope: `${controllerId}:${item.seq}`,
-          error,
-          fields: () => ({ error: formatLogError(error) }),
-        });
+        this.attempts.handBackFailed(nodeId, item, error);
         return false;
       });
   }

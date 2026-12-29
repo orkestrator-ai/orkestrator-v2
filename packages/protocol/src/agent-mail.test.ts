@@ -22,9 +22,26 @@ import {
   readAgentMailCarriers,
   resolveTabDisplayName,
   splitAgentMailboxId,
+  AGENT_MAIL_REFUSAL_CODES,
+  AgentMailError,
+  refusedForGood,
   type AgentMailMessage,
 } from "./agent-mail.js";
 import { SELF_REMINDER_NOTE, renderAgentMailCarrier } from "./agent-mail-carrier.js";
+
+test("only refusals that can pass are worth another attempt", () => {
+  expect(
+    AGENT_MAIL_REFUSAL_CODES.filter((code) => !refusedForGood(new AgentMailError(code, "refused"))),
+  ).toEqual([
+    "rate-limited",
+    "mailbox-backlog-full",
+    "messaging-disabled",
+    // Not a failure: the request was carried out.
+    "already-delivered",
+    "store-full",
+  ]);
+  expect(refusedForGood(new Error("policy-denied"))).toBe(false);
+});
 
 describe("agent mail protocol", () => {
   test("coordinator status wakes default to settled states and reject unknown modes", () => {

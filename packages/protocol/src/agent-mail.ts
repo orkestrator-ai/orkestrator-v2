@@ -919,6 +919,25 @@ export function refusedForRoom(error: unknown): error is AgentMailError {
   return error instanceof AgentMailError && isNoRoomCode(error.code);
 }
 
+const PERMANENT_REFUSAL_CODES: ReadonlySet<string> = new Set<AgentMailRefusalCode>([
+  "recipient-not-found",
+  "recipient-superseded",
+  "sender-not-found",
+  "message-not-found",
+  "policy-denied",
+  "capability-denied",
+  "hop-limit",
+  "idempotency-conflict",
+]);
+
+/**
+ * A refusal no later attempt can change: the tab, thread or conversation it
+ * needs is gone, or the recipient takes no such mail.
+ */
+export function refusedForGood(error: unknown): error is AgentMailError {
+  return error instanceof AgentMailError && PERMANENT_REFUSAL_CODES.has(error.code);
+}
+
 /**
  * Whether a refusal says exactly this request was carried out long enough ago
  * that its message is no longer kept. Unlike {@link wasAlreadySent}, never true

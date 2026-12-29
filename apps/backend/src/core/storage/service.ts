@@ -382,6 +382,11 @@ export class StorageService {
     this.context.changes.announce("human-prompt", environmentId);
   }
 
+  /** A deletion's cleanup ran out of attempts, or is being tried again. */
+  announceUnfinishedDeletions(environmentId: string): void {
+    this.context.changes.announce("unfinished-deletion", environmentId);
+  }
+
   /** Whether this backend fires schedules changed (its writer lease was lost). */
   announceSchedulerStatus(): void {
     this.context.changes.announce("scheduled-job", "scheduler");

@@ -1213,7 +1213,8 @@ as that error.
 It decides in this order: how the process ended (`timed-out`, `aborted`,
 `output-too-large`, `executable-missing`), the call site's `exitCodes`, a signal
 (`killed`), the named tools' text rules, the shared text rules, the named tools' exit
-codes, the shared exit codes, then `unclassified`.
+codes, the shared exit codes, the error's own `code` when it is a known filesystem
+code, then `unclassified`.
 
 **A reason is a diagnostic hint, so never branch on one.** It matches text that
 changes with locale and tool version. Under another locale a failure reads as
@@ -1228,7 +1229,7 @@ the failure. When moving a site that logs a failed command:
 1. Call `classifyCommandFailure` and name the `tools` the command runs.
 2. If it would report `unclassified` for a failure you can name, add a rule. A new
    reason is a line in `log-vocabulary/command-failure-reasons.ts`, a rule in
-   `TOOL_RULES` or `SHARED_RULES`, a row below and a sample in
+   `TOOL_RULES`, `SHARED_RULES` or `ERROR_CODES`, a row below and a sample in
    `command-failure-reason.test.ts`, which fails until a reason can be produced.
    `log-vocabulary.test.ts` fails on a malformed or undocumented one, or one missing
    from this page.
@@ -1254,9 +1255,19 @@ command-failure site checks that `reason` comes from the classifier.
 | `not-executable` | A shell could not run the program. | Exit 126 |
 | `auth-failed` | No credentials, or they were refused. | `authentication failed` or `required`, `could not read username`, `terminal prompts disabled`, `bad credentials`, `permission denied (publickey)`, `host key verification failed`, `gh auth login`, `HTTP 401`, `returned error: 401` or `403`; `gh` exit 4 |
 | `network-failed` | Could not reach a host. | `could not resolve host`, `connection timed out`, `operation timed out` (macOS's wording for an SSH connect timeout), `connection refused` or `reset`, `network is unreachable`, `early eof`, `remote end hung up`, `unable to access` an HTTP(S) URL, `i/o timeout` |
-| `disk-full` | No room to write. | `no space left`, `ENOSPC`, `disk quota exceeded` |
-| `permission-denied` | The OS refused access. | `permission denied`, `operation not permitted`, `read-only file system` |
-| `path-not-found` | A needed path does not exist. | `no such file or directory` |
+| `disk-full` | No room to write. | `no space left`, `ENOSPC`, `disk quota exceeded`; code `ENOSPC` or `EDQUOT` |
+| `permission-denied` | The OS refused access. | `permission denied`, `operation not permitted`; code `EACCES` or `EPERM` |
+| `read-only-filesystem` | The filesystem is mounted read-only. | `read-only file system`; code `EROFS` |
+| `path-in-use` | A process or mount still uses the path. | Code `EBUSY` or `ETXTBSY` |
+| `path-replaced` | Another folder took the checked one's place. | Code `PATH_REPLACED`, from the confined-removal helper |
+| `directory-not-empty` | A directory to remove still held something. | Code `ENOTEMPTY` |
+| `not-a-directory` | A file or link is where a directory was expected. | Code `ENOTDIR` or `ELOOP` |
+| `path-too-long` | The path is longer than the OS accepts. | Code `ENAMETOOLONG` or `ERANGE` |
+| `operation-invalid` | The OS rejected the operation as invalid. | Code `EINVAL` |
+| `too-many-open-files` | No file handle was left. | Code `EMFILE` or `ENFILE` |
+| `out-of-memory` | No memory was left. | Code `ENOMEM` |
+| `io-error` | The disk reported an error. | Code `EIO` |
+| `path-not-found` | A needed path does not exist. | `no such file or directory`; code `ENOENT` |
 | `port-in-use` | The port is taken. | `port is already allocated`, `address already in use` |
 | `invalid-usage` | The tool rejected its arguments. | `usage:` at a line start, `unknown option` or `flag`; `git` exit 129 |
 | `branch-exists` | The target branch is taken. | `a branch named ... already exists` |

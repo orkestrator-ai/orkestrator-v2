@@ -8,7 +8,8 @@
 // lifecycle task admission and drain (`lifecycle-tasks.ts`), deletion and
 // its durable cleanup (`delete.ts`, `deletion-steps.ts`, `cleanup.ts`,
 // `cleanup-ledger.ts`, `cleanup-reconciler.ts`; see
-// docs/architecture/environment-deletion.md), moving an environment's
+// docs/architecture/environment-deletion.md) and what it could not finish
+// (`unfinished-deletions.ts`), moving an environment's
 // checkout (`move.ts`, `move-sessions.ts`), local environment isolation
 // (`isolation.ts`, `port-probe.ts`; see
 // docs/architecture/environment-isolation.md), per-environment data
@@ -89,3 +90,4 @@ export { BackendRestartingError, EnvironmentMutationFence } from "./replacement-
 export { startFailureRemedy } from "./start-remedy.js";
 export { environmentStateDirectory } from "./state-paths.js";
 export { StoredFailureCorrection } from "./stored-failure-correction.js";
+export { listUnfinishedDeletions, type UnfinishedDeletion } from "./unfinished-deletions.js";

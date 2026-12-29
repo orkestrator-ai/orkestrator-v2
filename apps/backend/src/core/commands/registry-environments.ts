@@ -37,6 +37,7 @@ import {
   getLogStorageStatsCommand,
   getRebuildPreviewCommand,
   listRecoveryCopiesCommand,
+  listUnfinishedDeletionsCommand,
   moveEnvironmentCommand,
   overrideEnvironmentSetupCommand,
   prepareEnvironmentFirstPromptCommand,
@@ -71,6 +72,7 @@ import {
   parseContainerMutationIdentity,
   parseRecreateEnvironmentRequest,
 } from "@orkestrator/protocol/container-lifecycle";
+import { listUnfinishedDeletions } from "../environments/index.js";
 import { dockerOwnerNamespace } from "../containers/index.js";
 import { resolveNeedsAttentionOperation } from "../containers/lifecycle-service.js";
 import { applyEnvironmentAllowedDomains, environmentNetworkPolicy } from "../containers/network.js";
@@ -786,6 +788,9 @@ export function registerEnvironmentCommands(
   });
   register(getRebuildPreviewCommand, async (args, context) => {
     return rebuildPreview(asString(args.environmentId, "environmentId"), context);
+  });
+  register(listUnfinishedDeletionsCommand, async (_args, context) => {
+    return listUnfinishedDeletions(context);
   });
   register(listRecoveryCopiesCommand, async (args, context) => {
     return listRecoveryCopies(asString(args.environmentId, "environmentId"), context, {

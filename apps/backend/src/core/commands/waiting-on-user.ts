@@ -25,7 +25,11 @@ import { runWithTimeout } from "../abortable-timing.js";
 import type { Environment } from "../models.js";
 import { unreadEnvironmentFailures } from "../storage/index.js";
 import { nativeTabsOfLayout } from "../public-api/index.js";
-import { openAgentCards, pendingCredentialRequests } from "../environments/index.js";
+import {
+  listUnfinishedDeletions,
+  openAgentCards,
+  pendingCredentialRequests,
+} from "../environments/index.js";
 import type { CommandContext } from "./context.js";
 
 /**
@@ -450,6 +454,22 @@ export async function listWaitingOnUser(
     await collector.section(environment.projectId, `environment ${environment.name}`, () =>
       collector.environment(environment, sessions),
     );
+  // Its environment is gone, so only the cleanup records still know of it.
+  let unfinished: Awaited<ReturnType<typeof listUnfinishedDeletions>> | null = null;
+  try {
+    unfinished = await listUnfinishedDeletions(context);
+  } catch {
+    for (const projectId of found.keys()) collector.unread(projectId, "unfinished deletions");
+  }
+  for (const { environmentId, name, projectId, reason, failedAt } of unfinished ?? [])
+    if (projectId && found.has(projectId))
+      collector.add({
+        id: `unfinished-deletion:${environmentId}`,
+        projectId,
+        kind: "error",
+        title: `Environment "${name}" was not fully deleted: ${reason}`,
+        since: time(failedAt),
+      });
   for (const workspace of workspaces)
     if (found.has(workspace.projectId))
       await collector.section(workspace.projectId, "the project coordinator", () =>

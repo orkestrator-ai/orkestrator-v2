@@ -56,6 +56,18 @@ test("three environments on two machines are three, and one with two questions i
   });
 });
 
+test("a deletion that did not finish is a failure of no environment", () => {
+  const unfinished = row("error", "env-gone", {
+    target: { kind: "deletion", environmentId: "env-gone", failedAt: "2026-12-01T00:00:00.000Z" },
+  });
+  expect(countAttention([unfinished])).toMatchObject({ "needs-you": 1, failures: 1 });
+  expect(rowsForFilter([unfinished], "failures")).toEqual([unfinished]);
+  expect(environmentsNeedingUser([unfinished], self)).toEqual([]);
+  expect(
+    rowsToVisitNext([unfinished], { nodeId: self, environmentId: "e", tabId: "t" }, self),
+  ).toEqual([]);
+});
+
 test("a window that reaches an environment as its own names it as another window does as a leaf's", () => {
   expect(environmentsNeedingUser([row("question", "env-a")], leaf)).toEqual(
     environmentsNeedingUser([row("question", "env-a", { nodeId: leaf })], self),

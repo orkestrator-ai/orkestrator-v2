@@ -14,12 +14,12 @@ async function shot(page: Page, name: string, project: string) {
 const FILTERS = [
   [
     "Needs you",
-    7,
-    ["sign-in-flow", "flaky-ci", "Codex · Work", "“Watch the release” was paused"],
+    8,
+    ["sign-in-flow", "flaky-ci", "old-checkout", "Codex · Work", "“Watch the release” was paused"],
     ["billing-export"],
   ],
   ["Questions", 3, ["sign-in-flow", "rate-limits"], ["flaky-ci"]],
-  ["Failures", 2, ["flaky-ci", "search-index"], ["sign-in-flow"]],
+  ["Failures", 3, ["flaky-ci", "search-index", "old-checkout"], ["sign-in-flow"]],
   ["Accounts", 1, ["Codex · Work"], ["flaky-ci"]],
   ["Automations", 1, ["“Watch the release” was paused"], ["flaky-ci", "Codex · Work"]],
   ["Finished", 2, ["billing-export", "release-notes"], ["sign-in-flow"]],
@@ -41,7 +41,7 @@ test("each filter shows its count and only its own kind", async ({ page }, testI
   await expect(filters).toHaveText(FILTERS.map(([name, count]) => `${name} ${count}`));
   await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
   // Finished work is in no count but its own.
-  await expect(page.getByRole("button", { name: "Alerts, 7 need you" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Alerts, 8 need you" })).toBeVisible();
   for (const [name, count, listed, absent] of FILTERS) {
     await filterBar(page)
       .getByRole("button", { name: `${name} ${count}` })
@@ -55,9 +55,9 @@ test("each filter shows its count and only its own kind", async ({ page }, testI
 
 test("the chosen filter survives a reload", async ({ page }) => {
   await page.goto("/alerts-pane");
-  await filterBar(page).getByRole("button", { name: "Failures 2" }).click();
+  await filterBar(page).getByRole("button", { name: "Failures 3" }).click();
   await page.reload();
-  await expect(filterBar(page).getByRole("button", { name: "Failures 2" })).toHaveAttribute(
+  await expect(filterBar(page).getByRole("button", { name: "Failures 3" })).toHaveAttribute(
     "aria-pressed",
     "true",
   );
@@ -102,7 +102,7 @@ test("a machine that went away keeps its rows, marked, and an opened question st
   await shot(page, "unavailable", testInfo.project.name);
   await page.goto("/alerts-pane?read");
   // Two questions and a failure were opened: only the failure is dealt with.
-  await expect(page.getByRole("button", { name: "Alerts, 6 need you" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Alerts, 7 need you" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Earlier" }).getByRole("button")).toHaveCount(1);
   await shot(page, "opened", testInfo.project.name);
 });
@@ -122,7 +122,7 @@ test("an open question cannot be cleared from the list, a failure can", async ({
   await expect(page.getByText("Credential request")).toBeVisible();
   await page.getByText("webapp · flaky-ci").click({ button: "right" });
   await expect(page.getByText("webapp · flaky-ci")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Alerts, 6 need you" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Alerts, 7 need you" })).toBeVisible();
 });
 
 test("the filters stay whole and reachable in the narrowest panel", async ({ page }, testInfo) => {
@@ -141,7 +141,7 @@ test("the filters stay whole and reachable in the narrowest panel", async ({ pag
         .evaluate((span) => span.scrollWidth - span.clientWidth),
     ).toBeLessThanOrEqual(0);
   }
-  await filterBar(page).getByRole("button", { name: "Needs you 7" }).focus();
+  await filterBar(page).getByRole("button", { name: "Needs you 8" }).focus();
   await page.keyboard.press("ArrowRight");
   await expect(filterBar(page).getByRole("button", { name: "Questions 3" })).toBeFocused();
   await shot(page, "narrow", testInfo.project.name);

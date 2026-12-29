@@ -1039,3 +1039,41 @@ test("a machine that comes back has its accounts read again before the list may 
   await act(async () => release());
   await screen.findByText("No accounts need signing in");
 });
+
+test("unfinished deletions are still loading until every connected machine has answered", async () => {
+  let answer: (deletions: unknown[]) => void = () => undefined;
+  const held = new Promise<unknown[]>((resolve) => {
+    answer = resolve;
+  });
+  const fake = renderPane((command) => (command === "list_unfinished_deletions" ? [] : undefined), {
+    list: connectionList([remoteConnection("leaf", "Build machine", "teal")]),
+    datasets: { leaf: sharedIdDataset("idle") },
+    respond: ({ command }) => (command === "list_unfinished_deletions" ? held : undefined),
+  });
+  await waitFor(() =>
+    expect(fake.callsTo("leaf", "list_unfinished_deletions").length).toBeGreaterThan(0),
+  );
+  // This machine's own list is read by now; the other one's is not.
+  await flush();
+  expect(alerts().reads.deletions).toEqual({ loading: true, failed: [] });
+
+  await act(async () =>
+    answer([
+      {
+        environmentId: "env-gone",
+        name: "Kiln",
+        projectId: null,
+        projectName: null,
+        reason: "Permission denied",
+        bytesLeft: null,
+        bytesLeftPartial: false,
+        failedAt: "2026-12-20T11:00:00.000Z",
+      },
+    ]),
+  );
+  await waitFor(() => expect(alerts().reads.deletions?.loading).toBe(false));
+  const told = alerts().rows.filter((row) => row.target.kind === "deletion");
+  expect(told.map((row) => [row.machine, row.title])).toEqual([
+    ["Build machine", "Not fully deleted: Permission denied"],
+  ]);
+});

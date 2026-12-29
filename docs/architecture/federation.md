@@ -1274,7 +1274,7 @@ button):
     over every machine. It leaves out accounts, the tab the message was sent
     from, machines that are not connected and alerts that lead to no tab
     (setup approval, an environment's own failure, work no tab owns, what an
-    automation reported). An
+    automation reported, a deletion that did not finish). An
     agent's wait whose tab the owner has not named yet is kept: it opens the
     environment, then the tab. If the first choice was settled or its machine
     dropped while the message was sending, the next one chosen opens instead.
@@ -1291,6 +1291,10 @@ button):
     questions too, setup approval included. A failure or an account counts
     until it is read or dismissed. Finished work counts only in its own filter.
     A dismissed row is listed and counted nowhere.
+  - An environment that was deleted but whose files could not all be removed is
+    a failure as well ([environment-deletion.md](environment-deletion.md#telling-the-user)).
+    Its record is gone, so it is read from the machine's cleanup records, opens
+    nothing (a click shows its full text) and is no environment for the app icon.
   - The title bar shows the Needs you count. The app icon shows how many
     environments, over every machine, have a question or a failure that
     counts, each once; accounts belong to a machine and are left out.

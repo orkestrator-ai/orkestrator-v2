@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { openMachineWorkspace } from "@/lib/federation/open-workspace";
 import type { WorkspaceWorkTarget } from "@/lib/federation/workspace-request";
+import { inEnvironment } from "@/lib/attention-list";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { useAutomationNoticeStore } from "@/lib/automation-alerts";
 import { portalStore } from "@/lib/portal/portal-store";
@@ -38,10 +39,7 @@ function tabKnown(row: WindowAlert) {
  */
 function awaitTab(row: WindowAlert, options: OpenAlertOptions) {
   cancelPendingAlertNavigation();
-  const environmentId =
-    row.target.kind === "account" || row.target.kind === "automation"
-      ? null
-      : row.target.environmentId;
+  const environmentId = inEnvironment(row.target) ? row.target.environmentId : null;
   const stop = () => {
     clearTimeout(timer);
     unsubscribe();
@@ -87,6 +85,17 @@ export interface OpenAlertOptions {
 /** Opens what the alert is about; false when its machine cannot be reached. */
 function openAlert(row: WindowAlert, { focusComposer }: OpenAlertOptions): boolean {
   const { nodeId, target } = row;
+  // There is nothing left to open: say in full what the row may cut short.
+  if (target.kind === "deletion") {
+    toast.message(row.title, {
+      description: [
+        [row.machine, row.subtitle].filter(Boolean).join(" · "),
+        "Orkestrator tries again after its next update.",
+      ].join("\n"),
+      descriptionClassName: "whitespace-pre-line",
+    });
+    return true;
+  }
   if (!alertMachineAvailable(row)) {
     toast.error(`${row.machine} is unavailable`);
     return false;

@@ -56,6 +56,7 @@ import {
   RecoveryCopyListSchema,
   TabTeardownReconcileResultSchema,
   TabTeardownResultSchema,
+  UnfinishedDeletionSchema,
 } from "./results.js";
 
 const optionalUnknown = Schema.optionalKey(Schema.Unknown);
@@ -1181,6 +1182,18 @@ export const removeEnvironmentDomainsCommand = defineCommand({
   critical: [],
 });
 
+/** Deleted environments whose cleanup ran out of attempts, newest first. */
+export const listUnfinishedDeletionsCommand = defineCommand({
+  domain: environmentsDomain,
+  name: "list_unfinished_deletions",
+  since: 2,
+  access: "workspace",
+  read: true,
+  args: Schema.Struct({}),
+  result: mutableArray(UnfinishedDeletionSchema),
+  critical: [],
+});
+
 /** Durably closes a tab's external resources. */
 export const teardownTabCommand = defineCommand({
   domain: environmentsDomain,
@@ -1285,6 +1298,7 @@ export const ENVIRONMENTS_COMMANDS = [
   getEnvironmentExtensionsCommand,
   updateEnvironmentAllowedDomainsCommand,
   removeEnvironmentDomainsCommand,
+  listUnfinishedDeletionsCommand,
   teardownTabCommand,
   reconcileTabTeardownsCommand,
   reconcileOrphanedTabResourcesCommand,

@@ -21,6 +21,7 @@ Paths below are relative to `apps/backend/src/core/`.
 | `commands/servers.ts` | `deleteEnvironment` and `deleteEnvironmentTask` (the queued entry point, also used by merge cleanup) |
 | `environments/cleanup-ledger.ts` | `EnvironmentCleanupLedger`, `ENVIRONMENT_CLEANUP_STEPS`, sweep state |
 | `environments/cleanup.ts` | `buildEnvironmentCleanupEntry`, step runners, `cleanupEnvironmentBranch`, error redaction |
+| `environments/unfinished-deletions.ts` | `listUnfinishedDeletions`: exhausted entries as the user is told about them |
 | `environments/cleanup-reconciler.ts` | Reconciler, retry scheduling and every orphan sweep |
 | `environments/state-paths.ts` | The per-environment data-directory roots and their key scheme |
 | `commands/terminal.ts`, `pty.ts` | `terminateTerminalSessionsForEnvironment` and the PTY handle's `terminate()` |
@@ -458,6 +459,9 @@ mutation. An entry records:
 | `stateDirectories` | Absolute paths from `environmentStateDirectories` |
 | `pending` | Steps still owed, from `ENVIRONMENT_CLEANUP_STEPS`: `container`, `volumes`, `network`, `worktree`, `branch`, `state-dirs` |
 | `attempts`, `lastAttemptAt`, `lastError` | Retry state; `lastError` is redacted to an errno code, exit status or fixed refusal text, never a path, command output or credential |
+| `failures` | For each pending step that failed, the same redacted text and a reason from the [failure vocabulary](logging.md); absent until a step fails |
+| `environmentName`, `projectId` | So the user can be told which deletion did not finish; absent in older entries, which use the branch or folder name and match the project by `projectPath` |
+| `remaining` | What the worktree and state directories still occupy, measured when the attempts ran out; `partial` when some of it could not be read. Dropped when the entry is re-armed |
 | `attemptedVersions` | Backend versions ordered by most recent attempt, newest last, at most 16; least-recently seen versions are evicted; absent in older entries |
 
 - `buildEnvironmentCleanupEntry` schedules only what applies: `container`
@@ -486,9 +490,98 @@ Every step is idempotent and confined:
   root for entries that predate it). Skipped if another live environment now
   uses the same path. `git worktree remove --force`, then
   `removeConfinedDirectory` for anything git did not remove, then
-  `git worktree prune`. Fails if the directory still exists.
+  `git worktree prune`. Fails if the directory still exists. A failed
+  `git worktree remove` is not the step's failure (it stops at a folder it may
+  not change, having already unregistered the worktree); it is logged at debug
+  level with its reason.
 - **State directories.** Refused unless inside the data directory; removed
   with `removeConfinedDirectory`, so a symlink cannot redirect the removal.
+
+### Folders with blocked permissions
+
+Agents leave folders their owner may not open, search or change (modes such as
+`0555`, `0500`, `0600` and `0000`), and a plain recursive removal stops at the
+first one. `removeConfinedDirectory` (`path-safety.ts`) handles them:
+
+1. It removes the tree as usual. An ordinary tree is never walked for
+   permissions.
+2. Only on `EACCES` or `EPERM` (and `ENAMETOOLONG`, below) it goes through the
+   tree from the top down, gives the owner read, write and search permission on
+   each folder that lacks one of them, and removes once more. Top down, because a
+   folder must be opened before what is inside it can be seen.
+
+The first removal on Linux is Bun's recursive one, which names its cause.
+Everything else, the second removal on Linux and both on macOS, is the helper's
+own walk, which removes one entry at a time and stops at the first one the system
+refuses, with the system's own error. On macOS the recursive removal often
+answers `ENOTEMPTY` for an entry it was denied, and would empty a mounted
+filesystem. So a mode, an access list or an immutable flag that still blocks the
+removal is reported as `EACCES` or `EPERM`, and `ENOTEMPTY` ("The folder was not
+empty") only when a folder that had been emptied was no longer empty. Access lists
+and flags are never cleared.
+
+A path longer than the system accepts does not stop the walk. It holds each folder
+as its working directory and uses the system's own `chdir`: `process.chdir` fails
+with `ERANGE` past the limit, since Bun reads the path back, and is only the
+fallback. A tree is still refused, as "The path is too long", when that fallback
+is all there is, or when it is nested so deep that `../` for every level passes
+the limit itself (about 1,365 levels on Linux, 341 on macOS).
+
+Only real directories inside the confined root change. The mode is changed on
+the directory that was checked, not on whatever has its name by then, so a
+folder, link or hard link swapped in meanwhile is refused and left as it is:
+
+- **Linux** opens the folder (`O_PATH`, which needs no permission on it),
+  compares it with what was read, and changes it through that handle.
+- **macOS** does the same with an ordinary open where the owner may read the
+  folder. It cannot open one the owner may not read, so it names that one by
+  device and inode (`/.vol/<device>/<inode>`). The system turns that into a path
+  itself, so a swap within that one call is not ruled out; one before it is.
+  On a volume without such names the folder is refused.
+
+Links are removed, never followed, and a file's mode is never changed: it is not
+needed to delete the file, and a hard link would carry the change outside. The
+target's device, inode and creation time are compared with those from before the
+first removal, once before anything in it is changed and again before the second
+removal. A folder above the target is not changed either.
+
+The walk checks what it is about to act on, and stops with `PATH_REPLACED`:
+
+- Each folder is compared with the one that was listed, by device, inode and
+  creation time, before it is entered, once inside, and again before it is
+  removed.
+- Before each listing and each change, the folder it is in must still lead up to
+  the target, and the target to the folder that holds it. One moved elsewhere
+  meanwhile keeps its contents.
+- The removal after a restore enters only folders the restore saw. A folder a
+  running process creates in between therefore also stops it, until the next
+  attempt. New files do not.
+
+No system call removes a name on condition of what it is, so a swap between a
+check and the very next call is not ruled out. Removing a folder then still takes
+only an empty one.
+
+What is mounted inside the tree is not the tree's to delete, and a recursive
+removal would empty it before failing on the mount point. On Linux the helper
+looks for mounts at or below the target before each pass (the first removal, the
+restore and the second removal), bind mounts of the same device included, and
+refuses with `EBUSY`. The walk refuses a folder on another device on every
+platform, and on Linux also one on another mount, before it changes or removes
+anything there.
+
+What still fails is reported, not forced: a folder that belongs to another user,
+or an immutable one, answers `EPERM`. The helper runs in its own process and
+says why through its exit status alone, as an errno code from a fixed list, so
+no path or content can leave it. `command-failure-reason.ts` turns the code into
+a reason:
+`permission-denied`, `path-in-use`, `read-only-filesystem`,
+`directory-not-empty`, `path-replaced`, `not-a-directory`, `path-too-long`,
+`operation-invalid`, `too-many-open-files`, `out-of-memory`, `io-error` or
+`disk-full`.
+
+Every caller of `removeConfinedDirectory` gets this, not only the ledger's
+steps: moving an environment, the orphaned state and stray workspace sweeps, Git
+mirrors, workflow run folders and the terminal's staged files.
 
 ## Branch policy
 
@@ -522,9 +615,10 @@ environment creation or shutdown draining.
   checked out.
 - Retries back off by attempt count (`environmentCleanupRetryDelayMs`): 1
   minute, doubling, capped at 6 hours.
-- After `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8) passes the entry is kept for
-  inspection, no longer retried, and logged once per process with its pending
-  steps and redacted error.
+- After `MAX_ENVIRONMENT_CLEANUP_ATTEMPTS` (8) passes, about four hours, the
+  entry is kept, no longer retried, and logged once per process with its pending
+  steps and redacted error. The user is told, too
+  ([below](#telling-the-user)).
 - An exhausted entry gets one more cycle of attempts from a backend version
   that has never attempted it (`rearmForVersion` resets `attempts` and
   records the version at once, so a version re-arms an entry at most once,
@@ -541,6 +635,28 @@ environment creation or shutdown draining.
 - `scheduleEnvironmentCleanupReconcile` runs one pass at a time per data
   directory and re-arms an unreferenced timer for the earliest deferred retry.
   It runs at startup and after each successful deletion.
+
+### Telling the user
+
+When the last attempt fails, the reconciler measures what is left with `du` and
+announces an `unfinished-deletion` change. It measures only folders the cleanup
+steps may remove: if one lies outside its root, is reached through a link or has
+something mounted in it, the size is unknown. `list_unfinished_deletions`
+(`environments/unfinished-deletions.ts`) then answers each exhausted entry with
+the environment's and project's names, a reason in fixed words, the space left
+when known, and the time of the last attempt. The reason names each cause once
+("Docker is unavailable; Permission denied") and leaves out a step that only
+waits for another pending one: volumes and network for the container, the branch
+for the worktree. It leaves out an entry whose environment record still exists,
+which shows its own failed deletion, one whose last attempt is still running, and
+one the running version is about to try again.
+
+Every window lists them in the alerts pane under Failures, where a failed
+deletion is shown while its record exists
+(`UnfinishedDeletionAlertObserver.tsx`), and `list_waiting_on_user` lists them
+for a coordinator. A row leaves when the cleanup finishes or is re-armed. One
+that fails again after an update is a new alert, even if the earlier one was
+dismissed.
 
 ## Sweeps without a ledger
 

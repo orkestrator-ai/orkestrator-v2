@@ -82,6 +82,7 @@ import {
   getEnvironmentExtensionsCommand,
   updateEnvironmentAllowedDomainsCommand,
   removeEnvironmentDomainsCommand,
+  listUnfinishedDeletionsCommand,
   teardownTabCommand,
   reconcileTabTeardownsCommand,
   reconcileOrphanedTabResourcesCommand,
@@ -153,6 +154,7 @@ export interface EnvironmentsApi {
   getEnvironmentExtensions: Call<typeof getEnvironmentExtensionsCommand>;
   updateEnvironmentAllowedDomains: Call<typeof updateEnvironmentAllowedDomainsCommand>;
   removeEnvironmentDomains: Call<typeof removeEnvironmentDomainsCommand>;
+  listUnfinishedDeletions: Call<typeof listUnfinishedDeletionsCommand>;
   teardownTab: Call<typeof teardownTabCommand>;
   reconcileTabTeardowns: Call<typeof reconcileTabTeardownsCommand>;
   reconcileOrphanedTabResources: Call<typeof reconcileOrphanedTabResourcesCommand>;
@@ -224,6 +226,7 @@ export function environmentsApi(call: CommandCall): EnvironmentsApi {
     getEnvironmentExtensions: (args) => call(getEnvironmentExtensionsCommand, args),
     updateEnvironmentAllowedDomains: (args) => call(updateEnvironmentAllowedDomainsCommand, args),
     removeEnvironmentDomains: (args) => call(removeEnvironmentDomainsCommand, args),
+    listUnfinishedDeletions: (args) => call(listUnfinishedDeletionsCommand, args),
     teardownTab: (args) => call(teardownTabCommand, args),
     reconcileTabTeardowns: (args) => call(reconcileTabTeardownsCommand, args),
     reconcileOrphanedTabResources: (args) => call(reconcileOrphanedTabResourcesCommand, args),

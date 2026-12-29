@@ -91,16 +91,27 @@ export class BlockState {
       this.next += 1;
     }
     for (const from of this.windows.keys())
-      if (from + WINDOW_BLOCKS <= this.next) this.windows.delete(from);
+      if (Math.min(this.count, from + WINDOW_BLOCKS) <= this.next) this.windows.delete(from);
+  }
+
+  /** Whether a block of the window is missing; one in memory knows more than the journal. */
+  private misses(from: number, to: number): boolean {
+    const bits = this.windows.get(from);
+    if (!bits) return this.recorded.count(from, to) < to - from;
+    const whole = (to - from) >> 3;
+    for (let index = 0; index < whole; index += 1) if (bits[index] !== 0xff) return true;
+    for (let block = whole * 8; block < to - from; block += 1)
+      if (!hasBit(bits, block)) return true;
+    return false;
   }
 
   /** The first window from `from` on that misses a block; an empty one after the last. */
   async windowFrom(from: number): Promise<BlockWindow> {
+    if (this.complete) return { at: this.count, have: new Uint8Array() };
     const first = Math.max(from, this.next);
     for (let at = first - (first % WINDOW_BLOCKS); at < this.count; at += WINDOW_BLOCKS) {
       const to = Math.min(this.count, at + WINDOW_BLOCKS);
-      if (this.windows.has(at) || this.recorded.count(at, to) < to - at)
-        return { at, have: this.window(at).slice() };
+      if (this.misses(at, to)) return { at, have: this.window(at).slice() };
       await turn();
     }
     return { at: this.count, have: new Uint8Array() };

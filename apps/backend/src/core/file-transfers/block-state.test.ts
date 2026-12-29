@@ -60,6 +60,16 @@ describe("the blocks of a very large file", () => {
     expect(await state.windowFrom(0)).toEqual({ at: count, have: new Uint8Array() });
   });
 
+  test("of a window that became whole are not told again while an earlier one misses some", async () => {
+    const count = 2 * WINDOW_BLOCKS + 3;
+    const late = [WINDOW_BLOCKS + 9, count - 1];
+    const state = await BlockState.read(count * BLOCK_BYTES, allBut(count, [5, ...late]));
+    for (const block of late) state.add(block);
+    expect(state.next).toBe(5);
+    expect((await state.windowFrom(0)).at).toBe(0);
+    expect(await state.windowFrom(WINDOW_BLOCKS)).toEqual({ at: count, have: new Uint8Array() });
+  });
+
   test("fit one small answer when the file is begun", async () => {
     const fixture = new TransferFixture();
     try {

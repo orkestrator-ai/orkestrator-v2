@@ -33,6 +33,8 @@ const symbols = {
   closedir: { args: [pointer], returns: FFIType.i32 },
   __errno_location: { args: [], returns: pointer },
 } as const;
+/** What a call that returns a pointer answers; Bun may give either form. */
+type Address = Pointer | bigint;
 /** Where glibc's 64-bit `struct dirent` has the type and the name. */
 const TYPE_AT = 18;
 const NAME_AT = 19;
@@ -54,7 +56,7 @@ let loaded: ReturnType<typeof load> | undefined;
 const native = () => (loaded ??= load());
 
 class NativeReader implements FolderReader {
-  constructor(private stream: Pointer | null) {}
+  constructor(private stream: Address | null) {}
 
   async next(limit: number): Promise<FolderEntry[]> {
     const entries: FolderEntry[] = [];
@@ -69,7 +71,7 @@ class NativeReader implements FolderReader {
   }
 
   /** The next raw entry; null at the end. Only `errno` tells that from a failure. */
-  private entry(stream: Pointer): Pointer | null {
+  private entry(stream: Address): Address | null {
     const { readdir, errno } = native();
     // The runtime may have set it in between; a real failure is there again.
     for (let attempt = 0; attempt < 2; attempt += 1) {

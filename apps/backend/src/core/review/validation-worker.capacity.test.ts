@@ -1,18 +1,22 @@
 // Review validation worker: what a command keeps, reports and teaches the queue
 // when the machine is full, when its time limit ends it, and when its worker dies.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { Database } from "bun:sqlite";
 import { createHostTestScheduler } from "@orkestrator/protocol/node/host-test-scheduler";
 import {
   isReviewValidationRun,
+  newReviewValidationRun,
   REVIEW_VALIDATION_WORKER_LOST,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
 import { capacityWaitOf } from "../test-selection/capacity.js";
-import { validationControlRequest } from "./validation-worker.js";
+import { REVIEW_VALIDATION_WORKER, validationControlRequest } from "./validation-worker.js";
+import { workerIdentity } from "./validation-worker-ends.js";
 import {
   cleanupReviewValidationFixtures,
   command,
@@ -139,6 +143,69 @@ test("a full queue makes a command wait instead of failing it", async () => {
   expect((await completed(root, run)).results[0]!.status).toBe("passed");
 });
 
+test("a queue another process keeps locked makes a command wait, and it runs once", async () => {
+  const { root, run } = await fixture([command("check", "printf x >> .orkestrator/ran")]);
+  schedulerFor(root).close();
+  const holder = new Database(path.join(schedulerDirectory(root), "queue.sqlite"));
+  holder.exec("BEGIN IMMEDIATE");
+  try {
+    await control(root, run, "start");
+    const waiting = await observeUntil(
+      root,
+      run,
+      (next) => next.results[0]!.queueReason !== undefined || next.status !== "running",
+      10_000,
+    );
+    expect(waiting.results[0]).toMatchObject({
+      status: "queued",
+      queueReason: "Waiting for this machine's test queue, which is busy",
+    });
+  } finally {
+    holder.exec("ROLLBACK");
+    holder.close();
+  }
+  expect((await completed(root, run)).results[0]!.status).toBe("passed");
+  expect(await readFile(path.join(root, ".orkestrator", "ran"), "utf8")).toBe("x");
+});
+
+/** How a runner from before the `queueExpired` mark ends, with this in its report. */
+const olderRunner = (report: string) =>
+  cooperativeFixture([command("suite", "bun suite.ts", { weight: 2, timeoutMs: 10_000 })], {
+    "suite.ts": `import { writeFileSync } from "node:fs";
+writeFileSync(process.env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE!, JSON.stringify({ version: 1, timing: "wall", state: "incomplete", heartbeat: Date.now(), executionMs: 0, queuedMs: 1200 }));
+console.log(${JSON.stringify(report)});
+process.exitCode = 75;
+`,
+  });
+const RULE = "=".repeat(72);
+const GAVE_UP = "Host capacity wait expired; tests did not run";
+const NO_COUNT = "Tests: no Bun test summary in this group's output";
+
+test("an older runner that gave up waiting for the machine is a wait, not a failed run", async () => {
+  const { root, run } = await olderRunner(
+    `\n${RULE}\nINCOMPLETE  root tests  (120m 0s)\n${RULE}\n${NO_COUNT}\n${GAVE_UP}\n\nFailing groups: root tests`,
+  );
+  const [result] = (await completed(root, run)).results;
+  expect(result!.limitation).toStartWith("Host capacity wait expired");
+  // It ran out of its own two hours, not of the worker's twelve.
+  expect(result!.capacityWaitMs).toBe(2 * 60 * 60_000);
+});
+
+test.each([
+  ["a runner that could not work", "INCOMPLETE: no space left on device"],
+  ["a test that prints the words", `expected "${GAVE_UP}"\n${GAVE_UP}`],
+  [
+    "a group that ran before it broke",
+    `${RULE}\nINCOMPLETE  root tests  (3m 0s)\n${RULE}\n${NO_COUNT}\n(fail) reads the queue\n${GAVE_UP}`,
+  ],
+])("the same exit code from %s is not taken for a wait", async (_name, report) => {
+  const { root, run } = await olderRunner(report);
+  const done = await completed(root, run);
+  expect(done.results[0]).toMatchObject({ status: "incomplete", exitCode: 75 });
+  expect(done.results[0]!.limitation).toContain("(exit 75)");
+  expect(capacityWaitOf(done.results[0]!, done)).toBeUndefined();
+});
+
 /** A repository's own runner, which queues its groups itself and notes each start. */
 const cooperativeSuite = () =>
   cooperativeFixture([command("suite", "bun suite.ts", { weight: 2, timeoutMs: 10_000 })], {
@@ -245,6 +312,61 @@ test("a command its time limit ends teaches the queue what it used", async () =>
   expect(repeated.results[0]!.reservedWorkers).toBeLessThan(8);
 });
 
+/** The worker with a clock that jumps ahead by `ms` once a command left a note. */
+const workerWithJump = (ms: number) =>
+  `const performance = { now: () => globalThis.performance.now() + (require("node:fs").existsSync(input.root + "/.orkestrator/late") ? ${ms} : 0) };\n${REVIEW_VALIDATION_WORKER}`;
+const RANGE = { workers: 8, minWorkers: 3, memoryMiB: 8 };
+
+test("a suite that stops itself just before its limit reached it, and its declared range follows its use", async () => {
+  const shell = `touch .orkestrator/late; echo "$ORKESTRATOR_VALIDATION_GRANTED_WORKERS" >> .orkestrator/granted; exit 130`;
+  const { root, run, git } = await fixture([command("browser", shell, { timeoutMs: 600_000 })]);
+  await writeFile(
+    path.join(root, ".orkestrator-test-scheduler.json"),
+    JSON.stringify({ version: 1, cooperativeCommands: [], commandProfiles: { [shell]: RANGE } }),
+  );
+  const start = (next: ReviewValidationRun, jumpMs: number) =>
+    control(root, next, "start", {}, undefined, workerWithJump(jumpMs));
+  await start(run, 545_000);
+  const first = (await completed(root, run)).results[0]!;
+  expect(first).toMatchObject({ status: "incomplete", exitCode: 130, reservedWorkers: 8 });
+  expect(first.limitation).toStartWith("Validation command timed out");
+
+  // Hardly any processor time in nine minutes: the smallest size it declares.
+  const next = newReviewValidationRun(`review-validation-${randomUUID()}`, run.plan);
+  await rm(path.join(root, ".orkestrator", "late"));
+  await start(next, 60_000);
+  const second = (await completed(root, next)).results[0]!;
+  expect(second.reservedWorkers).toBe(3);
+  // An interrupt long before the limit stays one.
+  expect(second.limitation).toStartWith("Validation command was interrupted");
+  // It reserved less because it mostly waits, so it still runs all its workers.
+  expect(await readFile(path.join(root, ".orkestrator", "granted"), "utf8")).toBe("8\n8\n");
+  expect(git("status", "--porcelain")).toContain(".orkestrator-test-scheduler.json");
+});
+
+test("a declared command never reserves more than it declares, or gets more than the machine had", async () => {
+  const shell = 'printf %s "$ORKESTRATOR_VALIDATION_GRANTED_WORKERS"';
+  const { root, run } = await fixture([command("suite", shell)]);
+  await writeFile(
+    path.join(root, ".orkestrator-test-scheduler.json"),
+    JSON.stringify({ version: 1, cooperativeCommands: [], commandProfiles: { [shell]: RANGE } }),
+  );
+  const scheduler = schedulerFor(root, 8);
+  const key = createHash("sha256")
+    .update(`${realpathSync(path.join(root, ".git"))}\0.\0${shell}`)
+    .digest("hex");
+  scheduler.recordUsage(key, 30);
+  const holder = scheduler.enqueue({ owner: "b".repeat(64), workers: 4, memoryMiB: 1 });
+  try {
+    const done = await completed(root, run);
+    expect(done.results[0]!.reservedWorkers).toBe(4);
+    expect(await readFile(path.join(root, done.results[0]!.stdoutPath!), "utf8")).toBe("4");
+  } finally {
+    scheduler.release(holder);
+    scheduler.close();
+  }
+});
+
 test("a cooperative runner that gives up waiting is a wait, not a failed run", async () => {
   const { root, run } = await cooperativeSuite();
   const scheduler = schedulerFor(root);
@@ -301,6 +423,45 @@ test("a run whose worker is gone says so, apart from every other failure", async
   const settled = await control(root, run, "cancel");
   expect(isReviewValidationRun(settled) && settled.status).toBe("cancelled");
   expect(settled.results[0]!.status).toBe("queued");
+});
+
+/** A run as a machine that went down leaves it, with `pid` as its worker. */
+async function abandoned(root: string, run: ReviewValidationRun, worker: Record<string, unknown>) {
+  const record = {
+    run: { ...run, status: "running" as const },
+    heartbeat: Date.now() - 60_000,
+    ...worker,
+  };
+  await mkdir(path.dirname(statePath(root, run)), { recursive: true });
+  await writeFile(statePath(root, run), JSON.stringify(record));
+}
+
+test("a lost worker is recognised although another process has its id now", async () => {
+  const { root, run } = await fixture([command("check", "printf x >> .orkestrator/ran")]);
+  // This test's own process plays the one that got the id: it must survive.
+  await abandoned(root, run, { pid: process.pid, identity: "an earlier process" });
+  await expect(control(root, run, "status")).rejects.toThrow(REVIEW_VALIDATION_WORKER_LOST);
+  const settled = await control(root, run, "cancel");
+  expect(settled).toMatchObject({ status: "cancelled", results: [{ status: "pending" }] });
+  expect(existsSync(path.join(root, ".orkestrator", "ran"))).toBe(false);
+});
+
+test("the worker records an identity that later looks agree with", async () => {
+  const { root, run } = await fixture([
+    command("holder", "while [ ! -f .orkestrator/release ]; do sleep 0.05; done", {
+      timeoutMs: 30_000,
+    }),
+  ]);
+  await control(root, run, "start");
+  const record = JSON.parse(await readFile(statePath(root, run), "utf8")) as {
+    pid: number;
+    identity: string;
+  };
+  expect(record.identity).toBeString();
+  expect(workerIdentity(createRequire(import.meta.url), record.pid)).toBe(record.identity);
+  expect(workerIdentity(createRequire(import.meta.url), process.pid)).not.toBe(record.identity);
+  await writeFile(path.join(root, ".orkestrator", "release"), "");
+  expect((await completed(root, run)).results[0]!.status).toBe("passed");
 });
 
 test("a claim whose worker never came up is lost to a start as well, and can be settled", async () => {

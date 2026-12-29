@@ -259,6 +259,10 @@ function usageKey(cmd) {
   }
   return createHash("sha256").update(usageScope + "\0" + cmd.cwd + "\0" + cmd.command).digest("hex");
 }
+// What this command used before. Without an answer it is sized by its declaration.
+function estimateWorkers(cmd) {
+  try { return scheduler.estimateWorkers(usageKey(cmd)); } catch { return undefined; }
+}
 // The command shell writes bash's "times" on exit: its second line is the CPU
 // time of every descendant it reaped. Absent or unparseable means unmeasured.
 function childCpuMs(file) {
@@ -293,6 +297,7 @@ async function execute(cmd, index, readyAt) {
   const result = run.results[index];
   let ticket;
   let streams = [];
+  let grantedWorkers;
   const queuedAt = readyAt ?? Date.now();
   result.status = "queued";
   result.queuedMs = Date.now() - queuedAt;
@@ -328,15 +333,16 @@ async function execute(cmd, index, readyAt) {
       // wants, not what this host has. Clamp every estimate into the frozen
       // budget: enqueue rejects an over-budget request outright, which would
       // make the command permanently incomplete on a small host.
-      const measured = scheduler.estimateWorkers(usageKey(cmd));
-      const preferred = profile.workers ?? measured ?? (cmd.weight === 2 ? 8 : 4);
-      const workers = Math.max(1, Math.min(capacity.workers, preferred));
+      const wanted = Math.max(1, Math.min(capacity.workers, profile.workers ?? estimateWorkers(cmd) ?? (cmd.weight === 2 ? 8 : 4)));
       // Slots are estimates, so a busy host starts the command with a partial
       // grant instead of idling until the whole estimate is free.
-      const minWorkers = Math.max(1, Math.min(workers, profile.minWorkers ?? Math.ceil(workers / 4)));
+      const minWorkers = Math.max(1, Math.min(wanted, profile.minWorkers ?? Math.ceil(wanted / 4)));
+      // A declaration is a range, from that floor up to what it wants. Inside
+      // the range the reservation follows what the command really used.
+      const workers = profile.workers === undefined ? wanted : Math.max(minWorkers, Math.min(wanted, estimateWorkers(cmd) ?? wanted));
       // A contention-tolerant command (the repository's profile says so) starts
       // without waiting for free CPU slots; see the host scheduler's admit().
-      const request = { owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? workers * 1024)), resources, tolerant: profile.contention === "tolerant", project: hostProject(), label };
+      const request = { owner, workers, minWorkers, memoryMiB: Math.max(1, Math.min(capacity.memoryMiB, profile.memoryMiB ?? wanted * 1024)), resources, tolerant: profile.contention === "tolerant", project: hostProject(), label };
       const hostQueuedAt = Date.now();
       const giveUp = () => {
         capacityBudget.expire();
@@ -387,6 +393,9 @@ async function execute(cmd, index, readyAt) {
         }
         if (status.state === "running") {
           result.reservedWorkers = status.workers;
+          // A suite that mostly waits reserves less than the workers it runs. It
+          // still runs all of them, unless the machine had only a part to give.
+          grantedWorkers = Math.max(status.workers, Math.floor(wanted * status.workers / workers));
           break;
         }
         result.queuedMs = Date.now() - queuedAt;
@@ -476,7 +485,7 @@ async function execute(cmd, index, readyAt) {
     // Consumers such as Playwright explicitly opt in to the host grant. Do not
     // overwrite ORKESTRATOR_TEST_WORKERS: package runners use it independently,
     // and bridge suites must retain their serial default.
-    if (!cooperative && result.reservedWorkers) env.ORKESTRATOR_VALIDATION_GRANTED_WORKERS = String(result.reservedWorkers);
+    if (!cooperative && grantedWorkers) env.ORKESTRATOR_VALIDATION_GRANTED_WORKERS = String(grantedWorkers);
     if (!cooperative) env.ORKESTRATOR_TEST_PARENT_RESERVATION = run.id;
     if (cooperative) env.ORKESTRATOR_VALIDATION_RESOURCES = JSON.stringify(resources);
     delete env.ORKESTRATOR_VALIDATION_LABEL;
@@ -660,7 +669,7 @@ async function execute(cmd, index, readyAt) {
       // stopped one longer, since it may not have left its setup.
       const measuredMs = failure ? cutOff?.wallMs ?? 0 : wallMs;
       const learnAfterMs = failure && failure !== "Validation command timed out" ? LEARN_STOPPED_AFTER_MS : LEARN_AFTER_MS;
-      if (cpuMs !== undefined && !cooperative && (failure || !unavailable) && measuredMs >= learnAfterMs) {
+      if (cpuMs !== undefined && !cooperative && (failure || atLimit || !unavailable) && measuredMs >= learnAfterMs) {
         try { scheduler.recordUsage(usageKey(cmd), cpuMs / measuredMs); } catch {}
       }
       try {

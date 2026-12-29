@@ -20,6 +20,7 @@ export {
 export { parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
 export { recordGap, recordTestGaps, recordWaitingTestsAsGaps } from "./gaps.js";
 export {
+  MISSED_GROUPS_LIMITATION,
   MISSING_TOOL_LIMITATION,
   missingToolLimitation,
   NO_TESTS_LIMITATION,

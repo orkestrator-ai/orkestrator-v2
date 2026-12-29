@@ -128,6 +128,34 @@ export function fullMachinePipeline(
   return pipeline;
 }
 
+/** A build whose Test step did not complete, because each of its runners was lost. */
+export function lostRunnerPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const pipeline = fullMachinePipeline(true, stage, at);
+  const list = pipeline.changeTests!;
+  const run = pipeline.validationRun!;
+  const reason =
+    "The test runner stopped before this finished, for example because the machine restarted.";
+  run.status = "failed";
+  run.error = reason;
+  const { queuedMs: _queued, capacityWaitMs: _waited, ...left } = run.results[1]!;
+  run.results[1] = { ...left, status: "pending", limitation: null };
+  for (const item of list.items) {
+    if (item.status !== "pending") continue;
+    delete item.capacityWaitMs;
+    item.unstarted = { runs: 5, reason, cause: "runner-lost" };
+    item.rerunReason = `It had not started: ${reason}`;
+  }
+  list.capacityStop = {
+    ...list.capacityStop!,
+    cause: "runner-lost",
+    reason: `In 5 runs in a row 2 tests and checks this change needs could not start, so the change is not tested. The tests are queued again by themselves. The last run: ${reason}`,
+  };
+  return pipeline;
+}
+
 /** A finished build whose list holds checks without a pass, one for each common reason. */
 export function gapTestPipeline(
   stage: Stage,

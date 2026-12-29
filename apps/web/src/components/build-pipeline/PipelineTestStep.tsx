@@ -53,6 +53,9 @@ function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined
       }
       return { text: "not finished", tone: "text-failure", order: 1 };
     case "pending":
+      if (item.unstarted && (item.unstarted.cause ?? "not-started") !== "no-room") {
+        return { text: "could not start", tone: "text-amber-300", order: 1 };
+      }
       if (item.capacityWaitMs) {
         return { text: "waits for room", tone: "text-amber-300", order: 1 };
       }
@@ -148,7 +151,7 @@ function TestEntry({
   );
 }
 
-/** The step ended without testing the change, because the machine had no room. */
+/** The step ended without testing the change: no room on the machine, or its tests could not start. */
 function NotCompleted({ stop }: { stop: NonNullable<ChangeTestState["capacityStop"]> }) {
   return (
     <section

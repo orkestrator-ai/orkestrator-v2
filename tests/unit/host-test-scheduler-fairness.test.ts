@@ -456,6 +456,7 @@ describe("the real load", () => {
         "Pages inactive:                          128000.",
         "Pages speculative:                        32000.",
         "Pages wired down:                        300000.",
+        // A part of the inactive ones, so they are counted already.
         "Pages purgeable:                          32000.",
       ].join("\n"),
     });
@@ -464,8 +465,8 @@ describe("the real load", () => {
     expect(scheduler.hostLoad()).toEqual({
       busyCores: 1,
       cores: 4,
-      // 256,000 pages of 16 KiB.
-      freeMemoryMiB: 4_000,
+      // 224,000 pages of 16 KiB.
+      freeMemoryMiB: 3_500,
       totalMemoryMiB: 16_384,
     });
   });

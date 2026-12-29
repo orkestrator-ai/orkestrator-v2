@@ -4,6 +4,7 @@ import {
   createHostTestScheduler,
   hasValidationRunNowRequest,
   HOST_TEST_QUEUE_BROKEN,
+  HOST_TEST_QUEUE_STUCK_MS,
   hostTestQueueRetryReason,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "../packages/protocol/src/node/host-test-scheduler";
@@ -167,6 +168,8 @@ export function createTestAdmission(
     usageScope?: string;
     /** Tests: how long one step waits for another process's write to the queue. */
     lockWaitMs?: number;
+    /** Tests: how long one try to open the queue waits for another process (1 s by default). */
+    openWaitMs?: number;
     /** Tests: how often a queued group re-checks admission (100 ms by default). */
     queuePollMs?: number;
     /** Tests: the shortest gap between two pressure-gate reads (250 ms by default). */
@@ -206,22 +209,6 @@ export function createTestAdmission(
   // Automatic admission allows constituents of one command to share its
   // exclusive resources only within their own cohort.
   const cohort = randomUUID();
-  const scheduler = createHostTestScheduler({
-    directory: env.ORKESTRATOR_TEST_SCHEDULER_DIR,
-    workers: Number(env.ORKESTRATOR_TEST_HOST_WORKERS),
-    memoryMiB: Number(env.ORKESTRATOR_TEST_HOST_MEMORY_MIB),
-    ...(options.hardware ? { hardware: options.hardware } : {}),
-    ...(options.readTreeCpu ? { readTreeCpu: options.readTreeCpu } : {}),
-    ...(options.now ? { now: options.now } : {}),
-    ...(options.lockWaitMs !== undefined ? { lockWaitMs: options.lockWaitMs } : {}),
-  });
-  const capacity = scheduler.capacity();
-  const owner = scheduler.owner(root);
-  // Claim both labels so older worktrees sharing this scheduler obey the
-  // mutex even if they still use separate primary and overflow tickets.
-  const suiteResources = options.exclusiveSuite
-    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE, AGGREGATE_SUITE_OVERFLOW_RESOURCE])
-    : [];
   // Opt-in pressure gate: off unless explicitly enabled, and only on a host
   // large enough for two complete runs. Without a complete-run lock there is
   // nothing to relax.
@@ -319,10 +306,10 @@ export function createTestAdmission(
   // Whoever waits behind this run sees whose it is: the pipeline or environment
   // that started it, or the folder a person runs it in.
   const label = env.ORKESTRATOR_VALIDATION_LABEL || path.basename(root);
-  const project = scheduler.project(root);
   let cancelled = false,
     queueExpired = false,
     queueBroken = false,
+    groupFailed = false,
     incomplete = false,
     sequence = 0;
   // Integrate wall time once, before every state transition. Parallel groups
@@ -380,6 +367,8 @@ export function createTestAdmission(
         queueWait: waiting?.queueWait,
         ...(queueExpired ? { queueExpired } : {}),
         ...(queueBroken ? { queueBroken } : {}),
+        // What failed stays a failure, whatever keeps the other groups from running.
+        ...(groupFailed ? { groupFailed } : {}),
         runNowEpoch,
         runNowAcceptedEpoch,
         heartbeat: now,
@@ -391,6 +380,76 @@ export function createTestAdmission(
     renameSync(temp, channel);
   }
   publish();
+  const openScheduler = () => {
+    const queue = createHostTestScheduler({
+      directory: env.ORKESTRATOR_TEST_SCHEDULER_DIR,
+      workers: Number(env.ORKESTRATOR_TEST_HOST_WORKERS),
+      memoryMiB: Number(env.ORKESTRATOR_TEST_HOST_MEMORY_MIB),
+      openWaitMs: options.openWaitMs ?? 1000,
+      ...(options.hardware ? { hardware: options.hardware } : {}),
+      ...(options.readTreeCpu ? { readTreeCpu: options.readTreeCpu } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      ...(options.lockWaitMs !== undefined ? { lockWaitMs: options.lockWaitMs } : {}),
+    });
+    try {
+      return { scheduler: queue, capacity: queue.capacity() };
+    } catch (error) {
+      queue.close();
+      throw error;
+    }
+  };
+  /**
+   * Opens the queue. One that another process keeps locked is a wait like any
+   * other: this run stays queued, reports it, and ends as expired or broken,
+   * never as a failure of the tests. It blocks, since nothing else can happen
+   * before the budget is known; a signal still ends the process at once.
+   */
+  const openWhenFree = () => {
+    const openingSince = now();
+    const opening: AdmissionJob = { state: "queued" };
+    const giveUp = (message: string) => {
+      incomplete = true;
+      publish(true);
+      return new Error(message);
+    };
+    while (true) {
+      try {
+        const opened = openScheduler();
+        settle("open");
+        return opened;
+      } catch (error) {
+        const reason = hostTestQueueRetryReason(error);
+        if (reason === undefined) throw error;
+        if (!jobs.has("open")) {
+          advanceClock();
+          jobs.set("open", opening);
+          log(`QUEUED: ${reason}`);
+        }
+        opening.queueReason = reason;
+        publish();
+        const waited = now() - openingSince;
+        if (waited >= queueTimeout) {
+          queueExpired = true;
+          throw giveUp("Host capacity wait expired; tests did not run");
+        }
+        if (waited >= HOST_TEST_QUEUE_STUCK_MS) {
+          queueBroken = true;
+          throw giveUp(
+            `${HOST_TEST_QUEUE_BROKEN} ${Math.round(HOST_TEST_QUEUE_STUCK_MS / 60_000)} minutes, so the tests did not run`,
+          );
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, queuePollMs * 10);
+      }
+    }
+  };
+  const { scheduler, capacity } = openWhenFree();
+  const owner = scheduler.owner(root);
+  const project = scheduler.project(root);
+  // Claim both labels so older worktrees sharing this scheduler obey the
+  // mutex even if they still use separate primary and overflow tickets.
+  const suiteResources = options.exclusiveSuite
+    ? scheduler.resources(owner, [AGGREGATE_SUITE_RESOURCE, AGGREGATE_SUITE_OVERFLOW_RESOURCE])
+    : [];
   const heartbeat = setInterval(() => {
     try {
       publish();
@@ -637,6 +696,7 @@ export function createTestAdmission(
         const result = { ...executed, queuedMs };
         if (result.infrastructureError || result.timeoutReason || result.outputLimitExceeded)
           incomplete = true;
+        else if (result.status !== 0 && !cancelled) groupFailed = true;
         // Learn from an undisturbed run, and from one that ran long enough
         // before a limit ended it: a group that always reaches its limit would
         // otherwise reserve the same guess every time. A failed group

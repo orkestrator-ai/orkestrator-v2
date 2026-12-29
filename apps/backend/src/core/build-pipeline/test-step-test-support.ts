@@ -107,8 +107,12 @@ export class FakeRepository {
    * after all marks what it kept waiting; one that is gone leaves them as they were.
    */
   lostResults: Partial<ReviewValidationResult> = {};
-  /** How many more runs end with the runner itself failing, before any result. */
+  /** How many more cancels of a lost run settle nothing: they fail, or leave it running. */
+  unsettledCancels: Array<"throws" | "stays-running"> = [];
+  /** How many more runs end with the runner itself dying while its commands run. */
   runnerCrashes = 0;
+  /** Every run ends before one of its commands could start, and says this of each. */
+  neverStarts: { limitation: string; error?: string } | undefined;
   /** What a look at the pull request finds; the harness's open one when unset. */
   pullRequest:
     | {
@@ -194,6 +198,7 @@ export class FakeRepository {
         status: stopped ? "skipped" : hangs ? "incomplete" : failed ? "failed" : "passed",
         exitCode: stopped || hangs ? null : missingTool ? 127 : failed ? 1 : 0,
         ...(own === "no-tests" ? { testsRun: 0 } : {}),
+        startedAt: run.startedAt,
         durationMs: 1_200,
         stdoutPath: `out/${result.id}.txt`,
         limitation: stopped
@@ -288,7 +293,32 @@ export class FakeRepository {
         if (this.workerLost) throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}. It is gone.`);
         if (this.runnerCrashes > 0) {
           this.runnerCrashes -= 1;
-          this.currentRun = { ...run, status: "failed", error: "The test runner was killed" };
+          this.currentRun = {
+            ...run,
+            status: "failed",
+            error: "The test runner was killed",
+            results: run.results.map((result) => ({
+              ...result,
+              status: "running",
+              startedAt: run.startedAt,
+            })),
+          };
+          return this.currentRun;
+        }
+        if (this.neverStarts) {
+          const { limitation, error } = this.neverStarts;
+          this.currentRun = {
+            ...run,
+            status: error ? "failed" : "completed",
+            ...(error ? { error } : {}),
+            completedAt: new Date().toISOString(),
+            results: run.results.map((result) => ({
+              ...result,
+              status: "incomplete",
+              exitCode: null,
+              limitation,
+            })),
+          };
           return this.currentRun;
         }
         this.currentRun = this.holdRuns ? run : this.finish(run);
@@ -296,6 +326,9 @@ export class FakeRepository {
       }
       case "cancel_review_validation": {
         if (this.workerLost || this.startLost) {
+          const unsettled = this.unsettledCancels.shift();
+          if (unsettled === "throws") throw new Error("Validation cancellation has not settled");
+          if (unsettled) return args.run;
           this.workerLost = false;
           this.startLost = this.startsLost > 0;
           this.startsLost = Math.max(0, this.startsLost - 1);

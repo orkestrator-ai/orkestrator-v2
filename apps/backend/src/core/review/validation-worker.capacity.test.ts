@@ -206,6 +206,155 @@ test.each([
   expect(capacityWaitOf(done.results[0]!, done)).toBeUndefined();
 });
 
+test("an older runner that met a full queue did not wait for hours, and is no failed run", async () => {
+  const { root, run } = await olderRunner(
+    `${RULE}\nINCOMPLETE  root tests  (0m 1s)\n${RULE}\n${NO_COUNT}\nTest capacity queue is full; validation is unavailable`,
+  );
+  const done = await completed(root, run);
+  expect(done.results[0]!.limitation).toStartWith("Test capacity queue is full");
+  expect(done.results[0]!.capacityWaitMs).toBe(1_200);
+  expect(capacityWaitOf(done.results[0]!, done)).toBe(done.results[0]!);
+});
+
+const NO_ROOM_FOR_ALL =
+  "One or more groups did not run, because the machine had no room for them, and another one failed";
+/** A failed command keeps its evidence, and is no wait although a part of it only waited. */
+function expectFailedGroup(run: ReviewValidationRun, limitation = NO_ROOM_FOR_ALL) {
+  const result = run.results[0]!;
+  expect(result.status).toBe("failed");
+  expect(result.exitCode).toBeGreaterThan(0);
+  expect(result.limitation).toStartWith(limitation);
+  expect(result.stdoutPath).toBeString();
+  expect(capacityWaitOf(result, run)).toBeUndefined();
+}
+
+test("an older runner's failed group stays a failure beside one that gave up waiting", async () => {
+  const { root, run } = await olderRunner(
+    `${RULE}\nFAIL  unit tests  (3m 0s)\n${RULE}\n(fail) adds\n\n${RULE}\nINCOMPLETE  root tests  (120m 0s)\n${RULE}\n${NO_COUNT}\n${GAVE_UP}`,
+  );
+  expectFailedGroup(await completed(root, run));
+});
+
+const SCHEDULER_MODULE = JSON.stringify(
+  path.resolve(import.meta.dir, "../../../../../packages/protocol/src/node/host-test-scheduler.ts"),
+);
+test.each([
+  [
+    "failed before the other's wait ended",
+    `await admission.run(group("fails"), async () => ({ status: 1 }));
+const other = createHostTestScheduler({ directory: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR, workers: 1 });
+const holder = other.enqueue({ owner: "b".repeat(64), workers: 1, memoryMiB: 1 });
+await admission.run(group("waits"), waits);
+other.release(holder); other.close();
+process.exitCode = 75;`,
+  ],
+  [
+    "failed after the other's wait had ended",
+    `let expired = () => {};
+const ended = new Promise((resolve) => { expired = resolve; });
+await Promise.all([
+  admission.run(group("fails"), async () => { await ended; return { status: 1 }; }),
+  admission.run(group("waits"), waits).then(expired),
+]);
+process.exitCode = 1;`,
+  ],
+])("a cooperative runner's group that %s is a failure", async (_name, body) => {
+  const { root, run } = await cooperativeFixture(
+    [command("suite", "bun suite.ts", { weight: 2, timeoutMs: 30_000 })],
+    {
+      "suite.ts": `import { appendFileSync } from "node:fs";
+import { createHostTestScheduler } from ${SCHEDULER_MODULE};
+import { createTestAdmission } from __MODULE__;
+const admission = createTestAdmission(import.meta.dir, process.env, console.log);
+const group = (name) => ({ name, command: "unused", args: [], workers: 1 });
+const waits = async () => { appendFileSync(".orkestrator/ran", "x"); return { status: 0 }; };
+${body}
+admission.close();
+`,
+    },
+  );
+  const done = await waitFor(root, run, 30_000, {
+    ORKESTRATOR_TEST_HOST_WORKERS: "1",
+    ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS: "1500",
+  });
+  expectFailedGroup(done);
+  expect(existsSync(path.join(root, ".orkestrator", "ran"))).toBe(false);
+});
+
+test("a cooperative runner's failed group stays a failure beside a broken queue", async () => {
+  const { root, run } = await cooperativeFixture(
+    [command("suite", "bun suite.ts", { weight: 2, timeoutMs: 10_000 })],
+    {
+      "suite.ts": `import { writeFileSync } from "node:fs";
+writeFileSync(process.env.ORKESTRATOR_VALIDATION_SCHEDULER_STATE!, JSON.stringify({ version: 1, timing: "wall", state: "incomplete", queueBroken: true, groupFailed: true, heartbeat: Date.now(), executionMs: 900, queuedMs: 1200 }));
+process.exitCode = 75;
+`,
+    },
+  );
+  expectFailedGroup(
+    await completed(root, run),
+    "One or more groups did not run, because this machine's test queue did not answer",
+  );
+});
+
+/** A queue of an older version that another process keeps locked, so nobody can bring it up to date. */
+function lockOldQueue(root: string) {
+  schedulerFor(root).close();
+  const holder = new Database(path.join(schedulerDirectory(root), "queue.sqlite"));
+  holder.exec("DROP TABLE lastLook; BEGIN IMMEDIATE");
+  return () => {
+    holder.exec("ROLLBACK");
+    holder.close();
+  };
+}
+
+test("a queue that cannot even be opened is a wait with one limit, and the worker keeps reporting", async () => {
+  const { root, run } = await fixture([command("check", "printf x >> .orkestrator/ran")]);
+  const free = lockOldQueue(root);
+  try {
+    await control(root, run, "start", { ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS: "4000" });
+    const waiting = await observeUntil(
+      root,
+      run,
+      (next) => (next.results[0]!.queuedMs ?? 0) > 1_000,
+      10_000,
+    );
+    expect(waiting.results[0]!.queueReason).toBe(
+      "Waiting for this machine's test queue, which is busy",
+    );
+    const done = await completed(root, run);
+    const result = done.results[0]!;
+    expect(result.limitation).toBe("Host capacity wait expired; command did not run");
+    expect(result.startedAt).toBeUndefined();
+    expect(result.capacityWaitMs).toBeGreaterThanOrEqual(4_000);
+    expect(result.capacityWaitMs).toBeLessThan(10_000);
+    expect(capacityWaitOf(result, done)).toBe(result);
+  } finally {
+    free();
+  }
+  expect(existsSync(path.join(root, ".orkestrator", "ran"))).toBe(false);
+});
+
+test("a cooperative runner that cannot open the queue is a wait, not a failed run", async () => {
+  const { root, run } = await cooperativeFixture(
+    [command("suite", "bun suite.ts", { weight: 2, timeoutMs: 20_000 })],
+    {
+      // The queue is locked only now, after the worker opened it.
+      "suite.ts": `import { Database } from "bun:sqlite";
+import { createTestAdmission } from __MODULE__;
+const holder = new Database(process.env.ORKESTRATOR_TEST_SCHEDULER_DIR + "/queue.sqlite");
+holder.exec("PRAGMA busy_timeout=5000; DROP TABLE lastLook; BEGIN IMMEDIATE");
+try { createTestAdmission(import.meta.dir, process.env, console.log); }
+catch (error) { console.log("INCOMPLETE: " + error.message); process.exitCode = 75; }
+holder.exec("ROLLBACK"); holder.close();
+`,
+    },
+  );
+  const done = await waitFor(root, run, 30_000, { ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS: "2000" });
+  expect(done.results[0]!.limitation).toStartWith("Host capacity wait expired");
+  expect(capacityWaitOf(done.results[0]!, done)).toBe(done.results[0]!);
+});
+
 /** A repository's own runner, which queues its groups itself and notes each start. */
 const cooperativeSuite = () =>
   cooperativeFixture([command("suite", "bun suite.ts", { weight: 2, timeoutMs: 10_000 })], {
@@ -443,6 +592,17 @@ test("a lost worker is recognised although another process has its id now", asyn
   await expect(control(root, run, "status")).rejects.toThrow(REVIEW_VALIDATION_WORKER_LOST);
   const settled = await control(root, run, "cancel");
   expect(settled).toMatchObject({ status: "cancelled", results: [{ status: "pending" }] });
+  expect(existsSync(path.join(root, ".orkestrator", "ran"))).toBe(false);
+});
+
+test("a state without an identity gives its worker's id up once a later process has it", async () => {
+  const { root, run } = await fixture([command("check", "printf x >> .orkestrator/ran")]);
+  const bornAt = Date.now() - process.uptime() * 1_000;
+  // Written while this test's process ran, so it may be the worker.
+  await abandoned(root, run, { pid: process.pid, heartbeat: bornAt + 1_000 });
+  await expect(control(root, run, "cancel")).rejects.toThrow("Validation control failed");
+  await abandoned(root, run, { pid: process.pid, heartbeat: bornAt - 60_000 });
+  expect((await control(root, run, "cancel")).status).toBe("cancelled");
   expect(existsSync(path.join(root, ".orkestrator", "ran"))).toBe(false);
 });
 

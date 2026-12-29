@@ -253,6 +253,30 @@ describe("the cost of waiting", () => {
       expect(sql((db) => db.query("SELECT id FROM jobs").all())).toEqual([{ id: "mine" }]);
     },
   );
+
+  test.skipIf(process.platform === "win32")(
+    "a ticket outlives a change of the system's time zone",
+    () => {
+      const { open, sql } = queue();
+      const child = spawn("sleep", ["60"], { stdio: "ignore" });
+      cleanups.push(() => child.kill("SIGKILL"));
+      const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C", TZ: "ABC-5:45" },
+      });
+      if (ps.error) return;
+      open();
+      sql((db) =>
+        db
+          .query(
+            "INSERT INTO jobs (id,owner,pid,pidBorn,workers,memory,resources,state,queued) VALUES ('mine',?,?,?,1,1,'[]','running',0)",
+          )
+          .run("a".repeat(64), child.pid!, ps.stdout.trim()),
+      );
+      open({ platform: "darwin" });
+      expect(sql((db) => db.query("SELECT id FROM jobs").all())).toEqual([{ id: "mine" }]);
+    },
+  );
 });
 
 describe("a runner's group", () => {
@@ -299,6 +323,68 @@ describe("a runner's group", () => {
     free();
     expect((await waiting).status).toBe(0);
     expect(ran()).toBe(1);
+  });
+
+  /** A runner that finds a queue of an older version locked; each look at the clock takes `stepMs`. */
+  function opening(timeoutMs: number, stepMs: number) {
+    const { directory, open, sql, lock } = queue();
+    open();
+    sql((db) => db.exec("DROP TABLE lastLook"));
+    const free = lock();
+    const channel = path.join(directory, "channel.json");
+    const lines: string[] = [];
+    const host = { at: 1_800_000_000_000, look: () => {} };
+    const create = () =>
+      createTestAdmission(
+        directory,
+        {
+          ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
+          ORKESTRATOR_TEST_QUEUE_TIMEOUT_MS: String(timeoutMs),
+          ORKESTRATOR_VALIDATION_SCHEDULER_STATE: channel,
+        },
+        (line) => lines.push(line),
+        {
+          usageScope: "x",
+          hardware: HARDWARE,
+          now: () => {
+            host.look();
+            return (host.at += stepMs);
+          },
+          queuePollMs: 0.1,
+          lockWaitMs: 1,
+          openWaitMs: 1,
+        },
+      );
+    const published = () => JSON.parse(readFileSync(channel, "utf8")) as Record<string, unknown>;
+    return { host, create, free, lines, published };
+  }
+
+  test("a runner waits for a queue it cannot open yet, and goes on once it can", async () => {
+    const { host, create, free, lines, published } = opening(720 * MINUTE, 1);
+    let looks = 0;
+    const waiting: unknown[] = [];
+    // It blocks while it waits, so the clock it reads is the only way in.
+    host.look = () => {
+      looks += 1;
+      if (looks !== 4) return;
+      waiting.push(published());
+      free();
+    };
+    const admission = create();
+    cleanups.push(() => admission.close());
+    expect(waiting).toMatchObject([{ state: "queued", queueReason: BUSY }]);
+    expect(lines.filter((line) => line.endsWith(BUSY))).toHaveLength(1);
+    const group = { name: "group", command: "unused", args: [], workers: 1 };
+    expect((await admission.run(group, async () => ({ status: 0 }))).status).toBe(0);
+  });
+
+  test("a runner that never can says whether its time ran out or the queue is broken", () => {
+    const expired = opening(5 * MINUTE, MINUTE);
+    expect(String(errorOf(expired.create))).toContain("Host capacity wait expired");
+    expect(expired.published()).toMatchObject({ state: "incomplete", queueExpired: true });
+    const broken = opening(720 * MINUTE, MINUTE);
+    expect(String(errorOf(broken.create))).toContain(`${HOST_TEST_QUEUE_BROKEN} 10 minutes`);
+    expect(broken.published()).toMatchObject({ state: "incomplete", queueBroken: true });
   });
 
   test("ends with a clear error when the queue is broken, and says it never ran", async () => {

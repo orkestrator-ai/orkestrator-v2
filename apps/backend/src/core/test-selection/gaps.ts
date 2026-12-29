@@ -67,9 +67,13 @@ export function recordWaitingTestsAsGaps(state: ChangeTestState): void {
   for (const item of state.items) {
     if (item.status !== "pending") continue;
     item.status = "unfinished";
-    item.gap = "It never ran: the pull request was merged while it waited for room on the machine.";
+    item.gap =
+      (item.unstarted?.cause ?? "no-room") === "no-room"
+        ? "It never ran: the pull request was merged while it waited for room on the machine."
+        : "It never ran: the pull request was merged while it waited to start.";
   }
   delete state.capacityStop;
+  delete state.startAfter;
 }
 
 /**

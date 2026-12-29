@@ -6,6 +6,7 @@
 import {
   blockingChangeTestFailures,
   changeTestSizeText,
+  changeTestStopWords,
   unsettledChangeTests,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
@@ -54,7 +55,7 @@ export function testStepRanNothing(
 
 /** A Test node's one line: what ran, or what was chosen while nothing has. */
 export function testNodeDetail(state: ChangeTestState, results: TestResults): string {
-  if (state.capacityStop) return "Not completed: no room";
+  if (state.capacityStop) return `Not completed: ${changeTestStopWords(state.capacityStop).short}`;
   if (!hasTestResults(state)) return changeTestSizeText(state);
   const { tests } = results;
   const ran =

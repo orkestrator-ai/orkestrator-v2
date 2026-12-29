@@ -16,8 +16,10 @@ import {
   capacityRetryDue,
   clearCapacityStop,
   hoursText,
+  isPaused,
   MAX_CAPACITY_WAIT_MS,
   MAX_UNSTARTED_RUNS,
+  pauseUnstarted,
   stopForCapacity,
 } from "./capacity.js";
 import { checkTestList } from "./checker.js";
@@ -33,7 +35,7 @@ import {
   settleTestRun,
 } from "./settle.js";
 import { unsettledReason } from "./summary.js";
-import { B, entry, handed, list, runAll, scanOf } from "./test-selection-test-support.js";
+import { B, entry, handed, list, report, runAll, scanOf } from "./test-selection-test-support.js";
 
 const HOUR = 60 * 60_000;
 const NOW = Date.parse("2026-12-26T10:00:00.000Z");
@@ -42,6 +44,7 @@ const FILE = "src/app.test.ts";
 const noRoom = (waitedMs: number): Partial<ReviewValidationResult> => ({
   status: "incomplete",
   exitCode: null,
+  startedAt: undefined,
   durationMs: 0,
   capacityWaitMs: waitedMs,
   limitation: "Host capacity wait expired; command did not run",
@@ -164,6 +167,165 @@ test("a broken test queue is no try either, and says what is wrong once the step
   expect(entry(state, FILE)).toMatchObject({ status: "pending", attempts: 0 });
   expect(stopForCapacity(state, NOW)).toBe(true);
   expect(state.capacityStop!.reason).toEndWith(`The last run: ${broken}.`);
+  expect(state.capacityStop!.cause).toBe("queue-broken");
+});
+
+describe("a command that never started", () => {
+  test.each([
+    "The validation worker did not start, so this command never ran",
+    "Git status could not be read",
+    "An error nobody has seen yet",
+  ])("stays queued without a gap, then ends the step as not completed: %s", (limitation) => {
+    const { state } = checked();
+    const scan = scanOf({}, [FILE]);
+    const never = { ...noRoom(0), capacityWaitMs: undefined, limitation };
+    for (let runs = 1; runs <= MAX_UNSTARTED_RUNS; runs += 1) {
+      expect(stopForCapacity(state, NOW)).toBe(false);
+      runAll(state, scan, () => never);
+      requeueUnfinished(state);
+      expect(entry(state, FILE)).toMatchObject({
+        status: "pending",
+        attempts: 0,
+        unstarted: { runs, reason: `${limitation}.`, cause: "not-started" },
+      });
+    }
+    recordTestGaps(state, true);
+    expect(entry(state, FILE).gap).toBeUndefined();
+    expect(stopForCapacity(state, NOW)).toBe(true);
+    expect(state.capacityStop!.cause).toBe("not-started");
+    expect(isChangeTestState(JSON.parse(JSON.stringify(state)))).toBe(true);
+  });
+
+  test.each([
+    "Stopped by the user before it started; validation is incomplete",
+    "Validation working directory does not exist in the workspace",
+  ])("is judged as before when it was not to run: %s", (limitation) => {
+    const { state } = checked();
+    runAll(state, scanOf({}, [FILE]), () => ({ ...noRoom(0), limitation }));
+    expect(entry(state, FILE)).toMatchObject({ status: "unfinished", attempts: 1 });
+  });
+
+  test("shares the fate of the wider command it was left to", () => {
+    const { state } = checked();
+    const planned = planTestRun({
+      state,
+      scan: scanOf({}, [FILE]),
+      config: parseChangeTestConfig({ rules: null, scheduler: null }),
+      listDirectory: "lists",
+    })!;
+    const run = newReviewValidationRun("run-1", planned.plan);
+    markRunStarted(state, run, planned.itemsByCommand);
+    const [own] = run.results;
+    run.status = "completed";
+    run.results = [
+      { ...own!, status: "incomplete", limitation: "Covering validation wide did not pass" },
+      { ...own!, ...noRoom(0), id: "wide", limitation: "Git status could not be read" },
+    ];
+    settleTestRun(state, run, new Map());
+    expect(entry(state, FILE)).toMatchObject({
+      status: "pending",
+      unstarted: { runs: 1, reason: "Git status could not be read." },
+    });
+  });
+
+  test.each([
+    ["Test capacity queue is full; validation is unavailable", "no-room"],
+    ["Test capacity queue is busy; command did not run", "queue-broken"],
+  ] as const)(
+    "a refused place in the queue counts and keeps its real wait: %s",
+    (limitation, cause) => {
+      const { state } = checked();
+      const scan = scanOf({}, [FILE]);
+      runAll(state, scan, () => ({ ...noRoom(2_000), limitation }));
+      expect(entry(state, FILE)).toMatchObject({
+        status: "pending",
+        attempts: 0,
+        capacityWaitMs: 2_000,
+        unstarted: { runs: 1, cause },
+      });
+      runAll(state, scan, () => ({ ...noRoom(3_000), limitation }));
+      expect(entry(state, FILE)).toMatchObject({ capacityWaitMs: 5_000, unstarted: { runs: 2 } });
+      runAll(state, scan);
+      expect(entry(state, FILE)).toMatchObject({ status: "passed" });
+      expect(entry(state, FILE).unstarted).toBeUndefined();
+    },
+  );
+
+  test("pauses longer after each run, but not after a lost worker", () => {
+    const { state } = checked();
+    const scan = scanOf({}, [FILE]);
+    const pauses: Array<number | undefined> = [];
+    for (let runs = 1; runs < MAX_UNSTARTED_RUNS; runs += 1) {
+      runAll(state, scan, () => ({ ...noRoom(0), limitation: "Git status could not be read" }));
+      pauseUnstarted(state, NOW);
+      pauses.push(state.startAfter ? Date.parse(state.startAfter) - NOW : undefined);
+    }
+    expect(pauses).toEqual([undefined, 30_000, 60_000, 120_000]);
+    expect(isPaused(state, NOW + 119_999)).toBe(true);
+    expect(isPaused(state, NOW + 120_000)).toBe(false);
+    // The clock was set back: nobody waits for hours.
+    expect(isPaused(state, NOW - HOUR)).toBe(false);
+    entry(state, FILE).unstarted!.cause = "runner-lost";
+    pauseUnstarted(state, NOW);
+    expect(state.startAfter).toBeUndefined();
+  });
+});
+
+describe("a command whose group failed while others had no room", () => {
+  const OTHER = "src/other.test.ts";
+  const missed: Partial<ReviewValidationResult> = {
+    status: "failed",
+    exitCode: 1,
+    capacityWaitMs: HOUR,
+    limitation:
+      "One or more groups did not run, because the machine had no room for them, and another one failed; inspect captured output",
+  };
+
+  test("records the failure and keeps the file that never ran queued", () => {
+    const { state } = checked([FILE, OTHER]);
+    runAll(
+      state,
+      scanOf({}, [FILE, OTHER]),
+      () => missed,
+      () => report({ [FILE]: "failed" }),
+    );
+    requeueUnfinished(state);
+    expect(entry(state, FILE)).toMatchObject({ status: "failed", verdict: "related" });
+    expect(entry(state, OTHER)).toMatchObject({
+      status: "pending",
+      attempts: 0,
+      capacityWaitMs: HOUR,
+    });
+    recordTestGaps(state, true);
+    expect(entry(state, OTHER).gap).toBeUndefined();
+    expect(unsettledReason(state)).toBeDefined();
+  });
+
+  test("a suite stays failed itself, since the files it named are not all of it", () => {
+    const SUITE = "bun run all-tests";
+    const { state } = checkTestList({
+      state: handOverTests(
+        newChangeTestState("required"),
+        "build",
+        list([], { tests: [{ kind: "command", target: SUITE, reason: "All." }], checks: [] }),
+      ),
+      scan: scanOf(),
+    });
+    runAll(
+      state,
+      scanOf(),
+      () => missed,
+      () => {
+        const found = report({ [FILE]: "failed" });
+        found.verdicts = found.verdicts!.map((one) => ({ ...one, verdict: "unrelated" }));
+        return found;
+      },
+    );
+    const suite = entry(state, SUITE);
+    expect(suite).toMatchObject({ status: "failed", verdict: "undetermined" });
+    expect(suite.detail).toContain("One or more groups did not run");
+    expect(entry(state, FILE)).toBeUndefined();
+  });
 });
 
 describe("a run whose worker is gone", () => {
@@ -226,6 +388,15 @@ describe("a run whose worker is gone", () => {
     });
   });
 
+  test("one that ran a group and queued for its next one did use its try as well", () => {
+    const { state } = checked();
+    const left = { status: "queued" as const, startedAt, durationMs: 4_000, queuedMs: HOUR };
+    lose(state, scanOf({}, [FILE]), left);
+    expect(entry(state, FILE)).toMatchObject({ attempts: 1, machineRetried: true });
+    lose(state, scanOf({}, [FILE]), left);
+    expect(entry(state, FILE)).toMatchObject({ status: "unfinished", attempts: 2 });
+  });
+
   test("ends the step as not completed when every worker is lost, and never as a gap", () => {
     const { state } = checked();
     const scan = scanOf({}, [FILE]);
@@ -235,7 +406,7 @@ describe("a run whose worker is gone", () => {
       expect(entry(state, FILE)).toMatchObject({
         status: "pending",
         attempts: 0,
-        unstarted: { runs, reason: LOST_WORKER },
+        unstarted: { runs, reason: LOST_WORKER, cause: "runner-lost" },
       });
     }
     expect(state.attempts).toBe(0);

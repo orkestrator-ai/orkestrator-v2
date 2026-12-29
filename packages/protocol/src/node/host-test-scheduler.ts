@@ -78,6 +78,12 @@ export function hostTestQueueRetryReason(error: unknown): string | undefined {
 /** How the scheduler starts to say that its queue is broken, not busy. */
 export const HOST_TEST_QUEUE_BROKEN = "This machine's test queue has not answered for";
 
+/**
+ * After this long a queue that cannot even be opened is broken as well. Whoever
+ * opens it keeps this time, because every try is a scheduler of its own.
+ */
+export const HOST_TEST_QUEUE_STUCK_MS = 10 * 60_000;
+
 /** What the machine is really doing, as opposed to what is reserved on it. */
 export interface HostTestLoad {
   /** Cores in use on average; above `cores` when work is waiting for a processor. */
@@ -113,6 +119,12 @@ export function createHostTestScheduler(
     platform?: NodeJS.Platform;
     /** Tests: how long one step waits for another process's write (250 ms by default). */
     lockWaitMs?: number;
+    /**
+     * How long opening the queue may wait for another process before it says that
+     * the queue is busy (15 s by default). It blocks the process, so a caller
+     * that has heartbeats to write asks for less and tries again itself.
+     */
+    openWaitMs?: number;
   } = {},
   runtimeRequire: NodeJS.Require = require,
 ) {
@@ -158,6 +170,22 @@ export function createHostTestScheduler(
       }
     } catch {}
     return births;
+  };
+  /**
+   * Whether two birth tokens name the same process. `ps` prints the start in the
+   * system's time zone, and runners of any version share the stored ones, so the
+   * same process reads differently after the zone changed. Two starts that lie
+   * whole quarters of an hour apart, by no more than two zones can, may be one:
+   * that is unsure, and what is unsure keeps its reservation.
+   */
+  const compareBirths = (stored: string | null, current: string | null | undefined) => {
+    if (!stored || !current) return "unsure";
+    if (stored === current) return "same";
+    const [left, right] = [stored, current].map((token) =>
+      /^\w{3} \w{3} +\d+ [\d:]{8} \d{4}$/.test(token) ? Date.parse(`${token} UTC`) : Number.NaN,
+    );
+    const apart = Math.abs(left! - right!);
+    return apart <= 26 * 3600_000 && apart % (15 * 60_000) === 0 ? "unsure" : "other";
   };
   const positive = (value: unknown, fallback: number, max: number) => {
     const number = Number(value);
@@ -412,7 +440,7 @@ export function createHostTestScheduler(
    * the same moment. SQLite refuses that at once, without its own waiting.
    */
   const whenFree = (step: () => void) => {
-    const givesUpAt = performance.now() + 15_000;
+    const givesUpAt = performance.now() + (options.openWaitMs ?? 15_000);
     while (true) {
       try {
         return guarded(step);
@@ -446,18 +474,17 @@ export function createHostTestScheduler(
       // running alongside a live owner.
       if (job.state !== "draining" && alive(job.pid)) {
         if (isOwn(job)) continue;
-        const currentBirth = births.get(job.pid);
-        if (!job.pidBorn || !currentBirth || job.pidBorn === currentBirth) continue;
+        if (compareBirths(job.pidBorn, births.get(job.pid)) !== "other") continue;
       }
       // A runner killed mid-turn may leave its detached process group alive.
       // Drain that exact registered group before lending its capacity again.
       if (job.child && alive(process.platform === "win32" ? job.child : -job.child)) {
         if (alive(job.child)) {
-          const currentBirth = birth(job.child);
+          const child = compareBirths(job.childBorn, birth(job.child));
           // If identity is uncertain, retain capacity. If the PID was reused,
           // the old group is gone; never signal the unrelated replacement.
-          if (!job.childBorn || !currentBirth) continue;
-          if (job.childBorn !== currentBirth) {
+          if (child === "unsure") continue;
+          if (child === "other") {
             remove(job.id);
             continue;
           }
@@ -796,11 +823,12 @@ export function createHostTestScheduler(
         free = Math.min(free, (limit - Math.max(0, used - cache)) / mib);
       }
     } else if (platform === "darwin") {
-      // freemem() leaves out memory macOS gives back at once when asked.
+      // freemem() leaves out memory macOS gives back at once when asked. Purgeable
+      // pages are left out: they can be inactive as well, and would count twice.
       const result = spawnSync("vm_stat", [], { encoding: "utf8", timeout: 1000 });
       const text = result.status === 0 ? result.stdout : "";
       const page = Number(/page size of (\d+) bytes/.exec(text)?.[1]);
-      const pages = ["free", "inactive", "speculative", "purgeable"].map(
+      const pages = ["free", "inactive", "speculative"].map(
         (name) => Number(new RegExp(`^Pages ${name}:\\s+(\\d+)`, "m").exec(text)?.[1]) || 0,
       );
       if (page > 0) free = (pages.reduce((sum, count) => sum + count, 0) * page) / mib;

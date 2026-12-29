@@ -13,6 +13,7 @@ import {
   splitSuiteDetail,
   type ChangeTestItem,
   type ChangeTestState,
+  type ChangeTestStopCause,
 } from "@orkestrator/protocol/change-tests";
 import type {
   ReviewValidationResult,
@@ -30,9 +31,14 @@ import {
   hoursText,
   keepUnstarted,
   keepWaiting,
+  widerResult,
 } from "./capacity.js";
 import { CHANGE_TEST_RULES_FILE } from "./config.js";
-import { MISSING_TOOL_LIMITATION, NO_TESTS_LIMITATION } from "./missing-tool.js";
+import {
+  MISSED_GROUPS_LIMITATION,
+  MISSING_TOOL_LIMITATION,
+  NO_TESTS_LIMITATION,
+} from "./missing-tool.js";
 
 /** Runs a test that gives no result may have at one commit. */
 export const MAX_TEST_RUN_ATTEMPTS = 3;
@@ -124,6 +130,11 @@ const NOT_THE_MACHINE =
   /^(?:Validation command timed out|Validation command produced no output|Validation output limit|Validation command was interrupted|Validation working directory|Stopped by the user|Covering validation|A prerequisite did not pass|One or more groups|Repository HEAD)/;
 
 const TIMED_OUT = /^Validation command timed out/;
+
+/** Whether a group of this command failed while others had not run at all. */
+const missedGroups = (result: ReviewValidationResult): boolean =>
+  result.status === "failed" &&
+  (result.limitation?.trim() ?? "").startsWith(MISSED_GROUPS_LIMITATION);
 
 /**
  * Notes that a command reached its time limit, and says how far it got. Run
@@ -336,7 +347,11 @@ function settleCommand(
   if (!files) {
     const judgement = judged(verdicts);
     // Beside a failure the missing tool still kept a part of the command from running.
-    const missing = strict ? MISSING_TOOL_LIMITATION.exec(limitation ?? "")?.[0] : undefined;
+    const missing = missedGroups(result)
+      ? `${limitation}.`
+      : strict
+        ? MISSING_TOOL_LIMITATION.exec(limitation ?? "")?.[0]
+        : undefined;
     for (const item of items) {
       if (result.status === "passed") {
         settle(item, result, run, {
@@ -374,6 +389,7 @@ function settleCommand(
   );
   const anyMatched = [...casesOf.values()].some((cases) => cases.length > 0);
   let explained = false;
+  const missed: ChangeTestItem[] = [];
   for (const item of items) {
     const cases = casesOf.get(item.id)!;
     const own = verdicts.filter((entry) => samePath(entry.file, item.target));
@@ -397,6 +413,8 @@ function settleCommand(
       });
     } else if (result.status === "passed" && !(complete && anyMatched)) {
       settle(item, result, run, { status: "passed", ...uncounted });
+    } else if (missedGroups(result)) {
+      missed.push(item);
     } else {
       settle(item, result, run, {
         status: "unfinished",
@@ -407,6 +425,11 @@ function settleCommand(
         machineProblem,
       });
     }
+  }
+  for (const item of missed) {
+    // The failure is another file's, so this one only never got its turn.
+    if (explained) keepWaiting(item, result);
+    else settle(item, result, run, { status: "unfinished", detail: limitation });
   }
   if (result.status !== "failed" || explained) return;
   // The command failed and no test says why: a file that did not load, a
@@ -589,6 +612,11 @@ function settleCovered(
         status: "passed",
         detail: `Ran as part of \`${suite.target}\`.`,
       });
+    } else if (missedGroups(result)) {
+      // The suite's failure is judged by itself, so this file runs on its own.
+      keepWaiting(item, result);
+      delete item.coveredBy;
+      continue;
     } else {
       settle(item, result, run, {
         status: "unfinished",
@@ -644,18 +672,55 @@ export function markRunStarted(
 }
 
 /**
- * Whether a run that lost its worker had not started this command. A worker
- * that had only stopped reporting for a while, as after the machine slept,
- * still obeys the cancel and marks what it kept waiting as cancelled. A
- * cooperative command starts its runner before it waits, so its time running
- * says whether it got further.
+ * Whether nothing of this command ran. The worker records a start time once its
+ * process is there, whatever it says about the end. A cooperative command
+ * starts its runner before it waits, and goes back to waiting between two
+ * groups, so its time running says whether it got further.
  */
-const hadNotStarted = (result: ReviewValidationResult): boolean =>
-  result.status === "pending" ||
-  result.status === "queued" ||
-  (result.status === "incomplete" &&
-    (result.limitation?.trim() ?? "").startsWith("Validation was cancelled") &&
-    (result.startedAt === undefined || result.durationMs === 0));
+function hadNotStarted(result: ReviewValidationResult, lost: boolean): boolean {
+  if (result.status === "pending") return true;
+  const idle = result.startedAt === undefined || result.durationMs === 0;
+  if (result.status === "queued") return idle;
+  if (result.status !== "incomplete") return false;
+  if (result.startedAt === undefined) return true;
+  // A worker that had only stopped reporting for a while, as after the machine
+  // slept, still obeys the cancel and marks what it kept waiting as cancelled.
+  return lost && idle && isCancelled(result);
+}
+
+const isCancelled = (result: ReviewValidationResult): boolean =>
+  (result.limitation?.trim() ?? "").startsWith("Validation was cancelled");
+
+/**
+ * Why a command that never started has to be queued again, or undefined when it
+ * started or was not to run: a person stopped it, the commit moved, or the
+ * command itself cannot run. Whether it started decides, not what the error
+ * says, so an unknown one can never turn a test into a gap.
+ */
+function unstartedOf(
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+): { reason: string; cause: ChangeTestStopCause; queuedMs?: number } | undefined {
+  const lost = run.error === LOST_WORKER;
+  if ((run.status === "cancelled" && !lost) || /HEAD changed/.test(run.error ?? "")) {
+    return undefined;
+  }
+  // One left to a wider command shares that one's fate.
+  const source = widerResult(result, run) ?? result;
+  if (!hadNotStarted(source, lost)) return undefined;
+  const limitation = source.limitation?.trim() ?? "";
+  if (NOT_THE_MACHINE.test(limitation)) return undefined;
+  const queued = source.queuedMs === undefined ? {} : { queuedMs: source.queuedMs };
+  if (lost && (source.status !== "incomplete" || isCancelled(source))) {
+    return { reason: LOST_WORKER, cause: "runner-lost", ...queued };
+  }
+  const reason =
+    (isCancelled(source) ? "" : limitation) ||
+    run.error?.trim() ||
+    limitation ||
+    "The test runner stopped before this started.";
+  return { reason, cause: "not-started", ...queued };
+}
 
 /**
  * Applies a run that ended, however it ended: the results of finished
@@ -668,21 +733,21 @@ export function settleTestRun(
 ): void {
   const strict = requiresChangeTests(state);
   const mine = state.items.filter((item) => item.runId === run.id && item.status === "pending");
-  // What a lost worker had not started costs no try, however often that happens:
-  // `stopForCapacity` ends the step when it keeps happening.
-  const lost = run.error === LOST_WORKER;
   let waited = false;
   for (const result of run.results) {
     const own = mine.filter((item) => item.commandId === result.id && !item.coveredBy);
     if (own.length === 0) continue;
     const expired = capacityWaitOf(result, run);
-    if (expired || (lost && hadNotStarted(result))) {
+    // What never started costs no try, however often that happens:
+    // `stopForCapacity` ends the step when it keeps happening.
+    const unstarted = expired ? undefined : unstartedOf(result, run);
+    if (expired || unstarted) {
       waited = true;
       const covering = new Set(own.map((item) => item.id));
       for (const item of mine) {
         if (!covering.has(item.id) && !covering.has(item.coveredBy ?? "")) continue;
         if (expired) keepWaiting(item, expired);
-        else keepUnstarted(item, LOST_WORKER, result.queuedMs);
+        else keepUnstarted(item, unstarted!, unstarted!.queuedMs);
       }
       continue;
     }
@@ -696,7 +761,9 @@ export function settleTestRun(
     const suite = own.length === 1 && own[0]!.kind === "command" ? own[0]! : undefined;
     if (!suite) continue;
     // Its files cannot stand for a part of it that never ran.
-    const cutShort = strict && MISSING_TOOL_LIMITATION.test(result.limitation?.trim() ?? "");
+    const cutShort =
+      missedGroups(result) ||
+      (strict && MISSING_TOOL_LIMITATION.test(result.limitation?.trim() ?? ""));
     if (suite.status === "failed" && !cutShort) {
       splitSuiteFailure(state, suite, result, run, report);
     }

@@ -147,8 +147,17 @@ describe("a Multi Review's Test step", () => {
       capacityStop: { reason: "No room.", at, retryAt: at },
     };
     expect(multiReviewTestStepText({ testing: testing({ active: true, tests: waiting }) })).toBe(
-      "The tests have not run: this machine had no room for them.",
+      "The tests have not run: the machine had no room for them.",
     );
+    for (const [cause, because] of [
+      ["runner-lost", "their runner was lost each time before they could start"],
+      ["queue-broken", "the machine's test queue did not answer"],
+    ] as const) {
+      const tests = { ...waiting, capacityStop: { ...waiting.capacityStop, cause } };
+      expect(multiReviewTestStepText({ testing: testing({ active: true, tests }) })).toBe(
+        `The tests have not run: ${because}.`,
+      );
+    }
     // Nothing ran, which is not a pass.
     expect(multiReviewTestStepText({ testing: testing({ outcome: "passed" }) })).toBe(
       "No tests ran. This change needs no test.",

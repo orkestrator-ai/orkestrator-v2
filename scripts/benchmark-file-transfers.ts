@@ -18,9 +18,10 @@
  * - `container`: into and out of a container (`--image <Orkestrator image>`,
  *   which has to be on this machine).
  *
- * Options: `--repeat <n>`, `--size <MiB>` for the large file, `--source-root
- * <checkout>` to measure the backends of another checkout (one from before
- * the transfer engine, say).
+ * Options: `--repeat <n>`, `--size <MiB>` for the large file, `--patience
+ * <seconds>` an interrupted transfer has to get under way and then to end (300
+ * when not given), `--source-root <checkout>` to measure the backends of
+ * another checkout (one from before the transfer engine, say).
  *
  * Between real machines: `serve --address <host or IP the others reach>
  * --secrets <folder>` starts a throwaway leaf on each, and writes its address
@@ -32,13 +33,12 @@
  * Only processes and containers started here are stopped, and everything
  * written is removed.
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, open, rm, statfs, writeFile } from "node:fs/promises";
 import { hostname, networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
@@ -47,12 +47,13 @@ import {
   ContainerSource,
 } from "../apps/backend/src/core/file-transfers/container-files.ts";
 import {
-  fixtureGitEnvironment,
-  freePort,
-  makeNode,
-  runSetup,
-  type PeerNode,
-} from "./two-node/harness.ts";
+  carriedPart,
+  ended,
+  Helper,
+  plainDownload,
+  type TransferState,
+} from "./two-node/benchmark-parts.ts";
+import { fixtureGitEnvironment, makeNode, runSetup, type PeerNode } from "./two-node/harness.ts";
 
 const MIB = 1024 * 1024;
 const RUNS = ["gigabit", "slow", "unlimited", "small", "cuts", "container"] as const;
@@ -63,6 +64,7 @@ const { values: options, positionals } = parseArgs({
   options: {
     repeat: { type: "string", default: "2" },
     size: { type: "string" },
+    patience: { type: "string", default: "300" },
     "source-root": { type: "string" },
     image: { type: "string" },
     address: { type: "string" },
@@ -152,42 +154,10 @@ async function certificate(folder: string, name: string, address: string): Promi
   return own;
 }
 
-class Helper {
-  private waiting: ((line: string) => void) | null = null;
-
-  private constructor(
-    private readonly child: ChildProcess,
-    readonly port: number,
-  ) {}
-
-  static async start(...args: string[]): Promise<Helper> {
-    const child = spawn(
-      process.execPath,
-      [path.join(import.meta.dir, "two-node", "link-process.ts"), ...args],
-      { stdio: ["pipe", "pipe", "inherit"] },
-    );
-    started.push(async () => {
-      child.stdin!.end();
-      if (child.exitCode === null) await new Promise((resolve) => child.once("exit", resolve));
-    });
-    const lines = createInterface({ input: child.stdout! });
-    const port = await new Promise<number>((resolve, reject) => {
-      child.once("exit", () => reject(new Error("A helper process ended at once.")));
-      lines.once("line", (line) => resolve(Number(line.split(" ")[1])));
-    });
-    const helper = new Helper(child, port);
-    lines.on("line", (line) => helper.waiting?.(line));
-    return helper;
-  }
-
-  /** Gives an order; answers the bytes carried so far. */
-  async order(line: string): Promise<number> {
-    const answer = new Promise<string>((resolve) => {
-      this.waiting = resolve;
-    });
-    this.child.stdin!.write(`${line}\n`);
-    return Number((await answer).split(" ")[1]);
-  }
+async function helper(...args: string[]): Promise<Helper> {
+  const ready = await Helper.start(...args);
+  started.push(() => ready.stop());
+  return ready;
 }
 
 /*
@@ -284,8 +254,8 @@ async function localLeaf(name: string, secrets: string, large: number): Promise<
   const projectId = await project(node, folder);
   await samples(folder, large);
   const tls = await certificate(secrets, name, address);
-  const commandLink = await Helper.start("link", String(node.port));
-  const leafLink = await Helper.start("link", String(node.port), address, "0", tls);
+  const commandLink = await helper("link", String(node.port));
+  const leafLink = await helper("link", String(node.port), address, "0", tls);
   return {
     name,
     id: node.id,
@@ -443,7 +413,8 @@ class Bench {
   }
 
   async remove(folder: string): Promise<void> {
-    if (this.to.local) await rm(path.join(this.to.local.folder, folder), { recursive: true });
+    if (this.to.local)
+      await rm(path.join(this.to.local.folder, folder), { recursive: true, force: true });
   }
 
   async same(folder: string): Promise<boolean> {
@@ -520,19 +491,9 @@ function sha256(file: string): Promise<string> {
 }
 
 /** A plain HTTP download of the large file over a link like the leaves'. */
-async function plainDownload(link: Helper, bytes: number): Promise<number> {
+async function plainRun(link: Helper, bytes: number): Promise<number> {
   const target = path.join(root, "plain.bin");
-  const from = performance.now();
-  const child = spawn("curl", [
-    "--silent",
-    "--fail",
-    "--output",
-    target,
-    `http://127.0.0.1:${link.port}/large.bin`,
-  ]);
-  const code = await new Promise((resolve) => child.once("close", resolve));
-  const seconds = (performance.now() - from) / 1000;
-  if (code !== 0) throw new Error("The plain download failed.");
+  const seconds = await plainDownload(`http://127.0.0.1:${link.port}/large.bin`, target);
   await rm(target);
   const speed = bytes / MIB / seconds;
   print(["  plain HTTP download", `${speed.toFixed(1)} MiB/s`, `${seconds.toFixed(2)} s`]);
@@ -549,13 +510,13 @@ async function compare(bench: Bench, title: string, mbit: number, roundTrip: num
   const speeds = { plain: [] as number[], direct: [] as number[], relayed: [] as number[] };
   let plain: Helper | null = null;
   if (folder) {
-    const files = await Helper.start("file", folder);
-    plain = await Helper.start("link", String(files.port));
+    const files = await helper("file", folder);
+    plain = await helper("link", String(files.port));
     await plain.order(`speed ${mbit} ${roundTrip}`);
   }
   await bench.links(`speed ${mbit} ${roundTrip}`);
   for (let round = 0; round < Number(options.repeat); round++) {
-    if (plain) speeds.plain.push(await plainDownload(plain, size * MIB));
+    if (plain) speeds.plain.push(await plainRun(plain, size * MIB));
     if (folder) await bench.route(true);
     speeds.direct.push(await bench.measure("  between the leaves", ["large.bin"]));
     if (folder) {
@@ -602,19 +563,25 @@ async function cuts(bench: Bench, size: number): Promise<void> {
     const before = await carried();
     const begun = performance.now();
     const { receipt, folder } = await bench.send(["large.bin"], 0);
-    while ((await carried()) - before < (size * MIB) / 3) await delay(20);
+    const transfer = {
+      label,
+      transferId: receipt.transferId,
+      limitMs: Number(options.patience) * 1000,
+      state: () =>
+        bench.command
+          .invoke<{ transfers: TransferState[] }>("list_file_transfers", {
+            transferId: receipt.transferId,
+          })
+          .then(({ transfers }) => transfers[0] ?? null)
+          // Restarting.
+          .catch(() => null),
+    };
+    await carriedPart(
+      { ...transfer, everyMs: 20 },
+      async () => (await carried()) - before >= (size * MIB) / 3,
+    );
     await interrupt();
-    let view: { status: string; message?: string } | undefined;
-    for (;;) {
-      view = await bench.command
-        .invoke<{ transfers: Array<{ status: string; message?: string }> }>("list_file_transfers", {
-          transferId: receipt.transferId,
-        })
-        .then(({ transfers }) => transfers[0])
-        .catch(() => undefined);
-      if (view && ["completed", "failed", "cancelled"].includes(view.status)) break;
-      await delay(100);
-    }
+    const view = await ended(transfer);
     const seconds = (performance.now() - begun) / 1000;
     const bytes = ((await carried()) - before) / MIB;
     const intact = view.status === "completed" && (await bench.same(folder));
@@ -624,6 +591,10 @@ async function cuts(bench: Bench, size: number): Promise<void> {
       }`,
     );
     await bench.remove(folder);
+    if (!intact)
+      throw new Error(
+        `${label}: transfer ${receipt.transferId} ${view.status === "completed" ? "arrived damaged" : `was ${view.status}`}.`,
+      );
   }
 
   async function restart(node: PeerNode): Promise<void> {
@@ -646,7 +617,8 @@ async function container(image: string): Promise<void> {
     "--entrypoint",
     "sleep",
     image,
-    "600",
+    // Removed when the run ends; the limit is for a benchmark that was killed.
+    "86400",
   );
   started.push(async () => docker("rm", "-f", "-v", id));
   console.log("\nContainer, 512 MiB");
@@ -701,13 +673,7 @@ async function serve(): Promise<never> {
   const projectId = await project(node, files);
   const size = Number(options.size ?? 512);
   await samples(files, size);
-  const link = await Helper.start(
-    "link",
-    String(node.port),
-    address,
-    String(await freePort()),
-    tls,
-  );
+  const link = await helper("link", String(node.port), address, "0", tls);
   const joining = path.join(folder, `${name}.json`);
   await writeFile(
     joining,

@@ -850,7 +850,7 @@ describe("what a pipeline's end rings", () => {
           new Date().toISOString(),
           "agent_failed",
           undefined,
-          "pipeline-worker:p1:build:0:first",
+          "env-e1:build-pipeline-session:p1:p1:build:0:first",
         );
         await save(storage, pipeline("p1", "e1", "building"));
         await observer.observe("p1");
@@ -889,6 +889,50 @@ describe("what a pipeline's end rings", () => {
           unreadReason: "agent_failed",
           unreadEnvironmentFailureAt: failedAt,
         });
+      });
+    }
+
+    for (const stalled of [false, true]) {
+      test(`two failed pipelines retried in turn leave no worker behind (stalled=${stalled})`, async () => {
+        const { storage, observer } = await failedOnce();
+        const worker = (id: string) => `env-e1:build-pipeline-session:${id}:${id}:build:0:first`;
+        await save(storage, pipeline("p2", "e1", "building"));
+        await observer.observe("p2");
+        await save(storage, failed("p2"));
+        await observer.observe("p2");
+        for (const id of ["p1", "p2"]) {
+          await storage.recordEnvironmentSessionCompletion(
+            "e1",
+            new Date().toISOString(),
+            "agent_failed",
+            undefined,
+            worker(id),
+          );
+        }
+        const failedAt = (await storage.getEnvironment("e1"))!.unreadEnvironmentFailureAt;
+        // As in failedOnce: p2's end must not count as the retry's.
+        const ended = Date.now();
+        while (Date.now() <= ended) await Bun.sleep(1);
+        const retry = async (id: string) => {
+          await save(storage, pipeline(id, "e1", "building"));
+          await observer.observe(id);
+          if (stalled) {
+            await save(storage, pipeline(id, "e1", "building", STALL));
+            await observer.observe(id);
+          }
+          await save(storage, pipeline(id, "e1", "complete"));
+          await observer.observe(id);
+          return (await storage.getEnvironment("e1"))!;
+        };
+        expect(await retry("p1")).toMatchObject({
+          unreadReason: "agent_failed",
+          unreadSessionKeys: [worker("p2")],
+          unreadEnvironmentFailureAt: failedAt,
+        });
+        const done = await retry("p2");
+        expect(done.unreadReason).toBe("agent_finished");
+        expect(done.unreadSessionEntries).toBeUndefined();
+        expect(done.unreadEnvironmentFailureAt).toBeUndefined();
       });
     }
 

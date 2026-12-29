@@ -7,6 +7,9 @@
  * An entry's own time proves nothing: that backend moved it forward each time
  * a later turn left the failure in place. So the proof comes from the session's
  * and the pipelines' own records, and a failure without one stays.
+ *
+ * It shares the main thread with startup, so it takes one environment at a
+ * time, copies only that environment's pipelines, and yields in between.
  */
 import { isBuildPipeline, isCancelledBuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import type {
@@ -15,6 +18,7 @@ import type {
   PersistedNativeAgentSession,
 } from "../models.js";
 import {
+  failuresReplacedBy,
   type ProvenFailures,
   type StorageService,
   unreadEnvironmentFailures,
@@ -36,9 +40,13 @@ type CorrectionStorage = Pick<
   | "recordEnvironmentCorrectionDone"
   | "readEnvironmentsSnapshot"
   | "readNativeAgentSessionsSnapshot"
-  | "listAllBuildPipelines"
+  | "listBuildPipelinesForEnvironment"
   | "replaceProvenEnvironmentFailures"
 >;
+
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+const tabKey = (environmentId: string, sessionKey: string) => `${environmentId}\0${sessionKey}`;
 
 /** The request ids of a session's turns whose end lit the badge. */
 function announcedRequests(environment: Environment, sessionKey: string): Set<string> {
@@ -58,12 +66,9 @@ function announcedRequests(environment: Environment, sessionKey: string): Set<st
 /** Whether the tab's newest turn is recorded as completed, after one that failed. */
 function tabSucceededSince(
   environment: Environment,
-  sessionKey: string,
-  sessions: readonly PersistedNativeAgentSession[],
+  /** Every session that has used the tab. */
+  owned: readonly PersistedNativeAgentSession[],
 ): boolean {
-  const owned = sessions.filter(
-    (it) => it.environmentId === environment.id && it.logicalSessionKey === sessionKey,
-  );
   // Two agents have used this tab: which of them failed is not recorded.
   if (owned.length !== 1) return false;
   const session = owned[0]!;
@@ -95,53 +100,38 @@ function tabSucceededSince(
   );
 }
 
-/** The environment's completed pipelines, unless one of its pipelines is still failed. */
-function completedPipelines(
-  environmentId: string,
-  pipelines: readonly PersistedBuildPipeline[],
-): { id: string; endedAt: string }[] {
-  const completed: { id: string; endedAt: string }[] = [];
-  for (const record of pipelines) {
-    if (record.environmentId !== environmentId) continue;
-    const { snapshot } = record;
+/** The environment's completed pipelines, and whether none of its others is still failed. */
+function completedPipelines(pipelines: readonly PersistedBuildPipeline[]) {
+  const work: { id: string; endedAt: string }[] = [];
+  let settled = true;
+  for (const { id, snapshot, activityEndedAt } of pipelines) {
     // One this build cannot read may be failed.
-    if (!isBuildPipeline(snapshot)) return [];
-    if (snapshot.phase === "failed" && !isCancelledBuildPipeline(snapshot)) return [];
+    if (!isBuildPipeline(snapshot)) settled = false;
+    else if (snapshot.phase === "failed" && !isCancelledBuildPipeline(snapshot)) settled = false;
     // Without its own end time, a record's last save may be much later.
-    if (snapshot.phase === "complete" && record.activityEndedAt)
-      completed.push({ id: record.id, endedAt: record.activityEndedAt });
+    else if (snapshot.phase === "complete" && activityEndedAt)
+      work.push({ id, endedAt: activityEndedAt });
   }
-  return completed;
+  return { work, settled };
 }
 
 /** The failures of `environment` whose later success the records prove. */
-export function provenFailures(
+function provenFailures(
   environment: Environment,
-  sessions: readonly PersistedNativeAgentSession[],
+  sessionsByTab: ReadonlyMap<string, readonly PersistedNativeAgentSession[]>,
   pipelines: readonly PersistedBuildPipeline[],
 ): ProvenFailures {
-  const completed = completedPipelines(environment.id, pipelines);
-  const endedAfter = (at: string, only?: readonly string[]) =>
-    completed.find(
-      ({ id, endedAt }) => (!only || only.includes(id)) && Date.parse(endedAt) > Date.parse(at),
-    );
-  const failure = unreadEnvironmentFailures(environment).find(
-    ({ source }) => source === "build-pipeline",
+  const byPipelines = failuresReplacedBy(environment, {
+    source: "build-pipeline",
+    ...completedPipelines(pipelines),
+  });
+  const byTurns = unreadSessions(environment).flatMap(({ sessionKey, reason, activityAt }) =>
+    reason === "agent_failed" &&
+    tabSucceededSince(environment, sessionsByTab.get(tabKey(environment.id, sessionKey)) ?? [])
+      ? [{ sessionKey, at: activityAt }]
+      : [],
   );
-  const later = failure && endedAfter(failure.at);
-  return {
-    sessions: unreadSessions(environment)
-      .filter(
-        ({ sessionKey, reason, activityAt }) =>
-          reason === "agent_failed" &&
-          (tabSucceededSince(environment, sessionKey, sessions) ||
-            endedAfter(activityAt, sessionKey.split(":")) !== undefined),
-      )
-      .map(({ sessionKey, activityAt }) => ({ sessionKey, at: activityAt })),
-    ...(later
-      ? { source: { source: "build-pipeline", at: failure.at, finishedAt: later.endedAt } }
-      : {}),
-  };
+  return { ...byPipelines, sessions: [...byPipelines.sessions, ...byTurns] };
 }
 
 export class StoredFailureCorrection {
@@ -150,8 +140,9 @@ export class StoredFailureCorrection {
   constructor(private readonly storage: CorrectionStorage) {}
 
   /**
-   * Checks every environment with an unread failure once. An environment that
-   * cannot be written leaves the correction due again at the next start.
+   * Checks every environment with an unread failure once, yielding before each.
+   * A stop in between, or an environment that cannot be written, leaves the
+   * correction due again at the next start.
    */
   async run(): Promise<void> {
     if (this.storage.isEnvironmentCorrectionDone(CORRECTION)) return;
@@ -161,18 +152,34 @@ export class StoredFailureCorrection {
         unreadSessions(environment).some(({ reason }) => reason === "agent_failed"),
     );
     if (failed.length) {
-      const [sessions, pipelines] = await Promise.all([
-        this.storage.readNativeAgentSessionsSnapshot(),
-        this.storage.listAllBuildPipelines(),
-      ]);
+      const failedTabs = new Set(
+        failed.flatMap((environment) =>
+          unreadSessions(environment).map(({ sessionKey }) => tabKey(environment.id, sessionKey)),
+        ),
+      );
+      const sessionsByTab = new Map<string, PersistedNativeAgentSession[]>();
+      for (const session of await this.storage.readNativeAgentSessionsSnapshot()) {
+        const key = tabKey(session.environmentId, session.logicalSessionKey);
+        if (!failedTabs.has(key)) continue;
+        const owned = sessionsByTab.get(key);
+        if (owned) owned.push(session);
+        else sessionsByTab.set(key, [session]);
+      }
       const errors: unknown[] = [];
       for (const environment of failed) {
+        await yieldToEventLoop();
         if (this.stopped) return;
-        const proven = provenFailures(environment, sessions, pipelines);
-        if (!proven.sessions.length && !proven.source) continue;
-        await this.storage
-          .replaceProvenEnvironmentFailures(environment.id, proven)
-          .catch((error: unknown) => errors.push(error));
+        try {
+          const pipelines = await this.storage.listBuildPipelinesForEnvironment(
+            environment.projectId,
+            environment.id,
+          );
+          const proven = provenFailures(environment, sessionsByTab, pipelines);
+          if (proven.sessions.length || proven.source)
+            await this.storage.replaceProvenEnvironmentFailures(environment.id, proven);
+        } catch (error) {
+          errors.push(error);
+        }
       }
       if (errors.length) throw errors[0];
     }

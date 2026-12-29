@@ -184,13 +184,54 @@ describe("a source", () => {
     expect((await read()).unreadEnvironmentFailureAt).toBeUndefined();
   });
 
-  test("takes only the tabs its completed work ran", async () => {
-    for (const tab of ["worker:p1:build", "worker:p2:build", "p1-notes"]) {
-      await turn(tab, "agent_failed");
-    }
-    const done = await run("build-pipeline", "succeeded", ["p1"]);
-    expect(done.unreadSessionKeys).toEqual(["worker:p2:build", "p1-notes"]);
-    expect(done.unreadReason).toBe("agent_failed");
+  for (const [source, own] of [
+    [
+      "build-pipeline",
+      (tab: string) => [`${tab}build-pipeline-session:w1:w1:build:0:a`, "w1:build:0:a"],
+    ],
+    ["graph-run", (tab: string) => [`${tab}graph-run-session:w1:build#1.1`, "graph:w1:build#1.1"]],
+    [
+      "multi-review",
+      (tab: string) => [
+        `${tab}multi-review-fix:w1`,
+        `${tab}multi-review-fix:w1:launch`,
+        `${tab}multi-review-review:w1:provider`,
+        "multi-review:w1:interactive",
+      ],
+    ],
+  ] as const) {
+    test(`${source} takes only the tabs its completed work ran, also beside a failed sibling`, async () => {
+      const tab = `env-${id}:`;
+      // Another piece of the work, and keys that merely hold the same id.
+      const others = [
+        `${tab}build-pipeline-session:w2:w2:build:0:w1`,
+        `${tab}graph-run-session:w2:w1`,
+        `${tab}multi-review-fix:w2:w1`,
+        "worker:w1:build",
+        `${tab}w1`,
+        "w1",
+      ];
+      for (const key of [...own(tab), ...others]) await turn(key, "agent_failed");
+      const failedAt = (await run(source, "failed")).unreadEnvironmentFailureAt;
+      expect(await run(source, undefined, ["w1"])).toMatchObject({
+        unreadReason: "agent_failed",
+        unreadSessionKeys: others,
+        unreadEnvironmentFailureAt: failedAt,
+      });
+    });
+  }
+
+  test("does not take the tabs another source's work ran under the same id", async () => {
+    const keys = ["multi-review:w1:fix", "graph:w1:build"];
+    for (const key of keys) await turn(key, "agent_failed");
+    expect((await run("build-pipeline", "succeeded", ["w1"])).unreadSessionKeys).toEqual(keys);
+  });
+
+  test("work that ended well while a sibling failed takes its own tabs' failures", async () => {
+    await turn("w1:build:0:a", "agent_failed");
+    const failed = await run("build-pipeline", "failed", ["w1"]);
+    expect(failed.unreadSessionEntries).toBeUndefined();
+    expect(failed.unreadReason).toBe("agent_failed");
   });
 });
 

@@ -21,9 +21,9 @@
  * The same fallback covers a working pipeline whose `working` write never
  * reached storage: with the stored source still idle, no edge can ring it.
  *
- * On either path a completion also replaces the unread failure a pipeline
- * recorded, once no pipeline of the environment is still failed
- * (docs/architecture/unread-attention.md).
+ * On either path a completion also replaces the unread failures of the tabs
+ * that pipeline ran and, once no pipeline of the environment is still failed,
+ * the one a pipeline recorded (docs/architecture/unread-attention.md).
  */
 import type { AgentActivityState } from "@orkestrator/protocol/agent-activity";
 import {
@@ -38,7 +38,7 @@ import type {
   Environment,
   PersistedBuildPipeline,
 } from "../models.js";
-import type { ResourceChangeListener, SourceSuccess } from "../storage/index.js";
+import type { CompletedWork, ResourceChangeListener } from "../storage/index.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("build-pipeline");
@@ -77,7 +77,7 @@ export interface BuildPipelineActivityStorage {
     reason: "agent_finished" | "agent_failed",
     completionKey: string,
     sessionKey?: undefined,
-    options?: { succeeded?: SourceSuccess },
+    options?: { completed?: CompletedWork },
   ): Promise<Environment>;
 }
 
@@ -445,8 +445,14 @@ export class BuildPipelineActivity {
           ending.end === "failed" ? "agent_failed" : "agent_finished",
           ending.key,
           undefined,
-          ending.end === "complete" && !stillFailed
-            ? { succeeded: { source: "build-pipeline", work: [pipelineId] } }
+          ending.end === "complete"
+            ? {
+                completed: {
+                  source: "build-pipeline",
+                  work: [pipelineId],
+                  settled: !stillFailed,
+                },
+              }
             : {},
         );
       }
@@ -520,8 +526,9 @@ export class BuildPipelineActivity {
         !pipelines.some((pipeline) => pipeline.end === "failed")
       ) {
         completionOutcome = "succeeded";
-        completedWork = ends.filter(({ end }) => end === "complete").map(({ id }) => id);
       }
+      // Now or never: no later edge names a pipeline that already ended.
+      completedWork = ends.filter(({ end }) => end === "complete").map(({ id }) => id);
     }
     await this.storage.setEnvironmentAgentActivity(
       environmentId,

@@ -717,23 +717,23 @@ const SUCCEEDED_PHASES: readonly MultiReviewWorkflow["phase"][] = [
 /**
  * {@link workflowCompletionOutcome}, raised to `succeeded` when no review of
  * the environment is still failed: the unread failure a review recorded is
- * then replaced. A review that finished without one of its reviewers leaves
- * that reviewer's own failed tab.
+ * then replaced. The failures of the tabs a finished review ran are replaced
+ * whatever its siblings did, unless it finished without one of its reviewers.
  */
 export function workflowCompletion(
   workflow: MultiReviewWorkflow,
   siblings: readonly MultiReviewWorkflow[],
 ): { completionOutcome?: AgentActivityCompletionOutcome; completedWork?: string[] } {
   const completionOutcome = workflowCompletionOutcome(workflow);
-  if (
-    completionOutcome !== undefined ||
-    !SUCCEEDED_PHASES.includes(workflow.phase) ||
-    siblings.some((it) => it.id !== workflow.id && workflowCompletionOutcome(it) === "failed")
-  ) {
+  if (completionOutcome !== undefined || !SUCCEEDED_PHASES.includes(workflow.phase)) {
     return { completionOutcome };
   }
   return {
-    completionOutcome: "succeeded",
+    completionOutcome: siblings.some(
+      (it) => it.id !== workflow.id && workflowCompletionOutcome(it) === "failed",
+    )
+      ? undefined
+      : "succeeded",
     completedWork: workflow.reviewers.some((reviewer) => reviewer.status === "failed")
       ? []
       : [workflow.id],

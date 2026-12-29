@@ -53,8 +53,10 @@ async function environment(id: string, fields: Partial<Environment>) {
   });
 }
 
+const TAB = "env-e1:tab-1";
+
 /** A tab whose first turn failed; its entry's time was moved by a later turn. */
-const tabFailure = (sessionKey = "tab-1"): Partial<Environment> => ({
+const tabFailure = (sessionKey = TAB): Partial<Environment> => ({
   unreadSessionKeys: [sessionKey],
   unreadSessionEntries: [{ sessionKey, reason: "agent_failed", activityAt: LAST_ACTIVITY }],
   agentAttentionKeys: [announced("req-1"), announced("req-2")],
@@ -72,7 +74,7 @@ const session = (fields: Partial<PersistedNativeAgentSession> = {}) =>
     key: "session",
     environmentId: "e1",
     agent: "claude",
-    logicalSessionKey: "tab-1",
+    logicalSessionKey: TAB,
     providerSessionId: "provider-1",
     dispatchedRequestIds: ["req-1", "req-2"],
     turnOutcomes: [
@@ -126,20 +128,25 @@ async function correct({
   pipelines?: PersistedBuildPipeline[];
 } = {}) {
   spyOn(storage, "readNativeAgentSessionsSnapshot").mockResolvedValue(sessions);
-  spyOn(storage, "listAllBuildPipelines").mockResolvedValue(pipelines);
+  spyOn(storage, "listBuildPipelinesForEnvironment").mockResolvedValue(pipelines);
   await new StoredFailureCorrection(storage).run();
   return (await storage.getEnvironment("e1"))!;
 }
 
-/** What another machine's row and attention list show for it. */
+/** What another machine reads for its row and its attention list. */
+const summary = (record: Environment) =>
+  toNodeEnvironmentSummary("bk_test" as BackendId, { ...record })!;
 const failuresShown = (record: Environment) =>
-  environmentAttentionItems(toNodeEnvironmentSummary("bk_test" as BackendId, { ...record })!)
-    .failedTurns.length;
+  environmentAttentionItems(summary(record)).failedTurns.length;
 
 describe("a failure whose later success is recorded", () => {
   test("a tab's becomes an unread finish, on every machine, ringing nothing", async () => {
     await environment("e1", tabFailure());
-    expect(failuresShown((await storage.getEnvironment("e1"))!)).toBe(1);
+    const before = (await storage.getEnvironment("e1"))!;
+    expect(summary(before).alertTabs).toEqual([
+      { tabId: "tab-1", reason: "agent_failed", activityAt: LAST_ACTIVITY },
+    ]);
+    expect(failuresShown(before)).toBe(1);
     const rung = mock();
     storage.addEnvironmentAttentionListener(rung);
     const changes: string[] = [];
@@ -150,18 +157,20 @@ describe("a failure whose later success is recorded", () => {
     expect(after).toMatchObject({
       hasUnreadWork: true,
       unreadReason: "agent_finished",
-      unreadSessionEntries: [{ sessionKey: "tab-1", reason: "agent_finished" }],
+      unreadSessionEntries: [{ sessionKey: TAB, reason: "agent_finished" }],
       lastActivityAt: LAST_ACTIVITY,
       // Connected machines re-read a row when this moves.
       unreadRevision: 5,
     });
+    expect(summary(after)).not.toHaveProperty("alertTabs");
+    expect(summary(after).finishedTabs).toEqual([{ tabId: "tab-1", activityAt: LAST_ACTIVITY }]);
     expect(failuresShown(after)).toBe(0);
     expect(changes).toContain("environment:e1");
     expect(rung).not.toHaveBeenCalled();
   });
 
   test("a pipeline's does too, with its workers' tabs", async () => {
-    const worker = "pipeline-worker:p1:build:0:first";
+    const worker = "env-e1:build-pipeline-session:p1:p1:build:0:first";
     await environment("e1", {
       ...pipelineFailure,
       unreadSessionKeys: [worker],
@@ -175,6 +184,31 @@ describe("a failure whose later success is recorded", () => {
       lastActivityAt: LAST_ACTIVITY,
     });
     expect(failuresShown(after)).toBe(0);
+  });
+
+  test("a completed pipeline's workers' do while another pipeline is still failed", async () => {
+    const worker = (id: string) => `env-e1:build-pipeline-session:${id}:${id}:build:0:first`;
+    // Keys that only mention the pipeline are not its workers.
+    const kept = [worker("p2"), "p1", "multi-review:p1:fix"];
+    await environment("e1", {
+      ...pipelineFailure,
+      unreadSessionKeys: [worker("p1"), ...kept],
+      unreadSessionEntries: [worker("p1"), ...kept].map((sessionKey) => ({
+        sessionKey,
+        reason: "agent_failed" as const,
+        activityAt: FAILED_AT,
+      })),
+    });
+    const after = await correct({
+      pipelines: [pipeline("p1", "complete"), pipeline("p2", "failed")],
+    });
+    expect(after.unreadSessionEntries!.map(({ reason }) => reason)).toEqual([
+      "agent_finished",
+      "agent_failed",
+      "agent_failed",
+      "agent_failed",
+    ]);
+    expect(after.unreadEnvironmentFailureAt).toBe(FAILED_AT);
   });
 });
 
@@ -194,7 +228,7 @@ describe("a failure without that proof is kept", () => {
       [session({ activityTurn: { providerSessionId: "provider-1", state: "active" } })],
     ],
     ["two agents used the tab", [session(), session({ key: "other", agent: "codex" })]],
-    ["another tab succeeded", [session({ logicalSessionKey: "tab-2" })]],
+    ["another tab succeeded", [session({ logicalSessionKey: "env-e1:tab-2" })]],
   ] as const) {
     test(`a tab's: ${label}`, async () => {
       await environment("e1", tabFailure());
@@ -226,17 +260,16 @@ describe("a failure without that proof is kept", () => {
 
   test("one that failed again while the records were read", async () => {
     await environment("e1", tabFailure());
-    const read = storage.listAllBuildPipelines.bind(storage);
     spyOn(storage, "readNativeAgentSessionsSnapshot").mockResolvedValue([session()]);
-    spyOn(storage, "listAllBuildPipelines").mockImplementation(async () => {
+    spyOn(storage, "listBuildPipelinesForEnvironment").mockImplementation(async () => {
       await storage.recordEnvironmentSessionCompletion(
         "e1",
         new Date().toISOString(),
         "agent_failed",
         announced("req-3"),
-        "tab-1",
+        TAB,
       );
-      return read();
+      return [];
     });
     await new StoredFailureCorrection(storage).run();
     expect((await storage.getEnvironment("e1"))!.unreadReason).toBe("agent_failed");
@@ -255,6 +288,36 @@ describe("running it", () => {
     const read = spyOn(storage, "readEnvironmentsSnapshot");
     await new StoredFailureCorrection(storage).run();
     expect(read).not.toHaveBeenCalled();
+  });
+
+  test("reads only each environment's own pipelines, and stops between environments", async () => {
+    for (let index = 1; index <= 20; index += 1) await environment(`e${index}`, pipelineFailure);
+    await environment("read", { hasUnreadWork: false, unreadReason: undefined });
+    const all = spyOn(storage, "listAllBuildPipelines");
+    const sessions = spyOn(storage, "readNativeAgentSessionsSnapshot");
+    const correction = new StoredFailureCorrection(storage);
+    const own = spyOn(storage, "listBuildPipelinesForEnvironment").mockResolvedValue([]);
+    // Startup's own work gets a turn between two environments, proof or none.
+    const atTurn: number[] = [];
+    const watch = () => {
+      atTurn.push(own.mock.calls.length);
+      if (own.mock.calls.length < 3) setImmediate(watch);
+      else correction.stop();
+    };
+    setImmediate(watch);
+    await correction.run();
+    expect(own.mock.calls.length).toBeLessThan(20);
+    expect(atTurn.some((calls) => calls > 0 && calls < 3)).toBe(true);
+    // A stopped pass starts over, and one that ends has asked for each once.
+    own.mockClear();
+    sessions.mockClear();
+    await new StoredFailureCorrection(storage).run();
+    expect(own.mock.calls.map(([, id]) => id).sort()).toEqual(
+      Array.from({ length: 20 }, (_, index) => `e${index + 1}`).sort(),
+    );
+    expect(sessions).toHaveBeenCalledTimes(1);
+    expect(all).not.toHaveBeenCalled();
+    expect(storage.isEnvironmentCorrectionDone("failures-kept-after-success")).toBe(true);
   });
 
   test("is due again when it was stopped or a write failed", async () => {

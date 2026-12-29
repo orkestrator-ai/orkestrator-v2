@@ -63,8 +63,8 @@ import {
   isUnreadSessionKey,
   replaceProvenFailures,
   unreadEnvironmentReason,
+  type CompletedWork,
   type ProvenFailures,
-  type SourceSuccess,
 } from "./unread-work.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
@@ -2157,7 +2157,7 @@ export class ProjectsRepository {
     options: {
       completionAttention?: boolean;
       completionOutcome?: AgentActivityCompletionOutcome;
-      /** With `succeeded`: the work whose own tabs' failures it replaces too. */
+      /** The source's work that ended well: the failures of the tabs it ran are replaced. */
       completedWork?: readonly string[];
       hasWaitingNativeTab?: boolean;
     } = {},
@@ -2304,13 +2304,17 @@ export class ProjectsRepository {
       }
       const unreadBefore = environment.hasUnreadWork === true;
       const reasonBefore = environment.unreadReason;
-      if (failedEnd) attributeUnreadWork(environment, { reason: "agent_failed", source });
-      else if (completionTransition) {
+      const completed: CompletedWork = {
+        source,
+        work: options.completedWork ?? [],
+        settled: successfulEnd && options.completionOutcome === "succeeded",
+      };
+      if (failedEnd) {
+        attributeUnreadWork(environment, { reason: "agent_failed", source, completed });
+      } else if (completionTransition) {
         attributeUnreadWork(environment, {
           reason: nextAggregate === "waiting" ? "agent_waiting" : "agent_finished",
-          ...(successfulEnd && options.completionOutcome === "succeeded"
-            ? { succeeded: { source, work: options.completedWork } }
-            : {}),
+          completed,
         });
       }
       // The lease itself must persist: its expiry is enforced from disk.
@@ -2523,7 +2527,7 @@ export class ProjectsRepository {
    *
    * A finish replaces that session's own failure, unless `options.stopped` says
    * someone stopped the turn. Without a session key it replaces only what
-   * `options.succeeded` names.
+   * `options.completed` names.
    */
   async recordEnvironmentSessionCompletion(
     environmentId: string,
@@ -2534,7 +2538,7 @@ export class ProjectsRepository {
     > = "agent_finished",
     completionKey?: string,
     sessionKey?: string,
-    options: { stopped?: boolean; succeeded?: SourceSuccess } = {},
+    options: { stopped?: boolean; completed?: CompletedWork } = {},
   ): Promise<Environment> {
     if (!isAgentActivityTimestamp(occurredAt)) {
       throw new Error("occurredAt must be a valid ISO timestamp");
@@ -2739,7 +2743,9 @@ export class ProjectsRepository {
 
   /**
    * Turns the failures `proven` names into the ordinary unread finish their
-   * later success should have left (`environments/stored-failure-correction.ts`).
+   * later success should have left: a completion no activity edge announces
+   * (`graph/run-attention.ts`), or one an older backend did not apply
+   * (`environments/stored-failure-correction.ts`).
    * One that was recorded again since is kept. Rings nothing and leaves the
    * last-activity time alone. Answers whether anything changed.
    */

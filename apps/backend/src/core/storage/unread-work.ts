@@ -29,15 +29,17 @@ export const MAX_UNREAD_SESSION_KEY_LENGTH = 2_048;
 
 export type UnreadSessionEntry = NonNullable<Environment["unreadSessionEntries"]>[number];
 
-/** A source's work that ended well while nothing of that source is still failed. */
-export interface SourceSuccess {
+/** Pieces of one source's work (pipelines, runs, reviews) that ended well. */
+export interface CompletedWork {
   source: AgentActivitySource;
   /**
-   * Ids of the source's completed pieces of work (a pipeline, a run, a review).
-   * Failures of the tabs they ran, whose session keys carry the id, go with
-   * theirs: a retried step runs in a new tab, so nothing else could.
+   * Their ids. The failures of the tabs they ran go with them, also while a
+   * sibling is still failed: a retried step runs in a new tab, and no later
+   * completion names this work again.
    */
-  work?: readonly string[];
+  work: readonly string[];
+  /** Nothing of the source is still failed, so its environment-wide failure goes too. */
+  settled: boolean;
 }
 
 export interface UnreadWork {
@@ -48,7 +50,7 @@ export interface UnreadWork {
   source?: AgentActivitySource;
   /** Someone stopped the turn, or nothing shows how it ended: no success is proven. */
   stopped?: boolean;
-  succeeded?: SourceSuccess;
+  completed?: CompletedWork;
 }
 
 /** Failures whose later success is proven, each named by its recorded time. */
@@ -151,31 +153,69 @@ function writeUnreadWork(
 const sessionFailedAt = (entry: UnreadSessionEntry | undefined) =>
   entry?.reason === "agent_failed" ? entry.activityAt : entry?.failedAt;
 
-/** The entries without the failures of tabs that `work` ran. */
+/**
+ * Whether the piece of work `id` of `source` ran the session itself. Only the
+ * keys that source gives its own sessions count, with the id where it puts it:
+ * another tab's key may hold the same text anywhere else.
+ */
+function ranSession(
+  environmentId: string,
+  source: AgentActivitySource,
+  id: string,
+  sessionKey: string,
+): boolean {
+  const tab = `env-${environmentId}:`;
+  switch (source) {
+    case "build-pipeline":
+      // A step opened in a tab, and the step's own session.
+      return (
+        sessionKey.startsWith(`${tab}build-pipeline-session:${id}:`) ||
+        sessionKey.startsWith(`${id}:`)
+      );
+    case "graph-run":
+      return (
+        sessionKey.startsWith(`${tab}graph-run-session:${id}:`) ||
+        sessionKey.startsWith(`graph:${id}:`)
+      );
+    case "multi-review":
+      return (
+        sessionKey === `${tab}multi-review-fix:${id}` ||
+        sessionKey.startsWith(`${tab}multi-review-fix:${id}:`) ||
+        sessionKey.startsWith(`${tab}multi-review-review:${id}:`) ||
+        sessionKey.startsWith(`multi-review:${id}:`)
+      );
+    default:
+      return false;
+  }
+}
+
+const withoutFailedAt = ({ failedAt: _failedAt, ...entry }: UnreadSessionEntry) => entry;
+
+/** The entries without the failures of tabs that `completed` ran. */
 function withoutWorkFailures(
-  sessions: UnreadSessionEntry[],
-  work: readonly string[] = [],
+  environment: Environment,
+  completed: CompletedWork | undefined,
 ): UnreadSessionEntry[] {
-  if (!work.length) return sessions;
+  const sessions = unreadSessions(environment);
+  if (!completed?.work.length) return sessions;
+  const { source, work } = completed;
   return sessions.flatMap((entry) => {
     if (
       sessionFailedAt(entry) === undefined ||
-      !entry.sessionKey.split(":").some((part) => work.includes(part))
+      !work.some((id) => ranSession(environment.id, source, id, entry.sessionKey))
     )
       return [entry];
-    if (entry.reason === "agent_failed") return [];
-    const { failedAt: _failedAt, ...rest } = entry;
-    return [rest];
+    return entry.reason === "agent_failed" ? [] : [withoutFailedAt(entry)];
   });
 }
 
 export function attributeUnreadWork(environment: Environment, work: UnreadWork): void {
-  const { reason, sessionKey, source, succeeded } = work;
-  const sessions = withoutWorkFailures(unreadSessions(environment), succeeded?.work);
+  const { reason, sessionKey, source, completed } = work;
+  const sessions = withoutWorkFailures(environment, completed);
   const environmentReason = unreadEnvironmentReason(environment);
   const overflow = environment.unreadSessionOverflow === true;
   const failures = unreadEnvironmentFailures(environment).filter(
-    (failure) => !succeeded || failure.source !== succeeded.source,
+    (failure) => !completed?.settled || failure.source !== completed.source,
   );
   if (!isUnreadSessionKey(sessionKey)) {
     const recordedAt = environment.lastActivityAt ?? new Date().toISOString();
@@ -241,20 +281,62 @@ export function acknowledgeUnreadWork(
 }
 
 /**
+ * The unread failures that work of `source` which ended well afterwards
+ * replaces: those of the tabs it ran and, when `settled` says nothing of the
+ * source is still failed, the source's own. For completions no activity edge
+ * announces, so each is judged by when it ended.
+ */
+export function failuresReplacedBy(
+  environment: Environment,
+  {
+    source,
+    work,
+    settled,
+  }: {
+    source: AgentActivitySource;
+    work: readonly { id: string; endedAt: string }[];
+    settled: boolean;
+  },
+): ProvenFailures {
+  const endedAfter = (at: string) =>
+    work.filter(({ endedAt }) => Date.parse(endedAt) > Date.parse(at));
+  const failure = settled
+    ? unreadEnvironmentFailures(environment).find((it) => it.source === source)
+    : undefined;
+  const later = failure && endedAfter(failure.at)[0];
+  return {
+    sessions: unreadSessions(environment).flatMap((entry) => {
+      const at = sessionFailedAt(entry);
+      return at !== undefined &&
+        endedAfter(at).some(({ id }) => ranSession(environment.id, source, id, entry.sessionKey))
+        ? [{ sessionKey: entry.sessionKey, at }]
+        : [];
+    }),
+    ...(later ? { source: { source, at: failure.at, finishedAt: later.endedAt } } : {}),
+  };
+}
+
+/**
  * Turns each proven failure into the finish that should have replaced it, as
- * long as it is still the one the proof was about. Answers whether any was.
+ * long as it is still the one the proof was about. One covered by a question
+ * leaves the question. Answers whether any was replaced.
  */
 export function replaceProvenFailures(environment: Environment, proven: ProvenFailures): boolean {
   const stored = unreadSessions(environment);
   const failures = unreadEnvironmentFailures(environment);
   const environmentReason = unreadEnvironmentReason(environment);
   const { source } = proven;
-  const sessions = stored.map((entry): UnreadSessionEntry =>
-    entry.reason === "agent_failed" &&
-    proven.sessions.some((it) => it.sessionKey === entry.sessionKey && it.at === entry.activityAt)
+  const sessions = stored.map((entry): UnreadSessionEntry => {
+    const at = sessionFailedAt(entry);
+    if (
+      at === undefined ||
+      !proven.sessions.some((it) => it.sessionKey === entry.sessionKey && it.at === at)
+    )
+      return entry;
+    return entry.reason === "agent_failed"
       ? { ...entry, reason: "agent_finished" }
-      : entry,
-  );
+      : withoutFailedAt(entry);
+  });
   const remaining = failures.filter((it) => it.source !== source?.source || it.at !== source?.at);
   if (
     remaining.length === failures.length &&

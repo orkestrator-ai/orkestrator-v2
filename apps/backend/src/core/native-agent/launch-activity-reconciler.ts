@@ -1224,7 +1224,7 @@ export class NativeAgentLaunchActivityReconciler {
                   try {
                     const end = await readTurnTerminalEnd(groupProvider, session);
                     if (end !== "finished") return end;
-                    return (await readTurnLost(groupProvider, session)) ? "failed" : "finished";
+                    return await readJournaledTurnEnd(groupProvider, session);
                   } catch (error) {
                     nonProviderReadFailed = true;
                     throw error;
@@ -2525,37 +2525,40 @@ async function readTurnTerminalEnd(
 }
 
 /**
- * Whether the bridge answering now says an earlier process of it took the
- * session's latest request and left no outcome: its turn was cut short, however
- * idle the restored session reads. Cursor, Grok and Pi restore such a session
- * with no error, so this is the only trace. Best effort: every other answer,
- * and a failed read, leaves the turn reported as it would have been. OpenCode
- * has no such journal: it never answers `lost`, and asking reads its transcript.
+ * What the bridge's dispatch journal says about the end of the session's latest
+ * request. `lost` means an earlier process of the bridge took it and left no
+ * outcome: its turn was cut short, however idle the restored session reads.
+ * Cursor, Grok and Pi restore such a session with no error, so this is the only
+ * trace. Only `dispatched` rules that out: a failed read, or any other answer,
+ * proves no success. The turn still rings as a finish, but replaces no failure.
+ * OpenCode has no such journal: it never answers `lost`, and asking reads its
+ * transcript.
  * Claude's restored dispatch claims also include successfully completed turns;
  * only its explicit interruption evidence can prove that a turn failed.
  */
-async function readTurnLost(
+async function readJournaledTurnEnd(
   provider: NativeAgentRuntimeProvider,
   session: PersistedNativeAgentSession,
-): Promise<boolean> {
+): Promise<TurnEnd> {
   const requestId = session.dispatchedRequestIds?.at(-1);
   if (
     !["codex", "cursor", "grok", "pi", "antigravity"].includes(session.agent) ||
     !requestId ||
     !provider.dispatchStatus
   )
-    return false;
+    return "finished";
   if (
     session.turnOutcomes?.some(
       (outcome) => outcome.requestId === requestId && outcome.outcome === "completed",
     )
   )
-    return false;
-  if (latestTurnStopped(session)) return false;
+    return "finished";
+  if (latestTurnStopped(session)) return "unproven";
   const status = await provider
     .dispatchStatus(session.providerSessionId, requestId)
     .catch(() => "unknown" as const);
-  return status === "lost";
+  if (status === "lost") return "failed";
+  return status === "dispatched" ? "finished" : "unproven";
 }
 
 function latestRequestId(session: PersistedNativeAgentSession): string | undefined {

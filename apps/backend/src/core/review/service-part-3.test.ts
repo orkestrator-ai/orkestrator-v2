@@ -635,6 +635,8 @@ test("a finished review replaces a review's failure only when none is still fail
     expect(workflowCompletion(done, [done, review("r2", "cancelled")])).toEqual(succeeded);
     expect(workflowCompletion(done, [done, review("r2", "failed")])).toEqual({
       completionOutcome: undefined,
+      // Its own tabs' failures go now: no later end names this review.
+      completedWork: ["r1"],
     });
   }
   // A stale stored copy of the review itself does not hold its failure.

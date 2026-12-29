@@ -212,9 +212,10 @@ describe("the next turn of a tab whose turn failed", () => {
 
   /** Runs `req-1` to a failure, then hands over a way to run more turns. */
   async function afterFailure(
-    agent: "codex" | "opencode",
+    agent: "claude" | "codex" | "opencode" | "pi",
     body: (
       context: Context & {
+        provider: NativeAgentRuntimeProvider;
         failedAt: string;
         rung: ReturnType<typeof mock>;
         turn: (requestId: string, end: End, during?: () => Promise<void>) => Promise<void>;
@@ -225,7 +226,7 @@ describe("the next turn of a tab whose turn failed", () => {
     let end: End = "finished";
     const { provider } = createProviderStub(agent);
     provider.observeActivity = async () =>
-      activity === "idle" && agent === "codex" && end === "failed"
+      activity === "idle" && (agent === "codex" || agent === "pi") && end === "failed"
         ? { state: "idle", turnFailed: true }
         : { state: activity };
     if (agent === "opencode") {
@@ -254,6 +255,15 @@ describe("the next turn of a tab whose turn failed", () => {
           activity = "working";
           await service.reconcileAgentActivity();
           await during?.();
+          // Claude's turn says how it ended only through the recorded outcome.
+          // A stop leaves no error behind, so its turn is recorded as completed.
+          if (agent === "claude") {
+            await storage.recordNativeAgentTurnOutcome(key(agent), "provider-1", {
+              requestId,
+              outcome: how === "failed" ? "failed" : "completed",
+              observedAt: new Date().toISOString(),
+            });
+          }
           activity = "idle";
           end = how;
           await service.reconcileAgentActivity();
@@ -263,7 +273,7 @@ describe("the next turn of a tab whose turn failed", () => {
         expect(entry).toMatchObject({ sessionKey: "tab-1", reason: "agent_failed" });
         expect(rung).toHaveBeenCalledTimes(1);
         try {
-          await body({ ...context, failedAt: entry!.activityAt, rung, turn });
+          await body({ ...context, provider, failedAt: entry!.activityAt, rung, turn });
         } finally {
           unsubscribe();
         }
@@ -273,7 +283,7 @@ describe("the next turn of a tab whose turn failed", () => {
   const entries = async ({ storage }: Pick<Context, "storage">) =>
     (await storage.getEnvironment("env-1"))!.unreadSessionEntries;
 
-  for (const agent of ["codex", "opencode"] as const) {
+  for (const agent of ["claude", "codex", "opencode"] as const) {
     test(`${agent}: a finished turn replaces the failure, and a new failure rings`, async () => {
       await afterFailure(agent, async ({ storage, turn, rung }) => {
         await turn("req-2", "finished");
@@ -302,6 +312,38 @@ describe("the next turn of a tab whose turn failed", () => {
       expect(await entries({ storage })).toEqual(kept(failedAt));
     });
   });
+
+  test("so does a stopped turn whose recorded outcome says completed", async () => {
+    await afterFailure("claude", async ({ storage, turn, failedAt }) => {
+      await turn("req-2", "stopped", async () => {
+        await storage.recordNativeAgentTurnInterrupt(key("claude"), "provider-1", "req-2");
+      });
+      const session = await storage.getNativeAgentSession(key("claude"));
+      expect(session!.turnOutcomes!.at(-1)).toMatchObject({
+        requestId: "req-2",
+        outcome: "completed",
+      });
+      expect(await entries({ storage })).toEqual(kept(failedAt));
+      await turn("req-3", "finished");
+      expect(await entries({ storage })).toMatchObject([{ reason: "agent_finished" }]);
+    });
+  });
+
+  for (const [journal, answer] of [
+    ["cannot be read", () => Promise.reject(new Error("journal unreadable"))],
+    ["does not know the request", async () => "unknown" as const],
+  ] as const) {
+    test(`so does an idle session whose dispatch journal ${journal}`, async () => {
+      await afterFailure("pi", async ({ storage, provider, turn, failedAt }) => {
+        provider.dispatchStatus = answer;
+        await turn("req-2", "finished");
+        expect(await entries({ storage })).toEqual(kept(failedAt));
+        provider.dispatchStatus = async () => "dispatched";
+        await turn("req-3", "finished");
+        expect(await entries({ storage })).toMatchObject([{ reason: "agent_finished" }]);
+      });
+    });
+  }
 
   test("so does a stop storage has not recorded yet", async () => {
     await afterFailure("codex", async ({ storage, service, turn, failedAt }) => {

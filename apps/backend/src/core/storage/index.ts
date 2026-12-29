@@ -182,8 +182,9 @@ export {
   SuborkStorageError,
 } from "./suborks.js";
 export {
+  type CompletedWork,
+  failuresReplacedBy,
   type ProvenFailures,
-  type SourceSuccess,
   unreadEnvironmentFailures,
   unreadSessions,
 } from "./unread-work.js";

@@ -5,7 +5,12 @@ import {
 } from "@orkestrator/protocol/multi-review";
 import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
-import { commit, FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
+import {
+  commit,
+  FakeRepository,
+  NO_DOCKER,
+  testList,
+} from "../build-pipeline/test-step-test-support.js";
 import { multiReviewStatus } from "../coordinator/index.js";
 import { resetTestStep } from "./test-step.js";
 import {
@@ -706,6 +711,7 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
     "unclear",
     "no-tests",
     "missing-tool",
+    "no-docker",
     "hangs",
     "skips-itself",
     "never-written",
@@ -756,6 +762,10 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
         if (kind === "missing-tool") {
           expect(runs(repo, target)).toBe(2);
           expect(prompt).toContain("The tool `pytest` is missing on this machine.");
+        }
+        if (kind === "no-docker") {
+          expect(runs(repo, target)).toBe(2);
+          expect(prompt).toContain(NO_DOCKER);
         }
       });
     },

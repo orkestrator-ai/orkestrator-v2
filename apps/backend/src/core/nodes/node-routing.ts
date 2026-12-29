@@ -138,6 +138,7 @@ export const NODE_ROUTING_EXCLUDED_COMMANDS: ReadonlySet<string> = new Set([
   "get_home_agent_access",
   "answer_home_status_question",
   "send_coordinator_node_mail",
+  "show_coordinator_images",
   "get_coordinator_node_mailbox",
   // A leaf coordinator's mail to its command node's coordinator is its own.
   "send_coordinator_command_node_mail",

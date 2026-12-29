@@ -274,6 +274,30 @@ gets them again when they change and when its context is compacted.
   gets no project's notes, and the read tool answers for the caller's own
   project only.
 
+### When the notes cannot be read
+
+Reading the notes never stops a prompt. `prompt-project-notes.ts` reads them for
+every prompt; when that fails it logs `project-notes.read-failed`, without any
+of their text, and the prompt goes out as it was written.
+
+- Nothing is journaled for that turn, so the next prompt of a coordinator, a
+  native tab or a tmux tab that can read the notes decides as if this one had
+  not been sent: it carries them unless the conversation already holds them.
+- A pipeline stage or a graph's agent runs without them, and the next one reads
+  them again.
+- A shell launch reads them once more just before its line is typed. If that
+  fails too, the prompt does not name the file, and the file is left as it is.
+  A startup launch that is tried again is the same launch whether or not its line
+  names the file, so notes that come, go or become readable in between do not
+  stop the retry. A line that only the reference makes longer than a launch may
+  be goes out without it.
+- A session whose notes are kept ready for a compaction keeps the text it was
+  handed. This read logs the same warning, the only one for a Multi Review,
+  whose prompts carry no notes. A provider that did not take the text is
+  `project-notes.hand-over-failed` instead.
+- No agent is told that the notes were removed. Damaged notes read as none on
+  the Notes page, but as a failure here (`unreadable: "throw"`).
+
 ### After a compaction in the middle of a turn
 
 A long turn can be compacted many times before anyone sends a prompt, so the

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import type { CommandContext } from "./commands/index.js";
 import { EnvironmentMutationFence } from "./environments/index.js";
 import { runCommand } from "./shell.js";
 import { StorageService } from "./storage/service.js";
+import { seedStore } from "./storage/test-support.js";
 import {
   PROJECT_NOTES_FILE,
   stageShellLaunchNotes,
@@ -53,6 +54,19 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(dataDir, { recursive: true, force: true });
 });
+
+/** Every read of the notes fails until this is undone. */
+function breakNotes() {
+  const read = spyOn(storage.kanban, "getProjectNotes");
+  read.mockRejectedValue(new Error("disk I/O error"));
+  return () => read.mockRestore();
+}
+
+/** Replaces the stored notes of project-1 from outside; without a text they are damaged. */
+function storeNotes(notes: { content?: string; revision: number }) {
+  const row = { projectId: "project-1", updatedAt: new Date(0).toISOString(), ...notes };
+  seedStore(path.join(dataDir, "data"), "project-notes.json", [row]);
+}
 
 describe("an agent a shell command starts", () => {
   test("is told where its notes are, and nothing of the text reaches the shell", async () => {
@@ -164,6 +178,21 @@ describe("an agent a shell command starts", () => {
     },
   );
 
+  test("starts with its prompt as written when the notes cannot be read", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    await launcher()("one", "claude", await built("claude"));
+    const restore = breakNotes();
+    const data = await built("claude");
+    const { ran } = await launcher()("two", "claude", data);
+    expect(ran).toBe(line("claude", 'Fix "it"'));
+    // The first agent was sent to this file, which must not say the notes are gone.
+    expect(await notesFile()).toBe(NOTES);
+    restore();
+    // Readable again by the time the line is typed.
+    expect((await launcher()("three", "claude", data)).ran).toBe(data);
+    expect(data).toContain(PROJECT_NOTES_FILE);
+  });
+
   test("a launch repeated after the file could be written again is the same launch", async () => {
     await storage.kanban.saveProjectNotes("project-1", NOTES);
     const data = await built("claude");
@@ -258,6 +287,40 @@ describe("a tmux tab", () => {
     expect(told).toContain("The user removed the project notes");
     expect(stripSystemInstructions(told)).toBe("Gone");
     expect(await next("After")).toBe("After");
+  });
+
+  test("sends a prompt as written while the notes cannot be read, and gives them with the next", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, sent } = session();
+    const next = async (text: string) => {
+      await instance.submitWithProjectNotes(storage, text);
+      return sent().at(-1)!;
+    };
+    let restore = breakNotes();
+    expect(await next("Hello")).toBe("Hello");
+    restore();
+    expect(await next("Again")).toContain("| Use tabs");
+    // It holds them now, and is not told that they are gone.
+    restore = breakNotes();
+    expect(await next("More")).toBe("More");
+    restore();
+    expect(await next("Still")).toBe("Still");
+    storage.kanban.commitNotes("project-1", "Use spaces", 1);
+    expect(await next("Changed")).toContain("| Use spaces");
+  });
+
+  test("is not told that damaged notes were removed, and gets them once they are repaired", async () => {
+    await storage.kanban.saveProjectNotes("project-1", NOTES);
+    const { instance, sent } = session();
+    await instance.submitWithProjectNotes(storage, "Hello");
+    expect(sent()[0]).toContain("| Use tabs");
+    storeNotes({ revision: 2 });
+    await instance.submitWithProjectNotes(storage, "Again");
+    expect(sent()[1]).toBe("Again");
+    storeNotes({ content: "Use spaces", revision: 3 });
+    await instance.submitWithProjectNotes(storage, "More");
+    expect(sent()[2]).toContain("| Use spaces");
+    expect(stripSystemInstructions(sent()[2]!)).toBe("More");
   });
 
   test("a resumed conversation gets them once, and a restarted backend knows it did", async () => {

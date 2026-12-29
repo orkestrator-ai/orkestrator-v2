@@ -68,7 +68,13 @@ const MAX_COORDINATOR_CREDENTIALS = 512;
  * which the status tool supplies only from the freshly filtered directory.
  */
 const HOME_CAPABILITY_COMMANDS: Readonly<Record<string, readonly string[]>> = {
-  home: ["list_nodes", "get_node_status", "get_backend_profile", "read_orkestrator_home"],
+  home: [
+    "list_nodes",
+    "get_node_status",
+    "get_backend_profile",
+    "read_orkestrator_home",
+    "show_coordinator_images",
+  ],
   "home-projects": [
     "get_node_status",
     "get_portal_layout",
@@ -159,6 +165,9 @@ export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
   // commands write them for a recipient.
   "prepare_node_mail_attachments",
   "place_node_mail_attachments",
+  // Pictures are shown through `show_coordinator_images` only, which checks
+  // where a file may come from.
+  "read_node_image",
   // Setup commands run on the host; only the user approves them.
   "approve_environment_setup",
   "approve_project_setup_commands",

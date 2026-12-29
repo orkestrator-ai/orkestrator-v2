@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { promptNotesText } from "../prompt-project-notes.js";
 import {
   createGitEnvironmentCommandRunner,
   writeEnvironmentReviewArtifact,
@@ -139,7 +140,7 @@ export class BuildPipelineStagePrompts {
     agent: BuildPipelineAgent,
     worktree?: ReviewWorktreeSnapshot,
   ): Promise<StagePrompt> {
-    const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+    const notes = await promptNotesText(this.ctx.storage, pipeline.projectId);
     const config = await this.ctx.storage.loadConfig();
     const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
     const target = defaultPrTargetBranch(repository);

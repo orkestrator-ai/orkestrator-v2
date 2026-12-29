@@ -19,9 +19,10 @@
  * A coordinator conversation has no environment row. For its runtime id the
  * command serves only the images staged in that coordinator's own attachment
  * directory (see readCoordinatorAttachment), and stores no pin: each staged
- * file is written once under a fresh unique name and never rewritten, so the
- * file already is the saved copy. That gives a sent image the same resized,
- * cacheable tile an environment image gets. Any other coordinator path is
+ * file is written once, under a fresh unique name or one made from its content
+ * (a picture the coordinator shows, `shown-pictures.ts`), and never rewritten,
+ * so the file already is the saved copy. That gives a sent or shown image the
+ * same resized, cacheable tile an environment image gets. Any other coordinator path is
  * refused, and the renderer reads it directly instead.
  */
 import { createHash } from "node:crypto";

@@ -64,12 +64,23 @@ type Outcome =
   | "unclear"
   | "no-tests"
   | "missing-tool"
+  /** Its command may not use Docker on this machine. */
+  | "no-docker"
   | "hangs"
   /** The machine had no room for its command within the worker's limit. */
   | "no-room"
   | "skips-itself";
 /** Outcomes whose command exits with a failure. */
-const FAILS: readonly Outcome[] = ["failed", "failed-on-target", "unclear", "missing-tool"];
+const FAILS: readonly Outcome[] = [
+  "failed",
+  "failed-on-target",
+  "unclear",
+  "missing-tool",
+  "no-docker",
+];
+/** What the worker says of a command Docker's own refusal ended. */
+export const NO_DOCKER =
+  "Docker cannot be used on this machine: this user has no permission to connect to it.";
 
 /**
  * A repository, its test runner and its agents, without any of them: what the
@@ -209,7 +220,9 @@ export class FakeRepository {
             ? "Validation command timed out"
             : missingTool
               ? "The tool `pytest` is missing on this machine."
-              : null,
+              : all.includes("no-docker")
+                ? NO_DOCKER
+                : null,
       };
     });
     return {
@@ -223,7 +236,7 @@ export class FakeRepository {
   report(run: ReviewValidationRun, resultId: string): ReviewValidationTestReport {
     const result = run.results.find((entry) => entry.id === resultId)!;
     const files = this.outcome(result.command).filter(
-      (entry) => entry.outcome !== "unclear" && entry.outcome !== "missing-tool",
+      (entry) => !["unclear", "missing-tool", "no-docker"].includes(entry.outcome),
     );
     return {
       resultId,

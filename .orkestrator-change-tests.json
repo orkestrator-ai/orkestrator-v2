@@ -28,6 +28,7 @@
       "files": [
         "apps/backend/src/core/capabilities/provider-conformance.live.test.ts",
         "apps/backend/src/core/opencode2/*.live.test.ts",
+        "apps/backend/src/core/commands/registry-shown-images-docker.test.ts",
         "apps/backend/src/core/coordinator/mail-attachments-docker-read-live.test.ts",
         "apps/backend/src/core/coordinator/mail-attachments-docker.test.ts",
         "apps/backend/src/core/design/export-container.test.ts",

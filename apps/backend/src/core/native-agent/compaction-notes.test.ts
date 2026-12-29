@@ -3,8 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CompactionNotes } from "@orkestrator/protocol/compaction-notes";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
 import { StorageService } from "../storage/service.js";
+import { seedStore } from "../storage/test-support.js";
 import { followProjectNotes, storedCompactionNotes } from "./compaction-notes.js";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -43,7 +45,11 @@ async function fixture(
     await rm(dataDir, { recursive: true, force: true });
   });
   return {
-    storage,
+    /** Replaces the stored notes from outside; without a text they are damaged. */
+    storeNotes: (notes: { content?: string; revision: number }) =>
+      seedStore(dataDir, "project-notes.json", [
+        { projectId: "project-1", updatedAt: new Date(0).toISOString(), ...notes },
+      ]),
     provider,
     log,
     save: (content: string, projectId = "project-1") =>
@@ -98,6 +104,29 @@ describe("notes kept ready for a compaction", () => {
     fail = false;
     await send("s-1", "more");
     expect(log).toEqual(["hold s-1 1", "send s-1 go", "hold s-1 1", "send s-1 more"]);
+  });
+
+  test("notes that cannot be read are reported, and the session keeps the text it holds", async () => {
+    const logs = captureLogs();
+    cleanups.push(() => logs.restore());
+    const reported = () => logs.records().filter(({ event }) => event.startsWith("project-notes."));
+    const { log, save, send, storeNotes } = await fixture();
+    save("One");
+    await send("s-1", "go");
+    expect(reported()).toEqual([]);
+    storeNotes({ revision: 2 });
+    await send("s-1", "more");
+    expect(log).toEqual(["hold s-1 1", "send s-1 go", "send s-1 more"]);
+    expect(reported()).toMatchObject([
+      { level: "warn", area: "storage", event: "project-notes.read-failed" },
+    ]);
+    const lines = logs.lines.filter((line) => line.includes("project-notes.")).join("\n");
+    expect(lines).toContain("projectId=project-1");
+    // The error's own text stays out: it could quote the notes.
+    expect(lines).not.toContain("are unreadable");
+    storeNotes({ content: "Three", revision: 3 });
+    await send("s-1", "again");
+    expect(log.slice(3)).toEqual(["hold s-1 3", "send s-1 again"]);
   });
 
   test("one whose answer was lost may have arrived, so a removal still follows it", async () => {

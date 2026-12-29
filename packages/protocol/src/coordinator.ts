@@ -768,6 +768,9 @@ export function pullRequestStateFromNotice(
   return undefined;
 }
 
+/** The one tool every coordinator conversation has to show picture files, Orkestrator's too. */
+export const SHOW_IMAGES_TOOL_NAME = "show_images";
+
 /**
  * The home-folder tools every Orkestrator home conversation is offered, under
  * the `home` capability. They never carry project capabilities.
@@ -776,6 +779,7 @@ export const HOME_CONTROL_TOOL_NAMES = [
   "list_home_machines",
   "list_home_folder",
   "read_home_file",
+  SHOW_IMAGES_TOOL_NAME,
 ] as const;
 export const ORKESTRATOR_HOME_PROCESS_ENV = "ORKESTRATOR_HOME_COORDINATOR";
 
@@ -941,6 +945,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "send_prompt_to_tab",
   "set_ticket_label",
   "set_worker_goal",
+  SHOW_IMAGES_TOOL_NAME,
   "start_build_pipeline",
   "start_environment",
   "stop_environment",

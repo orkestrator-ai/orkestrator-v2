@@ -1,7 +1,9 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 import { PROJECT_NOTES_LIMITS } from "@orkestrator/protocol/project-notes";
 import { projectNotesDigest } from "./project-notes.js";
-import { withTemporaryStorage } from "./test-support.js";
+import { seedStore, withTemporaryStorage } from "./test-support.js";
 
 const remote = (content: string, revision = 1) => ({
   nodeId: "bk_leaf",
@@ -11,6 +13,41 @@ const remote = (content: string, revision = 1) => ({
   digest: projectNotesDigest(content),
   content,
   savedAt: "2026-12-01T00:00:00.000Z",
+});
+
+describe("damaged project notes", () => {
+  test.each(["{ torn", '{"projectId":"p1"}'])(
+    "read as none, except for a caller that must know (%s)",
+    async (row) => {
+      await withTemporaryStorage(async ({ kanban }, dataDir) => {
+        kanban.commitNotes("p1", "one", 0);
+        const database = new Database(path.join(dataDir, "orkestrator.sqlite"));
+        database.run("UPDATE store_rows SET value = ? WHERE store = 'project-notes'", [row]);
+        database.run("UPDATE stores SET revision = revision + 1 WHERE name = 'project-notes'");
+        database.close();
+        expect((await kanban.getProjectNotes("p1")).content).toBe("");
+        await expect(kanban.getProjectNotes("p1", { unreadable: "throw" })).rejects.toThrow();
+      });
+    },
+  );
+
+  test("a store whose value does not fit its layout does not pass for a project without notes", async () => {
+    await withTemporaryStorage(async ({ kanban }, dataDir) => {
+      seedStore(dataDir, "project-notes.json", { notes: [{ projectId: "p1", content: "one" }] });
+      expect((await kanban.getProjectNotes("p1")).content).toBe("");
+      await expect(kanban.getProjectNotes("p1", { unreadable: "throw" })).rejects.toThrow(
+        "unreadable",
+      );
+    });
+  });
+
+  test("a project without notes is not damaged", async () => {
+    await withTemporaryStorage(async ({ kanban }) => {
+      kanban.commitNotes("p1", "one", 0);
+      const none = await kanban.getProjectNotes("p2", { unreadable: "throw" });
+      expect(none).toMatchObject({ content: "", revision: 0 });
+    });
+  });
 });
 
 describe("project notes versions", () => {

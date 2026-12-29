@@ -52,16 +52,18 @@ const READ = {
 const ANSWER_WITHIN_MS = 5_000;
 const pathSchema = str({ trim: true, min: 1, max: 1024 });
 const nodeIdSchema = str({ trim: true, min: 1, max: 200 });
-const endpointFields = {
-  nodeId: describe(nodeIdSchema, "A nodeId from list_nodes (this node's own ID for local files)."),
+const destinationSchema = Schema.Struct({
+  nodeId: nodeIdSchema,
   environmentId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
+  projectRoot: Schema.optionalKey(Schema.Boolean),
+});
+/** The descriptions are here only: a tool's text is sent with every turn, and `to` reads the same. */
+const sourceSchema = Schema.Struct({
+  ...destinationSchema.fields,
+  nodeId: describe(nodeIdSchema, "A nodeId from list_nodes (this node's own ID for local files)."),
   projectRoot: Schema.optionalKey(
     describe(Schema.Boolean, "The node's copy of this project instead of an environment."),
   ),
-};
-const destinationSchema = Schema.Struct(endpointFields);
-const sourceSchema = Schema.Struct({
-  ...endpointFields,
   attachments: Schema.optionalKey(
     describe(
       Schema.Boolean,
@@ -166,7 +168,7 @@ export function registerNodeFileTools(
     {
       title: "Transfer files between nodes",
       description:
-        "Copy files or whole folders of any size between environments (or project roots, or containers) on this node and connected nodes. Content goes machine to machine and is never shown to you. A copy that ends within seconds answers with its receipt (sizes, hashes, what was left out: Git data and links); a longer one with status running and a transferId, survives lost connections and restarts, and sends one message here when it ends: do not wait or poll. Existing files are kept unless overwrite is true. from can also be this conversation's own pasted images: each lands in a Git-excluded folder of the environment, named in the receipt.",
+        "Copy files or whole folders of any size between environments (or project roots, or containers) on this node and connected nodes. Content is never shown to you. A short copy answers with its receipt (sizes, hashes, what was left out: Git data and links); a longer one with status running and a transferId, goes on through lost connections and restarts, and sends one message here when it ends: do not wait or poll. Existing files are kept unless overwrite is true. This conversation's own pasted images land in a Git-excluded folder of the environment, named in the receipt.",
       inputSchema: toolInput(
         Schema.Struct({
           from: sourceSchema,
@@ -239,7 +241,7 @@ export function registerNodeFileTools(
     {
       title: "Show, cancel or continue a file transfer",
       description:
-        "Follow up your own transfers from transfer_files. show: progress, speed, time left, route, what was left out, and why one failed or waits; without transferId, your latest 20. cancel: files that arrived whole stay, and no half-copied file ever appears. continue: go on with a failed or cancelled one from what arrived, which is kept for a week. A message arrives when a transfer ends, so do not poll.",
+        "Follow up your own transfers from transfer_files. show: progress, speed, time left, route, what was left out, and why one failed or waits; without transferId, your latest 20. cancel: files that arrived whole stay, half-copied ones never appear. continue: go on with a failed or cancelled one from what arrived, kept for a week. A message arrives when a transfer ends, so do not poll.",
       inputSchema: toolInput(
         Schema.Struct({
           action: Schema.Literals(["show", "cancel", "continue"]),

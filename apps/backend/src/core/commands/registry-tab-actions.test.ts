@@ -9,13 +9,15 @@ import {
 } from "@orkestrator/protocol/contract/domains/native-sessions";
 import { nativeAgentSessionStorageKey } from "../native-agent/service-shared.js";
 import { nativeTabLogicalSessionKey } from "@orkestrator/protocol/public-api-resources";
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { buildTerminalAgentLaunchCommand } from "@orkestrator/protocol/terminal-agent-launch";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createCommandRegistry } from "./registry.js";
 import type { CommandContext } from "./context.js";
 import { StorageService } from "../storage/service.js";
+import { withShellLaunchNotes } from "../terminal-project-notes.js";
 
 describe("tab operations", () => {
   let dataDir: string;
@@ -602,6 +604,33 @@ describe("tab operations", () => {
       expect((await readStartup(a)).operation?.state).toBe("succeeded");
     });
 
+    test("a retry is the same launch when the project notes became readable in between", async () => {
+      const a = client();
+      const { create, bootstrap } = pty(a);
+      create.mockImplementationOnce(async () => {
+        throw new Error("spawn failed");
+      });
+      const { registry: _, ...args } = await startup(a);
+      // As the launch reconciler builds the line, again for every attempt.
+      const line = async () => {
+        const initialPrompt = await withShellLaunchNotes(storage, args.environmentId, "opening");
+        return `${buildTerminalAgentLaunchCommand({ tabType: "codex", initialPrompt })}\n`;
+      };
+      const notes = spyOn(storage.kanban, "getProjectNotes");
+      notes.mockRejectedValue(new Error("disk I/O error"));
+      const first = await line();
+      notes.mockRestore();
+      const second = await line();
+      expect(second).not.toBe(first);
+      await expect(a.invoke("launch_terminal_job", { ...args, data: first })).rejects.toThrow(
+        "the backend will retry",
+      );
+      await a.invoke("launch_terminal_job", { ...args, data: second });
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+      expect(bootstrap).toHaveBeenCalledWith({ sessionId: "pty", data: second }, expect.anything());
+      expect((await readStartup(a)).operation?.state).toBe("succeeded");
+    });
+
     test("a restart before the effect reclaims the generation; one after it stays inspect-only", async () => {
       const a = client();
       const gate = Promise.withResolvers<void>();
@@ -682,6 +711,40 @@ describe("tab operations", () => {
       expect(live.bootstrap).not.toHaveBeenCalled();
       expect(bootstrap).toHaveBeenCalledTimes(1);
     });
+  });
+
+  test("project notes never make a line too long to launch; the user's own text can", async () => {
+    const a = client();
+    const bootstrap = mock(async () => ({ bootstrapped: true }));
+    a.registry.set("create_local_terminal_session", async () => ({ sessionId: "pty" }));
+    a.registry.set("start_local_terminal_session", async () => undefined);
+    a.registry.set("bootstrap_terminal_session", bootstrap);
+    const line = (initialPrompt: string) =>
+      buildTerminalAgentLaunchCommand({ tabType: "codex", initialPrompt })!;
+    // The quotes are escaped, and count as they are typed.
+    const quotes = '"'.repeat(10);
+    const longest = quotes + "x".repeat(499_999 - line(quotes).length);
+    expect(line(longest)).toHaveLength(499_999);
+    const base = { ...(await a.args("launch")), tabType: "codex" };
+    const notes = spyOn(storage.kanban, "getProjectNotes");
+    notes.mockRejectedValue(new Error("disk I/O error"));
+    try {
+      const fits = await a.invoke("start_tab_launch", { ...base, initialPrompt: longest });
+      expect(fits.operation?.state).toBe("succeeded");
+      expect(bootstrap).toHaveBeenCalledWith(
+        { sessionId: "pty", data: `${line(longest)}\n` },
+        expect.anything(),
+      );
+      const refused = await a.invoke("start_tab_launch", {
+        ...base,
+        requestId: "second",
+        initialPrompt: `${longest}x`,
+      });
+      expect(refused.operation?.state).toBe("failed");
+      expect(bootstrap).toHaveBeenCalledTimes(1);
+    } finally {
+      notes.mockRestore();
+    }
   });
 
   test("relaunching a closed tab id runs a new launch; a live PTY there is refused", async () => {

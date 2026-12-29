@@ -2294,8 +2294,6 @@ export class OrkestratorBackend {
             return commit ? [commit] : [];
           }),
         ),
-      projectNotes: async (projectId) =>
-        (await storage.kanban.getProjectNotes(projectId)).content || undefined,
       artifactDispatch,
       // The run view's activation transcripts (item 211).
       captureTranscript: createGraphRunTranscriptCapture({ storage }),

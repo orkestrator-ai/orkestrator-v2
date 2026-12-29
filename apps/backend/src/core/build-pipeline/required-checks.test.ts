@@ -9,6 +9,7 @@ import { mutateStored } from "./service-test-support.js";
 import {
   commit,
   FakeRepository,
+  NO_DOCKER,
   testList,
   withNewOrderBuild,
   type NewOrderBuild,
@@ -127,6 +128,24 @@ describe("a build with required checks", () => {
         );
       },
       ticket("python3 -m pytest"),
+    );
+  });
+
+  test("Docker that cannot be used is tried twice, asks no Fix, and the pull request names it", async () => {
+    const repo = repository();
+    const check = "make image-tests";
+    repo.outcomes.set(check, "no-docker");
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const done = await build.until(complete);
+        expect(commands(repo).filter((one) => one === check)).toHaveLength(2);
+        expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+        expect(item(done, check).gap).toBe(`${NO_DOCKER} A second try gave the same.`);
+        expect(prompt(build, "pr")).toContain(NO_DOCKER);
+        expect(prompt(build, "pr")).not.toContain("the cause is unclear");
+      },
+      ticket(check),
     );
   });
 
@@ -368,6 +387,7 @@ const KINDS = [
   "unclear",
   "no-tests",
   "missing-tool",
+  "no-docker",
   "hangs",
   "skips-itself",
   "never-written",

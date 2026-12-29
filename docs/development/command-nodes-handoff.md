@@ -100,8 +100,7 @@ matrix with evidence for every row are in
   - `read_node_environment`: state, tabs, transcript, diff, a file, and
     pipeline state (kept for the file read no `nodeId` tool makes);
   - `request_environment_deletion`;
-  - `transfer_files`, `get_file_transfer`, `cancel_file_transfer`,
-    `retry_file_transfer` and `compare_project_files`;
+  - `transfer_files`, `manage_file_transfer` and `compare_project_files`;
   - `request_project_file_update`, `request_env_value_reveal` and
     `request_project_on_node`, which the user reviews in the project copy
     dialog.

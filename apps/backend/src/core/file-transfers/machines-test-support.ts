@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 
 import { localEndsApi, failureAnswer, unwrapAnswer, type EndsApi } from "./ends-api.js";
+import { BlockGate } from "./engine-test-support.js";
 import { asTransferError } from "./errors.js";
 import type { DestinationFiles, SourceFiles } from "./files.js";
 import { FolderDestination, FolderSource } from "./folder-files.js";
@@ -24,6 +25,8 @@ export class Machine {
   readonly folder: string;
   ends!: TransferEnds;
   private server!: Server;
+  /** Changes when every connection to it is cut. */
+  private connections = 0;
   port = 0;
   /** Bytes of file data that crossed this machine's network. */
   bytes = 0;
@@ -69,19 +72,30 @@ export class Machine {
   private async listen(): Promise<void> {
     this.server = createServer((request, response) => {
       const url = new URL(request.url ?? "/", "http://local");
-      this.requests.push(url.pathname.split("/").at(-1) ?? "");
-      void this.ends.route.handle(request, response, url).then((handled) => {
-        if (!handled) response.writeHead(404).end();
-      });
+      const op = url.pathname.split("/").at(-1) ?? "";
+      this.requests.push(op);
+      const { connections } = this;
+      void (async () => {
+        await this.world.blocks.pass(op);
+        // It was still waiting when its connection was cut.
+        if (connections !== this.connections) return;
+        if (!(await this.ends.route.handle(request, response, url))) response.writeHead(404).end();
+      })();
     });
     await new Promise<void>((resolve) => this.server.listen(this.port, "127.0.0.1", resolve));
     this.port = (this.server.address() as AddressInfo).port;
   }
 
+  /** Every request that waits for an answer loses its connection. */
+  cutConnections(): void {
+    this.connections += 1;
+    this.server.closeAllConnections();
+  }
+
   /** The process ends without a goodbye to the others. */
   async stop(): Promise<void> {
     this.down = true;
-    this.server.closeAllConnections();
+    this.cutConnections();
     await new Promise((resolve) => this.server.close(resolve));
     await this.ends.dispose();
   }
@@ -92,6 +106,7 @@ export class Machine {
     this.port = 0;
     // The new one listens first, so that it cannot get the port of the old one.
     await this.listen();
+    this.connections += 1;
     old.closeAllConnections();
     await new Promise((resolve) => old.close(resolve));
     this.world.announce(this.id);
@@ -123,6 +138,8 @@ export class World {
    * fail it, and never settles to have it go silent.
    */
   interfere: ((from: string, to: string, op: string) => Promise<void> | void) | null = null;
+  /** Blocks of all machines together. */
+  readonly blocks = new BlockGate();
   /** An address others are given instead of the machine's own. */
   readonly addresses = new Map<string, string>();
 

@@ -13,11 +13,6 @@ afterAll(stopHashing);
 
 const LARGE = 24 * MIB;
 
-/** Leaves time to interrupt: two seconds for a large file. */
-function slowly(...ids: string[]): void {
-  for (const id of ids) world.machine(id).ends.speedLimit.set(12 * MIB);
-}
-
 function put(id: string, name: string, size: number): string {
   const data = noise(size);
   writeFileSync(world.machine(id).file(name), data);
@@ -94,12 +89,14 @@ describe("routes", () => {
 
   test("a direct route that fails gives way to the relay, from the last good block", async () => {
     world = await World.of("command", "north", "south");
-    slowly("north", "south");
+    const release = world.blocks.holdAfter(4);
     const large = put("north", "large", 2 * LARGE);
     const id = world.transfer("north", "south", ["large"]);
     await arrived(id, 4 * BLOCK_BYTES);
     expect(world.manager.get(id).route?.kind).toBe("direct");
     world.blocked.add("north>south").add("south>north");
+    for (const end of ["north", "south"]) world.machine(end).cutConnections();
+    release();
     const record = await world.manager.wait(id);
     expect(record).toMatchObject({ status: "completed", route: { kind: "relay" } });
     expect(got("south", "large")).toBe(large);
@@ -164,12 +161,13 @@ describe("recovery", () => {
     "a restart of %s keeps the verified blocks",
     async (who) => {
       world = await World.of("command", "north", "south");
-      slowly("command", "north", "south");
+      const release = world.blocks.holdAfter(5);
       const large = put("north", "large", LARGE);
       const id = world.transfer("north", "south", ["large"]);
       await arrived(id, 5 * BLOCK_BYTES);
       if (who === "command") await world.restartCommand();
       else await world.machine(who).restart();
+      release();
       const record = await world.manager.wait(id);
       expect(record.status).toBe("completed");
       expect(got("south", "large")).toBe(large);
@@ -183,11 +181,13 @@ describe("recovery", () => {
 
   test("data goes on while the command node is away", async () => {
     world = await World.of("command", "north", "south");
-    slowly("north", "south");
+    const release = world.blocks.holdAfter(2);
     const large = put("north", "large", LARGE);
     const id = world.transfer("north", "south", ["large"]);
     await arrived(id, 2 * BLOCK_BYTES);
     await world.restartCommand(async () => {
+      expect(existsSync(world.machine("south").file("large"))).toBe(false);
+      release();
       const deadline = Date.now() + 15_000;
       while (!existsSync(world.machine("south").file("large"))) {
         if (Date.now() > deadline) throw new Error("The data did not go on.");
@@ -201,11 +201,12 @@ describe("recovery", () => {
   test("a relay restarts with its command node", async () => {
     world = await World.of("command", "north", "south");
     world.blocked.add("north>south").add("south>north");
-    slowly("north", "south");
+    const release = world.blocks.holdAfter(4);
     const large = put("north", "large", LARGE);
     const id = world.transfer("north", "south", ["large"]);
     await arrived(id, 4 * BLOCK_BYTES);
     await world.restartCommand();
+    release();
     const record = await world.manager.wait(id);
     expect(record).toMatchObject({ status: "completed", route: { kind: "relay" } });
     expect(got("south", "large")).toBe(large);
@@ -218,13 +219,14 @@ describe("recovery", () => {
     "data %s a machine whose link comes back at another port goes on",
     async (_name, from, to) => {
       world = await World.of("command", "north");
-      slowly("command", "north");
+      const release = world.blocks.holdAfter(3);
       const large = put(from, "large", LARGE);
       const id = world.transfer(from, to, ["large"]);
       await arrived(id, 3 * BLOCK_BYTES);
       const before = world.machine("north").port;
       await world.machine("north").moveAddress();
       expect(world.machine("north").port).not.toBe(before);
+      release();
       expect((await world.manager.wait(id)).status).toBe("completed");
       expect(got(to, "large")).toBe(large);
     },
@@ -342,11 +344,12 @@ describe("recovery", () => {
 
   test("cancelled or failed, a transfer continues from what arrived", async () => {
     world = await World.of("command", "north", "south");
-    slowly("north", "south");
+    const release = world.blocks.holdAfter(4);
     const large = put("north", "large", LARGE);
     const id = world.transfer("north", "south", ["large"]);
     await arrived(id, 4 * BLOCK_BYTES);
     expect((await world.manager.cancel(id)).status).toBe("cancelled");
+    release();
     expect(existsSync(world.machine("south").file("large"))).toBe(false);
     const before = world.machine("north").requests.filter((op) => op === "block").length;
     await world.manager.retry(id);
@@ -389,19 +392,21 @@ describe("results", () => {
     world = await World.of("command", "north", "south");
     const [north, south] = [world.machine("north"), world.machine("south")];
     for (const name of ["a", "b"]) put("north", name, 10);
+    let empty = 0;
     north.wrapSource = (files) =>
       withMethods(files, {
         list: async (_paths, page) => {
           for (const name of ["a", "b"]) {
             page([{ path: name, size: 10, executable: false, found: true }]);
-            await Bun.sleep(300);
+            // The next page is ready only after an answer had to do without it.
+            const before = empty;
+            while (empty === before) await Bun.sleep(5);
           }
         },
       });
     await north.restart();
-    // Answers with an empty page long before the next one is ready.
+    // Answers with an empty page when the next one is not ready soon.
     const page = north.ends.files.bind(north.ends);
-    let empty = 0;
     north.ends.files = async (id, after) => {
       const answer = await page(id, after, 50);
       if (answer.files.length === 0 && !answer.done) empty += 1;
@@ -511,13 +516,14 @@ describe("results", () => {
 
   test("detaching the command node ends its transfers on a leaf", async () => {
     world = await World.of("command", "north", "south");
-    slowly("north", "south");
+    const release = world.blocks.holdAfter(2);
     put("north", "large", LARGE);
     const id = world.transfer("north", "south", ["large"]);
     await arrived(id, 2 * BLOCK_BYTES);
     world.removed.add("south");
     await world.machine("south").ends.controllerDetached("command");
     const moved = world.machine("south").bytes;
+    release();
     expect((await world.manager.wait(id)).failure?.code).toBe("machine-removed");
     expect(world.machine("south").bytes).toBe(moved);
   }, 30_000);

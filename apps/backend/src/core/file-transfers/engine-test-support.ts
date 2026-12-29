@@ -53,6 +53,35 @@ export async function failure(run: Promise<unknown>): Promise<TransferError> {
   throw new Error("Expected a failure.");
 }
 
+/**
+ * Keeps a transfer under way for as long as a test needs, however slow or busy
+ * this computer is: a machine serves so many blocks, and requests for more wait
+ * there, unanswered, until they are released.
+ */
+export class BlockGate {
+  private hold: { blocks: number; served: Map<string, number>; released: Promise<void> } | null =
+    null;
+
+  /** Serves the next `blocks` blocks only; the answer releases the others. */
+  holdAfter(blocks: number): () => void {
+    const { promise: released, resolve } = Promise.withResolvers<void>();
+    this.hold = { blocks, served: new Map(), released };
+    return () => {
+      this.hold = null;
+      resolve();
+    };
+  }
+
+  /** Before a request is served. A relay asks for each block and writes it: both are counted. */
+  async pass(op: string): Promise<void> {
+    const { hold } = this;
+    if (!hold || (op !== "block" && op !== "write")) return;
+    const served = (hold.served.get(op) ?? 0) + 1;
+    hold.served.set(op, served);
+    if (served > hold.blocks) await hold.released;
+  }
+}
+
 export class TransferFixture {
   readonly root = mkdtempSync(path.join(tmpdir(), "file-transfer-"));
   readonly from = path.join(this.root, "from");

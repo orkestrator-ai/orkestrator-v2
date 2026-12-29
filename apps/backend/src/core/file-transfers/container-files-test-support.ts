@@ -154,7 +154,15 @@ export function containerFilesSuite(
       expect(await container.sh("ls moved | wc -l")).toBe("0");
     }, 60_000);
 
-    /** Runs `meanwhile` once, after `count` blocks were written. */
+    async function recorded(count: number): Promise<void> {
+      const deadline = Date.now() + 30_000;
+      while (fixture.journal.countBlocks("t", 0, 0, Number.MAX_SAFE_INTEGER) < count) {
+        if (Date.now() > deadline) throw new Error("The blocks were not recorded.");
+        await Bun.sleep(20);
+      }
+    }
+
+    /** Runs `meanwhile` once, after `count` blocks were written and recorded. */
     function interrupted(
       destination: TransferDestination,
       count: number,
@@ -164,7 +172,7 @@ export function containerFilesSuite(
       let happening: Promise<void> | null = null;
       const wrapped = withMethods(destination, {
         write: async (...args) => {
-          if (written.length >= count) await (happening ??= Bun.sleep(700).then(meanwhile));
+          if (written.length >= count) await (happening ??= recorded(count).then(meanwhile));
           await destination.write(...args);
           written.push(args[2]);
         },

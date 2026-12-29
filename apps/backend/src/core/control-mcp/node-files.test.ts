@@ -124,28 +124,35 @@ describe("transfers in the background", () => {
     answers.set("transfer_node_files", { transferId: "t9", status: "running", files: [] });
     const { note } = await call("transfer_files", input);
     expect(note).toContain("no message arrives");
-    expect(note).toContain("get_file_transfer");
+    expect(note).toContain("manage_file_transfer");
     expect(note).not.toContain("do not wait or poll");
     expect(calls.find(({ command }) => command === "transfer_node_files")!.args).not.toHaveProperty(
       "notify",
     );
   });
 
-  test("a coordinator sees and stops its own transfers only", async () => {
+  test("a coordinator sees, stops and continues its own transfers only", async () => {
     const { call, calls, answers } = harness();
+    const manage = (action: string, transferId?: string) =>
+      call("manage_file_transfer", { action, ...(transferId ? { transferId } : {}) });
+    const ran = (name: string) => calls.filter(({ command }) => command === name);
     const mine = { transferId: "t1", status: "running", actor: "coordinator c1" };
     const other = { transferId: "t2", status: "running", actor: "coordinator c2" };
     answers.set("list_file_transfers", { transfers: [mine, other] });
-    expect(await call("get_file_transfer", {})).toEqual({ transfers: [mine] });
+    expect(await manage("show")).toEqual({ transfers: [mine] });
+    expect(await manage("show", "t1")).toEqual({ transfers: [mine] });
     answers.set("cancel_file_transfer", { ...mine, status: "cancelled" });
-    expect(await call("cancel_file_transfer", { transferId: "t1" })).toMatchObject({
-      transfer: { status: "cancelled" },
-    });
+    expect(await manage("cancel", "t1")).toMatchObject({ transfer: { status: "cancelled" } });
+    answers.set("retry_file_transfer", mine);
+    expect(await manage("continue", "t1")).toEqual({ transfer: mine });
+    for (const action of ["cancel", "continue"])
+      await expect(manage(action)).rejects.toThrow(`Name the transferId to ${action}.`);
+
     answers.set("list_file_transfers", { transfers: [other] });
-    for (const name of ["get_file_transfer", "cancel_file_transfer", "retry_file_transfer"])
-      await expect(call(name, { transferId: "t2" })).rejects.toThrow("this coordinator started");
-    expect(calls.filter(({ command }) => command === "cancel_file_transfer")).toHaveLength(1);
-    expect(calls.some(({ command }) => command === "retry_file_transfer")).toBe(false);
+    for (const action of ["show", "cancel", "continue"])
+      await expect(manage(action, "t2")).rejects.toThrow("this coordinator started");
+    for (const command of ["cancel_file_transfer", "retry_file_transfer"])
+      expect(ran(command).map(({ args }) => args)).toEqual([{ transferId: "t1" }]);
   });
 });
 
@@ -207,7 +214,7 @@ describe("CO-07/FL-01 transfer_files", () => {
     );
     await expect(
       call("transfer_files", { ...base, to: { nodeId: "bk_leaf", attachments: true } }),
-    ).rejects.toThrow(/only be the source/);
+    ).rejects.toThrow(/Name an environmentId/);
     await expect(
       call("transfer_files", { ...base, to: { nodeId: "bk_leaf", projectRoot: true } }),
     ).rejects.toThrow(/approval/);

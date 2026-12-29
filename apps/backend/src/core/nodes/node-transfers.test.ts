@@ -159,6 +159,7 @@ describe("a transfer nobody waits for", () => {
     self.transfers.setSpeedLimit(0);
     world.node(A).transfers.setSpeedLimit(20 * MIB);
     world.node(B).transfers.setSpeedLimit(20 * MIB);
+    const releases = [A, B].map((id) => world!.node(id).blocks.holdAfter(4));
 
     const receipt = await world.transfer.transfer(
       input(A, B, ["large.bin"], { background: { waitMs: 50, notify } }),
@@ -174,6 +175,7 @@ describe("a transfer nobody waits for", () => {
 
     world.node(A).transfers.setSpeedLimit(0);
     world.node(B).transfers.setSpeedLimit(0);
+    for (const release of releases) release();
     const ended = await self.transfers.wait(receipt.transferId);
     expect(ended.status).toBe("completed");
     // The event is held back a moment, so that a busy transfer sends few of them.
@@ -255,16 +257,18 @@ describe.skipIf(process.platform !== "linux" || !Bun.which("node"))("containers"
     const self = world.node(SELF);
     await Bun.write(self.path("large.bin"), "");
     await truncate(self.path("large.bin"), 200 * MIB);
-    self.transfers.setSpeedLimit(20 * MIB);
+    const release = world.node(A).blocks.holdAfter(4);
     world.node(A).environments.set("box", box());
     const { transferId } = await world.transfer.transfer({
-      ...input(SELF, A, ["large.bin"], { background: { waitMs: 1_500 } }),
+      ...input(SELF, A, ["large.bin"], { background: { waitMs: 50 } }),
       to: boxed(A),
     });
+    const view = async () => (await self.transfers.list(transferId))[0]!;
+    while ((await view()).bytesDone === 0) await Bun.sleep(20);
     world.node(A).environments.set("box", box({ status: "stopped" }));
     // The helper goes with the container.
     await world.node(A).stopContainers();
-    const view = async () => (await self.transfers.list(transferId))[0]!;
+    release();
     // It first says that the container went away, and what to do from the next try on.
     while (!(await view()).message?.startsWith("Start")) await Bun.sleep(50);
     expect(await view()).toMatchObject({

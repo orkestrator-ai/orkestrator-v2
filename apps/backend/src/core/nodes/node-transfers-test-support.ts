@@ -10,6 +10,7 @@ import { BACKEND_CAPABILITIES } from "@orkestrator/protocol/backend-profile";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { registerNodeCommands } from "../commands/registry-nodes.js";
+import { BlockGate } from "../file-transfers/engine-test-support.js";
 import type { StorageService } from "../storage/index.js";
 import { NodeFiles } from "./node-files.js";
 import { NodeFileTransfer } from "./node-file-transfer.js";
@@ -40,6 +41,8 @@ export class TransferNode {
   readonly events: string[] = [];
   /** Environments besides `e1`, a worktree that is the checkout. */
   readonly environments = new Map<string, Record<string, unknown>>();
+  /** File data this node serves. */
+  readonly blocks = new BlockGate();
   older = false;
   online = true;
   private readonly helpers = new Set<ChildProcess>();
@@ -128,9 +131,10 @@ export class TransferNode {
     await Bun.write(path.join(this.checkout, ".keep"), "");
     this.server = createServer((request, response) => {
       const url = new URL(request.url ?? "/", "http://local");
-      void this.transfers.serve(request, response, url).then((handled) => {
-        if (!handled) response.writeHead(404).end();
-      });
+      void (async () => {
+        await this.blocks.pass(url.pathname.split("/").at(-1) ?? "");
+        if (!(await this.transfers.serve(request, response, url))) response.writeHead(404).end();
+      })();
     });
     await new Promise<void>((resolve) => this.server!.listen(0, "127.0.0.1", resolve));
     this.origin = `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;

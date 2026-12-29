@@ -281,8 +281,9 @@ connection, and its network limits and firewall do not change
   and one message wakes the conversation when the transfer ends. When the
   conversation's mailbox cannot be found, the answer says that no message will
   come and that the agent has to look.
-- `get_file_transfer`, `cancel_file_transfer` and `retry_file_transfer` read,
-  stop and continue a transfer of the same conversation.
+- `manage_file_transfer` shows, cancels or continues (`action`) a transfer the
+  same coordinator started, and no other. It is one tool because every tool's
+  text is sent with every turn.
 
 ## For people
 
@@ -325,33 +326,32 @@ the command node and run the script there with `--secrets <folder> --leaf <name>
 --leaf <name>`. The files hold the throwaway nodes' tokens: delete the folder
 afterwards. No installed Orkestrator is touched.
 
-One Linux host that was busy with other work, 2026-12-29. "Before" is the method
-described under [Older machines](#older-machines), with 60 MiB, the most it
-takes in a file:
+macOS, 18 cores, with other work running, 2026-12-29, the middle of 5 runs. The
+percentages compare with plain HTTP over the same link:
 
-| Leaf to leaf | Plain HTTP | Before | Direct | Relayed |
-| --- | --- | --- | --- | --- |
-| 1 Gbit/s, 1 ms, 512 MiB | 79 to 105 MiB/s | 27 to 31 MiB/s | 108 MiB/s | 83 to 91 MiB/s |
-| 100 Mbit/s, 30 ms, 256 MiB | 11.9 MiB/s | 7.5 to 7.7 MiB/s | 11.7 MiB/s | 10.1 to 10.7 MiB/s |
-| No limit, 4.2 GiB | 658 MiB/s | refused | 613 MiB/s | 429 MiB/s |
-| 1,000 files of 4 KB, 1 Gbit/s, 1 ms | | 0.83 to 1.2 s | 0.55 to 0.66 s | 0.61 to 0.72 s |
-| 1,000 files of 4 KB, 100 Mbit/s, 30 ms | | 2.0 to 2.3 s | 0.75 to 0.94 s | 0.79 to 0.84 s |
-| 100 files of 4 KB, 1 Gbit/s, 1 ms | | 0.10 to 0.29 s | 0.10 to 0.42 s | 0.06 to 0.22 s |
-| 100 files of 4 KB, 100 Mbit/s, 30 ms | | 0.21 to 0.33 s | 0.29 to 0.41 s | 0.29 to 0.32 s |
+| Leaf to leaf | Plain HTTP | Direct | Relayed |
+| --- | --- | --- | --- |
+| 1 Gbit/s, 1 ms | 88.8 MiB/s | 113.5 MiB/s (128%) | 90.0 MiB/s (101%) |
+| 100 Mbit/s, 30 ms | 11.9 MiB/s | 11.6 MiB/s (97%) | 10.2 MiB/s (86%) |
 
-- **One small copy on a slow link** takes about 0.1 s longer than before: proving
-  both machines and finding the route costs a few round trips.
-- **Memory** stayed under 650 MiB per machine for 4.2 GiB, where an idle
-  backend uses about 270 MiB. It follows the blocks under way, not the file.
-- **The command node** carried nothing for a direct transfer. It answered other
-  commands in 1 to 2 ms (middle), 12 ms (95th percentile) and at most 44 ms.
-- **Into and out of a container**: 320 to 370 MiB/s in this run, 670 to 950
-  MiB/s on a quieter host; one Docker command per block managed about 200.
-- **Interruptions** (256 MiB at 1 Gbit/s): with every connection cut for 2 s,
-  263 MiB travelled; with the source, the destination or the command node
-  killed and started again, 256, 266 and 256 MiB. Each file arrived intact.
+The plain figure at 1 Gbit/s varied from 70.6 to 97.4 MiB/s.
 
-Two real machines, macOS and a real slow link have not been measured.
+"Before" is the method described under [Older machines](#older-machines). For
+the 100 files both versions ran in turns:
+
+| Small files | Route | Before | Now |
+| --- | --- | --- | --- |
+| 100, at 100 Mbit/s | direct | 0.25 s | 0.24 s |
+| 100, at 100 Mbit/s | relayed | 0.24 s | 0.31 s |
+| 1,000, at 1 Gbit/s | direct | 1.93 s | 0.82 s |
+| 1,000, at 100 Mbit/s | direct | 2.63 s | 1.10 s |
+
+- **Memory**: the highest of one process was 635 MiB with a direct file of 4,416
+  MiB and 709 MiB when it was relayed; with 512 MiB it was 574 and 609 MiB. It
+  follows the blocks under way, not the file.
+- **Terminal answers** during a transfer took 5.5 ms (95th percentile) with a
+  direct one and 7.5 ms with a relayed one, against 3.8 ms without. The worst
+  single answer took 162 ms.
 
 ## Tests
 
@@ -362,5 +362,13 @@ refusals), `machines.test.ts` (routes, relay, recovery between simulated
 machines), `transfer-ends.test.ts` (clean-up), `container-files.test.ts` (the
 helper without Docker) and `container-files.docker-live.test.ts`, which needs
 Docker and an image named in `ORKESTRATOR_TEST_DOCKER_IMAGE`, and is skipped
-otherwise. `tests/unit/file-transfer-benchmark.test.ts` covers the waits of the
+otherwise. Start that one from `apps/backend`, because the root settings
+(`bunfig.toml`) leave that folder out:
+
+```bash
+cd apps/backend
+ORKESTRATOR_TEST_DOCKER_IMAGE=<Orkestrator image> bun test ./src/core/file-transfers/container-files.docker-live.test.ts
+```
+
+`tests/unit/file-transfer-benchmark.test.ts` covers the waits of the
 benchmark, not its numbers.

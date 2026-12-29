@@ -304,9 +304,10 @@ test("waiting transfers take turns", async () => {
 
 test("a speed limit lets bytes through as they are earned", async () => {
   const limit = new SpeedLimit();
+  // Without a limit nothing waits for a timer, not even a due one.
+  const unlimited = limit.take(100 * MIB, never).then(() => "at once");
+  expect(await Promise.race([unlimited, Bun.sleep(0).then(() => "later")])).toBe("at once");
   const started = performance.now();
-  await limit.take(100 * MIB, never);
-  expect(performance.now() - started).toBeLessThan(50);
   limit.set(10 * MIB);
   for (let count = 0; count < 5; count += 1) await limit.take(MIB, never);
   // Half a second's worth, of which a quarter was saved up.

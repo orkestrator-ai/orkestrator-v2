@@ -15,8 +15,8 @@ import type { ControlMcpInvoker } from "../control-shared-actions.js";
  * - `transfer_files` copies files and folders between environments or project
  *   roots on any connected nodes; the result is a receipt, never content, or
  *   the ID of a transfer that goes on in the background;
- * - `get_file_transfer`, `cancel_file_transfer` and `retry_file_transfer` are
- *   for this coordinator's own transfers;
+ * - `manage_file_transfer` shows, cancels and continues this coordinator's own
+ *   transfers;
  * - `compare_project_files` shows how each node's `.env` and selected files
  *   differ from this node's, by fingerprint (values never shown);
  * - `request_project_file_update`, `request_env_value_reveal` and
@@ -52,18 +52,20 @@ const READ = {
 const ANSWER_WITHIN_MS = 5_000;
 const pathSchema = str({ trim: true, min: 1, max: 1024 });
 const nodeIdSchema = str({ trim: true, min: 1, max: 200 });
-const endpointSchema = Schema.Struct({
+const endpointFields = {
   nodeId: describe(nodeIdSchema, "A nodeId from list_nodes (this node's own ID for local files)."),
-  environmentId: Schema.optionalKey(
-    describe(str({ trim: true, min: 1, max: 200 }), "An environment's workspace."),
-  ),
+  environmentId: Schema.optionalKey(str({ trim: true, min: 1, max: 200 })),
   projectRoot: Schema.optionalKey(
     describe(Schema.Boolean, "The node's copy of this project instead of an environment."),
   ),
+};
+const destinationSchema = Schema.Struct(endpointFields);
+const sourceSchema = Schema.Struct({
+  ...endpointFields,
   attachments: Schema.optionalKey(
     describe(
       Schema.Boolean,
-      "As from: images the user pasted into this conversation, on this node, named in files. To message someone about one, attachments on send_message does this too.",
+      "This conversation's own pasted images (your own nodeId), each path or name in files.",
     ),
   ),
 });
@@ -128,12 +130,10 @@ export function registerNodeFileTools(
   };
 
   const endpoint = async (
-    input: Infer<typeof endpointSchema>,
+    input: Infer<typeof destinationSchema>,
     self: NodeStatus,
     destination = false,
   ) => {
-    if (input.attachments)
-      throw new Error("A conversation's attachments can only be the source of a transfer.");
     const project = await projectOn(input.nodeId, self);
     if (!project.projectId) throw new Error("That node has no copy of this project.");
     if (input.projectRoot) {
@@ -166,11 +166,11 @@ export function registerNodeFileTools(
     {
       title: "Transfer files between nodes",
       description:
-        "Copy files or whole folders of any size between environments (or project roots, or containers) on this node and connected nodes. Content moves machine to machine and is never shown to you. A transfer that ends within a few seconds answers with its receipt (sizes and hashes); a longer one answers with status running and a transferId, goes on by itself through lost connections and restarts, and sends one message to this conversation when it ends: do not wait or poll. A folder's Git data and links are left out, and the receipt names them. Existing files are kept unless overwrite is true. from can also be this conversation's own pasted images (attachments: true, your own nodeId, each path or name in files): each lands in a Git-excluded folder of the environment, and the receipt's destination says where.",
+        "Copy files or whole folders of any size between environments (or project roots, or containers) on this node and connected nodes. Content goes machine to machine and is never shown to you. A copy that ends within seconds answers with its receipt (sizes, hashes, what was left out: Git data and links); a longer one with status running and a transferId, survives lost connections and restarts, and sends one message here when it ends: do not wait or poll. Existing files are kept unless overwrite is true. from can also be this conversation's own pasted images: each lands in a Git-excluded folder of the environment, named in the receipt.",
       inputSchema: toolInput(
         Schema.Struct({
-          from: endpointSchema,
-          to: endpointSchema,
+          from: sourceSchema,
+          to: destinationSchema,
           files: list(pathSchema, { min: 1, max: 1000 }),
           toDirectory: Schema.optionalKey(pathSchema),
           overwrite: withDefault(Schema.Boolean, false),
@@ -213,8 +213,8 @@ export function registerNodeFileTools(
         ...(receipt.status === "running"
           ? {
               note: notify
-                ? "Still copying in the background. One message arrives here when it ends; do not wait or poll. get_file_transfer shows its progress and cancel_file_transfer stops it."
-                : "Still copying in the background. This conversation's mailbox could not be reached, so no message arrives when it ends: look with get_file_transfer later, before you rely on the files. cancel_file_transfer stops it.",
+                ? "Still copying in the background. One message arrives here when it ends; do not wait or poll. manage_file_transfer shows its progress or cancels it."
+                : "Still copying in the background. This conversation's mailbox could not be reached, so no message arrives when it ends: look with manage_file_transfer later, before you rely on the files. It can also cancel it.",
             }
           : {}),
       });
@@ -233,50 +233,29 @@ export function registerNodeFileTools(
       throw new Error("That is not a file transfer this coordinator started.");
     return mine;
   };
-  const transferIdSchema = describe(
-    str({ trim: true, min: 1, max: 100 }),
-    "The transferId transfer_files answered with.",
-  );
 
   server.registerTool(
-    "get_file_transfer",
+    "manage_file_transfer",
     {
-      title: "Show file transfers",
+      title: "Show, cancel or continue a file transfer",
       description:
-        "The state of a transfer this coordinator started with transfer_files: files and bytes done, speed, time left, the route (direct between the machines, or through another and why), what was left out, and why it failed or what it waits for. Without transferId: your latest 20. Only when you need to know now; a message arrives when a transfer ends.",
-      inputSchema: toolInput(Schema.Struct({ transferId: Schema.optionalKey(transferIdSchema) })),
-      annotations: READ,
+        "Follow up your own transfers from transfer_files. show: progress, speed, time left, route, what was left out, and why one failed or waits; without transferId, your latest 20. cancel: files that arrived whole stay, and no half-copied file ever appears. continue: go on with a failed or cancelled one from what arrived, which is kept for a week. A message arrives when a transfer ends, so do not poll.",
+      inputSchema: toolInput(
+        Schema.Struct({
+          action: Schema.Literals(["show", "cancel", "continue"]),
+          transferId: Schema.optionalKey(str({ trim: true, min: 1, max: 100 })),
+        }),
+      ),
+      annotations: { ...WRITE, destructiveHint: false, idempotentHint: true },
     },
-    async ({ transferId }) => result({ transfers: (await own(transferId)).slice(0, 20) }),
+    async ({ action, transferId }) => {
+      const mine = await own(transferId);
+      if (action === "show") return result({ transfers: mine.slice(0, 20) });
+      if (!transferId) throw new Error(`Name the transferId to ${action}.`);
+      const command = action === "cancel" ? "cancel_file_transfer" : "retry_file_transfer";
+      return result({ transfer: await invoke<JsonRecord>(command, { transferId }) });
+    },
   );
-
-  // Each has the name of the command it runs.
-  for (const [name, title, description] of [
-    [
-      "cancel_file_transfer",
-      "Cancel a file transfer",
-      "Stop a transfer this coordinator started. Files that arrived whole stay; nothing half-copied ever appears. What arrived of the rest is kept for a week, so retry_file_transfer can go on.",
-    ],
-    [
-      "retry_file_transfer",
-      "Continue a file transfer",
-      "Continue a failed or cancelled transfer this coordinator started, from what has already arrived.",
-    ],
-  ] as const) {
-    server.registerTool(
-      name,
-      {
-        title,
-        description,
-        inputSchema: toolInput(Schema.Struct({ transferId: transferIdSchema })),
-        annotations: { ...WRITE, destructiveHint: false, idempotentHint: true },
-      },
-      async ({ transferId }) => {
-        await own(transferId);
-        return result({ transfer: await invoke<JsonRecord>(name, { transferId }) });
-      },
-    );
-  }
 
   server.registerTool(
     "compare_project_files",
@@ -444,9 +423,7 @@ export function registerNodeFileTools(
 
 export const NODE_FILE_TOOL_CAPABILITIES: ReadonlyArray<readonly [string, string]> = [
   ["transfer_files", "environments"],
-  ["get_file_transfer", "environments"],
-  ["cancel_file_transfer", "environments"],
-  ["retry_file_transfer", "environments"],
+  ["manage_file_transfer", "environments"],
   ["compare_project_files", "discovery"],
   ["request_project_file_update", "environments"],
   ["request_env_value_reveal", "environments"],

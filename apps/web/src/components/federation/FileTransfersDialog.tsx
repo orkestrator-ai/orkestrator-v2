@@ -258,6 +258,7 @@ function TransferRow({
               type="button"
               size="sm"
               variant="outline"
+              className="max-sm:h-10"
               disabled={busy}
               aria-label={`Cancel ${title}`}
               onClick={() => void act(cancelFileTransfer)}
@@ -269,6 +270,7 @@ function TransferRow({
               type="button"
               size="sm"
               variant="outline"
+              className="max-sm:h-10"
               disabled={busy}
               aria-label={`Try again: ${title}`}
               onClick={() => void act(retryFileTransfer)}

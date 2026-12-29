@@ -271,7 +271,8 @@ describe("NodeProjectCopies", () => {
     const { transfers } = nodes.get(a.id)!;
     const start = spyOn(transfers, "start");
     const retry = spyOn(transfers, "retry");
-    transfers.setSpeedLimit(40 * MIB);
+    // Ten blocks of 2 MiB, and no more until the copy was cancelled.
+    const release = nodes.get(b.id)!.blocks.holdAfter(10);
     const request = {
       requestKey: "copy-large",
       source: { nodeId: a.id, projectId: source.id },
@@ -289,7 +290,7 @@ describe("NodeProjectCopies", () => {
     await copies.settled(first.copyId);
     expect(copies.get(first.copyId)?.error?.code).toBe("cancelled");
 
-    transfers.setSpeedLimit(0);
+    release();
     const again = await copies.start(request);
     await copies.settled(again.copyId);
     expect(retry).toHaveBeenCalledWith(transferId);

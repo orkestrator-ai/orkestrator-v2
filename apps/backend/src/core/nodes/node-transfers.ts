@@ -251,7 +251,7 @@ export class NodeTransfers {
             ? [`${view.filesKept} file(s) were there already and were kept.`]
             : []),
           ...(view.leftOut > 0
-            ? [`${view.leftOut} path(s) were left out; get_file_transfer lists them.`]
+            ? [`${view.leftOut} path(s) were left out; manage_file_transfer lists them.`]
             : []),
           ...(view.message ? [view.message] : []),
         ].join(" "),

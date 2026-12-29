@@ -501,6 +501,29 @@ retried notice keeps its request id at both ends.
 placement reason: its coordinator could not be moved off the limited account, or the
 window already had its wake.
 
+**When an item cannot be delivered** it stays in the leaf's outbox, and the command node
+tries it again each time it reads that outbox: on an event, a reconnect, the periodic poll,
+a delegation waiting for its worker, or its own retry (2 seconds, doubling to a minute).
+Mail and notices somebody may be waiting for are never given up. An **automatic switch
+notice** is awareness nobody waits for, so the command node alone bounds it, whatever
+version the leaf runs (`NodeMailRetries`, `nodes/node-mail-retries.ts`):
+
+- **A refusal that cannot change settles it** (`refusedForGood`: the coordinator takes no
+  such mail, or its tab or the message is gone), as does a full mailbox. It is acknowledged
+  like a delivered one, with one `switch-notice.failed` warning. When several coordinators
+  are told, the others are still tried first.
+- **Any other failure is retried** after 5 seconds, doubling to an hour, however often the
+  outbox is read meanwhile. It is dropped a day after its first failure
+  (`mail.notice-given-up`), or once the switch itself is over a day old.
+- **A leaf that offers a settled notice again** (a lost acknowledgement, or a leaf that
+  understands only `upTo` while an earlier item waits) is acknowledged again without
+  asking the coordinator.
+
+The log does not grow with the retries: `mail.delivery-deferred` and
+`mail.return-deferred` are written for an item's 1st, 2nd, 4th, 8th... failure and for a
+new kind of error, with the count. The counts and waits are in memory, so a restart of the
+command node starts them again.
+
 `sendAgentMail`'s `rideAlong` (system senders, and a leaf's relayed notice) is for awareness
 that must not cost a turn: an automatic account switch, or a watched pull request's change
 short of its end ([Watched pull requests](coordinator.md#watched-pull-requests)). A rider
@@ -1230,7 +1253,7 @@ capability row says so.
 | Transcript tiles | `apps/web/src/lib/chat/client-only-messages.ts` (carrier → rows), `apps/web/src/lib/chat/agent-mail-tool-call.ts` (mail tool calls), `apps/web/src/components/chat/MailTile.tsx`, `MailToolPart.tsx` |
 | Main / side coordinator, respawn | `apps/backend/src/core/coordinator/service.ts`, `packages/protocol/src/coordinator.ts` |
 | Coordinator status wakes | `apps/backend/src/core/coordinator/status-wakes.ts` |
-| Node mail (leaf side, outbox, collection) | `apps/backend/src/core/nodes/node-mail.ts`, `node-mail-collector.ts`, `node-coordination.ts` |
+| Node mail (leaf side, outbox, collection) | `apps/backend/src/core/nodes/node-mail.ts`, `node-mail-collector.ts`, `node-mail-retries.ts`, `node-coordination.ts` |
 | Coordinator notices (who hears one, usage-limit stops) | `apps/backend/src/core/coordinator/notice-router.ts`, `coordinator/usage-limit-notices.ts`, `@orkestrator/protocol/coordinator-notices` |
 | Coordinator ↔ coordinator node mail | `apps/backend/src/core/coordinator/node-coordinator-mail.ts`, `node-mail-reply-target.ts`; scenarios in `coordinator/node-coordinator-mail.test.ts` |
 | Multi-actor scenarios | `apps/backend/src/core/agent-mail-scenarios.test.ts` on `agent-mail-world-test-support.ts` |

@@ -629,3 +629,103 @@ describe("node-mail domain client (plan item 1010)", () => {
     });
   });
 });
+
+describe("items that keep failing", () => {
+  function collecting(items: OutboxItem[], deliverNotice: () => Promise<"delivered">) {
+    let pending = items;
+    const clock = { now: 0 };
+    const attempts: string[] = [];
+    const afterRead: { run?: () => void } = {};
+    const collector = new NodeMailCollector({
+      retryDelayMs: 60_000,
+      now: () => clock.now,
+      selfId: async () => "bk_cmd" as never,
+      nodeName: async () => "Leaf",
+      link: () => ({
+        connected: true,
+        invoke: async <T>(command: string, args: Record<string, unknown> = {}) => {
+          if (command === "collect_node_outbox") return { items: pending, more: false } as T;
+          pending = pending.filter((entry) => !(args.sequences as number[]).includes(entry.seq));
+          return {} as T;
+        },
+      }),
+      deliver: async (input) => {
+        attempts.push(input.requestId);
+        throw new AgentMailError("policy-denied", "refused");
+      },
+      settleOutbox: async () => afterRead.run?.(),
+      notices: {
+        repositoryHints: async () => [],
+        deliver: async (notice) => {
+          attempts.push(notice.requestId);
+          return deliverNotice();
+        },
+      },
+    });
+    return { collector, clock, attempts, afterRead, pending: () => pending.map(({ seq }) => seq) };
+  }
+  const switchNotice = (seq: number): OutboxItem => ({
+    ...item(seq),
+    coordinatorNotice: {
+      kind: "auto-switch",
+      event: { platform: "codex", from: "a", to: "b", reason: "limit", at: "" },
+    },
+  });
+  const statusNotice = (seq: number): OutboxItem => ({
+    ...item(seq),
+    coordinatorNotice: { kind: "repository", createSession: false },
+  });
+
+  test("a worker's mail and a status notice stay queued and are tried on every read, with few warnings", async () => {
+    const lines: string[] = [];
+    configureLogger({ sink: ({ line }) => void lines.push(line) });
+    const world = collecting([item(1), statusNotice(2)], async () => {
+      throw new AgentMailError("policy-denied", "refused");
+    });
+    try {
+      for (let read = 0; read < 100; read += 1) await world.collector.collect("bk_leaf" as never);
+      expect(world.pending()).toEqual([1, 2]);
+      expect(world.attempts).toHaveLength(200);
+      // 7 for each: the 1st, 2nd, 4th ... 64th failure.
+      expect(lines.filter((line) => line.includes("mail.delivery-deferred"))).toHaveLength(14);
+    } finally {
+      world.collector.dispose();
+      resetLogger();
+    }
+  });
+
+  test("a waiting switch notice is read again when it is due, without an event", async () => {
+    let fails = true;
+    const world = collecting([switchNotice(1)], async () => {
+      if (fails) throw new Error("temporary");
+      return "delivered";
+    });
+    world.afterRead.run = () => {
+      // The wait passes at once: the timer set after this read is due.
+      fails = false;
+      world.clock.now += 5_000;
+    };
+    try {
+      expect(await world.collector.collect("bk_leaf" as never)).toBe(false);
+      expect(world.pending()).toEqual([1]);
+      await until(() => world.pending().length === 0);
+      expect(world.attempts).toEqual(["r1", "r1"]);
+    } finally {
+      world.collector.dispose();
+    }
+  });
+
+  test("a waiting switch notice does not hold a delegation on its node", async () => {
+    const world = collecting([switchNotice(1)], async () => {
+      throw new AgentMailError("store-full", "no room");
+    });
+    const worker = { environmentId: "worker", tabId: "t" };
+    try {
+      for (let read = 0; read < 3; read += 1)
+        expect(await world.collector.collectFrom("bk_leaf" as never, worker)).toBe(true);
+      expect(world.attempts).toHaveLength(1);
+    } finally {
+      world.collector.dispose();
+    }
+  });
+});

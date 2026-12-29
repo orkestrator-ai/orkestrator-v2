@@ -143,6 +143,23 @@ describe("who the notice skips", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  test("a refusal that cannot change is not raised, whoever else must be retried", async () => {
+    let storeFull = true;
+    const send = mock(async (...args: unknown[]) => {
+      const message = args[1] as { toTabId: string };
+      if (message.toTabId === "main-tab") throw new AgentMailError("policy-denied", "refused");
+      if (storeFull) throw new AgentMailError("store-full", "no room");
+      return {};
+    });
+    const deliver = () =>
+      mailAutoSwitchNotice(storageWith(send), NOTICE, "leaf", { requireDelivery: true });
+    await expect(deliver()).rejects.toMatchObject({ code: "store-full" });
+    expect(send).toHaveBeenCalledTimes(2);
+    storeFull = false;
+    await deliver();
+    expect(send).toHaveBeenCalledTimes(4);
+  });
+
   test("a switch already placed in other words was delivered, so a retry resolves", async () => {
     const send = mock(async () => {
       throw new AgentMailError(

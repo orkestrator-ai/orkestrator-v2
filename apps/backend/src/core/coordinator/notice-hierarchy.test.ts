@@ -210,6 +210,7 @@ async function fleet(
   };
   const nodeCollector = new NodeMailCollector({
     retryDelayMs: 100_000,
+    now: () => now,
     selfId: async () => COMMAND,
     nodeName: async () => "Leaf one",
     link: () =>
@@ -515,6 +516,7 @@ describe("a machine-wide notice on a leaf", () => {
     placedEarlier.mockRestore();
     expect(f.store.state.outbox[COMMAND]?.items).toHaveLength(1);
 
+    f.advance(60_000);
     await f.collect();
     expect(f.store.state.outbox[COMMAND]?.items ?? []).toHaveLength(0);
     const received = await inbox(f.command, await f.command.main());

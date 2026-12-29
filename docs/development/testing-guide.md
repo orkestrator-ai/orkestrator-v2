@@ -146,7 +146,12 @@ only the tests its change needs ([the Test step](../architecture/test-step.md)).
 - **A fixture project written as text uses made-up packages and paths.** The
   tests that search this repository's sources read that text like code, so a
   real dependency or file name in it counts as one.
-- A change to the command contract adds `contract:check` and `contract:ci`.
+- A change to the command contract adds `contract:check` and `contract:ci`. A change
+  under `contract/domains/` also adds the tests that check a whole command group
+  from outside its folder, such as `apps/web/src/test/environments-results.test.ts`.
+  They import the group through its `index.ts`, which the scan does not look
+  behind. `tests/unit/change-test-rules.test.ts` fails when one is missing from
+  the rule.
 - The suites with an `onDemand.when` rule in
   `.orkestrator-test-scheduler.json` apply as they do for review. One that the
   ticket or a step lists by name runs whatever its rule says.

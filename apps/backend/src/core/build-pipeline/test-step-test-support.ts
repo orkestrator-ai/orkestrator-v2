@@ -1,14 +1,15 @@
 import type { BuildPipeline, PipelineSession } from "@orkestrator/protocol/build-pipeline";
 import type { SubmittedTestList } from "@orkestrator/protocol/change-tests";
-import type {
-  ReviewValidationResult,
-  ReviewValidationRun,
-  ReviewValidationTestReport,
+import {
+  REVIEW_VALIDATION_WORKER_LOST,
+  type ReviewValidationResult,
+  type ReviewValidationRun,
+  type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { StorageService } from "../storage/service.js";
-import type { ChangeTestScan } from "../test-selection/index.js";
+import { MAX_CAPACITY_WAIT_MS, type ChangeTestScan } from "../test-selection/index.js";
 import type { BuildPipelineService } from "./service.js";
 import {
   cleanReview,
@@ -64,6 +65,8 @@ type Outcome =
   | "no-tests"
   | "missing-tool"
   | "hangs"
+  /** The machine had no room for its command within the worker's limit. */
+  | "no-room"
   | "skips-itself";
 /** Outcomes whose command exits with a failure. */
 const FAILS: readonly Outcome[] = ["failed", "failed-on-target", "unclear", "missing-tool"];
@@ -91,8 +94,25 @@ export class FakeRepository {
   readonly ran: Array<{ command: string; head: string }> = [];
   /** Commands the validation worker skips, with the reason it records. */
   workerSkips = new Map<string, string>();
-  /** How many more runs end with the runner itself failing, before any result. */
+  /** How long a command without room waited in one run. */
+  waitedMs = MAX_CAPACITY_WAIT_MS;
+  /** The worker of the current run is gone, as after a restart of the machine. */
+  workerLost = false;
+  /** It went down right after the start was claimed, before the app heard of it. */
+  startLost = false;
+  /** How many starts after that one are lost the same way. */
+  startsLost = 0;
+  /**
+   * What a lost worker's cancelled run says of its commands. One that is alive
+   * after all marks what it kept waiting; one that is gone leaves them as they were.
+   */
+  lostResults: Partial<ReviewValidationResult> = {};
+  /** How many more cancels of a lost run settle nothing: they fail, or leave it running. */
+  unsettledCancels: Array<"throws" | "stays-running"> = [];
+  /** How many more runs end with the runner itself dying while its commands run. */
   runnerCrashes = 0;
+  /** Every run ends before one of its commands could start, and says this of each. */
+  neverStarts: { limitation: string; error?: string } | undefined;
   /** What a look at the pull request finds; the harness's open one when unset. */
   pullRequest:
     | {
@@ -159,6 +179,16 @@ export class FakeRepository {
       if (reason) return { ...result, status: "skipped", exitCode: null, limitation: reason };
       const files = this.outcome(result.command);
       const own = this.outcomes.get(result.command) ?? "passed";
+      if (!stopped && (own === "no-room" || files.some((entry) => entry.outcome === "no-room"))) {
+        return {
+          ...result,
+          status: "incomplete",
+          exitCode: null,
+          queuedMs: this.waitedMs,
+          capacityWaitMs: this.waitedMs,
+          limitation: "Host capacity wait expired; command did not run",
+        };
+      }
       const hangs = own === "hangs" || files.some((entry) => entry.outcome === "hangs");
       const all = [own, ...files.map((entry) => entry.outcome)];
       const failed = all.some((outcome) => FAILS.includes(outcome));
@@ -168,6 +198,7 @@ export class FakeRepository {
         status: stopped ? "skipped" : hangs ? "incomplete" : failed ? "failed" : "passed",
         exitCode: stopped || hangs ? null : missingTool ? 127 : failed ? 1 : 0,
         ...(own === "no-tests" ? { testsRun: 0 } : {}),
+        startedAt: run.startedAt,
         durationMs: 1_200,
         stdoutPath: `out/${result.id}.txt`,
         limitation: stopped
@@ -250,6 +281,7 @@ export class FakeRepository {
         return { ...testGeneratedReviewPackage(args), headRef: this.head };
       case "start_review_validation": {
         const run = args.run as ReviewValidationRun;
+        if (this.startLost) throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}. It is gone.`);
         for (const planned of run.plan.commands) {
           this.ran.push({ command: planned.command, head: run.plan.headRef });
         }
@@ -258,15 +290,56 @@ export class FakeRepository {
       }
       case "status_review_validation": {
         const run = args.run as ReviewValidationRun;
+        if (this.workerLost) throw new Error(`${REVIEW_VALIDATION_WORKER_LOST}. It is gone.`);
         if (this.runnerCrashes > 0) {
           this.runnerCrashes -= 1;
-          this.currentRun = { ...run, status: "failed", error: "The test runner was killed" };
+          this.currentRun = {
+            ...run,
+            status: "failed",
+            error: "The test runner was killed",
+            results: run.results.map((result) => ({
+              ...result,
+              status: "running",
+              startedAt: run.startedAt,
+            })),
+          };
+          return this.currentRun;
+        }
+        if (this.neverStarts) {
+          const { limitation, error } = this.neverStarts;
+          this.currentRun = {
+            ...run,
+            status: error ? "failed" : "completed",
+            ...(error ? { error } : {}),
+            completedAt: new Date().toISOString(),
+            results: run.results.map((result) => ({
+              ...result,
+              status: "incomplete",
+              exitCode: null,
+              limitation,
+            })),
+          };
           return this.currentRun;
         }
         this.currentRun = this.holdRuns ? run : this.finish(run);
         return this.currentRun;
       }
       case "cancel_review_validation": {
+        if (this.workerLost || this.startLost) {
+          const unsettled = this.unsettledCancels.shift();
+          if (unsettled === "throws") throw new Error("Validation cancellation has not settled");
+          if (unsettled) return args.run;
+          this.workerLost = false;
+          this.startLost = this.startsLost > 0;
+          this.startsLost = Math.max(0, this.startsLost - 1);
+          const run = args.run as ReviewValidationRun;
+          this.currentRun = {
+            ...run,
+            status: "cancelled",
+            results: run.results.map((result) => ({ ...result, ...this.lostResults })),
+          };
+          return this.currentRun;
+        }
         this.currentRun = this.finish(args.run as ReviewValidationRun, true);
         return this.currentRun;
       }

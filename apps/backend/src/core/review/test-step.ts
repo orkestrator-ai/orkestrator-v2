@@ -40,7 +40,12 @@ import {
 } from "../commands/review.js";
 import type { EnvironmentMutationFence } from "../environments/index.js";
 import type { StorageService } from "../storage/index.js";
-import { nameItems, recordTestGaps, requeueForRetry } from "../test-selection/index.js";
+import {
+  clearCapacityStop,
+  nameItems,
+  recordTestGaps,
+  requeueForRetry,
+} from "../test-selection/index.js";
 import {
   advanceChangeTests,
   forgetChangeTestRun,
@@ -158,6 +163,7 @@ export function beginTestStep(workflow: MultiReviewWorkflow): void {
   const state = (testing.tests ??= newChangeTestState());
   state.attempts = 0;
   state.status = "listed";
+  clearCapacityStop(state);
   testing.active = true;
   testing.startedAt = new Date().toISOString();
   withoutVerdict(testing);
@@ -315,7 +321,9 @@ export class MultiReviewTestStep {
       return;
     }
     const advanced = await advanceChangeTests(this.subject(workflow), this.io(workflow));
-    if (advanced.kind === "waiting") return;
+    // Without room for its tests the change is not tested: the step stays the
+    // current one, so no pull request opens, and queues them again by itself.
+    if (advanced.kind === "waiting" || advanced.kind === "no-capacity") return;
     noteMissingList(workflow.testing!);
     if (advanced.kind === "settled") {
       await this.finish(workflow);
@@ -360,6 +368,7 @@ export class MultiReviewTestStep {
       await advanceChangeTests(this.subject(workflow), this.io(workflow));
     }
     delete workflow.validationStopRequested;
+    clearCapacityStop(tests);
     await this.block(workflow, "The tests were stopped before all of them had a result.");
   }
 

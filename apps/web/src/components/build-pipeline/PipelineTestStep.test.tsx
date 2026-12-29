@@ -1,9 +1,12 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ChangeTestItem } from "@orkestrator/protocol/change-tests";
+import type { ChangeTestItem, ChangeTestStopCause } from "@orkestrator/protocol/change-tests";
+import { testResults } from "@orkestrator/protocol/test-results";
 import type { ReviewValidationTestSummary } from "@orkestrator/protocol/review-workflow";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
+import { clockText } from "@/components/review/queue-wait-text";
 import { PipelineTestStep } from "./PipelineTestStep";
+import { testNodeDetail } from "./test-results-view";
 import { build, changeTests, session, testedRun, testsLastBuild } from "./pipeline-test-fixture";
 import {
   cleanupBuildChatScope,
@@ -53,6 +56,65 @@ describe("PipelineTestStep", () => {
       "Browser tests cannot be traced",
     );
   });
+
+  test("says that a step without room did not complete, why, and when it tries again", () => {
+    const state = pendingTests();
+    state.items[0]!.capacityWaitMs = 12 * 60 * 60_000;
+    const retryAt = "2026-12-26T10:10:00.000Z";
+    state.capacityStop = {
+      reason: "The machine had no room for 3 tests within 12 hours, so the change is not tested.",
+      at: "2026-12-26T10:00:00.000Z",
+      retryAt,
+    };
+    const view = render(<PipelineTestStep state={state} runs={[]} />);
+    const notice = screen.getByRole("status", { name: "Tests not completed" });
+    expect(notice.textContent).toContain("the change is not tested");
+    expect(notice.textContent).toContain(
+      `Next try: ${clockText(Date.parse(retryAt), Date.parse(retryAt))}. No pull request is made ready`,
+    );
+    const waiting = screen
+      .getAllByRole("listitem")
+      .filter((row) => row.textContent!.startsWith("waits for room"));
+    expect(waiting).toHaveLength(1);
+    // Nothing of it is left once the step goes on.
+    delete state.capacityStop;
+    view.rerender(<PipelineTestStep state={{ ...state }} runs={[]} />);
+    expect(screen.queryByRole("status", { name: "Tests not completed" }) === null).toBe(true);
+  });
+
+  const stoppedBy = (cause?: ChangeTestStopCause) => {
+    const state = pendingTests();
+    const at = "2026-12-26T10:00:00.000Z";
+    state.capacityStop = { reason: "It did not run.", at, retryAt: at, ...(cause && { cause }) };
+    return state;
+  };
+
+  test.each([
+    [undefined, "Not completed: no room"],
+    ["no-room", "Not completed: no room"],
+    ["runner-lost", "Not completed: runner lost"],
+    ["queue-broken", "Not completed: test queue stuck"],
+    ["not-started", "Not completed: could not start"],
+  ] as const)("the node's line names what stopped the step: %s", (cause, line) => {
+    const state = stoppedBy(cause);
+    expect(testNodeDetail(state, testResults(state, []))).toBe(line);
+  });
+
+  test.each([
+    ["runner-lost", "could not start"],
+    ["queue-broken", "could not start"],
+    ["no-room", "waits for room"],
+  ] as const)(
+    "a test that never started says so instead of waiting for room: %s",
+    (cause, word) => {
+      const state = stoppedBy(cause);
+      state.items[0]!.capacityWaitMs = 60_000;
+      state.items[0]!.unstarted = { runs: 5, reason: "It did not start.", cause };
+      render(<PipelineTestStep state={state} runs={[]} />);
+      const rows = screen.getAllByRole("listitem").map((row) => row.textContent!);
+      expect(rows.filter((row) => row.startsWith(word))).toHaveLength(1);
+    },
+  );
 
   test("puts failed and unfinished tests first and separates already broken ones", () => {
     const state = changeTests();

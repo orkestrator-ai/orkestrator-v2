@@ -301,6 +301,18 @@ export interface ChangeTestItem {
   /** It already ran a second time because of a machine problem. */
   machineRetried?: true;
   /**
+   * How long it has waited for room on the machine without starting, over all
+   * runs since it last had a result. Waiting is no result: it stays `pending`.
+   */
+  capacityWaitMs?: number;
+  /**
+   * Runs in a row that ended before it could start, how the last one ended, and
+   * what kept it from starting.
+   */
+  unstarted?: { runs: number; reason: string; cause?: ChangeTestStopCause };
+  /** Runs that ended at this time limit at one commit, unchanged. */
+  timedOut?: { headRef: string; limitMs: number; runs: number };
+  /**
    * The change caused a failure of it, and it has not passed since, nor failed
    * for a reason that is not the change's. It cannot become a gap by not
    * running any more, or by failing in a way the evidence cannot place.
@@ -340,6 +352,62 @@ export interface ChangeTestRun {
   items: number;
   /** Why this run was needed after an earlier one. */
   reason?: string;
+  /**
+   * Its worker stopped reporting and it is not certain yet that nothing of it
+   * still runs. How often that was asked, and when it is asked again.
+   */
+  lost?: { tries: number; retryAt: string };
+}
+
+/**
+ * Why a Test step ended although listed tests had not run: the machine had no
+ * room, their runner was lost each time, the machine's test queue did not
+ * answer, or something else kept them from starting.
+ */
+export const CHANGE_TEST_STOP_CAUSES = [
+  "no-room",
+  "runner-lost",
+  "queue-broken",
+  "not-started",
+] as const;
+export type ChangeTestStopCause = (typeof CHANGE_TEST_STOP_CAUSES)[number];
+
+/** A stop's cause for every surface that has no space for its reason. */
+export interface ChangeTestStopWords {
+  /** After "Not completed: ". */
+  short: string;
+  /** What the step does now. */
+  step: string;
+  /** After "The tests have not run: ". */
+  because: string;
+}
+
+const STOP_WORDS: Record<ChangeTestStopCause, ChangeTestStopWords> = {
+  "no-room": {
+    short: "no room",
+    step: "Waiting for room",
+    because: "the machine had no room for them",
+  },
+  "runner-lost": {
+    short: "runner lost",
+    step: "Waiting for a new runner",
+    because: "their runner was lost each time before they could start",
+  },
+  "queue-broken": {
+    short: "test queue stuck",
+    step: "Waiting for the test queue",
+    because: "the machine's test queue did not answer",
+  },
+  "not-started": {
+    short: "could not start",
+    step: "Waiting to start again",
+    because: "they could not start",
+  },
+};
+
+/** A stop recorded without a cause is one for lack of room, the only one there was. */
+export function changeTestStopWords(stop: { cause?: ChangeTestStopCause }): ChangeTestStopWords {
+  return STOP_WORDS[stop.cause ?? "no-room"];
 }
 
 export interface ChangeTestState {
@@ -373,6 +441,15 @@ export interface ChangeTestState {
   listAsked?: true;
   /** What the list itself still lacks after that: a gap no entry stands for. */
   listGap?: string;
+  /**
+   * The machine had no room for a listed test within the overall limit, or the
+   * test could not start in several runs in a row (`cause`), so the step ended
+   * without testing the change. It starts again by itself at `retryAt`. Until
+   * those tests ran, the change does not count as tested.
+   */
+  capacityStop?: { reason: string; at: string; retryAt: string; cause?: ChangeTestStopCause };
+  /** The next run waits until then, because the last ones ended before a test could start. */
+  startAfter?: string;
   /** Fix rounds asked for gaps alone, which do not count towards the round limit. */
   gapRounds?: number;
   /** The build rounds those were, so a rewind drops the ones it takes back. */
@@ -404,6 +481,9 @@ export function newChangeTestState(rules?: ChangeTestRules): ChangeTestState {
     attempts: 0,
   };
 }
+
+const isStopCause = (value: unknown): boolean =>
+  (CHANGE_TEST_STOP_CAUSES as readonly unknown[]).includes(value);
 
 function isChangeTestItem(value: unknown): value is ChangeTestItem {
   const limits = CHANGE_TEST_LIMITS;
@@ -437,6 +517,19 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     optional(value.ticket, (entry) => entry === true) &&
     optional(value.machineProblem, (entry) => filled(entry, limits.note)) &&
     optional(value.machineRetried, (entry) => entry === true) &&
+    optional(value.capacityWaitMs, uint) &&
+    optional(
+      value.unstarted,
+      (entry) =>
+        record(entry) &&
+        uint(entry.runs) &&
+        filled(entry.reason, limits.note) &&
+        optional(entry.cause, isStopCause),
+    ) &&
+    optional(
+      value.timedOut,
+      (entry) => record(entry) && sha(entry.headRef) && uint(entry.limitMs) && uint(entry.runs),
+    ) &&
     optional(value.caused, (entry) => entry === true) &&
     optional(value.fixAsked, (entry) => entry === true) &&
     optional(value.waived, (entry) => entry === true) &&
@@ -483,7 +576,8 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         date(run.startedAt) &&
         optional(run.completedAt, date) &&
         uint(run.items) &&
-        optional(run.reason, (entry) => text(entry, limits.note)),
+        optional(run.reason, (entry) => text(entry, limits.note)) &&
+        optional(run.lost, (entry) => record(entry) && uint(entry.tries) && date(entry.retryAt)),
     ) &&
     uint(value.attempts) &&
     optional(value.submission, isSubmittedTestList) &&
@@ -510,6 +604,16 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
     optional(value.noTestsReason, (entry) => filled(entry, limits.note)) &&
     optional(value.listAsked, (entry) => entry === true) &&
     optional(value.listGap, (entry) => filled(entry, limits.note)) &&
+    optional(
+      value.capacityStop,
+      (entry) =>
+        record(entry) &&
+        filled(entry.reason, limits.note) &&
+        date(entry.at) &&
+        date(entry.retryAt) &&
+        optional(entry.cause, isStopCause),
+    ) &&
+    optional(value.startAfter, date) &&
     optional(value.gapRounds, uint) &&
     optional(
       value.gapIterations,

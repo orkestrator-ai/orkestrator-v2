@@ -365,6 +365,7 @@ async function controlReviewValidationOnce(
     resultId,
     targetRef,
     longCheck: longCheck || undefined,
+    ...(action === "start" ? { label: environment.name } : {}),
   });
   // A start launches the worker, which hands its environment to every planned
   // command: the worktree's own Compose project and port block, as its

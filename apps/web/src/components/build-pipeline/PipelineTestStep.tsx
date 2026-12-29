@@ -20,6 +20,7 @@ import {
   type RecordedTestRun,
   type TestCommandResult,
 } from "@orkestrator/protocol/test-results";
+import { clockText } from "@/components/review/queue-wait-text";
 import { formatTestDuration } from "@/components/review/validation-test-tree";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -52,6 +53,12 @@ function entryStatus(item: ChangeTestItem, result: TestCommandResult | undefined
       }
       return { text: "not finished", tone: "text-failure", order: 1 };
     case "pending":
+      if (item.unstarted && (item.unstarted.cause ?? "not-started") !== "no-room") {
+        return { text: "could not start", tone: "text-amber-300", order: 1 };
+      }
+      if (item.capacityWaitMs) {
+        return { text: "waits for room", tone: "text-amber-300", order: 1 };
+      }
       return { text: "not run yet", tone: "text-muted-foreground", order: 3 };
     case "skipped":
       return isSkippedTestFile(item)
@@ -144,6 +151,24 @@ function TestEntry({
   );
 }
 
+/** The step ended without testing the change: no room on the machine, or its tests could not start. */
+function NotCompleted({ stop }: { stop: NonNullable<ChangeTestState["capacityStop"]> }) {
+  return (
+    <section
+      role="status"
+      aria-label="Tests not completed"
+      className="rounded-md border border-amber-300/40 p-2"
+    >
+      <h4 className="text-xs font-semibold text-amber-300">Not completed</h4>
+      <p className="mt-1 break-words">{stop.reason}</p>
+      <p className="mt-1 text-muted-foreground">
+        Next try: {clockText(Date.parse(stop.retryAt), Date.parse(stop.at))}. No pull request is
+        made ready or merged before these tests ran.
+      </p>
+    </section>
+  );
+}
+
 function Notes({ title, entries }: { title: string; entries: readonly string[] }) {
   if (entries.length === 0) return null;
   return (
@@ -214,6 +239,7 @@ export function PipelineTestStep({
       ) : (
         <h3 className="text-sm font-semibold">{NO_TEST_RESULT_YET}</h3>
       )}
+      {state.capacityStop ? <NotCompleted stop={state.capacityStop} /> : null}
       {state.listProblem ? <p className="break-words text-failure">{state.listProblem}</p> : null}
       {gaps.length > 0 || state.listGap ? (
         <section aria-label={TESTS_NEED_A_LOOK}>

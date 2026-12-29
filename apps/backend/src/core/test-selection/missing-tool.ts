@@ -12,6 +12,12 @@ export const MISSING_TOOL_LIMITATION =
 export const NO_TESTS_LIMITATION = "Its output says that no tests ran";
 
 /**
+ * How the worker starts to say that a command that queues its own groups failed
+ * in one of them while others never ran.
+ */
+export const MISSED_GROUPS_LIMITATION = "One or more groups did not run";
+
+/**
  * The limitation for a command that ended because a program is not installed,
  * or null. `output` is the end of what it printed. A missing file of the
  * repository itself (`./scripts/test.sh`) is not a missing tool.

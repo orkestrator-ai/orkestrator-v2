@@ -62,6 +62,42 @@ describe("a Multi Review", () => {
     expect(evidence({ phase: "failed" })).toMatchObject({ status: "failed" });
   });
 
+  test("says that the machine had no room for the tests, and does not count", () => {
+    const at = "2026-12-26T10:00:00.000Z";
+    const capacityStop = { reason: "No room.", at, retryAt: at };
+    const waiting = { ...tests, status: "listed" as const, capacityStop };
+    const reason = expect.stringContaining("the machine had no room for them");
+    expect(
+      evidence({ phase: "preparing", testing: { ...testing, active: true, tests: waiting } }),
+    ).toMatchObject({ status: "running", reason });
+    expect(
+      buildPipelineEvidence(
+        buildPipelineRecord({ phase: "preparing-package", changeTests: waiting }),
+      ),
+    ).toMatchObject({ status: "running", reason });
+  });
+
+  test.each([
+    ["runner-lost", "their runner was lost each time before they could start. They are queued"],
+    ["queue-broken", "the machine's test queue did not answer. They are queued again"],
+    ["not-started", "they could not start. They are queued again"],
+  ] as const)("names another cause than a full machine: %s", (cause, because) => {
+    const at = "2026-12-26T10:00:00.000Z";
+    const capacityStop = { reason: "It did not run.", at, retryAt: at, cause };
+    const waiting = { ...tests, status: "listed" as const, capacityStop };
+    const reasons = [
+      evidence({ phase: "preparing", testing: { ...testing, active: true, tests: waiting } }),
+      buildPipelineEvidence(
+        buildPipelineRecord({ phase: "preparing-package", changeTests: waiting }),
+      ),
+    ].map((found) => found?.reason);
+    expect(reasons).toHaveLength(2);
+    for (const reason of reasons) {
+      expect(reason).toContain(`have not run: ${because}`);
+      expect(reason).not.toContain("no room");
+    }
+  });
+
   test("blocked only by entries without a result counts, and they are gaps", () => {
     const withItem = (status: "unfinished" | "pending", change = {}) => ({
       ...testing,

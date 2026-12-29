@@ -3148,29 +3148,40 @@ eval "$opencode_setup"
       const helper = join(repoRoot, "docker/runtime-env.sh");
       const home = join(dir, "home");
       const bunBin = join(home, ".bun", "bin");
-      const bunPath = join(bunBin, "bun");
+      const bashEnv = join(dir, "bash-env.sh");
+      // A name no host has: a login shell puts the system directories first, so
+      // a host with its own /usr/local/bin/bun would answer for "bun".
+      const toolName = "orkestrator-captured-path-tool";
+      const toolPath = join(bunBin, toolName);
       mkdirSync(bunBin, { recursive: true });
-      writeFileSync(bunPath, "#!/bin/sh\nprintf bun\n");
-      chmodSync(bunPath, 0o755);
+      writeFileSync(toolPath, "#!/bin/sh\nprintf tool\n");
+      chmodSync(toolPath, 0o755);
+      // The generated file sources the helper from the image's /usr/local/bin,
+      // which a host has not got. Without it nothing is restored after an
+      // /etc/profile that resets PATH, as Debian's does.
+      writeFileSync(
+        bashEnv,
+        `. ${shellQuote(helper)} 2>/dev/null || true\norkestrator_source_runtime_env 2>/dev/null || true\n`,
+      );
 
       const result = runShell(
         `
           . ${shellQuote(helper)}
           export PATH="/usr/bin:/bin"
           orkestrator_source_runtime_env
-          bash -lc 'command -v bun'
+          bash -lc 'command -v ${toolName}'
         `,
         {
           HOME: home,
           PATH: "/usr/bin:/bin",
           ORKESTRATOR_RUNTIME_ENV_FILE: join(dir, "runtime-env.sh"),
-          ORKESTRATOR_BASH_ENV_FILE: join(dir, "bash-env.sh"),
+          ORKESTRATOR_BASH_ENV_FILE: bashEnv,
         },
       );
 
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toBe("");
-      expect(result.stdout.trim()).toBe(bunPath);
+      expect(result.stdout.trim()).toBe(toolPath);
     });
   });
 

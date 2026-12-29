@@ -67,7 +67,7 @@ async function detach(point: string): Promise<void> {
 async function cleanUp(): Promise<void> {
   closeEnvironmentCleanupStorage();
   // A volume that stays mounted fails here, before the folder it is in is removed.
-  for (const point of [...mounted]) await detach(point);
+  for (const point of mounted) await detach(point);
   for (const directory of directories.splice(0))
     await fs.rm(directory, { recursive: true, force: true });
 }

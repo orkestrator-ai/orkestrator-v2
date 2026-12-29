@@ -46,9 +46,10 @@
  *
  * Every case then opens the tab and reads what it shows below the case's
  * prompt: a failed or lost turn its error, and a lost one its reason ("Turn
- * failed", never "stopped by user"); a stopped turn that it was stopped, and
- * no error (`wrongTabOutcome`). A container's `restart` loses no turn, so its
- * tab is read as a refused one (`tabCase`).
+ * failed", never "stopped by user"); a stopped turn that it was stopped, said
+ * once, and no error (`wrongTabOutcome`), and still so after `restart`. A
+ * container's `restart` loses no turn, so its tab is read as a refused one
+ * (`tabCase`).
  *
  * Only processes under this profile's backend are signalled, after their
  * command line is checked. Each platform writes
@@ -138,6 +139,8 @@ type CaseRecord = {
   toast?: boolean;
   /** What the opened tab shows below the case's prompt. */
   tab?: TabRow[];
+  /** Restart: what it still shows for the turn the `stop` case stopped. */
+  stoppedTab?: TabRow[];
   bridge?: string;
   /** The environment's activity states sampled for 6 s while the model held the turn. */
   activityWhileHeld?: string[];
@@ -152,6 +155,8 @@ type CaseRecord = {
 };
 
 test.use({ trace: "off", screenshot: "off" });
+
+const casePrompt = (kind: BellCase) => `Reply with only OK (${kind}).`;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -670,7 +675,7 @@ test.describe("failed native turns ring the right bell", () => {
             const control = model!;
             await control.hold(hold);
             const before = await control.stats();
-            const prompt = `Reply with only OK (${kind}).`;
+            const prompt = casePrompt(kind);
             const dispatch = await invoke<{ outcome: string; error?: string }>(
               "dispatch_native_agent_intent",
               {
@@ -809,6 +814,23 @@ test.describe("failed native turns ring the right bell", () => {
                 { timeout: 30_000, intervals: [500] },
               )
               .toBeUndefined();
+            const afterStop = CASES[CASES.indexOf("stop") + 1];
+            if (kind === "restart" && CASES.includes("stop") && afterStop) {
+              // The new process shows the turn stopped before it as it was: once.
+              await expect
+                .poll(
+                  async () => {
+                    record.stoppedTab = rowsAfterPrompt(
+                      await tabRows(page),
+                      casePrompt("stop"),
+                      casePrompt(afterStop),
+                    );
+                    return wrongTabOutcome("stop", record.stoppedTab, platform);
+                  },
+                  { timeout: 30_000, intervals: [500] },
+                )
+                .toBeUndefined();
+            }
             await page.screenshot({ path: shot.replace(/\.png$/, "-tab.png") });
             record.ms = Date.now() - startedAt;
             record.result = "passed";

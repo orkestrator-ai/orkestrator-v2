@@ -9,8 +9,14 @@
 // the session with the mark still there reports the turn failed, with
 // `interruption: "restart"` beside the error, which is what the backend
 // continues a turn on (`ReviewFanoutRunner`, the Multi Review step runner).
+//
+// A turn that failed is kept the same way (`turnFailure`): a container's
+// bridge outlives a backend restart, reports the failure, and is then replaced
+// once the restarted backend opens the tab, which would otherwise show the
+// refused turn as an ordinary reply.
 
 import type { SessionState } from "../types/index.js";
+import { eventEmitter } from "./event-emitter.js";
 import { debugLog } from "./logger.js";
 import {
   BRIDGE_INSTANCE_ID,
@@ -18,7 +24,12 @@ import {
   recordedOwnerState,
 } from "./process-identity.js";
 import { sdkSessionIdFromBridgeId } from "./session-manager-core.js";
-import { type SessionPreferences, updateSessionPreferences } from "./session-preferences.js";
+import {
+  type ClaudeTurnFailureRecord,
+  MAX_STORED_TURN_ERROR_CHARS,
+  type SessionPreferences,
+  updateSessionPreferences,
+} from "./session-preferences.js";
 
 export const CLAUDE_RESTARTED_MID_TURN_MESSAGE =
   "Claude restarted before this turn finished, so its work stopped partway. Send a message to continue.";
@@ -67,7 +78,22 @@ function turnInFlight(session: SessionState): boolean {
 }
 
 /**
- * Bring the durable mark in line with the session. Called at the edges where
+ * The failure a later process should restore. A turn a restart cut short is
+ * the mark's to report, not this one's.
+ */
+function turnFailure(session: SessionState): ClaudeTurnFailureRecord | undefined {
+  if (session.status !== "error" || session.interruption || !session.error) return undefined;
+  return {
+    error: session.error.slice(0, MAX_STORED_TURN_ERROR_CHARS),
+    ...(session.failedTurn ? { failedTurn: session.failedTurn } : {}),
+    ...(session.errorCode ? { errorCode: session.errorCode } : {}),
+    ...(session.failureReason ? { failureReason: session.failureReason } : {}),
+  };
+}
+
+/**
+ * Bring the durable mark, and the failure of a turn that ended on one, in line
+ * with the session. Called at the edges where
  * a turn starts or settles; between edges it costs nothing, and one write per
  * edge. Best effort: a mark that was never written leaves a restart reported
  * as before (idle), and one that was never cleared costs one continuation a
@@ -89,39 +115,53 @@ export function syncTurnInFlightMark(
   writeTurnInFlightMark(
     session,
     options.stopped !== true && turnInFlight(session),
+    turnFailure(session),
     options.started,
   );
 }
 
 /**
- * Clear the mark of a session a tab close is releasing. Closing stops the
- * turn on purpose, so a later process must not report it cut short. Runs
+ * Clear the mark and the failure of a session a tab close is releasing. Closing
+ * stops the turn on purpose, so a later process must not report it cut short,
+ * and a conversation resumed later starts without the closed tab's error. Runs
  * while the close holds `deleting`, which {@link syncTurnInFlightMark}
  * refuses; a durable delete removes the whole file instead.
  */
 export function clearTurnInFlightMarkForClose(session: SessionState): void {
-  writeTurnInFlightMark(session, false);
+  writeTurnInFlightMark(session, false, undefined);
 }
 
-function writeTurnInFlightMark(session: SessionState, wanted: boolean, claim = false): void {
+function writeTurnInFlightMark(
+  session: SessionState,
+  wanted: boolean,
+  failure: ClaudeTurnFailureRecord | undefined,
+  claim = false,
+): void {
   // A new turn rewrites a mark it already owns only to name its own request.
   const renamed =
     claim &&
     session.turnInFlightMarkOwned === true &&
     session.turnInFlightMarkRequestId !== session.turnInFlightRequestId;
-  if (
-    wanted === (session.turnInFlightMarked === true) &&
-    !(wanted && claim && (!session.turnInFlightMarkOwned || renamed))
-  )
-    return;
+  const markChanged =
+    wanted !== (session.turnInFlightMarked === true) ||
+    (wanted && claim && (!session.turnInFlightMarkOwned || renamed));
+  const serializedFailure = failure && JSON.stringify(failure);
+  const failureChanged = serializedFailure !== session.storedTurnFailure;
+  if (!markChanged && !failureChanged) return;
   const sdkSessionId = session.sdkSessionId ?? sdkSessionIdFromBridgeId(session.id);
   if (!sdkSessionId) return;
-  session.turnInFlightMarked = wanted;
-  session.turnInFlightMarkOwned = wanted;
-  const requestId = wanted ? session.turnInFlightRequestId : undefined;
-  session.turnInFlightMarkRequestId = requestId;
-  const update: SessionPreferences = {
-    turnInFlight: wanted
+  // One write for both, so no process dying in between leaves neither.
+  const update: SessionPreferences = {};
+  if (failureChanged) {
+    session.storedTurnFailure = serializedFailure;
+    update.turnFailure = failure;
+  }
+  if (markChanged) {
+    session.turnInFlightMarked = wanted;
+    session.turnInFlightMarkOwned = wanted;
+    const requestId = wanted ? session.turnInFlightRequestId : undefined;
+    session.turnInFlightMarkRequestId = requestId;
+    update.turnInFlight = wanted
       ? {
           bridgeInstanceId: BRIDGE_INSTANCE_ID,
           pid: process.pid,
@@ -129,8 +169,8 @@ function writeTurnInFlightMark(session: SessionState, wanted: boolean, claim = f
           ...(requestId ? { requestId } : {}),
           ...currentIdentityFields(),
         }
-      : undefined,
-  };
+      : undefined;
+  }
   void updateSessionPreferences(sdkSessionId, update).catch((error: unknown) => {
     debugLog(
       "[session-manager] Failed to record the turn-in-flight mark:",
@@ -140,7 +180,9 @@ function writeTurnInFlightMark(session: SessionState, wanted: boolean, claim = f
 }
 
 /**
- * The state a session restored from disk starts with, given its stored mark.
+ * The state a session restored from disk starts with, given its stored mark
+ * and failure. A stored failure reads exactly as it did in the process that
+ * saw it, until the next turn.
  *
  * Reported as interrupted only when the process that wrote the mark is gone.
  * Several environments' bridges can share one Claude home, so a mark from a
@@ -157,13 +199,22 @@ export function restoredTurnInterruption(
   SessionState,
   | "status"
   | "error"
+  | "errorCode"
+  | "failedTurn"
+  | "failureReason"
+  | "storedTurnFailure"
   | "interruption"
   | "interruptedRequestId"
   | "turnInFlightMarked"
   | "turnInFlightMarkOwned"
 > {
   const mark = preferences?.turnInFlight;
-  if (!mark) return { status: "idle" };
+  if (!mark) {
+    const failure = preferences?.turnFailure;
+    return failure
+      ? { status: "error", ...failure, storedTurnFailure: JSON.stringify(failure) }
+      : { status: "idle" };
+  }
   if (mark.bridgeInstanceId === BRIDGE_INSTANCE_ID) {
     // Restored by the process that wrote it, after the session left memory.
     // Nothing was cut short; the next settle clears it.
@@ -189,6 +240,27 @@ export function restoredTurnInterruption(
     // continuation still reports the turn as cut short.
     turnInFlightMarked: true,
   };
+}
+
+/**
+ * Drop a restored failure the conversation has moved past. Another process (a
+ * Claude terminal resuming the session) can have run turns since, and none of
+ * them clears what this bridge stored. Run once the transcript is loaded.
+ */
+export function dropSupersededTurnFailure(session: SessionState): void {
+  const failedAt = Date.parse(session.failedTurn?.occurredAt ?? "");
+  if (session.status !== "error" || session.interruption || !Number.isFinite(failedAt)) return;
+  const continued = session.messages.some(
+    (message) => message.role === "user" && Date.parse(message.createdAt) > failedAt,
+  );
+  if (!continued) return;
+  session.status = "idle";
+  session.error = undefined;
+  session.errorCode = undefined;
+  session.failedTurn = undefined;
+  session.failureReason = undefined;
+  eventEmitter.announceState(session.id);
+  syncTurnInFlightMark(session);
 }
 
 /** Test-only: the id this process writes into its marks. */

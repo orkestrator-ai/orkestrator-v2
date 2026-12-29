@@ -37,7 +37,10 @@ import {
   type SessionPreferences,
 } from "./session-preferences.js";
 import { debugLog, isDebugLoggingEnabled } from "./logger.js";
-import { restoredTurnInterruption } from "./session-manager-turn-interruption.js";
+import {
+  dropSupersededTurnFailure,
+  restoredTurnInterruption,
+} from "./session-manager-turn-interruption.js";
 import { constants, type Stats } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -176,7 +179,7 @@ export async function reconcilePersistedSessions(): Promise<void> {
       id,
       title: info.customTitle || info.summary || `Session ${info.sessionId.slice(-6)}`,
       messages: [],
-      // Failed, not idle, when a restart cut this session's last turn short.
+      // Failed, not idle, when its last turn failed or a restart cut it short.
       ...restoredTurnInterruption(storedPreferences),
       createdAt: new Date(info.createdAt ?? info.lastModified),
       lastActivity: new Date(info.lastModified),
@@ -242,7 +245,7 @@ export async function materializePersistedSessionState(
     id: sessionId,
     title: info.customTitle || info.summary || `Session ${sdkId.slice(-6)}`,
     messages: [],
-    // Failed, not idle, when a restart cut this session's last turn short.
+    // Failed, not idle, when its last turn failed or a restart cut it short.
     ...restoredTurnInterruption(preferences),
     createdAt: new Date(info.createdAt ?? info.lastModified),
     lastActivity: new Date(info.lastModified),
@@ -444,6 +447,7 @@ export async function hydratePersistedSessionMessages(
     // the ownership check above, so a stale read cannot move a newer epoch.
     resetTranscriptEpoch(session);
     noteHydratedTranscriptStart(session, hydrated?.firstRecord);
+    dropSupersededTurnFailure(session);
     touchSession(session);
   }
   return session.messages;

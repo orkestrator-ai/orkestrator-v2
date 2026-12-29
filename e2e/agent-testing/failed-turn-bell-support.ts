@@ -179,10 +179,22 @@ export const TOAST_TITLES = {
 /** One transcript item of the open tab: its failure card's reason, if it is one, and its text. */
 export type TabRow = { failure: string | null; text: string };
 
-/** The rows below the newest one showing `prompt`, or undefined while the tab does not show it. */
-export function rowsAfterPrompt(rows: readonly TabRow[], prompt: string): TabRow[] | undefined {
+/**
+ * The rows below the newest one showing `prompt`, or undefined while the tab does
+ * not show it. `nextPrompt` ends them where a later case's turn begins.
+ */
+export function rowsAfterPrompt(
+  rows: readonly TabRow[],
+  prompt: string,
+  nextPrompt?: string,
+): TabRow[] | undefined {
   const start = rows.findLastIndex((row) => row.failure === null && row.text.includes(prompt));
-  return start < 0 ? undefined : rows.slice(start + 1);
+  if (start < 0) return undefined;
+  const after = rows.slice(start + 1);
+  const end = nextPrompt
+    ? after.findIndex((row) => row.failure === null && row.text.includes(nextPrompt))
+    : -1;
+  return end < 0 ? after : after.slice(0, end);
 }
 
 /**
@@ -207,10 +219,17 @@ export const STOPPED_TURN_TEXT = /(?:stopped|interrupted) by user/i;
 export const FALSE_STOP_PLATFORM: BellPlatform = "codex";
 
 /**
+ * OpenCode says a stop in two rows, "Interrupted by user" and "Query stopped by
+ * user." (to-do 8407). Let through only here; remove this with the fix.
+ */
+export const DOUBLE_STOP_PLATFORM: BellPlatform = "opencode";
+
+/**
  * What the opened tab gets wrong about how the turn ended, or undefined when
  * it says the right thing. A bell that names this tab is no use when the tab
  * says nothing (ork-1203): a lost turn must show "Turn failed" with its
- * reason and never blame the user, a stopped one must say so and show no error.
+ * reason and never blame the user, a stopped one must say so once and show no
+ * error.
  * `kind` is how the turn ended (`tabCase`), not always the case that ran.
  */
 export function wrongTabOutcome(
@@ -220,9 +239,15 @@ export function wrongTabOutcome(
 ): string | undefined {
   if (!rows) return "the tab does not show the prompt";
   const failures = rows.filter((row) => row.failure !== null);
-  const stopped = rows.some((row) => row.failure === null && STOPPED_TURN_TEXT.test(row.text));
+  // Counted in the text, not by row: one row can say it twice.
+  const stops = rows
+    .filter((row) => row.failure === null)
+    .reduce((count, row) => count + row.text.split(STOPPED_TURN_TEXT).length - 1, 0);
+  const stopped = stops > 0;
   if (kind === "stop") {
     if (failures.length) return "a turn the user stopped shows an error";
+    if (stops > 1 && platform !== DOUBLE_STOP_PLATFORM)
+      return "a turn the user stopped says so more than once";
     return stopped ? undefined : "a turn the user stopped does not say so";
   }
   if (!failures.length) return "a failed turn shows no error";

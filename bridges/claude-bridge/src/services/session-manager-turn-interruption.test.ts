@@ -18,7 +18,11 @@ import {
 } from "./session-manager-test-harness.js";
 import { setClaudeRuntimeIdleTimingForTesting } from "./session-manager-runtime-idle.js";
 import { sessions } from "./session-manager-core.js";
-import type { ClaudeTurnInFlightMark } from "./session-preferences.js";
+import {
+  type ClaudeTurnFailureRecord,
+  type ClaudeTurnInFlightMark,
+  MAX_STORED_TURN_ERROR_CHARS,
+} from "./session-preferences.js";
 import { resetProcessIdentityCacheForTesting } from "./process-identity.js";
 import {
   HAS_PROC,
@@ -33,6 +37,7 @@ const {
   CLAUDE_RESTARTED_MID_TURN_MESSAGE,
   bridgeInstanceIdForTesting,
   claudeProcessKilledMessage,
+  dropSupersededTurnFailure,
   killedClaudeProcessSignal,
   syncTurnInFlightMark,
 } = await import("./session-manager-turn-interruption.js");
@@ -389,6 +394,169 @@ describe("restoring a session a restart cut short", () => {
       // An unreadable file fails closed to plan mode; this one stays readable.
       expect(restored.planMode).toBe(false);
       expect(restored.dispatchJournalUnavailable).toBeUndefined();
+    });
+  });
+});
+
+/**
+ * The provider refusing a turn, as Claude Code reports it. A refused login also
+ * re-reads the account through a query of its own, which a test starting
+ * another turn would take for that turn's.
+ */
+async function refuseTurn(
+  sessionId: string,
+  requestId: string,
+  error = "server_error",
+): Promise<void> {
+  const prompt = sendPrompt(sessionId, "work", { requestId });
+  const call = await nextQueryCall();
+  const text = "The provider's words";
+  call.push({
+    type: "assistant",
+    uuid: `refusal-${requestId}`,
+    parent_tool_use_id: null,
+    error,
+    message: {
+      id: `msg-${requestId}`,
+      role: "assistant",
+      model: "<synthetic>",
+      content: [{ type: "text", text }],
+    },
+  });
+  call.push({ type: "result", subtype: "success", is_error: true, result: text });
+  call.finish();
+  await expect(prompt).rejects.toThrow();
+}
+
+/** The failure writes are fire-and-forget too. */
+async function storedFailure(
+  expected: "present" | "absent",
+): Promise<ClaudeTurnFailureRecord | undefined> {
+  const deadline = Date.now() + 2_000;
+  while (true) {
+    const failure = (await readSessionPreferences(PERSISTED_SDK_ID))?.turnFailure;
+    if ((failure !== undefined) === (expected === "present")) return failure;
+    if (Date.now() > deadline)
+      throw new Error(`Timed out waiting for the failure to be ${expected}`);
+    await Bun.sleep(10);
+  }
+}
+
+describe("restoring a session whose last turn failed", () => {
+  // A container's bridge outlives the backend, reports the refusal, and is
+  // replaced once the restarted backend opens the tab (ork-1207).
+  test("a replaced bridge reports the failure as the one that saw it did", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-", async () => {
+      const state = await materializePersistedSession();
+      await refuseTurn(state.id, "refused", "authentication_failed");
+      const { status, error, failedTurn, failureReason } = getSession(state.id)!;
+      expect(status).toBe("error");
+      expect(failureReason).toBe("authentication");
+      await storedFailure("present");
+      // The same write cleared the mark: the turn ended, nothing cut it short.
+      expect((await readSessionPreferences(PERSISTED_SDK_ID))?.turnInFlight).toBeUndefined();
+
+      forgetInMemory(state.id);
+      const restored = await materializePersistedSession();
+      expect(restored).not.toBe(state);
+      expect(restored).toMatchObject({ status, error, failedTurn, failureReason });
+      expect(restored.interruption).toBeUndefined();
+    });
+  });
+
+  test("the next turn clears it for good", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-next-", async () => {
+      const state = await materializePersistedSession();
+      await refuseTurn(state.id, "refused");
+      await storedFailure("present");
+      forgetInMemory(state.id);
+      const restored = await materializePersistedSession();
+
+      const prompt = sendPrompt(restored.id, "again", { requestId: "answered" });
+      const call = await nextQueryCall();
+      await storedFailure("absent");
+      expect(await storedMark("present")).toMatchObject({ requestId: "answered" });
+      call.push({ type: "result", subtype: "success", result: "done" });
+      call.finish();
+      await prompt;
+      await storedMark("absent");
+
+      forgetInMemory(restored.id);
+      const reopened = await materializePersistedSession();
+      expect(reopened.status).toBe("idle");
+      expect(reopened.error).toBeUndefined();
+    });
+  });
+
+  test("a tab close clears it", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-close-", async () => {
+      const state = await materializePersistedSession();
+      await refuseTurn(state.id, "refused");
+      await storedFailure("present");
+      await expect(closeSessionRetainingHistory(state.id)).resolves.toBe("closed");
+      await storedFailure("absent");
+      expect((await materializePersistedSession()).status).toBe("idle");
+    });
+  });
+
+  test("a turn run elsewhere since then drops it once the transcript is read", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-superseded-", async () => {
+      const failedAt = Date.now() - 60_000;
+      await updateSessionPreferences(PERSISTED_SDK_ID, {
+        turnFailure: {
+          error: "Claude ended the turn on an API error.",
+          failedTurn: { id: "refused", occurredAt: new Date(failedAt).toISOString() },
+          failureReason: "authentication",
+        },
+      });
+      const state = await materializePersistedSession();
+      const prompted = (at: number) => {
+        state.messages = [
+          {
+            id: "prompt",
+            role: "user",
+            content: "work",
+            parts: [{ type: "text", content: "work" }],
+            createdAt: new Date(at).toISOString(),
+          },
+        ];
+      };
+      prompted(failedAt - 5_000);
+      dropSupersededTurnFailure(state);
+      expect(state.status).toBe("error");
+
+      prompted(failedAt + 5_000);
+      dropSupersededTurnFailure(state);
+      expect(state).toMatchObject({ status: "idle" });
+      expect(state.error).toBeUndefined();
+      expect(state.failureReason).toBeUndefined();
+      await storedFailure("absent");
+    });
+  });
+
+  test("ignores a malformed failure and keeps only the fields it can trust", async () => {
+    await withTemporaryClaudeHome("claude-turn-failure-bad-", async () => {
+      await updateSessionPreferences(PERSISTED_SDK_ID, {
+        planMode: false,
+        turnFailure: { error: "" },
+      });
+      const ignored = await materializePersistedSession();
+      expect(ignored.status).toBe("idle");
+      expect(ignored.planMode).toBe(false);
+
+      forgetInMemory(ignored.id);
+      await updateSessionPreferences(PERSISTED_SDK_ID, {
+        turnFailure: {
+          error: "x".repeat(MAX_STORED_TURN_ERROR_CHARS + 1),
+          failedTurn: { id: "refused", occurredAt: "not a time" },
+          failureReason: "made-up" as "authentication",
+        },
+      });
+      const restored = await materializePersistedSession();
+      expect(restored.status).toBe("error");
+      expect(restored.error).toHaveLength(MAX_STORED_TURN_ERROR_CHARS);
+      expect(restored.failedTurn).toBeUndefined();
+      expect(restored.failureReason).toBeUndefined();
     });
   });
 });

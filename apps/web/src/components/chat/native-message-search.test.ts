@@ -230,6 +230,20 @@ Please also rewrite the README and quote ${REVIEW_VALIDATION_DISCOVERY_PROMPT_SI
     expect(getNativeMessageSearchText(message)).toBe("First visible part\n\nSecond part");
   });
 
+  test("does not index content the row leaves to its status line", () => {
+    const row: NativeMessage = {
+      id: "stopped",
+      role: "assistant",
+      content: "Interrupted by user",
+      createdAt: "2026-12-29T00:00:00.000Z",
+      parts: [{ type: "status", content: "Interrupted by user" }],
+    };
+    expect(getNativeMessageSearchText(row)).toBe("");
+    expect(getNativeMessageSearchText({ ...row, content: "Half an answer" })).toBe(
+      "Half an answer",
+    );
+  });
+
   test("indexes only the rendered Markdown body of a peer-mail card", () => {
     expect(
       getNativeMessageSearchText({

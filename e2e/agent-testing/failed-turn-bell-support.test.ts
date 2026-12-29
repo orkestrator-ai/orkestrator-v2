@@ -231,6 +231,8 @@ describe("what the tab says about the turn's end", () => {
     const rows = [text("Reply (stop)."), stopped, text("Reply (restart)."), lost];
     expect(rowsAfterPrompt(rows, "Reply (restart).")).toEqual([lost]);
     expect(rowsAfterPrompt(rows, "Reply (refused).")).toBeUndefined();
+    // An earlier case's turn ends where the next case's prompt begins.
+    expect(rowsAfterPrompt(rows, "Reply (stop).", "Reply (restart).")).toEqual([stopped]);
     // A failure card quoting the prompt is not the prompt.
     expect(rowsAfterPrompt([{ ...lost, text: "Reply (stop)." }], "Reply (stop).")).toBeUndefined();
   });
@@ -285,5 +287,21 @@ describe("what the tab says about the turn's end", () => {
     expect(wrongTabOutcome("stop", [text("Interrupted by user")])).toBeUndefined();
     expect(wrongTabOutcome("stop", [])).toBe("a turn the user stopped does not say so");
     expect(wrongTabOutcome("stop", [stopped, lost])).toBe("a turn the user stopped shows an error");
+  });
+
+  test("a stopped turn that says so twice is wrong, in one row or in two", () => {
+    const twice = "a turn the user stopped says so more than once";
+    expect(
+      wrongTabOutcome("stop", [text("PiInterrupted by userInterrupted by userPi·11:00 AM")]),
+    ).toBe(twice);
+    const both = [text("Interrupted by user"), stopped];
+    for (const platform of ["claude", "codex", "pi"] as const) {
+      expect(wrongTabOutcome("stop", both, platform)).toBe(twice);
+    }
+    // Its known second row is let through; an error beside it is not.
+    expect(wrongTabOutcome("stop", both, "opencode")).toBeUndefined();
+    expect(wrongTabOutcome("stop", [...both, lost], "opencode")).toBe(
+      "a turn the user stopped shows an error",
+    );
   });
 });

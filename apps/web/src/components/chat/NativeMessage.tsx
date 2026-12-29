@@ -34,6 +34,7 @@ import {
 } from "@/lib/chat/native-message-types";
 import {
   messageHasVisibleContent,
+  statusLineSaysContent,
   normalizeNativeMessage,
 } from "@/lib/chat/native-message-adapters";
 import {
@@ -532,7 +533,7 @@ export const NativeMessage = memo(function NativeMessage({
                             toolIdsWithFirstClassImages,
                             identityScope: stableAgentExpansionScope,
                           })}
-                          {!hasTextParts && message.content && (
+                          {!hasTextParts && !statusLineSaysContent(message) && message.content && (
                             <TextPart
                               content={message.content}
                               showCopy={false}

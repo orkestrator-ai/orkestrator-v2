@@ -657,6 +657,8 @@ export interface SessionState {
   turnInFlightMarked?: boolean;
   /** Presence alone does not mean a restored mark belongs to this bridge. */
   turnInFlightMarkOwned?: boolean;
+  /** The failure the preferences file holds, serialized, so it is written once per change. */
+  storedTurnFailure?: string;
   /** SDK session ID returned from Claude Agent SDK - used for resume */
   sdkSessionId?: string;
   /** Session initialization data (MCP servers, plugins, etc.) */

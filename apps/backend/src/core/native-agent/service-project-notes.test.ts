@@ -3,7 +3,7 @@
  * "Project notes"): a coordinator and an agent tab get them when they do not
  * hold the current text, and nobody else at all.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,6 +18,7 @@ import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protoco
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { UNATTENDED_AGENT_INTERACTION_POLICY } from "@orkestrator/protocol/agent-interactions";
 import { createProject, StorageService } from "../storage/service.js";
+import { seedStore } from "../storage/test-support.js";
 import { NOTES_REFRESH_TURNS, planProjectNotes } from "./project-notes-delivery.js";
 import type { NativeAgentRuntimeProvider } from "./provider.js";
 import { NativeAgentService, nativeAgentSessionStorageKey } from "./service.js";
@@ -156,6 +157,17 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
     storage,
     projectId: project.id,
     save,
+    /** Every read of the notes fails until this is undone. */
+    breakNotes: () => {
+      const read = spyOn(storage.kanban, "getProjectNotes");
+      read.mockRejectedValue(new Error("disk I/O error"));
+      return () => read.mockRestore();
+    },
+    /** Replaces the stored notes from outside; without a text they are damaged. */
+    storeNotes: (notes: { content?: string; revision: number }) =>
+      seedStore(dataDir, "project-notes.json", [
+        { projectId: project.id, updatedAt: now, ...notes },
+      ]),
     sent,
     followed,
     coordinator: (text: string, id = "main") => send(coordinatorIdentity(id), text),
@@ -216,6 +228,47 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
     },
   };
 }
+
+describe("notes that cannot be read", () => {
+  test.each(["coordinator", "worker"] as const)(
+    "do not stop a %s's prompt, and the next one carries them",
+    async (kind) => {
+      const { save, breakNotes, sent, followed, projectId, [kind]: send } = await fixture({});
+      save("Run the linter.");
+      let restore = breakNotes();
+      const first = await send("One");
+      expect(first).toContain("One");
+      expect(first).not.toContain(HEADING);
+      expect(followed).toEqual([projectId]);
+      restore();
+      expect(await send("Two")).toContain("| Run the linter.");
+      // It holds them now, and is not told that they are gone.
+      restore = breakNotes();
+      const third = await send("Three");
+      expect(third).not.toContain("roject notes");
+      restore();
+      expect(await send("Four")).not.toContain(HEADING);
+      save("Run the tests.");
+      expect(await send("Five")).toContain("| Run the tests.");
+      expect(sent).toHaveLength(5);
+    },
+  );
+
+  test.each(["coordinator", "worker"] as const)(
+    "because they are damaged do not count as removed for a %s that holds them",
+    async (kind) => {
+      const { save, storeNotes, [kind]: send } = await fixture({});
+      save("Run the linter.");
+      expect(await send("One")).toContain("| Run the linter.");
+      storeNotes({ revision: 2 });
+      const second = await send("Two");
+      expect(second).toContain("Two");
+      expect(second).not.toContain("roject notes");
+      storeNotes({ content: "Run the tests.", revision: 3 });
+      expect(await send("Three")).toContain("| Run the tests.");
+    },
+  );
+});
 
 describe("a coordinator", () => {
   test("gets the notes once, inside its context block, and again only when they change", async () => {

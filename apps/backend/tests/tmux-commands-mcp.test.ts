@@ -445,7 +445,7 @@ describe("Electron tmux MCP config and session start", () => {
     await withFakeTmuxRuntime(async ({ environment, log }) => {
       const events: Array<Record<string, unknown>> = [];
       const context = {
-        storage: { getEnvironment: async () => environment },
+        storage: { getEnvironment: async () => environment, kanban: noProjectNotes },
         emit: eventSink((_event: string, payload: unknown) => {
           if (payload && typeof payload === "object") {
             events.push(payload as Record<string, unknown>);
@@ -505,7 +505,7 @@ describe("Electron tmux MCP config and session start", () => {
 
     await withFakeTmuxRuntime(async ({ environment }) => {
       const context = {
-        storage: { getEnvironment: async () => environment },
+        storage: { getEnvironment: async () => environment, kanban: noProjectNotes },
         emit: () => undefined,
         appRoot: "",
         resourceRoot: "",
@@ -581,7 +581,7 @@ describe("Electron tmux MCP config and session start", () => {
 
     await withFakeTmuxRuntime(async ({ environment }) => {
       const context = {
-        storage: { getEnvironment: async () => environment },
+        storage: { getEnvironment: async () => environment, kanban: noProjectNotes },
         emit: () => undefined,
         appRoot: "",
         resourceRoot: "",

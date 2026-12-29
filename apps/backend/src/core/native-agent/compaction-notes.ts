@@ -16,6 +16,7 @@ import { compactionNotes } from "@orkestrator/protocol/compaction-notes";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { boundedWait } from "@orkestrator/protocol/node/bounded-wait";
 import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
+import { notesUnlessUnreadable } from "../prompt-project-notes.js";
 import type { StorageService } from "../storage/index.js";
 
 const log = createLogger("native-agent");
@@ -39,7 +40,8 @@ export function storedCompactionNotes(
     return undefined;
   }
   return {
-    read: (projectId) => storage.kanban.getProjectNotes(projectId),
+    // Damaged notes are not handed over as none: the session keeps the text it has.
+    read: (projectId) => storage.kanban.getProjectNotes(projectId, { unreadable: "throw" }),
     onChange: (listener) =>
       storage.addResourceChangeListener((change) => {
         if (change.resource === "project-notes") listener(change.id);
@@ -71,7 +73,11 @@ export function followProjectNotes(
       if (disposed || sessions.get(sessionId) !== session) return;
       try {
         // Read in turn, so the last hand-over always carries the newest text.
-        const { content, revision = 0 } = await source.read(session.projectId);
+        const read = await notesUnlessUnreadable({ projectId: session.projectId }, () =>
+          source.read(session.projectId),
+        );
+        if (!read) return;
+        const { content, revision = 0 } = read;
         const notes = compactionNotes({ content, revision });
         // Told once: a bridge can outlive the backend that gave it a text.
         if (!notes && session.empty) return;

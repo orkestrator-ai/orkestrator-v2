@@ -11,6 +11,7 @@ import {
 } from "@orkestrator/protocol/project-notes";
 import {
   environmentNotes,
+  promptEnvironmentNotes,
   type EnvironmentNotes,
   type NotesStorage,
 } from "../terminal-project-notes.js";
@@ -156,8 +157,10 @@ export class TmuxProjectNotes {
    * held, so the prompt after this one finds what was sent.
    */
   async plan(storage: NotesStorage): Promise<TmuxNotesPlan> {
-    const notes = await environmentNotes(storage, this.environmentId);
-    const present = notes !== undefined && hasProjectNotes(notes.content);
+    const notes = await promptEnvironmentNotes(storage, this.environmentId);
+    // Nothing is said or remembered, so the next prompt decides afresh.
+    if (!notes) return { sent: async () => {} };
+    const present = hasProjectNotes(notes.content);
     const held = await this.current(present);
     const told = held.revision ?? held.dropped;
     // Before the prompt goes out: its own turn may be the one that is compacted.
@@ -170,7 +173,7 @@ export class TmuxProjectNotes {
         : projectNotesPromptSection(notes)
       : told === undefined
         ? undefined
-        : projectNotesRemovedPrompt(notes?.revision ?? told);
+        : projectNotesRemovedPrompt(notes.revision);
     return {
       section,
       sent: async () => {

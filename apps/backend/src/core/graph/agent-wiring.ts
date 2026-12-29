@@ -27,6 +27,7 @@ import {
 import { GraphAgentNodeExecutor, type GraphAgentExecutorDependencies } from "./node-agent.js";
 import type { GraphRunService } from "./run-service.js";
 import type { AppConfig, Environment } from "../models.js";
+import { promptNotesText, type ProjectNotesStorage } from "../prompt-project-notes.js";
 import {
   type ArtifactTurnDispatch,
   ElapsedPollGate,
@@ -47,7 +48,7 @@ export interface GraphAgentWiringInput {
   capabilitySessionPlugins?: GraphAgentExecutorDependencies["capabilitySessionPlugins"];
   graphRuns: GraphRunService;
   artifacts: GraphArtifactStore;
-  storage: {
+  storage: ProjectNotesStorage & {
     getEnvironment(environmentId: string): Promise<Environment | null>;
     loadConfig(): Promise<AppConfig>;
     /** The stored runs, for the remote-ref guard's peers. */
@@ -84,7 +85,6 @@ export interface GraphAgentWiringInput {
   guardPeers?: GraphGuardPeerSource;
   /** What the enforcement matrix may assume about the host; default the live probe. */
   enforcementHost?(environment: Environment): AgentEnforcementHost;
-  projectNotes?(projectId: string): Promise<string | undefined>;
   artifactDispatch?: ArtifactTurnDispatch;
   /** Stores activation transcripts for the run view (item 211, `run-transcripts.ts`). */
   captureTranscript?: GraphAgentExecutorDependencies["captureTranscript"];
@@ -163,7 +163,8 @@ export function installGraphAgentExecutor(input: GraphAgentWiringInput): GraphAg
         }
       : {}),
     ...(input.enforcementHost ? { enforcementHost: input.enforcementHost } : {}),
-    ...(input.projectNotes ? { projectNotes: input.projectNotes } : {}),
+    projectNotes: async (projectId) =>
+      (await promptNotesText(input.storage, projectId)) || undefined,
     addressFindingsPreExistingFailures: async () =>
       addressFindingsPreExistingFailurePolicy((await input.storage.loadConfig()).global),
     ...(input.artifactDispatch ? { artifactDispatch: input.artifactDispatch } : {}),

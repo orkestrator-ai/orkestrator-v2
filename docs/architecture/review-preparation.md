@@ -317,8 +317,9 @@ wrote is replaced by the failure. Cancellation returns a run that has already
 settled, including a confirmed launch failure, unchanged: its stale-heartbeat
 recovery applies only to planned and running runs. It needs proof that the worker
 is gone: no process has its id, or the one that has it is not the worker the
-state file identifies (`identity`: its start time and, on Linux, the boot). A
-state file from before that field counts a process with the id as the worker.
+state file identifies (`identity`: its start time, in UTC, and on Linux the
+boot). A state file from before that field counts a process with the id as the
+worker, unless that process started after the file's last heartbeat.
 `validation-worker.docker-live.test.ts` (slow tier, opt-in with
 `ORKESTRATOR_TEST_DOCKER_IMAGE`) drives these steps through the real
 `docker exec -i`. The Container live qualification workflow runs it against
@@ -418,8 +419,15 @@ waits are kept short is in
 restarts reconnect to the existing run rather than launching duplicate commands.
 An uncertain/stale worker is reported as an error and requires explicit recovery;
 it is never treated as evidence that a command did not run. Only a
-[Test step](test-step.md#running-it) recovers by itself: it cancels the run, and
-goes on when that confirms that nothing of it still runs.
+[Test step](test-step.md#running-it) recovers by itself: it cancels the run, asks
+again while that settles nothing, and goes on once it is confirmed that nothing
+of it still runs.
+
+A worker can be cut off at any point, so no lock it leaves holds the workspace for
+good (`review/workspace-lock.ts`). The lock appears together with its owner's run
+id, and a waiting run takes it over when the owner's worker is certainly gone, when
+the owner's run ended more than 3 seconds ago, or when the lock has had no
+readable owner or state for 30 seconds. An owner that may still live keeps it.
 
 ## Evidence and sealing
 

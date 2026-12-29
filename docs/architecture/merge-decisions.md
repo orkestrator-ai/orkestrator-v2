@@ -123,7 +123,8 @@ or its workflow new results.
 branch checked out, a stopped container, an agent that worked for an hour, a
 test runner that died before any result)
 says nothing about the change. Nor does a machine that had
-[no room for a test](test-step.md#when-the-machine-is-full) within 12 hours. The
+[no room for a test](test-step.md#when-the-machine-is-full) within 12 hours, or on
+which a test could not start in several runs; the reason names which it was. The
 check then stays `running` with a `hold` that
 names the reason, and tries again by itself after 5 minutes, doubling up to an
 hour, also across a restart. A machine without room is asked again at the time its

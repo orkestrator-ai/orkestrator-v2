@@ -530,8 +530,10 @@ of each command's time limit and goes on through a backend restart. When the
 worker itself is gone, as after a restart of the machine, the step makes certain
 that nothing of it still runs and then starts a new run by itself. What had not
 started keeps its place on the list without a used try, also when the worker had
-only stopped reporting for a while and ended because of this. If that is not certain,
-the step fails as before, because a second run could start a command twice.
+only stopped reporting for a while and ended because of this. While that is not
+certain the step keeps waiting and starts nothing, because a second run could
+start a command twice. It asks again after 30 seconds, then ever later, up to 10
+minutes (`lost` on the run's entry), also when stopping the old worker failed.
 
 - **A cut-off run continues.** Finished commands keep their results. The next
   run holds only what has none; a suite that has none runs again as one, not
@@ -564,6 +566,7 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
 | While one of them waits, a project or pipeline may not start more than its equal share | After the other has waited 2 minutes |
 | A running command gives back slots it does not use, down to the busiest of its last five minutes and a quarter more. It gets them back when it needs them and they are free | After it ran for 5 minutes. Others start in them only while the machine really has processors and memory free |
 | The longest waiting command starts by itself with its smallest size, whatever is reserved | After 10 minutes, once the machine really has room |
+| A run that ended before a listed test could start is followed by a new one | At once, then after 30 seconds, 1 and 2 minutes (`startAfter`) |
 | The step ends as **not completed** | After 12 hours without room for a listed test, or after 5 runs in a row that ended before it could start |
 | A step that ended so queues its tests again by itself | 10 minutes later |
 
@@ -588,14 +591,23 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
   is on.
 - **A full queue is a wait too**, for a command and for the groups of a runner
   that queues them itself. Nothing is dropped for lack of a place.
-- **So is a busy queue**, whose file another process is writing to. The command
-  asks again a second later. Only a queue nobody could write to for 10 minutes
-  is broken: the command then ends with an error that says so and names the file.
-  That is no result of the test either.
-- **A branch with an older runner** gives up waiting after at most 2 hours, with
-  exit code 75. Its report then shows a group that ended with "Host capacity wait
-  expired; tests did not run" and nothing else, and the entry stays queued. Any
-  other exit 75 keeps its meaning.
+- **So is a busy queue**, whose file another process is writing to, also while it
+  is only being opened. The command asks again a second later. Only a queue nobody
+  could write to for 10 minutes is broken: the command then ends with an error
+  that says so. That is no result of the test either.
+- **A branch with an older runner** gives up waiting after at most 2 hours, and
+  does not wait at all for a full queue, both with exit code 75. Its report then
+  shows a group that ended with exactly that message and nothing else, and the
+  entry stays queued with the time it really waited. A full or busy queue counts
+  as a run that could not start. Any other exit 75 keeps its meaning.
+- **A group that failed is a failure**, also when another group of the same
+  command never got room. The command counts as failed with its output. Files it
+  named no result for stay queued, and a suite with such a failure is not
+  replaced by its failed files, since they are not all of it.
+- **Whether a test started decides**, not what the error says. The worker records
+  a start time once a command's process is there. Without one the entry stays
+  queued, whatever went wrong, unless a person stopped it, the commit moved or the
+  command itself cannot run, such as one in a folder that does not exist.
 - **A restart of the app loses nothing.** The queue is the worker's, which does
   not depend on the app. An entry starts once: the queue hands each place to one
   worker. How the app is restarted can matter: where a service manager ends
@@ -604,15 +616,19 @@ is no [gap](#test-gaps). Nobody has to press **Run now**, though that button and
 - **A lost worker costs a waiting entry no try.** The next run queues what had not
   started, so it never becomes a gap for that reason. After 5 such runs in a row,
   or with a broken queue in each of them, the step ends as not completed. A
-  command that was running when its worker was lost gets one more try, as after
+  command that was running when its worker was lost, or that waited for its next
+  group after one had run, gets one more try, as after
   any other [problem of the machine](#test-gaps). A worker counts as lost once it
   has reported nothing for 30 seconds and its process is gone. A process that
   only got the same id later is not the worker, and nothing is ever sent to it.
 - **An older version of the app that shares the queue** does not know these rules:
   it may start more waiting commands at once than they allow, until it is updated.
 
-**Not completed.** The list keeps `capacityStop` with the reason and the time of
-the next try. The build stays in its Test step and does not reach Verify; no pull
+**Not completed.** The list keeps `capacityStop` with the reason, the `cause`
+(`no-room`, `runner-lost`, `queue-broken` or `not-started`) and the time of
+the next try. Every short label, the merge check's reason and the Multi Review's
+step text take their words from the cause (`changeTestStopWords`); a record
+without one was stopped for lack of room. The build stays in its Test step and does not reach Verify; no pull
 request opens or is marked ready. In a Multi Review the step stays current. A
 [merge check](#before-an-automatic-merge) holds the merge with the reason.
 **Pause**, **Resume** and **Restart tests** work meanwhile. The older
@@ -651,7 +667,7 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | Result | Next |
 | --- | --- |
 | Everything passed, or fails on the target branch as well | Verify |
-| The machine had no room, or the worker or the queue failed before it started | Stays queued. After 12 hours, or 5 such failures in a row, [not completed](#when-the-machine-is-full), and tried again by itself |
+| The machine had no room, or something else kept it from starting | Stays queued. After 12 hours, or 5 such failures in a row, [not completed](#when-the-machine-is-full), and tried again by itself |
 | A failure the change caused | Fix, then Test |
 | A failure the evidence cannot place, no result, or no tests ran | Fix once, then a gap |
 | A problem on this machine, after one more try | A gap |
@@ -716,8 +732,8 @@ The step's panel leads with [how many tests ran](#what-the-results-say), then
 lists the [gaps](#test-gaps) under "Tests need a look" with their reasons, then
 every other entry with its own count, who added it, why, its result, its time
 and any repeat, then how the tests were chosen and what was not covered. A step the
-machine had [no room](#when-the-machine-is-full) for says "Not completed" first,
-with the reason and the time of the next try. The same
+machine had [no room](#when-the-machine-is-full) for, or whose tests could not
+start, says "Not completed" first, with the reason and the time of the next try. The same
 results and gaps open the build's Notes. Coordinators get them in build status,
 completion messages and workflow summaries. The pull request has a "Tests need a
 look" section that the backend words (`testGapSection`) and the PR step copies.
@@ -832,7 +848,7 @@ those changes and the result says so.
 | A failure the change caused, automatic fixes off | Blocked, naming the entries. The user can address them or run the tests again |
 | A repair committed nothing, or three repairs were used, and such a failure remains | Blocked |
 | A problem on this machine, after one more try | A gap, without Address Findings |
-| The machine had no room | As in a build: stays queued, then [not completed](#when-the-machine-is-full) and tried again by itself |
+| The machine had no room, or something else kept it from starting | As in a build: stays queued, then [not completed](#when-the-machine-is-full) and tried again by itself |
 
 - **The rules for [required checks](#required-checks) and [gaps](#test-gaps) are
   the same.** A repair asked for gaps alone uses up none of the three. A review

@@ -2282,7 +2282,10 @@ quarter of a second and then reports "busy", which callers treat as one more
 reason to wait (`hostTestQueueRetryReason`). A command's start and end are
 written later instead, in order. After 10 minutes in which nobody could write,
 the queue counts as broken and its callers get an error
-(`tests/unit/host-test-scheduler-waiting.test.ts`).
+(`tests/unit/host-test-scheduler-waiting.test.ts`). Opening the queue can meet a
+taken lock too, when it has to be brought up to date first. Each try blocks for at
+most a second (`openWaitMs`), and the runner or worker keeps both limits, its own
+wait budget and the 10 minutes, across all tries.
 
 A long run cannot keep others out. The scheduler applies three rules at every
 such look, with the reasons and what a pipeline does with them in
@@ -2312,7 +2315,10 @@ separate from execution watchdogs. A wait expiry or unavailable queue yields
 failures exit `75`; partial assertion failures remain visible in captured logs.
 The queue contains at most 256 reservations; a command or group that finds it
 full waits for a place within the same budget. Dead owners are not redispatched;
-their registered child groups are drained before capacity is returned.
+their registered child groups are drained before capacity is returned. On macOS a
+process's start time is stored as local time, which every version reads. Two that
+differ by whole quarters of an hour may be one process seen from two time zones,
+so that ticket keeps its place.
 
 Configuration (use the same settings in all participating launchers):
 

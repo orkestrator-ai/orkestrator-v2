@@ -47,7 +47,8 @@
  * Every case then opens the tab and reads what it shows below the case's
  * prompt: a failed or lost turn its error, and a lost one its reason ("Turn
  * failed", never "stopped by user"); a stopped turn that it was stopped, and
- * no error (`wrongTabOutcome`).
+ * no error (`wrongTabOutcome`). A container's `restart` loses no turn, so its
+ * tab is read as a refused one (`tabCase`).
  *
  * Only processes under this profile's backend are signalled, after their
  * command line is checked. Each platform writes
@@ -94,6 +95,7 @@ import {
   parseProcessRows,
   removeEnvironments,
   rowsAfterPrompt,
+  tabCase,
   TOAST_TITLES,
   wrongTabOutcome,
   type BellCase,
@@ -802,7 +804,7 @@ test.describe("failed native turns ring the right bell", () => {
               .poll(
                 async () => {
                   record.tab = rowsAfterPrompt(await tabRows(page), prompt);
-                  return wrongTabOutcome(kind, record.tab, platform);
+                  return wrongTabOutcome(tabCase(kind, ENVIRONMENT), record.tab, platform);
                 },
                 { timeout: 30_000, intervals: [500] },
               )

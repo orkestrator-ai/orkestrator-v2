@@ -185,6 +185,15 @@ export function rowsAfterPrompt(rows: readonly TabRow[], prompt: string): TabRow
   return start < 0 ? undefined : rows.slice(start + 1);
 }
 
+/**
+ * How the case's turn really ended, for `wrongTabOutcome`. A container's bridge
+ * outlives the backend's restart, so that turn is not lost: it ends in the
+ * model's refusal once the hold is released, and its tab shows that error.
+ */
+export function tabCase(kind: BellCase, environment: BellEnvironment): BellCase {
+  return environment === "container" && kind === "restart" ? "refused" : kind;
+}
+
 /** Every platform's reason for a turn whose process died, shown under the card's Details. */
 export const LOST_TURN_REASON = /before this turn finished/;
 /** The rows a user's stop leaves: "Query stopped by user." or the shared interruption row. */
@@ -202,6 +211,7 @@ export const FALSE_STOP_PLATFORM: BellPlatform = "codex";
  * it says the right thing. A bell that names this tab is no use when the tab
  * says nothing (ork-1203): a lost turn must show "Turn failed" with its
  * reason and never blame the user, a stopped one must say so and show no error.
+ * `kind` is how the turn ended (`tabCase`), not always the case that ran.
  */
 export function wrongTabOutcome(
   kind: BellCase,

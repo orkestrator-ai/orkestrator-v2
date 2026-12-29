@@ -13,6 +13,7 @@ import {
   refusedLoginTmuxSettings,
   removeEnvironments,
   rowsAfterPrompt,
+  tabCase,
   wrongTabOutcome,
 } from "./failed-turn-bell-support";
 
@@ -249,6 +250,23 @@ describe("what the tab says about the turn's end", () => {
       expect(wrongTabOutcome(kind, undefined)).toBe("the tab does not show the prompt");
     }
     expect(wrongTabOutcome("refused", [{ failure: "authentication", text: "" }])).toBeUndefined();
+  });
+
+  test("a container's restart is judged as the refusal its surviving bridge reports", () => {
+    const refusal = { failure: "authentication", text: "Sign-in required" };
+    expect(wrongTabOutcome(tabCase("restart", "container"), [refusal])).toBeUndefined();
+    expect(wrongTabOutcome(tabCase("restart", "container"), [])).toBe(
+      "a failed turn shows no error",
+    );
+    expect(wrongTabOutcome(tabCase("restart", "container"), [stopped, refusal])).toBe(
+      "a failed turn says the user stopped it",
+    );
+    // A local restart takes the bridge with it, so the same card is wrong there.
+    expect(wrongTabOutcome(tabCase("restart", "local"), [refusal])).toBe(
+      "a lost turn reads as authentication",
+    );
+    expect(tabCase("stop", "container")).toBe("stop");
+    expect(tabCase("bridge-kill", "local")).toBe("bridge-kill");
   });
 
   test("Codex's known false stop row is let through only beside a lost turn's error", () => {

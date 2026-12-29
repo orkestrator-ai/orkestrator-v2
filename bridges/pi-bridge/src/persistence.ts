@@ -15,6 +15,7 @@ import {
   isNativeAgentCostSource,
   isNativeAgentExecutionPolicy,
   isNativeAgentInterruptionSource,
+  type NativeAgentInterruptionSource,
 } from "@orkestrator/protocol/native-agent";
 import { agentConnectionLostMessage } from "@orkestrator/protocol/provider-failures";
 import { MAX_STATE_FILE_BYTES, stateFilePath } from "./config.js";
@@ -36,6 +37,7 @@ import {
 } from "./state.js";
 import { newSessionState } from "./session-factory.js";
 import { restoreCommandCatalogue } from "./commands.js";
+import { appendTurnInterruption, settleInterruptedTools } from "./translate.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 
 const log = createLogger("bridge.pi");
@@ -264,6 +266,30 @@ async function persistNow(write: PersistWriteForTests = { barrier: false }): Pro
 export const PI_TURN_LOST_MESSAGE = agentConnectionLostMessage("Pi");
 
 /**
+ * Whether someone asked the turn in flight to stop. A stop whose abort Pi
+ * rejected still counts: its claim keeps the request, which stays pending
+ * until a later cancel or the turn's own end.
+ */
+function stopRequested(state: SessionState): boolean {
+  // Until this turn runs, `turnCancelRequested` still describes the last one.
+  return (
+    (state.status === "running" && state.turnCancelRequested === true) ||
+    cancelRequestedFor(state, state.promptClaim)
+  );
+}
+
+/**
+ * Who stopped the running turn, while it has not settled. Its interruption row
+ * is written only then, so a death of this process would leave a prompt with
+ * neither an answer nor a word about the stop. A prompt still being prepared
+ * has no row in the transcript yet, so there is nothing to write below.
+ */
+function stoppedTurn(state: SessionState): NativeAgentInterruptionSource | undefined {
+  if (state.status !== "running" || !stopRequested(state)) return undefined;
+  return state.turnAbortSource ?? "user";
+}
+
+/**
  * The turn a death of this process would lose, or the one an earlier death
  * already did while its error still stands (a second restart must not hide it).
  *
@@ -283,9 +309,7 @@ function lostTurn(state: SessionState): LostTurn | undefined {
         !entry.local && (entry.state === "prepared" || (running && entry.state === "accepted")),
     );
   if (running || (state.dispatching && unfinished)) {
-    // Until this turn runs, `turnCancelRequested` still describes the last one.
-    if (running && state.turnCancelRequested) return undefined;
-    if (cancelRequestedFor(state, state.promptClaim)) return undefined;
+    if (stopRequested(state)) return undefined;
     return {
       ...(unfinished ? { requestId: unfinished.requestId } : {}),
       startedAt:
@@ -308,6 +332,7 @@ function restoreLostTurn(value: unknown): LostTurn | undefined {
 
 function toPersisted(state: SessionState): PersistedSession {
   const lost = lostTurn(state);
+  const stopped = stoppedTurn(state);
   if (state.session) captureHistoryEntries(state, state.session.sessionManager);
   return {
     ...(state.historyEntries?.size ? { historyEntries: Array.from(state.historyEntries) } : {}),
@@ -332,6 +357,7 @@ function toPersisted(state: SessionState): PersistedSession {
       : state.error
         ? { error: state.error }
         : {}),
+    ...(stopped ? { stoppedTurn: stopped } : {}),
     ...(state.title ? { title: state.title } : {}),
     messages: state.messages,
     droppedMessages: state.droppedMessages,
@@ -536,6 +562,13 @@ function restoreSession(entry: unknown): SessionState | undefined {
     }
   }
   state.todos = restoreTodos(state);
+  // The end the stopped turn never reached, as `finishTurn` writes it. The next
+  // write holds the row and no longer the mark, so it appears once.
+  if (isNativeAgentInterruptionSource(entry.stoppedTurn)) {
+    settleInterruptedTools(state);
+    state.lastInterruption = { source: entry.stoppedTurn };
+    appendTurnInterruption(state, state.lastInterruption);
+  }
   return state;
 }
 

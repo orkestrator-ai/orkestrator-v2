@@ -2641,8 +2641,11 @@ session, under a fresh request id and result slot
   - **Pi**, on `/session/:id/status`, when its bridge process died under the
     turn. The bridge writes the turn into its state file while it runs
     (`lostTurn` in `persistence.ts`), and the next process reports it failed.
-    A turn someone had asked to stop is not written, so a restart is never
-    blamed for a stop; a cancel therefore persists before its abort settles.
+    A turn someone had asked to stop is not written as lost, so a restart is
+    never blamed for a stop. A cancel therefore persists when it is requested,
+    before Pi has accepted the prompt or finished aborting. The state file
+    records who stopped the turn (`stoppedTurn`), and the next process writes
+    the interruption row the turn did not reach.
   - **OpenCode**, from the provider, when the server died under the run
     (`opencode2/restart-cut.ts`).
 

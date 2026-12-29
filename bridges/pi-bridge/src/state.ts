@@ -660,7 +660,8 @@ export interface SessionState {
   turnAborted?: boolean;
   /**
    * Someone asked this turn to stop, so a failure it then reports is not one,
-   * and nor is its process dying before it settles. Not itself persisted.
+   * and nor is its process dying before it settles. Not itself persisted
+   * (`PersistedSession.stoppedTurn` is written from it).
    */
   turnCancelRequested?: boolean;
   /**
@@ -802,6 +803,12 @@ export interface PersistedSession {
    * to a bridge that predates the field.
    */
   lostTurn?: LostTurn;
+  /**
+   * Who had asked the turn in flight to stop when this record was written. The
+   * next process writes the interruption row the turn never got to
+   * (`stoppedTurn` in persistence.ts). Never beside `lostTurn`.
+   */
+  stoppedTurn?: NativeAgentInterruptionSource;
   historyEntries?: Array<[string, string]>;
   readOnly?: boolean;
   id: string;

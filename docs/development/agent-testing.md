@@ -379,9 +379,10 @@ the page sits on a second environment, and the cases
 Every case then opens the tab and reads what it shows below the case's prompt
 (`wrongTabOutcome`). A failed turn must show an error; `bridge-kill` and
 `restart` must show "Turn failed" with a reason in its details, and must not say
-that the user stopped the turn. `stop` must say that the user stopped it and
-show no error. One known gap is let through: a lost Codex turn also shows
-"Interrupted by user" above its error
+that the user stopped the turn. A container's `restart` (below) loses no turn, so
+its tab must show the refusal's error instead (`tabCase`). `stop` must say that
+the user stopped it and show no error. One known gap is let through: a lost Codex
+turn also shows "Interrupted by user" above its error
 ([8403](../todo/agent-engines/8403-codex-lost-turn-says-user-stopped.md)).
 
 ```bash
@@ -420,7 +421,8 @@ Claude settings point at it, and the spec holds and releases it with
 restart, so the turn is still held afterwards: the case samples the restarted
 backend for 10 s (it must read `working` and must not ring), checks the
 request is still held, then releases it, and the refusal the surviving bridge
-reports must ring `agent_failed`. Build the profile's image first:
+reports must ring `agent_failed` and show as the tab's error. Build the
+profile's image first:
 
 ```bash
 mise run docker:build:dev --profile ork-bell-ctr

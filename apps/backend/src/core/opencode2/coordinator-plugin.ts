@@ -82,7 +82,7 @@ export const OPENCODE2_COORDINATOR_SEARCH_TOOLS = Object.freeze(["websearch", "c
 
 /** The coordinator's Orkestrator control tools, as 2.x names them (`<server>_<tool>`). */
 export function openCode2CoordinatorControlToolIds(): string[] {
-  return [...COORDINATOR_CONTROL_TOOL_NAMES, ...HOME_CONTROL_TOOL_NAMES].map(
+  return Array.from(new Set([...COORDINATOR_CONTROL_TOOL_NAMES, ...HOME_CONTROL_TOOL_NAMES])).map(
     (name) => `${ORKESTRATOR_AGENT_MCP_SERVER_NAME}_${name}`,
   );
 }

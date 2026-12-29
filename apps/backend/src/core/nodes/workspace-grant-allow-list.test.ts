@@ -61,6 +61,7 @@ const NARROWED: Readonly<Record<string, "admin" | "internal">> = {
   // Coordinator tool steps (Control MCP, in-process) that trust the scope
   // their caller names; a workspace client never sends them.
   ask_coordinator_suborks: "internal",
+  show_coordinator_images: "internal",
   get_coordinator_node_launch_environment: "internal",
   launch_coordinator_environment: "internal",
   open_coordinator_delegation: "internal",

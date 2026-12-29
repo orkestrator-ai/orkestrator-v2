@@ -81,6 +81,7 @@ import { registerGitHubRepositoryCommands } from "./registry-github-repository.j
 import { registerKanbanCommands } from "./registry-kanban.js";
 import { registerProjectNotesCommands } from "./registry-project-notes.js";
 import { registerAgentMailCommands } from "./registry-mail.js";
+import { registerShownImageCommands } from "./registry-shown-images.js";
 import { registerScheduledJobCommands } from "./registry-scheduled-jobs.js";
 import { registerSelfImprovementCommands } from "./registry-self-improvement.js";
 import { registerDiskUsageCommands } from "./registry-disk-usage.js";
@@ -374,6 +375,7 @@ export function createCommandRegistry(options: CommandRegistryOptions = {}): Com
   registerCoordinatorNodeTicketCommands(register);
   registerCoordinatorCommandNodeMail(register);
   registerMailAttachmentCommands(register, dependencies);
+  registerShownImageCommands(register, dependencies);
   registerCoordinatorForkWorker(register, dependencies);
   registerCoordinatorWorkerChanges(register, dependencies);
   registerLinearCommands(register, dependencies);

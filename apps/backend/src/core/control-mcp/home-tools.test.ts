@@ -39,7 +39,10 @@ describe("Orkestrator home credential", () => {
       const { url, token } = open(role);
       const listed = (await rpc(url, token, "tools/list")).body.result!.tools!;
       expect(listed.map((t) => t.name).sort()).toEqual([...HOME_CONTROL_TOOL_NAMES].sort());
-      expect(listed.every((t) => t.annotations?.readOnlyHint)).toBe(true);
+      // Only the copy a shown picture leaves in the conversation is a write.
+      expect(listed.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name)).toEqual([
+        "show_images",
+      ]);
       for (const name of [
         "list_projects",
         "write_file",

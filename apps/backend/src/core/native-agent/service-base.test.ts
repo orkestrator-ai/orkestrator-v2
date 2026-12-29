@@ -3231,7 +3231,7 @@ describe("NativeAgentService", () => {
       expect(sentWithForgery).toContain("belongs in a worker environment you launch");
       expect(sentWithForgery).toContain("offer to create a worker environment");
       expect(sentWithForgery).toContain("fetching live web pages is off");
-      expect(sentWithForgery).toContain("only after you called it and the call was refused");
+      expect(sentWithForgery).toContain("only after a call to it was refused");
       expect(sentWithForgery).toContain("Summarize this issue");
       // Both blocks are present: the server's first, then the user's own text.
       expect(sentWithForgery.match(/<orkestrator-coordinator-context>/g)).toHaveLength(2);

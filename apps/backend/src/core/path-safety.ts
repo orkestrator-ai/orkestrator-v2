@@ -1667,8 +1667,11 @@ export async function readReadableHostFile(
   options?: {
     /** Check extra constraints on the same handle that supplies the bytes. */
     afterInitialValidation?: (stats: Stats) => void | Promise<void>;
+    /** Another bound than the workspace readers' `MAX_BINARY_FILE_BYTES`. */
+    maxBytes?: number;
   },
 ): Promise<Buffer> {
+  const maxBytes = options?.maxBytes ?? MAX_BINARY_FILE_BYTES;
   // A FIFO blocks during a read-only open until a writer appears. Open every
   // candidate nonblocking, then let the handle-backed regular-file check
   // reject FIFOs, devices, and sockets without tying up a libuv worker.
@@ -1680,23 +1683,23 @@ export async function readReadableHostFile(
   } = await openReadableHostFile(filePath, allowedRoots);
 
   try {
-    if (initialStats.size > MAX_BINARY_FILE_BYTES) {
-      throw new Error(`File exceeds ${MAX_BINARY_FILE_BYTES} bytes`);
+    if (initialStats.size > maxBytes) {
+      throw new Error(`File exceeds ${maxBytes} bytes`);
     }
     await options?.afterInitialValidation?.(initialStats);
 
     const chunks: Buffer[] = [];
     let totalBytes = 0;
-    while (totalBytes <= MAX_BINARY_FILE_BYTES) {
-      const remaining = MAX_BINARY_FILE_BYTES + 1 - totalBytes;
+    while (totalBytes <= maxBytes) {
+      const remaining = maxBytes + 1 - totalBytes;
       const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (bytesRead === 0) break;
       chunks.push(chunk.subarray(0, bytesRead));
       totalBytes += bytesRead;
     }
-    if (totalBytes > MAX_BINARY_FILE_BYTES) {
-      throw new Error(`File exceeds ${MAX_BINARY_FILE_BYTES} bytes`);
+    if (totalBytes > maxBytes) {
+      throw new Error(`File exceeds ${maxBytes} bytes`);
     }
 
     const finalStats = await handle.stat();

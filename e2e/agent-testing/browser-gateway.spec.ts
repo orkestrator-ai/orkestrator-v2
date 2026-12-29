@@ -2421,6 +2421,12 @@ test("review validation queues across worktrees and runs while its environment i
   const environments: Environment[] = [];
   let run: ReviewValidationRun | undefined;
   let blocker: ReviewValidationRun | undefined;
+  // The blocker holds both slots until this file exists. A blocker that ends by
+  // itself can end before a slow host has read why the second run waits. The
+  // path also makes its command line new in every run: the scheduler would size
+  // a repeated one by the CPU it used before, which is one slot instead of two.
+  const releaseDirectory = await fs.mkdtemp(path.join(tmpdir(), "review-validation-blocker-"));
+  const releaseFile = path.join(releaseDirectory, "release");
   try {
     for (const name of ["validation-active", "validation-other"]) {
       const environment = await invoke<Environment>("create_environment", {
@@ -2451,12 +2457,13 @@ test("review validation queues across worktrees and runs while its environment i
       commands: [
         {
           id: "host-capacity",
-          command: "sleep 6",
+          command: `while [ ! -e '${releaseFile}' ]; do sleep 0.1; done`,
           cwd: ".",
           dependsOn: [],
           resources: [],
           weight: 2,
-          timeoutMs: 10000,
+          // Only a bound for a test that dies: its own time limit is as long.
+          timeoutMs: 120_000,
         },
       ],
     });
@@ -2521,6 +2528,13 @@ test("review validation queues across worktrees and runs while its environment i
       .toContain("slots");
     await page.mouse.move(1100, 20);
     await page.getByText(other!.name, { exact: true }).first().click();
+    // Still waiting, so all of its commands run while its environment is inactive.
+    run = await invoke<ReviewValidationRun>("status_review_validation", {
+      environmentId: target!.id,
+      run,
+    });
+    expect(run.results[0]!.status).toBe("queued");
+    await fs.writeFile(releaseFile, "");
     await expect
       .poll(
         async () => {
@@ -2560,6 +2574,7 @@ test("review validation queues across worktrees and runs while its environment i
       await invoke("stop_environment", { environmentId: environment.id }).catch(() => undefined);
       await invoke("delete_environment", { environmentId: environment.id }).catch(() => undefined);
     }
+    await fs.rm(releaseDirectory, { recursive: true, force: true });
   }
 });
 

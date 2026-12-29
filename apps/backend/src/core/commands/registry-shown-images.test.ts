@@ -20,7 +20,7 @@ import sharp from "sharp";
 import { MailWorld } from "../agent-mail-world-test-support.js";
 import type { Environment } from "../models.js";
 import { NodeOutcomeUnknownError, NodeUnavailableError } from "../nodes/index.js";
-import { NOT_A_PICTURE, withPictureSlot } from "../picture-read.js";
+import * as pictureRead from "../picture-read.js";
 import { createEnvironment } from "../storage/index.js";
 import type { CommandContext, CommandHandler } from "./context.js";
 import { registrarFrom } from "./registry-contracts.js";
@@ -290,7 +290,7 @@ describe("what a project's coordinator can show", () => {
     ]);
     expect(images.map((entry) => entry.path)).toEqual(["good.png"]);
     expect(refused).toEqual([
-      { index: 0, path: "notes.png", reason: NOT_A_PICTURE },
+      { index: 0, path: "notes.png", reason: pictureRead.NOT_A_PICTURE },
       { index: 2, path: "gone.png", reason: "There is no file at that path." },
     ]);
   });
@@ -680,7 +680,7 @@ describe("a connected machine", () => {
     expect(images.map((entry) => entry.path)).toEqual(["a.png", "b.png"]);
     for (const { file } of images) expect(path.dirname(file)).toBe(await attachments());
     expect(refused.map((entry) => entry.reason)).toEqual([
-      NOT_A_PICTURE,
+      pictureRead.NOT_A_PICTURE,
       expect.stringContaining("leads outside"),
       expect.stringContaining("outside the workspace"),
     ]);
@@ -703,7 +703,7 @@ describe("a connected machine", () => {
       status: "ok",
       contentBase64: Buffer.from("SECRET_TOKEN=abc123").toString("base64"),
     });
-    expect(await refusal({ path: "a.png", nodeId: REMOTE })).toBe(NOT_A_PICTURE);
+    expect(await refusal({ path: "a.png", nodeId: REMOTE })).toBe(pictureRead.NOT_A_PICTURE);
     expect(await fs.readdir(await attachments()).catch(() => [])).toEqual([]);
   });
 
@@ -885,11 +885,22 @@ describe("Orkestrator, the top-level coordinator", () => {
     );
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
-    const held = [withPictureSlot(() => gate), withPictureSlot(() => gate)];
+    const enterSlot = pictureRead.withPictureSlot;
+    const held = [enterSlot(() => gate), enterSlot(() => gate)];
+    let joined!: () => void;
+    const queued = new Promise<void>((resolve) => (joined = resolve));
+    const slots = spyOn(pictureRead, "withPictureSlot").mockImplementation(((
+      work: () => Promise<unknown>,
+    ) => {
+      const run = enterSlot(work);
+      joined();
+      return run;
+    }) as typeof enterSlot);
     try {
       const asked = show([{ path: "~/Pictures/a.png" }], conversation);
-      // Give the call time to reach the queue for a slot; it cannot pass it.
-      await Bun.sleep(50);
+      // Both slots are held, so the call waits in the queue once it has joined
+      // it. A call that ends before that fails the assertions below.
+      await Promise.race([queued, asked]);
       expect(access).not.toHaveBeenCalled();
       allowed = false;
       release();
@@ -909,6 +920,7 @@ describe("Orkestrator, the top-level coordinator", () => {
     } finally {
       release();
       await Promise.all(held);
+      slots.mockRestore();
       access.mockRestore();
     }
   });

@@ -163,10 +163,11 @@ export function sidebarNavigator(page: Page, projectName: string) {
     // The mobile shell keeps the project list in a drawer.
     const openDrawer = page.getByRole("button", { name: "Open projects and environments" });
     await expect(expand.or(entry).or(openDrawer).first()).toBeVisible({ timeout: 30_000 });
-    for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-      const continueButton = page.getByRole("button", { name: label, exact: true });
-      if (await continueButton.isVisible()) await continueButton.click();
-    }
+    const continueButton = page.getByRole("button", {
+      name: "Continue without GitHub CLI",
+      exact: true,
+    });
+    if (await continueButton.isVisible()) await continueButton.click();
     // The mobile shell has a drawer toggle and may already show the drawer.
     const mobile =
       (await page

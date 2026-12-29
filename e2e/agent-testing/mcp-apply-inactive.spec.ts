@@ -172,11 +172,7 @@ function sidebarNavigator(page: Page, projectName: string) {
     const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry).first()).toBeVisible({ timeout: 30_000 });
     // A fake-model profile has no Claude login, so its notice opens too.
-    for (const label of [
-      "Continue without Claude",
-      "Continue without Docker",
-      "Continue without GitHub CLI",
-    ]) {
+    for (const label of ["Continue without Claude", "Continue without GitHub CLI"]) {
       const continueButton = page.getByRole("button", { name: label, exact: true });
       if (await continueButton.isVisible()) await continueButton.click();
     }

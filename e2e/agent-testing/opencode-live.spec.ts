@@ -172,10 +172,11 @@ function sidebarNavigator(page: Page, projectName: string) {
     await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });
-    for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-      const continueButton = page.getByRole("button", { name: label, exact: true });
-      if (await continueButton.isVisible()) await continueButton.click();
-    }
+    const continueButton = page.getByRole("button", {
+      name: "Continue without GitHub CLI",
+      exact: true,
+    });
+    if (await continueButton.isVisible()) await continueButton.click();
     await expect(page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });

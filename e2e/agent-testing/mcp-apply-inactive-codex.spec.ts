@@ -152,7 +152,6 @@ function sidebarNavigator(page: Page, projectName: string) {
     for (const label of [
       "Continue Without Codex",
       "Continue without Claude",
-      "Continue without Docker",
       "Continue without GitHub CLI",
     ]) {
       const continueButton = page.getByRole("button", { name: label, exact: true });

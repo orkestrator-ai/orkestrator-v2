@@ -110,9 +110,13 @@ test("Global settings opens the Docker tab and reviewed cleanup", async ({ page 
   for (const pass of ["first", "after reload"]) {
     if (pass === "after reload") await page.reload({ waitUntil: "domcontentloaded" });
     await openDockerTab(page);
-    const unavailable = page.getByText(
-      "Docker is not running. Start Docker to see its resources and containers.",
-    );
+    // The tab shows its own notice when the app knows Docker is unavailable, and
+    // Docker's own error when only the statistics are refused. On a host whose
+    // session may not use the daemon that error is "permission denied while
+    // trying to connect to the docker API". Neither state offers a cleanup.
+    const unavailable = page
+      .getByText("Docker is not running. Start Docker to see its resources and containers.")
+      .or(page.getByText(/permission denied while trying to connect to the docker/i));
     await expect(page.getByText("System resources", { exact: true }).or(unavailable)).toBeVisible({
       timeout: DOCKER_STATS_LOAD_MS,
     });

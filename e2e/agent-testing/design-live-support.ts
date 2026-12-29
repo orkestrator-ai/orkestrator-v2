@@ -80,10 +80,11 @@ export function sidebarNavigator(page: Page, projectName: string) {
     const expand = page.getByRole("button", { name: `Expand project ${projectName}` });
     const entry = sidebarEnvironmentRow(page, name);
     await expect(expand.or(entry).first()).toBeVisible({ timeout: 30_000 });
-    for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-      const continueButton = page.getByRole("button", { name: label, exact: true });
-      if (await continueButton.isVisible()) await continueButton.click();
-    }
+    const continueButton = page.getByRole("button", {
+      name: "Continue without GitHub CLI",
+      exact: true,
+    });
+    if (await continueButton.isVisible()) await continueButton.click();
     await expandProjectUntilVisible(expand, entry, { timeout: 30_000 });
     // A sidebar tooltip from the previous hover can sit over the entry. Never
     // press Escape to clear it: with nothing focused, Escape stops the active

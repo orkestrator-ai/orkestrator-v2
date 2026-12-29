@@ -440,6 +440,14 @@ describe("openCode2TurnTerminalError", () => {
     expect(openCode2TurnTerminalError([user("a", "r"), idle("b", "failed")], "r")).toMatch(
       /failed/,
     );
+    // With the provider's own error, so the bell can say why.
+    const refused = {
+      ...idle("b", "failed"),
+      error: { type: "ProviderError", message: "Incorrect API key provided" },
+    } as OpenCode2Message;
+    expect(openCode2TurnTerminalError([user("a", "r"), refused], "r")).toBe(
+      "Incorrect API key provided",
+    );
     // An earlier run's boundary is not this request's.
     expect(
       openCode2TurnTerminalError(

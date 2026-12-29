@@ -1,12 +1,13 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, test } from "bun:test";
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { Environment } from "@/types";
 import { mockToast, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
 import { unreadWords } from "@/lib/attention-words";
 import { appCommandScope } from "@/lib/node-scope-slots";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { sessionStore } from "@/stores/sessionStore";
 import { SHOWN_FAILURE_LIMIT, useShownFailureStore } from "@/stores/shownFailureStore";
 import { appCommandStore } from "@/test/app-command-store";
 import {
@@ -27,13 +28,16 @@ function environment(overrides: Partial<Environment> = {}): Environment {
   } as Environment;
 }
 
-type ToastOptions = { id: string; description: string; icon: ReactElement; position: string };
+type ToastOptions = { id: string; description: ReactNode; icon: ReactElement; position: string };
 
 function lastToast(): { title: unknown; options: ToastOptions } {
   const call = mockToast.mock.calls.at(-1);
   if (!call) throw new Error("toast was not shown");
   return { title: call[0], options: call[1] as ToastOptions };
 }
+
+/** The message as it reads on screen, kept up to date while it shows. */
+const description = () => render(<p>{lastToast().options.description}</p>).container;
 
 afterEach(() => {
   cleanup();
@@ -42,6 +46,7 @@ afterEach(() => {
   useShownFailureStore.persist.clearStorage();
   appCommandStore(paneLayoutStore).setState(appCommandStore(paneLayoutStore).getInitialState());
   appCommandStore(nativeAgentProjectionStore).setState({ projections: new Map() });
+  appCommandStore(sessionStore).setState({ sessions: new Map() });
 });
 
 describe("showEnvironmentUnreadToast", () => {
@@ -105,17 +110,94 @@ describe("showEnvironmentUnreadToast", () => {
     layout();
     showEnvironmentUnreadToast(failed("worker"));
     expect(lastToast().title).toBe("Agent failed");
-    expect(lastToast().options.description).toBe(
+    expect(description().textContent).toBe(
       "Review: “Codex 2 · Fix the login” stopped on an error. Open that tab to see it.",
     );
   });
 
+  const title = (text: string) =>
+    act(() =>
+      appCommandStore(nativeAgentProjectionStore).setState({
+        projections: new Map([["env-env-1:worker", { title: text } as never]]),
+      }),
+    );
+
+  test("the name follows the tab strip once the conversation's title has loaded", () => {
+    layout();
+    showEnvironmentUnreadToast(failed("worker"));
+    const shown = description();
+    expect(shown.textContent).toContain("“Codex 2 · Fix the login”");
+    title("Reply with a greeting");
+    expect(shown.textContent).toContain("“Codex 2 · Reply with a greeting”");
+  });
+
+  test("a tab the user named goes by that name", () => {
+    layout();
+    title("Reply with a greeting");
+    appCommandStore(sessionStore).setState({
+      sessions: new Map([["session", { tabId: "worker", name: "Login work" } as never]]),
+    });
+    showEnvironmentUnreadToast(failed("worker"));
+    expect(description().textContent).toContain("“Codex 2 · Login work”");
+  });
+
+  test("a tab or a build that is already open is not said to need opening", () => {
+    layout();
+    showEnvironmentUnreadToast(failed("worker"));
+    const shown = description();
+    expect(shown.textContent).toEndWith("Open that tab to see it.");
+    act(() => appCommandStore(paneLayoutStore).getState().setActiveTab("pane", "worker", "env-1"));
+    expect(shown.textContent).toBe("Review: “Codex 2 · Fix the login” stopped on an error.");
+
+    cleanup();
+    appCommandStore(paneLayoutStore)
+      .getState()
+      .finishHydration("env-build", {
+        root: {
+          kind: "leaf",
+          id: "pane",
+          activeTabId: "build",
+          tabs: [{ type: "claude-build", id: "build" }],
+        },
+        activePaneId: "pane",
+        containerId: null,
+      });
+    showEnvironmentUnreadToast(
+      environment({
+        id: "env-build",
+        unreadReason: "agent_failed",
+        unreadEnvironmentReason: "agent_failed",
+        unreadEnvironmentFailureAt: at,
+        unreadEnvironmentFailureSource: "build-pipeline",
+        unreadEnvironmentFailureReason: "step-verify",
+      }),
+    );
+    expect(lastToast().title).toBe("Build failed in the Verify step");
+    expect(description().textContent).toBe("Review: The build stopped on an error.");
+  });
+
+  test("work an update cut off is said to be unfinished, not failed", () => {
+    layout();
+    const shown = failed("worker");
+    shown.unreadSessionEntries![0]!.failureReason = "interrupted-update";
+    showEnvironmentUnreadToast(shown);
+    expect(lastToast().title).toBe("Interrupted by an app update");
+    expect(description().textContent).toBe(
+      "Review: “Codex 2 · Fix the login” was cut off before it finished, so its work may be incomplete. Open that tab to continue it.",
+    );
+    // A review's own session has no tab, and keeps its reason all the same.
+    shown.id = "env-2";
+    shown.unreadSessionEntries![0]!.sessionKey = "multi-review:review-1:interactive";
+    showEnvironmentUnreadToast(shown);
+    expect(lastToast().title).toBe("Interrupted by an app update");
+  });
+
   test("a failure in a tab it cannot name, a build's and an unattributed one still say so", () => {
     showEnvironmentUnreadToast(failed("elsewhere"));
-    expect(lastToast()).toMatchObject({
-      title: "Agent failed",
-      options: { description: "Review: The agent stopped on an error. Open its tab to see it." },
-    });
+    expect(lastToast().title).toBe("Agent failed");
+    expect(description().textContent).toBe(
+      "Review: The agent stopped on an error. Open its tab to see it.",
+    );
     const wide = (id: string, source?: "build-pipeline") =>
       environment({
         id,
@@ -153,10 +235,8 @@ describe("showEnvironmentUnreadToast", () => {
       activityAt: later,
     });
     showEnvironmentUnreadToast(both);
-    expect(lastToast()).toMatchObject({
-      title: "Failed",
-      options: { description: "Review: Something here stopped on an error." },
-    });
+    expect(lastToast().title).toBe("Failed");
+    expect(description().textContent).toBe("Review: Something here stopped on an error.");
   });
 
   test("a closed tab is said to be closed, and opening does not say otherwise after it", () => {

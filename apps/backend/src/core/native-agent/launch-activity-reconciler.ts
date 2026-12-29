@@ -64,11 +64,7 @@ import {
 } from "./observation.js";
 import { NativeAgentTurnRecovery } from "./turn-recovery.js";
 import type { NativeAgentUsageLimitResend } from "./usage-limit-resend.js";
-import {
-  PromptRejectedError,
-  ProviderUnavailableError,
-  TURN_STOPPED_BY_USER_MESSAGE,
-} from "../agent-provider-contract.js";
+import { PromptRejectedError, ProviderUnavailableError } from "../agent-provider-contract.js";
 import {
   claudeNativeParameterValues,
   effectiveClaudeNativeBackend,
@@ -84,6 +80,16 @@ import {
   withEnvironmentInteraction,
 } from "@orkestrator/protocol/environment-interaction";
 import { EvidencePositionAgreement, readActivityGroup } from "./activity-reads.js";
+import type { PlannedStopExplanation } from "../planned-stop.js";
+import {
+  plannedStopCovers,
+  readTurnFailure,
+  TURN_LOST,
+  turnEndFromTerminalError,
+  turnFailure,
+  turnFailureReason,
+  type TurnEnd,
+} from "./turn-end.js";
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import { queueString } from "./queue-message.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -385,8 +391,30 @@ export class NativeAgentLaunchActivityReconciler {
         observed?.providerSessionId === session.providerSessionId && observed.state === "working"
           ? !latestTurnStopped(current) && !completed
           : observed === undefined && unwatchedWorking && hasUnsettledTurn(current);
-      return lost ? "failed" : completed ? "finished" : "unproven";
+      return lost ? TURN_LOST : completed ? "finished" : "unproven";
     };
+  }
+
+  /**
+   * The planned stop that cut off this session's turn, if one did. Only a turn
+   * the previous backend left running and this one never saw, last seen before
+   * that stop, on this machine: a container's agent outlives the backend, so
+   * losing one is a failure of its own.
+   */
+  private plannedStopThatCut(
+    session: PersistedNativeAgentSession,
+    environment: Environment,
+    unwatchedWorking: boolean,
+  ): PlannedStopExplanation | undefined {
+    const stop = this.options.plannedStops?.previous();
+    const source = environment.agentActivitySources?.["native-agent"];
+    return unwatchedWorking &&
+      environment.environmentType === "local" &&
+      !this.observedSessionActivity.has(session.key) &&
+      hasUnsettledTurn(session) &&
+      plannedStopCovers(stop, source?.observedAt ?? source?.updatedAt)
+      ? stop
+      : undefined;
   }
 
   /**
@@ -1014,6 +1042,7 @@ export class NativeAgentLaunchActivityReconciler {
             unwatchedWorking,
             details.providerObserved === true,
             details.inlineQuestionIds,
+            this.plannedStopThatCut(session, environment, unwatchedWorking),
           );
           if (recorded.completed) completionCandidates.add(session.environmentId);
           if (recorded.attentionRecorded) attentionRecordedEnvironments.add(session.environmentId);
@@ -1119,7 +1148,8 @@ export class NativeAgentLaunchActivityReconciler {
                   unwatchedWorking &&
                   !this.observedSessionActivity.has(session.key) &&
                   hasUnsettledTurn(session) &&
-                  !this.runtimeStopPending(session)
+                  !this.runtimeStopPending(session) &&
+                  !this.host.isStopped()
                 ) {
                   await this.storage.recordEnvironmentSessionCompletion(
                     session.environmentId,
@@ -1127,6 +1157,12 @@ export class NativeAgentLaunchActivityReconciler {
                     "agent_failed",
                     completionKey(session),
                     session.logicalSessionKey,
+                    {
+                      failureReason: turnFailureReason(
+                        TURN_LOST,
+                        this.plannedStopThatCut(session, environment, unwatchedWorking),
+                      ),
+                    },
                   );
                   attentionRecordedEnvironments.add(session.environmentId);
                 }
@@ -1219,8 +1255,12 @@ export class NativeAgentLaunchActivityReconciler {
                   const outcome = session.turnOutcomes?.find(
                     (entry) => entry.requestId === latestRequestId(session),
                   );
-                  if (outcome) return outcome.outcome === "failed" ? "failed" : "finished";
-                  if (observation?.turnFailed === true) return "failed";
+                  if (outcome)
+                    return outcome.outcome === "failed"
+                      ? turnFailure({ text: outcome.error, failureKind: outcome.failureKind })
+                      : "finished";
+                  if (observation?.turnFailed === true)
+                    return readTurnFailure(groupProvider, session.providerSessionId);
                   try {
                     const end = await readTurnTerminalEnd(groupProvider, session);
                     if (end !== "finished") return end;
@@ -1585,7 +1625,11 @@ export class NativeAgentLaunchActivityReconciler {
     unwatchedWorking = false,
     providerObserved = false,
     inlineQuestionIds: readonly string[] = [],
+    plannedStop?: PlannedStopExplanation,
   ): Promise<{ completed: boolean; attentionRecorded: boolean }> {
+    // A stopping backend's agents go down with it. The turn's durable `active`
+    // state is left as it is, so the next start finds its end.
+    if (this.host.isStopped()) return { completed: false, attentionRecorded: false };
     const observed = this.observedSessionActivity.get(session.key);
     const currentObservation =
       observed?.providerSessionId === session.providerSessionId ? observed : undefined;
@@ -1637,9 +1681,10 @@ export class NativeAgentLaunchActivityReconciler {
     let attentionRecorded = false;
     if ((durableAttentionEdge || unwatchedTurnEnd) && owner === "environment") {
       const end = state === "waiting" ? undefined : ((await readTurnEnd?.()) ?? "finished");
+      const failure = typeof end === "object" ? end : undefined;
       const reason =
-        end === undefined ? "agent_waiting" : end === "failed" ? "agent_failed" : "agent_finished";
-      if (stillApplicable && !stillApplicable())
+        end === undefined ? "agent_waiting" : failure ? "agent_failed" : "agent_finished";
+      if (this.host.isStopped() || (stillApplicable && !stillApplicable()))
         return { completed: false, attentionRecorded: false };
       // A turn the goal loop will follow up is not the agent finishing. The
       // loop rings once when it stops. A failure and an approval still ring.
@@ -1660,7 +1705,10 @@ export class NativeAgentLaunchActivityReconciler {
           reason,
           state === "waiting" ? undefined : completionKey(session),
           session.logicalSessionKey,
-          { stopped },
+          {
+            stopped,
+            ...(failure ? { failureReason: turnFailureReason(failure, plannedStop) } : {}),
+          },
         );
         attentionRecorded = true;
       }
@@ -2502,9 +2550,6 @@ export class NativeAgentLaunchActivityReconciler {
   }
 }
 
-/** `unproven`: someone stopped the turn, or nothing shows how it ended. */
-type TurnEnd = "finished" | "failed" | "unproven";
-
 /**
  * The end a provider keeps off its lifecycle: OpenCode reads idle after a
  * failed turn and keeps the error on the request's answer; Grok's bridge
@@ -2520,8 +2565,7 @@ async function readTurnTerminalEnd(
   const requestId = session.dispatchedRequestIds?.at(-1);
   if (!requestId || !provider.turnTerminalError) return "finished";
   const terminalError = await provider.turnTerminalError(session.providerSessionId, requestId);
-  if (terminalError === null) return "finished";
-  return terminalError === TURN_STOPPED_BY_USER_MESSAGE ? "unproven" : "failed";
+  return turnEndFromTerminalError(terminalError);
 }
 
 /**
@@ -2557,7 +2601,7 @@ async function readJournaledTurnEnd(
   const status = await provider
     .dispatchStatus(session.providerSessionId, requestId)
     .catch(() => "unknown" as const);
-  if (status === "lost") return "failed";
+  if (status === "lost") return TURN_LOST;
   return status === "dispatched" ? "finished" : "unproven";
 }
 

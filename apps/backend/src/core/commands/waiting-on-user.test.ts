@@ -65,7 +65,7 @@ function request(
 function world(options: {
   environments?: unknown[];
   workspaces?: unknown[];
-  pipelines?: unknown[];
+  pipelines?: { record: { id: string } & Record<string, unknown> }[];
   layouts?: Record<string, unknown>;
   activity?: Record<string, string>;
   requests?: Record<string, unknown[] | Error>;
@@ -93,6 +93,8 @@ function world(options: {
       },
       listBuildPipelineSummaries: async (projectId: string) =>
         projectId === "app" ? (options.pipelines ?? []) : [],
+      getBuildPipeline: async (id: string) =>
+        (options.pipelines ?? []).find(({ record }) => record.id === id)?.record ?? null,
       coordinators: { listCoordinatorWorkspaces: async () => options.workspaces ?? [] },
     },
     nativeAgents: {
@@ -325,7 +327,12 @@ describe("what waits on the user on one machine", () => {
         failed("tabbed", {
           unreadEnvironmentReason: undefined,
           unreadSessionEntries: [
-            { sessionKey: "env-tabbed:one", reason: "agent_failed", activityAt: at(3) },
+            {
+              sessionKey: "env-tabbed:one",
+              reason: "agent_failed",
+              activityAt: at(3),
+              failureReason: "interrupted-update",
+            },
           ],
         }),
         // Stopped since: only the unread marker is left.
@@ -362,7 +369,7 @@ describe("what waits on the user on one machine", () => {
     expect(answer.items.map(({ id, tabId, since, title }) => [id, tabId, since, title])).toEqual([
       ["failed:mixed", undefined, at(2), "Failed"],
       ["failed:tabless", undefined, at(2), "Failed"],
-      ["failed:tabbed:one", "one", at(3), "Agent failed"],
+      ["failed:tabbed:one", "one", at(3), "Interrupted by an app update"],
       ["pipeline:p1", undefined, at(4), "Build failed: Ship it"],
       ["pipeline:p2", undefined, at(5), "Build failed: Ship it too"],
     ]);

@@ -44,7 +44,6 @@ function facts(id: string, overrides: Partial<EnvironmentRowFacts>): Environment
 }
 
 const FAILED_AT = "2026-10-28T15:00:00.000Z";
-const FAILURE_REASON = "usage limit reached, resets at nine in the evening";
 
 /** Each row's waiting tab and request, as its machine's registry reports it. */
 const PENDING: Record<string, AgentPendingInteractionSummary> = {
@@ -124,11 +123,11 @@ const ROWS: EnvironmentRowFacts[] = [
     unreadReason: "agent_failed",
     failures: [{ at: FAILED_AT, source: "build-pipeline" }],
   }),
-  // No client stores a reason yet; the line is built to carry one.
+  // The longest reason, which a narrow sidebar cuts short.
   facts("import-orders", {
     hasUnreadWork: true,
     unreadReason: "agent_failed",
-    failures: [{ tabId: "import-orders-agent", at: FAILED_AT, reason: FAILURE_REASON }],
+    failures: [{ tabId: "import-orders-agent", at: FAILED_AT, reason: "connection-lost" }],
   }),
   facts("remote-report", {
     live: false,
@@ -140,6 +139,27 @@ const ROWS: EnvironmentRowFacts[] = [
     environmentType: "containerized",
     hasUnreadWork: true,
     unreadReason: "setup_approval",
+  }),
+  facts("invoice-sync", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ tabId: "invoice-sync-agent", at: FAILED_AT, reason: "usage-limit" }],
+  }),
+  facts("release-notes", {
+    buildPipeline: true,
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ at: FAILED_AT, source: "build-pipeline", reason: "step-review" }],
+  }),
+  facts("theme-tokens", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ tabId: "theme-tokens-agent", at: FAILED_AT, reason: "interrupted-update" }],
+  }),
+  facts("audit-log", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ tabId: "audit-log-agent", at: FAILED_AT, reason: "interrupted-restart" }],
   }),
   facts("settings-page", {}),
 ];
@@ -194,8 +214,9 @@ function Row({
 /**
  * Sidebar rows in every attention state: waiting with a named approval, a
  * question and a sensitive form; working; finished (bell only, no line),
- * failed (a tab, a build, with a reason, and last known) and setup unread; idle and seen. `?before` hides the attention lines, as rows were drawn
- * before them.
+ * failed (a tab, a build, with a reason, and last known), setup, and
+ * interrupted by an update or a restart; idle and seen. `?before` hides the
+ * attention lines, as rows were drawn before them.
  */
 export function EnvironmentAttentionFixture() {
   const [opened, setOpened] = useState<string>("");

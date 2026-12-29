@@ -539,6 +539,78 @@ test("a record's failures read as its summary carries them, and its source is a 
   expect(recordUnreadFailures({ ...raw, hasUnreadWork: false })).toEqual([]);
 });
 
+test("a failure's reason travels as a known code only, for a tab and for the environment", () => {
+  const raw = (tabReason: unknown, wideReason: unknown) => ({
+    id: "env-1",
+    projectId: "p",
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    unreadEnvironmentReason: "agent_failed",
+    unreadEnvironmentFailureAt: "2026-12-01T10:00:00.000Z",
+    unreadEnvironmentFailureReason: wideReason,
+    unreadSessionEntries: [
+      {
+        sessionKey: "env-env-1:tab",
+        reason: "agent_failed",
+        activityAt: "2026-12-01T09:00:00.000Z",
+        failureReason: tabReason,
+      },
+      // A later finish of the same record holds no failure to explain.
+      {
+        sessionKey: "env-env-1:done",
+        reason: "agent_finished",
+        activityAt: "2026-12-01T09:00:00.000Z",
+        failureReason: "usage-limit",
+      },
+    ],
+  });
+  const known = raw("interrupted-update", "tests-failed");
+  const summary = toNodeEnvironmentSummary("node" as BackendId, known)!;
+  expect(summary.alertTabs).toEqual([
+    {
+      tabId: "tab",
+      reason: "agent_failed",
+      activityAt: "2026-12-01T09:00:00.000Z",
+      failureReason: "interrupted-update",
+    },
+  ]);
+  expect(summary.environmentFailureReason).toBe("tests-failed");
+  expect(JSON.stringify(summary.finishedTabs)).not.toContain("usage-limit");
+  expect(recordUnreadFailures(known)).toEqual([
+    { tabId: "tab", at: "2026-12-01T09:00:00.000Z", reason: "interrupted-update" },
+    { at: "2026-12-01T10:00:00.000Z", reason: "tests-failed" },
+  ]);
+  const text = raw("Error in /home/someone: sk-secret", "a-newer-code");
+  expect(JSON.stringify(toNodeEnvironmentSummary("node" as BackendId, text))).not.toMatch(
+    /secret|newer/,
+  );
+  // The mark itself stays, with its general words.
+  expect(recordUnreadFailures(text)).toHaveLength(2);
+});
+
+test("a failed session no tab owns gives its reason to a failure without a tab", () => {
+  const raw = (...reasons: unknown[]) => ({
+    id: "env-1",
+    projectId: "p",
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    unreadSessionEntries: reasons.map((failureReason, index) => ({
+      sessionKey: `multi-review:review-${index}:interactive`,
+      reason: "agent_failed",
+      activityAt: `2026-12-01T1${index}:00:00.000Z`,
+      failureReason,
+    })),
+  });
+  expect(recordUnreadFailures(raw("usage-limit", "interrupted-update"))).toEqual([
+    { reason: "interrupted-update" },
+  ]);
+  // An older cause is not the newest failure's.
+  expect(recordUnreadFailures(raw("usage-limit", undefined))).toEqual([{}]);
+  expect(
+    toNodeEnvironmentSummary("node" as BackendId, raw("network-problem"))?.environmentFailureReason,
+  ).toBe("network-problem");
+});
+
 test("requests left with the user and an environment-wide finish time are projected and validated", () => {
   const since = "2026-12-17T10:00:00Z";
   const raw = {

@@ -3,7 +3,11 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { environmentAttentionItems } from "@orkestrator/protocol/attention-list";
 import { failureWords } from "@orkestrator/protocol/environment-attention";
 import { summarizePendingInteractions } from "@orkestrator/protocol/agent-registry";
-import { isCancelledBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
+import {
+  isBuildPipeline,
+  isCancelledBuildPipeline,
+  type BuildPipeline,
+} from "@orkestrator/protocol/build-pipeline";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
 import type { listWaitingOnUserCommand } from "@orkestrator/protocol/contract/domains/node-mail";
 import {
@@ -23,6 +27,7 @@ import {
 } from "@orkestrator/protocol/node-summaries";
 import { runWithTimeout } from "../abortable-timing.js";
 import type { Environment } from "../models.js";
+import { buildFailureReason } from "../workflow-failure-reason.js";
 import { unreadEnvironmentFailures } from "../storage/index.js";
 import { nativeTabsOfLayout } from "../public-api/index.js";
 import { openAgentCards, pendingCredentialRequests } from "../environments/index.js";
@@ -295,7 +300,9 @@ class Collector {
       environment as unknown as Record<string, unknown>,
     );
     const attention = summary && environmentAttentionItems(summary);
-    for (const { tabId, at } of attention?.failedTurnsSettled ? [] : (attention?.failedTurns ?? []))
+    for (const { tabId, at, reason } of attention?.failedTurnsSettled
+      ? []
+      : (attention?.failedTurns ?? []))
       this.add({
         ...base,
         id: tabId ? `${failedTurnId(environmentId)}:${tabId}` : failedTurnId(environmentId),
@@ -303,6 +310,7 @@ class Collector {
         kind: "error",
         title: failureWords(
           tabId ? "agent" : onlyBuildsFailed(environment) ? "build-pipeline" : "unknown",
+          reason,
         ),
         since: time(at),
       });
@@ -412,13 +420,19 @@ class Collector {
       }
       if (!paused && onlyBuildsFailed(environment)) same.add(failedTurnId(environment.id));
       this.items = this.items.filter((item) => !same.has(item.id));
+      // The list row leaves the test results out, which may be the cause.
+      const whole = paused ? null : await this.context.storage.getBuildPipeline(record.id);
+      const failed = failureWords(
+        "build-pipeline",
+        whole && isBuildPipeline(whole.snapshot) ? buildFailureReason(whole.snapshot) : undefined,
+      );
       this.add({
         id: `pipeline:${record.id}`,
         projectId,
         environmentId: environment.id,
         environmentName: bounded(environment.name),
         kind: "error",
-        title: `${paused ? "Build paused" : "Build failed"}: ${snapshot.taskTitle}`,
+        title: `${paused ? "Build paused" : failed}: ${snapshot.taskTitle}`,
         since: time(record.updatedAt),
       });
     }

@@ -740,6 +740,49 @@ describe("what a pipeline's end rings", () => {
     ).toBe("agent_failed");
   });
 
+  test("a failure keeps the newest build's cause or step, on either path", async () => {
+    const failedAt = (id: string, phase: "building" | "verifying", error: string) =>
+      pipeline(id, "e1", "failed", {
+        error,
+        failureContext: { phase, kind: "stage-transition" },
+      });
+    for (const stalled of [false, true]) {
+      const storage = await store();
+      const { observer } = watched(storage);
+      await observer.start();
+      await save(storage, pipeline("p1", "e1", "building"));
+      await observer.observe("p1");
+      if (stalled) {
+        await save(storage, pipeline("p1", "e1", "building", STALL));
+        await observer.observe("p1");
+      }
+      await save(
+        storage,
+        failedAt("p1", "building", "The claude session failed: usage limit reached"),
+      );
+      await observer.observe("p1");
+      expect((await storage.getEnvironment("e1"))!.unreadEnvironmentFailures).toMatchObject([
+        { reason: "usage-limit" },
+      ]);
+    }
+    const storage = await store();
+    const { observer } = watched(storage);
+    await observer.start();
+    for (const id of ["p1", "p2"]) await save(storage, pipeline(id, "e1", "building"));
+    await observer.reconcile();
+    await save(
+      storage,
+      failedAt("p1", "building", "The claude session failed: usage limit reached"),
+    );
+    await observer.observe("p1");
+    await Bun.sleep(2);
+    await save(storage, failedAt("p2", "verifying", "Criteria were not met"));
+    await observer.observe("p2");
+    expect((await storage.getEnvironment("e1"))!.unreadEnvironmentFailures).toMatchObject([
+      { source: "build-pipeline", reason: "step-verify" },
+    ]);
+  });
+
   for (const error of [
     "Build cancelled",
     "Build cancelled, but stopping every agent could not be confirmed: offline",

@@ -20,6 +20,7 @@ import { readClaudeDefaultModel } from "../claude-default-model.js";
 import { withPastedNotes } from "../terminal-project-notes.js";
 import { LOW_PRIORITY_SHELL_PREFIX } from "../process-priority.js";
 import * as hooks from "./hooks.js";
+import { stopFailureCause } from "./stop-failure.js";
 import {
   AsyncMutex,
   COMMAND_AFTER_IDLE_SETTLE_MS,
@@ -1247,6 +1248,7 @@ export class TmuxSession {
           this.environmentId,
           `claude-tmux:${this.sessionId}:${event.id}`,
           this.tabId,
+          stopFailureCause(event.payload),
         )
         .catch((error: unknown) => {
           log.warn("turn.failure-record-failed", {

@@ -25,6 +25,7 @@ export const environmentAttentionEvent = defineEvent({
     occurredAt: Schema.String,
     credentialRequest: Schema.optional(Schema.Boolean),
     tabId: Schema.optional(Schema.String),
+    failureReason: Schema.optional(Schema.String),
   }),
 });
 

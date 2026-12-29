@@ -554,6 +554,21 @@ describe("from the backend's attention events", () => {
       });
     });
 
+    test("work an update cut off is told without any sound", async () => {
+      await mounted();
+      deliver({
+        ...attention("worker", "cut-off"),
+        reason: "agent_failed",
+        failureReason: "interrupted-update",
+      });
+      await waitFor(() => expect(shownNotifications).toHaveLength(1));
+      expect(shownNotifications[0]).toMatchObject({
+        title: "Interrupted by an app update",
+        options: { silent: true },
+      });
+      expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
+    });
+
     test("follows each setting on its own", async () => {
       appCommandStore(configStore)
         .getState()

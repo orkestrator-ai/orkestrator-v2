@@ -159,6 +159,36 @@ describe("failure and finished desktop notifications", () => {
     await notificationReady({ ...question, reason: "agent_finished" });
   });
 
+  test("says why it failed, from the event or from the record", async () => {
+    showAttentionDesktopNotification({
+      ...failure,
+      tabId: "failed-tab",
+      failureReason: "authentication",
+    });
+    expect(shown[0]!.title).toBe("Agent failed: sign-in needed");
+    buildFailure(failure.occurredAt);
+    record({ unreadEnvironmentFailureReason: "tests-failed" });
+    showAttentionDesktopNotification(failure);
+    expect(shown[1]!.title).toBe("Build failed: tests failed");
+    // A newer machine's code this version does not know adds nothing.
+    showAttentionDesktopNotification({
+      ...failure,
+      tabId: "failed-tab",
+      failureReason: "a-newer-code",
+    });
+    expect(shown[2]!.title).toBe("Agent failed");
+  });
+
+  test("one notification speaks for every agent an update cut off, and waits for no record", async () => {
+    const cutOff = { ...failure, failureReason: "interrupted-update" };
+    await notificationReady(cutOff);
+    showAttentionDesktopNotification(cutOff);
+    expect(shown[0]!.title).toBe("Interrupted by an app update");
+    expect(shown[0]!.options.body).toBe(
+      "webapp · fix-login: work may be unfinished. Other agents may have been cut off too.",
+    );
+  });
+
   test("another machine's build failure is read from its summary", () => {
     portalStore.store.setState({
       nodes: [

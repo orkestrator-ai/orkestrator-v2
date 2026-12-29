@@ -213,6 +213,8 @@ const STORE_LAYOUTS: Record<string, StoreLayout> = {
   "home-status-rounds": { kind: "record" },
   // This machine's load history, one row (`machine-load-history.ts`).
   "machine-load-history": { kind: "record" },
+  // That the last stop was asked for, one row until the next start (`planned-stops.ts`).
+  "planned-stop": { kind: "record" },
   // What finished builds and Multi Reviews left behind, one row each (`work-history.ts`).
   "work-history": { kind: "record", owner: ownerField("projectId") },
   // What their tests gave, with the end of each command's output (`kept-test-results.ts`).

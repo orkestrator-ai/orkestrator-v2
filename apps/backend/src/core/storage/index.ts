@@ -181,10 +181,11 @@ export {
   type SuborksStorage,
   SuborkStorageError,
 } from "./suborks.js";
+export type { PlannedStop, PlannedStopsStorage } from "./planned-stops.js";
 export {
   type CompletedWork,
   failuresReplacedBy,
-  newestUnreadFailureSource,
+  newestUnreadEnvironmentFailure,
   type ProvenFailures,
   unreadEnvironmentFailures,
   unreadSessions,

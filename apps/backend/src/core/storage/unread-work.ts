@@ -15,6 +15,7 @@ import {
   isFinishedAttentionReason,
   preferredUnreadReason,
 } from "@orkestrator/protocol/environment-attention";
+import { failureReason, type FailureReason } from "@orkestrator/protocol/failure-reasons";
 import type {
   AgentActivitySource,
   Environment,
@@ -48,6 +49,8 @@ export interface UnreadWork {
   sessionKey?: string;
   /** For an environment-wide failure: what failed, when the caller knows. */
   source?: AgentActivitySource;
+  /** For a failure: why, when the caller knows. */
+  failureReason?: FailureReason;
   /** Someone stopped the turn, or nothing shows how it ended: no success is proven. */
   stopped?: boolean;
   completed?: CompletedWork;
@@ -117,12 +120,12 @@ export function unreadEnvironmentFailures(environment: Environment): UnreadEnvir
   ];
 }
 
-/** What recorded `unreadEnvironmentFailureAt`, when the record says. */
-export function newestUnreadFailureSource(
+/** The failure `unreadEnvironmentFailureAt` is the time of, as far as the record says. */
+export function newestUnreadEnvironmentFailure(
   environment: Environment,
-): AgentActivitySource | undefined {
+): UnreadEnvironmentFailure | undefined {
   const failures = unreadEnvironmentFailures(environment);
-  return failures.length ? newestFailure(failures).source : undefined;
+  return failures.length ? newestFailure(failures) : undefined;
 }
 
 /** Publish the compatibility fields and the entries in the same durable write. */
@@ -200,7 +203,17 @@ function ranSession(
   }
 }
 
-const withoutFailedAt = ({ failedAt: _failedAt, ...entry }: UnreadSessionEntry) => entry;
+const withoutFailure = ({
+  failedAt: _failedAt,
+  failureReason: _failureReason,
+  ...entry
+}: UnreadSessionEntry): UnreadSessionEntry => entry;
+
+/** The field as stored: only a known reason, so nothing else can ever reach a record. */
+const reasonField = (value: unknown): { failureReason?: FailureReason } => {
+  const reason = failureReason(value);
+  return reason ? { failureReason: reason } : {};
+};
 
 /** The entries without the failures of tabs that `completed` ran. */
 function withoutWorkFailures(
@@ -216,12 +229,13 @@ function withoutWorkFailures(
       !work.some((id) => ranSession(environment.id, source, id, entry.sessionKey))
     )
       return [entry];
-    return entry.reason === "agent_failed" ? [] : [withoutFailedAt(entry)];
+    return entry.reason === "agent_failed" ? [] : [withoutFailure(entry)];
   });
 }
 
 export function attributeUnreadWork(environment: Environment, work: UnreadWork): void {
   const { reason, sessionKey, source, completed } = work;
+  const why = failureReason(work.failureReason);
   const sessions = withoutWorkFailures(environment, completed);
   const environmentReason = unreadEnvironmentReason(environment);
   const overflow = environment.unreadSessionOverflow === true;
@@ -235,7 +249,7 @@ export function attributeUnreadWork(environment: Environment, work: UnreadWork):
       reason === "agent_failed"
         ? [
             ...failures.filter((failure) => failure.source !== source),
-            { ...(source ? { source } : {}), at: recordedAt },
+            { ...(source ? { source } : {}), at: recordedAt, ...(why ? { reason: why } : {}) },
           ]
         : failures;
     const next = isFinishedAttentionReason(reason) && kept.length ? "agent_failed" : reason;
@@ -249,13 +263,27 @@ export function attributeUnreadWork(environment: Environment, work: UnreadWork):
     return;
   }
   const activityAt = environment.lastActivityAt ?? new Date(0).toISOString();
-  const failedAt = sessionFailedAt(sessions.find((entry) => entry.sessionKey === sessionKey));
-  if (reason === "agent_failed" || failedAt === undefined) {
+  const earlier = sessions.find((entry) => entry.sessionKey === sessionKey);
+  const failedAt = sessionFailedAt(earlier);
+  if (reason === "agent_failed") {
+    remaining.push({ sessionKey, reason, activityAt, ...reasonField(why) });
+  } else if (failedAt === undefined) {
     remaining.push({ sessionKey, reason, activityAt });
   } else if (!isFinishedAttentionReason(reason)) {
-    remaining.push({ sessionKey, reason, activityAt, failedAt });
+    remaining.push({
+      sessionKey,
+      reason,
+      activityAt,
+      failedAt,
+      ...reasonField(earlier?.failureReason),
+    });
   } else if (work.stopped) {
-    remaining.push({ sessionKey, reason: "agent_failed", activityAt: failedAt });
+    remaining.push({
+      sessionKey,
+      reason: "agent_failed",
+      activityAt: failedAt,
+      ...reasonField(earlier?.failureReason),
+    });
   } else {
     remaining.push({ sessionKey, reason, activityAt });
   }
@@ -345,8 +373,8 @@ export function replaceProvenFailures(environment: Environment, proven: ProvenFa
     )
       return entry;
     return entry.reason === "agent_failed"
-      ? { ...entry, reason: "agent_finished" }
-      : withoutFailedAt(entry);
+      ? { ...withoutFailure(entry), reason: "agent_finished" }
+      : withoutFailure(entry);
   });
   const remaining = failures.filter((it) => it.source !== source?.source || it.at !== source?.at);
   if (

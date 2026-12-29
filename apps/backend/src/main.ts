@@ -143,12 +143,18 @@ const lifetime = createBackendLifetime({
     },
   }),
 });
-const stop = (signal: NodeJS.Signals) => {
+let recordPlannedStop: (() => void) | undefined;
+let stopRequested = false;
+/** `planned`: someone or something asked for this stop, rather than a parent that died. */
+const stop = (signal: NodeJS.Signals, { planned }: { planned: boolean }) => {
+  // First, so the record is on disk before any agent goes down.
+  if (!stopRequested && planned) recordPlannedStop?.();
+  stopRequested = true;
   abortPathDiscovery();
   void lifetime.stop(signal);
 };
-process.on("SIGINT", () => stop("SIGINT"));
-process.on("SIGTERM", () => stop("SIGTERM"));
+process.on("SIGINT", () => stop("SIGINT", { planned: true }));
+process.on("SIGTERM", () => stop("SIGTERM", { planned: true }));
 // Also cover an explicit process exit on an early startup failure.
 process.once("exit", abortPathDiscovery);
 
@@ -169,7 +175,7 @@ startReparentWatchdog({
   initialParentPid,
   onReparented: () => {
     log.warn("parent.exited");
-    stop("SIGTERM");
+    stop("SIGTERM", { planned: false });
   },
 });
 
@@ -274,6 +280,8 @@ await lifetime.start(
           : undefined,
       ),
     });
+
+    recordPlannedStop = () => backend.recordPlannedStop();
 
     // Released even after a failed `init()`: `shutdown()` stops whatever it started.
     yield* lifetime.stage(
@@ -493,7 +501,7 @@ await lifetime.start(
           dataDir: options.dataDir,
           currentVersion: APP_VERSION,
           // The launcher sees `restart-requested` and starts the new release.
-          shutdown: () => void lifetime.stop("SIGTERM"),
+          shutdown: () => stop("SIGTERM", { planned: true }),
         }).start();
       }
     }

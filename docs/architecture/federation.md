@@ -1314,7 +1314,8 @@ button):
 - **Desktop notifications** come from `environment-attention` events, each
   behind its own setting: questions and failures on, finished work off at
   first. Every agent failure raises an event, whatever the unread badge
-  already shows. A notification names only the project and environment, and
+  already shows, except that the turns one update or restart cut off raise a
+  single, silent one. A notification names only the project and environment, and
   opens the event's `tabId`. Without one it opens the tab listed with the
   event's own time, or else the environment alone. None is shown for an
   environment on screen in the focused window, a credential request's included;
@@ -1338,9 +1339,14 @@ button):
   record says a build did (`unreadEnvironmentFailureSource`, the summary's
   `environmentFailureSource`), and "Failed" when its machine names neither, as
   one on an older version does (`failureWords` in the protocol, shared with the
-  coordinator's list). `UnreadFailure.reason` makes it "Agent failed: usage
-  limit reached"; nothing stores a reason yet. The bell is announced with the
-  same words. A row whose machine is unreachable reads "Agent failed · last
+  coordinator's list). With a stored reason it reads "Agent failed: usage limit
+  reached" or "Build failed in the Review step", and work an update or restart of
+  Orkestrator cut off reads "Interrupted by an app update", in amber. The reasons,
+  their sources and what older machines show are in
+  [unread-attention.md](unread-attention.md#why-it-failed). The bell is announced
+  with the same words. The message on opening the environment names the failed tab
+  as the tab strip does (`agentTabTitle`), follows it when the conversation's
+  title loads, and does not say to open a tab that is already on screen. A row whose machine is unreachable reads "Agent failed · last
   known", without the failure colour, and opens the environment alone.
   A plain unread finish (`agent_finished`,
   `terminal_finished`) has no line: the amber bell beside the name marks it,

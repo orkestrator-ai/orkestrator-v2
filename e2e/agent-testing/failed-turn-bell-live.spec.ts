@@ -1,6 +1,6 @@
 /**
- * Failed native turns ring "Agent failed", live (to-do 5160 (retired)
- * task 4). Opt-in (`ORKESTRATOR_AGENT_TEST_LIVE_FAILED_TURN_BELL=1`) against a
+ * Failed native turns ring "Agent failed" and say why, live
+ * (to-do 5160 (retired) task 4). Opt-in (`ORKESTRATOR_AGENT_TEST_LIVE_FAILED_TURN_BELL=1`) against a
  * running credential-free agent-test profile. No login and nothing billed:
  * the profile's own Claude settings, Codex config, Pi `models.json` and
  * OpenCode `opencode.json` are pointed at a loopback model that refuses every
@@ -29,6 +29,9 @@
  * - `restart`: a held turn's backend is SIGKILLed and the profile restarted;
  *   a local bridge goes with it. The restarted backend must ring
  *   `agent_failed`.
+ * - `planned-restart`: the same with a backend that is asked to stop
+ *   (`dev:stop` alone), as when the app quits or updates. The turn must be
+ *   told as interrupted by a restart, not as failed.
  *
  * `ORKESTRATOR_AGENT_TEST_BELL_ENVIRONMENT=container` (to-do 5160 (retired) task 6) runs
  * the bell environment as a container instead, for native Claude only, and
@@ -43,6 +46,10 @@
  * (`mise run docker:build:dev --profile <p>`); a host whose firewall drops
  * container traffic to the profile needs the `docker:disposable
  * --host-loopback` daemon, as `container-claude-terminal-signal.spec.ts` does.
+ *
+ * The message on opening the environment must give each case's reason
+ * (`TOAST_TITLES`), name the open tab as the tab strip does and not say to
+ * open it (`wrongToastTab`).
  *
  * Every case then opens the tab and reads what it shows below the case's
  * prompt: a failed or lost turn its error, and a lost one its reason ("Turn
@@ -98,6 +105,7 @@ import {
   tabCase,
   TOAST_TITLES,
   wrongTabOutcome,
+  wrongToastTab,
   type BellCase,
   type BellPlatform,
   type TabRow,
@@ -136,6 +144,9 @@ type CaseRecord = {
   turnPhase?: string;
   turnError?: string;
   toast?: boolean;
+  /** The message's text on opening the environment, and the open tab's name in the strip. */
+  toastText?: string;
+  tabTitle?: string;
   /** What the opened tab shows below the case's prompt. */
   tab?: TabRow[];
   bridge?: string;
@@ -232,12 +243,19 @@ function runAsync(command: string, args: string[], timeoutMs: number) {
   });
 }
 
-/** SIGKILL this profile's backend (only it), then bring the profile back headless. */
-async function crashAndRestart(status: FullStatus): Promise<FullStatus> {
+/**
+ * Bring the profile back headless after its backend was SIGKILLed (only it)
+ * or, `planned`, asked to stop as the app asks when it quits.
+ */
+async function restartProfile(
+  status: FullStatus,
+  { planned }: { planned: boolean },
+): Promise<FullStatus> {
   const stored = JSON.parse(
     readFileSync(path.join(path.dirname(status.dataDir!), "profile.json"), "utf8"),
   ) as StoredProfileSelection;
-  process.kill(profileBackendPid(status), "SIGKILL");
+  const backend = profileBackendPid(status);
+  if (!planned) process.kill(backend, "SIGKILL");
   const stop = await runAsync("mise", ["run", "dev:stop", "--profile", profile], 120_000);
   expect(stop.code, `dev:stop failed: ${stop.stderr}`).toBe(0);
   const output = openSync(test.info().outputPath(`dev-test-restart-${Date.now()}.log`), "a");
@@ -392,7 +410,7 @@ async function viewUnreadCodexResult(
     await expect(other).toHaveAttribute("aria-selected", "true");
     expect(await unread()).toBe("agent_failed");
     await expect(
-      page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.agent_failed, { exact: true }),
+      page.locator("[data-sonner-toast]").getByText(TOAST_TITLES.refused, { exact: true }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Open projects and environments", exact: true }).click();
     await capture("mobile-unseen");
@@ -708,7 +726,7 @@ test.describe("failed native turns ring the right bell", () => {
                 record.bridge = killBridge(status, platform, bell.id);
               } else {
                 const bridgeBefore = containerId ? containerBridgePid(containerId) : undefined;
-                status = await crashAndRestart(status);
+                status = await restartProfile(status, { planned: kind === "planned-restart" });
                 invoke = await authenticatedInvoke(page, status, profile);
                 openEnvironment = sidebarNavigator(page, fixture!.name);
                 await page.goto(status.browserUrl!);
@@ -786,14 +804,29 @@ test.describe("failed native turns ring the right bell", () => {
               record.toast = true;
             } else {
               await goto(bell.name);
-              await expect(
-                page
-                  .locator("[data-sonner-toast]")
-                  .getByText(TOAST_TITLES[expected], { exact: true }),
-              ).toBeVisible({
-                timeout: 10_000,
+              const message = page.locator("[data-sonner-toast]").filter({
+                has: page.getByText(TOAST_TITLES[tabCase(kind, ENVIRONMENT)], { exact: true }),
               });
+              await expect(message).toBeVisible({ timeout: 10_000 });
               record.toast = true;
+              if (kind !== "stop") {
+                // Both names follow the conversation's title when it loads.
+                const strip = page.locator('[role="tab"][aria-selected="true"]', {
+                  hasText: /bell|Reply/i,
+                });
+                await expect
+                  .poll(
+                    async () => {
+                      record.tabTitle = (await strip.first().innerText()).trim();
+                      record.toastText = await message
+                        .locator("[data-description]")
+                        .innerText({ timeout: 1_000 });
+                      return wrongToastTab(record.toastText, record.tabTitle);
+                    },
+                    { timeout: 3_000, intervals: [200] },
+                  )
+                  .toBeUndefined();
+              }
             }
             // Let the toast finish sliding in before the screenshot.
             await sleep(800);

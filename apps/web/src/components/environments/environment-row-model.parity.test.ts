@@ -263,6 +263,22 @@ const cases: Array<[string, Partial<Environment>, Markers]> = [
   ["finished work nobody has opened", { hasUnreadWork: true, unreadReason: "agent_finished" }, {}],
   ["a failed turn nobody has opened", { hasUnreadWork: true, unreadReason: "agent_failed" }, {}],
   [
+    "a turn an update cut off",
+    {
+      hasUnreadWork: true,
+      unreadReason: "agent_failed",
+      unreadSessionEntries: [
+        {
+          sessionKey: "env-env-1:tab",
+          reason: "agent_failed",
+          activityAt: "2026-11-19T09:40:00.000Z",
+          failureReason: "interrupted-update",
+        },
+      ],
+    },
+    {},
+  ],
+  [
     "an agent waiting on a question",
     { agentActivityState: "waiting", hasUnreadWork: true, unreadReason: "agent_question" },
     {},

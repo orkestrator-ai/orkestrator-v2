@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { FailureReason } from "@orkestrator/protocol/failure-reasons";
 import type {
   AgentActivityCompletionOutcome,
   AgentActivitySource,
@@ -15,7 +16,7 @@ import { createEnvironment, StorageService } from "./service.js";
 import {
   attributeUnreadWork,
   MAX_UNREAD_SESSION_KEYS,
-  newestUnreadFailureSource,
+  newestUnreadEnvironmentFailure,
   unreadEnvironmentFailures,
 } from "./unread-work.js";
 
@@ -108,6 +109,71 @@ describe("a tab", () => {
   });
 });
 
+describe("why it failed", () => {
+  const fail = (tab: string, failureReason?: FailureReason) =>
+    storage.recordEnvironmentSessionCompletion(id, next(), "agent_failed", undefined, tab, {
+      failureReason,
+    });
+  const entry = async () => (await read()).unreadSessionEntries![0]!;
+
+  test("is kept on the tab's mark and named in its announcement", async () => {
+    await fail("one", "usage-limit");
+    expect(await entry()).toMatchObject({ reason: "agent_failed", failureReason: "usage-limit" });
+    expect(rung.mock.calls[0]![0]).toMatchObject({ failureReason: "usage-limit" });
+    // A newer failure with no known cause does not keep the old one's.
+    await fail("one");
+    expect(await entry()).not.toHaveProperty("failureReason");
+    expect(rung.mock.calls[1]![0]).not.toHaveProperty("failureReason");
+  });
+
+  test("outlives a question and a stopped turn, and leaves with the failure", async () => {
+    await fail("one", "network-problem");
+    await turn("one", "agent_waiting");
+    expect(await entry()).toMatchObject({ reason: "agent_waiting" });
+    await turn("one", "agent_finished", true);
+    expect(await entry()).toMatchObject({
+      reason: "agent_failed",
+      failureReason: "network-problem",
+    });
+    await turn("one", "agent_finished");
+    expect(await entry()).toMatchObject({ reason: "agent_finished" });
+    expect(await entry()).not.toHaveProperty("failureReason");
+  });
+
+  test("belongs to each source's own failure", async () => {
+    for (const [source, failureReason] of [
+      ["build-pipeline", "step-verify"],
+      ["multi-review", "review:tests-failed"],
+    ] as const) {
+      await storage.setEnvironmentAgentActivity(id, "working", next(), source);
+      await storage.setEnvironmentAgentActivity(id, "idle", next(), source, undefined, false, {
+        completionOutcome: "failed",
+        failureReason,
+      });
+    }
+    expect(unreadEnvironmentFailures(await read())).toMatchObject([
+      { source: "build-pipeline", reason: "step-verify" },
+      { source: "multi-review", reason: "review:tests-failed" },
+    ]);
+    expect(newestUnreadEnvironmentFailure(await read())?.reason).toBe("review:tests-failed");
+    await run("multi-review", "succeeded");
+    expect(newestUnreadEnvironmentFailure(await read())?.reason).toBe("step-verify");
+  });
+
+  test("interruptions stay unread on every tab but are announced once", async () => {
+    await fail("one", "interrupted-update");
+    await fail("two", "interrupted-update");
+    expect((await read()).unreadSessionEntries).toMatchObject([
+      { failureReason: "interrupted-update" },
+      { failureReason: "interrupted-update" },
+    ]);
+    expect(rung).toHaveBeenCalledTimes(1);
+    // A real failure beside them still rings.
+    await fail("three", "connection-lost");
+    expect(rung).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("a source", () => {
   for (const source of ["build-pipeline", "graph-run", "multi-review"] as const) {
     test(`${source} replaces its own failure once it says nothing of it is still failed`, async () => {
@@ -147,13 +213,15 @@ describe("a source", () => {
 
   test("the newest remaining failure's own time is what is shown", async () => {
     const pipelineAt = (await run("build-pipeline", "failed")).unreadEnvironmentFailureAt;
-    expect(newestUnreadFailureSource(await run("multi-review", "failed"))).toBe("multi-review");
+    expect(newestUnreadEnvironmentFailure(await run("multi-review", "failed"))?.source).toBe(
+      "multi-review",
+    );
     const kept = await run("multi-review", "succeeded");
     expect(kept).toMatchObject({
       unreadReason: "agent_failed",
       unreadEnvironmentFailureAt: pipelineAt,
     });
-    expect(newestUnreadFailureSource(kept)).toBe("build-pipeline");
+    expect(newestUnreadEnvironmentFailure(kept)?.source).toBe("build-pipeline");
   });
 
   test("a terminal that finished, or a failure without a source, settles nothing", async () => {

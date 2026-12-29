@@ -1,4 +1,5 @@
 import type { FailureSource } from "./environment-attention.js";
+import { failureReason, type FailureReason } from "./failure-reasons.js";
 import type { NodeEnvironmentSummary, UserRequestSummary } from "./node-summaries.js";
 
 /**
@@ -25,8 +26,8 @@ export interface AttentionTab {
 export interface UnreadFailure extends AttentionTab {
   /** Set when a build recorded a failure no tab owns; its owner said so. */
   source?: "build-pipeline";
-  /** Why, in a few words, when its owner stored a reason. */
-  reason?: string;
+  /** Why, when its owner stored a reason this version knows. */
+  reason?: FailureReason;
 }
 
 export function failureSource({ tabId, source }: UnreadFailure): FailureSource {
@@ -67,6 +68,7 @@ type AttentionFacts = Pick<
   | "environmentFinishedAt"
   | "environmentFailureAt"
   | "environmentFailureSource"
+  | "environmentFailureReason"
   | "unreadReason"
   | "hasWaitingNativeTab"
   | "waitingTmuxTabs"
@@ -84,6 +86,11 @@ const attentionTab = ({
   ...(activityAt ? { at: activityAt } : {}),
 });
 
+function reasonOf(value: unknown): Pick<UnreadFailure, "reason"> {
+  const reason = failureReason(value);
+  return reason ? { reason } : {};
+}
+
 /**
  * An environment's unread failures: each failed tab, then the one no tab owns.
  *
@@ -94,18 +101,24 @@ const attentionTab = ({
 export function unreadFailures(
   env: Pick<
     NodeEnvironmentSummary,
-    "alertTabs" | "environmentFailureAt" | "environmentFailureSource" | "unreadReason"
+    | "alertTabs"
+    | "environmentFailureAt"
+    | "environmentFailureSource"
+    | "environmentFailureReason"
+    | "unreadReason"
   >,
 ): UnreadFailure[] {
   const failed: UnreadFailure[] = (env.alertTabs ?? [])
     .filter((tab) => tab.reason === "agent_failed")
-    .map(attentionTab);
+    .map((tab) => ({ ...attentionTab(tab), ...reasonOf(tab.failureReason) }));
   if (env.environmentFailureAt)
     failed.push({
       at: env.environmentFailureAt,
       ...(env.environmentFailureSource ? { source: env.environmentFailureSource } : {}),
+      ...reasonOf(env.environmentFailureReason),
     });
-  else if (!failed.length && env.unreadReason === "agent_failed") failed.push({});
+  else if (!failed.length && env.unreadReason === "agent_failed")
+    failed.push(reasonOf(env.environmentFailureReason));
   return failed;
 }
 

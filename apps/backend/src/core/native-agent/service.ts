@@ -881,7 +881,9 @@ export class NativeAgentService {
       turnRecovery: this.turnRecovery,
       usageLimitResend: this.usageLimitResend,
       now: () => this.now(),
-      isStopped: () => this.stopped,
+      // From the moment a planned stop is recorded, an agent that goes down does
+      // so with it: the next start tells that turn's end, not this sweep.
+      isStopped: () => this.stopped || options.plannedStops?.stopping() === true,
       observeProvider: (input) => this.observeProvider(input),
       trackScan: (task) => this.trackScan(task),
       recordAsyncQuestionAttention: (

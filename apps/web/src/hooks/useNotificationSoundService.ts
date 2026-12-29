@@ -9,6 +9,7 @@ import {
   type EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
 import { normalizeNotificationSoundSettings } from "@orkestrator/protocol/notification-sounds";
+import { isInterruption } from "@orkestrator/protocol/failure-reasons";
 import { environmentKey, type BackendId } from "@orkestrator/protocol/federation";
 import { BoundedKeySet } from "@/lib/bounded-hydration";
 import { isWindowForeground } from "@/lib/window-foreground";
@@ -105,6 +106,7 @@ type AttentionInput = Pick<
   | "tabId"
   | "occurredAt"
   | "credentialRequest"
+  | "failureReason"
 >;
 
 interface AttentionContext {
@@ -129,7 +131,7 @@ function cue(lastCue: { current: LastCue }, kind: NotificationSoundKind): Promis
  */
 function notify(input: AttentionInput, context: AttentionContext, playback: Promise<boolean>) {
   const { nodeId, windowScope } = context;
-  const { attentionId, environmentId, projectId, reason, tabId, occurredAt } = input;
+  const { attentionId, environmentId, projectId, reason, tabId, occurredAt, failureReason } = input;
   void playback.then(async (silent) => {
     const key = environmentKey({
       backendId: (nodeId as BackendId | undefined) ?? commandNodeKeyId(windowScope),
@@ -142,6 +144,7 @@ function notify(input: AttentionInput, context: AttentionContext, playback: Prom
       reason,
       tabId,
       occurredAt,
+      ...(failureReason ? { failureReason } : {}),
       silent,
       ...(nodeId ? { remote: remoteAttentionTarget(nodeId, projectId, environmentId) } : {}),
     };
@@ -167,6 +170,9 @@ function notify(input: AttentionInput, context: AttentionContext, playback: Prom
  * environment is on screen, and a desktop notification behind the setting for
  * that outcome, unless the user is looking at it: a window left behind another
  * application still notifies.
+ *
+ * Work that an update or restart of Orkestrator cut off comes as one event per
+ * machine and is told quietly: no cue, and a silent notification.
  */
 function alertAttention(input: AttentionInput, context: AttentionContext): void {
   const { visibleEnvironmentId, lastCue } = context;
@@ -181,7 +187,8 @@ function alertAttention(input: AttentionInput, context: AttentionContext): void 
     if (settings.questionDesktopNotification && !viewed) notify(input, context, playback);
     return;
   }
-  if (!onScreen && settings.agentStopped) playback = cue(lastCue, "agent-stopped");
+  if (isInterruption(input.failureReason)) playback = Promise.resolve(true);
+  else if (!onScreen && settings.agentStopped) playback = cue(lastCue, "agent-stopped");
   const wanted = isFinishedAttentionReason(reason)
     ? settings.finishedDesktopNotification
     : settings.failureDesktopNotification;

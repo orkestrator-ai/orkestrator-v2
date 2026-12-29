@@ -41,6 +41,7 @@ import type {
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { invokeRequestBody } from "./invoke-request";
+import { shellQuote } from "./coordinator-slow-remote-support";
 
 type Status = {
   status: string;
@@ -2421,12 +2422,11 @@ test("review validation queues across worktrees and runs while its environment i
   const environments: Environment[] = [];
   let run: ReviewValidationRun | undefined;
   let blocker: ReviewValidationRun | undefined;
-  // The blocker holds both slots until this file exists. A blocker that ends by
-  // itself can end before a slow host has read why the second run waits. The
-  // path also makes its command line new in every run: the scheduler would size
-  // a repeated one by the CPU it used before, which is one slot instead of two.
-  const releaseDirectory = await fs.mkdtemp(path.join(tmpdir(), "review-validation-blocker-"));
-  const releaseFile = path.join(releaseDirectory, "release");
+  // The blocker holds both slots until this directory is removed. A blocker that
+  // ends by itself can end before a slow host has read why the second run waits.
+  // The path also makes its command line new in every run: the scheduler would
+  // size a repeated one by the CPU it used before, one slot instead of two.
+  const holdDirectory = await fs.mkdtemp(path.join(tmpdir(), "review-validation-blocker-"));
   try {
     for (const name of ["validation-active", "validation-other"]) {
       const environment = await invoke<Environment>("create_environment", {
@@ -2457,7 +2457,7 @@ test("review validation queues across worktrees and runs while its environment i
       commands: [
         {
           id: "host-capacity",
-          command: `while [ ! -e '${releaseFile}' ]; do sleep 0.1; done`,
+          command: `while [ -d ${shellQuote(holdDirectory)} ]; do sleep 0.1; done`,
           cwd: ".",
           dependsOn: [],
           resources: [],
@@ -2534,7 +2534,7 @@ test("review validation queues across worktrees and runs while its environment i
       run,
     });
     expect(run.results[0]!.status).toBe("queued");
-    await fs.writeFile(releaseFile, "");
+    await fs.rmdir(holdDirectory);
     await expect
       .poll(
         async () => {
@@ -2561,6 +2561,8 @@ test("review validation queues across worktrees and runs while its environment i
     expect(restored).toEqual(completed);
     expect(restored.results.every((result) => result.stdoutSha256?.length === 64)).toBe(true);
   } finally {
+    // First, so that the blocker ends even when the calls below fail.
+    await fs.rm(holdDirectory, { recursive: true, force: true }).catch(() => undefined);
     if (blocker)
       await invoke("cancel_review_validation", {
         environmentId: environments[1]!.id,
@@ -2574,7 +2576,6 @@ test("review validation queues across worktrees and runs while its environment i
       await invoke("stop_environment", { environmentId: environment.id }).catch(() => undefined);
       await invoke("delete_environment", { environmentId: environment.id }).catch(() => undefined);
     }
-    await fs.rm(releaseDirectory, { recursive: true, force: true });
   }
 });
 

@@ -184,6 +184,7 @@ export {
 export {
   type CompletedWork,
   failuresReplacedBy,
+  newestUnreadFailureSource,
   type ProvenFailures,
   unreadEnvironmentFailures,
   unreadSessions,

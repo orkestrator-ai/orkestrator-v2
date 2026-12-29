@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { agentActivityStore } from "@/stores/agentActivityStore";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
+import { paneLayoutStore } from "@/stores/paneLayoutStore";
+import { clientEnvironmentFixture } from "@/test/environments-results";
 import { uiStore } from "@/stores/uiStore";
 import type { Environment } from "@/types";
 import { ProjectHomeActivity } from "./ProjectHomeActivity";
@@ -65,3 +67,45 @@ test.each(["deletionError", "cleanupAfterMergeError"] as const)(
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBeNull();
   },
 );
+
+test("a failed home says so and opens what failed", async () => {
+  const at = "2026-12-22T10:00:00Z";
+  const home = clientEnvironmentFixture({
+    id: "home",
+    projectId: "project",
+    projectHome: true,
+    environmentType: "local",
+    status: "running",
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    unreadSessionEntries: [
+      { sessionKey: "env-home:broken", reason: "agent_failed", activityAt: at },
+    ],
+  });
+  appCommandStore(environmentStore).getState().setEnvironments([home]);
+  const panes = appCommandStore(paneLayoutStore);
+  panes.getState().finishHydration("home", {
+    root: {
+      kind: "leaf",
+      id: "pane",
+      activeTabId: "other",
+      tabs: [
+        { type: "plain", id: "other" },
+        { type: "agent-native", id: "broken" },
+      ],
+    },
+    activePaneId: "pane",
+    containerId: null,
+  });
+  renderInAppCommandScope(<ProjectHomeActivity home={home} projectName="Project" />);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Project home needs attention, Agent failed" }),
+  );
+  await waitFor(() =>
+    expect(panes.getState().findPaneWithTab("broken", "home")?.activeTabId).toBe("broken"),
+  );
+  expect(appCommandStore(uiStore).getState()).toMatchObject({
+    selectedEnvironmentId: "home",
+    projectBoardTab: "home",
+  });
+});

@@ -350,7 +350,7 @@ mise run dev:reset --profile codex-refused-qa
 ## Failed-turn bell (refused-login model)
 
 `e2e/agent-testing/failed-turn-bell-live.spec.ts` checks that a failed native
-turn rings "Agent stopped with an error" (`agent_failed`) on the real stack,
+turn rings "Agent failed" (`agent_failed`) on the real stack,
 with no login and nothing billed. The profile's own Claude settings, Codex
 config, Pi `models.json` and OpenCode `opencode.json` are pointed at
 `refused-login-model.ts`, a loopback model that answers every request with

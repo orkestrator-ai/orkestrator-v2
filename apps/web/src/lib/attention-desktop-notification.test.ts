@@ -4,8 +4,12 @@ import { projectStore } from "@/stores/projectStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { uiStore } from "@/stores/uiStore";
 import type { Environment, Project } from "@/types";
+import { waitFor } from "@testing-library/react";
+import { toNodeEnvironmentSummary } from "@orkestrator/protocol/node-summaries";
 import {
   __testing,
+  cancelNotificationWaits,
+  notificationReady,
   desktopNotificationPermission,
   requestDesktopNotificationPermission,
   showAttentionDesktopNotification,
@@ -80,7 +84,7 @@ afterEach(() => {
   appCommandStore(projectStore).setState({ projects: [] });
   useAlertsStore.setState(useAlertsStore.getInitialState(), true);
   useAlertsStore.persist.clearStorage();
-  portalStore.store.setState({ selfId: null });
+  portalStore.store.setState({ selfId: null, nodes: [] });
   useRemoteWorkspaceStore.getState().showLocal();
 });
 
@@ -107,7 +111,7 @@ describe("failure and finished desktop notifications", () => {
 
   test("name only the project and environment, apart from an unanswered question", () => {
     showAttentionDesktopNotification(question);
-    showAttentionDesktopNotification(failure);
+    showAttentionDesktopNotification({ ...failure, tabId: "failed-tab" });
     showAttentionDesktopNotification({ ...question, reason: "agent_finished" });
     expect(shown.slice(1).map(({ title, options }) => [title, options.body, options.tag])).toEqual([
       ["Agent failed", "webapp · fix-login", "orkestrator-failure:env-1"],
@@ -115,14 +119,80 @@ describe("failure and finished desktop notifications", () => {
     ]);
   });
 
-  test("clicking opens the failed agent's tab", () => {
+  const record = (overrides: Partial<Environment>) =>
+    appCommandStore(environmentStore)
+      .getState()
+      .updateEnvironment("env-1", {
+        hasUnreadWork: true,
+        unreadReason: "agent_failed",
+        ...overrides,
+      });
+  const buildFailure = (at: string) =>
+    record({
+      unreadEnvironmentReason: "agent_failed",
+      unreadEnvironmentFailureAt: at,
+      unreadEnvironmentFailureSource: "build-pipeline",
+    });
+
+  test("a failure no tab owns waits for the record that says a build failed", async () => {
+    buildFailure("2026-12-20T09:00:00.000Z");
+    let ready = false;
+    const wait = notificationReady(failure).then(() => (ready = true));
+    await Promise.resolve();
+    // An earlier failure's record says nothing about this one.
+    expect(ready).toBe(false);
+    buildFailure(failure.occurredAt);
+    await wait;
+    showAttentionDesktopNotification(failure);
+    expect(shown[0]!.title).toBe("Build failed");
+  });
+
+  test("a failure nobody attributed is not called an agent's, and its wait can be ended", async () => {
+    const wait = notificationReady(failure);
+    cancelNotificationWaits();
+    await wait;
+    showAttentionDesktopNotification(failure);
+    expect(shown[0]!.title).toBe("Failed");
+    // Nothing else waits.
+    await notificationReady({ ...failure, tabId: "failed-tab" });
+    await notificationReady(question);
+    await notificationReady({ ...question, reason: "agent_finished" });
+  });
+
+  test("another machine's build failure is read from its summary", () => {
+    portalStore.store.setState({
+      nodes: [
+        {
+          nodeId: leaf,
+          available: true,
+          projects: [],
+          environments: [
+            toNodeEnvironmentSummary(leaf, {
+              id: "env-1",
+              projectId: "project-1",
+              hasUnreadWork: true,
+              unreadReason: "agent_failed",
+              unreadEnvironmentReason: "agent_failed",
+              unreadEnvironmentFailureAt: failure.occurredAt,
+              unreadEnvironmentFailureSource: "build-pipeline",
+            }),
+          ],
+        },
+      ] as never,
+    });
+    showAttentionDesktopNotification({
+      ...failure,
+      remote: { nodeId: leaf, label: "webapp · fix-login", home: false },
+    });
+    expect(shown[0]!.title).toBe("Build failed");
+  });
+
+  test("clicking opens the failed agent's tab", async () => {
     layout();
     showAttentionDesktopNotification({ ...failure, tabId: "failed-tab" });
     shown[0]!.listeners.get("click")!();
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("env-1");
-    expect(panes().getState().findPaneWithTab("failed-tab", "env-1")?.activeTabId).toBe(
-      "failed-tab",
-    );
+    await waitFor(() => expect(activeTab()).toBe("failed-tab"));
   });
 
   const earlier = "2026-12-20T09:00:00.000Z";
@@ -147,15 +217,16 @@ describe("failure and finished desktop notifications", () => {
     useAlertsStore.getState().reconcile(() => true, sources);
   const activeTab = () => panes().getState().findPaneWithTab("failed-tab", "env-1")?.activeTabId;
 
-  test("an event that names no tab opens the one listed with its own time", () => {
+  test("an event that names no tab opens the one listed with its own time", async () => {
     layout();
     list(listed("error", "failed-tab", failure.occurredAt));
     showAttentionDesktopNotification(failure);
+    expect(shown[0]!.title).toBe("Agent failed");
     shown[0]!.listeners.get("click")!();
-    expect(activeTab()).toBe("failed-tab");
+    await waitFor(() => expect(activeTab()).toBe("failed-tab"));
   });
 
-  test("a sibling's failure, or a summary not yet caught up, opens the environment and no tab", () => {
+  test("a sibling's failure, or a summary not yet caught up, opens the environment and no tab", async () => {
     layout();
     list(listed("error", "failed-tab", earlier));
     showAttentionDesktopNotification(failure);
@@ -166,7 +237,7 @@ describe("failure and finished desktop notifications", () => {
     list(listed("error", "failed-tab", earlier), listed("error", "failed-tab", failure.occurredAt));
     showAttentionDesktopNotification(failure);
     shown[1]!.listeners.get("click")!();
-    expect(activeTab()).toBe("failed-tab");
+    await waitFor(() => expect(activeTab()).toBe("failed-tab"));
   });
 
   test("a finish no tab owns opens its environment, here and on another machine", () => {
@@ -209,7 +280,11 @@ describe("failure and finished desktop notifications", () => {
     shown[0]!.listeners.get("click")!();
     expect(
       useRemoteWorkspaceStore.getState().requests["bk_leaf"]?.request.workTarget,
-    ).toMatchObject({ type: "worker-tab", environmentId: "env-1", tabId: "failed-tab" });
+    ).toMatchObject({
+      type: "failure",
+      environmentId: "env-1",
+      failures: [{ tabId: "failed-tab", at: failure.occurredAt }],
+    });
   });
 });
 

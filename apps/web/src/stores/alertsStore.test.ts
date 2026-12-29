@@ -143,7 +143,7 @@ test("owner times order simultaneous discoveries and repeat snapshots keep their
 
 const failure = (failureAt?: string, tabId?: string): AlertSource => ({
   nodeId: null,
-  title: "Agent turn failed",
+  title: "Agent failed",
   subtitle: "app · main",
   target: { kind: "error", projectId: "p", environmentId: "e", tabId, failureAt, cause: "turn" },
 });

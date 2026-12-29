@@ -1,6 +1,7 @@
 import type { AgentInteractionKind } from "@orkestrator/protocol/agent-interactions";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { environmentAttentionItems } from "@orkestrator/protocol/attention-list";
+import { failureWords } from "@orkestrator/protocol/environment-attention";
 import { summarizePendingInteractions } from "@orkestrator/protocol/agent-registry";
 import { isCancelledBuildPipeline, type BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import type { ArgsOf, ResultOf } from "@orkestrator/protocol/contract/command";
@@ -129,6 +130,12 @@ interface Session {
 
 /** A failure no tab owns: one per environment. */
 const failedTurnId = (environmentId: string) => `failed:${environmentId}`;
+
+/** Whether builds alone recorded the environment-wide failures. */
+function onlyBuildsFailed(environment: Environment): boolean {
+  const failures = unreadEnvironmentFailures(environment);
+  return failures.length > 0 && failures.every(({ source }) => source === "build-pipeline");
+}
 
 class Collector {
   items: Item[] = [];
@@ -294,7 +301,9 @@ class Collector {
         id: tabId ? `${failedTurnId(environmentId)}:${tabId}` : failedTurnId(environmentId),
         ...(tabId ? { tabId } : {}),
         kind: "error",
-        title: "An agent's turn failed",
+        title: failureWords(
+          tabId ? "agent" : onlyBuildsFailed(environment) ? "build-pipeline" : "unknown",
+        ),
         since: time(at),
       });
     this.raised(projectId, environmentId, where);
@@ -401,9 +410,7 @@ class Collector {
         same.add(`${failedTurnId(environment.id)}:${sessionKey}`);
         same.add(`${failedTurnId(environment.id)}:${pipelineWorkerTabId(sessionKey)}`);
       }
-      const failures = unreadEnvironmentFailures(environment);
-      if (!paused && failures.length && failures.every((it) => it.source === "build-pipeline"))
-        same.add(failedTurnId(environment.id));
+      if (!paused && onlyBuildsFailed(environment)) same.add(failedTurnId(environment.id));
       this.items = this.items.filter((item) => !same.has(item.id));
       this.add({
         id: `pipeline:${record.id}`,

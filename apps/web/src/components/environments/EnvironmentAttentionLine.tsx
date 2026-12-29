@@ -84,9 +84,11 @@ function AttentionIcon({
 /**
  * The second line of an environment row that needs the user: what a waiting
  * agent waits on ("Needs approval: Run bun install · 8 min"), or unread work
- * the bell alone does not explain ("Failed · error unread"). A plain unread
- * finish has no line; its bell is enough. Clicking it opens the tab holding
- * the request, or the environment when no tab is known.
+ * the bell alone does not explain ("Agent failed", with its reason when one is
+ * stored: "Agent failed: usage limit reached"). A plain unread finish has no
+ * line; its bell is enough. Clicking it opens the tab holding the request; for
+ * anything else the row decides what `null` opens (`model.opening`). Words cut
+ * short in a narrow sidebar are whole on hover and to a screen reader.
  *
  * The request is read from the owning machine's agent registry only while the
  * agent waits (`attention.readsPending`), and kept current by the same events
@@ -121,6 +123,7 @@ export function EnvironmentAttentionLine({
       type="button"
       data-testid="environment-attention-line"
       data-tone={attention.tone}
+      data-last-known={attention.lastKnown}
       onClick={(event) => {
         // The row's own click selects; this opens the request inside it.
         event.stopPropagation();
@@ -131,7 +134,8 @@ export function EnvironmentAttentionLine({
       aria-describedby={describedBy}
       className={cn(
         "flex w-full min-w-0 items-center gap-1 rounded pb-1 pl-6 pr-2 text-left text-[11px] leading-4 transition-colors hover:text-foreground focus-hairline",
-        TONE_CLASS[attention.tone],
+        // A last-known line says how it was, not that something is wrong now.
+        attention.lastKnown ? TONE_CLASS.unread : TONE_CLASS[attention.tone],
       )}
     >
       <AttentionIcon attention={attention} pending={target?.pending ?? null} />

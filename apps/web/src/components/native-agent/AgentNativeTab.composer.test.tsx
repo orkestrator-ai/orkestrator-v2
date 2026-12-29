@@ -5,7 +5,8 @@
  * row while it is dispatched, or as a queue chip while it is enqueued. The
  * composer is empty and editable meanwhile, a second Send waits for the
  * first, and a prompt that is not delivered comes back without losing what
- * was typed since. Also the established-session layout (LZ-8a).
+ * was typed since. Also the established-session layout (LZ-8a), and the scroll
+ * to its error that a clicked failure asks the tab for.
  */
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { VirtuosoMockContext } from "react-virtuoso";
@@ -26,6 +27,9 @@ import { environmentStore } from "@/stores/environmentStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
 import { nativeComposeStore } from "@/stores/nativeComposeStore";
 import { nativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
+import { errorViewStore, requestErrorView } from "@/lib/native-interaction-navigation";
+import { appCommandScope } from "@/lib/node-scope-slots";
+import { TranscriptScrollController } from "@/lib/transcript-scroll/transcript-scroll-controller";
 import { createSessionKey } from "@/lib/utils";
 import { appCommandStore } from "@/test/app-command-store";
 
@@ -739,4 +743,29 @@ test("an established conversation not yet read opens in the bottom layout with a
   await waitFor(() => expect(screen.getByText("Earlier answer")).toBeTruthy());
   expect(screen.queryByTestId("native-transcript-skeleton") === null).toBe(true);
   expect(screen.getByTestId("compose-dock").className).not.toContain("top-1/2");
+});
+
+test("a reader who had scrolled up is taken to the error a clicked failure asks for", async () => {
+  const toLatest = spyOn(TranscriptScrollController.prototype, "navigateToLatest");
+  try {
+    const tabId = "composer-failed-turn";
+    await renderTab(tabId);
+    await waitFor(() => expect(screen.getByText("Earlier answer")).toBeTruthy());
+    fireEvent.wheel(screen.getByTestId("virtuoso-scroller"), { deltaY: -20 });
+    toLatest.mockClear();
+
+    // Another tab's failure leaves the reader alone.
+    act(() => requestErrorView(appCommandScope(), { environmentId: "env-1", tabId: "other" }));
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(toLatest).not.toHaveBeenCalledWith("smooth");
+
+    act(() => requestErrorView(appCommandScope(), { environmentId: "env-1", tabId }));
+    await waitFor(() => expect(toLatest).toHaveBeenCalledWith("smooth"));
+    // The list was there to be scrolled.
+    expect(toLatest.mock.results.at(-1)?.value).toBe(true);
+    expect(appCommandStore(errorViewStore).getState().target).toBeNull();
+  } finally {
+    toLatest.mockRestore();
+    appCommandStore(errorViewStore).setState({ target: null });
+  }
 });

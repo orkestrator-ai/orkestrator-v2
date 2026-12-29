@@ -5,12 +5,14 @@
  * `environmentRowModel`, and `environment-row-model.parity.test.ts` checks
  * that the same environment produces the same row either way.
  */
+import { unreadFailures } from "@orkestrator/protocol/attention-list";
 import {
   environmentDeletionFailure,
   environmentDeletionStep,
   environmentHasDeletionTombstone,
   isEnvironmentDeletionStep,
   isNodeUnreadReason,
+  recordUnreadFailures,
   type AgentActivity,
 } from "@orkestrator/protocol/node-summaries";
 import { machineStatusText } from "@/components/federation/MachineDot";
@@ -73,6 +75,7 @@ export function localEnvironmentRowFacts(
       environment.hasUnreadWork === true && isNodeUnreadReason(environment.unreadReason)
         ? environment.unreadReason
         : null,
+    failures: recordUnreadFailures(environment as unknown as Record<string, unknown>),
     lastActivityAt: environment.lastActivityAt ?? null,
     prMergeState: inputs.prMergeState,
     machine: inputs.machine
@@ -134,6 +137,7 @@ export function nodeEnvironmentRowFacts(
     busy: actions.busy,
     hasUnreadWork: environment.hasUnreadWork,
     unreadReason: environment.unreadReason ?? null,
+    failures: environment.hasUnreadWork ? unreadFailures(environment) : [],
     lastActivityAt: environment.lastActivityAt ?? null,
     // Decided from the machine's relayed PR reading and monitor health.
     prMergeState: nodeEnvironmentPrMergeState(environment, machine, requireChecks),

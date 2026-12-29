@@ -56,6 +56,30 @@ export function isFinishedAttentionReason(value: unknown): boolean {
   return value === "agent_finished" || value === "terminal_finished";
 }
 
+/**
+ * Whose failure it is, as its owner recorded it: an agent's in a tab, a build
+ * pipeline's, or one nobody attributed (also every failure without a tab from
+ * a machine that predates the record).
+ */
+export type FailureSource = "agent" | "build-pipeline" | "unknown";
+
+const FAILURE_WORDS: Record<FailureSource, string> = {
+  agent: "Agent failed",
+  "build-pipeline": "Build failed",
+  unknown: "Failed",
+};
+
+/**
+ * The one wording of an unread failure: the environment row, its bell, the
+ * attention list, the message on opening it, the desktop notification and the
+ * coordinator's list all read it here. With a reason it ends in it:
+ * "Agent failed: usage limit reached".
+ */
+export function failureWords(source: FailureSource, reason?: string | null): string {
+  const why = reason?.replace(/\s+/g, " ").trim();
+  return why ? `${FAILURE_WORDS[source]}: ${why}` : FAILURE_WORDS[source];
+}
+
 function unreadReasonPriority(reason: EnvironmentUnreadReason): number {
   if (isInputNeededAttentionReason(reason)) return 2;
   return reason === "agent_failed" ? 1 : 0;

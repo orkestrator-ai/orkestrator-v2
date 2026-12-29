@@ -32,6 +32,7 @@ function facts(id: string, overrides: Partial<EnvironmentRowFacts>): Environment
     busy: false,
     hasUnreadWork: false,
     unreadReason: null,
+    failures: [],
     lastActivityAt: new Date(Date.now() - 12 * MINUTE).toISOString(),
     prMergeState: null,
     machine: null,
@@ -41,6 +42,9 @@ function facts(id: string, overrides: Partial<EnvironmentRowFacts>): Environment
     ...overrides,
   };
 }
+
+const FAILED_AT = "2026-10-28T15:00:00.000Z";
+const FAILURE_REASON = "usage limit reached, resets at nine in the evening";
 
 /** Each row's waiting tab and request, as its machine's registry reports it. */
 const PENDING: Record<string, AgentPendingInteractionSummary> = {
@@ -109,7 +113,29 @@ const ROWS: EnvironmentRowFacts[] = [
   }),
   facts("docs-refresh", { activity: "working" }),
   facts("billing-export", { hasUnreadWork: true, unreadReason: "agent_finished", prState: "open" }),
-  facts("flaky-ci", { hasUnreadWork: true, unreadReason: "agent_failed" }),
+  facts("flaky-ci", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ tabId: "flaky-ci-agent", at: FAILED_AT }],
+  }),
+  facts("nightly-build", {
+    buildPipeline: true,
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ at: FAILED_AT, source: "build-pipeline" }],
+  }),
+  // No client stores a reason yet; the line is built to carry one.
+  facts("import-orders", {
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ tabId: "import-orders-agent", at: FAILED_AT, reason: FAILURE_REASON }],
+  }),
+  facts("remote-report", {
+    live: false,
+    hasUnreadWork: true,
+    unreadReason: "agent_failed",
+    failures: [{ tabId: "remote-report-agent", at: FAILED_AT }],
+  }),
   facts("search-index", {
     environmentType: "containerized",
     hasUnreadWork: true,
@@ -133,8 +159,17 @@ function Row({
         <EnvironmentRow
           facts={rowFacts}
           selected={false}
-          onActivate={() => onOpen(`${rowFacts.environmentId}: row`)}
+          onActivate={(_modifiers, opening) =>
+            onOpen(
+              `${rowFacts.environmentId}: ${
+                opening?.type === "failure"
+                  ? opening.failures.map(({ tabId, source }) => tabId ?? source).join()
+                  : "row"
+              }`,
+            )
+          }
           actions={{
+            markRead: () => onOpen(`${rowFacts.environmentId}: marked as read`),
             openSettings: () => {},
             fork: () => {},
             start: () => {},
@@ -159,7 +194,7 @@ function Row({
 /**
  * Sidebar rows in every attention state: waiting with a named approval, a
  * question and a sensitive form; working; finished (bell only, no line),
- * failed and setup unread; idle and seen. `?before` hides the attention lines, as rows were drawn
+ * failed (a tab, a build, with a reason, and last known) and setup unread; idle and seen. `?before` hides the attention lines, as rows were drawn
  * before them.
  */
 export function EnvironmentAttentionFixture() {

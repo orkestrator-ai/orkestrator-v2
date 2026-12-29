@@ -90,8 +90,11 @@ export function unreadEnvironmentReason(
   );
 }
 
+const newestFailure = (failures: readonly UnreadEnvironmentFailure[]) =>
+  failures.reduce((a, b) => (Date.parse(b.at) >= Date.parse(a.at) ? b : a));
+
 const newestFailureAt = (failures: readonly UnreadEnvironmentFailure[]) =>
-  failures.map(({ at }) => at).reduce((a, b) => (Date.parse(b) >= Date.parse(a) ? b : a));
+  newestFailure(failures).at;
 
 /**
  * The environment-wide failures still unread. The list counts only while it
@@ -112,6 +115,14 @@ export function unreadEnvironmentFailures(environment: Environment): UnreadEnvir
       at: at ?? environment.lastActivityAt ?? new Date(0).toISOString(),
     },
   ];
+}
+
+/** What recorded `unreadEnvironmentFailureAt`, when the record says. */
+export function newestUnreadFailureSource(
+  environment: Environment,
+): AgentActivitySource | undefined {
+  const failures = unreadEnvironmentFailures(environment);
+  return failures.length ? newestFailure(failures).source : undefined;
 }
 
 /** Publish the compatibility fields and the entries in the same durable write. */

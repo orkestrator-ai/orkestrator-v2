@@ -91,6 +91,9 @@ if (task === "dev:test") {
 `;
   for (const name of ["mise", "bunx"])
     await writeFile(path.join(root, name), source, { mode: 0o755 });
+  // The runner looks Docker up on PATH before anything else. Its commands are all faked here, so
+  // the lookup must not depend on whether this host has Docker.
+  await writeFile(path.join(root, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${root}:${process.env.PATH}`,
@@ -908,7 +911,6 @@ exit 0
 
 test("a Docker run keeps the caller's --fixture-environments and adds no second pair", async () => {
   const f = await fixture();
-  await writeFile(path.join(f.root, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   await writeFile(path.join(f.root, "bash"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   await writeFakeBun(f.root);
   expect(

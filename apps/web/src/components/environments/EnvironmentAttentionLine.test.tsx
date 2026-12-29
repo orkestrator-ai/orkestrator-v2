@@ -256,7 +256,7 @@ describe("EnvironmentAttentionLine", () => {
         environmentId="env-1"
         attention={{
           tone: "unread",
-          text: "Ready for input · unread",
+          text: "Ready for input",
           since: null,
           readsPending: false,
         }}
@@ -272,7 +272,7 @@ describe("EnvironmentAttentionLine", () => {
         onOpen={() => {}}
       />,
     );
-    expect(screen.getByRole("button", { name: "Ready for input · unread" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ready for input" })).toBeTruthy();
     expect(screen.getByRole("button", { name: WAITING_GENERIC })).toBeTruthy();
     expect(read).not.toHaveBeenCalled();
   });

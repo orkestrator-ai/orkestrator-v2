@@ -29,6 +29,17 @@ export function requestInteractionFocus(scope: NodeScope, target: InteractionTar
   });
 }
 
+/** The failed tab whose newest message, its error, is brought into view (`useRequestedErrorView`). */
+export const errorViewStore = defineScopedStore<{
+  target: (TabTarget & { expiresAt: number }) | null;
+}>("error-view", () => () => ({ target: null }));
+
+export function requestErrorView(scope: NodeScope, target: TabTarget): void {
+  scope.store(errorViewStore).setState({
+    target: { ...target, expiresAt: Date.now() + FOCUS_INTENT_MS },
+  });
+}
+
 /** The tab whose composer takes the keyboard once it is on show (`useRequestedComposerFocus`). */
 export const composerFocusStore = defineScopedStore<{
   target: (ComposerTarget & { expiresAt: number }) | null;

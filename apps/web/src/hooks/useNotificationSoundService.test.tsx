@@ -420,7 +420,8 @@ describe("from the backend's attention events", () => {
       const stopped = (id: string, attentionId: string, reason: string, tabId?: string) => ({
         ...attention(id, attentionId),
         reason,
-        ...(tabId ? { tabId } : {}),
+        // A failure names its tab; one without waits for its record.
+        ...(tabId || reason === "agent_failed" ? { tabId: tabId ?? "agent" } : {}),
       });
       const settings = (changes: Record<string, boolean>) =>
         appCommandStore(configStore)

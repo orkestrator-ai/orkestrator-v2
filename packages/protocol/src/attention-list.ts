@@ -1,3 +1,4 @@
+import type { FailureSource } from "./environment-attention.js";
 import type { NodeEnvironmentSummary, UserRequestSummary } from "./node-summaries.js";
 
 /**
@@ -20,11 +21,23 @@ export interface AttentionTab {
   at?: string;
 }
 
+/** One unread failure. */
+export interface UnreadFailure extends AttentionTab {
+  /** Set when a build recorded a failure no tab owns; its owner said so. */
+  source?: "build-pipeline";
+  /** Why, in a few words, when its owner stored a reason. */
+  reason?: string;
+}
+
+export function failureSource({ tabId, source }: UnreadFailure): FailureSource {
+  return tabId ? "agent" : (source ?? "unknown");
+}
+
 export interface EnvironmentAttentionItems {
   /** The environment's own failure, apart from its agents'. */
   problem: Exclude<AttentionFailureCause, "turn"> | null;
   /** Agent turns that failed and nobody has looked at. */
-  failedTurns: AttentionTab[];
+  failedTurns: UnreadFailure[];
   /**
    * Those failures are over: the environment was stopped or restarted since,
    * and only their unread markers are left. They no longer need the user.
@@ -53,6 +66,7 @@ type AttentionFacts = Pick<
   | "environmentFinished"
   | "environmentFinishedAt"
   | "environmentFailureAt"
+  | "environmentFailureSource"
   | "unreadReason"
   | "hasWaitingNativeTab"
   | "waitingTmuxTabs"
@@ -70,6 +84,41 @@ const attentionTab = ({
   ...(activityAt ? { at: activityAt } : {}),
 });
 
+/**
+ * An environment's unread failures: each failed tab, then the one no tab owns.
+ *
+ * Work no tab owns stands beside the tabs' own and carries the owner's time
+ * for it, so a later one is new. Without that time, only an older owner's one
+ * reason says there was a failure, and it then covers the tabs too.
+ */
+export function unreadFailures(
+  env: Pick<
+    NodeEnvironmentSummary,
+    "alertTabs" | "environmentFailureAt" | "environmentFailureSource" | "unreadReason"
+  >,
+): UnreadFailure[] {
+  const failed: UnreadFailure[] = (env.alertTabs ?? [])
+    .filter((tab) => tab.reason === "agent_failed")
+    .map(attentionTab);
+  if (env.environmentFailureAt)
+    failed.push({
+      at: env.environmentFailureAt,
+      ...(env.environmentFailureSource ? { source: env.environmentFailureSource } : {}),
+    });
+  else if (!failed.length && env.unreadReason === "agent_failed") failed.push({});
+  return failed;
+}
+
+const failureTime = ({ at }: AttentionTab): number => {
+  const time = Date.parse(at ?? "");
+  return Number.isFinite(time) ? time : 0;
+};
+
+/** Newest first; one without a time counts as the oldest. */
+export function newestFailuresFirst<T extends { at?: string }>(failures: readonly T[]): T[] {
+  return [...failures].sort((a, b) => failureTime(b) - failureTime(a));
+}
+
 export function environmentAttentionItems(env: AttentionFacts): EnvironmentAttentionItems {
   // One being deleted asks for nothing more, unless the deletion itself failed.
   if (env.deleting || env.deleteFailure)
@@ -81,22 +130,14 @@ export function environmentAttentionItems(env: AttentionFacts): EnvironmentAtten
       requests: [],
       finished: [],
     };
-  const failed = (env.alertTabs ?? [])
-    .filter((tab) => tab.reason === "agent_failed")
-    .map(attentionTab);
   const finished = (env.finishedTabs ?? []).map(attentionTab);
-  // Work no tab owns stands beside the tabs' own and carries the owner's time
-  // for it, so a later one is new. Without that time, only an older owner's
-  // one reason says there was a failure, and it then covers the tabs too.
-  if (env.environmentFailureAt) failed.push({ at: env.environmentFailureAt });
-  else if (!failed.length && env.unreadReason === "agent_failed") failed.push({});
   if (env.environmentFinished)
     finished.push(env.environmentFinishedAt ? { at: env.environmentFinishedAt } : {});
   // Setup held for approval is recorded as a failed setup, but nothing failed.
   const setupHeld = env.userRequests?.some(({ kind }) => kind === "setup-approval");
   return {
     problem: !setupHeld && (env.status === "error" || env.lifecycleFailed) ? "environment" : null,
-    failedTurns: failed,
+    failedTurns: unreadFailures(env),
     failedTurnsSettled: env.status !== "running",
     waiting:
       env.status === "running" &&

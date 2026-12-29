@@ -5,6 +5,7 @@ import { ArrowDown, History, Sparkles, Terminal as TerminalIcon } from "lucide-r
 import { cn } from "@/lib/utils";
 import { useVirtuosoScrollState } from "@/hooks";
 import { useHeldTranscriptPlace, useRestoreHeldPlace } from "@/hooks/useHeldTranscriptPlace";
+import { useRequestedErrorView } from "@/hooks/useRequestedErrorView";
 import { useAutoLoadEarlier } from "@/components/native-agent/useAutoLoadEarlier";
 import { Button } from "@/components/ui/button";
 import { NativeComposeDock } from "@/components/chat/NativeComposeDock";
@@ -289,6 +290,12 @@ export function ClaudeTmuxChatTab({
       // reader's place; a follower catches up.
       activation: "respect-intent",
     });
+  useRequestedErrorView({
+    environmentId,
+    tabId,
+    ready: isActive && !interactiveMode && messages.length > 0,
+    showLatest: scrollToBottom,
+  });
   const queueLength = useClaudeTmuxStore(
     useCallback((state) => state.messageQueue.get(storeKey)?.length ?? 0, [storeKey]),
   );

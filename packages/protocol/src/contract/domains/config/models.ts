@@ -132,6 +132,8 @@ export const globalSettingsFields = {
   useHostClaudeCredentials: optionalBoolean,
   /** Domains allowed when environments are in restricted network mode. */
   allowedDomains: mutableArray(Schema.String),
+  /** This machine's limit for file transfers, in megabits per second. Absent means none. */
+  fileTransferLimitMbps: optionalNumber,
   preferredEditor: Schema.optional(Schema.Literals(["vscode", "cursor"])),
   /** Application-wide agent defaults — the widest of the three tiers. */
   agentSettings: Schema.optional(AgentSettingsTierSchema),

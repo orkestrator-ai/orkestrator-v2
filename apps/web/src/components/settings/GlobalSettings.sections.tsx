@@ -10,6 +10,7 @@ import { AutoSteerSetting } from "./AutoSteerSetting";
 import { UsageLimitResumeSetting } from "./UsageLimitResumeSetting";
 import { AddressFindingsPreExistingSetting } from "./AddressFindingsPreExistingSetting";
 import { SettingField, SettingExplanation } from "./search/SettingField";
+import { FileTransferLimitSetting } from "./FileTransferLimitSetting";
 import { DataSavingSetting } from "./DataSavingSetting";
 import { DebugButtonSetting } from "./DebugButtonSetting";
 import { PreviewSettings } from "./PreviewSettings";
@@ -1037,6 +1038,9 @@ export function GlobalSettingsSections({ activeSection, settings }: GlobalSettin
     <SettingsPageLayout title="General">
       <SettingField setting="general.data-saving">
         <DataSavingSetting />
+      </SettingField>
+      <SettingField setting="general.file-transfer-limit">
+        <FileTransferLimitSetting limit={global.fileTransferLimitMbps} />
       </SettingField>
       <SettingField setting="general.auto-steer">
         <AutoSteerSetting checked={autoSteer} onCheckedChange={setAutoSteer} />

@@ -72,6 +72,18 @@ export interface NodeTransferListResult {
   transfers: NodeTransferView[];
 }
 
+/** The largest speed limit a machine can be given, in megabits per second. */
+export const MAX_FILE_TRANSFER_LIMIT_MBPS = 100_000;
+
+/** A machine's own limit for file transfers; without one they use the whole link. */
+export function isValidFileTransferLimitMbps(value: unknown): value is number {
+  return (
+    Number.isSafeInteger(value) &&
+    (value as number) >= 1 &&
+    (value as number) <= MAX_FILE_TRANSFER_LIMIT_MBPS
+  );
+}
+
 export function nodeTransferActive(transfer: Pick<NodeTransferView, "status">): boolean {
   return ["preparing", "running", "waiting"].includes(transfer.status);
 }

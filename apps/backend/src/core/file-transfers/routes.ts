@@ -198,10 +198,14 @@ export class TransferRoutes {
   }
 
   private reason(from: string, to: string): string {
+    const { name } = this.machines;
+    const unaddressed = [from, to].filter((id) => this.machines.directUrls(id).length === 0);
+    if (unaddressed.length === 2)
+      return `Neither ${name(from)} nor ${name(to)} has an HTTPS address the other could use.`;
     const one = (prober: string, target: string) => {
       const failure = this.reach.get(`${prober}>${target}`)?.failure;
       const why = failure ? `: ${failure.message.replace(/\.$/, "")}` : "";
-      return `${this.machines.name(prober)} cannot use a direct route to ${this.machines.name(target)}${why}.`;
+      return `${name(prober)} cannot use a direct route to ${name(target)}${why}.`;
     };
     return `${one(to, from)} ${one(from, to)}`;
   }

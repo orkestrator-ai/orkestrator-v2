@@ -86,6 +86,7 @@ import {
   loadHostUpdateBanner,
 } from "@/lib/window-view-loaders";
 import { CoordinatorAccountSwitchNotices } from "@/components/federation/CoordinatorAccountSwitchNotices";
+import { LazyFileTransfersDialog } from "@/components/federation/LazyFileTransfersDialog";
 import { LazyProjectCopyDialog } from "@/components/federation/LazyProjectCopyDialog";
 import { LazyCommandHandoverDialog } from "@/components/federation/LazyCommandHandoverDialog";
 import { NodeSshPromptDialog } from "@/components/settings/machines/NodeSshPromptDialog";
@@ -1453,6 +1454,7 @@ function ConnectedApp() {
         </LazyLoadBoundary>
         <CoordinatorAccountSwitchNotices />
         <LazyProjectCopyDialog />
+        <LazyFileTransfersDialog />
         <LazyCommandHandoverDialog />
         {/* SSH prompts from this node's own tunnels to the nodes it commands. */}
         <NodeSshPromptDialog />

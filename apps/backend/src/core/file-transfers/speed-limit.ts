@@ -13,7 +13,9 @@ export class SpeedLimit {
 
   /** Bytes per second; 0 for no limit. */
   set(rate: number): void {
-    this.rate = Number.isFinite(rate) && rate > 0 ? rate : 0;
+    const next = Number.isFinite(rate) && rate > 0 ? rate : 0;
+    if (next === this.rate) return;
+    this.rate = next;
     this.paidAt = 0;
   }
 

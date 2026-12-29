@@ -34,12 +34,15 @@ import {
 import { nodeFilesDomain } from "./domain.js";
 import {
   addTransferEndFilesCommand,
+  cancelFileTransferCommand,
   closeTransferEndCommand,
   getTransferEndCommand,
   issueTransferPassCommand,
+  listFileTransfersCommand,
   listTransferEndFilesCommand,
   openTransferEndCommand,
   probeTransferRoutesCommand,
+  retryFileTransferCommand,
   runTransferEndCommand,
 } from "./transfer-commands.js";
 
@@ -99,5 +102,20 @@ export const transferEndsClient = domainClient(nodeFilesDomain, {
     run: (args) => call(runTransferEndCommand, args),
     status: (args) => call(getTransferEndCommand, args),
     close: (args) => call(closeTransferEndCommand, args),
+  }),
+});
+
+/** The command node's file transfers, for the people and agents that follow them. */
+export interface FileTransfersApi {
+  list: Call<typeof listFileTransfersCommand>;
+  cancel: Call<typeof cancelFileTransferCommand>;
+  retry: Call<typeof retryFileTransferCommand>;
+}
+
+export const fileTransfersClient = domainClient(nodeFilesDomain, {
+  1: (call): FileTransfersApi => ({
+    list: (args) => call(listFileTransfersCommand, args),
+    cancel: (args) => call(cancelFileTransferCommand, args),
+    retry: (args) => call(retryFileTransferCommand, args),
   }),
 });

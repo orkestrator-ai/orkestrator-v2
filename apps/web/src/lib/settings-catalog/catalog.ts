@@ -281,6 +281,19 @@ export const SETTINGS_CATALOG: readonly SettingDescriptor[] = [
     owner: "window",
   },
   {
+    id: "general.file-transfer-limit",
+    section: "general",
+    label: "File transfer speed limit",
+    description: "The most this machine's file transfers may use of its connection.",
+    aliases: ["bandwidth", "throttle", "copy files", "upload", "download", "mbit", "mbps"],
+    appliesWhen: "immediately",
+    value: binding(
+      "fileTransferLimitMbps",
+      (global) => global.fileTransferLimitMbps,
+      (value) => (typeof value === "number" ? `${value.toLocaleString()} Mbit/s` : "No limit"),
+    ),
+  },
+  {
     id: "general.auto-steer",
     section: "general",
     label: "Auto-steer",

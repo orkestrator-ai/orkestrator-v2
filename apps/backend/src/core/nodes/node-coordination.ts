@@ -77,6 +77,7 @@ import { NodeFiles } from "./node-files.js";
 import type { NodePortal } from "./node-portal.js";
 import { NodeProjectFiles } from "./node-project-files.js";
 import { NodeFileSync } from "./node-file-sync.js";
+import { followFileTransferLimit } from "./file-transfer-limit.js";
 import { NodeTransfers } from "./node-transfers.js";
 import { NodeProjectCopies } from "./node-project-copy.js";
 import type { ProjectCopyRecord } from "@orkestrator/protocol/project-copy";
@@ -254,6 +255,7 @@ export class NodeCoordination {
   );
   private recoveryTimer: ReturnType<typeof setInterval> | undefined;
   private unsubscribeNodes: (() => void) | undefined;
+  private unfollowTransferLimit: (() => void) | undefined;
   private unsubscribeKanban: (() => void) | undefined;
   private unsubscribeLocations: (() => void) | undefined;
   private unsubscribeProjects: (() => void) | undefined;
@@ -345,6 +347,9 @@ export class NodeCoordination {
     this.ticketSyncTimer.unref?.();
     // What a previous run queued or was handed back is still in the outbox.
     void this.takeBackNotices();
+    this.unfollowTransferLimit = followFileTransferLimit(this.options.storage, (bytesPerSecond) =>
+      this.transfers.setSpeedLimit(bytesPerSecond),
+    );
     void this.transfers.resume().catch((error: unknown) => {
       log.warn("file-transfers.resume-failed", {
         error: formatLogError(error, { message: false }),
@@ -412,6 +417,7 @@ export class NodeCoordination {
     clearInterval(this.recoveryTimer);
     clearInterval(this.ticketSyncTimer);
     this.unsubscribeNodes?.();
+    this.unfollowTransferLimit?.();
     this.unsubscribeKanban?.();
     this.unsubscribeProjects?.();
     this.unsubscribeLocations?.();

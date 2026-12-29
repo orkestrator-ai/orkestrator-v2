@@ -179,7 +179,10 @@ export class NodeTransfers {
   }
 
   async start(input: StartTransfer): Promise<TransferRecord> {
-    return (await this.engine()).manager.start(input);
+    const { selfId, manager } = await this.engine();
+    // The command node is named in the list; the user may have renamed it.
+    this.names.set(selfId, (await this.options.nodes.selfProfile()).displayName);
+    return manager.start(input);
   }
 
   async wait(transferId: string, ms?: number): Promise<TransferRecord> {

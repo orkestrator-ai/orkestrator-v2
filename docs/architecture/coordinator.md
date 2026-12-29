@@ -2962,6 +2962,19 @@ again, or repeating a call whose answer was lost, finds the copy made before. Th
 copies are removed with their conversation's attachments: when a closed
 conversation leaves retention, and with the project.
 
+How it is verified, with no provider turn:
+
+- `picture-read.test.ts`, `shown-pictures.test.ts`,
+  `commands/registry-shown-images.test.ts` and
+  `control-mcp/show-images.test.ts` cover the checks on content, the limits,
+  every source and refusal, the answer of an older machine and the tool itself.
+- `commands/registry-shown-images-docker.test.ts` reads from a real container
+  (opt-in: `ORKESTRATOR_TEST_DOCKER_IMAGE=orkestrator-v2:latest`; it runs with
+  `--network none`), then removes it and checks that the copies stay.
+- `bun scripts/qa-coordinator-show-images.ts` starts two real backends from
+  source, links them over the real gateway and shows pictures from both, with
+  no agent.
+
 ### GitHub
 
 A main coordinator answers questions about GitHub and makes small changes

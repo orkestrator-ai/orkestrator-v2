@@ -204,7 +204,11 @@ describe("a change's test state", () => {
       expect(isChangeTestState(state({ capacityWaitMs: -5 }))).toBe(false);
       expect(isChangeTestState(state({ timedOut: { ...timedOut, headRef: "main" } }))).toBe(false);
       const at = "2026-12-26T10:00:00.000Z";
-      const capacityStop = { reason: "No room.", at, retryAt: at };
+      const capacityStop: NonNullable<ChangeTestState["capacityStop"]> = {
+        reason: "No room.",
+        at,
+        retryAt: at,
+      };
       expect(isChangeTestState({ ...state(), capacityStop })).toBe(true);
       expect(isChangeTestState({ ...state(), capacityStop: { ...capacityStop, at: "" } })).toBe(
         false,

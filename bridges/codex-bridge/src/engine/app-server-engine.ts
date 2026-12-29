@@ -2263,6 +2263,17 @@ export class AppServerEngine implements CodexEngine {
     await this.supervisor.request("thread/compact/start", { threadId });
   }
 
+  /**
+   * Append text to the history the model sees, as a developer message. Starts
+   * no turn and reports no item; a running turn reads it like a steer.
+   */
+  async injectDeveloperText(threadId: string, text: string): Promise<void> {
+    await this.supervisor.request("thread/inject_items", {
+      threadId,
+      items: [{ type: "message", role: "developer", content: [{ type: "input_text", text }] }],
+    });
+  }
+
   async steerTurn(
     threadId: string,
     expectedTurnId: string,

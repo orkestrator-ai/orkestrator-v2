@@ -150,7 +150,7 @@ describe("a Multi Review's Test step", () => {
       "The tests have not run: the machine had no room for them.",
     );
     for (const [cause, because] of [
-      ["runner-lost", "their runner was lost each time before they could start"],
+      ["runner-lost", "their runner was lost before they could start"],
       ["queue-broken", "the machine's test queue did not answer"],
     ] as const) {
       const tests = { ...waiting, capacityStop: { ...waiting.capacityStop, cause } };

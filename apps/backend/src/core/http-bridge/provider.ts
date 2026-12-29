@@ -104,6 +104,8 @@ import {
 } from "./transport.js";
 import { closeBridgeSessionRetaining } from "../bridge-session-close.js";
 import { compactBridgeSession } from "./compact.js";
+import { BridgeCompactionNotes } from "./compaction-notes.js";
+import type { CompactionNotes, CompactionNotesGiven } from "@orkestrator/protocol/compaction-notes";
 import { synchronizeBridgeBugReportPolicy } from "./bug-report-policy.js";
 import { HttpBridgeTranscriptReader } from "./transcript-reader.js";
 import { HttpBridgeActivityBatchReader } from "./activity-batch.js";
@@ -144,6 +146,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   private readonly coordinatorRules = new CoordinatorInstructionsRecord((id) =>
     this.contextGeneration(id),
   ); // network-bytes 3007
+  private readonly compactionNotes: BridgeCompactionNotes;
   private readonly interactiveMetadata = new Map<string, HttpBridgeRuntimeMetadata>();
   /** Runtime inventory is optional UI metadata and must not delay transcripts. */
   private readonly runtimeMetadataRefreshes = new Map<string, Promise<void>>();
@@ -188,6 +191,7 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
       revisionGateTimers,
     );
     this.interactionAdapter.sideRouteCache = this.stateReads;
+    this.compactionNotes = new BridgeCompactionNotes(connection, fetchImpl);
     this.catalogAdapter = new HttpBridgeCatalogAdapter(this.agent, connection, fetchImpl);
     this.activityBatchReader = new HttpBridgeActivityBatchReader(connection, fetchImpl);
     this.changeEvidenceSource = bridgeChangeEvidenceSource(connection, fetchImpl);
@@ -549,6 +553,12 @@ export class HttpBridgeProvider implements NativeAgentRuntimeProvider {
   async contextGeneration(sessionId: string): Promise<string | undefined> {
     return (await this.observeActivity(sessionId)).contextGeneration;
   }
+
+  holdCompactionNotes = (sessionId: string, notes: CompactionNotes | null): Promise<void> =>
+    this.compactionNotes.hold(sessionId, notes);
+
+  compactionNotesGiven = (sessionId: string): Promise<CompactionNotesGiven | undefined> =>
+    this.compactionNotes.given(sessionId);
 
   /**
    * {@link observeActivity} for a bounded set of sessions in one request, from

@@ -156,6 +156,26 @@ export function lostRunnerPipeline(
   return pipeline;
 }
 
+/** A build in its Test step whose runner has given no sign of life for a while. */
+export function silentRunnerPipeline(
+  stage: Stage,
+  at: (seconds: number) => string,
+): Partial<BuildPipeline> {
+  const pipeline = fullMachinePipeline(false, stage, at);
+  const list = pipeline.changeTests!;
+  const since = at(300);
+  list.runs = [
+    {
+      runId: pipeline.validationRun!.id,
+      headRef: list.headRef!,
+      startedAt: at(240),
+      items: list.items.length,
+      lost: { tries: 0, since, retryAt: at(420) },
+    },
+  ];
+  return pipeline;
+}
+
 /** A finished build whose list holds checks without a pass, one for each common reason. */
 export function gapTestPipeline(
   stage: Stage,

@@ -401,6 +401,8 @@ export interface ReviewFanoutHost {
   readonly diffChunkCount?: number;
   /** The environment its reviewers run in. */
   readonly environmentId?: string;
+  /** See `AgentBranchHost.notesProjectId`. */
+  readonly notesProjectId?: string;
   /** Package consumers use provider plan/read-only mode, including repair turns. */
   readonly reviewerMode?: "plan" | "build";
   /** Durable session key for one reviewer. Must be stable across restarts. */
@@ -757,6 +759,7 @@ function reviewBranchHost(host: ReviewFanoutHost): AgentBranchHost<ReviewerRecor
   return {
     workflowId: host.workflowId,
     ...(host.environmentId ? { environmentId: host.environmentId } : {}),
+    ...(host.notesProjectId ? { notesProjectId: host.notesProjectId } : {}),
     sessionPhase: "review",
     ...(host.reviewerMode ? { mode: host.reviewerMode } : {}),
     wording: {

@@ -36,13 +36,16 @@ import {
 import { useSessionStore } from "@/stores/sessionStore";
 import { useNativeAgentProjectionStore } from "@/stores/nativeAgentProjectionStore";
 import { createClaudeTmuxStateKey, useClaudeTmuxStore } from "@/stores/claudeTmuxStore";
-import { createSessionKey } from "@/lib/utils";
+import {
+  agentTabTitle,
+  conversationTitle,
+  customSessionName,
+  tabAgent,
+} from "@/lib/agent-tab-name";
 import { useBuildPipelineStore } from "@/stores/buildPipelineStore";
 import { useMultiReviewStore } from "@/stores/multiReviewStore";
 import { StackedEyes } from "@/components/icons/StackedEyesIcon";
 import { useFileDirtyStore } from "@/stores/fileDirtyStore";
-import { agentMailCapabilities, resolveTabDisplayName } from "@orkestrator/protocol/agent-mail";
-import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { getAllLeaves, usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { visibleTabsOf } from "@/lib/pane-layout-embedded";
 import { designCanvasName, useDesignStore } from "@/stores/designStore";
@@ -130,12 +133,7 @@ export function DraggableTab({
 
   // Only this tab's custom session name: the sessions Map is replaced whenever
   // any terminal's session changes, so selecting it whole re-rendered every tab.
-  const sessionName = useSessionStore((state) => {
-    for (const candidate of state.sessions.values()) {
-      if (candidate.tabId === tab.id) return candidate.name;
-    }
-    return undefined;
-  });
+  const sessionName = useSessionStore((state) => customSessionName(state, tab.id));
   const nativeAgentData = getNativeAgentData(tab);
   const owningEnvironmentId = environmentId ?? nativeAgentData?.environmentId;
   // The tmux chat stays mounted when another tab is selected and rehydrates
@@ -154,23 +152,14 @@ export function DraggableTab({
     const ordinal = allTabs.findIndex((candidate) => candidate.id === tab.id) + 1;
     return ordinal || index + 1;
   });
-  const mailAgent = nativeAgentData?.platform
-    ? nativeAgentData.platform
-    : isAgentPlatform(tab.type)
-      ? tab.type
-      : tab.type === "claude-tmux"
-        ? "claude"
-        : null;
-  const mailCapabilities = agentMailCapabilities(tab.type, mailAgent, Boolean(mailAgent));
+  const mailAgent = tabAgent(tab);
 
   /*
    * Agent-assigned session title. The neutral projection is the source for
    * every native provider.
    */
   const nativeSessionTitle = useNativeAgentProjectionStore((state) =>
-    nativeAgentData
-      ? state.projections.get(createSessionKey(nativeAgentData.environmentId, tab.id))?.title
-      : undefined,
+    conversationTitle(state, tab),
   );
   const workflowTitle = getWorkflowTabTitle(tab);
 
@@ -224,44 +213,9 @@ export function DraggableTab({
       return parts.at(-1) ?? tab.fileData.filePath;
     }
 
-    // For terminal tabs, include session name if set
     const tabNumber = tabOrdinal;
-
-    // Workflow tabs keep a stable numbered label instead of adopting the
-    // agent-generated session title. "Conflict" supports restored tabs created
-    // before the conflict-resolution label changed to "Resolve".
-    if (workflowTitle) {
-      return resolveTabDisplayName({
-        tabType: tab.type,
-        tabOrdinal,
-        workflowLabel: workflowTitle,
-      });
-    }
-
-    if (mailCapabilities.canPull) {
-      return resolveTabDisplayName({
-        tabType: tab.type,
-        tabOrdinal,
-        agent: mailAgent,
-        customSessionName: sessionName,
-        nativeSessionTitle,
-        displayTitle: tab.displayTitle,
-      });
-    }
-
-    if (sessionName) {
-      // Custom session name + number for keyboard shortcut reference
-      return `${sessionName} ${tabNumber}`;
-    }
-
-    // Ordinary native agent tabs adopt their auto-generated session title.
-    if (nativeSessionTitle) {
-      return nativeSessionTitle;
-    }
-
-    if (tab.displayTitle) {
-      return `${tab.displayTitle} ${tabNumber}`;
-    }
+    const agentTitle = agentTabTitle({ tab, ordinal: tabOrdinal, sessionName, nativeSessionTitle });
+    if (agentTitle) return agentTitle;
 
     // Build pipeline tab title
     if (isBuildTab(tab.type) && buildPipelineTitle) {
@@ -276,31 +230,8 @@ export function DraggableTab({
         : `Key information ${tabNumber}`;
     }
 
-    if (tab.type === "agent-native") {
-      const label =
-        nativeAgentData?.platform === "opencode"
-          ? "OpenCode"
-          : nativeAgentData?.platform === "cursor"
-            ? "Cursor"
-            : nativeAgentData?.platform === "grok"
-              ? "Grok"
-              : nativeAgentData?.platform === "antigravity"
-                ? "Antigravity"
-                : nativeAgentData?.platform === "codex"
-                  ? "Codex"
-                  : nativeAgentData?.platform === "claude"
-                    ? "Claude"
-                    : "Agent";
-      return `${label} ${tabNumber}`;
-    }
-
     // Default names
     if (tab.type === "plain") return `Terminal ${tabNumber}`;
-    if (isClaudeTab(tab.type)) return `Claude ${tabNumber}`;
-    if (isOpenCodeTab(tab.type)) return `OpenCode ${tabNumber}`;
-    if (isCodexTab(tab.type)) return `Codex ${tabNumber}`;
-    if (isCursorTab(tab.type)) return `Cursor ${tabNumber}`;
-    if (isGrokTab(tab.type)) return `Grok ${tabNumber}`;
     if (isBuildTab(tab.type)) return `Build ${tabNumber}`;
     if (tab.type === "multi-review") {
       return multiReviewPhase === "completed" || multiReviewPhase === "interactive"

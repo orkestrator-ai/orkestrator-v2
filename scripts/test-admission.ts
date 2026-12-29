@@ -310,6 +310,7 @@ export function createTestAdmission(
     queueExpired = false,
     queueBroken = false,
     groupFailed = false,
+    groupTimedOut = false,
     incomplete = false,
     sequence = 0;
   // Integrate wall time once, before every state transition. Parallel groups
@@ -369,6 +370,7 @@ export function createTestAdmission(
         ...(queueBroken ? { queueBroken } : {}),
         // What failed stays a failure, whatever keeps the other groups from running.
         ...(groupFailed ? { groupFailed } : {}),
+        ...(groupTimedOut ? { groupTimedOut } : {}),
         runNowEpoch,
         runNowAcceptedEpoch,
         heartbeat: now,
@@ -697,6 +699,8 @@ export function createTestAdmission(
         if (result.infrastructureError || result.timeoutReason || result.outputLimitExceeded)
           incomplete = true;
         else if (result.status !== 0 && !cancelled) groupFailed = true;
+        // One that spent its limit waiting for the machine did not run too long.
+        if (result.timeoutReason && result.timeoutReason !== "waiting") groupTimedOut = true;
         // Learn from an undisturbed run, and from one that ran long enough
         // before a limit ended it: a group that always reaches its limit would
         // otherwise reserve the same guess every time. A failed group

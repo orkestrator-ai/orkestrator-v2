@@ -11,7 +11,8 @@ test "$(id -un)" = bun
 test "$(bun --version)" = "$(jq -er .version /opt/seed/bun-pins.json)"
 test -w "$HOME"
 mountpoint -q "$HOME"
-for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait python3 playwright; do
+for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait python3 playwright \
+  gcc g++ cc c++ ld make pkg-config; do
   command -v "$tool" >/dev/null || { echo "The image is missing $tool" >&2; exit 1; }
 done
 zip -v >/dev/null
@@ -53,6 +54,39 @@ TOML
   zsh -ic 'test -z "$WORKER_MISE_SMOKE"' </dev/null
 )
 echo 'Local setup, scoped mise trust, shell tools, locale and Chromium verified'
+# Compile, link and run as bun with only what the image contains.
+(
+  cd "$(mktemp -d "$HOME/native.XXXXXX")"
+  cat >hello.c <<'C'
+#include <stdio.h>
+int main(void) { puts("C works"); return 0; }
+C
+  cat >hello.cpp <<'CPP'
+#include <iostream>
+#include <string>
+int main() { std::cout << std::string("C++ works") << std::endl; }
+CPP
+  cat >tls.c <<'C'
+#include <stdio.h>
+#include <openssl/ssl.h>
+int main(void) {
+  SSL_CTX *context = SSL_CTX_new(TLS_method());
+  if (!context) return 1;
+  SSL_CTX_free(context);
+  puts(OpenSSL_version(OPENSSL_VERSION));
+  return 0;
+}
+C
+  cc hello.c -o hello-c
+  test "$(./hello-c)" = 'C works'
+  c++ hello.cpp -o hello-cpp
+  test "$(./hello-cpp)" = 'C++ works'
+  pkg-config --exists openssl || { echo 'The image is missing libssl-dev' >&2; exit 1; }
+  read -ra openssl <<<"$(pkg-config --cflags --libs openssl)"
+  cc tls.c -o tls "${openssl[@]}"
+  ./tls
+)
+echo 'C, C++ and OpenSSL programs compiled, linked and ran offline'
 test ! -u /usr/bin/newuidmap
 test ! -u /usr/bin/newgidmap
 test "$(getcap /usr/bin/newuidmap)" = "/usr/bin/newuidmap cap_setuid=ep"
@@ -236,6 +270,9 @@ CONTAINER
 # The supervisor itself: everything after preflight. Only the parts that need
 # a nested engine (preflight, rootlesskit, docker) are replaced by shims; the
 # seed, Tailscale daemon and standalone launcher are the shipped ones.
+# The host half must also parse in macOS's Bash 3.2. That is why the case patterns
+# in this $(...) open with a parenthesis, and why the heredocs piped to docker run
+# below belong to the whole { } group, not to the cat in it.
 supervisor=$(cat <<'CONTAINER'
 umask 077
 shims=$(mktemp -d)
@@ -245,11 +282,11 @@ printf '#!/bin/sh\nwhile [ ! -e /tmp/stop-engine ]; do sleep .2; done\nexit 1\n'
 cat > "$shims/docker" <<'SHIM'
 #!/bin/bash
 case $1 in
-  info) if [[ $* == *CgroupDriver* ]]; then echo systemd; else echo '["name=rootless"]'; fi ;;
-  import) cat > /dev/null; echo import >> /tmp/engine.log ;;
-  run) echo run >> /tmp/engine.log ;;
-  image) echo cleanup >> /tmp/engine.log ;;
-  *) exit 1 ;;
+  (info) if [[ $* == *CgroupDriver* ]]; then echo systemd; else echo '["name=rootless"]'; fi ;;
+  (import) cat > /dev/null; echo import >> /tmp/engine.log ;;
+  (run) echo run >> /tmp/engine.log ;;
+  (image) echo cleanup >> /tmp/engine.log ;;
+  (*) exit 1 ;;
 esac
 SHIM
 chmod 755 "$shims"/*
@@ -294,7 +331,7 @@ CONTAINER
 # one whose Bun cache belongs to root, as images up to 2.43.5-beta left it.
 # --rm also removes the fresh home, which is an anonymous volume.
 supervisor_checks() {
-{ printf '%s\n' "$supervisor"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+{ printf '%s\n' "$supervisor"; cat; } <<'CONTAINER' | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
   --mount "type=volume,${2:+src=$2,}dst=/home/bun" -i "$image" bash -seu -s "$1"
 kind=$1
 tree() { (cd "$1" && find . \( -path ./worker -o -path ./.ork-worker \) -prune -o -printf '%P %l %i %U:%G %m %s %T@\n' | sort | sha256sum); }
@@ -405,7 +442,7 @@ CONTAINER
 # Two containers after each other on one home, as an update leaves them. The
 # sign-in is made up and offline: tailscaled loads it but cannot connect.
 identity_checks() {
-{ printf '%s\n' "$supervisor"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+{ printf '%s\n' "$supervisor"; cat; } <<'CONTAINER' | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
   --mount "type=volume,src=$1,dst=/home/bun" -i "$image" bash -seu -s "$2"
 state=$HOME/.ork-worker
 saved=$state/tailscale/tailscaled.state
@@ -533,7 +570,7 @@ CONTAINER
 }
 # The backend half of a full update, with real releases and the real launcher.
 update_checks() {
-{ printf '%s\n' "$supervisor" "$older_release"; cat <<'CONTAINER'; } | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
+{ printf '%s\n' "$supervisor" "$older_release"; cat; } <<'CONTAINER' | docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never \
   --mount type=volume,dst=/home/bun -i "$image" bash -seu
 command=/usr/local/share/ork-worker-command
 test "$(sed -n 2p "$command")" = '# Orkestrator portable worker launcher'

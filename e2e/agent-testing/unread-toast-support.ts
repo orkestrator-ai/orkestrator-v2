@@ -26,7 +26,7 @@ const TOAST_SELECTOR = "[data-sonner-toast]";
 const TITLE_SELECTOR = "[data-title]";
 const DESCRIPTION_SELECTOR = "[data-description]";
 const UNREAD_TITLE =
-  /^(Agent finished|(?:Agent failed|Build failed|Failed)(?:: .+)?|Agent ready for input|Agent needs your input|Agent asked a question|Terminal agent finished|Marked unread|Setup needs your approval|New activity)$/;
+  /^(Agent finished|(?:Agent|Build|Review) failed(?:[: ].+)?|Failed(?:: .+)?|Interrupted by .+|Agent ready for input|Agent needs your input|Agent asked a question|Terminal agent finished|Marked unread|Setup needs your approval|New activity)$/;
 
 type RecordedToast = { title: string; description: string };
 

@@ -25,6 +25,7 @@ import {
 } from "@orkestrator/protocol/agent-system-instructions";
 import type { GitHubRepositoryRef } from "@orkestrator/protocol/github-repository";
 import { readWorkspaceGitHubRepository } from "@orkestrator/protocol/node/workspace-github-repository";
+import { followCompactionNotes } from "./compaction-notes.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { foldMentionReferences } from "@orkestrator/protocol/mention-references";
 import { assertExecutionPolicyNotWidened } from "@orkestrator/protocol/execution-policy-narrowing";
@@ -886,10 +887,13 @@ function publishAttachedSession(state: SessionState, session: AgentSession): Age
   // The one subscription that builds the transcript. Held so detaching can
   // release it: a listener left attached to a disposed session keeps the whole
   // object graph — messages, tools, extension runner — alive.
+  state.agentLoopRunning = false;
   state.unsubscribe = session.subscribe((event) => {
     replayRecorder?.frame(state.id, event);
     captureHistoryEntries(state, session.sessionManager);
     applySessionEvent(state, event);
+    // After the translator, which moves the context generation.
+    followCompactionNotes(state, event, session);
     abortCancelledCompactionOnStart(state, event, session);
     // Every call that ran was already measured in the `tool_result` hook,
     // which precedes this frame. What is left open here never ran.

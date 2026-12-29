@@ -147,9 +147,29 @@ describe("a row's attention line", () => {
     expect(text({ tabId: "one", at }, { at: later, source: "build-pipeline" })).toBe(
       "Build failed",
     );
-    expect(text({ tabId: "one", at, reason: " usage limit\n reached " })).toBe(
+    expect(text({ tabId: "one", at, reason: "usage-limit" })).toBe(
       "Agent failed: usage limit reached",
     );
+    expect(text({ at, source: "build-pipeline", reason: "step-review" })).toBe(
+      "Build failed in the Review step",
+    );
+  });
+
+  test("work an update or restart cut off is interrupted, not failed", () => {
+    const cutOff = { tabId: "one", at, reason: "interrupted-update" } as const;
+    const row = failed({ failures: [cutOff] });
+    expect(row.attention).toMatchObject({
+      tone: "interrupted",
+      text: "Interrupted by an app update",
+    });
+    expect(row.bellLabel).toBe("Interrupted by an app update");
+    // It opens like a failure, so the tab can be continued.
+    expect(row.opening?.type).toBe("failure");
+    // A real failure since then is the row's news.
+    expect(failed({ failures: [cutOff, { tabId: "two", at: later }] }).attention).toMatchObject({
+      tone: "failed",
+      text: "Agent failed",
+    });
   });
 
   test("the bell announces a failure as one, also while the row shows something else", () => {

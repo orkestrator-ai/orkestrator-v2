@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { ENVIRONMENT_ATTENTION_EVENT } from "@orkestrator/protocol/environment-attention";
 import type { BackendId } from "@orkestrator/protocol/federation";
+import { NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@orkestrator/protocol/gateway-event-stream";
 import * as nodeEvents from "@/lib/federation/node-events";
 import type { NodeScope, NodeScopeTier } from "@/lib/node-scope/node-scope";
 import { WindowScope } from "@/lib/node-scope/window-scope";
@@ -180,6 +181,66 @@ describe("sources", () => {
     relay(LEAF)!.subscriber.onResync();
     relay(LEAF)!.subscriber.onEvent(ENVIRONMENT_ATTENTION_EVENT, attention("a1"));
     expect(seen).toEqual(["bk_leaf:a1:relay"]);
+  });
+});
+
+describe("the notice a node keeps about its own update or restart", () => {
+  const notices: unknown[] = [];
+  const takeNotice = mock(async (_nodeId: BackendId) => notices.shift() ?? null);
+  const startAsking = () => {
+    service = startWindowAttention({
+      windowScope,
+      onAttention: (nodeId, event, source) => seen.push(`${nodeId}:${event.attentionId}:${source}`),
+      takeNotice,
+      schedule,
+    });
+  };
+  beforeEach(() => {
+    notices.length = 0;
+    takeNotice.mockClear();
+  });
+
+  test("is asked for on the relay at every resync, and handed on once", async () => {
+    startAsking();
+    await flush();
+    expect(takeNotice).not.toHaveBeenCalled();
+    relay(LEAF)!.subscriber.onResync();
+    await flush();
+    expect(takeNotice.mock.calls).toEqual([[LEAF]]);
+    notices.push(attention("n1", "agent_failed"), attention("n1", "agent_failed"));
+    relay(LEAF)!.subscriber.onResync();
+    relay(LEAF)!.subscriber.onResync();
+    await flush();
+    relay(LEAF)!.subscriber.onEvent(ENVIRONMENT_ATTENTION_EVENT, attention("n1", "agent_failed"));
+    expect(seen).toEqual(["bk_leaf:n1:relay"]);
+  });
+
+  test("is asked for on a scope once it is live, and whenever its stream opens anew", async () => {
+    const { client, open } = gatedClient(LEAF);
+    openLeaf(client);
+    holdInTree(LEAF);
+    startAsking();
+    await flush();
+    expect(takeNotice).not.toHaveBeenCalled();
+    notices.push(attention("n1", "agent_failed"));
+    open();
+    await flush();
+    notices.push(attention("n2", "agent_failed"));
+    client.emit(NATIVE_EVENT_STREAM_CONNECTED_EVENT, {});
+    await flush();
+    expect(seen).toEqual(["bk_leaf:n1:scope", "bk_leaf:n2:scope"]);
+    service!.stop();
+    expect(client.listenerCount(NATIVE_EVENT_STREAM_CONNECTED_EVENT)).toBe(0);
+  });
+
+  test("a node that cannot answer is no error", async () => {
+    takeNotice.mockImplementationOnce(async () => {
+      throw new Error("offline");
+    });
+    startAsking();
+    relay(LEAF)!.subscriber.onResync();
+    await flush();
+    expect(seen).toEqual([]);
   });
 });
 

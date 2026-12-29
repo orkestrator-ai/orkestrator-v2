@@ -1,13 +1,26 @@
 /** Which tests a list holds: the full suite only when asked for, the nearest first, none twice. */
 import { describe, expect, test } from "bun:test";
-import { newChangeTestState, type SubmittedTestList } from "@orkestrator/protocol/change-tests";
-import { checkTestList, quotedRequests } from "./checker.js";
+import {
+  newChangeTestState,
+  type ChangeTestState,
+  type SubmittedTestList,
+} from "@orkestrator/protocol/change-tests";
+import { checkTestList, listedTestFiles, quotedRequests } from "./checker.js";
 import { commandCovers, filesCommandFits } from "./command-coverage.js";
 import { parseChangeTestConfig } from "./config.js";
+import { MISSED_GROUPS_LIMITATION } from "./missing-tool.js";
 import { planTestRun } from "./planner.js";
 import type { ChangeTestScan, TestUse } from "./scanner.js";
 import { selectTests } from "./selection.js";
-import { entry, handed, list, NO_RULES, scanOf, targets } from "./test-selection-test-support.js";
+import {
+  A,
+  entry,
+  handed,
+  list,
+  NO_RULES,
+  scanOf,
+  targets,
+} from "./test-selection-test-support.js";
 import { ticketNamedChecks } from "./ticket-checks.js";
 import { handOverTests } from "@orkestrator/protocol/change-tests";
 
@@ -34,6 +47,186 @@ const required = (submitted: SubmittedTestList, by: "build" | "fix" = "build") =
   handOverTests(newChangeTestState("required"), by, submitted);
 const command = (target: string) => ({ kind: "command" as const, target, reason: "Covers it." });
 const FULL = "Run the full suite before every pull request.";
+
+describe("a file a step named although it is no test", () => {
+  const DATA = "e2e/fixture/sample-orders.ts";
+  const scanned = (config = NO_RULES, tests = ["src/app.test.ts"]) => {
+    const scan = scanOf({ config }, [...tests, DATA]);
+    scan.files.find((file) => file.file === DATA)!.notATest = true;
+    return scan;
+  };
+
+  test("is left out with a note, and the others run without it", () => {
+    const { state, problem } = checkTestList({
+      state: required(list(["src/app.test.ts", DATA])),
+      scan: scanned(),
+    });
+    expect(problem).toBeUndefined();
+    expect(targets(state)).toEqual(["src/app.test.ts"]);
+    expect(state.notCovered[0]).toStartWith(`Left out: ${DATA}.`);
+    const planned = planTestRun({
+      state,
+      scan: scanned(),
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+    })!;
+    expect(planned.plan.commands.some(({ command }) => command.includes(DATA))).toBe(false);
+  });
+
+  test("runs all the same when the project's rules say how", () => {
+    const rules = JSON.stringify({
+      version: 1,
+      runners: [{ files: ["e2e/**"], command: "run-e2e {files}" }],
+    });
+    const { state } = checkTestList({
+      state: required(list([DATA])),
+      scan: scanned({ ...NO_RULES, rules } as never),
+    });
+    expect(targets(state)).toEqual([DATA]);
+  });
+
+  test("leaves an empty list, whose correction is told why", () => {
+    const { state, problem } = checkTestList({
+      state: required(list([DATA], { checks: [] })),
+      scan: scanned(NO_RULES, []),
+    });
+    expect(targets(state)).toEqual([]);
+    expect(problem).toContain(DATA);
+  });
+
+  test("goes off a list it was already on", () => {
+    const first = checkTestList({
+      state: required(list(["src/app.test.ts", DATA])),
+      scan: scanOf({}, ["src/app.test.ts", DATA]),
+    }).state;
+    expect(targets(first)).toContain(DATA);
+    const next = checkTestList({ state: first, scan: scanned() }).state;
+    expect(targets(next)).toEqual(["src/app.test.ts"]);
+  });
+
+  test("stays named when Fix hands over a list without it, until that is settled", () => {
+    const first = checkTestList({
+      state: required(list(["src/app.test.ts", DATA])),
+      scan: scanned(),
+    }).state;
+    expect(first.leftOut).toEqual([{ target: DATA, addedBy: "build", reason: "Covers it." }]);
+    const handedBack = () => handed(list(["src/app.test.ts"]), "fix", structuredClone(first));
+    expect(listedTestFiles(handedBack())).toContain(DATA);
+    const again = checkTestList({ state: handedBack(), scan: scanned() }).state;
+    expect(targets(again)).toEqual(["src/app.test.ts"]);
+    expect(again.notCovered.filter((note) => note.includes(DATA))).toHaveLength(1);
+    expect(again.leftOut).toEqual(first.leftOut);
+
+    // The project now says how to run it, or it became a test: then it runs.
+    const rules = JSON.stringify({
+      version: 1,
+      runners: [{ files: ["e2e/**"], command: "run-e2e {files}" }],
+    });
+    const isTest = scanOf({}, ["src/app.test.ts", DATA]);
+    for (const scan of [scanned({ ...NO_RULES, rules } as never), isTest]) {
+      const { state } = checkTestList({ state: handedBack(), scan });
+      expect(entry(state, DATA)).toMatchObject({ status: "pending", addedBy: "build" });
+      expect(state.leftOut).toBeUndefined();
+      expect(state.notCovered.join()).not.toContain(DATA);
+    }
+    // Once the file is gone there is nothing left to say.
+    const gone = scanOf({ missing: [DATA] }, ["src/app.test.ts"]);
+    const { state } = checkTestList({ state: handedBack(), scan: gone });
+    expect(targets(state)).toEqual(["src/app.test.ts"]);
+    expect(state.leftOut).toBeUndefined();
+  });
+
+  test("a test that ran and was emptied keeps its entry, so its failure stands", () => {
+    const file = "src/app.test.ts";
+    const first = checkTestList({ state: required(list([file])), scan: scanOf({}, [file]) }).state;
+    Object.assign(entry(first, file), { status: "failed", headRef: A, verdict: "related" });
+    const scan = scanOf({}, [file]);
+    scan.files[0]!.notATest = true;
+    const { state } = checkTestList({ state: handed(list([file]), "fix", first), scan });
+    expect(targets(state)).toEqual([file]);
+    expect(state.leftOut).toBeUndefined();
+  });
+
+  test("one the scan is not sure of runs, but in a command of its own", () => {
+    const files = ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/d.test.ts"];
+    const scan = scanOf({}, files);
+    for (const file of scan.files.slice(1, 3)) file.unsure = true;
+    const { state } = checkTestList({
+      state: required(list(files, { checks: [], testFilesCommand: "bun test {files}" })),
+      scan,
+    });
+    const { plan } = planTestRun({
+      state,
+      scan,
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+    })!;
+    expect(plan.commands.map((one) => one.command).sort()).toEqual([
+      "bun test src/a.test.ts src/d.test.ts",
+      "bun test src/b.test.ts",
+      "bun test src/c.test.ts",
+    ]);
+  });
+});
+
+describe("a suite that may end for its own failure", () => {
+  const files = ["src/app.test.ts"];
+  const checked = () =>
+    checkTestList({
+      state: required(list(files, { tests: [...list(files).tests, command("suite")], checks: [] })),
+      scan: scanOf({}, files),
+    }).state;
+  const plan = (state: ChangeTestState, extra: Partial<Parameters<typeof planTestRun>[0]> = {}) =>
+    planTestRun({
+      state,
+      scan: scanOf({}, files),
+      config: parseChangeTestConfig(NO_RULES),
+      listDirectory: "lists",
+      ...extra,
+    })!.plan.commands;
+  const giveWay = (commands: ReturnType<typeof plan>) =>
+    commands.map((one) => one.endsForFailure === true);
+
+  test("is one whose failure a Fix is about to look at", () => {
+    expect(giveWay(plan(checked()))).toEqual([true, true]);
+    // A merge check has no Fix.
+    expect(giveWay(plan(checked(), { fixFollows: false }))).toEqual([false, false]);
+    for (const known of ["fixAsked", "knownBroken"] as const) {
+      const state = checked();
+      entry(state, "suite")[known] = true;
+      expect(
+        plan(state)
+          .filter((one) => one.endsForFailure)
+          .map((one) => one.command),
+      ).toEqual([expect.stringContaining(files[0]!)]);
+    }
+  });
+
+  test("runs once more in full when Fix leaves the failure that ended it", () => {
+    const state = checked();
+    Object.assign(entry(state, "suite"), {
+      status: "failed",
+      headRef: A,
+      verdict: "undetermined",
+      fixAsked: true,
+      detail: `${MISSED_GROUPS_LIMITATION}, because another one failed.`,
+    });
+    const next = checkTestList({
+      state: handed(list([]), "fix", state),
+      scan: scanOf({}, files),
+    }).state;
+    expect(entry(next, "suite")).toMatchObject({ status: "pending", fixAsked: true });
+    const suite = plan(next).find((one) => one.command === "suite")!;
+    expect(suite.endsForFailure).toBeUndefined();
+  });
+
+  test("a run of one entry holds nothing else that waits", () => {
+    const state = checked();
+    const { id } = entry(state, files[0]!);
+    expect(plan(state, { only: id })).toHaveLength(1);
+    expect(plan(state, { only: id })[0]!.command).toContain(files[0]!);
+  });
+});
 
 describe("the full suite", () => {
   const direct = [{ file: "src/a.test.ts", via: "src/app.ts", reason: "imports" as const }];

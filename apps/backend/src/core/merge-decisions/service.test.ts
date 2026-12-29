@@ -9,6 +9,7 @@ import {
   sha,
   testItem,
 } from "./merge-test-support.js";
+import { lostWorkerNote } from "../review/validation-worker-ends.js";
 import { CAPACITY_RETRY_MS } from "../test-selection/capacity.js";
 import { REMOTE_REQUEST_MS } from "./authorization.js";
 import {
@@ -275,6 +276,26 @@ describe("a check that cannot go on", () => {
     expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
   });
 
+  test("says that the runner does not answer, and goes on once it was replaced", async () => {
+    affected();
+    harness.monitored = sha("b");
+    await harness.decide(sha("b"));
+    for (let count = 0; count < 20 && harness.check!.validationRun === undefined; count += 1)
+      await harness.service.pass("env-1");
+    harness.repo.workerLost = true;
+    harness.repo.unsettledCancels = ["throws"];
+    harness.repo.lostNote = lostWorkerNote(harness.now - 40_000, false);
+    await harness.service.pass("env-1");
+    await harness.service.pass("env-1");
+    const reason = "The affected tests have not run: their test runner does not answer.";
+    expect(harness.environment.prPipelineResult?.status).toBe("running");
+    expect(harness.environment.prPipelineResult?.reason).toStartWith(reason);
+    harness.now += 10 * 60_000;
+    await harness.service.pass("env-1");
+    harness.now += 10 * 60_000;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
   test("queues the test again at the time the stop names, and counts each stop once", async () => {
     affected();
     harness.monitored = sha("b");
@@ -516,6 +537,69 @@ describe("a failure is settled with evidence", () => {
     const check = await harness.finishCheck(200);
     expect(check.outcome).toBe("passed");
     expect(check.settled).toHaveLength(9);
+  });
+
+  const passUntil = async (done: () => boolean) => {
+    for (let count = 0; count < 40 && !done(); count += 1) await harness.service.pass("env-1");
+    expect(done()).toBe(true);
+  };
+  const commandsRun = () => harness.repo.ran.map(({ command }) => command);
+
+  test("a rerun whose runner was lost says nothing and is asked for again", async () => {
+    const [first, second] = ["src/app.test.ts", "src/other.test.ts"];
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests(
+          [first, second].map((file) =>
+            testItem(file, { status: "failed", verdict: "undetermined" }),
+          ),
+        ),
+      }),
+    ];
+    await harness.decide();
+    await passUntil(() => ranFiles().length === 1);
+    harness.repo.workerLost = true;
+    await passUntil(() => ranFiles().length === 2);
+    expect(harness.check).toMatchObject({ status: "running", settled: [] });
+    expect(ranFiles()).toEqual([`bun test ${first}`, `bun test ${first}`]);
+    expect(await harness.finishCheck()).toMatchObject({
+      outcome: "passed",
+      settled: [
+        { target: first, result: "unreliable" },
+        { target: second, result: "unreliable" },
+      ],
+    });
+  });
+
+  test("the rerun runs by itself while a check waits for room, which then still has to run", async () => {
+    const file = "src/app.test.ts";
+    for (const atTheLimit of [false, true]) {
+      harness.service.stop();
+      harness = new MergeHarness();
+      affected();
+      harness.monitored = sha("b");
+      if (!atTheLimit) harness.repo.waitedMs = 60 * 60_000;
+      harness.repo.nextOutcomes.set(file, ["failed", "passed"]);
+      harness.repo.outcomes.set("bun run lint", "no-room");
+      await harness.decide(sha("b"));
+      await passUntil(() => harness.check?.settled.length === 1);
+      expect(harness.check).toMatchObject({
+        status: "running",
+        settled: [{ target: file, result: "unreliable" }],
+      });
+      expect(commandsRun()).toEqual(["bun run lint", `bun test ${file}`, `bun test ${file}`]);
+      const waiting = harness.check!.tests!.items.find((item) => item.target === "bun run lint")!;
+      expect(waiting).toMatchObject({
+        status: "pending",
+        capacityWaitMs: harness.repo.waitedMs,
+      });
+      // The check cannot pass without it. At the limit it says so and holds.
+      if (atTheLimit) await passUntil(() => harness.check?.hold !== undefined);
+      harness.repo.outcomes.delete("bun run lint");
+      harness.now += 24 * 60 * 60_000;
+      expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+      expect(commandsRun().slice(3)).toEqual(["bun run lint"]);
+    }
   });
 
   test("a failure the pipeline left open runs again before the merge", async () => {

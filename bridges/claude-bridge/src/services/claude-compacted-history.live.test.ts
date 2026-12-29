@@ -66,6 +66,11 @@ test("a conversation the real CLI compacted pages back to its first prompt", asy
   expect(result.blocks).toHaveLength(3);
   expect(result.missing).toEqual([]);
   expect(result.duplicateRows).toBe(0);
+  // The notes given back after each compaction: whole, though longer than one
+  // hook may add, in the middle of the turn, and in no frame a reader sees.
+  expect(result.notes.requests).toBeGreaterThan(2);
+  expect(result.notes.whole, JSON.stringify(result.notes)).toBe(result.notes.requests);
+  expect(result.notesInFrames).toBe(false);
 }, 120_000);
 
 test("the probe refuses a CLI inside the real data directory before it starts anything", async () => {

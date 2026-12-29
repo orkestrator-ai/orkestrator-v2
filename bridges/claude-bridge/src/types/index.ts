@@ -608,6 +608,8 @@ export interface SessionState {
    * network-bytes 2032). Reported by `/activity`.
    */
   contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
+  /** The notes the running compaction's hooks add (`services/compaction-notes.ts`). */
+  compactionNotesAdded?: import("../services/compaction-notes.js").CompactionNotesAdded;
   executionPolicy?: import("@orkestrator/protocol/native-agent").NativeAgentExecutionPolicy;
   title?: string;
   messages: NormalizedMessage[];

@@ -4,6 +4,7 @@ import {
   isInputNeededAttentionReason,
   type EnvironmentAttentionEvent,
 } from "@orkestrator/protocol/environment-attention";
+import { failureReason, isInterruption } from "@orkestrator/protocol/failure-reasons";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { recordUnreadFailures } from "@orkestrator/protocol/node-summaries";
 import { unreadFailureWords, unreadWords } from "@/lib/attention-words";
@@ -59,7 +60,9 @@ const recordWaits = new Set<() => void>();
 function notifiedFailure(input: AttentionNotification): UnreadFailure {
   const { environmentId, occurredAt, remote } = input;
   const tabId = input.tabId ?? listedTab(input);
-  if (tabId) return { tabId, at: occurredAt };
+  const reason = failureReason(input.failureReason);
+  const told = { at: occurredAt, ...(reason ? { reason } : {}) };
+  if (tabId) return { tabId, ...told };
   const summary = portalStore.store
     .getState()
     .nodes.find(({ nodeId }) => nodeId === remote?.nodeId)
@@ -72,7 +75,7 @@ function notifiedFailure(input: AttentionNotification): UnreadFailure {
     : summary?.hasUnreadWork
       ? unreadFailures(summary)
       : [];
-  return recorded.find(({ at }) => at === occurredAt) ?? { at: occurredAt };
+  return recorded.find(({ at }) => at === occurredAt) ?? told;
 }
 
 const attributed = ({ tabId, source }: UnreadFailure): boolean => !!tabId || !!source;
@@ -80,12 +83,13 @@ const attributed = ({ tabId, source }: UnreadFailure): boolean => !!tabId || !!s
 /**
  * Settles once the notification can say what failed, or after a short wait:
  * then it says only that something did. At once for anything but a failure
- * without a tab. `cancelNotificationWaits` ends every wait.
+ * without a tab, and for work a planned stop cut off, which is no failure. `cancelNotificationWaits` ends every wait.
  */
 export function notificationReady(input: AttentionNotification): Promise<void> {
   const known = () =>
     isInputNeededAttentionReason(input.reason) ||
     isFinishedAttentionReason(input.reason) ||
+    isInterruption(input.failureReason) ||
     attributed(notifiedFailure(input));
   if (known()) return Promise.resolve();
   return new Promise((resolve) => {
@@ -123,6 +127,14 @@ interface NotificationCopy {
 
 function copyFor(input: AttentionNotification): NotificationCopy {
   const { reason } = input;
+  if (isInterruption(input.failureReason))
+    return {
+      tag: "failure",
+      title: unreadFailureWords({ reason: input.failureReason }),
+      // One notification stands for every agent the stop cut off.
+      body: (label) =>
+        `${label ? `${label}: ` : ""}work may be unfinished. Other agents may have been cut off too.`,
+    };
   if (isInputNeededAttentionReason(reason))
     return {
       tag: "question",
@@ -163,7 +175,7 @@ function environmentLabel(environmentId: string, projectId: string): string | nu
 
 export interface AttentionNotification extends Pick<
   EnvironmentAttentionEvent,
-  "environmentId" | "projectId" | "reason" | "tabId" | "occurredAt"
+  "environmentId" | "projectId" | "reason" | "tabId" | "occurredAt" | "failureReason"
 > {
   /** True when the app plays its own cue, so the OS need not add one. */
   silent: boolean;

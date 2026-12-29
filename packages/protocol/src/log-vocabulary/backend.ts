@@ -46,6 +46,10 @@ export const BACKEND_LOG_AREAS = defineLogAreas({
         "The push layer threw while looking at an emitted event; the event was already delivered.",
       "startup.step-failed":
         "One part of startup failed and the backend carried on; `step` says which.",
+      "planned-stop.read-failed":
+        "The record of the previous stop could not be read, so turns it cut off are told as failures.",
+      "planned-stop.write-failed":
+        "The record that this stop was asked for could not be written, so the next start tells the turns it cut off as failures.",
       "startup.upgrade-marker-failed":
         "The service launcher could not be told that a database is being upgraded, so it applies its normal startup limit.",
       "startup.failed":

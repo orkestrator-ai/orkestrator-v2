@@ -15,7 +15,8 @@ import type { PaneLeaf } from "@/types/paneLayout";
 /**
  * `?unread-failure=<kind>` of the sidebar fixture: `p-env-1` failed while
  * another environment was open. `tab`: one of its tabs failed and is still
- * there. `closed`: that tab was closed since. `build`: its build failed.
+ * there. `open`: it is the open tab. `interrupted`: an app update cut it off.
+ * `closed`: that tab was closed since. `build`: its build failed.
  */
 const ENVIRONMENT = "p-env-1";
 const FAILED_TAB = "failed-tab";
@@ -42,7 +43,12 @@ export function failureFields(kind: string): Partial<Environment> {
       : {
           unreadSessionKeys: [FAILED_KEY],
           unreadSessionEntries: [
-            { sessionKey: FAILED_KEY, reason: "agent_failed" as const, activityAt: FAILED_AT },
+            {
+              sessionKey: FAILED_KEY,
+              reason: "agent_failed" as const,
+              activityAt: FAILED_AT,
+              ...(kind === "interrupted" ? { failureReason: "interrupted-update" } : {}),
+            },
           ],
         }),
   };
@@ -52,10 +58,10 @@ function layout(kind: string): PaneLeaf {
   return {
     kind: "leaf",
     id: "failure-pane",
-    activeTabId: "sibling-tab",
+    activeTabId: kind === "open" ? FAILED_TAB : "sibling-tab",
     tabs: [
-      { id: "sibling-tab", type: "plain" },
-      ...(kind === "tab"
+      ...(kind === "open" ? [] : [{ id: "sibling-tab", type: "plain" as const }]),
+      ...(kind !== "closed" && kind !== "build"
         ? [
             {
               id: FAILED_TAB,

@@ -135,6 +135,7 @@ import {
 } from "./restart-targets.js";
 import { retainWaitingUserSteers, settleWaitingUserSteers } from "./user-steers.js";
 import { holdsReviewPackage } from "@orkestrator/protocol/pipeline-test-order";
+import { forgetSilentRunner } from "../test-selection/index.js";
 import { forgetTestRun, restartTestStep, rewindGapRounds } from "./test-step.js";
 import { resumeHandoverPrompt } from "./test-step-prompts.js";
 
@@ -773,6 +774,7 @@ export class BuildPipelineLifecycle {
           environmentId: pipeline.environmentId,
           run: pipeline.validationRun,
         });
+        forgetSilentRunner(pipeline.changeTests);
       }
 
       pipeline.pausedFromPhase = previous;

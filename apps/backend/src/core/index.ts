@@ -211,6 +211,7 @@ import {
 import { BackendActivityJobs, type BackendActivityJob } from "./backend-activity-jobs.js";
 import { HostSuspendDetector } from "./host-suspend-detector.js";
 import { MachineLoadSampler } from "./machine-load.js";
+import { PlannedStops } from "./planned-stop.js";
 import { refreshHostClaudeLogin } from "./claude-host-login-refresh.js";
 import { backendClaudeStateSignal, backendTmuxHookSignal } from "./claude-state-signal.js";
 import { backendClaudeStateSettler } from "./claude-terminal-settle.js";
@@ -290,6 +291,7 @@ import {
 } from "./control-mcp/index.js";
 import { isDefaultDataDir } from "../data-dir.js";
 import { installStorageEventFanout } from "./backend-event-fanout.js";
+import { InterruptionNotice } from "./interruption-notice.js";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 import { FRONTEND_AGENT_ACTIVITY_LEASE_MS } from "@orkestrator/protocol/agent-activity";
 import { BuildPipelineService } from "./build-pipeline/service.js";
@@ -300,7 +302,11 @@ import {
 } from "./native-agent/service.js";
 import { openCode2EnvironmentServer } from "./opencode2/container-server-lifecycle.js";
 import { openCode2WorkerMailbox } from "./opencode2/index.js";
-import { nativeRegistryPending, openCodeWorkflowDependencies } from "./native-agent/index.js";
+import {
+  nativeRegistryPending,
+  openCodeWorkflowDependencies,
+  storedCompactionNotes,
+} from "./native-agent/index.js";
 import { detachWorkflowBridges } from "./native-agent/provider.js";
 import {
   authenticatePipelineWorkerMailCapability,
@@ -518,6 +524,8 @@ export class OrkestratorBackend {
   private activityLeaseSweep: ReturnType<typeof setInterval> | null = null;
   private hostSuspendDetector: HostSuspendDetector | null = null;
   private readonly machineLoad: MachineLoadSampler;
+  /** Stops asked for: this process's own, and what the previous one explains. */
+  private readonly plannedStops: PlannedStops;
   readonly diagnostics: BackendDiagnostics;
   private accountAutoSwitch!: AgentAccountAutoSwitcher;
   private usageLimitNotices!: CoordinatorUsageLimitNotices;
@@ -775,6 +783,10 @@ export class OrkestratorBackend {
       this.push.workflows?.wakeAutoPipeline(environmentId),
     );
     // History survives a restart through one database row (#2287).
+    this.plannedStops = new PlannedStops(storage.plannedStops, {
+      version: APP_VERSION,
+      commit: BUILD_COMMIT,
+    });
     this.machineLoad = new MachineLoadSampler({
       historyStore: {
         load: () => storage.machineLoadHistory.loadMachineLoadHistory(),
@@ -973,8 +985,11 @@ export class OrkestratorBackend {
     installStorageEventFanout(storage, emit, (change) =>
       this.nodePortal?.readModel.noteLocalEvent(RESOURCE_CHANGED_EVENT, change),
     );
+    const interruptionNotice = new InterruptionNotice((id) => storage.getEnvironment(id));
+    storage.addEnvironmentAttentionListener((event) => interruptionNotice.hold(event));
     const context = {
       storage,
+      interruptionNotice,
       design,
       previews,
       toolchainBinDir: options.toolchainBinDir,
@@ -1428,6 +1443,7 @@ export class OrkestratorBackend {
       planUsage: this.runtime.accounts.planUsage,
       claudeDefaultModel,
       openCodeWorkflow,
+      compactionNotes: storedCompactionNotes(storage),
     };
     this.nativeAgents = new NativeAgentService(
       storage,
@@ -1438,6 +1454,7 @@ export class OrkestratorBackend {
       },
       {
         changeTracking: () => this.runtime.changeTracking?.nativeAgentHooks() ?? null,
+        plannedStops: this.plannedStops,
         onPushObservationHint: (environmentId, agent, providerSessionId, parts) =>
           this.push.nativeSessions.wakeProvider(environmentId, agent, providerSessionId, parts),
         // Never under `bun test`: a title run would use this machine's real
@@ -2695,6 +2712,8 @@ export class OrkestratorBackend {
   async init(): Promise<void> {
     this.startupProgress("storage");
     await this.context.storage.init();
+    // Before any observer can find the agents that stop took down.
+    this.plannedStops.take();
     // A portable worker whose volume holds a command registry, a pending
     // handover or a pending detach refuses to start before any service does.
     await this.nodes.assertPortableVolume();
@@ -3920,6 +3939,15 @@ export class OrkestratorBackend {
       throw new Error("The push layer's Auto-pipeline reads never draft");
     });
     return this.autoPipelineReadService;
+  }
+
+  /**
+   * This backend was asked to stop, for an update, a restart or a quit. Called
+   * before anything goes down: the next start then tells the turns it cut off
+   * as interrupted. Never for a parent that died, which is a crash.
+   */
+  recordPlannedStop(): void {
+    this.plannedStops.record();
   }
 
   async shutdown(): Promise<void> {

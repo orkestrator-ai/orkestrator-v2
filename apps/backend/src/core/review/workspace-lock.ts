@@ -1,3 +1,13 @@
+/** What a run's state says about its worker. */
+export interface LockHolder {
+  pid?: number;
+  identity?: string | null;
+  heartbeat: number;
+}
+
+/** How the validation worker and its control look at a lock that is held. */
+export const WORKSPACE_LOCK_LOOKS = { lookMs: 1000, silentLooks: 10 };
+
 /**
  * The lock that lets one validation run at a time work in a workspace: the
  * directory `.validation-lock` beside the runs' own, with the holder's run id in
@@ -19,7 +29,25 @@ export function createWorkspaceLock(
     /** The run that asks. */
     runId: string;
     /** Whether the worker behind this unfinished state is certainly gone. */
-    isGone: (record: { pid?: number; identity?: string | null; heartbeat: number }) => boolean;
+    isGone: (record: LockHolder, directory: string) => boolean;
+    /**
+     * Whether nothing that a worker which is gone had running is left. It also
+     * makes sure that whatever is left ends.
+     */
+    leftNothing?: (directory: string) => boolean;
+    /**
+     * Ends a worker that has given no sign of life for long although its process
+     * is still there. True once nothing of it is left.
+     */
+    endSilent?: (record: LockHolder, directory: string) => boolean;
+    /** How often a held lock is looked at. */
+    lookMs: number;
+    /**
+     * Looks in a row that have to find the same last sign of life. After the
+     * machine slept every worker looks silent, until it has had a moment to write
+     * again.
+     */
+    silentLooks: number;
   },
 ) {
   const fs = runtimeRequire("node:fs") as typeof import("node:fs");
@@ -30,8 +58,12 @@ export function createWorkspaceLock(
   // A live worker rewrites its state twice a second; an older version creates
   // the lock a moment before it writes its owner.
   const UNREADABLE_MS = 30000;
-  const LOOK_MS = 1000;
   let lookedAt = 0;
+  let silent = { heartbeat: Number.NaN, looks: 0 };
+  // A worker that was held and then killed ended just now, however old its last
+  // sign of life is. The watchdog of a command it left needs a moment to see it.
+  const GONE_LOOKS = 4;
+  let gone = 0;
 
   const ageOf = (file: string): number | undefined => {
     try {
@@ -50,19 +82,41 @@ export function createWorkspaceLock(
     }
   };
   const ownerIsGone = (owner: string): boolean => {
-    const statePath = path.join(artifacts, owner, "state.json");
+    const directory = path.join(artifacts, owner);
+    const statePath = path.join(directory, "state.json");
+    let record: LockHolder & { run: { id: string; status: string; results?: unknown[] } };
     try {
       const stat = fs.lstatSync(statePath);
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("Invalid validation state");
-      const record = JSON.parse(fs.readFileSync(statePath, "utf8"));
+      record = JSON.parse(fs.readFileSync(statePath, "utf8"));
       if (record?.run?.id !== owner || !Number.isFinite(record.heartbeat))
         throw new Error("Invalid validation state");
+    } catch {
+      return (ageOf(statePath) ?? ageOf(lockPath) ?? 0) > UNREADABLE_MS;
+    }
+    // A state that can be read says who the owner is. Whatever goes wrong from
+    // here on leaves it unknown whether that one still works, so it keeps the lock.
+    try {
       // It ended, and had time enough since then to give the lock back.
       if (!["planned", "running"].includes(record.run.status))
         return Date.now() - record.heartbeat > 3000;
-      return options.isGone(record);
+      if (options.isGone(record, directory)) {
+        const leftRunning = (
+          (record.run.results ?? []) as Array<{ status?: string; startedAt?: string }>
+        ).some(
+          (result) =>
+            result.startedAt !== undefined && ["queued", "running"].includes(result.status ?? ""),
+        );
+        const waited = !leftRunning || ++gone >= GONE_LOOKS;
+        return options.leftNothing?.(directory) !== false && waited;
+      }
+      silent = {
+        heartbeat: record.heartbeat,
+        looks: record.heartbeat === silent.heartbeat ? silent.looks + 1 : 1,
+      };
+      return silent.looks >= options.silentLooks && options.endSilent?.(record, directory) === true;
     } catch {
-      return (ageOf(statePath) ?? ageOf(lockPath) ?? 0) > UNREADABLE_MS;
+      return false;
     }
   };
   /** Moves the lock to `target`, which fails once another worker did the same. */
@@ -102,7 +156,7 @@ export function createWorkspaceLock(
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         return take();
       }
-      if (Math.abs(Date.now() - lookedAt) < LOOK_MS) return false;
+      if (Math.abs(Date.now() - lookedAt) < options.lookMs) return false;
       lookedAt = Date.now();
       const owner = ownerOf();
       if (owner) return ownerIsGone(owner) && setAside(abandoned(owner)) && take();

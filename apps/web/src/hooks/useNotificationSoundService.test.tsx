@@ -6,7 +6,8 @@ import {
   ENVIRONMENT_ATTENTION_EVENT,
 } from "@orkestrator/protocol/environment-attention";
 import { useActiveCoordinatorConversationStore } from "@/stores/activeCoordinatorConversationStore";
-import { listen as nativeListen } from "@/lib/native/events";
+import { invoke } from "@/lib/native/backend";
+import { listen as nativeListen, NATIVE_EVENT_STREAM_CONNECTED_EVENT } from "@/lib/native/events";
 import * as realNotificationSounds from "@/lib/notification-sounds";
 import { configStore } from "@/stores/configStore";
 import { environmentStore } from "@/stores/environmentStore";
@@ -551,6 +552,105 @@ describe("from the backend's attention events", () => {
         } finally {
           window.orkestrator = original;
         }
+      });
+    });
+
+    test("work an update cut off is told without any sound", async () => {
+      await mounted();
+      deliver({
+        ...attention("worker", "cut-off"),
+        reason: "agent_failed",
+        failureReason: "interrupted-update",
+      });
+      await waitFor(() => expect(shownNotifications).toHaveLength(1));
+      expect(shownNotifications[0]).toMatchObject({
+        title: "Interrupted by an app update",
+        options: { silent: true },
+      });
+      expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
+    });
+
+    describe("the notice of an update that ran before any window could listen", () => {
+      const nativeInvoke = invoke as unknown as ReturnType<typeof mock>;
+      const connected = new Set<() => void>();
+      /** What the backend still keeps, given to the first caller. */
+      let kept: unknown;
+      let asked = 0;
+      const notice = (attentionId: string) => ({
+        ...attention("worker", attentionId),
+        reason: "agent_failed",
+        failureReason: "interrupted-update",
+      });
+
+      beforeEach(() => {
+        kept = null;
+        asked = 0;
+        connected.clear();
+        nativeInvoke.mockImplementation(async (command: string) => {
+          if (command !== "take_interruption_notice") return undefined;
+          asked++;
+          const answer = kept;
+          kept = null;
+          return answer;
+        });
+        listenMock.mockImplementation(
+          (event: string, handler: (event: { payload: unknown }) => void) => {
+            if (event === NATIVE_EVENT_STREAM_CONNECTED_EVENT) {
+              const heard = () => handler({ payload: {} });
+              connected.add(heard);
+              return Promise.resolve(() => connected.delete(heard));
+            }
+            if (event !== ENVIRONMENT_ATTENTION_EVENT) return Promise.resolve(() => {});
+            handlers.add(handler);
+            return Promise.resolve(() => handlers.delete(handler));
+          },
+        );
+      });
+      afterEach(() => {
+        nativeInvoke.mockImplementation(() => Promise.resolve());
+      });
+
+      test("is asked for once the window listens, and shown once and silently", async () => {
+        kept = notice("cut-off");
+        await mounted();
+        await waitFor(() => expect(shownNotifications).toHaveLength(1));
+        expect(shownNotifications[0]).toMatchObject({
+          title: "Interrupted by an app update",
+          options: { silent: true },
+        });
+        // The same event heard live as well is the same news.
+        deliver(notice("cut-off"));
+        await act(async () => {});
+        expect(shownNotifications).toHaveLength(1);
+        expect(playConfiguredNotificationSound).not.toHaveBeenCalled();
+      });
+
+      test("is asked for again when the backend comes back", async () => {
+        await mounted();
+        await waitFor(() => expect(asked).toBe(1));
+        kept = notice("next-update");
+        for (const heard of connected) heard();
+        await waitFor(() => expect(shownNotifications).toHaveLength(1));
+      });
+
+      test("is left for another window by one that may not show it", async () => {
+        FakeNotification.permission = "default";
+        kept = notice("cut-off");
+        await mounted();
+        for (const heard of connected) heard();
+        await act(async () => {});
+        expect(asked).toBe(0);
+        expect(kept).not.toBeNull();
+      });
+
+      test("a backend that predates it is no error, and live events still arrive", async () => {
+        nativeInvoke.mockImplementation(async (command: string) => {
+          if (command === "take_interruption_notice") throw new Error("Unknown command");
+          return undefined;
+        });
+        await mounted();
+        deliver(notice("live"));
+        await waitFor(() => expect(shownNotifications).toHaveLength(1));
       });
     });
 

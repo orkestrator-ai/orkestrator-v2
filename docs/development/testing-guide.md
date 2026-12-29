@@ -2304,9 +2304,12 @@ worktree also share an exclusive resource; iOS excludes every host job.
 
 Waiting is cheap. A waiting command mostly reads: it takes the queue's write lock
 only when it is its turn to look for everyone, which one of them does each second,
-or when it sees room to start by itself. A write that finds the lock taken waits a
-quarter of a second and then reports "busy", which callers treat as one more
-reason to wait (`hostTestQueueRetryReason`). A command's start and end are
+or when it sees room to start by itself. A write that finds the lock taken asks
+again for a quarter of a second and then reports "busy", which callers treat as one more
+reason to wait (`hostTestQueueRetryReason`). The queue does this itself, with
+`busy_timeout` at 0: the system's SQLite, which Bun uses on macOS, can hold a
+process for many times its `busy_timeout` while others queue for the lock, and a
+runner that is held that long looks dead. A command's start and end are
 written later instead, in order. After 10 minutes in which nobody could write,
 the queue counts as broken and its callers get an error
 (`tests/unit/host-test-scheduler-waiting.test.ts`). Opening the queue can meet a
@@ -2326,10 +2329,14 @@ such look, with the reasons and what a pipeline does with them in
   the slots it gave back only while measured load and memory have room.
 - **Starting by itself.** After 10 minutes the longest waiter starts with its
   smallest size when measured processor load and free memory have room, whatever
-  is reserved.
+  is reserved. Only the memory of that smallest size has to be free
+  (`minMemoryMiB`), while its whole estimate stays reserved.
 
 These use the real load on Linux and macOS, and on Linux a container's own CPU
-and memory limits. Where load cannot be read, nothing starts by itself and slots
+and memory limits. On macOS, free memory is what is unused, plus the larger of what
+was not used lately and the copies of files, which the system gives back when asked.
+That is less than `memory_pressure` reports, which also counts memory macOS would
+have to compress first. Where load cannot be read, nothing starts by itself and slots
 given back are not lent. Tests
 pass `now`, `readLoad` and `readTreeCpu` to `createHostTestScheduler` and never
 wait (`tests/unit/host-test-scheduler-fairness.test.ts`); the ones of the load
@@ -2342,7 +2349,8 @@ separate from execution watchdogs. A wait expiry or unavailable queue yields
 failures exit `75`; partial assertion failures remain visible in captured logs.
 The queue contains at most 256 reservations; a command or group that finds it
 full waits for a place within the same budget. Dead owners are not redispatched;
-their registered child groups are drained before capacity is returned. On macOS a
+their registered child groups are drained before capacity is returned. A process
+that has ended but was not collected by its parent counts as dead. On macOS a
 process's start time is stored as local time, which every version reads. Two that
 differ by whole quarters of an hour may be one process seen from two time zones,
 so that ticket keeps its place.

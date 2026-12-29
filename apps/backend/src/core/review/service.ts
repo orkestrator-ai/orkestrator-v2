@@ -4,6 +4,8 @@ import {
   addressFindingsPreExistingFailurePolicy,
   type AddressFindingsPreExistingFailurePolicy,
 } from "@orkestrator/protocol/address-findings-pre-existing";
+import type { FailureReason } from "@orkestrator/protocol/failure-reasons";
+import { reviewWorkflowFailureReason } from "../workflow-failure-reason.js";
 import { MultiReviewWorkerMail } from "./worker-mail.js";
 import {
   addressFindingsReportPrompt,
@@ -154,6 +156,7 @@ import type {
   PersistedMultiReviewWorkflow,
 } from "../models.js";
 import type { StorageService } from "../storage/index.js";
+import { forgetSilentRunner } from "../test-selection/index.js";
 import type { AgentToolConnection } from "../agent-tools.js";
 import { ProviderUnreachableError } from "../agent-provider-contract.js";
 import {
@@ -723,8 +726,15 @@ const SUCCEEDED_PHASES: readonly MultiReviewWorkflow["phase"][] = [
 export function workflowCompletion(
   workflow: MultiReviewWorkflow,
   siblings: readonly MultiReviewWorkflow[],
-): { completionOutcome?: AgentActivityCompletionOutcome; completedWork?: string[] } {
+): {
+  completionOutcome?: AgentActivityCompletionOutcome;
+  completedWork?: string[];
+  failureReason?: FailureReason;
+} {
   const completionOutcome = workflowCompletionOutcome(workflow);
+  if (completionOutcome === "failed") {
+    return { completionOutcome, failureReason: reviewWorkflowFailureReason(workflow) };
+  }
   if (completionOutcome !== undefined || !SUCCEEDED_PHASES.includes(workflow.phase)) {
     return { completionOutcome };
   }
@@ -778,7 +788,7 @@ export interface MultiReviewServiceOptions extends Omit<
   ) => Promise<BuildPipelineProvider>;
   providerDependencies?: Pick<
     ProviderDependencies,
-    "planUsage" | "claudeDefaultModel" | "usageLimitStops" | "openCodeWorkflow"
+    "planUsage" | "claudeDefaultModel" | "usageLimitStops" | "openCodeWorkflow" | "compactionNotes"
   >;
   /**
    * Content-free observe-stream hints from this service's providers: a
@@ -4461,6 +4471,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         } else if (isMultiReviewTestStep(workflow)) {
           // Resume records what finished and runs only the rest.
           workflow.validationRun = cancelled;
+          forgetSilentRunner(workflow.testing?.tests);
         } else {
           delete workflow.validationRun;
         }
@@ -4580,6 +4591,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         promptWorktreeSnapshot,
       ));
     return {
+      notesProjectId: workflow.projectId,
       beforeResult: (reviewer) => this.prepareReviewerWorkerMail(workflow, token, reviewer),
       workerMailTurn: async (reviewer) =>
         reviewer.sessionKey
@@ -5361,6 +5373,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
             : prompt,
           {
             requestId: request.requestId,
+            notesProjectId: workflow.projectId,
             schema: request.resultTransport === "tool-v1" ? undefined : schema,
             ...multiReviewStepTurnOptions(request.kind),
             preventPlanMode: true,

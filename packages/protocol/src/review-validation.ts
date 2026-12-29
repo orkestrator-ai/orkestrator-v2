@@ -10,6 +10,15 @@ export const REVIEW_VALIDATION_MAX_TIMEOUT_MS = 12 * 60 * 60_000;
 /** Starts the error of a run whose worker no longer reports; what it left running is unknown. */
 export const REVIEW_VALIDATION_WORKER_LOST = "Validation worker stopped reporting progress";
 
+/**
+ * How long a worker may give no sign of life before it counts as lost although
+ * its process is still there. A healthy one writes twice a second. The longest
+ * it is ever busy without writing is well under a minute (two reads of a slow
+ * checkout, a wait for the test queue's lock), so this leaves room for a machine
+ * under heavy load and still costs a build only minutes.
+ */
+export const REVIEW_VALIDATION_WORKER_SILENT_MS = 2 * 60_000;
+
 /** What a queued command waits for, and who holds it: {@link HostTestQueueWait}. */
 export type ReviewValidationQueueWait = HostTestQueueWait;
 
@@ -47,6 +56,13 @@ export interface ReviewValidationPlan {
      * or let a wider suite stand for it: the ticket or a step asks for it by name.
      */
     always?: true;
+    /**
+     * Somebody repairs a failure of this suite while it still runs. So one that
+     * asks for room for each of its groups is ended once a group failed and the
+     * others only wait. Left out where nobody would, because the others would
+     * then never run.
+     */
+    endsForFailure?: true;
   }>;
   limitations: string[];
 }
@@ -119,8 +135,9 @@ export interface ReviewValidationResult {
   /** The same as facts, for a view that words them: what it waits for and who holds the slots. */
   queueWait?: ReviewValidationQueueWait;
   /**
-   * How long it waited for the machine before it gave up without starting.
-   * Present only on a command whose limitation says that wait expired.
+   * How long it has waited for the machine, or did before it gave up without
+   * starting. Unlike `queuedMs` it leaves out the wait for its own run's other
+   * commands. Absent once it started.
    */
   capacityWaitMs?: number;
   /** Authoritative execution clock, excluding pauses for host capacity. */
@@ -279,7 +296,8 @@ export function isReviewValidationPlan(value: unknown): value is ReviewValidatio
       (cmd.timeoutMs as number) > REVIEW_VALIDATION_MAX_TIMEOUT_MS ||
       (cmd.scope !== undefined &&
         !REVIEW_VALIDATION_SCOPES.includes(cmd.scope as ReviewValidationScope)) ||
-      (cmd.always !== undefined && cmd.always !== true)
+      (cmd.always !== undefined && cmd.always !== true) ||
+      (cmd.endsForFailure !== undefined && cmd.endsForFailure !== true)
     )
       return false;
     ids.add(cmd.id);

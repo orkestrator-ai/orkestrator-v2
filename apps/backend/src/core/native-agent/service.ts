@@ -5,6 +5,7 @@ import { recurringDiagnosticsRegistry } from "../recurring/index.js";
 import type { TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
 import { gitHubRepositoryOf } from "@orkestrator/protocol/github-repository";
 import { turnOutcomeFailureKind } from "../agent-usage-limits.js";
+import { storedCompactionNotes } from "./compaction-notes.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("native-agent");
@@ -881,7 +882,9 @@ export class NativeAgentService {
       turnRecovery: this.turnRecovery,
       usageLimitResend: this.usageLimitResend,
       now: () => this.now(),
-      isStopped: () => this.stopped,
+      // From the moment a planned stop is recorded, an agent that goes down does
+      // so with it: the next start tells that turn's end, not this sweep.
+      isStopped: () => this.stopped || options.plannedStops?.stopping() === true,
       observeProvider: (input) => this.observeProvider(input),
       trackScan: (task) => this.trackScan(task),
       recordAsyncQuestionAttention: (
@@ -1190,6 +1193,7 @@ export class NativeAgentService {
       },
       stageImages: (images) => this.stageImages(environmentId, images),
       environment: this.providerEnvironment(environmentId),
+      compactionNotes: storedCompactionNotes(this.storage),
       planUsage: this.options.planUsage,
       claudeDefaultModel: this.options.claudeDefaultModel,
       ...this.openCodeServer(environmentId),

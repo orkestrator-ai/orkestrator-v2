@@ -743,6 +743,8 @@ export interface SessionState {
   commandPreview?: PiCommandPreview;
   /** The extension command the current turn is running, if it is one. */
   commandRun?: PiCommandRun;
+  /** Pi's agent loop is between `agent_start` and `agent_end` (`compaction-notes.ts`). */
+  agentLoopRunning?: boolean;
   /** True while Pi is compacting; the tab shows it as still working. */
   compacting: boolean;
   /**

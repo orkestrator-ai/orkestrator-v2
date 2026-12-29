@@ -7,6 +7,7 @@
  */
 import { failureSource, type UnreadFailure } from "@orkestrator/protocol/attention-list";
 import { failureWords, type FailureSource } from "@orkestrator/protocol/environment-attention";
+import { isInterruption } from "@orkestrator/protocol/failure-reasons";
 import type { EnvironmentUnreadReason } from "@/types";
 
 export interface UnreadWords {
@@ -61,13 +62,65 @@ const UNKNOWN_REASON_WORDS: UnreadWords = {
   description: "There is activity here you have not seen yet.",
 };
 
-const FAILURE_DESCRIPTIONS: Record<FailureSource, string> = {
-  agent: "The agent stopped on an error. Open its tab to see it.",
-  "build-pipeline": "The build stopped on an error. Open the build to see it.",
-  unknown: "Something here stopped on an error.",
+/** What happened, after the name of what it happened to, and how to get there. */
+interface FailureSentences {
+  /** Said without a tab's name: "The agent", "The build". */
+  subject: string;
+  stopped: string;
+  interrupted: string;
+  /** Left out once the failure is on screen; `null` where nothing is known to open. */
+  look: string | null;
+  resume: string | null;
+}
+
+const FAILURE_SENTENCES: Record<FailureSource, FailureSentences> = {
+  agent: {
+    subject: "The agent",
+    stopped: "stopped on an error.",
+    interrupted: "was cut off before it finished, so its work may be incomplete.",
+    look: "Open its tab to see it.",
+    resume: "Open its tab to continue it.",
+  },
+  "build-pipeline": {
+    subject: "The build",
+    stopped: "stopped on an error.",
+    interrupted: "was cut off before it finished.",
+    look: "Open the build to see it.",
+    resume: "Open the build to continue it.",
+  },
+  unknown: {
+    subject: "Something here",
+    stopped: "stopped on an error.",
+    interrupted: "was cut off before it finished, so it may be incomplete.",
+    look: null,
+    resume: null,
+  },
 };
 
-/** "Agent failed", "Build failed" or "Failed", with its reason when one is stored. */
+/**
+ * What a failure did and where to look. `tabName` names an agent's tab as the
+ * tab strip does; `inView` says the tab or build is already on screen, so
+ * there is nothing to open.
+ */
+export function failureDescription(
+  failure: UnreadFailure | undefined,
+  { tabName, inView = false }: { tabName?: string | null; inView?: boolean } = {},
+): string {
+  const words = FAILURE_SENTENCES[failure ? failureSource(failure) : "unknown"];
+  const cutOff = isInterruption(failure?.reason);
+  const what = `${tabName ? `“${tabName}”` : words.subject} ${cutOff ? words.interrupted : words.stopped}`;
+  const directions = tabName
+    ? `Open that tab to ${cutOff ? "continue" : "see"} it.`
+    : cutOff
+      ? words.resume
+      : words.look;
+  return inView || !directions ? what : `${what} ${directions}`;
+}
+
+/**
+ * "Agent failed", "Build failed" or "Failed", with its reason when one is
+ * stored; "Interrupted by an app update" for work a planned stop cut off.
+ */
 export function unreadFailureWords(failure: UnreadFailure | undefined): string {
   return failureWords(failure ? failureSource(failure) : "unknown", failure?.reason);
 }
@@ -82,6 +135,6 @@ export function unreadWords(
   return {
     line: words,
     title: words,
-    description: FAILURE_DESCRIPTIONS[failure ? failureSource(failure) : "unknown"],
+    description: failureDescription(failure),
   };
 }

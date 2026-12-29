@@ -1,4 +1,8 @@
-import type { CompactionAttempt, PendingCompactionRow } from "../app-server-runtime-compaction.js";
+import type {
+  CompactionAttempt,
+  CompactionSignals,
+  PendingCompactionRow,
+} from "../app-server-runtime-compaction.js";
 /**
  * Two-layer session model for the app-server engine.
  *
@@ -254,6 +258,8 @@ export interface ThreadContext {
    * (`context-generation.ts`, network-bytes 2032). Reported by `/activity`.
    */
   contextGeneration?: import("@orkestrator/protocol/context-generation").ContextGeneration;
+  /** Project notes added after a compaction in the running turn (`compaction-notes.ts`). */
+  compactionNotes?: import("../compaction-notes.js").CompactionNotesInjection;
   /** Engine-side address; changes when a generation restart re-resumes. */
   engineHandle: string;
   /** Generation this context is currently bound to. */
@@ -309,6 +315,8 @@ export interface ThreadContext {
   compactionAttempt?: CompactionAttempt;
   /** Recent standalone turn IDs, with the transcript position for legacy-first delivery. */
   recentCompactionTurns?: Map<string, PendingCompactionRow | null>;
+  /** What each recent turn reported of its compactions, so that each counts once. */
+  compactionSignals?: Map<string, CompactionSignals>;
   /** Released operations whose turn ID has yet to be observed. */
   unidentifiedCompactions?: number;
   name?: string | null;

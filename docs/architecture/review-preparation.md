@@ -318,8 +318,12 @@ settled, including a confirmed launch failure, unchanged: its stale-heartbeat
 recovery applies only to planned and running runs. It needs proof that the worker
 is gone: no process has its id, or the one that has it is not the worker the
 state file identifies (`identity`: its start time, in UTC, and on Linux the
-boot). A state file from before that field counts a process with the id as the
-worker, unless that process started after the file's last heartbeat.
+boot). A process that has ended but was not collected by its parent counts as gone.
+A state file from before that field counts a process with the id as the
+worker, unless that process started after the file's last heartbeat. A worker whose
+process is there but that writes nothing for 10 seconds after a cancellation or a
+command's Stop is ended, with everything it started, under the rules of
+[A test runner that hangs or is gone](test-step.md#a-test-runner-that-hangs-or-is-gone).
 `validation-worker.docker-live.test.ts` (slow tier, opt-in with
 `ORKESTRATOR_TEST_DOCKER_IMAGE`) drives these steps through the real
 `docker exec -i`. The Container live qualification workflow runs it against
@@ -418,8 +422,10 @@ waits are kept short is in
 [When the machine is full](test-step.md#when-the-machine-is-full). Backend or UI
 restarts reconnect to the existing run rather than launching duplicate commands.
 An uncertain/stale worker is reported as an error and requires explicit recovery;
-it is never treated as evidence that a command did not run. Only a
-[Test step](test-step.md#running-it) recovers by itself: it cancels the run, asks
+it is never treated as evidence that a command did not run. The error says when it
+last gave a sign of life and whether its process is still there. Only a
+[Test step](test-step.md#a-test-runner-that-hangs-or-is-gone) recovers by itself: it
+cancels the run, which ends a worker that hangs, asks
 again while that settles nothing, and goes on once it is confirmed that nothing
 of it still runs.
 
@@ -427,7 +433,9 @@ A worker can be cut off at any point, so no lock it leaves holds the workspace f
 good (`review/workspace-lock.ts`). The lock appears together with its owner's run
 id, and a waiting run takes it over when the owner's worker is certainly gone, when
 the owner's run ended more than 3 seconds ago, or when the lock has had no
-readable owner or state for 30 seconds. An owner that may still live keeps it.
+readable owner or state for 30 seconds. An owner that wrote nothing for 2 minutes
+although its process is there is ended first, by the rules above. Any other owner
+that may still live keeps it.
 
 ## Evidence and sealing
 

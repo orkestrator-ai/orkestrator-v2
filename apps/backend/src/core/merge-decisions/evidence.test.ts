@@ -78,7 +78,7 @@ describe("a Multi Review", () => {
   });
 
   test.each([
-    ["runner-lost", "their runner was lost each time before they could start. They are queued"],
+    ["runner-lost", "their runner was lost before they could start. They are queued"],
     ["queue-broken", "the machine's test queue did not answer. They are queued again"],
     ["not-started", "they could not start. They are queued again"],
   ] as const)("names another cause than a full machine: %s", (cause, because) => {

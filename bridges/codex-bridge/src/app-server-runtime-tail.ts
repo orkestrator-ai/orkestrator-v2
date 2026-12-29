@@ -1,6 +1,7 @@
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
 import type { CodexRuntimeSessions } from "./app-server-runtime-sessions.js";
+import { compactionNotes } from "./compaction-notes.js";
 import type { AppServerEngine } from "./engine/app-server-engine.js";
 import type { SessionPhase } from "./sessions/thread-registry.js";
 import type { TurnAccumulator } from "./sessions/turn-accumulator.js";
@@ -97,17 +98,28 @@ export class CodexRuntimeTail {
 
     // Stop during a capacity retry's wait ends the wait; the app-server turn
     // it would have interrupted has already ended.
-    if (this.lifecycle.capacityRetry.stop(context, turn)) {
+    if (this.lifecycle.capacityRetry.stop(context, turn, source)) {
       return { status: "cancelling", phase: "cancelling" };
     }
     this.ctx.threadState.get(context.threadId)?.refusedCellTail?.tail.close();
-    turn.markCancelling(source);
+    const stoppedBy = turn.markCancelling(source);
+    // Written down at once, beside the interrupt rather than before it: if this
+    // bridge dies before the turn ends, the next one must still know it was
+    // stopped, not lost. A turn that had already ended was not stopped by this:
+    // its finalization records what really ended it.
+    const recorded = stoppedBy
+      ? this.lifecycle.recordTurnStop(context.threadId, turn.turnId, {
+          by: stoppedBy,
+          settled: false,
+        })
+      : undefined;
     this.ctx.registry.setPhase(context, "cancelling");
     this.lifecycle.emitStatus(context);
 
     const handle = context.engineHandle;
     const turnId = turn.turnId;
     await this.ctx.options.engine.interruptTurn(handle, turnId).catch(() => undefined);
+    await recorded;
 
     void (async () => {
       const status = await this.ctx.options.engine.waitForTurnTerminal(handle, turnId, {
@@ -210,6 +222,7 @@ export class CodexRuntimeTail {
     const released = await this.sessions.releaseBridgeSession(sessionId, "strict");
     if (released === "unpublished") return "pending";
     this.ctx.closingSessionIds.delete(sessionId);
+    compactionNotes.forget(sessionId);
     return released === "released" ? "closed" : "missing";
   }
 

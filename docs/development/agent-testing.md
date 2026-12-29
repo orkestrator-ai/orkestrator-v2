@@ -350,7 +350,7 @@ mise run dev:reset --profile codex-refused-qa
 ## Failed-turn bell (refused-login model)
 
 `e2e/agent-testing/failed-turn-bell-live.spec.ts` checks that a failed native
-turn rings "Agent failed" (`agent_failed`) on the real stack,
+turn rings "Agent failed" (`agent_failed`), and says why, on the real stack,
 with no login and nothing billed. The profile's own Claude settings, Codex
 config, Pi `models.json` and OpenCode `opencode.json` are pointed at
 `refused-login-model.ts`, a loopback model that answers every request with
@@ -364,7 +364,11 @@ the page sits on a second environment, and the cases
 (`ORKESTRATOR_AGENT_TEST_BELL_CASES`) are:
 
 - `refused`: a turn dispatched from outside the view is refused; the
-  environment rings `agent_failed` and opening it shows the toast.
+  environment rings `agent_failed` and opening it shows the toast. A local Codex
+  run keeps its tab in a split pane behind another one and opens the environment
+  on a narrow screen, where only one pane shows: the click must bring the failed
+  tab to the front, and with the read of its result held back the failure must
+  stay unread until that result is shown.
 - `stop`: a held turn is stopped (the Stop button's command); it rings
   `agent_finished`, never `agent_failed`. Only a goal's own Stop rings nothing.
 - `bridge-kill`: the environment's own bridge (from the backend's
@@ -375,6 +379,15 @@ the page sits on a second environment, and the cases
   The case first samples the environment for 6 s, so a sweep checkpoints the
   turn as active; a backend that dies inside its first sweep interval after
   a dispatch keeps `agent_finished`, by design (`hasUnsettledTurn`).
+- `planned-restart`: the same, but the backend is asked to stop (`dev:stop`
+  alone), as when the app quits or updates. The environment must say
+  "Interrupted by a restart", not that the agent failed.
+
+Opening the environment must give the case's reason (`TOAST_TITLES`): "Agent
+failed: sign-in needed" for the refusal and "Agent failed: lost connection to
+the agent" for a killed bridge or backend. The message must name the tab exactly
+as the tab strip does, also after a restart, and must not say to open it, since
+it is the open tab (`wrongToastTab`).
 
 Every case then opens the tab and reads what it shows below the case's prompt
 (`wrongTabOutcome`). A failed turn must show an error; `bridge-kill` and
@@ -383,10 +396,8 @@ that the user stopped the turn. A container's `restart` (below) loses no turn, s
 its tab must show the refusal's error instead (`tabCase`). A refused Claude turn
 must show the sign-in failure, not a generic "Turn failed". `stop` must say once
 that the user stopped it and show no error, and `restart` reads the stopped turn
-again when both cases run. Two known gaps are let through: a lost Codex turn also
-shows "Interrupted by user" above its error
-([8403](../todo/agent-engines/8403-codex-lost-turn-says-user-stopped.md)), and a
-stopped OpenCode turn says so in two rows
+again when both cases run. One known gap is let through: a stopped OpenCode turn
+says so in two rows
 ([8407](../todo/agent-engines/8407-opencode-stopped-turn-says-so-twice.md)).
 
 ```bash
@@ -404,6 +415,8 @@ mise run dev:reset --profile ork-bell
 Each platform writes `output/agent-testing/<run>/failed-turn-bell/<platform>.json`
 and the toasts are saved as `output/visual-previews/5160-bell-<platform>-<case>.png`,
 with the tab in `…-<case>-tab.png`.
+On Linux on 2026-12-29 all twenty cases passed with their reasons, two profiles
+side by side in about seven minutes; `planned-restart` took 18 to 20 s.
 On beelink on 2026-11-14 (to-do 5160 (retired) task 4) all sixteen cases passed:
 the refused turn rang within 4 to 16 s on every platform, the bridge kill
 within 13 to 14 s for Claude, Codex and Pi and 80 s for OpenCode (its
@@ -417,8 +430,8 @@ it could not delete, instead of leaving a container behind.
 **A container's bridge surviving the restart.** With
 `ORKESTRATOR_AGENT_TEST_BELL_ENVIRONMENT=container` the bell environment is a
 container, for native Claude only, and the cases default to `restart`
-(`refused` and `stop` may be added; `bridge-kill` signals a host process and
-is refused). The same `refused-login-model.ts` runs on the container's
+(`refused` and `stop` may be added; `bridge-kill` signals a host process, and
+no planned stop ends a container's turn, so those two are refused). The same `refused-login-model.ts` runs on the container's
 loopback under the image's own `bun` (`--port 47123`), the container user's
 Claude settings point at it, and the spec holds and releases it with
 `docker exec curl`. A container's bridge outlives the backend's SIGKILL and

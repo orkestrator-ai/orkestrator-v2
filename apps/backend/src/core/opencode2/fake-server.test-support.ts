@@ -762,7 +762,7 @@ export class FakeOpenCode2Server {
     for (const item of session.inbox.splice(0)) {
       session.rows.push({
         id: item.id,
-        type: "user",
+        type: item.type === "synthetic" ? "synthetic" : "user",
         text: (item.payload as { text: string }).text,
         metadata: (item.payload as { metadata?: unknown }).metadata,
         // When the input entered the history: what tells a cut run from a resumed one.
@@ -1045,6 +1045,19 @@ export class FakeOpenCode2Server {
       return ok(this.sessionInfo(this.sessions.get(id)!));
     }
 
+    if (rest === "synthetic") {
+      // 2.6.6 with `resume: false`: never starts a run; delivered at the next
+      // step boundary, or with whatever run comes next.
+      const { id: itemId, delivery, resume: _resume, ...payload } = body!;
+      session.inbox.push({
+        id: String(itemId),
+        type: "synthetic",
+        payload,
+        delivery,
+        heldBehindCard: true,
+      });
+      return new Response(null, { status: 204 });
+    }
     if (rest === "prompt") {
       const failure = this.failNextPrompt;
       this.failNextPrompt = undefined;
@@ -1288,7 +1301,7 @@ export class FakeOpenCode2Server {
   private drainOne(session: FakeOpenCode2Session, item: Row): void {
     session.rows.push({
       id: item.id,
-      type: "user",
+      type: item.type === "synthetic" ? "synthetic" : "user",
       text: (item.payload as { text: string }).text,
       metadata: (item.payload as { metadata?: unknown }).metadata,
       // When the input entered the history: what tells a cut run from a resumed one.

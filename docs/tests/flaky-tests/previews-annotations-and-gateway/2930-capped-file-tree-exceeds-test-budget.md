@@ -107,6 +107,12 @@ side by side. `Could not load folder.` was not visible within 30 s at
 the same host. The page showed host CPU at 79%, and its `.turbo` folder already
 listed `hidden.o` instead of the injected error. The case was not rerun alone.
 
+A second build that day, base `dd53e5cd7`, branch
+`lost-turn-error-675c4304a228-r1` at `9701a2e98`, changes no file-tree, renderer
+or gateway code either. Its Test step ran the same command once and failed at the
+same line with the same symptom: `.turbo` listed `hidden.o` and no error. The page
+showed host CPU at 58%. The case was not rerun alone.
+
 ## Second recurrence on 2026-12-29
 
 macOS, base `dd53e5cd7e`, branch `claude-tab-error-6845c625a4b4-r1` at
@@ -119,3 +125,28 @@ page's `.turbo` folder listed `hidden.o` instead of the injected error, as in
 the Linux run of the same day, so a read the test does not intercept may have
 filled the folder before the test pressed Retry (not confirmed). The trace
 again exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
+
+## Third recurrence on 2026-12-29
+
+Linux (beelink2), base `eedb54fee`, branch `agent-stop-reason-a33ab1c96c6f-r1`
+at `0a9644c39`, which changes no file-tree, files-panel or gateway code. The
+Test step of a build ran `mise run test:agent:browser:isolated` once.
+`Could not load folder.` appeared, then the 240 s budget expired at
+`retry.focus()` (`e2e/agent-testing/browser-gateway.spec.ts:971`), the symptom
+of 2026-12-03 and 2026-12-13. In the failure snapshot the Retry button was gone:
+`.turbo` already listed `hidden.o` although the test was still answering its
+own subtree reads with an error, as in the first recurrence of this date. The
+page showed host CPU at 83%, and the trace exceeded the 64 MiB sanitizer bound.
+The case was not rerun alone.
+
+## Fourth recurrence on 2026-12-29
+
+Linux (the host of the first), base `5dc320918`, branch `failed-turn-test-9bc7ab686043-r1` at
+`cddb3dbdf`, which changes only another live spec, a sidebar helper this spec
+does not import, and documents. The Test step of a build ran
+`mise run test:agent:browser:isolated` once, with its three parts side by side.
+`Could not load folder.` was not visible within 30 s at
+`e2e/agent-testing/browser-gateway.spec.ts:969`, the symptom of the first
+recurrence of this date. In the failure snapshot `.turbo` already listed
+`hidden.o` instead of the injected error, and the page showed host CPU at 100%.
+The trace exceeded the 64 MiB sanitizer bound. The case was not rerun alone.

@@ -5,6 +5,7 @@ import type {
 } from "@orkestrator/protocol/native-agent-tool-output";
 import type { AgentActivityState } from "@orkestrator/protocol/agent-activity";
 import type { TurnFailureKind } from "@orkestrator/protocol/agent-usage-limits";
+import type { ProviderFailureReason } from "@orkestrator/protocol/provider-failures";
 import type {
   AgentInteractionApplyOutcome,
   AgentInteractionOrigin,
@@ -47,6 +48,7 @@ import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/s
 import type { NativeAgentBridgeCommandInvocation } from "@orkestrator/protocol/agent-command-catalogue";
 import type { NativeAgentCommandRefreshOutcome } from "@orkestrator/protocol/native-agent";
 import type { WorkflowResultTurnSlot } from "@orkestrator/protocol/workflow-results";
+import type { ProviderCompactionNotes } from "./agent-provider-compaction-notes.js";
 import type { PromptAttachment } from "./prompt-attachments.js";
 
 export type ProviderStatus = "running" | "blocked" | "idle" | "error" | "missing";
@@ -318,6 +320,8 @@ export class ProviderSessionFailedError extends Error {
    * provider said the plan allowance is used up. Older bridges never send it.
    */
   readonly failureKind?: TurnFailureKind;
+  /** The bridge's structured `failureReason`, when its provider's error names the class. */
+  readonly failureReason?: ProviderFailureReason;
   readonly activity?: ProviderSessionActivity;
   /**
    * The session's cumulative meter when the read that found the failure
@@ -333,6 +337,7 @@ export class ProviderSessionFailedError extends Error {
       interruption?: ProviderTurnInterruption;
       interruptedRequestId?: string;
       failureKind?: TurnFailureKind;
+      failureReason?: ProviderFailureReason;
       activity?: ProviderSessionActivity;
       contextUsage?: NativeAgentContextUsage;
     } = {},
@@ -342,6 +347,7 @@ export class ProviderSessionFailedError extends Error {
     this.agent = agent;
     this.detail = detail;
     if (options.failureKind) this.failureKind = options.failureKind;
+    if (options.failureReason) this.failureReason = options.failureReason;
     if (options.activity) this.activity = options.activity;
     if (options.contextUsage) this.contextUsage = options.contextUsage;
     if (options.interruption) this.interruption = options.interruption;
@@ -417,7 +423,13 @@ export async function readProviderStatus(
    * exactly as a failure of the read made here would be.
    */
   started?: Promise<ProviderSessionObservation>,
-): Promise<ProviderSessionObservation & { error?: string; failureKind?: TurnFailureKind }> {
+): Promise<
+  ProviderSessionObservation & {
+    error?: string;
+    failureKind?: TurnFailureKind;
+    failureReason?: ProviderFailureReason;
+  }
+> {
   try {
     const observation = started
       ? await started
@@ -461,6 +473,7 @@ export async function readProviderStatus(
         ...(settled !== undefined ? { turnSettled: settled } : {}),
         error: error.detail,
         ...(error.failureKind ? { failureKind: error.failureKind } : {}),
+        ...(error.failureReason ? { failureReason: error.failureReason } : {}),
       };
     }
     throw error;
@@ -581,6 +594,13 @@ export interface ProviderWorkerMail {
 }
 
 export interface ProviderSendOptions {
+  /**
+   * The project whose notes this session's agent follows. The provider keeps
+   * them ready for a compaction (`native-agent/compaction-notes.ts`); the
+   * prompt itself carries them or not as its sender decided. Absent for an
+   * agent that gets none: a subork, a goal check, the top-level coordinator.
+   */
+  notesProjectId?: string;
   /** Keep this automated Build request from switching to a plan approval. */
   preventPlanMode?: boolean;
   /** Per-turn mutation boundary; independent of plan/build response semantics. */
@@ -802,7 +822,7 @@ export interface ProviderInteractiveSnapshot {
    * The provider-neutral reason for `error`, when the bridge translated one
    * from the provider's own code. Absent: `error`'s text classifies it.
    */
-  failureReason?: import("@orkestrator/protocol/provider-failures").ProviderFailureReason;
+  failureReason?: ProviderFailureReason;
 }
 
 /** Transcript-only provider read. Optional metadata must never be fetched here. */
@@ -915,7 +935,7 @@ export type ProviderTranscriptDetail =
 export type ProviderSessionStateSnapshot = Omit<ProviderInteractiveSnapshot, "messages">;
 
 /** Provider operations shared by workflows and interactive native-agent tabs. */
-export interface AgentSessionProvider {
+export interface AgentSessionProvider extends ProviderCompactionNotes {
   readonly agent: ProviderAgent;
   /** Whether the switcher already classified this request and returned "wait". */
   hasPendingLimitStop?(requestId: string): boolean;

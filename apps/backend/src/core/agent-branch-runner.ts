@@ -581,6 +581,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
           ),
           {
             requestId,
+            ...(host.notesProjectId ? { notesProjectId: host.notesProjectId } : {}),
             schema: toolTransport ? undefined : host.resultSchema(branch),
             mode: host.mode ?? "build",
             ...(host.mode === "plan" ? { readOnly: true } : { preventPlanMode: true }),

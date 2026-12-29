@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type {
   BuildPipeline,
   BuildStepConfig,
@@ -12,6 +12,7 @@ import {
   BUILD_STEP_INSTRUCTIONS_HEADING,
 } from "@orkestrator/protocol/build-pipeline-stage-instructions";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
+import type { ProviderSendOptions } from "../agent-provider-contract.js";
 import type { BuildPipelineService } from "./service.js";
 import { type FakeProvider, pipeline, startInput, withService } from "./service-test-support.js";
 import {
@@ -147,6 +148,7 @@ async function runWholePipeline(
 describe("per-stage instructions in the stage prompts", () => {
   test("each stage's opening prompt carries its own step's frame, after the contract", async () => {
     await withService(async (service, storage, provider, _invocations, controls) => {
+      const send = spyOn(provider, "send");
       const completed = await runWholePipeline(
         service,
         storage,
@@ -155,6 +157,11 @@ describe("per-stage instructions in the stage prompts", () => {
         instructedSteps(),
       );
       expect(completed.phase).toBe("complete");
+      // Whose notes the agents of every stage get again after a compaction.
+      const notesOf = send.mock.calls.map(
+        ([, , options]) => (options as ProviderSendOptions).notesProjectId,
+      );
+      expect(new Set(notesOf)).toEqual(new Set([completed.projectId]));
       const phases = completed.sessions.map((session) => session.phase);
       expect(phases).toEqual([
         "build",

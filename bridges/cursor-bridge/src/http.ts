@@ -150,6 +150,11 @@ import {
   type SessionState,
   type SteerJournalEntry,
 } from "./state.js";
+import {
+  answerCompactionNotes,
+  COMPACTION_NOTES_ACTION,
+} from "@orkestrator/protocol/compaction-notes";
+import { compactionNotes } from "./compaction-notes.js";
 import { sessionActivityObservation } from "./session-activity.js";
 import {
   everySessionStateChanged,
@@ -463,7 +468,7 @@ async function startLogin(response: ServerResponse): Promise<void> {
 
 const TRANSCRIPT_GENERATION = randomBytes(16).toString("hex");
 const SESSION_ROUTE =
-  /^\/session\/([^/]+)(?:\/(messages|transcript|status|usage|activity|human-prompts|prompt|attach|dispatch|cancel|abort|hard-abort|steer|structured-output|interactions|config|approvals|runtime-health|commands|mcp|rewind-messages|compact|close))?(?:\/([^/]+))?(?:\/(hold))?$/;
+  /^\/session\/([^/]+)(?:\/(messages|transcript|status|usage|activity|human-prompts|prompt|attach|dispatch|cancel|abort|hard-abort|steer|structured-output|interactions|config|approvals|runtime-health|commands|mcp|rewind-messages|compact|project-notes|close))?(?:\/([^/]+))?(?:\/(hold))?$/;
 
 async function routeSession(
   request: IncomingMessage,
@@ -479,6 +484,20 @@ async function routeSession(
   const state = sessions.get(match[1]!);
   if (match[2] === "human-prompts" && request.method === "GET") {
     return json(response, 200, humanPromptObservation(state?.messages));
+  }
+  if (match[2] === COMPACTION_NOTES_ACTION && !match[3]) {
+    // Before the session is looked at: it is neither touched nor needed.
+    if (request.method !== "GET" && request.method !== "POST") {
+      return json(response, 405, { error: "Method not allowed" });
+    }
+    const answer = answerCompactionNotes(
+      compactionNotes,
+      match[1]!,
+      request.method === "GET"
+        ? { method: "GET" }
+        : { method: "POST", body: await readJson(request) },
+    );
+    return json(response, answer.status, answer.body);
   }
   const action = match[2];
   const subject = match[3];

@@ -17,7 +17,6 @@ import { noteRichContentConnection } from "@/lib/chat/rich-content-reset";
 import { COMMAND_SCOPE_SERVICES, startScopeServices } from "@/lib/scope-services";
 import { hydrateCommandScopeFromSnapshot } from "@/lib/node-snapshots";
 import { Toaster } from "@/components/ui/sonner";
-import { LazyArtifactLiveHost } from "@/components/chat/rich/LazyArtifactLiveHost";
 import { ErrorDetailsDialog } from "@/components/errors";
 import { LazyHostPathPickerDialog } from "@/components/host-path/LazyHostPathPickerDialog";
 import { LazyLoadBoundary } from "@/components/LazyLoadBoundary";
@@ -80,6 +79,7 @@ import { FederationEffects } from "@/components/federation/FederationEffects";
 import {
   loadAlertObserver,
   loadApprovalDialogs,
+  loadArtifactLiveHost,
   loadBackendVersionReminder,
   loadAgentMailFullNotice,
   loadContainerHostReachabilityNotice,
@@ -110,6 +110,7 @@ import { commandClient, getWindowScope } from "@/lib/node-scope/app-window-scope
 const log = createLogger("web.app");
 const LazyAlertObserver = lazy(loadAlertObserver);
 const LazyApprovalDialogs = lazy(() => loadApprovalDialogs());
+const LazyArtifactLiveHost = lazy(loadArtifactLiveHost);
 const LazyBackendVersionReminder = lazy(loadBackendVersionReminder);
 const LazyContainerHostReachabilityNotice = lazy(loadContainerHostReachabilityNotice);
 const LazyHostUpdateBanner = lazy(loadHostUpdateBanner);
@@ -1065,7 +1066,9 @@ function ConnectedApp() {
           </DockerAvailabilityProvider>
           <Toaster />
           {/* The window's single live interactive-artifact host, owned outside every transcript. */}
-          <LazyArtifactLiveHost />
+          <LazyLoadBoundary>
+            <LazyArtifactLiveHost />
+          </LazyLoadBoundary>
           <ErrorDetailsDialog />
           <LazyHostPathPickerDialog />
           <LazyLoadBoundary>

@@ -15,6 +15,7 @@ import {
   rowsAfterPrompt,
   tabCase,
   wrongTabOutcome,
+  wrongToastTab,
 } from "./failed-turn-bell-support";
 
 const ROOT = "/work/orkestrator";
@@ -34,7 +35,7 @@ const PS = [
 describe("failed-turn bell selection", () => {
   test("defaults to every platform and case, in the documented order", () => {
     expect(bellPlatforms(undefined)).toEqual(["claude", "codex", "pi", "opencode"]);
-    expect(bellCases("")).toEqual(["refused", "stop", "bridge-kill", "restart"]);
+    expect(bellCases("")).toEqual(["refused", "stop", "bridge-kill", "restart", "planned-restart"]);
     expect(bellCases("restart, refused")).toEqual(["refused", "restart"]);
     expect(bellPlatforms("pi")).toEqual(["pi"]);
   });
@@ -45,7 +46,7 @@ describe("failed-turn bell selection", () => {
     expect(() => bellEnvironment("remote")).toThrow("unknown bell environment: remote");
     expect(bellSelection("local", undefined, undefined)).toEqual({
       platforms: ["claude", "codex", "pi", "opencode"],
-      cases: ["refused", "stop", "bridge-kill", "restart"],
+      cases: ["refused", "stop", "bridge-kill", "restart", "planned-restart"],
     });
     expect(bellSelection("container", undefined, "")).toEqual({
       platforms: ["claude"],
@@ -61,6 +62,9 @@ describe("failed-turn bell selection", () => {
     expect(() => bellSelection("container", undefined, "bridge-kill")).toThrow(
       "a container bell run cannot run: bridge-kill",
     );
+    expect(() => bellSelection("container", undefined, "planned-restart")).toThrow(
+      "a container bell run cannot run: planned-restart",
+    );
   });
 
   test("refuses a name it does not know", () => {
@@ -73,6 +77,19 @@ describe("failed-turn bell selection", () => {
     expect(expectedUnread("refused")).toBe("agent_failed");
     expect(expectedUnread("bridge-kill")).toBe("agent_failed");
     expect(expectedUnread("restart")).toBe("agent_failed");
+    // Told apart by its reason, so that an older client keeps the mark.
+    expect(expectedUnread("planned-restart")).toBe("agent_failed");
+  });
+
+  test("the message must name the open tab as the strip does, without sending the user to it", () => {
+    const strip = "Claude 1 · Reply with only OK";
+    expect(wrongToastTab(`bell: “${strip}” stopped on an error.`, strip)).toBeUndefined();
+    expect(wrongToastTab("bell: “Claude 1 · claude bell” stopped on an error.", strip)).toContain(
+      "does not name",
+    );
+    expect(
+      wrongToastTab(`bell: “${strip}” stopped on an error. Open that tab to see it.`, strip),
+    ).toBe("it says to open the tab that is open");
   });
 });
 
@@ -284,17 +301,6 @@ describe("what the tab says about the turn's end", () => {
     );
     expect(tabCase("stop", "container")).toBe("stop");
     expect(tabCase("bridge-kill", "local")).toBe("bridge-kill");
-  });
-
-  test("Codex's known false stop row is let through only beside a lost turn's error", () => {
-    expect(wrongTabOutcome("restart", [stopped, lost], "codex")).toBeUndefined();
-    expect(wrongTabOutcome("restart", [stopped], "codex")).toBe("a failed turn shows no error");
-    expect(wrongTabOutcome("refused", [stopped, lost], "codex")).toBe(
-      "a failed turn says the user stopped it",
-    );
-    expect(wrongTabOutcome("restart", [stopped, lost], "claude")).toBe(
-      "a failed turn says the user stopped it",
-    );
   });
 
   test("a stopped turn says so and shows no error", () => {

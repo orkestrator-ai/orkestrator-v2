@@ -12,7 +12,7 @@ import {
 } from "@orkestrator/protocol/build-pipeline";
 import {
   blockingChangeTestFailures,
-  changeTestStopWords,
+  changeTestHoldWords,
   requiresChangeTests,
   unsettledChangeTests,
   type ChangeTestState,
@@ -99,9 +99,7 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
     return {
       ...base,
       status: "running",
-      reason: pipeline.changeTests?.capacityStop
-        ? `The tests of its build pipeline have not run: ${testsWait(pipeline.changeTests.capacityStop)}`
-        : "Its build pipeline is still working.",
+      reason: testsWait(pipeline.changeTests, "build pipeline"),
     };
   if (pipeline.phase === "paused")
     return { ...base, status: "running", reason: "Its build pipeline is paused." };
@@ -114,8 +112,13 @@ export function buildPipelineEvidence(pipeline: BuildPipeline): PipelineEvidence
   };
 }
 
-const testsWait = (stop: NonNullable<ChangeTestState["capacityStop"]>): string =>
-  `${changeTestStopWords(stop).because}. They are queued again by themselves.`;
+/** What a workflow that still works on the change waits for. */
+function testsWait(tests: ChangeTestState | undefined, workflow: string): string {
+  const hold = changeTestHoldWords(tests);
+  return hold
+    ? `The tests of its ${workflow} have not run: ${hold.because}. They are queued again by themselves.`
+    : `Its ${workflow} is still working.`;
+}
 
 const REVIEW_ENDED = new Set<MultiReviewWorkflow["phase"]>(["ready", "interactive", "completed"]);
 
@@ -170,9 +173,7 @@ export function multiReviewEvidence(review: MultiReviewWorkflow): PipelineEviden
       reason:
         review.phase === "paused"
           ? "Its Multi Review is paused."
-          : review.testing?.tests?.capacityStop
-            ? `The tests of its Multi Review have not run: ${testsWait(review.testing.tests.capacityStop)}`
-            : "Its Multi Review is still working.",
+          : testsWait(review.testing?.tests, "Multi Review"),
     };
   const { testing } = review;
   if (

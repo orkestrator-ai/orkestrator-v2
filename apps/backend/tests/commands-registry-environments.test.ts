@@ -123,7 +123,7 @@ describe("Electron backend environment lifecycle commands", () => {
       unreadEnvironmentFailureAt: "2026-12-17T10:00:00.000Z",
       unreadEnvironmentFailures: [
         { source: "graph-run", at: "2026-12-17T09:00:00.000Z" },
-        { source: "build-pipeline", at: "2026-12-17T10:00:00.000Z" },
+        { source: "build-pipeline", at: "2026-12-17T10:00:00.000Z", reason: "tests-failed" },
       ],
     });
     const { context } = createContext(environment);
@@ -142,6 +142,7 @@ describe("Electron backend environment lifecycle commands", () => {
     // The words and the click of an unread failure depend on the newest one's
     // source, read from the list: the stored field is only an older record's.
     expect(single.unreadEnvironmentFailureSource).toBe("build-pipeline");
+    expect(single.unreadEnvironmentFailureReason).toBe("tests-failed");
     expect(single).not.toHaveProperty("unreadEnvironmentFailures");
     await expect(
       commands.get("get_environment_snapshot")?.({ environmentId: "missing" }, context),

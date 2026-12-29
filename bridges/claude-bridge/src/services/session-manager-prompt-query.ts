@@ -45,6 +45,7 @@ import {
   claudeReadOnlyCommandSandbox,
   claudeSandboxRefusal,
 } from "./claude-execution-sandbox.js";
+import { compactionNotesHooks, compactionNotesStartHook } from "./compaction-notes.js";
 import { debugLog } from "./logger.js";
 import { claudeMcpToolPrefix } from "./mcp-tool-prefix.js";
 import {
@@ -694,8 +695,22 @@ export function claudeQueryOptions(
       TaskCompleted: [{ hooks: [backgroundTaskHook] }],
       SubagentStart: [{ hooks: [backgroundTaskHook] }],
       SubagentStop: [{ hooks: [backgroundTaskHook] }],
-      PreCompact: [{ hooks: [latestTurnHook((target) => target.recordPreCompact)] }],
+      PreCompact: [
+        {
+          hooks: [
+            latestTurnHook((target) => target.recordPreCompact),
+            compactionNotesStartHook(session),
+          ],
+        },
+      ],
       PostCompact: [{ hooks: [latestTurnHook((target) => target.recordPostCompact)] }],
+      // The project notes, back in the context a compaction just rewrote.
+      SessionStart: [
+        {
+          matcher: "compact",
+          hooks: compactionNotesHooks(session),
+        },
+      ],
       // Who stopped a turn and why (Claude Code 2.1.335+); a CLI that
       // predates the event never fires it, and the row keeps its default.
       Interrupt: [{ hooks: [latestTurnHook((target) => target.recordInterrupt)] }],

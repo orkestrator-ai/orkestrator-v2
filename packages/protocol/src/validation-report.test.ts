@@ -483,6 +483,15 @@ describe("validation plan scope", () => {
     expect(items.properties.scope.enum).toEqual(["changed", "general"]);
   });
 
+  test("a command may say that it ends for its own failure, and nothing else there", () => {
+    const withFlag = (endsForFailure: unknown) => ({
+      ...plan,
+      commands: [{ ...planCommand("suite", "mise run test"), endsForFailure }],
+    });
+    expect(isReviewValidationPlan(withFlag(true))).toBe(true);
+    expect(isReviewValidationPlan(withFlag(false))).toBe(false);
+  });
+
   test("plans without a scope still parse; an unknown scope does not", () => {
     expect(isReviewValidationPlan(plan)).toBe(true);
     expect(

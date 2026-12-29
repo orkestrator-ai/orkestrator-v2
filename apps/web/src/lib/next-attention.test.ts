@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { toast } from "sonner";
 import { cancelPendingAlertNavigation } from "@/lib/alert-navigation";
+import { inEnvironment } from "@/lib/attention-list";
 import { chooseNextAttention, openNextAttention } from "@/lib/next-attention";
 import { composerFocusStore, requestComposerFocus } from "@/lib/native-interaction-navigation";
 import { appCommandScope } from "@/lib/node-scope-slots";
@@ -214,7 +215,7 @@ test("what an automation reported is not a tab to go to, and the notice points t
 test("a wait whose tab is not known yet opens its environment, then that tab's composer", () => {
   const known = source("question", "env-wait", 1);
   const { target } = known;
-  if (target.kind === "account" || target.kind === "automation") throw new Error("not a wait");
+  if (!inEnvironment(target)) throw new Error("not a wait");
   const { interactionId: _ask, tabId: _tab, ...unknown } = target;
   list({ ...known, target: { ...unknown, provisional: true } });
   openNextAttention(choose());

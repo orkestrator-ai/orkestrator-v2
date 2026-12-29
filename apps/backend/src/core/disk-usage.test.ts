@@ -9,6 +9,7 @@ import {
   listDiskUsageEnvironments,
   listProjectGitMirrorUsage,
   measureEnvironmentDiskUsage,
+  measureOccupiedSpace,
   parseDuOutput,
   runDu,
   summarizeEntries,
@@ -512,6 +513,58 @@ test("container breakdown includes recovery copies and unique active and retaine
   expect(partial.primary.unavailable).toBeTruthy();
   probes.containerSize = async () => null;
   expect((await measureEnvironmentDiskUsage(env, probes)).totalBytes).toBeNull();
+});
+
+describe("measureOccupiedSpace", () => {
+  /** An administrator is never denied, so these would pass without proving anything. */
+  const isAdministrator = process.getuid?.() === 0;
+  const deniedTest = test.skipIf(isAdministrator);
+  const deniedName = (name: string) =>
+    isAdministrator ? `${name} (skipped: an administrator is never denied)` : name;
+
+  async function folder(parent: string, name: string): Promise<string> {
+    const target = path.join(parent, name);
+    await fs.mkdir(target, { recursive: true });
+    await fs.writeFile(path.join(target, "file"), Buffer.alloc(64 * 1024, 1));
+    return target;
+  }
+
+  test("adds up what is there, and knows nothing when all of it is gone", async () => {
+    const root = await tempDir("ork-disk-occupied-");
+    const paths = [await folder(root, "a"), await folder(root, "b"), path.join(root, "gone")];
+    const measured = await measureOccupiedSpace(paths);
+    expect(measured?.partial).toBe(false);
+    expect(measured?.bytes).toBeGreaterThanOrEqual(128 * 1024);
+    expect(await measureOccupiedSpace([path.join(root, "gone")])).toBeNull();
+  });
+
+  deniedTest(deniedName("a folder du cannot read makes the size a minimum"), async () => {
+    const root = await tempDir("ork-disk-occupied-");
+    const readable = await folder(root, "a");
+    const blocked = await folder(readable, "blocked");
+    await fs.chmod(blocked, 0);
+    try {
+      const measured = await measureOccupiedSpace([readable]);
+      expect(measured?.partial).toBe(true);
+      expect(measured?.bytes).toBeGreaterThanOrEqual(64 * 1024);
+    } finally {
+      await fs.chmod(blocked, 0o700);
+    }
+  });
+
+  deniedTest(deniedName("a folder that cannot be reached is not taken as gone"), async () => {
+    const root = await tempDir("ork-disk-occupied-");
+    const readable = await folder(root, "a");
+    const parent = path.join(root, "parent");
+    const hidden = await folder(parent, "hidden");
+    await fs.chmod(parent, 0);
+    try {
+      expect((await measureOccupiedSpace([readable, hidden]))?.partial).toBe(true);
+      expect(await measureOccupiedSpace([hidden])).toBeNull();
+    } finally {
+      await fs.chmod(parent, 0o700);
+    }
+  });
 });
 
 describe("runDu", () => {

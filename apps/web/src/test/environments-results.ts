@@ -171,6 +171,19 @@ export function environmentsResultFixture(command: string): unknown {
       };
     case "approve_project_setup_commands":
       return { approved: true };
+    case "list_unfinished_deletions":
+      return [
+        {
+          environmentId: "env-1",
+          name: "environment",
+          projectId: "project-1",
+          projectName: "project",
+          reason: "Permission denied",
+          bytesLeft: 4096,
+          bytesLeftPartial: false,
+          failedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ];
     case "teardown_tab":
       return { completed: true };
     case "reconcile_tab_teardowns":

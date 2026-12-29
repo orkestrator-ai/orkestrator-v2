@@ -258,13 +258,15 @@ never recorded). It lists:
   fixed title), interaction cards and credential requests;
 - terminal agents and shell commands that wait for input;
 - setup commands and coordinator requests that need approval;
-- environments that failed to set up, start, stop or be deleted, failed agent
+- environments that failed to set up, start, stop or be deleted, deleted ones
+  whose files could not all be removed, failed agent
   turns, coordinators that failed to start, and builds that failed or that the
   supervisor paused (the newest build of each environment, unless its pull
   request is merged or closed).
 
 Titles come from the pending request's own summary, which leaves out secret
-questions, forms, links and plans. Errors and shell prompts get fixed titles,
+questions, forms, links and plans. Errors and shell prompts get fixed titles
+(an unfinished deletion adds the environment's name and a fixed reason),
 because the stored text can hold output, paths or a one-time code. No message
 body or transcript is included. The first page of an unfiltered read adds
 `delegatedQuestions`: questions about work this conversation delegated.

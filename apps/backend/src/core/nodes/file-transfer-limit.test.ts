@@ -34,7 +34,10 @@ test("the setting applies at start and on every change, and is refused outside i
 
   stop();
   const before = applied.length;
+  const later: number[] = [];
+  const stopLater = followFileTransferLimit(storage, (rate) => later.push(rate));
   await storage.patchGlobalConfig({ fileTransferLimitMbps: 8 });
-  await Bun.sleep(20);
+  await waitUntil(() => later.at(-1) === 1_000_000, "the change to reach a follower");
+  stopLater();
   expect(applied).toHaveLength(before);
 });

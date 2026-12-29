@@ -452,7 +452,8 @@ interface NodeActionRequest {
     the hash and renames atomically) or `abort_node_file_write`.
   - `scope` is `{environmentId}` or `{projectId, root: true}`, and paths are
     realpath-confined.
-- **`NodeFileTransfer` on the command node:**
+- **`NodeFileTransfer` on the command node** (since 2026-12-29 only the method
+  for older nodes; see [file-transfers.md](../architecture/file-transfers.md)):
   - copies node to node, including from and to itself;
   - limits: 64 MiB per file, 256 MiB and 1,000 files per transfer;
   - writes a receipt `{transferId, from, to, paths, bytes, sha256, actor,

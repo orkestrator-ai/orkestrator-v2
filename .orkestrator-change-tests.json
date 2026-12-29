@@ -32,6 +32,7 @@
         "apps/backend/src/core/coordinator/mail-attachments-docker.test.ts",
         "apps/backend/src/core/design/export-container.test.ts",
         "apps/backend/src/core/environments/isolation-compose.integration.test.ts",
+        "apps/backend/src/core/file-transfers/container-files.docker-live.test.ts",
         "apps/backend/src/core/previews/docker.test.ts",
         "apps/backend/src/core/review/large-evidence.bench.test.ts",
         "apps/backend/src/core/review/validation-worker.docker-live.test.ts",

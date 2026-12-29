@@ -47,6 +47,7 @@ agents may not.
 | Rich interactions (`rich-interactions/`, `components/chat/interactions/`, `rich_interaction_*` commands, the interaction agent tools, frame `result-candidate`) | [rich-interactions.md](docs/architecture/rich-interactions.md) |
 | The renderer's Content Security Policy, the preload sandbox, renderer permissions | [renderer-security.md](docs/architecture/renderer-security.md) |
 | Logging, `createLogger`, log areas and events, the Electron relay, live logging settings | [logging.md](docs/architecture/logging.md) |
+| File transfers (`core/file-transfers/`, `nodes/node-transfers.ts`) | [file-transfers.md](docs/architecture/file-transfers.md) |
 | Unread marks: what an environment's failure or finish mark holds and what clears it (`storage/unread-work.ts`, `completionOutcome`) | [unread-attention.md](docs/architecture/unread-attention.md) |
 | The `/goal` loop (`native-agent/goal*`, `report_goal`) | [goals.md](docs/architecture/goals.md) |
 | The record a finished build or Multi Review leaves (`core/work-history/`, `storage/work-history.ts`, `list_recent_work`) | [work-history.md](docs/architecture/work-history.md) |

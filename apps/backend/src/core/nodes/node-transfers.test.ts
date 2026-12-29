@@ -195,7 +195,8 @@ describe("a transfer nobody waits for", () => {
     );
     expect(receipt.status).toBe("completed");
     expect(receipt.files).toHaveLength(1);
-    await Bun.sleep(20);
+    // Stopping waits for any message still on its way.
+    await world.node(SELF).transfers.dispose();
     expect(world.node(SELF).mail).toEqual([]);
   });
 

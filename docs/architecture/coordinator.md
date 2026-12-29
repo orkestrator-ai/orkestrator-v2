@@ -2339,7 +2339,9 @@ access, tool permission or sandbox change on the coordinator's side.
   ([command-nodes.md](command-nodes.md#images-between-nodes)).
 - **`transfer_files` takes `from: { nodeId, attachments: true }`**, with the same
   checks and landing place and its normal receipt of sizes and hashes, for a
-  copy with no message. `toDirectory` is refused; a worker can copy the file out
+  copy with no message. Any other copy may be a folder or a large file: it goes on
+  in the background and wakes the conversation once
+  ([file-transfers.md](file-transfers.md#for-agents)). `toDirectory` is refused; a worker can copy the file out
   of the Git-excluded folder if it belongs in the tree.
 - **Only this conversation's own files.** A reference must be a bare name or an
   absolute path directly in the calling conversation's attachment directory.

@@ -179,11 +179,8 @@ describe("recovery", () => {
     put("north", "a", 10);
     world.offline.add("south");
     const id = world.transfer("north", "south", ["a"]);
-    await Bun.sleep(50);
-    expect(world.manager.get(id)).toMatchObject({
-      status: "waiting",
-      waitingFor: "Waiting for The south to be reachable.",
-    });
+    while (world.manager.get(id)?.status !== "waiting") await Bun.sleep(5);
+    expect(world.manager.get(id)?.waitingFor).toBe("Waiting for The south to be reachable.");
     world.offline.delete("south");
     world.announce("south");
     expect((await world.manager.wait(id)).status).toBe("completed");
@@ -263,8 +260,7 @@ describe("results", () => {
     world.removed.add("south");
     await world.machine("south").ends.controllerDetached("command");
     const moved = world.machine("south").bytes;
-    await Bun.sleep(200);
-    expect(world.machine("south").bytes).toBe(moved);
     expect((await world.manager.wait(id)).failure?.code).toBe("machine-removed");
+    expect(world.machine("south").bytes).toBe(moved);
   }, 30_000);
 });

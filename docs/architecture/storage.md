@@ -246,6 +246,11 @@ Beside `orkestrator.sqlite`, the data directory holds:
   a second per terminal, which would churn the database and compete for its
   single write lock.
 - MCP management state (`mcp-management/`).
+- The journal of file transfers (`node-transfers/journal.sqlite`, 0600): lists,
+  verified blocks and records of unfinished and recent transfers. It is written
+  several times a second while a transfer runs, nothing in it belongs in a
+  backup, and it removes its own rows
+  ([file-transfers.md](file-transfers.md#recovery)).
 - `toolchains/`: versioned, hash-verified Codex, OpenCode, Claude Code and other
   managed agent executables, shared by local environments.
 - Blobs: build-pipeline transcript chunks (`build-pipeline-transcripts/chunks/`,

@@ -1,9 +1,5 @@
 import { acknowledgeDockerReachabilityWarning } from "../docker-reachability-warning";
-import {
-  continueWithoutDocker,
-  ensureProjectExpanded,
-  sidebarEnvironmentRow,
-} from "./sidebar-project";
+import { ensureProjectExpanded, sidebarEnvironmentRow } from "./sidebar-project";
 import { expect, test, type Page } from "./browser-test";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, openSync, readFileSync } from "node:fs";
@@ -41,7 +37,6 @@ test.use({ actionTimeout: 15_000 });
 // just as the list journey does, so all of them need the handler.
 test.beforeEach(async ({ page }) => {
   await acknowledgeDockerReachabilityWarning(page);
-  await continueWithoutDocker(page);
 });
 
 function devJson(command: string, profile: string) {

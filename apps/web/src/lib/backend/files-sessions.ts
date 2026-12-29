@@ -220,6 +220,11 @@ export interface HostDirectoryListing {
   entries: HostDirectoryEntry[];
   /** True when the directory held more entries than the backend returns. */
   truncated: boolean;
+  /**
+   * Whether `path` is a real directory, not a link, that holds nothing at all,
+   * counting entries the listing leaves out. Absent from older backends.
+   */
+  emptyDirectory?: boolean;
 }
 
 /** An image file read from the backend host. */

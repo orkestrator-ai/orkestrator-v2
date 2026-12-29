@@ -376,13 +376,11 @@ class MultiReviewCycle {
     await expect(this.page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });
-    for (const label of ["Continue without Docker", "Continue without GitHub CLI"]) {
-      const button = this.page.getByRole("button", {
-        name: label,
-        exact: true,
-      });
-      if (await button.isVisible()) await button.click();
-    }
+    const button = this.page.getByRole("button", {
+      name: "Continue without GitHub CLI",
+      exact: true,
+    });
+    if (await button.isVisible()) await button.click();
     await expect(this.page.getByTestId("title-bar-startup-status")).toBeHidden({
       timeout: 30_000,
     });

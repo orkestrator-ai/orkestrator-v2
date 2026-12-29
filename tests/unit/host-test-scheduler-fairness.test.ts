@@ -61,6 +61,8 @@ function machine(options: { cores?: number; load?: Partial<HostTestLoad> } = {})
           children.flatMap((child) => (host.cpu.has(child) ? [[child, host.cpu.get(child)!]] : [])),
         ),
     });
+    // Every poll decides here; how rarely they do is host-test-scheduler-waiting's.
+    scheduler.timing.lookMs = 0;
     cleanups.push(() => scheduler.close());
     return scheduler;
   };

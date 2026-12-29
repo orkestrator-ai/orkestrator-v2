@@ -954,6 +954,7 @@ test("cooperative constituents share exclusive resources without exposing them t
 
 test("independent processes share admission; a dead owner is recovered without redispatch", async () => {
   const { scheduler, directory, request } = fixture();
+  scheduler.timing.lookMs = 0;
   const child = Bun.spawn(
     [
       process.execPath,

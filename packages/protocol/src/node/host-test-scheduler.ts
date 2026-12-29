@@ -60,6 +60,24 @@ export function hasValidationRunNowRequest(
   }
 }
 
+/**
+ * Why a caller of the scheduler has to ask again in a moment: the queue has no
+ * free place, or another process is writing to it. Undefined for every other
+ * error, which asking again does not solve. Self-contained: the validation
+ * worker embeds its source.
+ */
+export function hostTestQueueRetryReason(error: unknown): string | undefined {
+  const message = String((error as Error | null)?.message);
+  if (message.startsWith("Test capacity queue is full"))
+    return "Waiting for a place in this machine's test queue, which is full";
+  if (message.startsWith("Test capacity queue is busy"))
+    return "Waiting for this machine's test queue, which is busy";
+  return undefined;
+}
+
+/** How the scheduler starts to say that its queue is broken, not busy. */
+export const HOST_TEST_QUEUE_BROKEN = "This machine's test queue has not answered for";
+
 /** What the machine is really doing, as opposed to what is reserved on it. */
 export interface HostTestLoad {
   /** Cores in use on average; above `cores` when work is waiting for a processor. */
@@ -91,8 +109,10 @@ export function createHostTestScheduler(
     readLoad?: () => HostTestLoad | undefined;
     /** Tests: CPU milliseconds used so far by each command's process tree. */
     readTreeCpu?: (children: number[]) => Map<number, number>;
-    /** Tests: the system whose files and commands report the load; this one by default. */
+    /** Tests: the system whose files and commands report processes and load; this one by default. */
     platform?: NodeJS.Platform;
+    /** Tests: how long one step waits for another process's write (250 ms by default). */
+    lockWaitMs?: number;
   } = {},
   runtimeRequire: NodeJS.Require = require,
 ) {
@@ -104,29 +124,46 @@ export function createHostTestScheduler(
   const path = runtimeRequire("node:path") as typeof import("node:path");
   const { randomUUID, createHash } = runtimeRequire("node:crypto") as typeof import("node:crypto");
   const { spawnSync } = runtimeRequire("node:child_process") as typeof import("node:child_process");
+  const platform = options.platform ?? process.platform;
+  const readBirths = (pids: number[]) =>
+    spawnSync("ps", ["-o", "pid=,lstart=", "-p", pids.join(",")], {
+      encoding: "utf8",
+      timeout: 1000,
+      maxBuffer: 262144,
+      env: { ...process.env, LC_ALL: "C" },
+    });
   const birth = (pid: number): string | null => {
     try {
-      if (process.platform === "linux") {
+      if (platform === "linux") {
         const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
         return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
       }
-      const result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-        encoding: "utf8",
-        timeout: 1000,
-        maxBuffer: 4096,
-        env: { ...process.env, LC_ALL: "C" },
-      });
-      return result.status === 0 ? result.stdout.trim() || null : null;
+      const result = readBirths([pid]);
+      return /^\s*\d+\s+(.*\S)\s*$/.exec(result.stdout)?.[1] ?? null;
     } catch {
       return null;
     }
+  };
+  /** The birth tokens of many processes, where each `ps` costs a process of its own. */
+  const birthsOf = (pids: number[]): Map<number, string | null> => {
+    const births = new Map<number, string | null>();
+    if (platform === "linux" || pids.length < 2) {
+      for (const pid of pids) births.set(pid, birth(pid));
+      return births;
+    }
+    try {
+      for (const line of readBirths(pids).stdout.split("\n")) {
+        const match = /^\s*(\d+)\s+(.*\S)\s*$/.exec(line);
+        if (match) births.set(Number(match[1]), match[2]!);
+      }
+    } catch {}
+    return births;
   };
   const positive = (value: unknown, fallback: number, max: number) => {
     const number = Number(value);
     return Number.isSafeInteger(number) && number > 0 ? Math.min(number, max) : fallback;
   };
   const now = options.now ?? (() => Date.now());
-  const platform = options.platform ?? process.platform;
   // Every limit of the queue's own decisions, in one place. The guide to the
   // Test step (docs/architecture/test-step.md) states and explains them.
   const timing = {
@@ -142,6 +179,10 @@ export function createHostTestScheduler(
     trimAfterMs: 5 * 60_000,
     /** One measurement of a running command; the busiest of the last five counts. */
     measureMs: 60_000,
+    /** How often the whole queue is looked at, by one of those who wait in it. */
+    lookMs: 1_000,
+    /** A queue nobody could write to for this long is broken, not busy. */
+    stuckMs: 10 * 60_000,
   };
   const TRIM_WINDOWS = 5;
   const TRIM_MARGIN = 1.25;
@@ -191,19 +232,6 @@ export function createHostTestScheduler(
     throw new Error("Invalid test scheduler database");
   const db = new Database(databasePath, { create: true });
   fs.chmodSync(databasePath, 0o600);
-  db.exec(
-    "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=1048576; PRAGMA wal_autocheckpoint=32;",
-  );
-  db.exec(`CREATE TABLE IF NOT EXISTS jobs (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
-    owner TEXT NOT NULL, pid INTEGER NOT NULL, pidBorn TEXT, child INTEGER,
-    workers INTEGER NOT NULL, memory INTEGER NOT NULL, resources TEXT NOT NULL,
-    state TEXT NOT NULL, queued INTEGER NOT NULL, admitted INTEGER
-  ); CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, served INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), workers INTEGER, memory INTEGER);
-  CREATE TABLE IF NOT EXISTS lastSelfStart (id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS usage (key TEXT NOT NULL, recorded INTEGER NOT NULL, parallelism REAL NOT NULL);
-  CREATE INDEX IF NOT EXISTS usage_key ON usage (key, recorded);`);
   type Job = {
     sequence: number;
     id: string;
@@ -253,44 +281,171 @@ export function createHostTestScheduler(
   };
   const jobs = () => db.query<Job, []>("SELECT * FROM jobs ORDER BY sequence").all();
   const remove = (id: string) => db.query("DELETE FROM jobs WHERE id=?").run(id);
-  const transaction = <T>(fn: () => T): T => db.transaction(fn).immediate();
-  transaction(() => {
+  const lockWaitMs = options.lockWaitMs ?? 250;
+  // Another process's write in progress is not an error of the queue. It must
+  // not hold this process's event loop for long either: a caller has heartbeats
+  // to write. So every step waits a moment, and then says the queue is busy.
+  const isLocked = (error: unknown) =>
+    /^SQLITE_(?:BUSY|LOCKED)/.test(String((error as { code?: unknown } | null)?.code)) ||
+    /^database (?:table )?is locked/.test(String((error as Error | null)?.message));
+  // Changes whenever another process wrote something.
+  const othersVersion = () =>
+    db.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version;
+  let ownWrites = 0;
+  let stuck: { since: number; version: number | undefined } | undefined;
+  /** Says "still waiting" to the callers, until nobody got a write in for {@link timing.stuckMs}. */
+  const busy = () => {
+    const at = now();
+    let version: number | undefined;
+    try {
+      version = othersVersion();
+    } catch {}
+    if (!stuck || (version !== undefined && version !== stuck.version) || at < stuck.since)
+      stuck = { since: at, version };
+    const broken = at - stuck.since >= timing.stuckMs;
+    return Object.assign(
+      new Error(
+        broken
+          ? `This machine's test queue has not answered for ${Math.round(timing.stuckMs / 60_000)} minutes, so this did not run; another process keeps ${databasePath} locked`
+          : "Test capacity queue is busy; try again in a moment",
+      ),
+      { queueBusy: true, broken },
+    );
+  };
+  const isBusy = (error: unknown) => (error as { queueBusy?: boolean } | null)?.queueBusy === true;
+  const guarded = <T>(run: () => T): T => {
+    try {
+      return run();
+    } catch (error) {
+      throw isLocked(error) ? busy() : error;
+    }
+  };
+  const transaction = <T>(fn: () => T, waitMs = lockWaitMs): T =>
+    guarded(() => {
+      db.exec(`PRAGMA busy_timeout=${waitMs}`);
+      const result = db.transaction(fn).immediate();
+      stuck = undefined;
+      ownWrites += 1;
+      return result;
+    });
+  /** One consistent look that never waits for a writer. */
+  const read = <T>(fn: () => T): T => guarded(() => db.transaction(fn).deferred());
+  // Writes that say what already happened: a command started or ended. They
+  // cannot be refused, so a busy queue gets them later, in the same order.
+  const owed: Array<() => void> = [];
+  let owedTimer: ReturnType<typeof setTimeout> | undefined;
+  const settleOwed = (waitMs = lockWaitMs) => {
+    while (owed.length) {
+      try {
+        transaction(owed[0]!, waitMs);
+      } catch (error) {
+        if (!isBusy(error)) {
+          owed.shift();
+          throw error;
+        }
+        owedTimer ??= setTimeout(() => {
+          owedTimer = undefined;
+          try {
+            settleOwed();
+          } catch {}
+        }, 1000);
+        owedTimer.unref?.();
+        return;
+      }
+      owed.shift();
+    }
+  };
+  const owe = (write: () => void) => {
+    owed.push(write);
+    settleOwed();
+  };
+  const COLUMNS = [
+    ["childBorn", "TEXT"],
+    ["cohort", "TEXT"],
+    ["bypasses", "INTEGER NOT NULL DEFAULT 0"],
+    ["pidBorn", "TEXT"],
+    ["minWorkers", "INTEGER"],
+    ["tolerant", "INTEGER NOT NULL DEFAULT 0"],
+    ["project", "TEXT"],
+    ["label", "TEXT"],
+    ["selfStarted", "INTEGER"],
+    ["granted", "INTEGER"],
+    ["cpuAt", "INTEGER"],
+    ["cpuMs", "INTEGER"],
+    ["cpuWindows", "TEXT"],
+  ] as const;
+  const missingColumns = () => {
     const columns = db
-      .query<{ name: string }, []>("PRAGMA table_info(jobs)")
+      .query<{ name: string }, []>("SELECT name FROM pragma_table_info('jobs')")
       .all()
       .map((column) => column.name);
-    if (!columns.includes("childBorn")) db.exec("ALTER TABLE jobs ADD COLUMN childBorn TEXT");
-    if (!columns.includes("cohort")) db.exec("ALTER TABLE jobs ADD COLUMN cohort TEXT");
-    if (!columns.includes("bypasses"))
-      db.exec("ALTER TABLE jobs ADD COLUMN bypasses INTEGER NOT NULL DEFAULT 0");
-    if (!columns.includes("pidBorn")) db.exec("ALTER TABLE jobs ADD COLUMN pidBorn TEXT");
-    if (!columns.includes("minWorkers")) db.exec("ALTER TABLE jobs ADD COLUMN minWorkers INTEGER");
-    if (!columns.includes("tolerant"))
-      db.exec("ALTER TABLE jobs ADD COLUMN tolerant INTEGER NOT NULL DEFAULT 0");
-    for (const [column, type] of [
-      ["project", "TEXT"],
-      ["label", "TEXT"],
-      ["selfStarted", "INTEGER"],
-      ["granted", "INTEGER"],
-      ["cpuAt", "INTEGER"],
-      ["cpuMs", "INTEGER"],
-      ["cpuWindows", "TEXT"],
-    ] as const)
-      if (!columns.includes(column)) db.exec(`ALTER TABLE jobs ADD COLUMN ${column} ${type}`);
-  });
+    return COLUMNS.filter(([column]) => !columns.includes(column));
+  };
+  // A queue in use is only read here, so opening it does not wait for a writer.
+  // The newest table comes last: when it is there, so is everything else.
+  const isReady = () =>
+    db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lastLook'").get() !== null &&
+    missingColumns().length === 0;
+  const prepare = () => {
+    db.exec(
+      `PRAGMA busy_timeout=${lockWaitMs}; PRAGMA journal_mode=WAL; PRAGMA journal_size_limit=1048576; PRAGMA wal_autocheckpoint=32;`,
+    );
+    if (read(isReady)) return;
+    transaction(() => {
+      db.exec(`CREATE TABLE IF NOT EXISTS jobs (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL,
+        owner TEXT NOT NULL, pid INTEGER NOT NULL, pidBorn TEXT, child INTEGER,
+        workers INTEGER NOT NULL, memory INTEGER NOT NULL, resources TEXT NOT NULL,
+        state TEXT NOT NULL, queued INTEGER NOT NULL, admitted INTEGER
+      ); CREATE TABLE IF NOT EXISTS owners (id TEXT PRIMARY KEY, served INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS budget (id INTEGER PRIMARY KEY CHECK(id=1), workers INTEGER, memory INTEGER);
+      CREATE TABLE IF NOT EXISTS lastSelfStart (id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS usage (key TEXT NOT NULL, recorded INTEGER NOT NULL, parallelism REAL NOT NULL);
+      CREATE INDEX IF NOT EXISTS usage_key ON usage (key, recorded);
+      CREATE TABLE IF NOT EXISTS lastLook (id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER NOT NULL);`);
+      for (const [column, type] of missingColumns())
+        db.exec(`ALTER TABLE jobs ADD COLUMN ${column} ${type}`);
+    });
+  };
+  /**
+   * Only the very first use of a queue waits here, for whoever creates it at
+   * the same moment. SQLite refuses that at once, without its own waiting.
+   */
+  const whenFree = (step: () => void) => {
+    const givesUpAt = performance.now() + 15_000;
+    while (true) {
+      try {
+        return guarded(step);
+      } catch (error) {
+        if (!isBusy(error) || performance.now() >= givesUpAt) {
+          db.close();
+          throw error;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+    }
+  };
+  whenFree(prepare);
   const reap = () => {
-    // Reading a pid's birth token costs a process spawn, so read each distinct
-    // pid at most once per reap and short-circuit the common same-process owner.
-    const births = new Map<number, string | null>();
-    for (const job of jobs()) {
+    // Reading birth tokens costs a process spawn on some systems, so read all
+    // of them at once and short-circuit the common same-process owner.
+    const all = jobs();
+    const isOwn = (job: Job) => job.pid === process.pid && job.pidBorn === selfBorn;
+    const births = birthsOf([
+      ...new Set(
+        all
+          .filter((job) => job.state !== "draining" && !isOwn(job) && alive(job.pid))
+          .map((job) => job.pid),
+      ),
+    ]);
+    for (const job of all) {
       // A bare pid is not identity: a dead owner's pid can be reused by an
       // unrelated long-lived process, which would strand this reservation
       // forever. Only trust the owner when its birth token still matches; when
       // birth is unknown on either side, retain capacity rather than risk
       // running alongside a live owner.
       if (job.state !== "draining" && alive(job.pid)) {
-        if (job.pid === process.pid && job.pidBorn === selfBorn) continue;
-        if (!births.has(job.pid)) births.set(job.pid, birth(job.pid));
+        if (isOwn(job)) continue;
         const currentBirth = births.get(job.pid);
         if (!job.pidBorn || !currentBirth || job.pidBorn === currentBirth) continue;
       }
@@ -316,12 +471,22 @@ export function createHostTestScheduler(
     }
     db.exec("DELETE FROM owners WHERE id NOT IN (SELECT owner FROM jobs)");
   };
-  transaction(() => {
+  const openEpoch = () => {
     reap();
     if (!jobs().length) db.exec("DELETE FROM budget");
     db.query("INSERT OR IGNORE INTO budget VALUES (1, ?, ?)").run(workers, memoryMiB);
     // Freeze the budget for an active epoch. Lowering it underneath an already
     // queued large request would strand that request forever.
+  };
+  whenFree(() => {
+    try {
+      transaction(openEpoch);
+    } catch (error) {
+      // Someone else is using the queue, so its budget stands. Only a queue
+      // without one has to wait here.
+      if (!isBusy(error) || !read(() => db.query("SELECT 1 FROM budget WHERE id=1").get()))
+        throw error;
+    }
   });
   const limits = () =>
     db
@@ -698,7 +863,7 @@ export function createHostTestScheduler(
    * share while others hold every slot. Exclusive resources and the
    * complete-run lock are never bypassed.
    */
-  const selfStart = () => {
+  const pickSelfStart = (): { next: Job; running: Job[] } | undefined => {
     const at = now();
     const all = jobs();
     const running = all.filter((job) => job.state !== "queued");
@@ -731,7 +896,13 @@ export function createHostTestScheduler(
         hasRoom(job, real) ||
         (shareless(job) && real.busyCores <= real.cores * OVERLOADED_CPU && fitsMemory(job, real)),
     );
-    if (!next) return;
+    return next && { next, running };
+  };
+  const selfStart = () => {
+    const picked = pickSelfStart();
+    if (!picked) return;
+    const { next, running } = picked;
+    const at = now();
     claimCohort(next, running);
     db.query(
       "UPDATE jobs SET state='running', admitted=?, workers=?, selfStarted=? WHERE id=?",
@@ -872,10 +1043,130 @@ export function createHostTestScheduler(
     }
     return [...holders.values()].sort((a, b) => b.workers - a.workers || a.since - b.since);
   };
+  /** What a ticket's holder sees. Reads only. */
+  const statusOf = (id: string) => {
+    const job = jobs().find((job) => job.id === id && job.pid === process.pid);
+    if (!job)
+      throw new Error("Validation reservation is unavailable; execution will not be repeated");
+    const running = jobs().filter((candidate) => candidate.state !== "queued");
+    const budget = limits();
+    const ceiling = ceilingFor(job, running, budget.workers);
+    // Slots given back that the machine is too busy to lend still count as
+    // held by the commands that reserved them.
+    const withheld =
+      job.state === "queued" &&
+      ceiling - slotsOf(running) >= floor(job) &&
+      freeWorkersFor(job, running, budget.workers) < floor(job);
+    const reserving = withheld
+      ? running.map((candidate) => ({ ...candidate, workers: grantOf(candidate) }))
+      : running;
+    const usedWorkers = slotsOf(reserving);
+    const usedMemory = running.reduce((sum, candidate) => sum + candidate.memory, 0);
+    const continuing = hasClaim(job, running);
+    const blockers = running.filter(
+      (candidate) => blockersOn(job, candidate, continuing).length > 0,
+    );
+    const blocker = blockers[0];
+    const sensitiveRunning = hasSensitive(running);
+    const kind: HostTestQueueWait["kind"] = blocker
+      ? "resource"
+      : usedWorkers + floor(job) > ceiling
+        ? "slots"
+        : usedMemory + job.memory > budget.memory
+          ? "memory"
+          : "turn";
+    const holders = holdersOf(kind === "resource" ? blockers : reserving);
+    const selfStartsAt = job.queued + timing.selfStartWaitMs;
+    const reason = blocker
+      ? `exclusive resource held by worktree ${blocker.owner.slice(0, 12)} (PID ${blocker.pid})`
+      : usedWorkers + floor(job) > ceiling
+        ? withheld
+          ? "worker slots; the machine is too busy to lend those running commands do not use"
+          : job.tolerant && sensitiveRunning
+            ? "worker slots a running contention-sensitive job needs"
+            : job.tolerant
+              ? "the contention-tolerant oversubscription ceiling"
+              : "worker slots"
+        : usedMemory + job.memory > budget.memory
+          ? "estimated memory budget"
+          : "an earlier request's fair turn";
+    const needs = floor(job) < job.workers ? `${floor(job)}-${job.workers}` : String(job.workers);
+    return {
+      state: job.state as "queued" | "running",
+      /** Slots held once running; the preferred size while queued. */
+      workers: job.workers,
+      queuedMs: (job.admitted ?? now()) - job.queued,
+      queueReason:
+        job.state === "queued"
+          ? `Waiting for ${reason}; ${usedWorkers}/${budget.workers} slots and ${usedMemory}/${budget.memory} MiB reserved; needs ${needs} slots and ${job.memory} MiB.`
+          : undefined,
+      queueWait:
+        job.state === "queued"
+          ? ({
+              kind,
+              usedWorkers,
+              totalWorkers: budget.workers,
+              neededWorkers: floor(job),
+              usedMemoryMiB: usedMemory,
+              totalMemoryMiB: budget.memory,
+              neededMemoryMiB: job.memory,
+              holders: holders.slice(0, MAX_HOLDERS),
+              ...(holders.length > MAX_HOLDERS
+                ? { otherHolders: holders.length - MAX_HOLDERS }
+                : {}),
+              ...(kind === "resource"
+                ? {}
+                : now() < selfStartsAt
+                  ? { startsItselfAt: selfStartsAt }
+                  : { startsWhenRoom: true as const }),
+            } satisfies HostTestQueueWait)
+          : undefined,
+      /**
+       * While queued, every resource of this job that a running job of
+       * another cohort holds ("*" for a whole-host or whole-workspace
+       * claim); empty when nothing exclusive is in the way.
+       */
+      blockedOn:
+        job.state === "queued"
+          ? [...new Set(blockers.flatMap((candidate) => blockersOn(job, candidate, continuing)))]
+          : [],
+    };
+  };
+  type Status = ReturnType<typeof statusOf>;
+  /**
+   * Everything that moves the queue on when nobody enters or leaves it: the
+   * tickets of dead processes, reservations that follow their real use, and
+   * starts the machine's load allows.
+   */
+  const look = () => {
+    trimReservations();
+    admit();
+    selfStart();
+  };
+  const lookDue = () => {
+    const last = db.query<{ at: number }, []>("SELECT at FROM lastLook WHERE id=1").get()?.at;
+    // A time ahead of the clock was written before the clock was set back.
+    return last === undefined || last > now() || now() - last >= timing.lookMs;
+  };
+  /**
+   * One of those who wait looks for all of them, at most once per
+   * {@link timing.lookMs}. The turn is taken in a write of its own, so the
+   * others do not queue for the lock while it looks. Without the lock there is
+   * nothing to do: whoever has it moves the queue on, or the next poll looks.
+   */
+  const lookForAll = () => {
+    const mine = transaction(() => {
+      if (!lookDue()) return false;
+      db.query("INSERT OR REPLACE INTO lastLook VALUES (1, ?)").run(now());
+      return true;
+    }, 0);
+    if (mine) transaction(look);
+  };
+  const seen = new Map<string, { version: string; at: number; status: Status }>();
   return {
     directory,
     timing,
-    capacity: () => ({ workers: limits().workers, memoryMiB: limits().memory }),
+    capacity: () => guarded(() => ({ workers: limits().workers, memoryMiB: limits().memory })),
     owner: (workspace: string) =>
       createHash("sha256").update(fs.realpathSync(workspace)).digest("hex"),
     /** One digest for every worktree of a repository; undefined outside one. */
@@ -990,107 +1281,56 @@ export function createHostTestScheduler(
       });
       return id;
     },
-    poll(id: string) {
-      return transaction(() => {
-        if (jobs().some((job) => job.id === id && job.state === "queued")) trimReservations();
-        admit();
-        selfStart();
-        const job = jobs().find((job) => job.id === id && job.pid === process.pid);
-        if (!job)
-          throw new Error("Validation reservation is unavailable; execution will not be repeated");
-        const running = jobs().filter((candidate) => candidate.state !== "queued");
-        // An older scheduler sharing this database may have granted the job
-        // without creating the new cohort's run-wide claim.
-        // A forced group admitted past another run's suite lock gets none.
-        if (job.state === "running" && !heldByOtherSuite(job, running)) claimCohort(job, running);
-        const budget = limits();
-        const ceiling = ceilingFor(job, running, budget.workers);
-        // Slots given back that the machine is too busy to lend still count as
-        // held by the commands that reserved them.
-        const withheld =
-          job.state === "queued" &&
-          ceiling - slotsOf(running) >= floor(job) &&
-          freeWorkersFor(job, running, budget.workers) < floor(job);
-        const reserving = withheld
-          ? running.map((candidate) => ({ ...candidate, workers: grantOf(candidate) }))
-          : running;
-        const usedWorkers = slotsOf(reserving);
-        const usedMemory = running.reduce((sum, candidate) => sum + candidate.memory, 0);
-        const continuing = hasClaim(job, running);
-        const blockers = running.filter(
-          (candidate) => blockersOn(job, candidate, continuing).length > 0,
-        );
-        const blocker = blockers[0];
-        const sensitiveRunning = hasSensitive(running);
-        const kind: HostTestQueueWait["kind"] = blocker
-          ? "resource"
-          : usedWorkers + floor(job) > ceiling
-            ? "slots"
-            : usedMemory + job.memory > budget.memory
-              ? "memory"
-              : "turn";
-        const holders = holdersOf(kind === "resource" ? blockers : reserving);
-        const selfStartsAt = job.queued + timing.selfStartWaitMs;
-        const reason = blocker
-          ? `exclusive resource held by worktree ${blocker.owner.slice(0, 12)} (PID ${blocker.pid})`
-          : usedWorkers + floor(job) > ceiling
-            ? withheld
-              ? "worker slots; the machine is too busy to lend those running commands do not use"
-              : job.tolerant && sensitiveRunning
-                ? "worker slots a running contention-sensitive job needs"
-                : job.tolerant
-                  ? "the contention-tolerant oversubscription ceiling"
-                  : "worker slots"
-            : usedMemory + job.memory > budget.memory
-              ? "estimated memory budget"
-              : "an earlier request's fair turn";
-        const needs =
-          floor(job) < job.workers ? `${floor(job)}-${job.workers}` : String(job.workers);
-        return {
-          state: job.state as "queued" | "running",
-          /** Slots held once running; the preferred size while queued. */
-          workers: job.workers,
-          queuedMs: (job.admitted ?? now()) - job.queued,
-          queueReason:
-            job.state === "queued"
-              ? `Waiting for ${reason}; ${usedWorkers}/${budget.workers} slots and ${usedMemory}/${budget.memory} MiB reserved; needs ${needs} slots and ${job.memory} MiB.`
-              : undefined,
-          queueWait:
-            job.state === "queued"
-              ? ({
-                  kind,
-                  usedWorkers,
-                  totalWorkers: budget.workers,
-                  neededWorkers: floor(job),
-                  usedMemoryMiB: usedMemory,
-                  totalMemoryMiB: budget.memory,
-                  neededMemoryMiB: job.memory,
-                  holders: holders.slice(0, MAX_HOLDERS),
-                  ...(holders.length > MAX_HOLDERS
-                    ? { otherHolders: holders.length - MAX_HOLDERS }
-                    : {}),
-                  ...(kind === "resource"
-                    ? {}
-                    : now() < selfStartsAt
-                      ? { startsItselfAt: selfStartsAt }
-                      : { startsWhenRoom: true as const }),
-                } satisfies HostTestQueueWait)
-              : undefined,
-          /**
-           * While queued, every resource of this job that a running job of
-           * another cohort holds ("*" for a whole-host or whole-workspace
-           * claim); empty when nothing exclusive is in the way.
-           */
-          blockedOn:
-            job.state === "queued"
-              ? [
-                  ...new Set(
-                    blockers.flatMap((candidate) => blockersOn(job, candidate, continuing)),
-                  ),
-                ]
-              : [],
-        };
+    /**
+     * How a ticket stands. A queue changes only when someone writes to it, so
+     * a poll reads, and mostly not even the whole queue; see {@link lookForAll}
+     * for the write that some polls make.
+     */
+    poll(id: string): Status {
+      if (owed.length) settleOwed(0);
+      const at = now();
+      const version = guarded(() => `${othersVersion()}:${ownWrites}`);
+      const known = seen.get(id);
+      if (known?.version === version && at >= known.at && at - known.at < timing.lookMs)
+        return known.status;
+      const first = read(() => {
+        const status = statusOf(id);
+        const waits = status.state === "queued";
+        return { status, due: waits && lookDue(), starts: waits && pickSelfStart() !== undefined };
       });
+      let { status } = first;
+      if (first.due || first.starts) {
+        try {
+          if (first.due) lookForAll();
+          // Reads its own load, so whoever sees room starts the command.
+          else transaction(selfStart, 0);
+        } catch (error) {
+          if (!isBusy(error) || (error as { broken?: boolean }).broken) throw error;
+        }
+        status = read(() => statusOf(id));
+      }
+      if (status.state === "running") {
+        seen.delete(id);
+        const unclaimed = () => {
+          const all = jobs();
+          const job = all.find((candidate) => candidate.id === id);
+          const running = all.filter((candidate) => candidate.state !== "queued");
+          // An older scheduler sharing this database may have granted the job
+          // without creating the new cohort's run-wide claim.
+          // A forced group admitted past another run's suite lock gets none.
+          return job?.cohort && !hasClaim(job, running) && !heldByOtherSuite(job, running)
+            ? { job, running }
+            : undefined;
+        };
+        if (read(unclaimed))
+          transaction(() => {
+            const found = unclaimed();
+            if (found) claimCohort(found.job, found.running);
+          });
+        return status;
+      }
+      seen.set(id, { version: guarded(() => `${othersVersion()}:${ownWrites}`), at, status });
+      return status;
     },
     /**
      * A fresh pressure sample authorizes only this transaction. If capacity
@@ -1110,7 +1350,7 @@ export function createHostTestScheduler(
       });
     },
     releaseAggregateCohort(cohort: string) {
-      transaction(() => {
+      owe(() => {
         db.query("DELETE FROM jobs WHERE pid=? AND cohort=? AND workers=0").run(
           process.pid,
           cohort,
@@ -1124,8 +1364,9 @@ export function createHostTestScheduler(
      */
     recordUsage(key: string, parallelism: number) {
       if (!/^[a-f0-9]{64}$/.test(key) || !Number.isFinite(parallelism) || parallelism < 0) return;
-      transaction(() => {
-        db.query("INSERT INTO usage VALUES (?,?,?)").run(key, now(), Math.min(1024, parallelism));
+      const at = now();
+      owe(() => {
+        db.query("INSERT INTO usage VALUES (?,?,?)").run(key, at, Math.min(1024, parallelism));
         db.query(
           "DELETE FROM usage WHERE key=? AND rowid NOT IN (SELECT rowid FROM usage WHERE key=? ORDER BY recorded DESC, rowid DESC LIMIT 10)",
         ).run(key, key);
@@ -1179,20 +1420,27 @@ export function createHostTestScheduler(
     },
     registerChild(id: string, child: number) {
       if (!Number.isSafeInteger(child) || child <= 1) throw new Error("Invalid child process");
-      db.query("UPDATE jobs SET child=?, childBorn=? WHERE id=? AND pid=? AND state='running'").run(
-        child,
-        birth(child),
-        id,
-        process.pid,
-      );
+      const born = birth(child);
+      owe(() => {
+        db.query(
+          "UPDATE jobs SET child=?, childBorn=? WHERE id=? AND pid=? AND state='running'",
+        ).run(child, born, id, process.pid);
+      });
     },
     release(id: string) {
-      transaction(() => {
+      seen.delete(id);
+      owe(() => {
         db.query("UPDATE jobs SET state='draining' WHERE id=? AND pid=?").run(id, process.pid);
         admit();
       });
     },
     close() {
+      if (owedTimer) clearTimeout(owedTimer);
+      try {
+        // The last chance. A ticket that stays behind is reaped with this process.
+        settleOwed(5000);
+      } catch {}
+      if (owedTimer) clearTimeout(owedTimer);
       db.close();
     },
   };

@@ -3,6 +3,8 @@ import * as fs from "node:fs";
 import {
   createHostTestScheduler,
   hasValidationRunNowRequest,
+  HOST_TEST_QUEUE_BROKEN,
+  hostTestQueueRetryReason,
   VALIDATION_RUN_NOW_SUFFIX,
 } from "../packages/protocol/src/node/host-test-scheduler";
 import type { HostTestQueueWait } from "../packages/protocol/src/host-test-queue";
@@ -148,9 +150,6 @@ export function groupUsageKey(
     .digest("hex");
 }
 
-/** How the scheduler words a queue without a free place. */
-const QUEUE_FULL = "Test capacity queue is full";
-
 /** Per-invocation projection; the host database remains admission authority. */
 export function createTestAdmission(
   root: string,
@@ -166,6 +165,8 @@ export function createTestAdmission(
     readPressure?: () => HostPressure | undefined;
     /** Identity scope for learned group CPU; the repository's Git common directory by default. */
     usageScope?: string;
+    /** Tests: how long one step waits for another process's write to the queue. */
+    lockWaitMs?: number;
     /** Tests: how often a queued group re-checks admission (100 ms by default). */
     queuePollMs?: number;
     /** Tests: the shortest gap between two pressure-gate reads (250 ms by default). */
@@ -211,6 +212,8 @@ export function createTestAdmission(
     memoryMiB: Number(env.ORKESTRATOR_TEST_HOST_MEMORY_MIB),
     ...(options.hardware ? { hardware: options.hardware } : {}),
     ...(options.readTreeCpu ? { readTreeCpu: options.readTreeCpu } : {}),
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.lockWaitMs !== undefined ? { lockWaitMs: options.lockWaitMs } : {}),
   });
   const capacity = scheduler.capacity();
   const owner = scheduler.owner(root);
@@ -319,6 +322,7 @@ export function createTestAdmission(
   const project = scheduler.project(root);
   let cancelled = false,
     queueExpired = false,
+    queueBroken = false,
     incomplete = false,
     sequence = 0;
   // Integrate wall time once, before every state transition. Parallel groups
@@ -375,6 +379,7 @@ export function createTestAdmission(
         queueReason: waiting?.queueReason,
         queueWait: waiting?.queueWait,
         ...(queueExpired ? { queueExpired } : {}),
+        ...(queueBroken ? { queueBroken } : {}),
         runNowEpoch,
         runNowAcceptedEpoch,
         heartbeat: now,
@@ -482,48 +487,53 @@ export function createTestAdmission(
         let granted: number;
         let queuedMs: number;
         while (true) {
-          if (!id) {
-            try {
+          let status: ReturnType<typeof scheduler.poll>;
+          try {
+            if (!id) {
               id = scheduler.enqueue(request);
               delete job.queueReason;
               publish();
-            } catch (error) {
-              // A full queue is one more reason to wait, not a failed group.
-              if (!(error instanceof Error && error.message.startsWith(QUEUE_FULL))) throw error;
-              if (job.queueReason === undefined) {
-                lastReason = job.queueReason =
-                  "Waiting for a place in this machine's test queue, which is full";
-                log(`QUEUED ${group.name}: ${lastReason}`);
-                publish();
-              }
-              if (cancelled) throw new Error("Validation was cancelled while queued");
-              if (queueDeadline !== undefined && now() >= queueDeadline)
-                throw new Error("No time left to wait for host capacity; tests did not run");
-              if (now() - queuedAt >= queueTimeout) {
-                queueExpired = true;
-                throw new Error("Host capacity wait expired; tests did not run");
-              }
-              // Asking takes the lock everyone in the full queue polls with.
-              await new Promise((resolve) => setTimeout(resolve, queuePollMs * 10));
-              continue;
             }
-          }
-          let status = scheduler.poll(id);
-          if (
-            !cancelled &&
-            status.state === "queued" &&
-            runNowPath &&
-            !Array.from(jobs.values()).some((job) => job.state === "running") &&
-            (queueDeadline === undefined || now() < queueDeadline) &&
-            now() - queuedAt < queueTimeout &&
-            // A click in the worker's local queue also covers the first
-            // host admission. Later groups require a fresh click.
-            (hasValidationRunNowRequest(fs, runNowPath, runNowEpoch) ||
-              (runNowEpoch === 1 && hasValidationRunNowRequest(fs, runNowPath, 0))) &&
-            scheduler.forceAdmit(id)
-          ) {
-            runNowAcceptedEpoch = runNowEpoch;
             status = scheduler.poll(id);
+            if (
+              !cancelled &&
+              status.state === "queued" &&
+              runNowPath &&
+              !Array.from(jobs.values()).some((job) => job.state === "running") &&
+              (queueDeadline === undefined || now() < queueDeadline) &&
+              now() - queuedAt < queueTimeout &&
+              // A click in the worker's local queue also covers the first
+              // host admission. Later groups require a fresh click.
+              (hasValidationRunNowRequest(fs, runNowPath, runNowEpoch) ||
+                (runNowEpoch === 1 && hasValidationRunNowRequest(fs, runNowPath, 0))) &&
+              scheduler.forceAdmit(id)
+            ) {
+              runNowAcceptedEpoch = runNowEpoch;
+              status = scheduler.poll(id);
+            }
+          } catch (error) {
+            // A full or busy queue is one more reason to wait, not a failed group.
+            const reason = hostTestQueueRetryReason(error);
+            if (reason === undefined) {
+              queueBroken ||= String((error as Error)?.message).startsWith(HOST_TEST_QUEUE_BROKEN);
+              throw error;
+            }
+            if (job.queueReason !== reason) {
+              lastReason = job.queueReason = reason;
+              delete job.queueWait;
+              log(`QUEUED ${group.name}: ${reason}`);
+              publish();
+            }
+            if (cancelled) throw new Error("Validation was cancelled while queued");
+            if (queueDeadline !== undefined && now() >= queueDeadline)
+              throw new Error("No time left to wait for host capacity; tests did not run");
+            if (now() - queuedAt >= queueTimeout) {
+              queueExpired = true;
+              throw new Error("Host capacity wait expired; tests did not run");
+            }
+            // Asking for a place takes the queue's lock, so it asks less often.
+            await new Promise((resolve) => setTimeout(resolve, queuePollMs * 10));
+            continue;
           }
           job.queueReason = status.queueReason;
           job.queueWait = status.queueWait;
@@ -565,7 +575,12 @@ export function createTestAdmission(
             status.blockedOn.every((resource) => suiteResources.includes(resource)) &&
             gateOpens()
           ) {
-            const overlap = scheduler.tryAggregateOverlap(id);
+            let overlap: ReturnType<typeof scheduler.tryAggregateOverlap> = "unchanged";
+            try {
+              overlap = scheduler.tryAggregateOverlap(id);
+            } catch (error) {
+              if (hostTestQueueRetryReason(error) === undefined) throw error;
+            }
             if (overlap === "running") {
               log(
                 `ADMITTING ${group.name} alongside another complete run: CPU pressure stayed below ${gateMaxCpu}% on ${logicalCores} logical cores (opt-in ${AGGREGATE_PRESSURE_GATE_ENV})`,

@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { installFatalRejectionGuard } from "@orkestrator/protocol/fatal-rejections";
 import {
+  HOST_TEST_QUEUE_BROKEN,
   HOST_TEST_SCHEDULER_SOURCE,
   TEST_SCHEDULING_POLICY_SOURCE,
   hasValidationRunNowRequest,
+  hostTestQueueRetryReason,
   VALIDATION_RUN_NOW_MS,
   VALIDATION_RUN_NOW_STARTUP_MS,
   VALIDATION_RUN_NOW_SUFFIX,
@@ -61,6 +63,8 @@ const admission = run.results.map(() => ({ epoch: 0 }));
 const lockPath = path.join(path.dirname(directory), ".validation-lock");
 const active = new Map();
 const createScheduler = (${HOST_TEST_SCHEDULER_SOURCE});
+const HOST_TEST_QUEUE_BROKEN = ${JSON.stringify(HOST_TEST_QUEUE_BROKEN)};
+const queueRetryReason = (${hostTestQueueRetryReason.toString()});
 let scheduler;
 let policy = { cooperativeCommands: [], profiles: {} };
 // Set when the repository's scheduling config was unusable. It is reported on
@@ -289,7 +293,18 @@ async function execute(cmd, index, readyAt) {
   const channel = path.join(directory, "scheduler-" + index + ".json");
   const cpuPath = path.join(directory, "cpu-" + index + ".txt");
   try {
-    scheduler ??= createScheduler();
+    while (!scheduler) {
+      try { scheduler = createScheduler(); }
+      catch (error) {
+        const reason = queueRetryReason(error);
+        if (reason === undefined || capacityBudget.isOver(queuedAt)) throw error;
+        result.queueReason = reason;
+        persist();
+        if (stopping) throw new Error("Validation was cancelled while queued");
+        if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
+        await delay(1000);
+      }
+    }
     const capacity = scheduler.capacity(), owner = scheduler.owner(root);
     const resources = scheduler.resources(owner, cmd.resources);
     if (!cooperative) {
@@ -313,6 +328,19 @@ async function execute(cmd, index, readyAt) {
         result.capacityWaitMs = Date.now() - hostQueuedAt;
         throw new Error("Host capacity wait expired; command did not run");
       };
+      // A full or busy queue is one more reason to wait, not a failed command.
+      const askAgain = async error => {
+        const reason = queueRetryReason(error);
+        if (reason === undefined) throw error;
+        result.queueReason = reason;
+        delete result.queueWait;
+        result.queuedMs = Date.now() - queuedAt;
+        persist();
+        if (stopping) throw new Error("Validation was cancelled while queued");
+        if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
+        if (capacityBudget.isOver(hostQueuedAt)) giveUp();
+        await delay(1000);
+      };
       let published = false;
       while (true) {
         if (!ticket) {
@@ -320,23 +348,21 @@ async function execute(cmd, index, readyAt) {
             ticket = scheduler.enqueue(request);
             tickets.add(ticket);
           } catch (error) {
-            // A full queue is one more reason to wait, not a failed command.
-            if (!String(error.message).startsWith("Test capacity queue is full")) throw error;
-            result.queueReason = "Waiting for a place in this machine's test queue, which is full";
-            result.queuedMs = Date.now() - queuedAt;
-            persist();
-            if (stopping) throw new Error("Validation was cancelled while queued");
-            if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
-            if (capacityBudget.isOver(hostQueuedAt)) giveUp();
-            await delay(1000);
+            await askAgain(error);
             continue;
           }
         }
-        if (!stopping && !stoppedCommands.has(cmd.id) &&
-            // A click made before the first look counts even when no time is left.
-            (!published || !capacityBudget.isOver(hostQueuedAt)) &&
-            hasRunNowRequest(fs, runNowPath(index), 0)) scheduler.forceAdmit(ticket);
-        const status = scheduler.poll(ticket);
+        let status;
+        try {
+          if (!stopping && !stoppedCommands.has(cmd.id) &&
+              // A click made before the first look counts even when no time is left.
+              (!published || !capacityBudget.isOver(hostQueuedAt)) &&
+              hasRunNowRequest(fs, runNowPath(index), 0)) scheduler.forceAdmit(ticket);
+          status = scheduler.poll(ticket);
+        } catch (error) {
+          await askAgain(error);
+          continue;
+        }
         result.queueReason = status.queueReason;
         result.queueWait = status.queueWait;
         // Publish the queued state together with its reason, never before it.

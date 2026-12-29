@@ -39,7 +39,8 @@ export function storedCompactionNotes(
     return undefined;
   }
   return {
-    read: (projectId) => storage.kanban.getProjectNotes(projectId),
+    // Damaged notes fail the hand-over, so the session keeps the text it has.
+    read: (projectId) => storage.kanban.getProjectNotes(projectId, { unreadable: "throw" }),
     onChange: (listener) =>
       storage.addResourceChangeListener((change) => {
         if (change.resource === "project-notes") listener(change.id);

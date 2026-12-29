@@ -330,6 +330,7 @@ import {
 import type { AddressFindingsPackageVerifier } from "./review/index.js";
 import { MultiReviewService } from "./review/service.js";
 import { FeaturePlanningService } from "./features/index.js";
+import { promptNotesText } from "./prompt-project-notes.js";
 import { PromptQueueDrainer } from "./prompt-queue-drainer.js";
 import { AgentRegistry } from "./agent-registry.js";
 import { AgentMailService } from "./agent-mail-service.js";
@@ -2294,8 +2295,7 @@ export class OrkestratorBackend {
             return commit ? [commit] : [];
           }),
         ),
-      projectNotes: async (projectId) =>
-        (await storage.kanban.getProjectNotes(projectId)).content || undefined,
+      projectNotes: async (projectId) => (await promptNotesText(storage, projectId)) || undefined,
       artifactDispatch,
       // The run view's activation transcripts (item 211).
       captureTranscript: createGraphRunTranscriptCapture({ storage }),

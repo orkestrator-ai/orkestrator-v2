@@ -50,6 +50,7 @@ import {
 } from "@orkestrator/protocol/pipeline-test-order";
 import { createLogger } from "@orkestrator/protocol/logger";
 import type { JsonSchema } from "@orkestrator/protocol/structured-output";
+import { promptNotesText } from "../prompt-project-notes.js";
 import {
   createGitEnvironmentCommandRunner,
   writeEnvironmentReviewArtifact,
@@ -222,7 +223,7 @@ export class BuildPipelineTestStep {
       const targetBranch = await this.targetBranch(pipeline);
       const packageId = `${PIPELINE_REVIEW_PACKAGE_PREFIX}${randomUUID()}`;
       const round = pipeline.iteration + 1;
-      const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+      const notes = await promptNotesText(this.ctx.storage, pipeline.projectId);
       pipeline.reviewPackage = parseReviewPackageReference(
         await this.ctx.invoke<unknown>("generate_review_package", {
           environmentId: pipeline.environmentId,
@@ -424,7 +425,7 @@ export class BuildPipelineTestStep {
       save: () => this.ctx.save(pipeline, pipeline.backendRevision),
       targetBranch: () => this.targetBranch(pipeline),
       limitations: async () => {
-        const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+        const notes = await promptNotesText(this.ctx.storage, pipeline.projectId);
         return buildPipelineReviewPackageContext(pipeline, notes).limitations;
       },
     };
@@ -541,7 +542,7 @@ export class BuildPipelineTestStep {
     problem: string,
     targetBranch: string,
   ): Promise<void> {
-    const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+    const notes = await promptNotesText(this.ctx.storage, pipeline.projectId);
     const [sessionPhase, phase] =
       pipeline.iteration === 0
         ? (["address-findings", "addressing-findings"] as const)

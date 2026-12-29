@@ -3,7 +3,7 @@
  * "Project notes"): a coordinator and an agent tab get them when they do not
  * hold the current text, and nobody else at all.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -156,6 +156,12 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
     storage,
     projectId: project.id,
     save,
+    /** Every read of the notes fails until this is undone. */
+    breakNotes: () => {
+      const read = spyOn(storage.kanban, "getProjectNotes");
+      read.mockRejectedValue(new Error("disk I/O error"));
+      return () => read.mockRestore();
+    },
     sent,
     followed,
     coordinator: (text: string, id = "main") => send(coordinatorIdentity(id), text),
@@ -216,6 +222,32 @@ async function fixture(options: { interactionMode?: "task" } = { interactionMode
     },
   };
 }
+
+describe("notes that cannot be read", () => {
+  test.each(["coordinator", "worker"] as const)(
+    "do not stop a %s's prompt, and the next one carries them",
+    async (kind) => {
+      const { save, breakNotes, sent, followed, projectId, [kind]: send } = await fixture({});
+      save("Run the linter.");
+      let restore = breakNotes();
+      const first = await send("One");
+      expect(first).toContain("One");
+      expect(first).not.toContain(HEADING);
+      expect(followed).toEqual([projectId]);
+      restore();
+      expect(await send("Two")).toContain("| Run the linter.");
+      // It holds them now, and is not told that they are gone.
+      restore = breakNotes();
+      const third = await send("Three");
+      expect(third).not.toContain("roject notes");
+      restore();
+      expect(await send("Four")).not.toContain(HEADING);
+      save("Run the tests.");
+      expect(await send("Five")).toContain("| Run the tests.");
+      expect(sent).toHaveLength(5);
+    },
+  );
+});
 
 describe("a coordinator", () => {
   test("gets the notes once, inside its context block, and again only when they change", async () => {

@@ -179,8 +179,18 @@ export class ProjectNotesStore {
     private readonly removal: KanbanProjectRemovalStore,
   ) {}
 
-  private read(projectId: string): StoredNotes | undefined {
-    return storedNotes(this.context.loadStoreRow(this.files.projectNotesFile(), projectId));
+  private read(projectId: string, options?: { unreadable?: "throw" }): StoredNotes | undefined {
+    const file = this.files.projectNotesFile();
+    const row = this.context.loadStoreRow(file, projectId, options);
+    const stored = storedNotes(row);
+    if (
+      !stored &&
+      options?.unreadable === "throw" &&
+      (row !== undefined || this.context.storeHeldAsDocument(file))
+    ) {
+      throw new Error("Project notes are unreadable");
+    }
+    return stored;
   }
 
   /** One transaction over a project's row; announces it when it was written. */
@@ -205,8 +215,9 @@ export class ProjectNotesStore {
     return result;
   }
 
-  get(projectId: string): ProjectNotes {
-    return visible(projectId, this.read(projectId));
+  /** Damaged notes read as none, unless `unreadable: "throw"` for a caller that must tell them apart. */
+  get(projectId: string, options?: { unreadable?: "throw" }): ProjectNotes {
+    return visible(projectId, this.read(projectId, options));
   }
 
   /**

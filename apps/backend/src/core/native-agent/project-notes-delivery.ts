@@ -11,7 +11,8 @@ import {
 } from "@orkestrator/protocol/project-notes";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import type { NativeAgentRuntimeProvider } from "../agent-provider-contract.js";
-import type { Environment, StorageService } from "../storage/index.js";
+import { readPromptNotes, type ProjectNotesStorage } from "../prompt-project-notes.js";
+import type { Environment } from "../storage/index.js";
 import type {
   DispatchNativeAgentPromptInput,
   PersistedNativeAgentSession,
@@ -56,7 +57,6 @@ export interface ProjectNotesPlan {
   delivery?: ProjectNotesDelivery;
 }
 
-type NotesStorage = { kanban: Pick<StorageService["kanban"], "getProjectNotes"> };
 type NotesProvider = Pick<NativeAgentRuntimeProvider, "contextGeneration" | "compactionNotesGiven">;
 
 /** `undefined`: the provider reports none. `null`: it could not be asked just now. */
@@ -101,13 +101,15 @@ function stillHeld(
 
 /** The one rule. `place` puts a section into the turn's prompt. */
 async function planForSession(
-  storage: NotesStorage,
+  storage: ProjectNotesStorage,
   projectId: string,
   provider: NotesProvider,
   session: Pick<PersistedNativeAgentSession, "providerSessionId" | "projectNotes">,
   place: (section: string) => (prompt: string) => string,
 ): Promise<ProjectNotesPlan> {
-  const notes = await storage.kanban.getProjectNotes(projectId);
+  const notes = await readPromptNotes(storage, projectId);
+  // Nothing is said or journaled, so the next prompt decides afresh.
+  if (!notes) return {};
   const revision = notes.revision ?? 0;
   const { providerSessionId } = session;
   const journaled = session.projectNotes;
@@ -189,7 +191,7 @@ function followedProject(
 
 /** Decides, just before a turn is journaled and sent, whether it carries the notes. */
 export async function planProjectNotes(
-  storage: NotesStorage,
+  storage: ProjectNotesStorage,
   turn: {
     input: DispatchNativeAgentPromptInput;
     session: PersistedNativeAgentSession;

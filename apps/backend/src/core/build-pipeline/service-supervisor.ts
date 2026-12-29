@@ -45,6 +45,7 @@ import {
   type ReviewValidationRun,
   type ReviewPackageReference,
 } from "@orkestrator/protocol/review-workflow";
+import { promptNotesText } from "../prompt-project-notes.js";
 import type { Environment } from "../models.js";
 import {
   type BuildPipelineProvider,
@@ -290,7 +291,7 @@ export class BuildPipelineSupervisor {
         reviewInstruction: async () =>
           (await this.ctx.storage.loadConfig()).global.reviewInstruction,
         reviewContext: async (pipeline) => {
-          const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+          const notes = await promptNotesText(this.ctx.storage, pipeline.projectId);
           return buildPipelineReviewPackageContext(pipeline, notes).context;
         },
         verifyReviewPackage: (pipeline, reviewPackage) =>
@@ -1391,7 +1392,7 @@ export class BuildPipelineSupervisor {
     const preparation = parseReviewPreparationResult(result.value);
     const packageId = buildPipelineReviewPackageId(pipeline);
     const round = pipeline.iteration + 1;
-    const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+    const notes = await promptNotesText(this.ctx.storage, pipeline.projectId);
     const boundedContext = buildPipelineReviewPackageContext(pipeline, notes);
     const generated = await this.ctx.invoke<unknown>("generate_review_package", {
       environmentId: pipeline.environmentId,
@@ -1436,7 +1437,7 @@ export class BuildPipelineSupervisor {
     const repository = await this.ctx.storage.getRepositoryConfig(pipeline.projectId);
     const targetBranch = defaultPrTargetBranch(repository);
     const round = pipeline.iteration + 1;
-    const notes = (await this.ctx.storage.kanban.getProjectNotes(pipeline.projectId)).content;
+    const notes = await promptNotesText(this.ctx.storage, pipeline.projectId);
     const sealingStarted = Date.now();
     const generated = await this.ctx.invoke<unknown>("generate_review_package", {
       environmentId: pipeline.environmentId,

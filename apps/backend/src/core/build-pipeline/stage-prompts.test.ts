@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import { emptyKeyInformation } from "@orkestrator/protocol/build-pipeline-key-information";
 import { newChangeTestState } from "@orkestrator/protocol/change-tests";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import type { BuildPipelineContext } from "./context.js";
 import { BuildPipelineStagePrompts } from "./stage-prompts.js";
 
@@ -122,4 +123,25 @@ describe("the pull request stage's test results", () => {
     expect(text).toContain('"No tests ran."');
     expect(text).toContain("Only documentation changed.");
   });
+});
+
+test("a stage is still told what to do when the project notes cannot be read", async () => {
+  const logs = captureLogs();
+  const notes = spyOn(context.storage.kanban, "getProjectNotes");
+  try {
+    const stages = new BuildPipelineStagePrompts(context, async () => undefined);
+    const pipeline = build();
+    pipeline.taskSnapshot.comments = [];
+    const opening = () => stages.promptFor(pipeline, "build", "claude");
+    const without = await opening();
+    notes.mockRejectedValueOnce(new Error("Use tabs"));
+    expect(await opening()).toEqual(without);
+    expect(logs.lines.join()).toContain("project-notes.read-failed");
+    expect(logs.lines.join()).not.toContain("Use tabs");
+    notes.mockResolvedValueOnce({ projectId: "project-1", content: "Use tabs", updatedAt: "" });
+    expect((await opening()).prompt).toContain("| Use tabs");
+  } finally {
+    notes.mockRestore();
+    logs.restore();
+  }
 });

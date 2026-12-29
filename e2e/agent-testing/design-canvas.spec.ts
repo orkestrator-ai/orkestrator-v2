@@ -70,6 +70,19 @@ test.afterEach(async () => {
 /** The phone layout's tools trigger, found by CSS so an open modal does not hide it. */
 const MOBILE_TOOLS_TRIGGER = 'button[aria-label="Open tools"]';
 
+/**
+ * `text` in a message of the connected conversation. While a session reconnects,
+ * the transcript shows its saved rows locked (`inert`), each beside a screen-reader
+ * copy of its text, so a plain text lookup matches twice until the live rows
+ * replace them.
+ */
+function liveMessageText(page: Page, text: string) {
+  return page
+    .getByTestId("transcript-region")
+    .locator('[data-transcript-item="message"]:not([inert] *)')
+    .getByText(text, { exact: true });
+}
+
 async function openDesignFixture(page: Page, environmentName: string) {
   const profile = process.env.ORKESTRATOR_AGENT_TEST_PROFILE ?? "codex-qa";
   const status = JSON.parse(
@@ -378,15 +391,15 @@ test("a guided design keeps the brief in its transcript across reload", async ({
     // transcript: the docked agent panel's header shows the conversation's
     // title, which a session titled from its first prompt also sets to the
     // brief once the title arrives.
-    const transcript = page.getByTestId("transcript-region");
-    await expect(transcript.getByText("Mock up the sidebar", { exact: true })).toBeVisible();
+    const brief = liveMessageText(page, "Mock up the sidebar");
+    await expect(brief).toBeVisible();
     await expect(
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);
     await page.reload();
     await ensureProjectExpanded(page, project.name);
     await page.getByText(env.name, { exact: true }).first().click();
-    await expect(transcript.getByText("Mock up the sidebar", { exact: true })).toBeVisible();
+    await expect(brief).toBeVisible();
     await expect(
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);
@@ -871,9 +884,7 @@ test("an image brief launched from an environment the user left reaches its agen
     await expect(dialog).toHaveCount(0);
     // In the transcript: the docked panel's header can show the same text as
     // the conversation's title (see the guided design above).
-    await expect(
-      page.getByTestId("transcript-region").getByText("Mock up the header", { exact: true }),
-    ).toBeVisible();
+    await expect(liveMessageText(page, "Mock up the header")).toBeVisible();
     await expect(
       page.getByText("Use the orkestrator-design MCP server", { exact: false }),
     ).toHaveCount(0);

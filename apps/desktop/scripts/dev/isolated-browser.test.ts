@@ -757,7 +757,6 @@ test("isolated browser strips the parent app's environment from its launchers an
   f.env.CLAUDE_CONFIG_DIR = path.join(customProduction, "accounts", "claude");
   f.env.CODEX_HOME = path.join(customProduction, "accounts", "codex");
   f.env.PATH = [productionBin, f.env.PATH].join(path.delimiter);
-  f.env.ORKESTRATOR_HOST_REACHABILITY_CHECK = "off";
   const log = spyOn(console, "log").mockImplementation(() => {});
   try {
     expect(await runIsolatedBrowser(f)).toBe(0);
@@ -782,7 +781,43 @@ test("isolated browser strips the parent app's environment from its launchers an
     expect(event.codexHome).toBeNull();
     expect(event.path).toContain(f.root);
     expect(event.path?.split(path.delimiter)).not.toContain(productionBin);
-    expect(event.reachability).toBe("off");
+  }
+});
+
+test.each([
+  ["browser", {}],
+  ["design", { design: true }],
+])(
+  "the %s suite turns the boot-time Docker reachability check off, whatever it inherits (flake 10605)",
+  async (_suite, options) => {
+    const f = await fixture();
+    f.env.ORKESTRATOR_HOST_REACHABILITY_CHECK = "on";
+    expect(await runIsolatedBrowser({ ...f, ...options })).toBe(0);
+    const events = await f.events();
+    // The launchers' value reaches the backends; Playwright's, a spec's restart.
+    for (const task of ["dev:test", "playwright"]) {
+      const values = events.filter((event) => event.task === task).map((e) => e.reachability);
+      expect(new Set(values)).toEqual(new Set(["off"]));
+    }
+  },
+  DEFAULT_TEST_TIMEOUT_MS,
+);
+
+test("another suite keeps the reachability check its caller chose", async () => {
+  const suite = { label: "other", config: "e2e/agent-testing/playwright.goals.config.ts" };
+  const inherited = await fixture();
+  inherited.env.ORKESTRATOR_HOST_REACHABILITY_CHECK = "on";
+  expect(await runIsolatedBrowser({ ...inherited, suite })).toBe(0);
+  const own = await fixture();
+  own.env.ORKESTRATOR_HOST_REACHABILITY_CHECK = "on";
+  const env = { ORKESTRATOR_HOST_REACHABILITY_CHECK: "off" };
+  expect(await runIsolatedBrowser({ ...own, suite: { ...suite, env } })).toBe(0);
+  for (const [f, value] of [
+    [inherited, "on"],
+    [own, "off"],
+  ] as const) {
+    const launcher = (await f.events()).find((event) => event.task === "dev:test");
+    expect(launcher?.reachability).toBe(value);
   }
 });
 
@@ -842,6 +877,7 @@ exit 0
     f.env.ORKESTRATOR_AGENT_TEST_LIVE_CONTAINER_APPROVAL = "1";
     f.env.ORKESTRATOR_AGENT_TEST_LIVE_CLAUDE_TERMINAL = "1";
     f.env.ORKESTRATOR_AGENT_TEST_LIVE_GROK_LOGIN = "1";
+    f.env.ORKESTRATOR_HOST_REACHABILITY_CHECK = "on";
     await writeFile(path.join(f.root, "bash"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await writeFakeBun(f.root);
     if (mode === "cleanup-fail")
@@ -870,6 +906,8 @@ exit 0
       expect(start.args).toContain("local,container");
       // Each shard profile takes its own port from the firewall range (#2129).
       expect(start.args[start.args.indexOf("--agent-tools-port") + 1]).toBe("auto");
+      // Unlike the browser and design suites, containers need the boot check.
+      expect(start.reachability).toBe("on");
       expect(alive(start.pid)).toBe(false);
     }
     // Each profile runs exactly its own shard's files, in its own scheduler.
@@ -884,6 +922,7 @@ exit 0
       expect(tests.containerApproval).toBe("0");
       expect(tests.claudeTerminal).toBe("0");
       expect(tests.grokLogin).toBe("0");
+      expect(tests.reachability).toBe("on");
     }
     expect(await Bun.file(path.join(f.root, "docker-calls")).exists()).toBe(false);
     expect(cleanupByProfile(events)).toEqual(

@@ -91,6 +91,10 @@ under `output/agent-testing/<unique-profile>/browser/`; profile state is removed
 
 These tasks provision Codex without agent credentials and run ordinary local
 browser coverage. Live review tests remain opt-in and require the manual profile workflow below.
+They start their profiles with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`, whatever
+the caller's shell says, so a host whose firewall drops Docker's traffic does not
+open the "Docker containers can't reach Orkestrator" dialog over the tests. A
+profile you start yourself still runs that check unless you set the variable.
 
 For image changes, review preparation must select this one-shot command instead
 of the already-running-profile command `mise run test:agent:docker`:

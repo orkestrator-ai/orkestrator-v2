@@ -452,12 +452,7 @@ export async function openFailure(
       return;
     }
     if (isReviewFailure(failure)) {
-      const reviewTabId = await showReview(
-        scope,
-        environmentId,
-        signal,
-        failure.review.workflowId,
-      );
+      const reviewTabId = await showReview(scope, environmentId, signal, failure.review.workflowId);
       if (reviewTabId) await clearOnceSeen(failure, reviewTabId);
       return;
     }

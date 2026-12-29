@@ -609,8 +609,7 @@ async function transferWithEngine(
   let record: TransferRecord;
   if (background?.waitMs !== undefined) {
     record = await engine.wait(transferId, background.waitMs);
-    if (nodeTransferActive(record) && background.notify)
-      record = await engine.notifyLater(transferId, { ...background.notify });
+    if (background.notify) record = await engine.notifyLater(transferId, { ...background.notify });
   } else {
     do {
       record = await engine.wait(transferId, onProgress ? PROGRESS_EVERY_MS : undefined);

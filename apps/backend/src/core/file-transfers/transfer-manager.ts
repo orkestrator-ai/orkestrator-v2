@@ -237,11 +237,14 @@ export class TransferManager {
 
   /**
    * Has `notify` told when the transfer ends, for a caller that stops waiting.
-   * One that has ended is only returned.
+   * One that has ended is returned, and told about only once it is continued.
    */
   async notifyLater(transferId: string, notify: Record<string, unknown>): Promise<TransferRecord> {
     const record = this.record(transferId);
-    if (!nodeTransferActive(record)) return this.wait(transferId);
+    if (!nodeTransferActive(record)) {
+      await this.wait(transferId);
+      record.notified = true;
+    }
     record.notify = notify;
     this.save(record);
     return structuredClone(record);

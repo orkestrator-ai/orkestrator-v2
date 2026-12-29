@@ -42,7 +42,7 @@ function unreadSessions(record: Environment): Pick<UnreadSession, "sessionKey" |
 }
 
 /** Whether `at` is known and not after `seen`. */
-function coveredBy(at: string | undefined, seen: string | null): boolean {
+export function coveredBy(at: string | undefined, seen: string | null): boolean {
   const time = Date.parse(at ?? "");
   const until = Date.parse(seen ?? "");
   return Number.isFinite(time) && Number.isFinite(until) && time <= until;
@@ -80,15 +80,18 @@ async function clearSelected(
  * Marks as read what the environment's row showed: everything unread up to
  * `seenActivityAt`, the row's own `lastActivityAt`. A failure recorded since
  * stays, and so does work without a time once anything newer has happened.
+ *
+ * Work past the owner's bound on unread sessions also stays: it names no
+ * session, and the only write that clears it carries no activity token, so it
+ * would erase a failure that arrived meanwhile on every client.
  */
 export async function markEnvironmentRead(
   owner: UnreadOwner,
   environmentId: string,
   seenActivityAt: string | null,
 ): Promise<Environment | null> {
-  const nothingSince = (record: Environment) => activityToken(record) === seenActivityAt;
-  const record = await clearSelected(owner, environmentId, (current) => {
-    const all = nothingSince(current);
+  return clearSelected(owner, environmentId, (current) => {
+    const all = activityToken(current) === seenActivityAt;
     const reason = current.unreadEnvironmentReason;
     const recordedAt =
       reason === "agent_failed"
@@ -103,11 +106,6 @@ export async function markEnvironmentRead(
       environment: all || coveredBy(recordedAt, seenActivityAt),
     };
   });
-  // Work past the owner's bound on unread sessions names no session, so only
-  // an outright dismissal clears it.
-  if (record?.unreadSessionOverflow && nothingSince(record))
-    return owner.setEnvironmentUnread(environmentId, false);
-  return record;
 }
 
 /**

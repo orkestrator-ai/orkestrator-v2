@@ -172,7 +172,13 @@ export function ProjectHomeActivity({
           ui.selectProjectAndEnvironment(home.projectId, home.id);
           if (failures)
             openCoordinatorWorkTarget(
-              { type: "failure", projectId: home.projectId, environmentId: home.id, failures },
+              {
+                type: "failure",
+                projectId: home.projectId,
+                environmentId: home.id,
+                failures,
+                seenAt: home.lastActivityAt,
+              },
               undefined,
               scope,
             );

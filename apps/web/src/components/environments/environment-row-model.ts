@@ -141,7 +141,8 @@ export interface EnvironmentRowModel {
  * clears one that no tab owns, and the click must still find its build.
  */
 export type EnvironmentRowOpening =
-  { type: "unread-result" } | { type: "failure"; failures: readonly UnreadFailure[] };
+  | { type: "unread-result" }
+  | { type: "failure"; failures: readonly UnreadFailure[]; seenAt?: string };
 
 /**
  * A row's attention line before its pending interaction is known.
@@ -224,7 +225,12 @@ function rowOpening(
   if (!facts.live || facts.deleting || facts.deleteFailure || !facts.hasUnreadWork) return null;
   // A question comes first; its line opens the tab that asks.
   if (attention?.tone === "waiting") return null;
-  if (facts.unreadReason === "agent_failed") return { type: "failure", failures: facts.failures };
+  if (facts.unreadReason === "agent_failed")
+    return {
+      type: "failure",
+      failures: facts.failures,
+      ...(facts.lastActivityAt ? { seenAt: facts.lastActivityAt } : {}),
+    };
   return !attention && isUnreadFinishReason(facts.unreadReason) ? { type: "unread-result" } : null;
 }
 

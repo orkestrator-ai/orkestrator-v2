@@ -13,22 +13,30 @@ import { getPaneLayout } from "@/lib/backend";
 import { backendApiForScope } from "@/lib/backend/client";
 import { createFilesSessionsApi } from "@/lib/backend/files-sessions";
 import { backendForScope } from "@/lib/backend/scope-backend";
-import { hydrateBuildPipelinesForProject } from "@/lib/build-pipeline-persistence";
+import {
+  hydrateBuildPipeline,
+  hydrateBuildPipelinesForProject,
+} from "@/lib/build-pipeline-persistence";
 import { activateTab, settingUp, showTabWhenOpen } from "@/lib/coordinator-work-navigation";
 import type { WorkspaceWorkTarget } from "@/lib/federation/workspace-request";
 import { createLogger, formatLogError } from "@/lib/logger";
+import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { ensureMultiReviewWorkflowsForEnvironment } from "@/lib/multi-review-persistence";
 import { requestComposerFocus, requestErrorView } from "@/lib/native-interaction-navigation";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { isPaneNode } from "@/lib/pane-layout-merge";
-import { applyUnreadRecord, clearUnreadSessions } from "@/lib/unread-clearing";
+import { onScreenTabIds } from "@/lib/unread-acknowledgement";
+import { applyUnreadRecord, clearUnreadSessions, coveredBy } from "@/lib/unread-clearing";
 import { createSessionKey } from "@/lib/utils";
+import { isWindowForeground, subscribeWindowForeground } from "@/lib/window-foreground";
 import { buildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
 import { getAllLeaves, paneLayoutStore } from "@/stores/paneLayoutStore";
+import { uiStore } from "@/stores/uiStore";
 import type { Environment } from "@/types";
 import type { TabInfo } from "@/types/paneLayout";
+import { isCancelledBuildPipeline } from "@orkestrator/protocol/build-pipeline";
 import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 
 const log = createLogger("web.environment");
@@ -49,6 +57,10 @@ interface ReviewFailure {
 
 type Failure = UnreadFailure | ReviewFailure;
 
+type FailureTarget = Extract<WorkspaceWorkTarget, { type: "failure" }>;
+
+const timeOf = (at: string | undefined): number => Date.parse(at ?? "");
+
 const isReviewFailure = (failure: Failure): failure is ReviewFailure => "review" in failure;
 
 const REVIEW_SESSION_KEY = /^multi-review:([^:]+):interactive(?::([^:]+))?$/;
@@ -64,22 +76,39 @@ function reviewFailures(environment: Environment | undefined): ReviewFailure[] {
 }
 
 /**
- * The failures the user clicked. A machine on an older version, and a failure
- * in a review's own session, say only that one happened; what it was then
- * comes from the environment's record.
+ * The failures the user clicked. A machine on an older version says only that
+ * one happened; what it was then comes from the environment's record.
+ *
+ * So does a failure in a review's own session, which no row or event names. It
+ * was clicked when the whole row was and it had happened by then (`seenAt`), or
+ * when a notification gives its exact time. An alert or a notification about
+ * another failure leaves it alone.
  */
 function knownFailures(
-  shown: readonly UnreadFailure[],
+  { failures: shown, seenAt }: FailureTarget,
   environment: Environment | undefined,
 ): Failure[] {
-  if (!environment || shown.some(({ tabId, at }) => tabId || at)) return newestFailuresFirst(shown);
-  const recorded: Failure[] = [
-    ...recordUnreadFailures(environment as unknown as Record<string, unknown>).filter(
-      ({ tabId, at }) => tabId || at,
+  if (!environment) return newestFailuresFirst(shown);
+  const reviews = reviewFailures(environment);
+  const told = shown.filter(({ tabId, at }) => tabId || at);
+  if (!told.length) {
+    const recorded: Failure[] = [
+      ...recordUnreadFailures(environment as unknown as Record<string, unknown>).filter(
+        ({ tabId, at }) => tabId || at,
+      ),
+      ...reviews,
+    ];
+    return newestFailuresFirst(recorded.length ? recorded : shown);
+  }
+  const isReviews = (failure: UnreadFailure, review: ReviewFailure) =>
+    !failure.tabId && !failure.source && timeOf(failure.at) === timeOf(review.at);
+  return newestFailuresFirst<Failure>([
+    ...told.filter((failure) => !reviews.some((review) => isReviews(failure, review))),
+    ...reviews.filter(
+      (review) =>
+        coveredBy(review.at, seenAt ?? null) || told.some((failure) => isReviews(failure, review)),
     ),
-    ...reviewFailures(environment),
-  ];
-  return newestFailuresFirst(recorded.length ? recorded : shown);
+  ]);
 }
 
 /**
@@ -106,6 +135,30 @@ async function savedTabIds(scope: NodeScope, environmentId: string): Promise<Set
   }
 }
 
+/** Waits until `ready`, asked again whenever a source changes; false once `signal` ends it. */
+function when(
+  ready: () => boolean,
+  sources: readonly ((listener: () => void) => () => void)[],
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  if (ready()) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const settle = (value: boolean) => {
+      for (const stop of stops) stop();
+      signal.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const onAbort = () => settle(false);
+    const stops = sources.map((subscribe) =>
+      subscribe(() => {
+        if (ready()) settle(true);
+      }),
+    );
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Runs once the environment's layout is in this window; ends with `signal`. */
 function whenLayoutReady(
   scope: NodeScope,
@@ -113,37 +166,56 @@ function whenLayoutReady(
   signal: AbortSignal,
 ): Promise<boolean> {
   const layouts = scope.store(paneLayoutStore);
-  const ready = () => layouts.getState().hydration.get(environmentId) === "done";
-  if (signal.aborted) return Promise.resolve(false);
-  if (ready()) return Promise.resolve(true);
-  return new Promise((resolve) => {
-    const settle = (value: boolean) => {
-      unsubscribe();
-      signal.removeEventListener("abort", onAbort);
-      resolve(value);
-    };
-    const onAbort = () => settle(false);
-    const unsubscribe = layouts.subscribe(() => {
-      if (ready()) settle(true);
-    });
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
+  return when(
+    () => layouts.getState().hydration.get(environmentId) === "done",
+    [layouts.subscribe],
+    signal,
+  );
 }
 
-/** Shows the workflow's own tab, opening it again when it was closed. */
+/** Runs once the user has the tab in front of them, in a window they are using. */
+function whenTabSeen(
+  scope: NodeScope,
+  environmentId: string,
+  tabId: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const layouts = scope.store(paneLayoutStore);
+  const ui = scope.store(uiStore);
+  const seen = () => {
+    const layout = layouts.getState().environments.get(environmentId);
+    if (!layout || layouts.getState().hydration.get(environmentId) !== "done") return false;
+    const { selectedEnvironmentId, projectBoardTab } = ui.getState();
+    const environment = scope.store(environmentStore).getState().getEnvironmentById(environmentId);
+    return (
+      isWindowForeground() &&
+      selectedEnvironmentId === environmentId &&
+      // A project's home is on show only on its own tab of the project page.
+      (!environment?.projectHome || projectBoardTab === "home") &&
+      onScreenTabIds(layout, window.matchMedia(MOBILE_SHELL_MEDIA_QUERY).matches).has(tabId)
+    );
+  };
+  return when(seen, [layouts.subscribe, ui.subscribe, subscribeWindowForeground], signal);
+}
+
+/**
+ * Shows the workflow's own tab, opening it again when it was closed. The tab's
+ * id, or `null` when it could not be shown.
+ */
 async function showWorkflowTab(
   scope: NodeScope,
   environmentId: string,
   signal: AbortSignal,
   tab: TabInfo,
   isTab: (tab: TabInfo) => boolean,
-): Promise<void> {
-  if (!(await whenLayoutReady(scope, environmentId, signal))) return;
+): Promise<string | null> {
+  if (!(await whenLayoutReady(scope, environmentId, signal))) return null;
   const panes = scope.store(paneLayoutStore).getState();
   const existing = panes.getAllTabs(environmentId).find(isTab);
   const paneId = panes.getActivePaneId(environmentId);
-  if (!existing && (!paneId || !panes.addTab(paneId, tab, environmentId))) return;
-  activateTab(scope, environmentId, existing?.id ?? tab.id);
+  if (!existing && (!paneId || !panes.addTab(paneId, tab, environmentId))) return null;
+  const tabId = existing?.id ?? tab.id;
+  return activateTab(scope, environmentId, tabId) ? tabId : null;
 }
 
 function showBuild(
@@ -151,7 +223,7 @@ function showBuild(
   environmentId: string,
   signal: AbortSignal,
   pipeline: BuildPipeline,
-): Promise<void> {
+): Promise<string | null> {
   const environment = scope.store(environmentStore).getState().getEnvironmentById(environmentId);
   return showWorkflowTab(
     scope,
@@ -176,7 +248,7 @@ function showReview(
   environmentId: string,
   signal: AbortSignal,
   workflowId: string,
-): Promise<void> {
+): Promise<string | null> {
   return showWorkflowTab(
     scope,
     environmentId,
@@ -206,20 +278,53 @@ function buildTime(pipeline: BuildPipeline): number {
   );
 }
 
-/** The environment's failed builds, newest first, read from its node when none is held here. */
+const near = (time: number, at: number) => Math.abs(time - at) <= UNATTRIBUTED_FAILURE_SLACK_MS;
+
+/**
+ * The environment's failed builds, newest first, as its node has them now: a
+ * window that was hidden holds them as they were, and may not know of the
+ * failure at `at` yet. What the window holds has to do when the read fails. A
+ * cancelled build also ends as `failed`, but it rang nothing.
+ */
 async function failedBuilds(
   scope: NodeScope,
-  projectId: string,
-  environmentId: string,
+  { projectId, environmentId }: FailureTarget,
+  at: number,
 ): Promise<BuildPipeline[]> {
   const held = () =>
-    Array.from(scope.store(buildPipelineStore).getState().pipelines.values())
-      .filter((pipeline) => pipeline.environmentId === environmentId && pipeline.phase === "failed")
+    Array.from(scope.store(buildPipelineStore).getState().pipelines.values()).filter(
+      (pipeline) => pipeline.environmentId === environmentId,
+    );
+  const failed = () =>
+    held()
+      .filter((pipeline) => pipeline.phase === "failed" && !isCancelledBuildPipeline(pipeline))
       .sort((a, b) => buildTime(b) - buildTime(a));
-  const builds = held();
-  if (builds.length) return builds;
-  await hydrateBuildPipelinesForProject(projectId, undefined, scope);
-  return held();
+  try {
+    await hydrateBuildPipelinesForProject(projectId, undefined, scope);
+    // The list leaves a build whose tab is open as it was, until its own read.
+    if (!failed().some((pipeline) => near(buildTime(pipeline), at)))
+      await Promise.all(
+        held()
+          .filter(({ phase }) => phase !== "failed" && phase !== "complete")
+          .map(({ id }) => hydrateBuildPipeline(id, undefined, undefined, scope)),
+      );
+  } catch (error) {
+    log.warn("failure.open-failed", { environmentId, error: formatLogError(error) });
+  }
+  return failed();
+}
+
+/**
+ * The build that failed at `at`, from `builds`, newest first: the one whose
+ * record ends nearest to it, else the last to have done anything by then (a
+ * build can fail long after its last session), else one run again since.
+ */
+function buildFailedAt(builds: readonly BuildPipeline[], at: number): BuildPipeline | undefined {
+  if (!Number.isFinite(at)) return builds[0];
+  const distance = (pipeline: BuildPipeline) => Math.abs(buildTime(pipeline) - at);
+  const nearest = [...builds].sort((a, b) => distance(a) - distance(b))[0];
+  if (!nearest || near(buildTime(nearest), at)) return nearest;
+  return builds.find((pipeline) => buildTime(pipeline) <= at) ?? nearest;
 }
 
 /** Whether the review's own record says it failed (the backend's `workflowCompletionOutcome`). */
@@ -235,27 +340,29 @@ function reviewFailed(workflow: MultiReviewWorkflow): boolean {
 /** Shows the build or review a failure without a tab came from; false when none is known. */
 async function showWorkflowFailure(
   scope: NodeScope,
-  { projectId, environmentId }: { projectId: string; environmentId: string },
+  target: FailureTarget,
   failure: UnreadFailure,
   signal: AbortSignal,
 ): Promise<boolean> {
+  const { environmentId } = target;
   const fromBuild = failure.source === "build-pipeline";
-  const reads = await Promise.allSettled([
-    failedBuilds(scope, projectId, environmentId),
-    fromBuild ? undefined : ensureMultiReviewWorkflowsForEnvironment(environmentId, scope),
+  const environment = scope.store(environmentStore).getState().getEnvironmentById(environmentId);
+  const at = timeOf(failure.at ?? environment?.lastActivityAt);
+  const [builds] = await Promise.all([
+    failedBuilds(scope, target, at),
+    fromBuild
+      ? undefined
+      : ensureMultiReviewWorkflowsForEnvironment(environmentId, scope).catch((error: unknown) =>
+          log.warn("failure.open-failed", { environmentId, error: formatLogError(error) }),
+        ),
   ]);
-  for (const read of reads)
-    if (read.status === "rejected")
-      log.warn("failure.open-failed", { environmentId, error: formatLogError(read.reason) });
   if (signal.aborted) return true;
-  const builds = reads[0].status === "fulfilled" ? reads[0].value : [];
   if (fromBuild) {
-    if (!builds[0]) return false;
-    await showBuild(scope, environmentId, signal, builds[0]);
+    const build = buildFailedAt(builds, at);
+    if (!build) return false;
+    await showBuild(scope, environmentId, signal, build);
     return true;
   }
-  const environment = scope.store(environmentStore).getState().getEnvironmentById(environmentId);
-  const at = Date.parse(failure.at ?? environment?.lastActivityAt ?? "");
   const [nearest] = [
     ...builds.map((pipeline) => ({
       time: buildTime(pipeline),
@@ -268,9 +375,8 @@ async function showWorkflowFailure(
         show: () => showReview(scope, environmentId, signal, workflow.id),
       })),
   ]
-    .map((run) => ({ ...run, distance: Math.abs(run.time - at) }))
-    .filter(({ distance }) => distance <= UNATTRIBUTED_FAILURE_SLACK_MS)
-    .sort((a, b) => a.distance - b.distance);
+    .filter(({ time }) => near(time, at))
+    .sort((a, b) => Math.abs(a.time - at) - Math.abs(b.time - at));
   if (!nearest) return false;
   await nearest.show();
   return true;
@@ -291,19 +397,20 @@ async function clearSessions(
 }
 
 /**
- * Brings the newest failure still there to the front. A failed tab that was
- * closed is said to be gone and its failure is cleared: nothing else could.
+ * Brings the newest failure still there to the front. The failure of a tab
+ * that was closed is cleared, since nothing else could, and the tab is said to
+ * be gone unless a newer failure opened instead.
  * A failure whose build or review cannot be told leaves the environment as it
  * opened, on the tab it was last on.
  */
 export async function openFailure(
-  target: Extract<WorkspaceWorkTarget, { type: "failure" }>,
+  target: FailureTarget,
   scope: NodeScope,
   signal: AbortSignal,
 ): Promise<void> {
   const { environmentId } = target;
   const environment = scope.store(environmentStore).getState().getEnvironmentById(environmentId);
-  const failures = knownFailures(target.failures, environment);
+  const failures = knownFailures(target, environment);
   const inWindow = (tabId: string) =>
     scope.store(paneLayoutStore).getState().findPaneWithTab(tabId, environmentId) !== null;
   const tabIdOf = (failure: Failure) =>
@@ -322,28 +429,44 @@ export async function openFailure(
     (failure): failure is UnreadFailure & { tabId: string } =>
       !isReviewFailure(failure) && failure.tabId !== undefined && closed(failure.tabId),
   );
-  if (gone.length && environment) {
-    showFailedTabClosedToast(environment, gone, failures[0]?.at, scope);
+  if (gone.length)
     void clearSessions(
       scope,
       environmentId,
       gone.map(({ tabId, at }) => ({ sessionKey: createSessionKey(environmentId, tabId), at })),
     );
-  }
 
+  // No tab reports having shown a review's session, so seeing it clears it here.
+  const clearOnceSeen = async (failure: ReviewFailure, tabId: string) => {
+    if (await whenTabSeen(scope, environmentId, tabId, signal))
+      await clearSessions(scope, environmentId, [failure]);
+  };
+  let saidClosed = false;
   for (const failure of failures) {
     const tabId = tabIdOf(failure);
     if (tabId !== undefined && !closed(tabId)) {
       requestErrorView(scope, { environmentId, tabId });
       requestComposerFocus(scope, target.focusComposer ? { environmentId, tabId } : null);
       showTabWhenOpen(scope, environmentId, tabId);
-    } else if (isReviewFailure(failure)) {
-      await showReview(scope, environmentId, signal, failure.review.workflowId);
-    } else if (tabId !== undefined || !(await showWorkflowFailure(scope, target, failure, signal)))
-      continue;
-    // No tab reports having shown a review's session, so showing it clears it here.
-    if (isReviewFailure(failure) && !signal.aborted)
-      await clearSessions(scope, environmentId, [failure]);
-    return;
+      if (isReviewFailure(failure)) await clearOnceSeen(failure, tabId);
+      return;
+    }
+    if (isReviewFailure(failure)) {
+      const reviewTabId = await showReview(
+        scope,
+        environmentId,
+        signal,
+        failure.review.workflowId,
+      );
+      if (reviewTabId) await clearOnceSeen(failure, reviewTabId);
+      return;
+    }
+    if (tabId === undefined) {
+      if (await showWorkflowFailure(scope, target, failure, signal)) return;
+    } else if (!saidClosed && environment) {
+      // Reached only while nothing newer opened, so this message is the click's answer.
+      saidClosed = true;
+      showFailedTabClosedToast(environment, gone, failures[0]?.at, scope);
+    }
   }
 }

@@ -142,6 +142,23 @@ describe("showEnvironmentUnreadToast", () => {
     expect(Object.keys(useShownFailureStore.getState().shown)).toHaveLength(SHOWN_FAILURE_LIMIT);
   });
 
+  test("a newer failure in a review's session is not told as an older tab's", () => {
+    layout();
+    const later = "2026-12-20T11:00:00.000Z";
+    const both = failed("worker");
+    both.lastActivityAt = later;
+    both.unreadSessionEntries!.push({
+      sessionKey: "multi-review:review-1:interactive",
+      reason: "agent_failed",
+      activityAt: later,
+    });
+    showEnvironmentUnreadToast(both);
+    expect(lastToast()).toMatchObject({
+      title: "Failed",
+      options: { description: "Review: Something here stopped on an error." },
+    });
+  });
+
   test("a closed tab is said to be closed, and opening does not say otherwise after it", () => {
     const shown = failed("gone");
     showFailedTabClosedToast(shown, [{ tabId: "gone", at }], at, appCommandScope());

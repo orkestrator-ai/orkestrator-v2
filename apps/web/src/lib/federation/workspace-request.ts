@@ -46,6 +46,12 @@ export type WorkspaceWorkTarget =
       projectId: string;
       environmentId: string;
       failures: readonly UnreadFailure[];
+      /**
+       * The environment's `lastActivityAt` when its whole row was clicked:
+       * every failure up to then was, also a review's, which no row names.
+       * Absent for one alert or notification.
+       */
+      seenAt?: string;
       /** As a worker tab's: move the keyboard to the failed tab's composer. */
       focusComposer?: true;
     }

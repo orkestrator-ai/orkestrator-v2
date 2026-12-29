@@ -1,11 +1,15 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { waitFor } from "@testing-library/react";
 import type { UnreadFailure } from "@orkestrator/protocol/attention-list";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import { invoke } from "@/lib/native/backend";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
-import { buildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
+import {
+  BUILD_PIPELINE_VERSION,
+  buildPipelineStore,
+  type BuildPipeline,
+} from "@/stores/buildPipelineStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
@@ -72,16 +76,41 @@ function setRecord(fields: Partial<Environment> = {}) {
   });
 }
 const record = () => environments.getState().getEnvironmentById("env-1")!;
-const open = (...failures: UnreadFailure[]) =>
+const openSeen = (seenAt: string | undefined, ...failures: UnreadFailure[]) =>
   openCoordinatorWorkTarget({
     type: "failure",
     projectId: "project-1",
     environmentId: "env-1",
     failures,
+    seenAt,
   });
+const open = (...failures: UnreadFailure[]) => openSeen(undefined, ...failures);
+
+/** The builds the backend has, whatever the window holds of them. */
+let backendBuilds: BuildPipeline[] = [];
+const buildRecord = (pipeline: BuildPipeline) => ({
+  version: BUILD_PIPELINE_VERSION,
+  id: pipeline.id,
+  projectId: pipeline.projectId,
+  environmentId: pipeline.environmentId,
+  snapshot: pipeline,
+  revision: pipeline.backendRevision,
+  updatedAt: T2,
+});
+const buildList = (pipelines: BuildPipeline[], fields: object = {}) => ({
+  ids: pipelines.map(({ id }) => id),
+  records: pipelines.map((pipeline) => ({ ...buildRecord(pipeline), ...fields })),
+});
+
+/** Whether the user is in this window; a review's failure is cleared only then. */
+let foreground = true;
+let hasFocus: ReturnType<typeof spyOn<Document, "hasFocus">>;
 
 beforeEach(() => {
   resetSonnerMocks();
+  foreground = true;
+  hasFocus = spyOn(document, "hasFocus").mockImplementation(() => foreground);
+  backendBuilds = [];
   clears = [];
   saved = { version: 1, environmentId: "env-1", activePaneId: "pane", root: leaf("first") };
   setRecord();
@@ -105,11 +134,13 @@ beforeEach(() => {
       };
     }
     if (command === "list_multi_review_workflows") return [];
+    if (command === "list_build_pipelines") return buildList(backendBuilds);
     return undefined;
   });
 });
 afterEach(() => {
   appCommandStore(uiStore).getState().selectProject(null);
+  hasFocus.mockRestore();
   nativeInvoke.mockReset();
   environments.setState({ environments: [] });
   panes.setState(panes.getInitialState());
@@ -154,6 +185,15 @@ describe("a failed tab", () => {
     // What failed and is still there is shown.
     expect(shownTab()).toBe("older");
     await waitFor(() => expect(record().unreadSessionEntries).toHaveLength(1));
+  });
+
+  test("an older one that is closed is cleared without a word when a newer one opens", async () => {
+    setRecord({ unreadSessionEntries: [entry(key("failed"), T2), entry(key("closed"), T1)] });
+    open({ tabId: "failed", at: T2 }, { tabId: "closed", at: T1 });
+    await waitFor(() => expect(clears).toHaveLength(1));
+    expect(clears[0]).toMatchObject({ sessionKeys: [key("closed")] });
+    await waitFor(() => expect(shownTab()).toBe("failed"));
+    expect(mockToast).not.toHaveBeenCalled();
   });
 
   test.each<[string, () => Promise<unknown>, object]>([
@@ -254,13 +294,61 @@ test("another machine's failure is resolved and cleared on that machine alone", 
   }
 });
 
+const build = (id: string, overrides: Partial<BuildPipeline> = {}) =>
+  buildPipelineFixture({ id, phase: "failed", createdAt: T1, ...overrides });
+
+test("another machine's build is read from that machine when its window holds none", async () => {
+  const windowScope = new WindowScope();
+  const client = new FakeNodeClient({ nodeId: "bk_leaf" as BackendId });
+  const theirs = windowScope.open({ role: "leaf", client });
+  const failed = build("theirs", { projectId: "their-project", createdAt: T2 });
+  client.respond("list_build_pipelines", buildList([failed]));
+  theirs
+    .store(environmentStore)
+    .setState({ environments: [{ ...record(), projectId: "their-project" }] });
+  theirs.store(uiStore).getState().selectProjectAndEnvironment("their-project", "env-1");
+  theirs
+    .store(paneLayoutStore)
+    .getState()
+    .finishHydration("env-1", { root: leaf("first"), activePaneId: "pane", containerId: null });
+  try {
+    openCoordinatorWorkTarget(
+      {
+        type: "failure",
+        projectId: "their-project",
+        environmentId: "env-1",
+        failures: [{ at: T2, source: "build-pipeline" }],
+      },
+      undefined,
+      theirs,
+    );
+    await waitFor(() =>
+      expect(theirs.store(paneLayoutStore).getState().getPane("pane", "env-1")?.activeTabId).toBe(
+        "build-theirs",
+      ),
+    );
+    expect(
+      client.invocations.find(({ command }) => command === "list_build_pipelines")?.args,
+    ).toMatchObject({ projectId: "their-project" });
+    expect(nativeInvoke.mock.calls.map(([command]) => command)).not.toContain(
+      "list_build_pipelines",
+    );
+    expect(shownTab()).toBe("first");
+  } finally {
+    windowScope.dispose();
+  }
+});
+
 describe("a failure no tab owns", () => {
-  const build = (id: string, overrides: Partial<BuildPipeline> = {}) =>
-    buildPipelineFixture({ id, phase: "failed", createdAt: T1, ...overrides });
-  const setBuilds = (...pipelines: BuildPipeline[]) =>
+  const hold = (...pipelines: BuildPipeline[]) =>
     appCommandStore(buildPipelineStore).setState({
       pipelines: new Map(pipelines.map((pipeline) => [pipeline.id, pipeline])),
     });
+  /** The window holds the builds exactly as the backend has them. */
+  const setBuilds = (...pipelines: BuildPipeline[]) => {
+    backendBuilds = pipelines;
+    hold(...pipelines);
+  };
   const review = (id: string, updatedAt: string, fields: object = { phase: "failed" }) =>
     [id, { id, environmentId: "env-1", updatedAt, ...fields }] as const;
   /** This window holds the environment's reviews already, so none are read. */
@@ -296,6 +384,61 @@ describe("a failure no tab owns", () => {
     ).toHaveLength(1);
   });
 
+  test("a build cancelled since is not taken for the one that failed", async () => {
+    setBuilds(
+      build("failed"),
+      build("cancelled", { createdAt: T2, cancelledAt: T2, error: "Build cancelled" }),
+    );
+    open({ at: T1, source: "build-pipeline" });
+    await waitFor(() => expect(shownTab()).toBe("build-failed"));
+    install("first");
+    open({ at: T2, source: "build-pipeline" });
+    await waitFor(() => expect(shownTab()).toBe("build-failed"));
+  });
+
+  test("an earlier notification opens the build it was about, not a later one", async () => {
+    setBuilds(build("earlier"), build("later", { createdAt: T2 }));
+    open({ at: T1, source: "build-pipeline" });
+    await waitFor(() => expect(shownTab()).toBe("build-earlier"));
+  });
+
+  test("a build this window does not hold is read from its project", async () => {
+    backendBuilds = [build("unheld", { createdAt: T2 })];
+    open({ at: T2, source: "build-pipeline" });
+    await waitFor(() => expect(shownTab()).toBe("build-unheld"));
+    expect(nativeInvoke).toHaveBeenCalledWith(
+      "list_build_pipelines",
+      expect.objectContaining({ projectId: "project-1" }),
+    );
+  });
+
+  // A list row that leaves out detail this window holds does not replace the build.
+  test.each([
+    ["whole", {}],
+    ["without its detail", { detailOmitted: true, detailFingerprint: "f".repeat(64) }],
+  ])("a build held as still running is read again when listed %s", async (_name, fields) => {
+    const old = build("old");
+    hold(old, build("late", { phase: "building", createdAt: T2 }));
+    const late = build("late", { createdAt: T2, backendRevision: 2 });
+    nativeInvoke.mockImplementation(async (command: string) => {
+      if (command === "list_build_pipelines") return buildList([old, late], fields);
+      if (command === "get_build_pipeline") return buildRecord(late);
+      return undefined;
+    });
+    open({ at: T2, source: "build-pipeline" });
+    await waitFor(() => expect(shownTab()).toBe("build-late"));
+  });
+
+  test("the builds this window holds do when they cannot be read", async () => {
+    hold(build("held", { createdAt: T2 }));
+    nativeInvoke.mockImplementation(async (command: string) => {
+      if (command === "list_build_pipelines") throw new Error("offline");
+      return undefined;
+    });
+    open({ at: T2, source: "build-pipeline" });
+    await waitFor(() => expect(shownTab()).toBe("build-held"));
+  });
+
   test("an unattributed one opens the review or build that failed then, not an older one", async () => {
     const near = new Date(Date.parse(T2) - UNATTRIBUTED_FAILURE_SLACK_MS / 2).toISOString();
     setBuilds(build("old"));
@@ -326,5 +469,78 @@ describe("a failure no tab owns", () => {
     open({});
     await waitFor(() => expect(shownTab()).toBe("multi-review:review-1"));
     await waitFor(() => expect(clears).toHaveLength(2));
+  });
+
+  describe("in a review's own session", () => {
+    const sessionKey = "multi-review:review-1:interactive:launch-1";
+    const fixTab = "multi-review-fix:review-1:launch-1";
+    beforeEach(() => {
+      setRecord({ unreadSessionEntries: [entry(sessionKey, T2), entry(key("failed"), T1)] });
+      install("first", "failed", fixTab);
+    });
+
+    test("opens for a click on the whole row, over an older failed tab", async () => {
+      openSeen(T2, { tabId: "failed", at: T1 });
+      await waitFor(() => expect(shownTab()).toBe(fixTab));
+      await waitFor(() => expect(clears).toHaveLength(1));
+      expect(clears[0]).toMatchObject({ sessionKeys: [sessionKey] });
+    });
+
+    test("does not take over an alert about another tab, or a row from before it", async () => {
+      open({ tabId: "failed", at: T1 });
+      await waitFor(() => expect(shownTab()).toBe("failed"));
+      install("first", "failed", fixTab);
+      openSeen(T1, { tabId: "failed", at: T1 });
+      await waitFor(() => expect(shownTab()).toBe("failed"));
+      expect(clears).toEqual([]);
+    });
+
+    test("opens for its own notification, which gives only the time", async () => {
+      open({ at: T2 });
+      await waitFor(() => expect(shownTab()).toBe(fixTab));
+      await waitFor(() => expect(clears.at(-1)).toMatchObject({ sessionKeys: [sessionKey] }));
+    });
+
+    test("stays unread until its tab is in front of the user", async () => {
+      foreground = false;
+      install("first");
+      const answer = nativeInvoke.getMockImplementation()!;
+      nativeInvoke.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+        if (command === "get_pane_layout") throw new Error("offline");
+        return answer(command, args);
+      });
+      open({ at: T2 });
+      await waitFor(() =>
+        expect(appCommandStore(errorViewStore).getState().target).toMatchObject({ tabId: fixTab }),
+      );
+      expect(shownTab()).toBe("first");
+      expect(clears).toEqual([]);
+
+      // It arrives while the user is in another application.
+      install("first", fixTab);
+      await waitFor(() => expect(shownTab()).toBe(fixTab));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(clears).toEqual([]);
+
+      foreground = true;
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(clears).toHaveLength(1));
+      expect(clears[0]).toMatchObject({ sessionKeys: [sessionKey] });
+    });
+
+    test("stays unread when its review could not be shown", async () => {
+      panes.setState(panes.getInitialState());
+      open({ at: T2 });
+      await waitFor(() =>
+        expect(nativeInvoke.mock.calls.map(([command]) => command)).toContain("get_pane_layout"),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(clears).toEqual([]);
+      // Leaving ends the wait; a layout that arrives later clears nothing.
+      appCommandStore(uiStore).getState().selectProject("project-1");
+      install("first");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(clears).toEqual([]);
+    });
   });
 });

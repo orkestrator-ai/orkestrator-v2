@@ -1376,14 +1376,21 @@ button):
 - A click on a failed row, its line or its bell opens what failed
   (`WorkspaceWorkTarget` `failure`, resolved by `lib/failure-navigation.ts` on
   the environment's own node): the newest failed tab still open, scrolled to
-  its error; the build, or for a failure nobody attributed the build or review
-  that failed within two minutes of it; else the environment as it was. A
-  failed tab that was closed is decided from the saved layout: the message
-  says so and the failure is cleared, since no tab can show it. The message on
+  its error; the build that failed then, with the project's builds read afresh
+  and cancelled ones left out, or for a failure nobody attributed the build or
+  review that failed within two minutes of it; else the environment as it was.
+  A failure in a review's own session, which has no tab key, comes from the
+  environment's record: the row's click includes it (`seenAt`), and a
+  notification finds it by its time. It is cleared once its fix or review tab
+  is on show in a foreground window. A failed tab that was closed is decided
+  from the saved layout: its failure is cleared, since no tab can show it, and
+  the message says so unless a newer failure opened. The message on
   opening names the failed tab and is shown once per failure in a client
   (`shownFailureStore`). "Mark as read" in the row's menu
   (`lib/unread-clearing.ts`) clears what the row showed when it was chosen; a
-  later failure moves the activity token, so it stays unread.
+  later failure moves the activity token, so it stays unread. So does work past
+  the owner's bound of 32 unread sessions (`unreadSessionOverflow`): the only
+  write that clears it carries no token and would erase a later failure too.
 - A row of the bound machine selects in place. A row of another machine opens
   its machine's workspace; its actions menu adds Open workspace and Copy link to
   the actions every row has, and disables writes while the machine is not

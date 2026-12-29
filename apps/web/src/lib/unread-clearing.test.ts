@@ -110,14 +110,31 @@ test("activity that never settles is left after a few attempts", async () => {
   expect(setEnvironmentUnread.mock.calls.length).toBeLessThan(6);
 });
 
-test("work past the bound on sessions is dismissed only while nothing newer happened", async () => {
-  const overflowing = { unreadSessionOverflow: true, lastActivityAt: T2 };
-  const machine = owner(overflowing);
+test("work past the bound on sessions stays unread, with a failure that arrives meanwhile", async () => {
+  const machine = owner(
+    {
+      unreadSessionOverflow: true,
+      lastActivityAt: T2,
+      unreadSessionEntries: [failed("a", T1)],
+    },
+    (record) => {
+      record.lastActivityAt = T3;
+      record.unreadSessionEntries = [failed("a", T1), failed("new", T3)];
+    },
+  );
   await markEnvironmentRead(machine, "env-1", T2);
-  expect(machine.left()).toEqual(nothing);
-  const moved = owner(overflowing);
-  await markEnvironmentRead(moved, "env-1", T1);
-  expect(moved.left().unread).toBe(true);
+  expect(machine.left()).toMatchObject({ unread: true, sessions: ["new"] });
+
+  const settled = owner({
+    unreadSessionOverflow: true,
+    lastActivityAt: T2,
+    unreadSessionEntries: [failed("a", T1)],
+  });
+  await markEnvironmentRead(settled, "env-1", T2);
+  expect(settled.left()).toMatchObject({ unread: true, sessions: [] });
+  // Without a token a write clears whatever is there when it lands.
+  for (const { setEnvironmentUnread } of [machine, settled])
+    for (const [, , token] of setEnvironmentUnread.mock.calls) expect(token).toBeDefined();
 });
 
 test("a record that names only sessions, or is gone or read, is handled", async () => {

@@ -44,9 +44,14 @@ export function showEnvironmentUnreadToast(environment: Environment, scope: Node
     showToast(environment, words.title, words.description);
     return;
   }
-  const [failure] = newestFailuresFirst(
-    recordUnreadFailures(environment as unknown as Record<string, unknown>),
-  );
+  const [failure] = newestFailuresFirst([
+    ...recordUnreadFailures(environment as unknown as Record<string, unknown>),
+    // A review's own session has no tab, so only its time is told: an older
+    // failed tab must not be named for it.
+    ...(environment.unreadSessionEntries ?? [])
+      .filter(({ reason }) => reason === "agent_failed")
+      .map(({ activityAt }): UnreadFailure => ({ at: activityAt })),
+  ]);
   const at = failure?.at ?? environment.lastActivityAt;
   if (at) {
     if (failureShown(ref(scope, environment), at)) return;

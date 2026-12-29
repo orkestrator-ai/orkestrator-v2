@@ -176,8 +176,10 @@ describe("a row's attention line", () => {
 
   test("a click opens the failures, or the finished result, but a question comes first", () => {
     const failures = [{ tabId: "one", at }];
-    expect(failed().opening).toEqual({ type: "failure", failures });
-    expect(failed({ activity: "working" }).opening).toEqual({ type: "failure", failures });
+    // With what the row had seen by then, for a review's failure it cannot name.
+    const opening = { type: "failure" as const, failures, seenAt: "2026-11-19T09:52:00Z" };
+    expect(failed().opening).toEqual(opening);
+    expect(failed({ activity: "working" }).opening).toEqual(opening);
     const asked = failed({ activity: "waiting", unreadReason: "agent_question" });
     expect(asked.attention?.text).toBe("Question for you");
     expect(asked).toMatchObject({ opening: null, bellLabel: "Agent failed" });

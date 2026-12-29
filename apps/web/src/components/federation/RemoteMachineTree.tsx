@@ -307,7 +307,15 @@ export function RemoteProjectHomeActivity({
           ...(tabId
             ? { workTarget: { type: "worker-tab", projectId, environmentId, tabId, interactionId } }
             : failures
-              ? { workTarget: { type: "failure", projectId, environmentId, failures } }
+              ? {
+                  workTarget: {
+                    type: "failure",
+                    projectId,
+                    environmentId,
+                    failures,
+                    seenAt: environment.lastActivityAt,
+                  },
+                }
               : {}),
         })
       }

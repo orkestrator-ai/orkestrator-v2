@@ -1006,6 +1006,54 @@ describe("problems of the machine", () => {
     expect(suite.detail).toContain(NO_DOCKER.limitation);
   });
 
+  test("a failure only the result's own count knows goes to Fix as well", () => {
+    const files = ["src/app.test.ts"];
+    const scan = scanOf({}, files);
+    const { state } = checkTestList({
+      state: required({
+        ...commandsOf("npm test"),
+        tests: [...list(files).tests, ...commandsOf("npm test").tests],
+      }),
+      scan,
+    });
+    // The detailed report could not be read, so there is none.
+    runAll(state, scan, (command) =>
+      command === "lint"
+        ? {}
+        : { ...NO_DOCKER, testSummary: { passed: 3, failed: 1, skipped: 0, source: "junit" } },
+    );
+    expect(requeueUnfinished(state)).toBe(0);
+    recordTestGaps(state);
+    for (const target of ["npm test", "src/app.test.ts"]) {
+      expect(entry(state, target).status).toBe("failed");
+      expect(entry(state, target).machineProblem).toBeUndefined();
+      expect(entry(state, target).gap).toBeUndefined();
+    }
+    expect(openChangeTests(state)).toHaveLength(2);
+    expect(entry(state, "npm test").detail).toBe(
+      `1 test failed, but no name was recorded. ${NO_DOCKER.limitation}`,
+    );
+  });
+
+  test.each([
+    ["a tool", MISSING],
+    ["Docker", NO_DOCKER],
+  ])("without required checks a later list may leave out a command that lacks %s", (_, problem) => {
+    const next = (outcome: object) => {
+      const scan = scanOf({}, ["src/app.test.ts"]);
+      const { state } = checkTestList({ state: handed(commandsOf("npm test")), scan });
+      runAll(state, scan, (command) => (command === "npm test" ? outcome : {}));
+      expect(entry(state, "npm test").status).toBe("failed");
+      const fixed = handed(list(["src/app.test.ts"]), "fix", state);
+      return targets(checkTestList({ state: fixed, scan }).state, "command");
+    };
+    expect(next(problem)).toEqual([]);
+    // A failure stays, also when only the count says there was one.
+    expect(next({ status: "failed", exitCode: 1 })).toEqual(["npm test"]);
+    const testSummary = { passed: 3, failed: 1, skipped: 0, source: "junit" };
+    expect(next({ ...problem, testSummary })).toEqual(["npm test"]);
+  });
+
   test("a time limit is the test's own problem", () => {
     const { state } = start((command) =>
       command === "pytest"

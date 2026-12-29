@@ -198,8 +198,11 @@ function machineProblemOf(
   const limitation = result.limitation?.trim() ?? "";
   if (result.status === "failed") {
     // Only a failure explains the exit status. Tests that passed before a later
-    // part missed its tool or Docker leave that part without a result.
-    return showsFailure(report) ? undefined : lackingOnMachine(limitation);
+    // part missed its tool or Docker leave that part without a result. The
+    // result keeps its own count, for when the detailed report cannot be read.
+    return showsFailure(report) || (result.testSummary?.failed ?? 0) > 0
+      ? undefined
+      : lackingOnMachine(limitation);
   }
   if (result.status === "passed" || result.status === "skipped") return undefined;
   if (run.status === "cancelled" || /HEAD changed/.test(run.error ?? "")) return undefined;
@@ -354,6 +357,12 @@ function settleCommand(
       : strict
         ? lackingOnMachine(limitation)
         : undefined;
+    // Failures only the result's own count knows. Said first, so that the entry
+    // does not read as one that only lacked its tool or Docker.
+    const unnamed =
+      verdicts.length === 0 && lackingOnMachine(limitation) !== undefined
+        ? (report?.summary?.failed ?? result.testSummary?.failed ?? 0)
+        : 0;
     for (const item of items) {
       if (result.status === "passed") {
         settle(item, result, run, {
@@ -373,9 +382,11 @@ function settleCommand(
         detail:
           named.length > 0
             ? `${failingNames(named)}${missing ? `. ${missing}` : ""}`
-            : limitation === NO_TESTS_LIMITATION
-              ? `${limitation}. Exit code ${result.exitCode}.`
-              : limitation || `${none ? "Ran no tests. " : ""}Exit code ${result.exitCode}.`,
+            : unnamed > 0
+              ? `${unnamed} ${unnamed === 1 ? "test" : "tests"} failed, but no name was recorded. ${limitation}`
+              : limitation === NO_TESTS_LIMITATION
+                ? `${limitation}. Exit code ${result.exitCode}.`
+                : limitation || `${none ? "Ran no tests. " : ""}Exit code ${result.exitCode}.`,
       });
     }
     return;

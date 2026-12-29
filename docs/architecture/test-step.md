@@ -172,9 +172,12 @@ hold, or the failure goes to Fix as any other:
 
 - The message ended the program that printed it: only the failure line of a task
   runner such as mise, make or npm follows it, or nothing does. After that line
-  the callers may still print their clean-up.
-- Nothing in the whole output says that a test or a check failed, and neither do
-  the per-test results.
+  the callers may still print their clean-up, but the output then has to end with
+  a task runner's failure line again. An error of npm's own, such as a lock file
+  that is out of step, is not such a line but a failure of the command.
+- Nothing in the whole output says that a test or a check failed or that a
+  program crashed, and neither do the per-test results or the command's own count
+  of failed tests. A count of zero, such as `Failures: 0`, says nothing.
 - Nothing shows that Docker answered. An image that does not build or a missing
   container is the command's own failure.
 

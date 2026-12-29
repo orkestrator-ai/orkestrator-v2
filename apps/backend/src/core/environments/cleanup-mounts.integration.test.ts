@@ -16,7 +16,7 @@ import type { CommandContext } from "../commands/context.js";
 import { GraphBranchWorktrees } from "../graph/branch-worktrees.js";
 import { graphEnvironmentFixture } from "../graph/run-test-support.js";
 import type { Environment } from "../models.js";
-import { holdsMount } from "../path-safety.js";
+import { crossesMount, holdsMount, removeConfinedDirectory } from "../path-safety.js";
 import { runCommand } from "../shell.js";
 import { StorageService } from "../storage/service.js";
 import {
@@ -36,21 +36,43 @@ const run = (command: string, args: string[]) =>
 const git = (folder: string, ...args: string[]) => run("git", ["-C", folder, ...args]);
 
 const directories: string[] = [];
-/** Only what a test here mounted, by the device or folder it got. */
-const mounted = new Map<string, () => Promise<unknown>>();
+/** Only where a test here mounts, noted before it does. */
+const mounted = new Set<string>();
+
+/** Asks the system, so what a mount command printed or answered does not matter. */
+async function isMounted(point: string): Promise<boolean> {
+  try {
+    return (await fs.lstat(point)).dev !== (await fs.lstat(path.dirname(point))).dev;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
 
 async function detach(point: string): Promise<void> {
-  await mounted.get(point)?.();
+  for (let attempt = 0; await isMounted(point); attempt += 1) {
+    if (attempt > 0) await Bun.sleep(500);
+    try {
+      if (process.platform === "linux") await run("umount", [point]);
+      else await run("hdiutil", ["detach", point]);
+    } catch (error) {
+      // The system may still be looking at a volume it has just mounted.
+      if (attempt === 10) throw error;
+    }
+    if (attempt > 10) throw new Error("The test's volume is still mounted");
+  }
   mounted.delete(point);
 }
 
-afterEach(async () => {
+async function cleanUp(): Promise<void> {
   closeEnvironmentCleanupStorage();
   // A volume that stays mounted fails here, before the folder it is in is removed.
-  for (const point of mounted.keys()) await detach(point);
+  for (const point of [...mounted]) await detach(point);
   for (const directory of directories.splice(0))
     await fs.rm(directory, { recursive: true, force: true });
-});
+}
+
+afterEach(cleanUp);
 
 async function tempDir(prefix: string): Promise<string> {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)));
@@ -61,27 +83,15 @@ async function tempDir(prefix: string): Promise<string> {
 /** Mounts a new, empty volume of a few megabytes at `point`. */
 async function mountVolume(point: string): Promise<void> {
   await fs.mkdir(point, { recursive: true });
+  mounted.add(point);
   if (process.platform === "linux") {
     await run("mount", ["-t", "tmpfs", "-o", "size=1m", "tmpfs", point]);
-    mounted.set(point, () => run("umount", [point]));
     return;
   }
   const image = path.join(await tempDir("ork-cleanup-image-"), "volume.dmg");
   await run("hdiutil", ["create", "-quiet", "-size", "8m", "-fs", "APFS", image]);
-  const attached = await run("hdiutil", ["attach", "-nobrowse", "-mountpoint", point, image]);
-  const device = /^\/dev\/disk\d+/.exec(attached)?.[0];
-  if (!device) throw new Error("The test's disk image has no device");
-  mounted.set(point, async () => {
-    // The system may still be looking at a volume it has just mounted.
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await run("hdiutil", ["detach", device]);
-      } catch (error) {
-        if (attempt === 10) throw error;
-        await Bun.sleep(500);
-      }
-    }
-  });
+  await run("hdiutil", ["attach", "-quiet", "-nobrowse", "-mountpoint", point, image]);
+  if (!(await isMounted(point))) throw new Error("The test's disk image was not mounted");
 }
 
 async function registeredWorktree(): Promise<{
@@ -139,17 +149,41 @@ async function expectVolumeIntact(point: string): Promise<void> {
   expect(await fs.readFile(path.join(point, "folder/kept"), "utf8")).toBe("kept too");
 }
 
-function namespaceRefusal(): string | null {
-  const probe = spawnSync(
-    "unshare",
-    [...NAMESPACE, "sh", "-c", "mount -t tmpfs -o size=1m tmpfs /mnt"],
-    { stdio: "ignore", timeout: 10_000 },
-  );
-  return probe.status === 0 ? null : "this machine lets no ordinary user mount in a namespace";
+async function namespaceRefusal(): Promise<string | null> {
+  try {
+    // The namespace, and the mount with it, is gone when the command ends.
+    const probe = spawnSync(
+      "unshare",
+      [
+        ...NAMESPACE,
+        "sh",
+        "-c",
+        'mount -t tmpfs -o size=1m tmpfs "$1"',
+        "sh",
+        await tempDir("ork-cleanup-probe-"),
+      ],
+      { stdio: "ignore", timeout: 10_000 },
+    );
+    return probe.status === 0 ? null : "this machine lets no ordinary user mount in a namespace";
+  } finally {
+    await cleanUp();
+  }
+}
+
+/** Mounts an image once, as the tests do. One it cannot detach again is an error, not a refusal. */
+async function diskImageRefusal(): Promise<string | null> {
+  try {
+    await mountVolume(path.join(await tempDir("ork-cleanup-probe-"), "point"));
+    return null;
+  } catch {
+    return "this Mac lets no ordinary user attach a disk image";
+  } finally {
+    await cleanUp();
+  }
 }
 
 if (process.platform === "linux" && process.env[IN_NAMESPACE] !== "1") {
-  const refusal = namespaceRefusal();
+  const refusal = await namespaceRefusal();
   const name = "keeps a volume mounted in a worktree, in a mount namespace of its own";
   test.skipIf(refusal !== null)(
     refusal ? `${name} (skipped: ${refusal})` : name,
@@ -165,15 +199,18 @@ if (process.platform === "linux" && process.env[IN_NAMESPACE] !== "1") {
         },
       );
       expect(`${inner.stdout}${inner.stderr}`).toContain(" 0 fail");
-      expect(inner.stderr).toContain(" 4 pass");
+      expect(inner.stderr).toContain(" 7 pass");
       expect(inner.status).toBe(0);
     },
     TIMEOUT_MS,
   );
 } else {
-  const refusal = ["darwin", "linux"].includes(process.platform)
-    ? null
-    : "only macOS and Linux can mount here";
+  const refusal =
+    process.platform === "darwin"
+      ? await diskImageRefusal()
+      : process.platform === "linux"
+        ? null
+        : "only macOS and Linux can mount here";
   const mountTest = (name: string, body: () => Promise<void>) =>
     test.skipIf(refusal !== null)(
       refusal ? `${name} (skipped: ${refusal})` : name,
@@ -248,5 +285,51 @@ if (process.platform === "linux" && process.env[IN_NAMESPACE] !== "1") {
       expect(await worktrees.removeRun(environment, "run-mounted")).toBe(0);
       await expect(fs.lstat(path.join(worktreePath, branch.path))).rejects.toThrow("ENOENT");
     });
+
+    mountTest("that a graph run's branch worktrees are on keeps them", async () => {
+      const { context, cleanup, dataDir, worktreePath } = await registeredWorktree();
+      const environment = graphEnvironmentFixture({ worktreePath }) as Environment;
+      const worktrees = new GraphBranchWorktrees({
+        storage: { getEnvironment: async () => environment },
+        fence: { beginMutation: () => () => undefined },
+      });
+      const point = path.join(worktreePath, ".orkestrator/graph-branches");
+      await mountVolume(point);
+      const branch = await worktrees.create(
+        environment,
+        { id: "run-on-volume" },
+        { nodeId: "implement", iteration: 1, branchKey: "sample.1" },
+        await git(worktreePath, "rev-parse", "HEAD"),
+      );
+      const checkout = path.join(worktreePath, branch.path);
+      await fillVolume(checkout);
+      expect(await crossesMount(worktreePath, branch.path)).toBe(true);
+      expect(await holdsMount(checkout)).toBe(false);
+
+      expect(await worktrees.removeRun(environment, "run-on-volume")).toBeGreaterThan(0);
+      expect(await worktrees.removeWorktrees(environment, [branch.path])).toBe(1);
+      expect(await runEnvironmentCleanupStep(cleanup, "worktree", context)).toBe(false);
+      await expectVolumeIntact(checkout);
+      expect(await fs.readFile(path.join(checkout, "README.md"), "utf8")).toBe("base\n");
+      expect((await environmentCleanupLedger(dataDir).get(ENV_ID))?.failures).toEqual({
+        worktree: { summary: "EBUSY", reason: "path-in-use" },
+      });
+    });
+
+    for (const parent of [".orkestrator/graph-artifacts", ".orkestrator/graph-branches"]) {
+      mountTest(`at ${parent} keeps what a run has there`, async () => {
+        const { worktreePath } = await registeredWorktree();
+        await mountVolume(path.join(worktreePath, parent));
+        const kept = path.join(worktreePath, parent, "run-on-volume");
+        await fs.mkdir(kept);
+        await fillVolume(kept);
+        await expect(
+          removeConfinedDirectory(worktreePath, `${parent}/run-on-volume`),
+        ).rejects.toMatchObject({ code: "EBUSY" });
+        await expectVolumeIntact(kept);
+        // A run that has nothing there has nothing to refuse.
+        await removeConfinedDirectory(worktreePath, `${parent}/run-elsewhere`);
+      });
+    }
   });
 }

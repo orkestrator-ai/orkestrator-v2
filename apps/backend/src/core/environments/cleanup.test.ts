@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
@@ -19,6 +20,7 @@ import {
 } from "./cleanup.js";
 import { environmentStateDirectories } from "./state-paths.js";
 import type { Environment } from "../models.js";
+import * as macosMounts from "../macos-mounts.js";
 import * as pathSafety from "../path-safety.js";
 import { CommandFailedError, runCommand } from "../shell.js";
 import { StorageService } from "../storage/service.js";
@@ -483,6 +485,90 @@ describe("environment cleanup steps", () => {
     expect(await runEnvironmentCleanupStep(cleanup, "worktree", context, { run })).toBe(true);
     await expect(fs.stat(worktreePath)).rejects.toThrow();
     expect(await environmentCleanupLedger(dataDir).get(ENV_ID)).toBeNull();
+  });
+
+  test("never asks git to remove a worktree when the mounts cannot be listed", async () => {
+    const { context, dataDir, worktreeDir } = await cleanupContext();
+    const { projectPath, base } = await project();
+    const worktreePath = path.join(worktreeDir, "project-feature");
+    await git(projectPath, "worktree", "add", "-q", "-b", BRANCH, worktreePath, base);
+    const cleanup = entry({ projectPath, worktreePath, branch: BRANCH, pending: ["worktree"] });
+    await environmentCleanupLedger(dataDir).record(cleanup);
+    const calls: string[][] = [];
+    const unreadable = () => {
+      throw new Error("unreadable");
+    };
+    const { readFile } = fs;
+    // What the check itself reads fails, not the check.
+    const list =
+      process.platform === "linux"
+        ? spyOn(fs, "readFile").mockImplementation((async (file: string, ...rest: []) =>
+            file === "/proc/self/mountinfo"
+              ? unreadable()
+              : readFile(file, ...rest)) as unknown as typeof fs.readFile)
+        : spyOn(macosMounts, "macosMountPoints").mockImplementation(unreadable);
+    const removal = spyOn(pathSafety, "removeConfinedDirectory");
+    try {
+      expect(
+        await runEnvironmentCleanupStep(cleanup, "worktree", context, {
+          run: async (command, args, options) => {
+            calls.push([command, ...args]);
+            return runCommand(command, args, options);
+          },
+        }),
+      ).toBe(false);
+      expect(list).toHaveBeenCalled();
+      expect(removal).not.toHaveBeenCalled();
+    } finally {
+      list.mockRestore();
+      removal.mockRestore();
+    }
+    expect(calls.filter((call) => call.includes("worktree"))).toEqual([]);
+    expect(await fs.readFile(path.join(worktreePath, "README.md"), "utf8")).toBe("README.md\n");
+    expect((await environmentCleanupLedger(dataDir).get(ENV_ID))?.failures).toEqual({
+      worktree: { summary: "EBUSY", reason: "path-in-use" },
+    });
+  });
+
+  test("never asks git to remove a worktree that came back after the check for mounts", async () => {
+    const { context, dataDir, worktreeDir } = await cleanupContext();
+    const { projectPath, base } = await project();
+    const worktreePath = path.join(worktreeDir, "project-feature");
+    await git(projectPath, "worktree", "add", "-q", "-b", BRANCH, worktreePath, base);
+    const cleanup = entry({ projectPath, worktreePath, branch: BRANCH, pending: ["worktree"] });
+    await environmentCleanupLedger(dataDir).record(cleanup);
+    const calls: string[][] = [];
+    const run: CleanupCommandRunner = async (command, args, options) => {
+      calls.push([command, ...args]);
+      return runCommand(command, args, options);
+    };
+    let lookups = 0;
+    // Gone when it is looked for before the check and at it, and back from then on.
+    const lookup = spyOn(fsPromises, "lstat").mockImplementation((async (target: string) => {
+      if (target === worktreePath && ++lookups <= 2) {
+        throw Object.assign(new Error("gone"), { code: "ENOENT" });
+      }
+      return fs.lstat(target);
+    }) as typeof fsPromises.lstat);
+    let mounted = true;
+    const mount = spyOn(pathSafety, "holdsMount").mockImplementation(async () => mounted);
+    try {
+      expect(await runEnvironmentCleanupStep(cleanup, "worktree", context, { run })).toBe(false);
+      expect(lookups).toBeGreaterThan(2);
+      expect(await fs.readFile(path.join(worktreePath, "README.md"), "utf8")).toBe("README.md\n");
+      expect((await environmentCleanupLedger(dataDir).get(ENV_ID))?.failures).toEqual({
+        worktree: { summary: "EBUSY", reason: "path-in-use" },
+      });
+
+      mounted = false;
+      lookups = 0;
+      expect(await runEnvironmentCleanupStep(cleanup, "worktree", context, { run })).toBe(true);
+    } finally {
+      lookup.mockRestore();
+      mount.mockRestore();
+    }
+    expect(calls.filter((call) => call.includes("remove"))).toEqual([]);
+    await expect(fs.stat(worktreePath)).rejects.toThrow();
   });
 
   for (const mode of [0o555, 0o500, 0o600, 0]) {

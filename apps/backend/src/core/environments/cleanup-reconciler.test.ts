@@ -584,11 +584,12 @@ describe("environment cleanup reconciler", () => {
     const ledger = environmentCleanupLedger(dataDir);
     await ledger.record(
       entry({
-        pending: ["container", "volumes", "network", "worktree", "branch"],
+        pending: ["container", "volumes", "network", "worktree", "graph-runs", "branch"],
         attempts: MAX_ENVIRONMENT_CLEANUP_ATTEMPTS,
         attemptedVersions: ["1.0.0"],
       }),
     );
+    await ledger.fail("gone", "graph-runs", "graph run branches could not be removed");
     await ledger.fail("gone", "container", "exit 1", "daemon-unavailable");
     await ledger.fail("gone", "volumes", "container removal is still pending");
     await ledger.fail("gone", "network", "container removal is still pending");

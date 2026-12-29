@@ -126,6 +126,55 @@ test("git is not asked to remove a local branch worktree something is mounted in
   }
 });
 
+test("nothing of a run is removed while a volume is mounted in or above its folder", async () => {
+  const root = await realpath(await mkdtemp(nodePath.join(tmpdir(), "ork-branch-mounts-")));
+  const position = { nodeId: "implement", iteration: 1, branchKey: "sample.1" };
+  const relative = graphBranchWorktreePath(RUN, position);
+  await mkdir(nodePath.join(root, relative), { recursive: true });
+  const environment = graphEnvironmentFixture({ worktreePath: root }) as Environment;
+  const removals: string[][] = [];
+  const worktrees = new GraphBranchWorktrees({
+    storage: { getEnvironment: async () => environment },
+    fence,
+    createRunner: () => async (command, args) => {
+      if (["remove", "-D"].includes(args[1]!)) removals.push([command, ...args]);
+      if (args[0] === "for-each-ref") return graphBranchWorktreeRef(RUN, position);
+      return args[1] === "list" ? `worktree ${root}/${relative}\n` : "";
+    },
+    removeDirectory: async (_environment, _runner, directory) => {
+      removals.push([directory]);
+    },
+  });
+  try {
+    for (const where of ["above", "in"]) {
+      const above = spyOn(pathSafety, "crossesMount").mockResolvedValue(where === "above");
+      const inside = spyOn(pathSafety, "holdsMount").mockResolvedValue(where === "in");
+      try {
+        expect(await worktrees.removeRun(environment, RUN)).toBe(1);
+        // The janitor's way, one worktree at a time.
+        expect(await worktrees.removeWorktrees(environment, [relative])).toBe(1);
+        expect(removals).toEqual([]);
+        // A folder that is not there has nothing to lose, so a new branch may be made.
+        await worktrees.removeWorktrees(environment, [
+          graphBranchWorktreePath(RUN, { ...position, branchKey: "sample.2" }),
+        ]);
+        expect(removals.splice(0)).toHaveLength(1);
+      } finally {
+        above.mockRestore();
+        inside.mockRestore();
+      }
+    }
+    expect(await worktrees.removeRun(environment, RUN)).toBe(0);
+    expect(removals).toEqual([
+      ["git", "worktree", "remove", "--force", "--force", relative],
+      [`.orkestrator/graph-branches/${RUN}`],
+      ["git", "branch", "-D", "--quiet", graphBranchWorktreeRef(RUN, position)],
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 describe("the container path", () => {
   /**
    * The real environment command runner with its process seam replaced: a
@@ -262,7 +311,7 @@ describe("the container path", () => {
         { ...world.environment, status: "running" },
         { storage, fence, createRunner },
       ),
-    ).toEqual({ removed: 1, failed: 0 });
+    ).toEqual({ removed: 1, failed: 0, failedRuns: [] });
     expect(world.commands.some((command) => command.join(" ").includes("/plain"))).toBe(false);
     world.commands.length = 0;
     expect(
@@ -270,7 +319,7 @@ describe("the container path", () => {
         { ...world.environment, status: "stopped" },
         { storage, fence, createRunner },
       ),
-    ).toEqual({ removed: 0, failed: 0 });
+    ).toEqual({ removed: 0, failed: 0, failedRuns: [] });
     expect(world.commands).toEqual([]);
   });
 });

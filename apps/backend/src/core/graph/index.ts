@@ -39,6 +39,7 @@ export {
   GraphBranchWorktreeJanitor,
   GraphBranchWorktrees,
   removeEnvironmentGraphBranchWorktrees,
+  removeGraphRunBranches,
 } from "./branch-worktrees.js";
 export {
   GraphDescribeError,

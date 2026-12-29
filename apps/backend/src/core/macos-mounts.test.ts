@@ -1,3 +1,4 @@
+import { toBuffer, type Pointer } from "bun:ffi";
 import { describe, expect, test } from "bun:test";
 import {
   hasMacosMountWithin,
@@ -14,6 +15,12 @@ function statfsEntries(mountPoints: string[]): Buffer {
     entries.write(`${point}\0`, index * STATFS_BYTES + STATFS_MOUNT_POINT_OFFSET);
   });
   return entries;
+}
+
+/** Fills the system call's buffer, as `getfsstat` does, and answers how many it holds. */
+function answer(buffer: Pointer, bytes: number, mountPoints: string[]): number {
+  statfsEntries(mountPoints).copy(toBuffer(buffer, 0, bytes));
+  return mountPoints.length;
 }
 
 describe("macOS mounts", () => {
@@ -36,6 +43,13 @@ describe("macOS mounts", () => {
     expect(hasMacosMountWithin(["/work/e\u0301/mnt"], "/work/\u00e9")).toBe(true);
     expect(hasMacosMountWithin(["/System/Volumes/Data/work/mnt"], "/work")).toBe(true);
     expect(hasMacosMountWithin(["/work/mnt"], "/System/Volumes/Data/work")).toBe(true);
+    for (const [point, folder] of [
+      ["/System/Volumes/Data/work/mnt", "/system/volumes/data/work"],
+      ["/system/volumes/data/work/mnt", "/System/Volumes/Data/work"],
+      ["/work/mnt", "/system/volumes/data/work"],
+      ["/system/volumes/data/work/mnt", "/work"],
+    ] as const)
+      expect(hasMacosMountWithin([point], folder)).toBe(true);
   });
 
   test("reads again when more was mounted than there was room for, and never forever", () => {
@@ -49,13 +63,20 @@ describe("macOS mounts", () => {
     expect(reads).toBe(5);
 
     let late = true;
-    const once = (buffer: unknown, bytes: number) => {
+    const once = (buffer: Pointer | null, bytes: number) => {
       if (buffer === null) return 1;
-      if (!late) return 1;
+      if (!late) return answer(buffer, bytes, ["/"]);
       late = false;
       return bytes / STATFS_BYTES;
     };
-    expect(macosMountPoints(once)).toHaveLength(1);
+    expect(macosMountPoints(once)).toEqual(["/"]);
+  });
+
+  test("a list without the root is not trusted: it was read by a wrong layout", () => {
+    const listing = (points: string[]) => (buffer: Pointer | null, bytes: number) =>
+      buffer === null ? points.length : answer(buffer, bytes, points);
+    expect(() => macosMountPoints(listing(["", "/work/mnt"]))).toThrow("unavailable");
+    expect(macosMountPoints(listing(["/", "/work/mnt"]))).toEqual(["/", "/work/mnt"]);
   });
 
   test("a list the system does not give is an error, not an empty list", () => {

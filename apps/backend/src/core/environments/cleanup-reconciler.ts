@@ -182,9 +182,9 @@ export async function reconcileEnvironmentCleanup(
         let worktreeDone = !current.pending.includes("worktree");
         for (const step of ENVIRONMENT_CLEANUP_STEPS) {
           if (!current.pending.includes(step)) continue;
-          // The branch cannot be judged while a worktree may still have it
-          // checked out.
-          if (step === "branch" && !worktreeDone) continue;
+          // A branch cannot be judged or deleted while a worktree may still have
+          // it checked out.
+          if ((step === "branch" || step === "graph-runs") && !worktreeDone) continue;
           const done = await runEnvironmentCleanupStep(current, step, context, {
             ...options,
             beforeWorktreeRemoval: () =>

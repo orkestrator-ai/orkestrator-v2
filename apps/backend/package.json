@@ -1,6 +1,6 @@
 {
   "name": "@orkestrator/backend",
-  "version": "2.43.10-beta",
+  "version": "2.43.11-beta",
   "private": true,
   "type": "module",
   "exports": {

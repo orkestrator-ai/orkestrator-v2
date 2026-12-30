@@ -378,7 +378,11 @@ describe("a check that cannot go on", () => {
     expect(harness.check?.hold).toBeUndefined();
     harness.now += MERGE_CHECK_MAX_WAIT_MS;
     await harness.service.pass("env-1");
-    expect(harness.check).toMatchObject({ status: "running", hold: { count: 1 } });
+    expect(harness.check).toMatchObject({
+      status: "running",
+      hold: { count: 1, reason: expect.stringContaining("an agent kept working") },
+    });
+    expect(harness.check!.hold!.reason).not.toContain("test");
     harness.busy = false;
     expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
   });
@@ -837,6 +841,26 @@ describe("a target branch that moved", () => {
     expect(harness.calls.filter((call) => /launch|create_build|multi_review/.test(call))).toEqual(
       [],
     );
+  });
+
+  test("that cannot be merged in holds with what stopped it, not as a test failure", async () => {
+    relevant();
+    harness.mergeError =
+      "husky - running the hook\nerror: cannot run .husky/commit-msg: No such file\nmore";
+    await harness.decide();
+    for (let count = 0; count < MERGE_CHECK_MAX_ERRORS; count += 1)
+      await harness.service.pass("env-1");
+    const reason =
+      "The pull request could not be prepared for merging: error: cannot run .husky/commit-msg: No such file. Put that right where this environment runs, or merge main into the branch yourself and push it.";
+    expect(harness.check).toMatchObject({ status: "running", hold: { count: 1, reason } });
+    expect(await harness.decide()).toEqual({
+      kind: "refused",
+      reason: `${reason} It is tried again by itself.`,
+      cause: "held",
+    });
+    expect(harness.repo.ran).toEqual([]);
+    harness.mergeError = null;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed", headSha: sha("c") });
   });
 
   test("a branch that was reset to before that merge is decided anew", async () => {

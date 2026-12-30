@@ -188,6 +188,24 @@ function errorLine(error: unknown): string {
   return clip((error instanceof Error ? error.message : String(error)).split("\n")[0]!, 300);
 }
 
+/** Git's own line about what went wrong, which other output can come before. */
+function gitErrorLine(error: unknown): string {
+  const lines = (error instanceof Error ? error.message : String(error))
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const line = lines.find((entry) => /^(?:fatal:|error:|remote: error:|! \[)/.test(entry));
+  return clip((line ?? lines[0] ?? "no reason was given").replace(/[\s.:]+$/, ""), 300);
+}
+
+/** Why the workspace never got as far as a test, and what to do. */
+function preparationFailure(record: MergeCheckRecord, error: unknown): string {
+  const advice = record.updateTarget
+    ? `Put that right where this environment runs, or merge ${record.targetBranch} into the branch yourself and push it.`
+    : "Put that right where this environment runs.";
+  return `The pull request could not be prepared for merging: ${gitErrorLine(error)}. ${advice}`;
+}
+
 /** What stands in the way after the failures were run again. */
 function repeatedFailure(record: MergeCheckRecord, items: ChangeTestItem[]): string {
   const known = items.every((item) => record.passOnTarget.includes(item.target));
@@ -526,6 +544,8 @@ export class MergeDecisionService {
 
   /** Moves a check on. Resolves to the delay before its next pass, or null once it ended. */
   private async advance(record: MergeCheckRecord): Promise<number | null> {
+    // Until the workspace is at the commit to test, no failure is about a test.
+    let preparing = false;
     try {
       const environment = await this.deps.storage.getEnvironment(record.environmentId);
       if (!environment || environment.deletionRequestedAt) {
@@ -536,13 +556,14 @@ export class MergeDecisionService {
         throw new MergeRequestEnded("The pull request is no longer open.");
       const wasRunning = runInProgress(record);
       if (!wasRunning) {
+        preparing = true;
         if (record.hold) await this.requireWantedAfterHold(record, environment);
         if (await this.deps.workspaceBusy(environment.id)) {
           if (!record.hold && this.now() - Date.parse(record.updatedAt) < MERGE_CHECK_MAX_WAIT_MS)
             return MERGE_CHECK_RETRY_MS;
           return await this.hold(
             record,
-            "The affected tests could not start, because an agent kept working in the environment.",
+            "The pull request could not be prepared for merging, because an agent kept working in the environment. Wait until it is done, or stop it.",
           );
         }
         if (!record.updateTarget) {
@@ -554,6 +575,7 @@ export class MergeDecisionService {
             `The latest ${record.targetBranch} conflicts with this pull request. Resolve the conflicts first.`,
           );
         }
+        preparing = false;
       }
       const silentBefore = silentTestRunner(record.tests);
       const advanced = await advanceChangeTests(this.subject(record), this.io(record));
@@ -604,7 +626,12 @@ export class MergeDecisionService {
         error: formatLogError(error),
       });
       if (record.errors >= MERGE_CHECK_MAX_ERRORS)
-        return this.hold(record, `The affected tests could not run: ${errorLine(error)}`);
+        return this.hold(
+          record,
+          preparing
+            ? preparationFailure(record, error)
+            : `The affected tests could not run: ${errorLine(error)}`,
+        );
       this.save(record);
       return MERGE_CHECK_RETRY_MS;
     }

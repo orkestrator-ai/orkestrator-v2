@@ -3,14 +3,17 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Environment } from "../models.js";
 import { recordSetupFiles, unchangedSetupFiles } from "../setup-files.js";
-import { commit, git, rawGit, TemporaryRepositories } from "./git-test-support.js";
+import { commit, git, gitWith, rawGit, TemporaryRepositories } from "./git-test-support.js";
 import { MergeWorkspace, MergeWorkspaceError, type TargetMerge } from "./workspace.js";
 
 const repositories = new TemporaryRepositories();
 afterAll(() => repositories.removeAll());
 
-/** A workspace on `work`, pushed to a local bare "origin", and another clone that moves it. */
-function setup() {
+/**
+ * A workspace on `work`, pushed to a local bare "origin", and another clone that
+ * moves it. With `identity` its own Git knows nothing but those variables.
+ */
+function setup(identity?: Record<string, string>) {
   const origin = repositories.folder();
   git(origin, "init", "-q", "--bare", "-b", "main");
   const root = repositories.folder();
@@ -35,7 +38,8 @@ function setup() {
     environmentType: "local",
     worktreePath: root,
   } as Environment;
-  const runGit = async (_environment: Environment, args: string[]) => rawGit(root, ...args);
+  const runGit = async (_environment: Environment, args: string[]) =>
+    identity ? gitWith(identity, root, ...args) : rawGit(root, ...args);
   const workspace = new MergeWorkspace(
     {
       git: runGit,
@@ -175,6 +179,120 @@ describe("merging the target branch in", () => {
       );
     }
     expect(git(root, "rev-parse", "experiment")).toBe(head);
+    expect(remote("work")).toBe(head);
+  });
+});
+
+describe("who the merge commit is from", () => {
+  const ORKESTRATOR = "Orkestrator <orkestrator@localhost>";
+  /** Fails like a machine whose login and host name give Git no address either. */
+  const REFUSES = {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "user.useConfigOnly",
+    GIT_CONFIG_VALUE_0: "true",
+  };
+  const people = (root: string, sha: string) =>
+    git(root, "log", "-1", "--format=%an <%ae>%n%cn <%ce>", sha).split("\n");
+
+  /** Merges with `git merge`, or beside the checkout around a file of setup's. */
+  async function merged(
+    identity: Record<string, string>,
+    around: boolean,
+    config: Record<string, string> = {},
+  ) {
+    const workspace = setup(identity);
+    const { root, environment, elsewhere, copyBySetup, read } = workspace;
+    for (const [key, value] of Object.entries(config)) git(root, "config", key, value);
+    if (around) await copyBySetup({ "b.txt": "setup\n" });
+    const target = elsewhere("main", { "b.txt": "theirs\n" });
+    await workspace.workspace.fetch(environment, "main");
+    const before = read(".git/config");
+    const result = await workspace.merge(target).catch((error: unknown) => error);
+    // Whatever happens, no setting of the repository changes.
+    expect(read(".git/config")).toBe(before);
+    return { ...workspace, result };
+  }
+
+  test.each([
+    ["refuses the commit", REFUSES],
+    ["would make one up", {}],
+  ])("Orkestrator's own where Git has no name and email and %s", async (_case, identity) => {
+    for (const around of [false, true]) {
+      const { root, remote, result } = await merged(identity, around);
+      expect(result).toBe(remote("work"));
+      expect(people(root, result as string)).toEqual([ORKESTRATOR, ORKESTRATOR]);
+    }
+  });
+
+  test("the project's own identity where it has one", async () => {
+    const config = { "user.name": "Project", "user.email": "project@example.com" };
+    for (const around of [false, true]) {
+      const { root, remote, result } = await merged(REFUSES, around, config);
+      expect(result).toBe(remote("work"));
+      expect(people(root, result as string)).toEqual([
+        "Project <project@example.com>",
+        "Project <project@example.com>",
+      ]);
+    }
+  });
+
+  test("the environment's variables, EMAIL included, count as an identity", async () => {
+    const variables = {
+      ...REFUSES,
+      GIT_AUTHOR_NAME: "Author",
+      GIT_AUTHOR_EMAIL: "author@example.com",
+      GIT_COMMITTER_NAME: "Committer",
+      GIT_COMMITTER_EMAIL: "committer@example.com",
+    };
+    const given = await merged(variables, false);
+    expect(people(given.root, given.result as string)).toEqual([
+      "Author <author@example.com>",
+      "Committer <committer@example.com>",
+    ]);
+    const email = await merged({ EMAIL: "mail@example.com" }, false, { "user.name": "Named" });
+    expect(people(email.root, email.result as string)).toEqual([
+      "Named <mail@example.com>",
+      "Named <mail@example.com>",
+    ]);
+  });
+
+  test("a name without an email is no identity", async () => {
+    const { root, result } = await merged(REFUSES, false, { "user.name": "Named" });
+    expect(people(root, result as string)).toEqual([ORKESTRATOR, ORKESTRATOR]);
+  });
+
+  test("a project that signs its commits gets no unsigned one, and the reason says so", async () => {
+    const signed = { "commit.gpgsign": "true", "gpg.program": "false" };
+    const named = { "user.name": "Project", "user.email": "project@example.com" };
+    for (const around of [false, true]) {
+      for (const [config, reason] of [
+        [signed, "Set user.name and user.email"],
+        [{ ...signed, ...named }, "Check the signing key"],
+      ] as const) {
+        const { root, head, remote, recorded, result } = await merged(REFUSES, around, config);
+        expect(result).toBeInstanceOf(MergeWorkspaceError);
+        expect((result as Error).message).toContain("This project signs its commits");
+        expect((result as Error).message).toContain(reason);
+        expect(recorded).toEqual([]);
+        expect(git(root, "rev-parse", "HEAD")).toBe(head);
+        expect(remote("work")).toBe(head);
+      }
+    }
+  });
+
+  test("a remote that takes only signed commits is named, and the merge is taken back", async () => {
+    const { root, environment, elsewhere, head, remote, merge, workspace } = setup();
+    const target = elsewhere("main", { "b.txt": "new\n" });
+    await workspace.fetch(environment, "main");
+    const hook = path.join(git(root, "remote", "get-url", "origin"), "hooks/pre-receive");
+    mkdirSync(path.dirname(hook), { recursive: true });
+    writeFileSync(hook, "#!/bin/sh\necho 'Commits must have verified signatures.' >&2\nexit 1\n", {
+      mode: 0o755,
+    });
+    const refused = await merge(target).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(MergeWorkspaceError);
+    expect((refused as Error).message).toContain("takes only signed commits");
+    expect(git(root, "rev-parse", "HEAD")).toBe(head);
     expect(remote("work")).toBe(head);
   });
 });

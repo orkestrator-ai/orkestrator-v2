@@ -103,6 +103,7 @@ export {
   getGitHubPullRequest,
   getGitHubPullRequestStatus,
   isChangesRequestedError,
+  mergeChecksOf,
   mergeHoldOf,
   pullRequestChangesRequested,
   readMergedPullRequest,
@@ -114,7 +115,11 @@ export {
   type GitHubPullRequestStatus,
   type ResizableGitHubConditionalCache,
 } from "./github-pull-requests.js";
-export { readUnmetRequiredChecks, requiredChecksMessage } from "./github-required-checks.js";
+export {
+  quoteChecks,
+  readUnmetRequiredChecks,
+  requiredChecksMessage,
+} from "./github-required-checks.js";
 export {
   readFailedCheckLog,
   readFailedChecks,

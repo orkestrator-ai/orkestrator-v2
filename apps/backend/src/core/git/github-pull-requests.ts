@@ -1145,6 +1145,22 @@ export function mergeHoldOf(error: unknown): "pending" | "blocked" | null {
     : null;
 }
 
+const MERGE_CHECKS = Symbol("merge-checks");
+
+/** The checks that made `readReadyMerge` refuse, by name. */
+export interface UnpassedMergeChecks {
+  failed: string[];
+  /** Still running. With `failed` empty too, GitHub has not caught up yet. */
+  pending: string[];
+}
+
+/** Null unless `readReadyMerge` refused because checks have to pass and do not. */
+export function mergeChecksOf(error: unknown): UnpassedMergeChecks | null {
+  return error instanceof Error
+    ? ((error as { [MERGE_CHECKS]?: UnpassedMergeChecks })[MERGE_CHECKS] ?? null)
+    : null;
+}
+
 const CHANGES_REQUESTED = Symbol("changes-requested");
 
 /** A reviewer's outstanding change request: the merge is refused until it clears. */
@@ -1244,6 +1260,10 @@ export async function readMergedPullRequest(
   };
 }
 
+const checkNames = (checks: readonly GitHubPullRequestCheck[]): string[] => [
+  ...new Set(checks.map((check) => check.name)),
+];
+
 /** Fail closed on missing reviews or checks, even when the viewer could display partial data. */
 export async function readReadyMerge(
   token: string,
@@ -1270,7 +1290,12 @@ export async function readReadyMerge(
     checksDecide &&
     (status === "failure" || status === "pending" || pull.mergeable_state === "unstable")
   )
-    throw new Error("GitHub checks are failing or pending.");
+    throw Object.assign(new Error("GitHub checks are failing or pending."), {
+      [MERGE_CHECKS]: {
+        failed: checkNames(checks.checks.filter(isFailingCheck)),
+        pending: checkNames(checks.checks.filter((check) => check.conclusion === "pending")),
+      } satisfies UnpassedMergeChecks,
+    });
   if (!mergeable) {
     const error = new Error(
       "GitHub has not confirmed mergeability. Check branch protection, required checks and approvals.",
@@ -1294,8 +1319,6 @@ export async function readReadyMerge(
     /** Checks do not decide, and GitHub did not say how they ended. */
     checksUnreadable: !checksDecide && checks.unreadable,
     /** Finished checks that failed; empty unless checks do not decide. */
-    failedChecks: checksDecide
-      ? []
-      : [...new Set(checks.checks.filter(isFailingCheck).map((check) => check.name))],
+    failedChecks: checksDecide ? [] : checkNames(checks.checks.filter(isFailingCheck)),
   };
 }

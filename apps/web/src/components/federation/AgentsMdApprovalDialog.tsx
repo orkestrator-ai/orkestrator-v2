@@ -25,6 +25,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import {
   previewAgentsMdUpdate,
+  readNodeActionRequest,
   resolveNodeActionRequest,
   type AgentsMdPreview,
   type NodeActionRequestView,
@@ -61,6 +62,50 @@ function insertNormalizedText(field: HTMLTextAreaElement, incoming: string) {
   return field.value;
 }
 
+/** `merge` and `open` both approve; only `merge` covers merging the pull request. */
+type Decision = "merge" | "open" | "reject";
+
+const GOES_ON = "It is still being carried out. The Coordinator reports how it ends.";
+
+/**
+ * An approval without an answer. It runs in the backend, so losing the
+ * connection does not stop it: what the request says now is reported, and a
+ * failure only when the approval never arrived.
+ */
+async function announceLostAnswer(request: NodeActionRequestView, error: unknown) {
+  const description = error instanceof Error ? error.message : String(error);
+  try {
+    const now = await readNodeActionRequest(request.requestId, request.owner);
+    if (now && now.state !== "pending") return announceOutcome(now, now.approval?.merge === true);
+  } catch {
+    toast.warning("No answer about the approval", {
+      description: `It may still go ahead; the Coordinator reports how it ends. ${description}`,
+    });
+    return;
+  }
+  toast.error("Could not resolve the request", { description });
+}
+
+/** Says what became of an approval, and never that it merged when it did not. */
+function announceOutcome({ state, result }: NodeActionRequestView, merge: boolean) {
+  const description = result?.message;
+  // Approved and going on by itself: checks still run, or a machine is offline.
+  if (state === "approved")
+    toast.info("AGENTS.md change approved", { description: description ?? GOES_ON });
+  else if (state !== "executed") toast.warning(`AGENTS.md not updated: ${state}`, { description });
+  else if (result?.code === "pr-merged")
+    toast.success("AGENTS.md change merged", { description: result.url });
+  else if (!result?.url) toast.success("AGENTS.md already up to date", { description });
+  else if (result.code === "pr-not-merged")
+    toast.warning("Pull request opened, not merged", { description });
+  else if (merge)
+    // The machine that holds the request predates merging and ignored that part.
+    toast.warning("Pull request opened, not merged", {
+      description: `The Coordinator's machine runs an older Orkestrator that cannot merge it: ${result.url}`,
+    });
+  else toast.success("Pull request opened", { description: result.url });
+}
+
 interface Row {
   change: AgentsMdChange;
   text: string;
@@ -71,7 +116,9 @@ interface Row {
  * A coordinator asked to save decisions to the `## Orkestrator` section of
  * the project's AGENTS.md. The user sees the change as a diff against that
  * section on the latest base branch, may edit or drop entries, and approves
- * or declines. Only an approval opens a pull request; nothing merges.
+ * or declines. Only an approval opens a pull request. The main button also
+ * approves merging it, which the backend then does; the second one opens it
+ * for somebody to review first.
  *
  * The diff comes from the same merge the backend runs when it opens the pull
  * request, so what is shown is what the pull request changes (unless the base
@@ -95,7 +142,7 @@ export function AgentsMdApprovalDialog({
     })),
   );
   const [previewAttempt, setPreviewAttempt] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<Decision | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -161,9 +208,10 @@ export function AgentsMdApprovalDialog({
     conflicts.length === 0 &&
     "changes" in proposal;
 
-  const decide = async (decision: "approve" | "reject") => {
+  const decide = async (choice: Decision) => {
+    const decision = choice === "reject" ? "reject" : "approve";
     if (busy || (decision === "approve" && !canApprove)) return;
-    setBusy(true);
+    setBusy(choice);
     try {
       const resolved = await resolveNodeActionRequest(
         request.requestId,
@@ -176,27 +224,20 @@ export function AgentsMdApprovalDialog({
                 preview.section.exists ? preview.section.text : null,
                 proposal.changes,
               ),
+              merge: choice === "merge",
             }
           : undefined,
         request.owner,
       );
-      if (decision === "approve") {
-        if (resolved.state === "executed")
-          toast.success(
-            resolved.result?.url ? "Pull request opened" : "AGENTS.md already up to date",
-            { description: resolved.result?.url ?? resolved.result?.message },
-          );
-        else
-          toast.warning(`AGENTS.md not updated: ${resolved.state}`, {
-            description: resolved.result?.message,
-          });
-      }
+      if (decision === "approve") announceOutcome(resolved, choice === "merge");
     } catch (error) {
-      toast.error("Could not resolve the request", {
-        description: error instanceof Error ? error.message : String(error),
-      });
+      if (decision === "approve") await announceLostAnswer(request, error);
+      else
+        toast.error("Could not resolve the request", {
+          description: error instanceof Error ? error.message : String(error),
+        });
     } finally {
-      setBusy(false);
+      setBusy(null);
       onSettled();
     }
   };
@@ -223,8 +264,9 @@ export function AgentsMdApprovalDialog({
           <DialogDescription>
             The Coordinator{request.ownerName ? ` on ${request.ownerName}` : ""} proposes changes to
             the ## Orkestrator section of AGENTS.md in {where}
-            {separateTarget ? ` on ${target.nodeName}` : ""}. You can edit or drop entries. Approval
-            opens a pull request for this change only. Nothing is merged.
+            {separateTarget ? ` on ${target.nodeName}` : ""}. You can edit or drop entries.
+            Approving opens a pull request for this change only and merges it, as soon as GitHub and
+            any checks it has to pass allow. To have it reviewed first, open it without merging.
             {request.reason ? ` Its reason: “${request.reason}”` : ""}
           </DialogDescription>
         </DialogHeader>
@@ -246,7 +288,7 @@ export function AgentsMdApprovalDialog({
                   <Checkbox
                     className="mt-2"
                     checked={row.include}
-                    disabled={busy}
+                    disabled={!!busy}
                     aria-label={`Include entry ${index + 1}`}
                     onCheckedChange={(value) =>
                       setRows((current) =>
@@ -281,7 +323,7 @@ export function AgentsMdApprovalDialog({
                     ) : (
                       <Textarea
                         value={row.text}
-                        disabled={busy || !row.include}
+                        disabled={!!busy || !row.include}
                         aria-label={`Entry ${index + 1} text`}
                         maxLength={500}
                         rows={1}
@@ -360,7 +402,7 @@ export function AgentsMdApprovalDialog({
                 <Button
                   type="button"
                   variant="outline"
-                  disabled={busy}
+                  disabled={!!busy}
                   onClick={() => {
                     setLoadError(null);
                     setPreview(null);
@@ -416,7 +458,7 @@ export function AgentsMdApprovalDialog({
                   </p>
                 ) : unchanged ? (
                   <p className="text-xs text-muted-foreground">
-                    The section already says this; approving opens no pull request.
+                    The section already says this; approving changes nothing.
                   </p>
                 ) : null}
               </>
@@ -428,18 +470,27 @@ export function AgentsMdApprovalDialog({
           <Button
             type="button"
             variant="outline"
-            disabled={busy}
+            disabled={!!busy}
             onClick={() => void decide("reject")}
           >
             Decline
           </Button>
           <Button
             type="button"
-            disabled={busy || !canApprove}
-            onClick={() => void decide("approve")}
+            variant="outline"
+            disabled={!!busy || !canApprove}
+            onClick={() => void decide("open")}
           >
-            {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-            Approve and open PR
+            {busy === "open" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            Open PR without merging
+          </Button>
+          <Button
+            type="button"
+            disabled={!!busy || !canApprove}
+            onClick={() => void decide("merge")}
+          >
+            {busy === "merge" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+            Approve and merge
           </Button>
         </DialogFooter>
       </DialogContent>

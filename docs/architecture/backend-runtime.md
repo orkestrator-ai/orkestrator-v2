@@ -45,7 +45,7 @@ environment operations (`backend-runtime.test.ts`; the state moved by todo 1070 
 | `githubCompletionComments` | `GitHubCompletionComments` | Completion comments owed to GitHub issues whose build ended: the drain of the durable `github-pending-comments` queue and its retry timer, started once build pipelines are restored and stopped by `shutdown()` ([tickets.md](tickets.md#completion-comments-on-github-issues)). |
 | `featureBuilds` | `FeatureBuildTasks` | Feature-build ticket resolutions per request and background title refinements per ticket. |
 | `publicApi` | `PublicApiReconciliations` | The public API's in-flight run observations and exec reconciliations per operation. |
-| `coordinatorRequests` | `CoordinatorRequestFlights` | Coordinator receipt attempts per coordinator and request id (`withCoordinatorReceipt`), AGENTS.md pull request runs per request key, and the worker tab close admission (`workerTabs`, a `WorkerTabCloseAdmission`) that fences a tab close against a delegation to that tab being persisted. |
+| `coordinatorRequests` | `CoordinatorRequestFlights` | Coordinator receipt attempts per coordinator and request id (`withCoordinatorReceipt`), AGENTS.md pull request runs and merge attempts per request key, and the worker tab close admission (`workerTabs`, a `WorkerTabCloseAdmission`) that fences a tab close against a delegation to that tab being persisted. |
 | `changeTracking` | `ChangeTrackingService` | Attached once storage exists; absent in light fixtures. |
 
 The graph engine's system actions keep their memory on the system executor

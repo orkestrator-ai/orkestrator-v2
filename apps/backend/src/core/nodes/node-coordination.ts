@@ -35,7 +35,7 @@ import {
   type OwnAttachment,
 } from "../mail-attachments.js";
 import type { StorageService } from "../storage/index.js";
-import { agentsMdBranchName, agentsMdRequestKey, type AgentsMdPrResult } from "../agents-md-pr.js";
+import { agentsMdFollowUp, executeAgentsMdUpdate } from "./agents-md-update.js";
 import {
   describeNodeAction,
   isDeletionKind,
@@ -715,7 +715,10 @@ export class NodeCoordination {
         "answer-worker-question": (request, approval) =>
           this.executeWorkerAnswer(request, approval),
         "message-project-home": (request) => this.executeProjectHomeMessage(request),
-        "update-agents-md": (request, approval) => this.executeAgentsMdUpdate(request, approval),
+        "update-agents-md": (request, approval, hooks) =>
+          executeAgentsMdUpdate(request, approval, hooks, {
+            onTargetNode: (...call) => this.onTargetNode(...call),
+          }),
         "switch-agent-account": (request) =>
           executeAgentAccountSwitch(request, {
             selfId: () => this.options.nodes.selfIdentity(),
@@ -1466,50 +1469,6 @@ export class NodeCoordination {
     return { outcome: "unknown" };
   }
 
-  /**
-   * Approved: open the pull request for the AGENTS.md section on the node
-   * that owns the project copy, with the entries the user settled on. The
-   * command there is idempotent per request, so a retry after a lost answer
-   * or a restart finds the pull request instead of opening a second.
-   */
-  private async executeAgentsMdUpdate(request: NodeActionRequest, approval: NodeActionApproval) {
-    const [target] = request.targets;
-    if (!target?.projectId || request.targets.length !== 1 || !request.agentsMd)
-      throw new Error("The request names one project.");
-    const changes = approval.changes ?? request.agentsMd.changes;
-    const key = agentsMdRequestKey(request.requestId);
-    const outcome = await this.onTargetNode<AgentsMdPrResult>(
-      target.nodeId,
-      "open_project_agents_md_pr",
-      {
-        projectId: target.projectId,
-        requestKey: key,
-        changes,
-        reason: request.reason ?? "Approved in Orkestrator",
-        nodeName: target.nodeName,
-      },
-      `agents-md:${key}`,
-      `agents-md:${request.requestId}`,
-    );
-    if (outcome.outcome === "unknown")
-      return {
-        code: "outcome-unknown",
-        message: `The connection to ${target.nodeName} was lost while it opened the pull request. Check GitHub for branch ${agentsMdBranchName(key)} before proposing again.`,
-        outcomeUnknown: true,
-      };
-    const pr = outcome.result;
-    if (pr.status === "unchanged")
-      return {
-        code: "unchanged",
-        message: `AGENTS.md on ${pr.baseBranch} already has these entries; no pull request was needed.`,
-      };
-    return {
-      code: pr.status === "existing" ? "pr-existing" : "pr-opened",
-      message: `${pr.status === "existing" ? "The pull request was already open" : "Opened a pull request"} for the ## Orkestrator section of AGENTS.md: ${pr.url}`,
-      ...(pr.url ? { url: pr.url } : {}),
-    };
-  }
-
   /** The section the approval dialog diffs against: the latest base on the owning node. */
   async previewAgentsMd(requestId: string): Promise<Record<string, unknown>> {
     const request = await this.actions.get(requestId);
@@ -1832,8 +1791,7 @@ export class NodeCoordination {
 
 /** What the requesting coordinator does next, by kind and outcome. */
 function requesterFollowUp(request: NodeActionRequest): string {
-  if (request.kind === "update-agents-md" && request.state === "rejected")
-    return " Do not propose these AGENTS.md entries again in this conversation unless the user asks.";
+  if (request.kind === "update-agents-md") return agentsMdFollowUp(request);
   if (request.kind === "answer-worker-question" && request.state === "rejected")
     return " The question is still waiting in the worker's tab for the user; do not propose the same answer again unless the user asks.";
   if (request.kind === "answer-worker-question" && request.state === "executed")

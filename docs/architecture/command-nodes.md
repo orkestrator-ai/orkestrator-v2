@@ -1239,8 +1239,9 @@ when an affected leaf cannot supply enough evidence. The model is in
   [coordinator.md](coordinator.md#worker-surfaces). So does
   `propose_agents_md_update` (kind `update-agents-md`): the request and its
   review belong to the coordinator's node, and with `nodeId` the section is read and
-  the pull request opened on the leaf that owns that copy
-  (`read_project_agents_md_section`, `open_project_agents_md_pr`, routed); see
+  the pull request opened, and merged when the user approved that, on the leaf
+  that owns that copy (`read_project_agents_md_section`,
+  `open_project_agents_md_pr`, `merge_project_agents_md_pr`, routed); see
   [coordinator.md](coordinator.md#saving-decisions-to-agentsmd). So does
   `answer_worker_question` (kind `answer-worker-question`): the request stays
   on the coordinator's node, and with `nodeId` the question is read from the leaf's

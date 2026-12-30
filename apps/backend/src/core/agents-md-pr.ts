@@ -35,7 +35,9 @@ import { CommandFailedError, runCommandBuffer } from "./shell.js";
  * staged with `update-index`, then committed with the repository's hooks
  * disabled, as Coordinator never loads repository hooks. The commit is pushed
  * to a branch named after the request, never forced, and the pull request is
- * opened with `gh`. Nothing merges.
+ * opened with `gh`. Nothing merges here: when the user approved that too,
+ * `agents-md-merge.ts` merges the commit this module can prove is the approved
+ * one ({@link findApprovedCommit}).
  *
  * Idempotent per request key: the branch name derives from it, so a retry
  * (or a backend restart mid-run) finds the pull request or the pushed branch
@@ -250,10 +252,18 @@ export interface AgentsMdPrResult {
   branch: string;
   baseBranch: string;
   baseCommit?: string;
+  /** The commit pushed for this request, when this run pushed or verified it. */
+  headSha?: string;
+  /** `existing`, and merged already. Only for a caller that asked to merge. */
+  merged?: boolean;
   outcomes: AgentsMdChangeOutcome[];
 }
 
-export function agentsMdPrBody(changes: readonly AgentsMdChange[], reason: string): string {
+export function agentsMdPrBody(
+  changes: readonly AgentsMdChange[],
+  reason: string,
+  merge = false,
+): string {
   return [
     "Updates the `## Orkestrator` section of the repository's root `AGENTS.md` with operating decisions the user approved in an Orkestrator coordinator conversation.",
     "",
@@ -263,11 +273,85 @@ export function agentsMdPrBody(changes: readonly AgentsMdChange[], reason: strin
     "",
     ...changes.map((change) => `- ${describeAgentsMdChange(change)}`),
     "",
-    "Only that section changed; everything else in `AGENTS.md` is byte-for-byte unchanged. The coordinator proposed it and the user approved it before this pull request was opened. Nothing is merged automatically.",
+    "Only that section changed; everything else in `AGENTS.md` is byte-for-byte unchanged. The coordinator proposed it and the user approved it before this pull request was opened. " +
+      (merge
+        ? "The user approved merging it too: Orkestrator merges exactly this commit once GitHub allows it."
+        : "Nothing is merged automatically."),
     "",
     AGENTS_MD_GENERATED_BY,
     "",
   ].join("\n");
+}
+
+/** The commit `origin` has for a branch, or null without that branch. */
+async function readRemoteBranch(
+  deps: AgentsMdPrDependencies,
+  root: string,
+  branch: string,
+): Promise<string | null> {
+  const out = await deps.remoteGit("ls-remote", ["--heads", "origin", `refs/heads/${branch}`], {
+    cwd: root,
+  });
+  return out.trim().split(/\s+/)[0] || null;
+}
+
+/**
+ * The commit on the request's branch, once it is proven to be exactly what the
+ * user approved: one commit on top of a commit of the base branch, changing
+ * only AGENTS.md, to what the approved entries make of that file. It is judged
+ * against the commit it was made from, so the base may have moved on since.
+ *
+ * Null without the branch. Throws `conflict` for any other content, and
+ * `fetch-failed` when `origin` did not answer.
+ */
+export async function findApprovedCommit(input: {
+  root: string;
+  baseBranch: string;
+  key: string;
+  changes: readonly AgentsMdChange[];
+  deps: AgentsMdPrDependencies;
+}): Promise<string | null> {
+  const { root, deps } = input;
+  const git = localGit(deps, root);
+  const baseBranch = validateGitRefName(input.baseBranch, "base branch");
+  const branch = agentsMdBranchName(input.key);
+  let commit: string | null;
+  try {
+    commit = await readRemoteBranch(deps, root, branch);
+    if (!commit) return null;
+    await deps.remoteGit("fetch", ["--no-tags", "origin", `refs/heads/${branch}`], { cwd: root });
+    await fetchBase(root, baseBranch, deps);
+  } catch (error) {
+    throw new AgentsMdPrError("fetch-failed", `Could not read origin: ${errorText(error)}`);
+  }
+  const refuse = (what: string): never => {
+    throw new AgentsMdPrError(
+      "conflict",
+      `Branch ${branch} no longer holds exactly the approved change: ${what}.`,
+    );
+  };
+  const [, parent, ...others] = (await git(["rev-list", "--parents", "-n", "1", commit]))
+    .toString("utf8")
+    .trim()
+    .split(/\s+/);
+  if (!parent || others.length > 0) return refuse("its last commit is not a single change");
+  await git(["merge-base", "--is-ancestor", parent, `refs/remotes/origin/${baseBranch}`]).catch(
+    () => refuse(`it has other commits that ${baseBranch} does not have`),
+  );
+  const files = (await git(["diff", "--name-only", parent, commit]))
+    .toString("utf8")
+    .split("\n")
+    .filter(Boolean);
+  if (files.length !== 1 || files[0] !== AGENTS_MD_FILE)
+    return refuse(`it changes other files than ${AGENTS_MD_FILE}`);
+  const before = await readBase(baseBranch, git, parent);
+  const after = await readBase(baseBranch, git, commit);
+  const approved = mergeOrkestratorSection(before.content, [...input.changes], {
+    requireBoundOccurrences: true,
+  });
+  if (approved.conflicts.length > 0 || approved.content !== after.content)
+    return refuse(`its ${AGENTS_MD_FILE} is different`);
+  return commit;
 }
 
 /** One run per request key in this backend; a concurrent call shares it. */
@@ -281,6 +365,8 @@ export function openAgentsMdPullRequest(
     changes: AgentsMdChange[];
     reason: string;
     nodeName?: string;
+    /** The user approved merging it too; `agents-md-merge.ts` does that. */
+    merge?: boolean;
     deps?: AgentsMdPrDependencies;
     /** The backend's storage, for `gh`'s selected credential when `deps` is left out. */
     gitHubConfig?: GitHubCliConfigSource;
@@ -311,6 +397,7 @@ async function openOnce(input: {
   changes: AgentsMdChange[];
   reason: string;
   nodeName?: string;
+  merge?: boolean;
   deps?: AgentsMdPrDependencies;
   /** The backend's storage, for `gh`'s selected credential when `deps` is left out. */
   gitHubConfig?: GitHubCliConfigSource;
@@ -357,7 +444,7 @@ async function openOnce(input: {
     );
   }
 
-  const findPr = async (): Promise<string | null> => {
+  const findPr = async (): Promise<{ url: string; merged?: true } | null> => {
     const listed = await deps.gh(
       [
         "pr",
@@ -378,23 +465,19 @@ async function openOnce(input: {
       const rows = JSON.parse(listed) as Array<{ url?: unknown; state?: unknown }>;
       const url = Array.isArray(rows) ? rows[0]?.url : undefined;
       if (typeof url !== "string" || !url) return null;
+      if (rows[0]?.state === "MERGED" && input.merge) return { url, merged: true };
       if (rows[0]?.state !== "OPEN")
         throw new AgentsMdPrError(
           "pr-failed",
           `The request's pull request is ${String(rows[0]?.state ?? "in an unknown state")}: ${url}. Propose a new request if another change is needed.`,
         );
-      return url;
+      return { url };
     } catch (error) {
       if (error instanceof AgentsMdPrError) throw error;
       return null;
     }
   };
-  const remoteBranch = async (): Promise<string | null> => {
-    const out = await deps.remoteGit("ls-remote", ["--heads", "origin", `refs/heads/${branch}`], {
-      cwd: root,
-    });
-    return out.trim().split(/\s+/)[0] || null;
-  };
+  const remoteBranch = () => readRemoteBranch(deps, root, branch);
 
   const earlier = await findPr().catch((error: unknown) => {
     throw new AgentsMdPrError(
@@ -402,7 +485,7 @@ async function openOnce(input: {
       `Could not check for an existing pull request: ${errorText(error)}`,
     );
   });
-  if (earlier) return { status: "existing", url: earlier, branch, baseBranch, outcomes: [] };
+  if (earlier) return { status: "existing", ...earlier, branch, baseBranch, outcomes: [] };
 
   try {
     await fetchBase(root, baseBranch, deps);
@@ -427,26 +510,24 @@ async function openOnce(input: {
       "conflict",
       `The ## Orkestrator section changed on ${baseBranch}: ${merged.conflicts.map((outcome) => outcome.detail).join(" ")} Nothing was changed; propose against the current section.`,
     );
-  const pushed = await remoteBranch();
-  if (pushed) {
-    await deps.remoteGit("fetch", ["--no-tags", "origin", `refs/heads/${branch}`], { cwd: root });
-    const recovered = await readBase(baseBranch, git, "FETCH_HEAD");
-    const changed = (await git(["diff", "--name-only", baseCommit, recovered.baseCommit]))
-      .toString("utf8")
-      .split("\n")
-      .filter(Boolean);
-    if (
-      changed.length !== 1 ||
-      changed[0] !== AGENTS_MD_FILE ||
-      recovered.content !== merged.content
-    )
-      throw new AgentsMdPrError(
-        "conflict",
-        `Branch ${branch} does not match the approved changes against current origin/${baseBranch}. Nothing was changed; propose again with a new request.`,
-      );
-  } else {
+  // Judged against the commit it was made from: a base that moved on since the
+  // push does not turn an interrupted request into a conflict.
+  let headSha = await findApprovedCommit({
+    root,
+    baseBranch,
+    key: input.key,
+    changes: input.changes,
+    deps,
+  }).catch((error: unknown) => {
+    if (!(error instanceof AgentsMdPrError) || error.code !== "conflict") throw error;
+    throw new AgentsMdPrError(
+      "conflict",
+      `${error.message} Nothing was changed; propose again with a new request.`,
+    );
+  });
+  if (!headSha) {
     if (!merged.changed) return { status: "unchanged", branch, baseBranch, baseCommit, outcomes };
-    await commitAndPush({
+    headSha = await commitAndPush({
       git,
       deps,
       key: input.key,
@@ -459,7 +540,7 @@ async function openOnce(input: {
   }
 
   const bodyFile = path.join(deps.worktreeRoot, `${input.key}.body.md`);
-  await fs.writeFile(bodyFile, agentsMdPrBody(input.changes, input.reason), "utf8");
+  await fs.writeFile(bodyFile, agentsMdPrBody(input.changes, input.reason, input.merge), "utf8");
   try {
     const created = await deps
       .gh(
@@ -481,7 +562,7 @@ async function openOnce(input: {
       .catch(async (error: unknown) => {
         // A pull request an earlier attempt opened just before it was lost.
         const found = await findPr().catch(() => null);
-        if (found) return found;
+        if (found) return found.url;
         throw new AgentsMdPrError(
           "pr-failed",
           `gh pr create failed on ${where}: ${errorText(error)}`,
@@ -496,10 +577,11 @@ async function openOnce(input: {
       if (!found) throw new AgentsMdPrError("pr-failed", "gh did not report the pull request URL.");
       return {
         status: "opened",
-        url: found,
+        url: found.url,
         branch,
         baseBranch,
         ...(baseCommit ? { baseCommit } : {}),
+        headSha,
         outcomes,
       };
     }
@@ -509,6 +591,7 @@ async function openOnce(input: {
       branch,
       baseBranch,
       ...(baseCommit ? { baseCommit } : {}),
+      headSha,
       outcomes,
     };
   } finally {
@@ -537,7 +620,7 @@ async function commitAndPush(input: {
   content: string;
   message: string;
   isPushed: () => Promise<string | null>;
-}): Promise<void> {
+}): Promise<string> {
   const { git, deps } = input;
   const worktree = path.join(input.deps.worktreeRoot, input.key);
   const removeWorktree = () => removeAgentsMdWorktree(git, deps.worktreeRoot, input.key);
@@ -583,19 +666,20 @@ async function commitAndPush(input: {
       .filter(Boolean);
     if (changed.length !== 1 || changed[0] !== AGENTS_MD_FILE)
       throw new AgentsMdPrError("git-failed", "The commit would change more than AGENTS.md.");
+    const commit = (await git(["rev-parse", "HEAD"], worktree)).toString("utf8").trim();
     try {
       await deps.remoteGit("push", ["--no-verify", "origin", `HEAD:refs/heads/${input.branch}`], {
         cwd: worktree,
       });
     } catch (error) {
       // A lost push reply is safe only when origin has this exact commit.
-      const expected = (await git(["rev-parse", "HEAD"], worktree)).toString("utf8").trim();
-      if ((await input.isPushed().catch(() => null)) === expected) return;
+      if ((await input.isPushed().catch(() => null)) === commit) return commit;
       throw new AgentsMdPrError(
         "push-failed",
         `Could not push ${input.branch}: ${errorText(error)}`,
       );
     }
+    return commit;
   } finally {
     await removeWorktree();
   }

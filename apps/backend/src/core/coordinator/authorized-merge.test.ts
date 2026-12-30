@@ -321,6 +321,41 @@ for (const source of ["create-pr", "multi-review"] as const)
     expect(f.writes).toHaveLength(0);
   });
 
+test("autonomous may finish an AGENTS.md PR the user approved merging, never one they only opened", async () => {
+  const f = fixture();
+  f.config.authorizedMerge = "autonomous";
+  f.conversation.lastTurnOrigin = "mail";
+  // Another account's token opened it on the machine with the project copy.
+  f.pull.user = { login: "someone-else" };
+  let approved: "merge" | "open-only" | null = null;
+  const asked: unknown[] = [];
+  Object.assign(f.context, {
+    nodeCoordination: {
+      actions: {
+        approvedAgentsMdPullRequest: async (...args: unknown[]) => {
+          asked.push(args);
+          return approved;
+        },
+      },
+    },
+  });
+  await expect(f.merge()).rejects.toThrow("raised");
+  approved = "open-only";
+  await expect(f.merge()).rejects.toThrow("not merging it");
+  expect(f.writes).toHaveLength(0);
+  approved = "merge";
+  expect((await f.merge()).url).toBe(url);
+  expect(asked[0]).toEqual(["project", url]);
+});
+
+test("on request still merges an AGENTS.md PR the user only opened, when they ask", async () => {
+  const f = fixture();
+  Object.assign(f.context, {
+    nodeCoordination: { actions: { approvedAgentsMdPullRequest: async () => "open-only" } },
+  });
+  expect((await f.merge()).url).toBe(url);
+});
+
 test("a build pipeline's shipped PR needs no publication evidence", async () => {
   const f = fixture();
   f.config.authorizedMerge = "autonomous";

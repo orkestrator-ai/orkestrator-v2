@@ -100,6 +100,8 @@ export const SLOW_TESTS: Readonly<Record<string, readonly string[]>> = {
     "src/core/agent-accounts/containers.test.ts",
     "src/core/agent-accounts/accounts.test.ts",
     "src/core/agent-mail-service.test.ts",
+    // Real Git against a local origin, like its sibling below.
+    "src/core/agents-md-merge.test.ts",
     "src/core/agents-md-pr.test.ts",
     "src/core/change-tracking/acceptance-sharing.test.ts",
     "src/core/change-tracking/review-regressions.test.ts",

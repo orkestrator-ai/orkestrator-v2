@@ -508,6 +508,7 @@
       "apps/backend/src/core/agent-accounts/accounts.test.ts",
       "apps/backend/src/core/agent-accounts/containers.test.ts",
       "apps/backend/src/core/agent-mail-service.test.ts",
+      "apps/backend/src/core/agents-md-merge.test.ts",
       "apps/backend/src/core/agents-md-pr.test.ts",
       "apps/backend/src/core/change-tracking/acceptance-sharing.test.ts",
       "apps/backend/src/core/change-tracking/review-regressions.test.ts",

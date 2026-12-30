@@ -559,6 +559,49 @@ describe("PR recovery integrity", () => {
     );
   }
   test(
+    "a caller that asked to merge learns that the pull request is merged already",
+    async () => {
+      const input = {
+        root: checkout,
+        baseBranch: "main",
+        key: KEY,
+        changes: [{ action: "add" as const, text: "Use bun." }],
+        reason: "approved",
+        merge: true,
+        deps: deps(),
+      };
+      const opened = await openAgentsMdPullRequest(runs, input);
+      expect(opened.headSha).toBe(
+        (await git(checkout, "ls-remote", "origin", `refs/heads/${opened.branch}`)).split("\t")[0]!,
+      );
+      expect(prs[0]!.body).toContain("The user approved merging it too");
+      expect(prs[0]!.body).not.toContain("Nothing is merged automatically");
+      prs[0]!.state = "MERGED";
+      expect(await openAgentsMdPullRequest(runs, input)).toMatchObject({
+        status: "existing",
+        merged: true,
+        url: prs[0]!.url,
+      });
+      expect(prs).toHaveLength(1);
+    },
+    TIMEOUT,
+  );
+  test(
+    "a push whose pull request was lost is finished although the base moved on",
+    async () => {
+      failCreateOnce = true;
+      const changes = [{ action: "add" as const, text: "Use bun." }];
+      await expect(open(changes)).rejects.toMatchObject({ code: "pr-failed" });
+      await pushSeed({ "README.md": "news\n" }, "base moves on");
+      const result = await open(changes);
+      expect(result.status).toBe("opened");
+      expect(result.headSha).toMatch(/^[0-9a-f]{40}$/);
+      expect(prs).toHaveLength(1);
+      expect(prs[0]!.body).toContain("Nothing is merged automatically");
+    },
+    TIMEOUT,
+  );
+  test(
     "private temp files ignore predictable hooks and body symlinks",
     async () => {
       const parent = path.join(root, "worktrees");

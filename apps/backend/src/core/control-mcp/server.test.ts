@@ -59,7 +59,7 @@ describe("Orkestrator control MCP server", () => {
   });
 
   for (const mode of ["off", "settled"] as const) {
-    test("coordinator invoker directly refuses the PR-opening command", async () => {
+    test("coordinator invoker directly refuses opening and merging an AGENTS.md pull request", async () => {
       overrides.set("get_project_coordinator", () => ({
         workspace: {
           id: "coordinator-1",
@@ -80,10 +80,12 @@ describe("Orkestrator control MCP server", () => {
         mailboxIncarnationId: "incarnation-1",
       });
       expect(checked.ok).toBe(true);
-      await expect(
-        checked.invoke("open_project_agents_md_pr", { projectId: "project-1" }),
-      ).rejects.toThrow("Coordinator capability denied");
-      expect(invocations.some((item) => item.command === "open_project_agents_md_pr")).toBe(false);
+      for (const command of ["open_project_agents_md_pr", "merge_project_agents_md_pr"]) {
+        await expect(checked.invoke(command, { projectId: "project-1" })).rejects.toThrow(
+          "Coordinator capability denied",
+        );
+        expect(invocations.some((item) => item.command === command)).toBe(false);
+      }
     });
 
     test("coordinator invoker directly refuses the environment merge command", async () => {

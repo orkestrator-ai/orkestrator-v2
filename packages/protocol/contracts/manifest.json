@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "generatedBy": "scripts/generate-contract-manifest.ts (mise run contract:manifest)",
   "counts": {
-    "commands": 1240,
-    "defined": 1240,
+    "commands": 1241,
+    "defined": 1241,
     "untyped": 0,
     "events": 51
   },
@@ -6918,6 +6918,15 @@
       "argsDigest": "sha256:d1c8462ea7f141d3c336820024377ac7170d2b0d3ddc91296454c9d93c052b78",
       "resultDigest": "sha256:f83f03c2072cf3964fe6889c7bd48e9e98cb060b446ff252a89679445d000719"
     },
+    "merge_project_agents_md_pr": {
+      "domain": "projects",
+      "since": 2,
+      "access": "admin",
+      "read": false,
+      "critical": ["changes", "headSha", "requestKey"],
+      "argsDigest": "sha256:161c4077c048dd3bbe4afb15ed00718e226ffbef1398590d7f38034822d499eb",
+      "resultDigest": "sha256:f5d4874de4150859ef708603ddb1c3cd3a147cbe664086c0ed364ada98c661f4"
+    },
     "move_container_file": {
       "domain": "files",
       "since": 1,
@@ -7131,8 +7140,8 @@
       "access": "workspace",
       "read": false,
       "critical": ["requestKey"],
-      "argsDigest": "sha256:89bb7afa251f58a03ac8428e2d400f4509557c3591227d8dfc17c5e73ca2b1f3",
-      "resultDigest": "sha256:28c27bc8d2925372acbc543ef258826468b0a4021d5196fccf9cd5b7cae2d581"
+      "argsDigest": "sha256:67f4d19f1f0d75b594ea7e21ec9be46c6630a1800dbee6efa2fb48f2ba944b46",
+      "resultDigest": "sha256:f7eb3953354868d290200ee46ab62d8930a671c7fc4d1282200b453a6f04f784"
     },
     "open_transfer_end": {
       "domain": "node-files",

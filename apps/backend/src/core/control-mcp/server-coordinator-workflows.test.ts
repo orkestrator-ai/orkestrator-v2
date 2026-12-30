@@ -41,6 +41,7 @@ describe("Orkestrator control MCP server", () => {
       "Call only after the user agrees, using any wording they changed",
       "batch every decision into one call",
       "You write nothing",
+      "Orkestrator then merges unless the user opts out",
     ]) {
       expect(proposalDescription).toContain(phrase);
     }

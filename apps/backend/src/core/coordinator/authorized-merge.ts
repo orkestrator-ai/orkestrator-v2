@@ -30,12 +30,15 @@ const GITHUB_CLOCK_SKEW_MS = 60_000;
 /**
  * How an Autonomous merge proves the coordinator raised the PR:
  * - `pipeline`: a build pipeline recorded this exact URL as the PR it shipped;
+ * - `proposal`: Orkestrator recorded this exact URL when it opened the PR of an
+ *   AGENTS.md proposal of this project, and the user approved merging it;
  * - `since`: a publication this coordinator launched (`create_pr`, or a
  *   review's automatic PR) was requested then. Those follows learn the URL from
  *   the PR monitor, which cannot tell who opened it, so the merge also checks
  *   GitHub: the PR must have been opened by the merging account after then.
  */
-type Ownership = { kind: "pipeline" } | { kind: "publication"; since: string };
+type Ownership =
+  { kind: "pipeline" } | { kind: "proposal" } | { kind: "publication"; since: string };
 
 function sameLogin(a: string | null | undefined, b: string | null | undefined): boolean {
   return !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -85,7 +88,7 @@ function autonomousOwnership(
 }
 
 async function authorizeMerge(
-  { storage }: CommandContext,
+  { storage, nodeCoordination }: CommandContext,
   caller: CoordinatorCaller,
   number: number,
 ) {
@@ -111,6 +114,12 @@ async function authorizeMerge(
       throw new Error(`On request requires a direct user message such as “Merge PR #${number}”.`);
     return { url, mode, ownership: null };
   }
+  const approved = await nodeCoordination?.actions.approvedAgentsMdPullRequest(projectId, url);
+  if (approved === "merge") return { url, mode, ownership: { kind: "proposal" } as const };
+  if (approved === "open-only")
+    throw new Error(
+      "The user approved opening this AGENTS.md pull request, not merging it. They merge it, or ask you to directly under On request.",
+    );
   const follows = await storage.coordinators.listCoordinatorWorkflowAssociations(projectId);
   const shipped = (await storage.listBuildPipelines(projectId)).some((pipeline) => {
     const snapshot = pipeline.snapshot as

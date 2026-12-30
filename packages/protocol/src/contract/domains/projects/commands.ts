@@ -16,8 +16,9 @@
  * they allowed and now drop unknown ones (§11.4).
  *
  * `access`: `internal` for `request_coordinator_agents_md_update` (the
- * coordinator's Control MCP tool; workspace-excluded), `workspace` for the
- * rest (none was on the old grant deny-lists). `read` equals
+ * coordinator's Control MCP tool; workspace-excluded), `admin` for
+ * `merge_project_agents_md_pr` (only the user's approval merges), `workspace`
+ * for the rest (none was on the old grant deny-lists). `read` equals
  * `isNodeReadCommand` (pinned by `projects-config.test.ts`).
  *
  * Browser-safe.
@@ -28,6 +29,7 @@ import { defineCommand } from "../../command.js";
 import { OperationStatusSchema } from "../../operation-status.js";
 import { projectsDomain } from "./domain.js";
 import {
+  AgentsMdMergeSchema,
   AgentsMdProposalSchema,
   AgentsMdPullRequestSchema,
   AgentsMdSectionReadSchema,
@@ -578,9 +580,37 @@ export const openProjectAgentsMdPrCommand = defineCommand({
     changes: optionalUnknown,
     reason: optionalUnknown,
     nodeName: optionalUnknown,
+    /**
+     * The user also approved the merge, which `merge_project_agents_md_pr`
+     * does. Only the pull request's text and a pull request merged already
+     * depend on it, so a node that ignores it is safe.
+     */
+    merge: optionalBoolean,
   }),
   result: AgentsMdPullRequestSchema,
   critical: ["requestKey"],
+});
+
+/**
+ * Merges the pull request `open_project_agents_md_pr` opened, once, when the
+ * user approved that too. `headSha` is critical: ignored, another commit than
+ * the approved one could merge. A node without this command opens only.
+ */
+export const mergeProjectAgentsMdPrCommand = defineCommand({
+  domain: projectsDomain,
+  name: "merge_project_agents_md_pr",
+  since: 2,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    requestKey: Schema.String,
+    url: Schema.String,
+    changes: optionalUnknown,
+    headSha: Schema.optionalKey(Schema.String),
+  }),
+  result: AgentsMdMergeSchema,
+  critical: ["requestKey", "changes", "headSha"],
 });
 
 /**
@@ -730,6 +760,7 @@ export const PROJECTS_COMMANDS = [
   requestCoordinatorAgentsMdUpdateCommand,
   readProjectAgentsMdSectionCommand,
   openProjectAgentsMdPrCommand,
+  mergeProjectAgentsMdPrCommand,
   useHttpsGitRemoteCommand,
   getProjectSetupRequirementsCommand,
   getListCacheKeyCommand,

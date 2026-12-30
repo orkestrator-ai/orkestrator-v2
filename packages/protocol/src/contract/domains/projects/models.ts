@@ -233,6 +233,10 @@ export const AgentsMdPullRequestSchema = Schema.Struct({
   branch: Schema.String,
   baseBranch: Schema.String,
   baseCommit: optionalString,
+  /** The commit Orkestrator pushed for this request, when this run knows it. */
+  headSha: optionalString,
+  /** `existing` only: that pull request is merged already. Sent only when asked to merge. */
+  merged: Schema.optionalKey(Schema.Boolean),
   outcomes: mutableArray(
     Schema.Struct({
       change: AgentsMdChangeSchema,
@@ -240,6 +244,22 @@ export const AgentsMdPullRequestSchema = Schema.Struct({
       detail: optionalString,
     }),
   ),
+});
+
+/**
+ * One attempt to merge an approved AGENTS.md pull request (`agents-md-merge.ts`).
+ * `waiting`: nothing refused it, so ask again later. `refused`: it stays open
+ * and `reason` says why.
+ */
+export const AgentsMdMergeSchema = Schema.Struct({
+  status: Schema.Literals(["merged", "waiting", "refused"]),
+  /** `waiting`: for GitHub's checks, or for GitHub or `origin` to answer. */
+  waitingFor: Schema.optionalKey(Schema.Literals(["checks", "github"])),
+  reason: optionalString,
+  /** The approved commit, once it was found on the branch. */
+  headSha: optionalString,
+  /** The merge commit. */
+  mergeSha: optionalString,
 });
 
 /**

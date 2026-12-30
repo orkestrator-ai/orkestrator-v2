@@ -93,7 +93,8 @@ export async function readUnmetRequiredChecks(
   return unmet;
 }
 
-const quoted = (checks: readonly string[]): string => {
+/** Check names for a sentence, bounded. */
+export const quoteChecks = (checks: readonly string[]): string => {
   const shown = checks.slice(0, 8).map((name) => `“${name.replace(/\s+/g, " ").slice(0, 120)}”`);
   return `${shown.join(", ")}${checks.length > shown.length ? ` and ${checks.length - shown.length} more` : ""}`;
 };
@@ -103,9 +104,9 @@ export function requiredChecksMessage(
   unmet: Pick<UnmetRequiredChecks, "failed" | "missing" | "pending">,
 ): string | null {
   const parts = [
-    ...(unmet.failed.length > 0 ? [`${quoted(unmet.failed)} failed`] : []),
-    ...(unmet.missing.length > 0 ? [`${quoted(unmet.missing)} did not run`] : []),
-    ...(unmet.pending.length > 0 ? [`${quoted(unmet.pending)} did not finish yet`] : []),
+    ...(unmet.failed.length > 0 ? [`${quoteChecks(unmet.failed)} failed`] : []),
+    ...(unmet.missing.length > 0 ? [`${quoteChecks(unmet.missing)} did not run`] : []),
+    ...(unmet.pending.length > 0 ? [`${quoteChecks(unmet.pending)} did not finish yet`] : []),
   ];
   return parts.length > 0
     ? `The branch protection on GitHub requires checks this pull request does not pass: ${parts.join("; ")}.`

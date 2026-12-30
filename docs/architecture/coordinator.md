@@ -3056,7 +3056,11 @@ from the authenticated scope and checks the current setting again before the Git
   user turn, such as “Merge PR #42” or “Please merge https://github.com/acme/repo/pull/42”.
   An ambiguous message, a scheduled call or a readiness wake gives no permission.
 - **Autonomous** requires the exact URL recorded for a coordinator publication,
-  a review's auto-PR or a completed project pipeline. Watching or resolving
+  a review's auto-PR, a completed project pipeline or an
+  [AGENTS.md proposal](#saving-decisions-to-agentsmd) of this project that the user
+  approved with merging. One they chose to open without merging is refused
+  (`approvedAgentsMdPullRequest`): the user merges it, or asks for it under On
+  request. Watching or resolving
   someone else's PR gives no permission. A pipeline records the URL it
   shipped, so its PR qualifies as is. A `create_pr` or auto-PR follow learns
   its URL from the PR monitor, which cannot tell who opened the PR, so the
@@ -3067,6 +3071,11 @@ from the authenticated scope and checks the current setting again before the Git
 - Autonomous acts on readiness wakes, so an Autonomous project's PR and
   pipeline notices are delivered as Finished work even when Coordinator
   status wakes are Off.
+
+The setting is about the coordinator's own merges. A pull request that saves
+decisions to AGENTS.md is merged by Orkestrator itself when the user approved
+that in the review window, whatever the setting is, Off included
+([below](#saving-decisions-to-agentsmd)).
 
 **What makes the PR good to merge** is the Require checks to pass setting of the
 machine its environment is on ([merge decisions](merge-decisions.md)). On,
@@ -5498,7 +5507,9 @@ Users settle durable decisions in coordinator conversations: how workers
 behave, safety rules, conventions ("never touch ports 34121/34122", "commit
 flaky-test records in the same change"). The main coordinator can save them to
 a dedicated `## Orkestrator` section of the project's root `AGENTS.md`, which
-every agent reads, through a pull request, without a worker environment.
+every agent reads, through a pull request, without a worker environment. The
+user's approval in the review window opens that pull request and, unless they
+choose otherwise there, also merges it.
 
 **When it offers.** The main coordinator's per-turn context
 (`COORDINATOR_AGENTS_MD_RULE` in
@@ -5550,15 +5561,28 @@ the target project copy is elsewhere. It reads the section from the freshly fetc
 the node owning the project copy (`preview_agents_md_update` →
 `read_project_agents_md_section`) and shows the change as a line diff,
 computed by the same merge the backend runs. The user can edit each entry's
-text or drop it, and approves or declines. Approval stays disabled until the
+text or drop it, and answers with one of three buttons:
+
+| Button | Sends | What it covers |
+| --- | --- | --- |
+| **Approve and merge** (the main one) | `approval.merge: true` | Opening the pull request and merging it |
+| **Open PR without merging** | `approval.merge: false` | Opening it. Nothing merges it by itself, an Autonomous coordinator included |
+| **Decline** | `reject` | Nothing |
+
+An approval without `merge`, from an older client or from before December 2026,
+means opening only. Approval stays disabled until the
 preview has loaded and the merge succeeded; a failed read offers a retry and
 still permits declining. A remove or replace with an occurrence is labelled
 with it (`Remove occurrence 2`). Approval binds each numbered change to the
 copies the user reviewed: `bindAgentsMdOccurrences` adds a `matchDigest`, a
 fingerprint of the matching bullets as written in the previewed section. A replacement whose original is no longer in the section shows as a conflict and blocks approval until it is
-dropped; a proposal the section already satisfies says no pull request is
-needed. Nothing happens without approval; the outcome is mailed to the
-coordinator, which wakes it.
+dropped; a proposal the section already satisfies says approving changes
+nothing. Nothing happens without approval; the outcome is mailed to the
+coordinator once, which wakes it, and says whether the pull request merged or
+why it is still open (`agentsMdFollowUp`). A toast tells the user the same when the
+answer is there while they wait; a merge that waits for checks is reported by
+the coordinator. When the window loses the answer it reads the request again and
+reports a failure only if the approval never arrived.
 
 **The pull request** (`apps/backend/src/core/agents-md-pr.ts`, run by
 `open_project_agents_md_pr` on the owning node, which coordinator credentials
@@ -5569,6 +5593,8 @@ are refused by name):
 2. A pull request for the request's branch (`orkestrator/agents-md-<key>`, the
    key derived from the request) is returned if it is open. A closed or merged
    pull request produces a clear status and URL instead of an open-PR success.
+   When the approval covers merging, a merged one is the wanted result
+   (`merged: true`).
 3. `git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>`, the
    base being the repository's PR base branch, else its default branch.
 4. The entries are re-applied to `AGENTS.md` at the fetched `origin/<base>`.
@@ -5582,8 +5608,10 @@ are refused by name):
    occurrence could name a different copy, so the proposal is a conflict and
    nothing is pushed. Edits to other entries do not affect it. A missing replacement source also blocks the proposal unless
    the new text is already present.
-5. If an earlier attempt already pushed the branch, it must change only
-   `AGENTS.md` and its file must match that fresh merge byte for byte. A
+5. If an earlier attempt already pushed the branch, it must hold exactly the
+   approved change (`findApprovedCommit`): one commit on top of a commit of the
+   base branch, changing only `AGENTS.md`, whose file is the approved entries
+   applied to its parent's, byte for byte. The base may have moved on since. A
    mismatch is a conflict; recovery never force-pushes. Otherwise, with
    nothing left to change, there is no pull request.
 6. A temporary worktree inside a fresh private mode-0700 system temp directory,
@@ -5597,8 +5625,34 @@ are refused by name):
    the generated-by line. The worktree is removed in every case.
 
 The user's checkout (its branch, index, working tree and stash) is never
-touched; only `origin/<base>` is fetched and the shared object store gains
-the new objects. Nothing merges.
+touched; only `origin/<base>` and the request's branch are fetched and the
+shared object store gains the new objects.
+
+**The merge** (`apps/backend/src/core/agents-md-merge.ts`, run by
+`merge_project_agents_md_pr` on the same node, only for an approval with
+`merge: true`; coordinator credentials are refused it by name too). The approval
+covers the change the user read and nothing else:
+
+- The branch has to pass `findApprovedCommit` again, that commit has to be the
+  one step 6 pushed, and GitHub has to show it as the head of the pull request, from
+  that branch, against the same base branch and with one changed file. The merge request
+  pins it. Anything else is not merged.
+- **Require checks to pass** of the machine with the project copy decides about
+  GitHub's checks. Off, they are not waited for. On, the merge waits until they
+  pass and a failed one ends it. A new commit shows no checks for a moment, so
+  for two minutes after the commit "no checks" does not count as passed
+  (`CHECKS_APPEAR_MS`).
+- GitHub's own rules always hold: a conflict, a requested change, a missing
+  review, branch protection or a missing permission leaves the pull request
+  open. A check that branch protection requires is waited for while it runs,
+  also when the setting is off.
+- It uses the viewer's default allowed method, takes its turn in the
+  repository's [merge lane](merge-decisions.md#one-after-another) and leaves the
+  branch.
+
+One call is one attempt and answers `merged`, `waiting` or `refused` with the
+reason. An already merged pull request answers `merged`, so a call may be
+repeated.
 
 **The section.** `mergeOrkestratorSection` copies everything outside the
 section byte for byte (CRLF kept, a byte-order mark kept, invalid UTF-8
@@ -5630,8 +5684,24 @@ with the user's edits intact; reconnects and a 30-second reconciliation sweep
 retry it. On another node the routed call is retried if its answer is lost (the node link times out after 60 seconds); each retry
 joins the run still going there using the same routed request key. A successful
 answer clears earlier unknown-outcome notices for that run. After five lost
-answers the request ends `outcome-unknown`, naming the branch to check, with one
+answers a request that only opens ends `outcome-unknown`, naming the branch to check, with one
 routed outcome record. Remote failures retain their error code and message.
+
+An approval that covers the merge (`apps/backend/src/core/nodes/agents-md-update.ts`)
+stores the pull request on the request (`pullRequest`) before the first merge
+attempt. While the answer is `waiting`, a machine is offline or an answer was lost, the
+request stays `approved` and the same 30-second sweep asks again, every two
+minutes once the pull request is ten minutes old. A restart goes on with the stored
+pull request, so none is opened twice and none is merged twice. It stops after 24
+hours of waiting for checks, or one hour without any answer from GitHub or
+`origin`, and reports the pull request as open with the reason. The result's `code` says
+what happened: `pr-merged`, `pr-not-merged`, `pr-waiting` (still approved),
+`pr-opened` or `pr-existing` (opening only) and `unchanged`.
+
+**Older machines.** One that holds the project copy but does not know
+`merge_project_agents_md_pr` opens the pull request as before; the result is
+`pr-not-merged` and names the older version. One that holds the request drops `merge`
+and answers `pr-opened`, which the window shows as opened, not merged.
 
 ## Tests that exist today
 
@@ -5768,9 +5838,13 @@ guarantee, not by one end-to-end scenario replayed per platform:
   (`agents-md-orkestrator.test.ts`, protocol); the pull request against a real
   local `origin` with a fake `gh`, including a fresh base, a missing section
   or file, retries, a restart after the push, upstream conflicts, missing
-  `gh` sign-in, hooks and line-ending filters (`agents-md-pr.test.ts`); main
-  versus side, validation and replay (`agents-md-commands.test.ts`); approval,
-  decline, remote routing and restart (`node-coordination-agents-md.test.ts`);
+  `gh` sign-in, hooks and line-ending filters (`agents-md-pr.test.ts`); its merge
+  against the same kind of `origin` with fake GitHub answers: only the approved commit, both
+  check settings, GitHub's refusals, lost answers (`agents-md-merge.test.ts`); main
+  versus side, validation and replay (`agents-md-commands.test.ts`); approval with
+  and without merging, decline, remote routing, older machines, waiting and restart
+  (`node-coordination-agents-md.test.ts`, `index-agents-md-recovery.test.ts`);
+  who may merge it under Autonomous (`authorized-merge.test.ts`);
   the dialog (`AgentsMdApprovalDialog.test.tsx`, web, and
   `e2e/AgentsMdApproval.spec.ts` in a real browser)
 - worker surfaces (terminal, browser, tab edits, feature plans, custom fix, reviewer tabs, the root-changes request and receipts):

@@ -2,6 +2,7 @@ import type { EnvironmentDeletionPreview } from "@orkestrator/protocol/coordinat
 import { nodeActionRequestsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { BackendEmit } from "../backend-emit.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   parseAgentsMdChanges,
   type AgentsMdChange,
@@ -32,8 +33,8 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  *   files; the user picks the files.
  * - `update-agents-md`: open a pull request changing only the
  *   `## Orkestrator` section of the project's root AGENTS.md, on the node
- *   that owns the project copy. The user may edit the entries while
- *   approving.
+ *   that owns the project copy, and merge it when the approval covers that.
+ *   The user may edit the entries while approving.
  * - `switch-agent-account`: make another Claude or Codex login the active
  *   account on one machine, through the same `set_active_agent_account` the
  *   Settings switch uses. It changes which subscription pays for every new
@@ -60,9 +61,10 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  * project-home message, which is the coordinator's own bounded text.
  * The outcome is mailed back to the requesting coordinator conversation.
  *
- * An approved `update-agents-md` request keeps the user's final entries, and
- * one a backend restart interrupted is run again on start
- * (`resumeInterrupted`); its executor is idempotent per request. An
+ * An approved `update-agents-md` request keeps the user's final entries and
+ * the pull request it opened, and one a backend restart interrupted, or whose
+ * merge still waits, is run again (`resumeInterrupted`); its executor is
+ * idempotent per request. An
  * approved deletion a restart interrupted is never run again: `load` settles
  * it from the progress its executor saved and mails the outcome once.
  */
@@ -161,6 +163,8 @@ export interface NodeActionRequest {
   resolvedAt?: string;
   /** The user's choices, kept for kinds that resume after a restart. */
   approval?: NodeActionApproval;
+  /** `update-agents-md`: the pull request whose merge the user approved. */
+  pullRequest?: ApprovedPullRequest;
   result?: { code: string; message: string; url?: string; deletions?: DeletionResult[] };
   /**
    * Listed pending requests only, never stored: why this node cannot carry
@@ -180,8 +184,23 @@ export interface NodeActionApproval {
   rememberFiles?: boolean;
   /** `update-agents-md`: the entries as the user edited them. */
   changes?: AgentsMdChange[];
+  /**
+   * `update-agents-md`: the user also approved merging the pull request. Absent
+   * from an older client or an older approval, which opens it only.
+   */
+  merge?: boolean;
   /** `answer-worker-question`: the answer as the user settled it. */
   answers?: AgentInteractionQuestionAnswer[];
+}
+
+/** What the steps after the opening need, kept across a restart. */
+export interface ApprovedPullRequest {
+  url: string;
+  /** The approved commit; no other one merges. */
+  headSha?: string;
+  openedAt: string;
+  /** Since when GitHub or the project copy has not answered, without a break. */
+  unansweredSince?: string;
 }
 
 export interface DeletionResult {
@@ -219,6 +238,8 @@ function batchIdentity(input: {
 export interface NodeActionExecutorHooks {
   /** Persist a batch's per-target progress before and after each write. */
   progress(deletions: DeletionResult[]): Promise<void>;
+  /** Persist the pull request a later step or a restart continues from. */
+  pullRequest(pullRequest: ApprovedPullRequest): Promise<void>;
 }
 
 export type NodeActionExecutor = (
@@ -233,6 +254,8 @@ export type NodeActionExecutor = (
   deletions?: DeletionResult[];
   /** What the request acts on had already gone; nothing was done. */
   stale?: boolean;
+  /** Not finished: it stays approved and runs again after this long. */
+  retryAfterMs?: number;
 }>;
 
 /** Bounded, validated approval choices; unknown fields are dropped. */
@@ -259,6 +282,7 @@ export function parseNodeActionApproval(value: unknown): NodeActionApproval {
   }
   if (raw.rememberFiles !== undefined) approval.rememberFiles = raw.rememberFiles === true;
   if (raw.changes !== undefined) approval.changes = parseAgentsMdChanges(raw.changes);
+  if (raw.merge !== undefined) approval.merge = raw.merge === true;
   if (raw.answers !== undefined) approval.answers = parseWorkerQuestionAnswers(raw.answers);
   return approval;
 }
@@ -269,6 +293,8 @@ export class NodeActionRequests {
   private saveQueue: Promise<void> = Promise.resolve();
   /** Requests whose executor is running in this process. */
   private readonly running = new Set<string>();
+  /** When an approved request that waits runs again. A restart asks at once. */
+  private readonly retryAt = new Map<string, number>();
 
   constructor(
     private readonly options: {
@@ -595,6 +621,26 @@ export class NodeActionRequests {
   }
 
   /**
+   * What the user approved for the pull request at `url` that an AGENTS.md
+   * request of this project opened: merging it, or opening it only. Null for
+   * a pull request no such request opened.
+   */
+  async approvedAgentsMdPullRequest(
+    projectId: string,
+    url: string,
+  ): Promise<"merge" | "open-only" | null> {
+    await this.ensureLoaded();
+    const request = this.requests.find(
+      (entry) =>
+        entry.kind === "update-agents-md" &&
+        entry.requestedBy.projectId === projectId &&
+        (entry.pullRequest?.url ?? entry.result?.url)?.toLowerCase() === url.toLowerCase(),
+    );
+    if (!request) return null;
+    return request.approval?.merge ? "merge" : "open-only";
+  }
+
+  /**
    * The user's decision. Only a pending, unexpired request can be resolved,
    * and only once: an approval executes it, a rejection never does.
    */
@@ -637,7 +683,7 @@ export class NodeActionRequests {
 
   /**
    * Run again every approved request of a resumable kind that a backend
-   * restart interrupted. Its executor finds what the earlier run left.
+   * restart interrupted or that waits. Its executor finds what the earlier run left.
    */
   async resumeInterrupted(): Promise<void> {
     await this.ensureLoaded();
@@ -645,7 +691,8 @@ export class NodeActionRequests {
       if (
         request.state !== "approved" ||
         !RESUMABLE_KINDS.has(request.kind) ||
-        this.running.has(request.requestId)
+        this.running.has(request.requestId) ||
+        (this.retryAt.get(request.requestId) ?? 0) > this.now()
       )
         continue;
       await this.execute(request, request.approval ?? {});
@@ -673,7 +720,19 @@ export class NodeActionRequests {
               };
               await this.persist();
             },
+            pullRequest: async (pullRequest) => {
+              request.pullRequest = structuredClone(pullRequest);
+              await this.persist();
+            },
           });
+          if (outcome.retryAfterMs !== undefined) {
+            this.retryAt.set(request.requestId, this.now() + outcome.retryAfterMs);
+            return await this.stillApproved(request, {
+              code: outcome.code,
+              message: outcome.message,
+              ...(outcome.url ? { url: outcome.url } : {}),
+            });
+          }
           request.state = outcome.outcomeUnknown
             ? "outcome-unknown"
             : outcome.deletions?.some((entry) => entry.status === "failed")
@@ -694,12 +753,11 @@ export class NodeActionRequests {
             RESUMABLE_KINDS.has(request.kind) &&
             (error as { code?: unknown })?.code === "node-unavailable"
           ) {
-            request.result = {
+            return await this.stillApproved(request, {
               code: "node-unavailable",
               message: "Waiting for the target node to reconnect.",
-            };
-            await this.persist();
-            return structuredClone(request);
+              ...(request.pullRequest ? { url: request.pullRequest.url } : {}),
+            });
           }
           request.state = "failed";
           request.result = {
@@ -714,9 +772,22 @@ export class NodeActionRequests {
     } finally {
       this.running.delete(request.requestId);
     }
+    this.retryAt.delete(request.requestId);
     // An unattended run answers the call that started it; mail would repeat it.
     if (!request.authorizedBy)
       await this.options.notify?.(structuredClone(request)).catch(() => undefined);
+    return structuredClone(request);
+  }
+
+  /** Not finished: the request stays approved. A repeat of the same answer is not announced. */
+  private async stillApproved(
+    request: NodeActionRequest,
+    result: NonNullable<NodeActionRequest["result"]>,
+  ): Promise<NodeActionRequest> {
+    if (!isDeepStrictEqual(request.result, result)) {
+      request.result = result;
+      await this.persist();
+    }
     return structuredClone(request);
   }
 
@@ -832,7 +903,7 @@ export function describeNodeAction(
         .map((target) => `“${names(target)}” on ${target.nodeName}`)
         .join(", ")}`;
     case "update-agents-md":
-      return `Open a pull request updating the ## Orkestrator section of AGENTS.md in ${request.targets
+      return `Update the ## Orkestrator section of AGENTS.md in ${request.targets
         .map(
           (target) =>
             `${target.projectName ?? target.projectId ?? "the project"} on ${target.nodeName}`,

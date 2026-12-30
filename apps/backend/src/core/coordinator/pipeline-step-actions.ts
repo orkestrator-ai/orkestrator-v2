@@ -172,9 +172,13 @@ async function reopenPipelineFollows(
     );
   }
   if (follows.length > 0) {
-    await context.coordinators?.statusWakes
+    const observed = context.coordinators?.statusWakes
       .observeWorkflow("build-pipeline", pipelineId, nodeId)
       .catch(() => undefined);
+    // For another node this is one more read of it, queued behind other status
+    // reads. The restart is already confirmed, so its answer does not wait: the
+    // reopened follow is saved, and reconciliation repeats a missed observation.
+    if (!nodeId) await observed;
   }
   return follows.length > 0;
 }

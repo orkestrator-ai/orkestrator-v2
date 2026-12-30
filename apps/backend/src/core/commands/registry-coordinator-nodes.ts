@@ -1,5 +1,6 @@
 import { coordinateLaunch } from "../ticket-admission.js";
 import { isNotStarted, notStarted, unavailable } from "../ticket-admission-copies.js";
+import { assertCoordinatorLaunchBaseOnBranch } from "../coordinator-launch-base.js";
 import { CHECK_WITH_SAME_REQUEST, RemoteAnswer, startUnknown } from "../remote-answer.js";
 import {
   actionHash,
@@ -10,6 +11,7 @@ import {
   coordinatorLaunchIdentity,
   coordinatorMultiReviewLaunchHash,
   coordinatorRequestMatch,
+  isBoardTicket,
   launchDelegationRequest,
   multiReviewStatus,
   prepareRemoteBuildTicket,
@@ -1082,18 +1084,35 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
           `${target.nodeName} must be upgraded before it can start builds from stored ticket requirements. Upgrade Orkestrator on that node, then retry.`,
         );
       }
-      const launch = async () => {
+      const base = {
+        baseBranch: input.delegationBaseBranch,
+        baseCommit: input.delegationBaseCommit,
+      };
+      /** What a build needs before it is sent: its base, its environment and its ticket there. */
+      const checkLaunch = async () => {
+        await assertCoordinatorLaunchBaseOnBranch(
+          <T>(command: string, args?: JsonRecord) => target.call<T>(command, args),
+          target.projectId,
+          base,
+        );
         if (typeof input.existingEnvironmentId === "string") {
           await target.environment(input.existingEnvironmentId);
         }
         // A ticket of this board is handed to the node first, so the node builds
         // it under the same id (docs/architecture/tickets.md, "Sync across machines").
-        const boardTicket = await prepareRemoteBuildTicket(
-          context,
-          caller.projectId,
-          target,
-          input.taskId,
+        await prepareRemoteBuildTicket(context, caller.projectId, target, input.taskId);
+      };
+      const launch = async () => {
+        // A repeat of a recorded request asks what became of its build. A branch
+        // removed or a ticket sync behind since then must not answer that
+        // nothing started, so a repeat is checked only if it has to send again.
+        const repeated = (
+          await context.storage.coordinators.listCoordinatorWorkflowAssociations(caller.projectId)
+        ).some(
+          (item) =>
+            item.coordinatorId === caller.coordinatorId && item.requestId === stableRequestId,
         );
+        if (!repeated) await checkLaunch();
         const payloadHash = actionHash({ nodeId: target.nodeId, input });
         return once(`${caller.coordinatorId}\0${stableRequestId}`, async () => {
           const receipt = await context.storage.coordinators.reserveCoordinatorWorkflowAssociation({
@@ -1137,8 +1156,12 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
             input,
             receipt.association.id,
             input,
-            () =>
-              withRetryAdvice(CHECK_WITH_SAME_REQUEST, () => {
+            async () => {
+              if (repeated)
+                await checkLaunch().catch((error: unknown) => {
+                  throw notStarted(error);
+                });
+              return withRetryAdvice(CHECK_WITH_SAME_REQUEST, () => {
                 answer.send();
                 return target.call<JsonRecord>(
                   "start_controller_build_pipeline",
@@ -1167,7 +1190,8 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
                   );
                 }
                 throw error;
-              }),
+              });
+            },
           ).catch(async (error: unknown) => {
             // Refused before or by the node: nothing started under this association.
             if (isNotStarted(error)) {
@@ -1206,7 +1230,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
               ? undefined
               : workflow.environmentId,
           );
-          if (boardTicket) {
+          if (await isBoardTicket(context, caller.projectId, input.taskId)) {
             // Shown at once; the node then reports the build's own progress.
             await context.storage.ticketSync
               .recordTicketRemoteWork(String(input.taskId).trim(), {

@@ -67,6 +67,8 @@ export class RemoteAnswer {
   }
 
   private unsentMessage(): string {
-    return `${this.nodeName} did not answer in time and may be unreachable. This call sent it no request to start work, and none will be sent later. An earlier call with this requestId may have started the work, so repeat this exact call with the same requestId once the machine answers.`;
+    // The reads before a build include other machines' copies of its ticket, so
+    // the one that kept this call waiting need not be the one it names.
+    return `${this.nodeName} was sent no request to start work, and none will be sent later: the checks before it did not finish in time. That machine, or another connected one the checks read, may be slow or unreachable. An earlier call with this requestId may have started the work, so repeat this exact call with the same requestId once the machines answer.`;
   }
 }

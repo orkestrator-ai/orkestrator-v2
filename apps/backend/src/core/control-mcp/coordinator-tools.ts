@@ -27,7 +27,6 @@ import { registerNodeTools, type NodeTarget } from "./nodes.js";
 import {
   agentSelectionSchema,
   asArray,
-  assertCoordinatorLaunchBaseOnBranch,
   buildPipelineSelection,
   buildReviewerSchema,
   buildStepOverrideSchema,
@@ -39,7 +38,7 @@ import {
 } from "./tool-support.js";
 import type { CoordinatorControlScope } from "./tools.js";
 import { environmentSummary, type ControlMcpInvoker } from "../control-shared-actions.js";
-import { RemoteAnswer } from "../remote-answer.js";
+import { assertCoordinatorLaunchBaseOnBranch } from "../coordinator-launch-base.js";
 import { normalizedWorkflow, workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import {
   coordinatorPrFields,
@@ -70,6 +69,10 @@ import {
   coordinatorRuntimeId,
   type CoordinatorDelegation,
 } from "@orkestrator/protocol/coordinator";
+
+/** What a restart's answer from another node leaves open (`remote-answer.ts`). */
+const REMOTE_RESTART_SAVED =
+  "The restart is saved on that machine, which may have answered before the step started: a step that fails at once does not show in this result.";
 
 /** An association's delegation as the snapshot's JSON carries it, if it has one. */
 function recordedDelegation(association: JsonRecord): CoordinatorDelegation | null {
@@ -480,14 +483,15 @@ export function registerCoordinatorWorkflowTools(
     async ({ requestId, baseBranch, baseCommit, nodeId, ...input }) => {
       const signal = nodeId ? remoteAnswerSignal() : undefined;
       const target = await onNode(nodeId);
-      const baseCheck = assertCoordinatorLaunchBaseOnBranch(
-        target ? target.invoke : invoke,
-        target ? target.projectId : coordinatorScope.projectId,
-        { baseBranch, baseCommit },
-      );
-      await (target ? new RemoteAnswer(target.nodeName, signal).wait(baseCheck) : baseCheck);
-      if (input.existingEnvironmentId && !target) {
-        await invoke("get_environment", { environmentId: input.existingEnvironmentId });
+      // On another node the command checks these itself, and only for a launch
+      // it has not recorded yet: a repeat asks for a build that may already run.
+      if (!target) {
+        await assertCoordinatorLaunchBaseOnBranch(invoke, coordinatorScope.projectId, {
+          baseBranch,
+          baseCommit,
+        });
+        if (input.existingEnvironmentId)
+          await invoke("get_environment", { environmentId: input.existingEnvironmentId });
       }
       const scoped = {
         ...input,
@@ -644,6 +648,8 @@ export function registerCoordinatorWorkflowTools(
         input.nodeId ? { signal: remoteAnswerSignal() } : undefined,
       );
       const failedAgain = result.phase === "failed";
+      // Another node answers once the restart is saved, so its phase may predate the step.
+      const onOtherNode = typeof result.nodeId === "string";
       return toolResult({
         ...result,
         ...(failedAgain
@@ -655,11 +661,16 @@ export function registerCoordinatorWorkflowTools(
             ? {
                 delivery: "async",
                 wake: "This conversation follows the pipeline: it will be woken by the usual status wake when the pipeline completes, fails or pauses for a decision.",
-                nextStep: `The step restarted. ${COORDINATOR_ASYNC_NEXT_STEP}`,
+                nextStep: `${
+                  onOtherNode
+                    ? `${REMOTE_RESTART_SAVED} The status wake reports it.`
+                    : "The step restarted."
+                } ${COORDINATOR_ASYNC_NEXT_STEP}`,
               }
             : {
-                nextStep:
-                  "The step restarted. This conversation does not follow the pipeline, so nothing will wake you about it; adopt it with adopt_workflow to be told, or read it later with get_build_pipeline.",
+                nextStep: onOtherNode
+                  ? `${REMOTE_RESTART_SAVED} This conversation does not follow the pipeline, so nothing will wake you about it: read it with get_build_pipeline and the same nodeId before you report the step as running, and adopt it with adopt_workflow to be told what happens next.`
+                  : "The step restarted. This conversation does not follow the pipeline, so nothing will wake you about it; adopt it with adopt_workflow to be told, or read it later with get_build_pipeline.",
               }),
       });
     },

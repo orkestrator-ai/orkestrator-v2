@@ -4390,10 +4390,22 @@ could never answer first.
   Once the request was sent, the error is `outcome-unknown` and says that the
   work may have started and to repeat the call with the same `requestId`. The
   request itself runs on, so its receipt and associations still complete.
-- **Before the request is sent, giving up cancels it.** A machine that does not
-  answer the reads (project, launch base, other copies of the ticket) is
-  reported as possibly unreachable, and `RemoteAnswer.send()` refuses to send the
-  request afterwards, so no build starts there later.
+- **Before the request is sent, giving up cancels it.** When the reads before it
+  (project, launch base, other copies of the ticket) do not finish in time, the
+  message says that nothing was sent and that this machine, or another connected
+  one the reads ask, may be slow or unreachable. `RemoteAnswer.send()` refuses to
+  send the request afterwards, so no build starts there later. A machine that is
+  not the destination has 10 s to list its copies, then counts as offline
+  ([backend-operations.md](backend-operations.md)).
+- **A repeat finds the build before it checks anything.** The launch base, the
+  existing environment and the ticket sync are checked by
+  `start_coordinator_node_build_pipeline`, and only for a request it has not
+  recorded, or one it has to send again. A branch removed or a sync fallen behind
+  since the first call therefore cannot answer that nothing started.
+- **A restart's answer waits for nothing after the leaf confirms it.** The
+  coordinator's follow is reopened first; the status read of the leaf runs in the
+  background. The result says that a step which fails at once does not show in
+  it, and that an unfollowed pipeline has to be read again to see that.
 - **An older leaf** still answers after its pass. The 45 s answer and the same
   `requestId` cover it: the repeat finds the first build or restart.
 

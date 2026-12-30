@@ -1212,7 +1212,8 @@ them as a link to a host path, and Docker resolves a bind source on the host
   a real directory and the file absent or a regular file; anything else is
   skipped with a `Skipped <path>` line, never written through. Staged paths
   are read NUL-delimited, so a name with leading or trailing spaces is copied
-  exactly.
+  exactly. A file the branch tracks and the user has not changed is
+  [left to Git](#files-to-copy-that-git-tracks) before this step.
 - A refused file is skipped, never a failed environment. The refusal
   (`symlink`, `not-a-file`, `outside-project`, `too-large`,
   `changed-while-reading`, `unreadable`, `unsafe-name`, `invalid-pattern`,
@@ -1259,16 +1260,18 @@ A project's files-to-copy list (`filesToCopy`) is meant for files Git does not
 have, such as local configuration and secrets. A listed file can still be
 tracked, and the project folder can be behind the environment's commit. The
 same rule holds for local and container environments
-(`apps/backend/src/core/listed-project-files.ts`):
+(`apps/backend/src/core/listed-project-files.ts`), and in a container also for
+the other [project seed files](#project-seed-files): the Environment Files
+matches and `opencode.json`, listed or not.
 
-| The listed file | The environment gets |
+| The file | The environment gets |
 | --- | --- |
 | Not tracked by the environment's commit | The project folder's copy |
 | Tracked, no uncommitted change in the project folder | Git's version; nothing is copied |
 | Tracked, changed in the project folder and not committed | The project folder's copy |
 | Tracked, but Git cannot answer | The project folder's copy, and the setup log says so |
 | Tracked, but the project folder does not have it | Git's version |
-| Neither tracked nor in the project folder | None: a local creation, or a container's setup, fails and names the file |
+| Listed, but neither tracked nor in the project folder | None: a local creation, or a container's setup, fails and names the file |
 
 - **Changed** means different from the project folder's own `HEAD`, staged or
   not. A file that `HEAD` does not track is the user's own, so it counts as
@@ -1277,14 +1280,16 @@ same rule holds for local and container environments
 - A file the project folder lacks and a command node staged is left to Git
   when the commit tracks it, and is otherwise the staged copy. A file the user
   deleted without committing is one the project folder does not have.
-- The rule covers `.env`, `.env.local` and `opencode.json` only when the list
-  (or a command node's manifest) names them. Environment Files matches and a
-  container's unlisted `opencode.json` are copied as described above.
+- A local worktree asks only about files the list (or a command node's
+  manifest) names. An unlisted Environment Files match never replaces a file
+  the branch has there, and an unlisted `opencode.json` is not copied at all.
+- An `opencode.json` left to Git is used as committed: setup adds its default
+  `model` only to a copy from the project folder.
 - A local worktree is asked at creation. A container's commit is known only
-  after its clone, so every listed file the folder has is staged, and creation
-  records what the project folder said about each one (`unchanged`, `changed`,
-  `unknown` or `missing`) as URI-encoded `name=state` pairs in the
-  `orkestrator-project-files-state.0` label. A long list continues in `.1` and
+  after its clone, so every one of these files the folder has is staged, and
+  creation records what the project folder said about each one (`unchanged`,
+  `changed`, `unknown` or, for a listed file, `missing`) as URI-encoded
+  `name=state` pairs in the `orkestrator-project-files-state.0` label. A long list continues in `.1` and
   so on, because Linux bounds one argument. After the clone and before
   `workspace-setup.sh` copies anything, the backend asks the workspace's `HEAD`
   and deletes the staged copies of the files left to Git. This needs nothing
@@ -1318,7 +1323,7 @@ file outside the project, follow a link, or fill a container.
 | Where matches come from | The project checkout only (`project.localPath`, through its real path), never the worktree a branch produced. A command node's staged copy fills only an absent literal. |
 | Directories, links, devices, escapes | Matching never descends through a linked directory: the link is reported as `symlink` and its contents are not listed. Every matched path then passes the per-file reader above: a link, a directory, a FIFO or device, a real path outside the project, more than 1 MiB, or a file swapped while it was read is refused and reported. A matched name with a control character or backslash is refused as `unsafe-name` (it would be printed in the setup terminal and copied by a line-based loop). Names in the label are URI-encoded and parsed back only when printable. |
 | Bounds | A wildcard folder followed by a literal name (`apps/*/.env`) lists only the folders where that name exists, so folders without the file do not count. At most 32 matched files and 4 MiB in total (each file also at most 1 MiB), and at most 5,000 directory entries examined across wildcard listings. Over any bound, none of the matches is copied and one aggregate refusal says which bound (`opencode.json` is not a match and is unaffected). Copying up to the bound was rejected: which files arrive would depend on listing order, silently. |
-| Files staged by other paths | Matches land only below `/project-env/` (for `.env`, `.env.local`) and `/project-files/`, and from there only under `/workspace`, so a pattern cannot reach a staged credential (`/claude-config`, `/codex-home`, …) or `/opencode-project-json`. The setup's copy into `/workspace` refuses a committed link (or non-directory) on the destination path, so a branch cannot redirect a match to `/home/node/.codex` or any other path outside the workspace. A match that names a committed file overwrites the container's copy with the project folder's; in a local worktree the committed file is kept. A file that files-to-copy also names follows [its own rule](#files-to-copy-that-git-tracks) in both. |
+| Files staged by other paths | Matches land only below `/project-env/` (for `.env`, `.env.local`) and `/project-files/`, and from there only under `/workspace`, so a pattern cannot reach a staged credential (`/claude-config`, `/codex-home`, …) or `/opencode-project-json`. The setup's copy into `/workspace` refuses a committed link (or non-directory) on the destination path, so a branch cannot redirect a match to `/home/node/.codex` or any other path outside the workspace. A match that names a committed file replaces it in a container only when the user changed the file in the project folder without committing it, or Git cannot say ([the rule](#files-to-copy-that-git-tracks)); in a local worktree the committed file is kept, unless files-to-copy also names it: then the same rule decides. |
 | Restricted and full network modes | No difference: the copy happens before the container starts and does not use the network. A copied secret can leave through any allowed host in either mode, exactly as `.env` could. |
 | Stored settings that differ from the default | Honoured as written; refused matches show in the setup terminal. An empty setting copies no `.env` (unless files-to-copy names it). |
 | Rootless `docker cp` refusals | Every match travels in the one seed archive, so the refusals of [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) apply to it exactly as to `.env`: no extra copy call. |

@@ -244,7 +244,7 @@ esac
         expect(decision).toMatchObject({ leftToGit: [], undecided: true });
         expect(decision.error).toBeDefined();
         expect(formatListedFileDecision(decision)).toEqual([
-          expect.stringContaining("Could not read which files to copy should be left to Git"),
+          expect.stringContaining("Could not read which project files should be left to Git"),
         ]);
         expect(await log.read()).not.toContain("exec");
       });

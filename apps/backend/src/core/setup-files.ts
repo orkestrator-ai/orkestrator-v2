@@ -5,7 +5,8 @@
  * "Environment Files" setting, a container's `opencode.json`). One of them can
  * be a file the branch has committed with other contents, and then the
  * workspace starts with a change nobody made there. A `filesToCopy` file the
- * user has not changed is left to Git instead (`listed-project-files.ts`).
+ * user has not changed is left to Git instead, and so is any of them in a
+ * container (`listed-project-files.ts`).
  *
  * What setup wrote is told from its contents, never from the path alone:
  *

@@ -1,12 +1,17 @@
 /**
- * Which files of a project's files-to-copy list are left to Git.
+ * Which project files are left to Git instead of copied into an environment.
  *
- * The list is meant for files Git does not have, such as local configuration
- * and secrets. A listed file that Git tracks in the environment's commit is
- * already there, and the project folder can be behind: copying its version
- * would start the environment with an old file that looks like an agent's
- * change. So Git's version stays, unless the user changed the file in the
- * project folder without committing it: then they want that version.
+ * That is asked about the project's files-to-copy list and, in a container,
+ * also about the other files copied from the project folder: the matches of
+ * the "Environment Files" setting and `opencode.json`. A local worktree never
+ * replaces a committed file with one of those, so there only the list is asked.
+ *
+ * These copies are meant for files Git does not have, such as local
+ * configuration and secrets. A file that Git tracks in the environment's
+ * commit is already there, and the project folder can be behind: copying its
+ * version would start the environment with an old file that looks like an
+ * agent's change. So Git's version stays, unless the user changed the file in
+ * the project folder without committing it: then they want that version.
  *
  * Two questions decide it, and a container answers them at different times:
  *
@@ -41,7 +46,7 @@ const COPY_STATES = ["unchanged", "changed", "unknown", "missing"] as const;
 type CopyState = (typeof COPY_STATES)[number];
 
 /**
- * The listed files by what the project folder says about its copies:
+ * The files by what the project folder says about its copies:
  *
  * - `unchanged`: the user has no version of their own;
  * - `changed`: the user does;
@@ -89,7 +94,7 @@ async function hasCopy(root: string, file: string): Promise<boolean> {
 }
 
 /**
- * Sorts the listed files by whether the user changed them in the project
+ * Sorts the given files by whether the user changed them in the project
  * folder. Changed means different from the folder's own commit, staged or
  * not, and any file that commit does not track.
  *
@@ -351,7 +356,7 @@ async function dropStagedCopies(
  * The decision for a container whose repository is cloned and whose setup
  * script has not run: drops the staged copy of every file left to Git, so that
  * script does not copy it. Works on every image, because the image's own
- * script only finds fewer files. `stagedTarget` maps a listed file to its path
+ * script only finds fewer files. `stagedTarget` maps a file to its path
  * below the container root.
  *
  * A failed question or removal is part of the answer and never an error.
@@ -424,7 +429,7 @@ function missingFileError(file: string, commit: string): Error {
   );
 }
 
-/** One line per listed file whose copy did not simply go ahead, for the setup log. */
+/** One line per file whose copy did not simply go ahead, for the setup log. */
 export function formatListedFileDecision(
   decision: Pick<ListedFileDecision, "leftToGit" | "unknown"> &
     Partial<Pick<ContainerFileDecision, "notDropped" | "undecided">>,
@@ -432,7 +437,7 @@ export function formatListedFileDecision(
   return [
     ...(decision.undecided
       ? [
-          "[orkestrator] Could not read which files to copy should be left to Git, so every copy " +
+          "[orkestrator] Could not read which project files should be left to Git, so every copy " +
             "prepared from the project folder is used. It can replace a newer version from the " +
             "environment's commit.",
         ]

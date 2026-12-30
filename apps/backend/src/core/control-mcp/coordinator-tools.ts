@@ -39,6 +39,7 @@ import {
 } from "./tool-support.js";
 import type { CoordinatorControlScope } from "./tools.js";
 import { environmentSummary, type ControlMcpInvoker } from "../control-shared-actions.js";
+import { RemoteAnswer } from "../remote-answer.js";
 import { normalizedWorkflow, workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import {
   coordinatorPrFields,
@@ -110,6 +111,8 @@ export interface CoordinatorToolContext {
   onNodeResult(target: NodeTarget | null): JsonRecord;
   /** This conversation's poll guard; absent outside a coordinator request. */
   pollGuard?: CoordinatorPollGuard;
+  /** Aborts when a remote start in this request must be answered (`remote-answer.ts`). */
+  remoteAnswerSignal(): AbortSignal;
 }
 
 export function registerCoordinatorWorkflowTools(
@@ -121,6 +124,7 @@ export function registerCoordinatorWorkflowTools(
     environmentInvoker,
     onNodeResult,
     pollGuard,
+    remoteAnswerSignal,
   }: CoordinatorToolContext,
 ): void {
   registerCoordinatorMarkTools(server);
@@ -474,12 +478,14 @@ export function registerCoordinatorWorkflowTools(
       },
     },
     async ({ requestId, baseBranch, baseCommit, nodeId, ...input }) => {
+      const signal = nodeId ? remoteAnswerSignal() : undefined;
       const target = await onNode(nodeId);
-      await assertCoordinatorLaunchBaseOnBranch(
+      const baseCheck = assertCoordinatorLaunchBaseOnBranch(
         target ? target.invoke : invoke,
         target ? target.projectId : coordinatorScope.projectId,
         { baseBranch, baseCommit },
       );
+      await (target ? new RemoteAnswer(target.nodeName, signal).wait(baseCheck) : baseCheck);
       if (input.existingEnvironmentId && !target) {
         await invoke("get_environment", { environmentId: input.existingEnvironmentId });
       }
@@ -490,12 +496,11 @@ export function registerCoordinatorWorkflowTools(
         delegationBaseCommit: baseCommit,
       };
       const workflow = target
-        ? await invoke<unknown>("start_coordinator_node_build_pipeline", {
-            scope: coordinatorScope,
-            requestId,
-            nodeId: target.nodeId,
-            input: scoped,
-          })
+        ? await invoke<unknown>(
+            "start_coordinator_node_build_pipeline",
+            { scope: coordinatorScope, requestId, nodeId: target.nodeId, input: scoped },
+            { signal },
+          )
         : await invoke<unknown>("start_coordinator_build_pipeline", {
             scope: coordinatorScope,
             requestId,
@@ -626,14 +631,18 @@ export function registerCoordinatorWorkflowTools(
     },
     async (input) => {
       // The command checks the node, the project and the pipeline itself.
-      const result = await invoke<JsonRecord>("restart_coordinator_build_pipeline_step", {
-        scope: {
-          projectId: coordinatorScope.projectId,
-          coordinatorId: coordinatorScope.coordinatorId,
-          conversationId: coordinatorScope.conversationId,
+      const result = await invoke<JsonRecord>(
+        "restart_coordinator_build_pipeline_step",
+        {
+          scope: {
+            projectId: coordinatorScope.projectId,
+            coordinatorId: coordinatorScope.coordinatorId,
+            conversationId: coordinatorScope.conversationId,
+          },
+          input,
         },
-        input,
-      });
+        input.nodeId ? { signal: remoteAnswerSignal() } : undefined,
+      );
       const failedAgain = result.phase === "failed";
       return toolResult({
         ...result,

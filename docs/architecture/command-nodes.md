@@ -810,7 +810,10 @@ remain and use the same paths.
   associations and delegations are kept there with the resource's `nodeId`
   (`CoordinatorWorkflowAssociation.nodeId`); a reservation is written before
   the routed side effect and completed after it
-  (`commands/registry-coordinator-nodes.ts`).
+  (`commands/registry-coordinator-nodes.ts`). A build start or restart is
+  answered once the node has recorded it, and a missing answer says to repeat
+  the same `requestId`
+  ([coordinator.md](coordinator.md#starting-work-on-another-machine-answers-in-time)).
 - **The node runs the work** through its ordinary commands and a few
   controller commands that reuse the button and local-coordinator logic
   with the node's own defaults and model catalogue

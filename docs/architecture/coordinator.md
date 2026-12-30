@@ -1098,7 +1098,9 @@ with that `nodeId`.
 leaf first (refusing if that does not finish) and starts the build there
 under the same id; the ticket then shows where its build runs (`runsOn` in
 ticket reads, a machine chip on the board). Ticket summaries carry `runsOn`
-for work on another machine.
+for work on another machine. The answer comes once the leaf has recorded the
+build, before its environment exists
+([Starting work on another machine answers in time](#starting-work-on-another-machine-answers-in-time)).
 
 **Offline.** Ticket changes for a disconnected leaf wait on this board and
 reach it in order on reconnect. Launches, builds, Multi Reviews and the other
@@ -1106,7 +1108,9 @@ environment and workflow tools on a disconnected node are refused with a
 message saying they are not queued: run hours later, a launch would start
 from a stale base commit, and an outcome lost to a disconnect could not be
 resolved without risking running it twice. Retry when the node reconnects
-(`list_nodes`), or use another machine.
+(`list_nodes`), or use another machine. The refusal speaks for its own call
+only: when an earlier call with the same `requestId` got no answer, the message
+says to repeat that call first.
 
 **Reconnect wake.** A refusal records only who tried: the coordinator, and
 the node (`note_coordinator_node_unavailable` from the control MCP's node
@@ -4323,8 +4327,11 @@ lock).
   coordinator's follows of the pipeline (clearing the terminal mark and the
   last notice), so its next completion, failure or pause wakes the
   coordinator as usual. The result says whether a follow exists and tells
-  the coordinator to finish its turn. A step that fails again at once comes
-  back in the result as `phase: "failed"` with the error.
+  the coordinator to finish its turn. On this node a step that fails again at
+  once comes back in the result as `phase: "failed"` with the error. A
+  connected node answers before the step starts, so there the failure arrives
+  with the status wake
+  ([below](#starting-work-on-another-machine-answers-in-time)).
 - **Live qualification.** `mise run test:agent:coordinator:restart-fake`
   runs the incident's shape on two real backends joined by a real node link,
   with real Pi bridges and a loopback model that refuses every build worker
@@ -4359,6 +4366,36 @@ Decisions:
   after a backend crash or follow-update failure. The journal retains up to
   1024 entries; at capacity new requests are refused rather than evicting
   evidence of an earlier restart.
+
+#### Starting work on another machine answers in time
+
+An agent CLI drops a silent MCP call on its own limit: Claude Code after 60 s,
+as "The operation timed out." (measured on 2026-12-30 with CLI 2.1.354, a
+loopback model and a tool that never answered). `start_build_pipeline` and
+`restart_build_pipeline_step` with a `nodeId` used to pass that limit on a busy
+machine, because the leaf answered only after a whole supervisor pass: creating
+the environment for a start, opening the step's agent session for a restart. The
+link's own 60 s limit covers one request, after the reads before it, so it
+could never answer first.
+
+- **The leaf answers once it has recorded the request.**
+  `start_controller_build_pipeline` and `restart_controller_build_pipeline_step`
+  return when the pipeline, or its restart, is saved (`answerWhenRecorded`). The
+  rest runs in the background under the pipeline's lock. A start's answer has
+  phase `creating-environment` and an empty `environmentId`; a later failure is
+  the pipeline's own and reaches the coordinator as a status wake. Refusals
+  made before the save still come back as errors.
+- **The tool answers within 45 s** (`REMOTE_ANSWER_MS` in
+  `core/remote-answer.ts`), counted from its first read of the other machine.
+  Once the request was sent, the error is `outcome-unknown` and says that the
+  work may have started and to repeat the call with the same `requestId`. The
+  request itself runs on, so its receipt and associations still complete.
+- **Before the request is sent, giving up cancels it.** A machine that does not
+  answer the reads (project, launch base, other copies of the ticket) is
+  reported as possibly unreachable, and `RemoteAnswer.send()` refuses to send the
+  request afterwards, so no build starts there later.
+- **An older leaf** still answers after its pass. The 45 s answer and the same
+  `requestId` cover it: the repeat finds the first build or restart.
 
 ## Scheduled wakes and actions
 

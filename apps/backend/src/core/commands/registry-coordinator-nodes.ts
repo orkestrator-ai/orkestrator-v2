@@ -1,5 +1,6 @@
 import { coordinateLaunch } from "../ticket-admission.js";
-import { isNotStarted } from "../ticket-admission-copies.js";
+import { isNotStarted, notStarted, unavailable } from "../ticket-admission-copies.js";
+import { CHECK_WITH_SAME_REQUEST, RemoteAnswer, startUnknown } from "../remote-answer.js";
 import {
   actionHash,
   assertCoordinatorMayActOnEnvironment,
@@ -76,7 +77,7 @@ import {
   type deliverNodeMailCommand,
   type NodeMailApi,
 } from "@orkestrator/protocol/contract/domains/node-mail";
-import { routedDomainApi, type ContractEnvelope } from "../nodes/index.js";
+import { NodeUnavailableError, routedDomainApi, type ContractEnvelope } from "../nodes/index.js";
 import {
   COORDINATOR_DELEGATION_PRESENTATION,
   COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION,
@@ -1056,7 +1057,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
 
   register(
     startCoordinatorNodeBuildPipelineCommand,
-    async ({ scope, requestId, nodeId, input }, context) => {
+    async ({ scope, requestId, nodeId, input }, context, invocation) => {
       const caller = await identity(scope, context);
       const stableRequestId = asNonBlankString(requestId, "requestId");
       const target = await coordinatorNodeTarget(
@@ -1064,6 +1065,7 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
         caller,
         asNonBlankString(nodeId, "nodeId"),
       );
+      const answer = new RemoteAnswer(target.nodeName, invocation?.signal);
       if (
         !record(input) ||
         input.projectId !== caller.projectId ||
@@ -1080,79 +1082,83 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
           `${target.nodeName} must be upgraded before it can start builds from stored ticket requirements. Upgrade Orkestrator on that node, then retry.`,
         );
       }
-      if (typeof input.existingEnvironmentId === "string") {
-        await target.environment(input.existingEnvironmentId);
-      }
-      // A ticket of this board is handed to the node first, so the node builds
-      // it under the same id (docs/architecture/tickets.md, "Sync across machines").
-      const boardTicket = await prepareRemoteBuildTicket(
-        context,
-        caller.projectId,
-        target,
-        input.taskId,
-      );
-      const payloadHash = actionHash({ nodeId: target.nodeId, input });
-      return once(`${caller.coordinatorId}\0${stableRequestId}`, async () => {
-        const receipt = await context.storage.coordinators.reserveCoordinatorWorkflowAssociation({
-          id: randomUUID(),
-          ...caller,
-          kind: "build-pipeline",
-          resourceId: `pending:${stableRequestId}`,
-          createsEnvironment: !input.existingEnvironmentId,
-          nodeId: target.nodeId,
-          requestId: stableRequestId,
-          payloadHash,
-          baseBranch: String(input.delegationBaseBranch),
-          baseCommit: String(input.delegationBaseCommit),
-          createdAt: new Date().toISOString(),
-        });
-        if (!receipt.claimed && !receipt.association.pending) {
-          const existing = await target.call<unknown>("get_build_pipeline", {
-            pipelineId: receipt.association.resourceId,
-          });
-          if (!record(existing)) throw new Error("Associated build pipeline was not found");
-          return record(existing.snapshot)
-            ? ({ ...existing.snapshot, replayed: true } as ResultOf<
-                typeof startCoordinatorNodeBuildPipelineCommand
-              >)
-            : (existing.snapshot as ResultOf<typeof startCoordinatorNodeBuildPipelineCommand>);
+      const launch = async () => {
+        if (typeof input.existingEnvironmentId === "string") {
+          await target.environment(input.existingEnvironmentId);
         }
-        if (!receipt.claimed) {
-          throw new Error("Build pipeline creation is already in progress; retry this requestId");
-        }
-        const reviewTestCoverage = await projectReviewTestCoverage(context, caller.projectId);
-        const pipelineTestOrder = resolvePipelineTestOrder(
-          await context.storage.getRepositoryConfig(caller.projectId),
-        );
-        // An uncertain start is recovered by association id without resending it.
-        // The node checks the ticket is one of its own and snapshots it.
-        const workflow = await coordinateLaunch(
+        // A ticket of this board is handed to the node first, so the node builds
+        // it under the same id (docs/architecture/tickets.md, "Sync across machines").
+        const boardTicket = await prepareRemoteBuildTicket(
           context,
           caller.projectId,
-          target.projectId,
-          target.nodeId,
-          input,
-          receipt.association.id,
-          input,
-          () =>
-            target
-              .call<JsonRecord>(
-                "start_controller_build_pipeline",
-                {
-                  coordinatorLaunchId: receipt.association.id,
-                  reviewTestCoverage,
-                  pipelineTestOrder,
-                  input: {
-                    ...input,
-                    projectId: target.projectId,
-                    ...(typeof input.taskId === "string"
-                      ? { source: { type: "kanban", taskId: input.taskId.trim() } }
-                      : {}),
+          target,
+          input.taskId,
+        );
+        const payloadHash = actionHash({ nodeId: target.nodeId, input });
+        return once(`${caller.coordinatorId}\0${stableRequestId}`, async () => {
+          const receipt = await context.storage.coordinators.reserveCoordinatorWorkflowAssociation({
+            id: randomUUID(),
+            ...caller,
+            kind: "build-pipeline",
+            resourceId: `pending:${stableRequestId}`,
+            createsEnvironment: !input.existingEnvironmentId,
+            nodeId: target.nodeId,
+            requestId: stableRequestId,
+            payloadHash,
+            baseBranch: String(input.delegationBaseBranch),
+            baseCommit: String(input.delegationBaseCommit),
+            createdAt: new Date().toISOString(),
+          });
+          if (!receipt.claimed && !receipt.association.pending) {
+            const existing = await target.call<unknown>("get_build_pipeline", {
+              pipelineId: receipt.association.resourceId,
+            });
+            if (!record(existing)) throw new Error("Associated build pipeline was not found");
+            return record(existing.snapshot)
+              ? ({ ...existing.snapshot, replayed: true } as ResultOf<
+                  typeof startCoordinatorNodeBuildPipelineCommand
+                >)
+              : (existing.snapshot as ResultOf<typeof startCoordinatorNodeBuildPipelineCommand>);
+          }
+          if (!receipt.claimed) {
+            throw new Error("Build pipeline creation is already in progress; retry this requestId");
+          }
+          const reviewTestCoverage = await projectReviewTestCoverage(context, caller.projectId);
+          const pipelineTestOrder = resolvePipelineTestOrder(
+            await context.storage.getRepositoryConfig(caller.projectId),
+          );
+          // An uncertain start is recovered by association id without resending it.
+          // The node checks the ticket is one of its own and snapshots it.
+          const workflow = await coordinateLaunch(
+            context,
+            caller.projectId,
+            target.projectId,
+            target.nodeId,
+            input,
+            receipt.association.id,
+            input,
+            () =>
+              withRetryAdvice(CHECK_WITH_SAME_REQUEST, () => {
+                answer.send();
+                return target.call<JsonRecord>(
+                  "start_controller_build_pipeline",
+                  {
+                    coordinatorLaunchId: receipt.association.id,
+                    reviewTestCoverage,
+                    pipelineTestOrder,
+                    input: {
+                      ...input,
+                      projectId: target.projectId,
+                      ...(typeof input.taskId === "string"
+                        ? { source: { type: "kanban", taskId: input.taskId.trim() } }
+                        : {}),
+                    },
                   },
-                },
-                `build:${caller.coordinatorId}:${stableRequestId}`,
-              )
-              .catch(async (error: unknown) => {
+                  `build:${caller.coordinatorId}:${stableRequestId}`,
+                );
+              }).catch(async (error: unknown) => {
+                // The link was down or the node refused it, so nothing ran there.
+                if (error instanceof NodeUnavailableError) throw notStarted(error);
                 // Only this pre-start refusal proves no pipeline ran. Keep the
                 // reservation on ambiguous failures so a retry cannot duplicate work.
                 if (record(error) && error.code === "coordinator-build-ticket-required") {
@@ -1162,55 +1168,66 @@ export function registerCoordinatorNodeCommands(register: CommandRegistrar): voi
                 }
                 throw error;
               }),
-        ).catch(async (error: unknown) => {
-          // Refused before or by the node: nothing started under this association.
-          if (isNotStarted(error))
+          ).catch(async (error: unknown) => {
+            // Refused before or by the node: nothing started under this association.
+            if (isNotStarted(error)) {
+              await context.storage.coordinators.releasePendingCoordinatorWorkflowAssociation(
+                receipt.association.id,
+              );
+              throw notStarted(
+                new Error(
+                  `${(error as Error).message} This call started no build on ${target.nodeName}.`,
+                ),
+              );
+            }
+            // An earlier attempt of this request is not confirmed either way.
+            if (error instanceof Error && error.message === unavailable)
+              throw startUnknown(`${target.nodeName} cannot confirm this build yet.`);
+            throw error;
+          });
+          if (!record(workflow) || typeof workflow.id !== "string") {
+            throw new Error("Build pipeline returned no result");
+          }
+          if (
+            !input.existingEnvironmentId &&
+            workflow.coordinatorLaunchId !== receipt.association.id
+          ) {
             await context.storage.coordinators.releasePendingCoordinatorWorkflowAssociation(
               receipt.association.id,
             );
-          throw error;
-        });
-        if (!record(workflow) || typeof workflow.id !== "string") {
-          throw new Error("Build pipeline returned no result");
-        }
-        if (
-          !input.existingEnvironmentId &&
-          workflow.coordinatorLaunchId !== receipt.association.id
-        ) {
-          await context.storage.coordinators.releasePendingCoordinatorWorkflowAssociation(
+            throw new Error(
+              "Build admission belongs to another caller; no creation authority granted",
+            );
+          }
+          await context.storage.coordinators.completeCoordinatorWorkflowAssociation(
             receipt.association.id,
+            workflow.id,
+            input.existingEnvironmentId || typeof workflow.environmentId !== "string"
+              ? undefined
+              : workflow.environmentId,
           );
-          throw new Error(
-            "Build admission belongs to another caller; no creation authority granted",
-          );
-        }
-        await context.storage.coordinators.completeCoordinatorWorkflowAssociation(
-          receipt.association.id,
-          workflow.id,
-          input.existingEnvironmentId || typeof workflow.environmentId !== "string"
-            ? undefined
-            : workflow.environmentId,
-        );
-        if (boardTicket) {
-          // Shown at once; the node then reports the build's own progress.
-          await context.storage.ticketSync
-            .recordTicketRemoteWork(String(input.taskId).trim(), {
-              nodeId: target.nodeId,
-              nodeName: target.nodeName,
-              buildPipelineId: workflow.id,
-              updatedAt: new Date().toISOString(),
-            })
-            .catch(() => {
-              createLogger("nodes").warn("ticket-sync.work-record-failed", {
-                ticketId: String(input.taskId).trim(),
-                pipelineId: String(workflow.id),
+          if (boardTicket) {
+            // Shown at once; the node then reports the build's own progress.
+            await context.storage.ticketSync
+              .recordTicketRemoteWork(String(input.taskId).trim(), {
+                nodeId: target.nodeId,
+                nodeName: target.nodeName,
+                buildPipelineId: workflow.id,
+                updatedAt: new Date().toISOString(),
+              })
+              .catch(() => {
+                createLogger("nodes").warn("ticket-sync.work-record-failed", {
+                  ticketId: String(input.taskId).trim(),
+                  pipelineId: String(workflow.id),
+                });
+                workflow.warning =
+                  "The build started, but its work location could not be saved on the ticket.";
               });
-              workflow.warning =
-                "The build started, but its work location could not be saved on the ticket.";
-            });
-        }
-        return workflow as ResultOf<typeof startCoordinatorNodeBuildPipelineCommand>;
-      });
+          }
+          return workflow as ResultOf<typeof startCoordinatorNodeBuildPipelineCommand>;
+        });
+      };
+      return answer.wait(launch());
     },
   );
 

@@ -4,7 +4,7 @@ import path from "node:path";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { defaultSessionRelocationHomes, relocateAgentSessionState } from "../environments/move.js";
 import type { CommandContext } from "./context.js";
-import { recoverProjectMoveFiles, type ProjectMoveRecord } from "./project-move-files.js";
+import { inspect, recoverProjectMoveFiles, type ProjectMoveRecord } from "./project-move-files.js";
 
 const log = createLogger("environment");
 
@@ -56,8 +56,9 @@ function parseRecord(text: string): ProjectMoveRecord | null {
   try {
     const value = JSON.parse(text) as Partial<ProjectMoveRecord>;
     if (
-      value?.version !== 1 ||
+      (value?.version !== 1 && value?.version !== 2) ||
       typeof value.projectId !== "string" ||
+      (value.moveId !== undefined && typeof value.moveId !== "string") ||
       typeof value.from !== "string" ||
       typeof value.to !== "string" ||
       !path.isAbsolute(value.from) ||
@@ -72,16 +73,83 @@ function parseRecord(text: string): ProjectMoveRecord | null {
   }
 }
 
+type RecoveryContext = Pick<CommandContext, "storage">;
+
 /**
- * Startup: settle every project folder move a previous backend left behind.
- * A committed move (the project already names the destination) keeps its
- * files and finishes the history relocation. Anything else is restored to
- * the original path with its linked worktrees repaired. A record that cannot
- * be settled stays for the next start and is logged.
+ * Finishes or undoes the move of one record. A committed move (the project already
+ * names the destination) keeps its files and finishes the history relocation. Anything
+ * else is restored to the original path with its linked worktrees repaired. Throws,
+ * and keeps the record, while something is left to do.
  */
-export async function recoverInterruptedProjectMoves(
-  context: Pick<CommandContext, "storage">,
+async function settleRecord(context: RecoveryContext, name: string): Promise<void> {
+  const dataDir = context.storage.getDataDir();
+  const file = path.join(journalDir(dataDir), name);
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) throw new Error("Unreadable record.");
+  const record = parseRecord(await fs.readFile(file, "utf8"));
+  if (!record || `${record.projectId}.json` !== name) throw new Error("Unreadable record.");
+  const project = await context.storage.getProject(record.projectId);
+  if (!project) {
+    log.warn("project-move.recovery-orphaned", { projectId: record.projectId });
+    await fs.rm(file, { force: true });
+    return;
+  }
+  const atDestination = project.localPath === record.to;
+  const committed = atDestination || record.committed === true;
+  // The project has since gone elsewhere, and its checkout there no longer exists.
+  const abandoned = committed && !atDestination && !(await inspect(record.to));
+  let notes: string[] = [];
+  let failure: { error: unknown } | undefined;
+  if (!abandoned) {
+    try {
+      const journal = projectMoveJournal(dataDir, record.projectId);
+      notes = await recoverProjectMoveFiles(record, committed, journal);
+    } catch (error) {
+      if (!committed) throw error;
+      // The history is needed at the destination, whatever cleanup is left.
+      failure = { error };
+    }
+  }
+  if (atDestination) {
+    for (const owner of record.sessionOwners ?? []) {
+      const homes = await defaultSessionRelocationHomes(owner, context);
+      await relocateAgentSessionState([record.expectedPath, record.from], record.to, homes);
+    }
+  }
+  if (failure) throw failure.error;
+  await fs.rm(file, { force: true });
+  log.info("project-move.recovered", {
+    projectId: record.projectId,
+    outcome: committed ? "committed" : "restored",
+    keptOriginal: notes.length > 0,
+  });
+}
+
+/**
+ * Before another move of the project, which would overwrite the record of an earlier one
+ * and with it the only trace of what that one still has to clean up.
+ */
+export async function settleEarlierProjectMove(
+  context: RecoveryContext,
+  projectId: string,
 ): Promise<void> {
+  const file = journalFile(context.storage.getDataDir(), projectId);
+  if (!(await inspect(file))) return;
+  try {
+    await settleRecord(context, path.basename(file));
+  } catch (error) {
+    throw new Error(
+      `An earlier move of this project is not finished: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
+/**
+ * Startup: settle every project folder move a previous backend left behind. A record
+ * that cannot be settled stays for the next start and is logged.
+ */
+export async function recoverInterruptedProjectMoves(context: RecoveryContext): Promise<void> {
   const directory = journalDir(context.storage.getDataDir());
   const names = await fs.readdir(directory).catch(() => [] as string[]);
   for (const name of names) {
@@ -92,30 +160,7 @@ export async function recoverInterruptedProjectMoves(
     }
     if (!name.endsWith(".json")) continue;
     try {
-      const stat = await fs.lstat(file);
-      if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) throw new Error("Unreadable record.");
-      const record = parseRecord(await fs.readFile(file, "utf8"));
-      if (!record || `${record.projectId}.json` !== name) throw new Error("Unreadable record.");
-      const project = await context.storage.getProject(record.projectId);
-      if (!project) {
-        log.warn("project-move.recovery-orphaned", { projectId: record.projectId });
-        await fs.rm(file, { force: true });
-        continue;
-      }
-      const committed = project.localPath === record.to;
-      const notes = await recoverProjectMoveFiles(record, committed);
-      if (committed) {
-        for (const owner of record.sessionOwners ?? []) {
-          const homes = await defaultSessionRelocationHomes(owner, context);
-          await relocateAgentSessionState([record.expectedPath, record.from], record.to, homes);
-        }
-      }
-      await fs.rm(file, { force: true });
-      log.info("project-move.recovered", {
-        projectId: record.projectId,
-        outcome: committed ? "committed" : "restored",
-        keptOriginal: notes.length > 0,
-      });
+      await settleRecord(context, name);
     } catch (error) {
       log.warn("project-move.recovery-failed", { file: name, error: formatLogError(error) });
     }

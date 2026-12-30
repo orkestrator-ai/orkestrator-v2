@@ -1,142 +1,105 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 
-import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-
 /**
- * Keeps Git's records of a project's worktrees while the project folder moves.
+ * Git's own lock on every linked worktree of a project, while the project folder moves.
  *
  * A `git worktree prune` beside the move, from the deletion of an environment, a
- * person, or the maintenance that any `git fetch` starts, can delete them twice over:
+ * person, or the maintenance that any `git fetch` starts, forgets a worktree whose
+ * record looks dead. Until `git worktree repair` is done, a record at the new place can
+ * be empty or name a folder relative to the old place. Prune skips a locked one.
  *
- * - From the rename until `git worktree repair` is done, a record can be empty or
- *   name a folder relative to the old place. Git's own lock, which prune respects,
- *   covers that. The files are written here and not by `git worktree lock`, which
- *   finds a worktree by the very record that may be wrong.
- * - In the instant of the rename the lock does not help. Prune looks for the record
- *   at its absolute path, which has just gone, and deletes it by a path relative to
- *   its own working directory, which went along. A spare copy inside `.git` goes
- *   along too, and what is missing is put back from it.
- *
- * Both stay in place when a move could be neither finished nor undone, until
- * recovery at the next start has repaired the records.
+ * The lock files are written here and not by `git worktree lock`, which finds a
+ * worktree by the very record that may be wrong. They stay in place when a move could
+ * be neither finished nor undone, until recovery at the next start has repaired the
+ * records. That no prune can act on the folder's own move is up to
+ * `project-move-transfer.ts`.
  */
 
-const log = createLogger("environment");
+const LOCK_PREFIX = "Orkestrator is moving project";
 
-/** Names the project, so that only this lock is ever taken away again. */
-export const projectMoveLockReason = (projectId: string) =>
-  `Orkestrator is moving project ${projectId}`;
+/** Names the move, so that only a lock this very move has set is taken away again. */
+export const projectMoveLockReason = (projectId: string, moveId: string) =>
+  `${LOCK_PREFIX} ${projectId} (move ${moveId})`;
+
+/** Whether some move of the project has set the lock. Only a move writes its random id. */
+export function isProjectMoveLock(reason: string | null, projectId: string): boolean {
+  const start = `${LOCK_PREFIX} ${projectId} (move `;
+  return !!reason?.startsWith(start) && /^[0-9a-f-]{36}\)$/.test(reason.slice(start.length));
+}
 
 const recordsOf = (root: string) => path.join(root, ".git", "worktrees");
-const spareOf = (root: string) => path.join(root, ".git", "orkestrator-project-move");
-/** Prunes can keep deleting a record for a few milliseconds after the rename. */
-const RESTORE_ATTEMPTS = 20;
-const RESTORE_INTERVAL_MS = 10;
+/** Where a lock is written before it is put in place. */
+const unplacedLockOf = (root: string) => path.join(root, ".git", "orkestrator-move-lock");
 
-function ignore(...codes: string[]) {
-  return (error: NodeJS.ErrnoException) => {
+export function ignore(...codes: string[]) {
+  return (error: NodeJS.ErrnoException): undefined => {
     if (!codes.includes(error.code ?? "")) throw error;
   };
 }
 
-async function entries(directory: string) {
+export async function entriesOf(directory: string) {
   return (
     (await fs.readdir(directory, { withFileTypes: true }).catch(ignore("ENOENT", "ENOTDIR"))) ?? []
   );
 }
 
-/** Links whatever `to` lacks of `from`, or copies it where links are not supported. */
-async function addMissing(from: string, to: string): Promise<number> {
-  let added = 0;
-  // The lock first: prune deletes a record that has neither lock nor path.
-  const names = (await entries(from)).sort(
-    (a, b) => Number(b.name === "locked") - Number(a.name === "locked"),
-  );
-  for (const entry of names) {
-    const source = path.join(from, entry.name);
-    const target = path.join(to, entry.name);
-    if (entry.isDirectory()) {
-      if (await fs.mkdir(target, { recursive: true })) added += 1;
-      added += await addMissing(source, target);
-    } else if (entry.isFile() || entry.isSymbolicLink()) {
-      if (await fs.lstat(target).catch(ignore("ENOENT"))) continue;
-      await fs
-        .link(source, target)
-        .catch(() => fs.cp(source, target, { verbatimSymlinks: true, preserveTimestamps: true }));
-      added += 1;
-    }
-  }
-  return added;
-}
-
-/** Locks every worktree nobody else has locked, and takes the spare copy. */
-export async function guardProjectWorktrees(root: string, projectId: string): Promise<void> {
-  for (const entry of await entries(recordsOf(root))) {
+/**
+ * Locks every worktree that nobody else has locked. A lock that a person or another
+ * tool holds protects as well, and stays theirs.
+ */
+export async function guardProjectWorktrees(
+  root: string,
+  projectId: string,
+  moveId: string,
+): Promise<void> {
+  const unplaced = unplacedLockOf(root);
+  for (const entry of await entriesOf(recordsOf(root))) {
     if (!entry.isDirectory()) continue;
-    // Exclusive: a lock that a person or another tool holds protects as well, and stays theirs.
-    await fs
-      .writeFile(
-        path.join(recordsOf(root), entry.name, "locked"),
-        `${projectMoveLockReason(projectId)}\n`,
-        { flag: "wx" },
-      )
-      .catch(ignore("EEXIST"));
-  }
-  // One that an earlier move left could bring back worktrees deleted since.
-  await fs.rm(spareOf(root), { recursive: true, force: true });
-  if (!(await entries(recordsOf(root))).length) return;
-  const spare = path.join(spareOf(root), "worktrees");
-  await fs.mkdir(spare, { recursive: true });
-  await addMissing(recordsOf(root), spare);
-}
-
-/** Puts back what a prune deleted. Returns whether anything was missing. */
-export async function restoreProjectWorktrees(root: string): Promise<boolean> {
-  let restored = false;
-  for (const { name } of await entries(path.join(spareOf(root), "worktrees")))
-    restored = (await restoreRecord(root, name)) || restored;
-  return restored;
-}
-
-async function restoreRecord(root: string, name: string): Promise<boolean> {
-  const spare = path.join(spareOf(root), "worktrees", name);
-  const record = path.join(recordsOf(root), name);
-  for (let attempt = 0; attempt < RESTORE_ATTEMPTS; attempt += 1) {
-    if (attempt) await new Promise((resolve) => setTimeout(resolve, RESTORE_INTERVAL_MS));
+    const lock = path.join(recordsOf(root), entry.name, "locked");
+    if (await fs.lstat(lock).catch(ignore("ENOENT"))) continue;
+    // Written elsewhere first: a crash halfway must not leave a lock without its reason,
+    // which nobody could tell from a person's.
+    await fs.rm(unplaced, { force: true });
+    await fs.writeFile(unplaced, `${projectMoveLockReason(projectId, moveId)}\n`, { flag: "wx" });
     try {
-      if (!(await fs.lstat(record).catch(ignore("ENOENT")))) {
-        // In one step, so that no prune sees it without its lock.
-        const whole = path.join(spareOf(root), "restored");
-        await fs.rm(whole, { recursive: true, force: true });
-        await fs.mkdir(whole);
-        await addMissing(spare, whole);
-        await fs.mkdir(recordsOf(root), { recursive: true });
-        await fs.rename(whole, record);
-      } else if (!(await addMissing(spare, record))) return attempt > 0;
+      // Never replaces a lock that was set just now.
+      await fs.link(unplaced, lock);
     } catch (error) {
-      // The prune was still deleting it.
-      ignore("ENOENT", "ENOTEMPTY", "EEXIST")(error as NodeJS.ErrnoException);
+      const { code } = error as NodeJS.ErrnoException;
+      // Locked by somebody else, or the worktree was removed.
+      if (code === "EEXIST" || code === "ENOENT") continue;
+      // The disk has no hard links.
+      if (!(await fs.lstat(lock).catch(ignore("ENOENT")))) await fs.rename(unplaced, lock);
+    } finally {
+      await fs.rm(unplaced, { force: true });
     }
   }
-  throw new Error(`Git keeps removing its record of the worktree ${name}`);
 }
 
 /**
- * Ends the protection once Git's records are right, after a last look for one that
- * went missing. Best effort: a lock that stays goes with the project's next move or
- * the environment's deletion.
+ * Takes this move's locks away once Git's records are right. One that cannot be taken
+ * away does not keep the others; it throws at the end, and so does a checkout that is
+ * not there. The caller then keeps its journal, and the next start tries again.
  */
-export async function releaseProjectWorktrees(root: string, projectId: string): Promise<void> {
-  try {
-    await restoreProjectWorktrees(root);
-    await fs.rm(spareOf(root), { recursive: true, force: true });
-    for (const entry of await entries(recordsOf(root))) {
-      const file = path.join(recordsOf(root), entry.name, "locked");
-      const reason = await fs.readFile(file, "utf8").catch(ignore("ENOENT", "ENOTDIR"));
-      if (reason?.trim() === projectMoveLockReason(projectId)) await fs.rm(file, { force: true });
+export async function releaseProjectWorktrees(
+  root: string,
+  projectId: string,
+  moveId: string,
+): Promise<void> {
+  // A disk that is offline has no locks to show, which does not mean that there are none.
+  await fs.lstat(path.join(root, ".git"));
+  await fs.rm(unplacedLockOf(root), { force: true });
+  const failures: unknown[] = [];
+  for (const entry of await entriesOf(recordsOf(root))) {
+    const lock = path.join(recordsOf(root), entry.name, "locked");
+    try {
+      const reason = await fs.readFile(lock, "utf8").catch(ignore("ENOENT", "ENOTDIR"));
+      if (reason?.trim() === projectMoveLockReason(projectId, moveId))
+        await fs.rm(lock, { force: true });
+    } catch (error) {
+      failures.push(error);
     }
-  } catch (error) {
-    log.warn("project-move.release-failed", { projectId, error: formatLogError(error) });
   }
+  if (failures.length) throw failures[0];
 }

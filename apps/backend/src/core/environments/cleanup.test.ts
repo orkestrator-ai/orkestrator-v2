@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -464,7 +465,7 @@ describe("environment cleanup steps", () => {
       await git(projectPath, "worktree", "add", "-q", "-b", BRANCH, worktreePath, base);
       if (move === "a move")
         await lockWorktreeForMove(projectPath, ENV_ID, worktreePath, `${worktreePath}-moved`);
-      else await guardProjectWorktrees(projectPath, "p1");
+      else await guardProjectWorktrees(projectPath, "p1", randomUUID());
       if (folder === "missing") await fs.rm(worktreePath, { recursive: true });
       const cleanup = entry({
         projectId: "p1",

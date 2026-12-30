@@ -671,15 +671,16 @@ worker, and it needs no setting beyond those the worker itself runs with:
 | Settings of the worker's container | The worker's own check | `bwrap` |
 | --- | --- | --- |
 | Standard: the [documented run command](#limit-access-before-signing-in) under Docker's default seccomp profile | refused, no user namespace | refused, no user namespace |
-| The image's seccomp profile, without `systempaths=unconfined` | not run | starts, but cannot mount `/proc` |
+| The image's seccomp profile, without `systempaths=unconfined` | refused, its child container cannot mount `/proc` | starts, but cannot mount `/proc` |
 | Relaxed: that profile and `systempaths=unconfined` | passes | starts, with a second user namespace inside it, as Claude's helper needs |
 
 This was seen on 2026-12-30 with Docker 29.9.2 on Linux (amd64, no
-AppArmor). bubblewrap needs the same namespaces and mounts as the private
-engine, so a host that refuses it is expected to refuse the worker as well.
-Where the standard sandbox lets a worker run, no exception is needed for
-bubblewrap either, but no such host was at hand to confirm it. Do not relax a
-container further to get the sandbox: the backend checks whether it can start
+AppArmor): each time both were refused for the same reason, or both passed.
+bubblewrap needs the same namespaces and mounts as the private engine, so a
+host that can run a worker is expected to run the sandbox as well. Where the
+standard sandbox lets a worker run, that should need no exception either, but
+no such host was at hand to confirm it. Do not relax a container further to
+get the sandbox: the backend checks whether it can start
 ([how](coordinator.md#claudes-sandbox-on-linux)) and runs read-only turns
 without it where it cannot.
 

@@ -54,11 +54,14 @@ const CONFIG_ADMIN = new Set([
 ]);
 
 const PROJECTS_INTERNAL = new Set(["request_coordinator_agents_md_update"]);
+/** Merges with the machine's GitHub credential; only a full session, never a workspace grant. */
+const PROJECTS_ADMIN = new Set(["merge_project_agents_md_pr"]);
 
 /** Commands added after version 2 shipped; a version-1 peer is never sent them. */
 const ADDED_IN_VERSION_2 = new Set([
   "get_project_move",
   "start_project_move",
+  "merge_project_agents_md_pr",
   "save_workspace_settings",
   "start_git_workflow",
   "get_git_workflow",
@@ -122,7 +125,7 @@ describe("projects and config definitions", () => {
   it("defines both domains at version 2 (min 1) with every command once", () => {
     expect(projectsDomain).toMatchObject({ name: "projects", version: 2, min: 1 });
     expect(configDomain).toMatchObject({ name: "config", version: 2, min: 1 });
-    expect(PROJECTS_COMMANDS).toHaveLength(35);
+    expect(PROJECTS_COMMANDS).toHaveLength(36);
     expect(PROJECTS_COMMANDS.map(({ name }) => name)).toContain("get_list_cache_key");
     expect(CONFIG_COMMANDS).toHaveLength(38);
     for (const [domain, commands] of [
@@ -144,11 +147,12 @@ describe("projects and config definitions", () => {
         name: def.name,
         read: isNodeReadCommand(def.name),
       });
-      const access = CONFIG_ADMIN.has(def.name)
-        ? "admin"
-        : PROJECTS_INTERNAL.has(def.name)
-          ? "internal"
-          : "workspace";
+      const access =
+        CONFIG_ADMIN.has(def.name) || PROJECTS_ADMIN.has(def.name)
+          ? "admin"
+          : PROJECTS_INTERNAL.has(def.name)
+            ? "internal"
+            : "workspace";
       expect({ name: def.name, access: def.access }).toEqual({ name: def.name, access });
     }
   });

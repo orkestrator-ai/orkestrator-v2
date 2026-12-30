@@ -679,8 +679,9 @@ The main coordinator can propose saving durable decisions to the
 (`propose_agents_md_update`, capability `environments`, so never a side
 agent). It writes nothing: the user reviews a diff, may edit the entries, and
 only an approval opens a pull request, from a temporary worktree on the node
-that owns the project copy. The backend command that opens it
-(`open_project_agents_md_pr`) is refused by name to coordinator credentials;
+that owns the project copy, and merges it unless the user chose to open it only.
+The backend commands that open and merge it (`open_project_agents_md_pr`,
+`merge_project_agents_md_pr`) are refused by name to coordinator credentials;
 see [`coordinator.md`](coordinator.md#saving-decisions-to-agentsmd).
 `launch_multi_review` (and an operator's `start_multi_review`; coordinators
 are offered only `launch_multi_review`) take optional `autoAddressFindings`

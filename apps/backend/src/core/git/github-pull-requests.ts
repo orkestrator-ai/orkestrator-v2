@@ -744,8 +744,13 @@ export async function loadChecks(
   ref: GitHubPullRequestRef,
   sha: string,
   strict = false,
-): Promise<{ checks: GitHubPullRequestCheck[]; unreadable: boolean }> {
-  if (!isCommitSha(sha)) return { checks: [], unreadable: false };
+): Promise<{
+  checks: GitHubPullRequestCheck[];
+  unreadable: boolean;
+  /** When a check last started, finished or changed; null without a time. */
+  latestAt: string | null;
+}> {
+  if (!isCommitSha(sha)) return { checks: [], unreadable: false, latestAt: null };
   const commitPath = `${repoPath(ref)}/commits/${encodePathSegment(sha)}`;
   const loadRuns = async (): Promise<unknown[]> => {
     const runs: unknown[] = [];
@@ -794,7 +799,24 @@ export async function loadChecks(
     loadRuns().catch(tolerate),
     loadStatuses().catch(tolerate),
   ]);
-  return { checks: mergeChecks(runs, statuses), unreadable };
+  return {
+    checks: mergeChecks(runs, statuses),
+    unreadable,
+    latestAt: latestCheckTime(runs, statuses),
+  };
+}
+
+/** The newest time GitHub gives for any of these checks. Its UTC format sorts as text. */
+function latestCheckTime(checkRuns: unknown[], statuses: unknown[]): string | null {
+  const times = [
+    ...checkRuns.map((run) =>
+      isRecord(run) ? stringValue(run.completed_at) || stringValue(run.started_at) : "",
+    ),
+    ...statuses.map((status) =>
+      isRecord(status) ? stringValue(status.updated_at) || stringValue(status.created_at) : "",
+    ),
+  ];
+  return times.reduce((newest, at) => (at > newest ? at : newest), "") || null;
 }
 
 /**
@@ -1145,6 +1167,22 @@ export function mergeHoldOf(error: unknown): "pending" | "blocked" | null {
     : null;
 }
 
+const MERGE_CHECKS = Symbol("merge-checks");
+
+/** The checks that made `readReadyMerge` refuse, by name. */
+export interface UnpassedMergeChecks {
+  failed: string[];
+  /** Still running. With `failed` empty too, GitHub has not caught up yet. */
+  pending: string[];
+}
+
+/** Null unless `readReadyMerge` refused because checks have to pass and do not. */
+export function mergeChecksOf(error: unknown): UnpassedMergeChecks | null {
+  return error instanceof Error
+    ? ((error as { [MERGE_CHECKS]?: UnpassedMergeChecks })[MERGE_CHECKS] ?? null)
+    : null;
+}
+
 const CHANGES_REQUESTED = Symbol("changes-requested");
 
 /** A reviewer's outstanding change request: the merge is refused until it clears. */
@@ -1219,6 +1257,33 @@ export async function pullRequestChangesRequested(
 }
 
 /**
+ * Whether a pull request still goes on, and how it ended. `unconfirmed`:
+ * GitHub says it merged but does not name the merge commit yet.
+ */
+export async function readPullRequestEnding(
+  token: string,
+  ref: GitHubPullRequestRef,
+  options: GitHubPullRequestRequestOptions,
+): Promise<
+  | { state: "open" }
+  | { state: "closed" }
+  | { state: "unconfirmed" }
+  | { state: "merged"; sha: string; headSha: string; baseRef: string }
+> {
+  assertPullRequestRef(ref);
+  const pull = await loadPullRequestRecord(pullRequestClient(token, options), ref);
+  if (pull.merged !== true) return { state: pull.state === "closed" ? "closed" : "open" };
+  const sha = optionalString(pull.merge_commit_sha);
+  if (!sha || !isCommitSha(sha)) return { state: "unconfirmed" };
+  return {
+    state: "merged",
+    sha,
+    headSha: pullHeadSha(pull),
+    baseRef: isRecord(pull.base) ? stringValue(pull.base.ref) : "",
+  };
+}
+
+/**
  * A merged PR's outcome, read back when a merge's own answer was lost: the
  * merge commit, the head it merged, who merged it and when, the viewer, and
  * the method the merge menu would choose. Null while the PR is not merged.
@@ -1244,6 +1309,10 @@ export async function readMergedPullRequest(
   };
 }
 
+const checkNames = (checks: readonly GitHubPullRequestCheck[]): string[] => [
+  ...new Set(checks.map((check) => check.name)),
+];
+
 /** Fail closed on missing reviews or checks, even when the viewer could display partial data. */
 export async function readReadyMerge(
   token: string,
@@ -1262,7 +1331,11 @@ export async function readReadyMerge(
     // Checks that do not decide are only reported, so no failure to read them matters.
     checksDecide
       ? loadChecks(client, ref, expectedHeadSha, true)
-      : loadChecks(client, ref, expectedHeadSha).catch(() => ({ checks: [], unreadable: true })),
+      : loadChecks(client, ref, expectedHeadSha).catch(() => ({
+          checks: [],
+          unreadable: true,
+          latestAt: null,
+        })),
   ]);
   assertReviewsAllowMerge(ref, pull, reviews);
   const status = rollUpChecks(checks.checks);
@@ -1270,7 +1343,12 @@ export async function readReadyMerge(
     checksDecide &&
     (status === "failure" || status === "pending" || pull.mergeable_state === "unstable")
   )
-    throw new Error("GitHub checks are failing or pending.");
+    throw Object.assign(new Error("GitHub checks are failing or pending."), {
+      [MERGE_CHECKS]: {
+        failed: checkNames(checks.checks.filter(isFailingCheck)),
+        pending: checkNames(checks.checks.filter((check) => check.conclusion === "pending")),
+      } satisfies UnpassedMergeChecks,
+    });
   if (!mergeable) {
     const error = new Error(
       "GitHub has not confirmed mergeability. Check branch protection, required checks and approvals.",
@@ -1294,8 +1372,6 @@ export async function readReadyMerge(
     /** Checks do not decide, and GitHub did not say how they ended. */
     checksUnreadable: !checksDecide && checks.unreadable,
     /** Finished checks that failed; empty unless checks do not decide. */
-    failedChecks: checksDecide
-      ? []
-      : [...new Set(checks.checks.filter(isFailingCheck).map((check) => check.name))],
+    failedChecks: checksDecide ? [] : checkNames(checks.checks.filter(isFailingCheck)),
   };
 }

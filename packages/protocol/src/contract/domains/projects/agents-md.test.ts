@@ -6,7 +6,7 @@
 import { describe, expect, it } from "bun:test";
 import * as Result from "effect/Result";
 import { decodeCommandResult, validateCommandResult } from "../../command.js";
-import { openProjectAgentsMdPrCommand } from "./index.js";
+import { mergeProjectAgentsMdPrCommand, openProjectAgentsMdPrCommand } from "./index.js";
 
 const result = {
   status: "opened",
@@ -14,6 +14,7 @@ const result = {
   branch: "orkestrator/agents-md-abc",
   baseBranch: "main",
   baseCommit: "b".repeat(40),
+  headSha: "a".repeat(40),
   outcomes: [
     {
       change: { action: "remove", text: "rule", occurrence: 2, matchDigest: "0123456789abcdef" },
@@ -26,6 +27,22 @@ const result = {
     { change: { action: "add", text: "c" }, result: "already", detail: "Already there." },
   ],
 };
+
+describe("merge_project_agents_md_pr", () => {
+  it("must be understood whole, and answers each outcome", () => {
+    expect(mergeProjectAgentsMdPrCommand.critical).toEqual(["requestKey", "changes", "headSha"]);
+    expect(mergeProjectAgentsMdPrCommand.access).toBe("admin");
+    for (const answer of [
+      { status: "merged", headSha: "a".repeat(40), mergeSha: "b".repeat(40) },
+      { status: "waiting", waitingFor: "checks", reason: "Still running." },
+      { status: "refused", reason: "The pull request has merge conflicts." },
+      { status: "refused", reason: "It was closed.", pullRequest: "closed" },
+    ])
+      expect(Result.isSuccess(decodeCommandResult(mergeProjectAgentsMdPrCommand, answer))).toBe(
+        true,
+      );
+  });
+});
 
 describe("open_project_agents_md_pr result", () => {
   it("round-trips the occurrence and match digest of numbered changes", () => {

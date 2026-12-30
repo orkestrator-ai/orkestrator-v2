@@ -404,6 +404,9 @@ describe("monorepo orchestration scripts", () => {
     expect(turbo.tasks?.["test:workspace"]?.passThroughEnv).toContain(
       "ORKESTRATOR_TEST_TIMINGS_DIR",
     );
+    // Without it the backend's Chromium tests miss browsers installed outside
+    // Playwright's default cache, as in the container image.
+    expect(turbo.tasks?.["test:workspace"]?.passThroughEnv).toContain("PLAYWRIGHT_BROWSERS_PATH");
   });
 
   test("bridge suites use the node preload without registering a browser DOM", () => {

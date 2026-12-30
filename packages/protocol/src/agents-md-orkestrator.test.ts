@@ -566,7 +566,7 @@ describe("main coordinator AGENTS.md guidance", () => {
       "batch several decisions into one question and one propose_agents_md_update call",
       "Call only after the user agrees, using any wording they changed",
       "You write nothing",
-      "user reviews the change and Orkestrator opens a pull request",
+      "once the user approves, Orkestrator opens and usually merges the PR",
       "Skip one-off task details",
       "do not re-suggest entries already in the section, unanswered or declined in this conversation unless the user raises them",
     ]) {

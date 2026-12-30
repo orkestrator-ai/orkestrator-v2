@@ -6,6 +6,13 @@ import {
   type AgentsMdChange,
 } from "@orkestrator/protocol/agents-md-orkestrator";
 import { invoke } from "@/lib/native/backend";
+import {
+  mockToastError,
+  mockToastInfo,
+  mockToastSuccess,
+  mockToastWarning,
+  resetSonnerMocks,
+} from "../../../../../tests/mocks/sonner";
 import { portalStore, type NodeActionRequestView } from "@/lib/portal/portal-store";
 import { AgentsMdApprovalDialog } from "./AgentsMdApprovalDialog";
 import { FederationProvider } from "./FederationProvider";
@@ -19,6 +26,7 @@ const INITIAL_PORTAL = portalStore.getState();
 afterEach(() => {
   cleanup();
   portalStore.store.setState(INITIAL_PORTAL, true);
+  resetSonnerMocks();
   invokeMock.mockReset();
   invokeMock.mockImplementation(() => Promise.resolve());
 });
@@ -44,7 +52,7 @@ const request: NodeActionRequestView = {
   },
 };
 
-function backend(options: { section?: string | null; outcome?: Record<string, unknown> } = {}) {
+function backend(options: { section?: string | null; answer?: Record<string, unknown> } = {}) {
   const resolved: Array<Record<string, unknown>> = [];
   invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
     if (command === "preview_agents_md_update") {
@@ -64,11 +72,12 @@ function backend(options: { section?: string | null; outcome?: Record<string, un
       return {
         ...request,
         state: args.decision === "approve" ? "executed" : "rejected",
-        result: options.outcome ?? {
+        result: {
           code: "pr-opened",
           message: "Opened",
           url: "https://github.com/acme/widgets/pull/9",
         },
+        ...options.answer,
       };
     }
     if (command === "list_node_action_requests") return [request];
@@ -104,7 +113,7 @@ describe("AGENTS.md approval dialog", () => {
     });
     expect(diffLines("add")).toContain("+ - Commit flaky-test records with the fix.");
     expect(resolved).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve and merge" }));
     await waitFor(() =>
       expect(resolved).toEqual([
         {
@@ -119,6 +128,7 @@ describe("AGENTS.md approval dialog", () => {
                 text: "Never bind ports 34121 or 34122.",
               },
             ],
+            merge: true,
           },
         },
       ]),
@@ -138,7 +148,7 @@ describe("AGENTS.md approval dialog", () => {
     });
     expect(screen.getByRole("alert").textContent).toContain("cannot start with a heading");
     const approve = screen.getByRole("button", {
-      name: "Approve and open PR",
+      name: "Approve and merge",
     }) as HTMLButtonElement;
     expect(approve.disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
@@ -153,7 +163,7 @@ describe("AGENTS.md approval dialog", () => {
     await screen.findByTestId("agents-md-diff");
     expect(screen.getByRole("alert").textContent).toContain("no longer in the section");
     const approve = () =>
-      screen.getByRole("button", { name: "Approve and open PR" }) as HTMLButtonElement;
+      screen.getByRole("button", { name: "Approve and merge" }) as HTMLButtonElement;
     expect(approve().disabled).toBe(true);
     await act(async () => {
       fireEvent.click(screen.getByRole("checkbox", { name: "Include entry 2" }));
@@ -163,9 +173,143 @@ describe("AGENTS.md approval dialog", () => {
     await waitFor(() =>
       expect(resolved[0]?.approval).toEqual({
         changes: [{ action: "add", text: "Commit flaky-test records in the same change." }],
+        merge: true,
       }),
     );
   });
+
+  test("the window says approving merges, and offers opening the PR without merging second", async () => {
+    const resolved = backend();
+    render(<AgentsMdApprovalDialog request={request} onSettled={() => {}} />);
+    await screen.findByTestId("agents-md-diff");
+    const dialog = screen.getByTestId("agents-md-request");
+    expect(dialog.textContent).toContain(
+      "Approving opens a pull request for this change only and merges it",
+    );
+    expect(dialog.textContent).not.toContain("Nothing is merged");
+    const footer = dialog.querySelector('[data-slot="dialog-footer"]')!;
+    const buttons = Array.from(footer.querySelectorAll("button"));
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      "Decline",
+      "Open PR without merging",
+      "Approve and merge",
+    ]);
+    expect(buttons.map((button) => button.getAttribute("data-variant"))).toEqual([
+      "outline",
+      "outline",
+      "default",
+    ]);
+    fireEvent.click(buttons[1]!);
+    await waitFor(() => expect(resolved).toHaveLength(1));
+    // Said outright, so a missing answer always means an older client.
+    expect(resolved[0]).toMatchObject({ decision: "approve", approval: { merge: false } });
+    await waitFor(() =>
+      expect(mockToastSuccess).toHaveBeenCalledWith("Pull request opened", {
+        description: "https://github.com/acme/widgets/pull/9",
+      }),
+    );
+  });
+
+  const url = "https://github.com/acme/widgets/pull/9";
+  for (const [name, answer, toast, title, says] of [
+    [
+      "merged",
+      { result: { code: "pr-merged", message: "Merged", url } },
+      mockToastSuccess,
+      "AGENTS.md change merged",
+      url,
+    ],
+    [
+      "waiting for checks",
+      { state: "approved", result: { code: "pr-waiting", message: "Checks still run.", url } },
+      mockToastInfo,
+      "AGENTS.md change approved",
+      "Checks still run.",
+    ],
+    [
+      "refused by GitHub",
+      { result: { code: "pr-not-merged", message: `Open: ${url}. A review is needed.`, url } },
+      mockToastWarning,
+      "Pull request opened, not merged",
+      "A review is needed.",
+    ],
+    [
+      "closed by somebody",
+      { result: { code: "pr-closed", message: `Closed: ${url}`, url } },
+      mockToastWarning,
+      "Pull request closed, AGENTS.md not updated",
+      "Closed",
+    ],
+    [
+      "merged with something else",
+      { result: { code: "pr-merged-other", message: `Another commit: ${url}`, url } },
+      mockToastWarning,
+      "Pull request merged, but not as you approved it",
+      "Another commit",
+    ],
+    [
+      "opened by an older machine",
+      { result: { code: "pr-opened", message: "Opened", url } },
+      mockToastWarning,
+      "Pull request opened, not merged",
+      "older Orkestrator",
+    ],
+  ] as const)
+    test(`approving with merging, ${name}: the message says what happened`, async () => {
+      backend({ answer });
+      render(<AgentsMdApprovalDialog request={request} onSettled={() => {}} />);
+      await screen.findByTestId("agents-md-diff");
+      fireEvent.click(screen.getByRole("button", { name: "Approve and merge" }));
+      await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+      const [shown, options] = toast.mock.calls[0] as unknown as [string, { description: string }];
+      expect(shown).toBe(title);
+      expect(options.description).toContain(says);
+    });
+
+  for (const [name, now, toast, title, says] of [
+    [
+      "still running",
+      { state: "approved", approval: { merge: true } },
+      mockToastInfo,
+      "AGENTS.md change approved",
+      "still being carried out",
+    ],
+    [
+      "merged meanwhile",
+      { state: "executed", result: { code: "pr-merged", message: "Merged", url } },
+      mockToastSuccess,
+      "AGENTS.md change merged",
+      url,
+    ],
+    [
+      "never arrived",
+      { state: "pending" },
+      mockToastError,
+      "Could not resolve the request",
+      "connection lost",
+    ],
+    ["unreadable", null, mockToastWarning, "No answer about the approval", "may still go ahead"],
+  ] as const)
+    test(`an approval whose answer was lost, ${name}: no false failure`, async () => {
+      backend();
+      const fallback = invokeMock.getMockImplementation()!;
+      invokeMock.mockImplementation(async (command: string, args: Record<string, unknown>) => {
+        if (command === "resolve_node_action_request") throw new Error("connection lost");
+        if (command !== "list_node_action_requests") return fallback(command, args);
+        if (!now) throw new Error("connection lost");
+        return [{ ...request, ...now }];
+      });
+      const settled = mock(() => {});
+      render(<AgentsMdApprovalDialog request={request} onSettled={settled} />);
+      await screen.findByTestId("agents-md-diff");
+      fireEvent.click(screen.getByRole("button", { name: "Approve and merge" }));
+      await waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
+      expect(toast).toHaveBeenCalledTimes(1);
+      const [shown, options] = toast.mock.calls[0] as unknown as [string, { description: string }];
+      expect(shown).toBe(title);
+      expect(options.description).toContain(says);
+      if (now?.state !== "pending") expect(mockToastError).not.toHaveBeenCalled();
+    });
 
   test("a numbered change shows its occurrence and approval binds it to the preview", async () => {
     const section = "## Orkestrator\n\n- Rule\n- Keep this.\n- RULE.\n- rule\n";
@@ -191,7 +335,7 @@ describe("AGENTS.md approval dialog", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("checkbox", { name: "Include entry 1" }));
     });
-    fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve and merge" }));
     await waitFor(() => expect(resolved).toHaveLength(1));
     const approved = (resolved[0]!.approval as { changes: AgentsMdChange[] }).changes;
     expect(approved).toEqual(
@@ -289,7 +433,7 @@ describe("AGENTS.md approval dialog", () => {
     expect(body.className).toContain("min-h-0");
     expect(body.contains(screen.getByTestId("agents-md-diff"))).toBe(true);
     expect(screen.getAllByTestId("agents-md-entry")).toHaveLength(6);
-    for (const name of ["Decline", "Approve and open PR"]) {
+    for (const name of ["Decline", "Open PR without merging", "Approve and merge"]) {
       const button = screen.getByRole("button", { name });
       expect(body.contains(button)).toBe(false);
       expect(button.closest('[data-slot="dialog-footer"]')?.className).toContain("shrink-0");
@@ -345,7 +489,7 @@ test("pending preview blocks approval but permits decline", async () => {
     command === "preview_agents_md_update" ? new Promise(() => {}) : fallback(command, args),
   );
   render(<AgentsMdApprovalDialog request={request} onSettled={() => {}} />);
-  const approve = screen.getByRole("button", { name: "Approve and open PR" }) as HTMLButtonElement;
+  const approve = screen.getByRole("button", { name: "Approve and merge" }) as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   fireEvent.click(approve);
   expect(resolved).toEqual([]);
@@ -367,7 +511,7 @@ test("failed preview blocks approval; retry enables it after a valid diff", asyn
   render(<AgentsMdApprovalDialog request={request} onSettled={() => {}} />);
   await screen.findByText(/node offline/);
   const approve = () =>
-    screen.getByRole("button", { name: "Approve and open PR" }) as HTMLButtonElement;
+    screen.getByRole("button", { name: "Approve and merge" }) as HTMLButtonElement;
   expect(approve().disabled).toBe(true);
   fireEvent.click(approve());
   expect(resolved).toEqual([]);
@@ -380,7 +524,7 @@ test("a merge exception blocks approval", async () => {
   const resolved = backend({ section: "## Orkestrator\n- a\n## Orkestrator\n- b\n" });
   render(<AgentsMdApprovalDialog request={request} onSettled={() => {}} />);
   await screen.findByText(/more than one/);
-  const approve = screen.getByRole("button", { name: "Approve and open PR" }) as HTMLButtonElement;
+  const approve = screen.getByRole("button", { name: "Approve and merge" }) as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   fireEvent.click(approve);
   expect(resolved).toEqual([]);

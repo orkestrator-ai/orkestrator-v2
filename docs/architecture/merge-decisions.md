@@ -17,6 +17,12 @@ environment is on, which other machines read as `prRequireChecks`
 ([below](#across-machines)). The Merge PR button is a person's own decision and
 asks nothing here.
 
+The pull request of an approved AGENTS.md proposal is the exception: it has no
+environment and no pipeline, so none of the decision below runs for it. The setting of the
+machine with the project copy still says whether GitHub's checks hold it: on, it waits
+for them; off, it merges as soon as GitHub allows it
+([Saving decisions to AGENTS.md](coordinator.md#saving-decisions-to-agentsmd)).
+
 GitHub always decides conflicts, drafts, a reviewer who asked for changes,
 write access and branch protection. A check that branch protection requires
 still has to pass; the setting cannot change that. GitHub itself refuses for a
@@ -25,7 +31,8 @@ off every automatic merge also reads the reviews right before it merges, and an
 outstanding change request or a list it cannot read refuses it.
 
 Who may merge is a different question: [Authorized merge](coordinator.md#github)
-for coordinators, the Auto-merge switch for environments.
+for coordinators, the Auto-merge switch for environments, the user's approval in
+the review window for an AGENTS.md proposal.
 
 ## The decision
 
@@ -215,7 +222,7 @@ notes as not covered is no gap.
 ## One after another
 
 `MergeLanes` (`lane.ts`) runs the merges of one repository in turn, for
-coordinators and Auto-merge together, so each decision sees the target branch
+coordinators, Auto-merge and approved AGENTS.md proposals together, so each decision sees the target branch
 the merge before it left. A turn covers the decision and the merge, never a test
 run: a pull request that has to be tested gives its turn back at once. After a
 merge GitHub computes the next pull request again, so a coordinator's merge

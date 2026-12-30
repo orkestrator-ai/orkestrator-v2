@@ -1010,6 +1010,10 @@ describe("fixture tree digest", () => {
   // budget is exceeded under host load (flake 0258).
   test("names every class of change a coordinator could make", async () => {
     const project = await checkout();
+    // A strict umask creates these with the modes set below, which would make
+    // those changes no change at all.
+    await chmod(path.join(project, "README.md"), 0o644);
+    await chmod(path.join(project, "src"), 0o755);
     const base = await fixtureTreeDigest(project);
     const changeAfter = async (mutate: () => Promise<void> | void) => {
       const before = await fixtureTreeDigest(project);

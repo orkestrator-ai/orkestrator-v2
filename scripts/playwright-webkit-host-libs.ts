@@ -50,6 +50,7 @@ import {
   rename,
   rm,
   symlink,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -145,6 +146,8 @@ export const WEBKIT_LDD_DIRECTORIES = [
 export const WEBKIT_LIBRARY_DIRECTORY = "minibrowser-wpe/sys/lib";
 
 const STAMP_FILE = ".orkestrator-host-libs.json";
+/** The directory `playwright install` holds in a browsers directory while it runs. */
+const PLAYWRIGHT_INSTALL_LOCK = "__dirlock";
 const MULTIARCH_DIRECTORY = "usr/lib/x86_64-linux-gnu/";
 const SHARED_LIBRARY_NAME = /^lib[A-Za-z0-9_+.-]*\.so(\.[0-9]+)*$/;
 const LAUNCH_CHECK_TIMEOUT_MS = 90_000;
@@ -590,14 +593,24 @@ export async function installLibraries(
   return installed;
 }
 
-/** Point `<private>/<name>` at every browser in the shared cache except WebKit itself. */
+/**
+ * Point `<private>/<name>` at every browser in the shared cache except WebKit itself.
+ *
+ * Playwright's install lock is a directory there too, and is not linked: once
+ * that install ended, the link pointed nowhere and still held the private
+ * directory's own lock, so every later `playwright install` in it gave up after
+ * eight minutes. A link an earlier version left is removed. A lock Playwright
+ * took in the private directory is a real directory, which `unlink` refuses.
+ */
 async function linkSharedBrowsers(
   shared: string,
   target: string,
   webkitName: string,
 ): Promise<void> {
+  const lock = path.join(target, PLAYWRIGHT_INSTALL_LOCK);
+  if ((await lstat(lock).catch(() => undefined))?.isSymbolicLink()) await unlink(lock);
   for (const name of await readdir(shared)) {
-    if (name.startsWith(".") || name === webkitName) continue;
+    if (name.startsWith(".") || name === webkitName || name === PLAYWRIGHT_INSTALL_LOCK) continue;
     const source = path.join(shared, name);
     if (!(await lstat(source)).isDirectory()) continue;
     const link = path.join(target, name);

@@ -231,12 +231,8 @@ export type AgentMessagingScopeResolver =
       resolve(mailCapability: string): Promise<AgentMessagingToolScope>;
     };
 
-const needsUserField = Schema.optionalKey(
-  described(
-    Schema.Boolean,
-    "Set true only when the user themselves must act now, such as on an approval link: the user sees this message in the coordinator conversation at once. Only for mail to your project coordinator.",
-  ),
-);
+const NEEDS_USER_DESCRIPTION =
+  "True only when the user must act now, such as on an approval link: shown to them at once. Only for your project coordinator.";
 
 /** What the sender is told about a mark it asked for; empty when it asked for none. */
 function needsUserHint(asked: boolean | undefined, message: { needsUser?: true }): string {
@@ -356,7 +352,7 @@ export function registerAgentMessagingTools(
     {
       title: "Send an agent message",
       description: describe(
-        `Durably send bounded Markdown text to one other tab. Idle delivery can start a turn that edits files; use a stable requestId when retrying. To reach your project coordinator set toEnvironmentId to "${COORDINATOR_MAIL_ADDRESS}" and omit toTabId: it reaches the coordinator that most recently launched, delegated to or messaged this environment, on this machine or on a command node; on a machine controlled by a command node, with no such contact, it reaches the command node's coordinator. The result names which. Only when the user asks for the coordinator on this machine, set toEnvironmentId to "${LOCAL_COORDINATOR_MAIL_ADDRESS}"; only when they ask for the command node's while another coordinator is working with you, set it to "${COMMAND_NODE_COORDINATOR_MAIL_ADDRESS}". To answer a specific message use reply_message, which always goes back to that message's sender. For an environment with one agent tab, toTabId may be omitted. Subagents share their parent tab's mailbox, so this cannot reach the session that launched you.`,
+        `Durably send Markdown text to one other tab. Idle delivery can start a turn that edits files; reuse the requestId when retrying. To reach your project coordinator set toEnvironmentId to "${COORDINATOR_MAIL_ADDRESS}" and omit toTabId: it reaches the one that last launched, delegated to or messaged this environment, here or on a command node, else the command node's if one controls this machine. The result names which. Only when the user asks, set it to "${LOCAL_COORDINATOR_MAIL_ADDRESS}" for the coordinator on this machine or, while another coordinator works with you, to "${COMMAND_NODE_COORDINATOR_MAIL_ADDRESS}" for the command node's. To answer a message use reply_message, which goes back to its sender. For an environment with one agent tab, toTabId may be omitted. Subagents share their parent tab's mailbox, so this cannot reach the session that launched you.`,
       ),
       inputSchema: toolInput(
         Schema.Struct({
@@ -373,7 +369,7 @@ export function registerAgentMessagingTools(
             ),
           ),
           replyToMessageId: Schema.optionalKey(str({ trim: true, min: 1, max: 256 })),
-          needsUser: needsUserField,
+          needsUser: Schema.optionalKey(described(Schema.Boolean, NEEDS_USER_DESCRIPTION)),
         }),
       ),
       annotations: {
@@ -567,7 +563,7 @@ export function registerAgentMessagingTools(
     {
       title: "Acknowledge an agent message",
       description: describe(
-        "Explicitly acknowledge one received message separately from the human seen receipt.",
+        "Acknowledge one received message, separately from the human seen receipt.",
       ),
       inputSchema: toolInput(
         Schema.Struct({
@@ -628,7 +624,8 @@ export function registerAgentMessagingTools(
               "body must be at most 32 KiB UTF-8",
             ),
           ),
-          needsUser: needsUserField,
+          // Described once, on send_message: the published list is bounded.
+          needsUser: Schema.optionalKey(Schema.Boolean),
         }),
       ),
       annotations: {

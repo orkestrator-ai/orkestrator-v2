@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { entriesOf, ignore } from "./project-move-guard.js";
+import { makeRecordsReadable, takeRecordsAway } from "./project-move-readers.js";
 
 /**
  * Moves a checkout by moving what is in it, never the folder itself.
@@ -21,13 +22,15 @@ import { entriesOf, ignore } from "./project-move-guard.js";
  * and the contents return. A checkout that is moved for good has another folder, which
  * no process that was started before has as its working directory.
  *
- * What is left of a folder has to go in the end, and a prune that is at work there can
- * then find a record gone. See {@link removeEmptiedCheckout} for how rarely. Such a prune
- * may delete by the absolute path, when it was started in a linked worktree, and may be
- * suspended until a checkout is at that path again. It knows a record by the name it has
- * read there, so a move gives the records names that nobody has seen
- * ({@link newRecordNames}), and keeps Git from giving a former name to another worktree
- * ({@link reserveName}).
+ * What is left of a folder has to go in the end, but not while a prune is at work there:
+ * {@link removeEmptiedCheckout} waits until none is, and otherwise leaves it for later.
+ *
+ * It cannot see a prune of another user, or one on another machine that shares the disk.
+ * Such a prune can find a record gone. It may then delete by the absolute path, when it was
+ * started in a linked worktree, and may be suspended until a checkout is at that path
+ * again. It knows a record by the name it has read there, so a move also gives the records
+ * names that nobody has seen ({@link newRecordNames}), and keeps Git from giving a former
+ * name to another worktree ({@link reserveName}).
  */
 
 const RECORD_FILES = ["locked", "gitdir"];
@@ -107,8 +110,8 @@ function addedName(name: string, moveId: string, taken: Set<string>): string {
 
 /**
  * Keeps Git from giving `name`, which a record has just lost, to a new worktree. A prune
- * that has read it in an emptied folder may still delete it at that path, whenever a
- * checkout is there again. So the reservation is a part of the checkout and moves with
+ * that nobody could see (above) may still delete it at that path, whenever a checkout is
+ * there again. So the reservation is a part of the checkout and moves with
  * it. Git takes the next free name for the worktree (`feature1`). It lists no worktree for
  * a record without `gitdir`, and does not prune it because of the lock.
  */
@@ -342,17 +345,12 @@ async function deleteEmptiedRecords(records: string): Promise<void> {
  * Removes the folder a checkout was moved out of. Never anything that was written there
  * since: returns whether the folder is gone. It can be run again after a crash.
  *
- * A prune that is at work there must not find a record half deleted. So `worktrees` leaves
- * in one rename, with every record in it complete and locked, and is deleted under a name
- * that Git does not know. Not record by record: prune reads the names first, and takes a
- * missing record for dead, but stops with an error when `worktrees` itself is missing.
+ * A `git worktree prune` that is at work there finds every record complete and locked, for
+ * as long as it takes: see `project-move-readers.ts`. Throws, with all records in place,
+ * when one does not come to its end. The caller then keeps its journal and tries again.
  *
- * That does not reach a prune that was started before. A Git before 2.48 does not stop, and
- * any Git can have found the record a moment before the rename and look for its lock just
- * after it. Nothing can tell when the last such process is done, and the folder has to go,
- * so such a prune can report a record as dead. What it then deletes is a name that has no
- * record any more, or a reservation. The first deletion uses up the reservation: only
- * another prune, suspended at the same moment, could still hit a worktree added after that.
+ * `worktrees` leaves in one rename and is deleted under a name that Git does not know. Not
+ * record by record: prune takes a record that is missing from the folder for dead.
  */
 export async function removeEmptiedCheckout(root: string, moveId: string): Promise<boolean> {
   const git = path.join(root, ".git");
@@ -361,12 +359,37 @@ export async function removeEmptiedCheckout(root: string, moveId: string): Promi
   const records = path.join(git, "worktrees");
   const emptied = path.join(git, emptiedRecords(moveId));
   // From a clean-up that was interrupted.
+  await reopenCheckoutRecords(root, moveId);
   await deleteEmptiedRecords(emptied);
-  // Otherwise all of them stay, and with them their locks.
-  if (await holdsOnlyEmptiedRecords(records)) {
-    await fs.rename(records, emptied).catch(ignore("ENOENT", "ENOTDIR", "ENOTEMPTY", "EEXIST"));
+  // Otherwise all of them stay, and with them their locks. Also when something
+  // is at the new name: a record that was written to, or somebody else's link.
+  const taken = await fs.lstat(emptied).catch(ignore("ENOENT", "ENOTDIR"));
+  if (!taken && (await holdsOnlyEmptiedRecords(records))) {
+    await takeRecordsAway(records, emptied);
     await deleteEmptiedRecords(emptied);
   }
   for (const folder of [git, root]) await removeIfEmpty(folder);
   return !(await fs.lstat(root).catch(ignore("ENOENT")));
+}
+
+/** After a crash: a checkout in which {@link retireCheckoutRecords} was interrupted. */
+export async function reopenCheckoutRecords(root: string, moveId: string): Promise<void> {
+  const git = path.join(root, ".git");
+  for (const { name } of await entriesOf(git))
+    if (name === "worktrees" || name.startsWith(emptiedRecords(moveId)))
+      await makeRecordsReadable(path.join(git, name));
+}
+
+/**
+ * Before a whole checkout that the project no longer uses is deleted: its records leave
+ * first, as in {@link removeEmptiedCheckout}, so that no prune finds one half deleted.
+ */
+export async function retireCheckoutRecords(root: string, moveId: string): Promise<void> {
+  await reopenCheckoutRecords(root, moveId);
+  const git = path.join(root, ".git");
+  const records = path.join(git, "worktrees");
+  if (!(await isDirectory(records))) return;
+  // Not a name that an earlier attempt has used.
+  const retired = `${emptiedRecords(moveId)}-${randomBytes(4).toString("hex")}`;
+  await takeRecordsAway(records, path.join(git, retired));
 }

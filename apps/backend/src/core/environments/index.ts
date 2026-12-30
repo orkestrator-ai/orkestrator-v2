@@ -85,6 +85,8 @@ export {
   type RecordNames,
   removeEmptiedCheckout,
   renameCopiedRecords,
+  reopenCheckoutRecords,
+  retireCheckoutRecords,
   transferCheckout,
 } from "./project-move-transfer.js";
 export {

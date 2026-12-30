@@ -8,6 +8,7 @@ import {
 import { createHash } from "node:crypto";
 import { startEnvironmentOnce } from "../commands/environment.js";
 import { moveProjectFiles } from "../commands/project-move-files.js";
+import { startReader } from "../commands/project-move-held-prune-test-support.js";
 import {
   projectMoveJournal,
   recoverInterruptedProjectMoves,
@@ -26,6 +27,7 @@ import {
   isolatedHomes,
   registerEnvironmentMoveFixtureHooks,
 } from "./move-test-support.js";
+import { readerWait } from "./project-move-readers.js";
 
 registerEnvironmentMoveFixtureHooks();
 
@@ -545,6 +547,35 @@ test("startup recovery keeps its record until every worktree is unlocked", async
   expect(stdout.match(/^worktree /gm)).toHaveLength(3);
   expect(stdout).not.toMatch(/^(locked|prunable)/m);
   expect(await fs.readdir(journals)).toEqual([]);
+}, 30_000);
+
+test("a project returns to a folder that Git was still reading once Git is done", async () => {
+  const { storage, context, input, root, projectPath, dest } = await fixture();
+  const tree = path.join(root, "extra", "one");
+  await runCommand("git", ["-C", projectPath, "worktree", "add", "-q", "-b", "one", tree]);
+  const records = path.join(projectPath, ".git", "worktrees");
+  const reader = await startReader(tree, records);
+  const { limitMs } = readerWait;
+  readerWait.limitMs = 100;
+  const back = {
+    ...input,
+    expectedPath: dest,
+    parent: path.dirname(projectPath),
+    folderName: path.basename(projectPath),
+  };
+  try {
+    await moveProject(input, context);
+    expect(await fs.readdir(path.join(records, "one"))).toContain("locked");
+    await expect(moveProject(back, context)).rejects.toThrow("still reading");
+    expect((await storage.getProject(input.projectId))?.localPath).toBe(dest);
+  } finally {
+    readerWait.limitMs = limitMs;
+    await reader.finish();
+  }
+  await moveProject(back, context);
+  expect(await commonDir(tree)).toBe(path.join(projectPath, ".git"));
+  expect(await exists(dest)).toBe(false);
+  expect(await fs.readdir(path.join(storage.getDataDir(), "project-moves"))).toEqual([]);
 }, 30_000);
 
 test("a stopped container environment keeps its record and seeds from the moved checkout", async () => {

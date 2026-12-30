@@ -1341,33 +1341,42 @@ worktree. Moving a single environment is protected separately
 #### Removing the emptied records
 
 A prune that was started before the move can still be at work in the old folder when what
-is left there is removed. It reads the names in `.git/worktrees` first, then looks at
-each record, and can be suspended anywhere in between.
+is left there is to be removed, and can be suspended anywhere in its work. It opens
+`.git/worktrees`, reads the names, looks at each record, and closes the folder only after
+it has judged and perhaps deleted the last one. So a prune that does not have the folder
+open cannot decide about a record any more
+(`environments/project-move-readers.ts`):
 
-**What is guaranteed:** such a prune does not delete the record of a live worktree, with
-the one exception below. **What is not:** that it never reports a leftover record as dead.
-Nothing tells when the last process that has seen the old folder is done, and the folder
-has to go.
+- **New prunes are kept out.** `.git/worktrees` loses the permission to be read. A prune
+  that comes now cannot open it and ends without a report. One that is already at work
+  still finds every record complete and locked, because searching the folder stays allowed.
+- **Running ones are waited for.** The move looks for Git processes that have the folder
+  open, with `/proc` on Linux and `lsof` on macOS, until there is none. That takes a
+  fraction of a second, unless something suspends the prune.
+- **Then `worktrees` leaves in one rename** and is deleted as
+  `.git/orkestrator-emptied-worktrees-<move id>`, where Git does not look. When something
+  else was written to a record, all of them stay where they are, locked. One that it was
+  written to after the rename stays as well, with its lock.
 
-- **`worktrees` leaves in one rename**, with every record in it complete and locked, and
-  is deleted as `.git/orkestrator-emptied-worktrees-<move id>`, where Git does not look. A
-  prune finds all records or no `worktrees` folder, and Git 2.48 and later then stops with
-  `Invalid path`. Taking out one record at a time would not do: a record that is missing
-  from an existing `worktrees` folder counts as dead. When something else was written to
-  a record, all of them stay where they are, locked. One that it was written to after the
-  rename stays as well, with its lock.
-- **The new and the reserved names.** A prune can still decide to delete a record that has
-  just gone: with a Git before 2.48, whenever it had read the names before, and with any
-  Git when the rename falls between two of its looks at one record. `git worktree prune -v`
-  then reports `not a valid directory` or `gitdir file does not exist`. There is nothing
-  left to delete, unless the project returns to the same path first: a prune that was
-  started in a linked worktree deletes by the absolute path. It then deletes a name that no
-  record there has any more, or the reservation of that name.
-- **The exception:** the first late deletion uses up the reservation. A second prune that
-  was suspended after the same decision can delete a worktree that was added under that
-  name after the first one. The same holds for names of more than 250 bytes, and for a name
-  whose worktree was deleted after an undone move: that name is no longer reserved when the
-  project moves to the refused path later.
+So no prune reports or deletes a leftover record. The records of a whole copy that is
+deleted, after an undone move across disks or as the backup of a finished one, leave the
+same way first.
+
+**When a prune does not end within ten seconds**, the leftovers stay, whole, locked and
+readable. The move itself is finished or undone all the same, and the project can be used.
+The user is told that the rest is done at the next start, and the journal says that only
+that is left (`committed` or `undone`). Another move of the project, also one back to that
+folder, finishes it first, and is refused for as long as Git is still reading there.
+
+**What this cannot see** is a prune of another user or one on another machine that shares
+the disk, and the permission does not stop one that runs as root. Such a prune can find a
+record gone and then reports `not a valid directory` or `gitdir file does not exist`. The
+new and the reserved names are for that case: when the project has returned to the same
+path, a late deletion there hits a name that no record has any more, or the reservation of
+that name. The first one uses up the reservation, so a second could delete a worktree that
+was added under that name since. The same holds for names of more than 250 bytes, and for
+a name whose worktree was deleted after an undone move, when the project moves to the
+refused path later.
 
 The removal deletes only what a move leaves there. It never follows a link, and the random
 id of the move in the folder's name keeps it from taking anything else for its own.

@@ -80,6 +80,16 @@ function parseRecord(text: string): ProjectMoveRecord | null {
 
 type RecoveryContext = Pick<CommandContext, "storage">;
 
+async function readRecord(file: string): Promise<ProjectMoveRecord> {
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || stat.size > MAX_PROJECT_MOVE_RECORD_BYTES)
+    throw new Error("Unreadable record.");
+  const record = parseRecord(await fs.readFile(file, "utf8"));
+  if (!record || `${record.projectId}.json` !== path.basename(file))
+    throw new Error("Unreadable record.");
+  return record;
+}
+
 /**
  * Finishes or undoes the move of one record. A committed move (the project already
  * names the destination) keeps its files and finishes the history relocation. Anything
@@ -89,11 +99,7 @@ type RecoveryContext = Pick<CommandContext, "storage">;
 async function settleRecord(context: RecoveryContext, name: string): Promise<void> {
   const dataDir = context.storage.getDataDir();
   const file = path.join(journalDir(dataDir), name);
-  const stat = await fs.lstat(file);
-  if (!stat.isFile() || stat.size > MAX_PROJECT_MOVE_RECORD_BYTES)
-    throw new Error("Unreadable record.");
-  const record = parseRecord(await fs.readFile(file, "utf8"));
-  if (!record || `${record.projectId}.json` !== name) throw new Error("Unreadable record.");
+  const record = await readRecord(file);
   const project = await context.storage.getProject(record.projectId);
   if (!project) {
     log.warn("project-move.recovery-orphaned", { projectId: record.projectId });
@@ -141,13 +147,38 @@ export async function settleEarlierProjectMove(
 ): Promise<void> {
   const file = journalFile(context.storage.getDataDir(), projectId);
   if (!(await inspect(file))) return;
+  await settleRecord(context, path.basename(file)).catch(earlierMoveNotFinished);
+}
+
+function earlierMoveNotFinished(error: unknown): never {
+  throw new Error(
+    `An earlier move of this project is not finished: ${error instanceof Error ? error.message : String(error)}`,
+    { cause: error },
+  );
+}
+
+/**
+ * Before the destination of another move is checked: it can be the very folder that an
+ * earlier one could not remove yet, because a prune was at work there. Only tidies up
+ * after a move that is otherwise done; {@link settleEarlierProjectMove} does the rest.
+ */
+export async function removeEarlierMoveLeftovers(
+  context: RecoveryContext,
+  projectId: string,
+): Promise<void> {
+  const dataDir = context.storage.getDataDir();
+  const file = journalFile(dataDir, projectId);
+  if (!(await inspect(file))) return;
   try {
-    await settleRecord(context, path.basename(file));
+    const record = await readRecord(file);
+    const project = await context.storage.getProject(projectId);
+    const committed = record.committed === true || project?.localPath === record.to;
+    if (!committed && !record.undone) return;
+    // Gone, with the disk it is on, perhaps.
+    if (committed && !(await inspect(record.to))) return;
+    await recoverProjectMoveFiles(record, committed, projectMoveJournal(dataDir, projectId));
   } catch (error) {
-    throw new Error(
-      `An earlier move of this project is not finished: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
+    earlierMoveNotFinished(error);
   }
 }
 

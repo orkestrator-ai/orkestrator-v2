@@ -1,0 +1,106 @@
+import { promises as fs, type BigIntStats } from "node:fs";
+
+import { CommandFailedError, runCommand } from "../shell.js";
+import { entriesOf, ignore } from "./project-move-guard.js";
+
+/**
+ * Takes the records of worktrees, `.git/worktrees`, away from every `git worktree prune`.
+ *
+ * A prune opens that folder, reads the names, and keeps it open until it has judged, and
+ * perhaps deleted, the last record. So whoever does not have it open cannot decide about a
+ * record any more, and it takes two steps to be rid of all others:
+ *
+ * 1. The folder loses the permission to be read. A prune that comes now cannot open it and
+ *    ends without a word, as if there were no worktrees. One that has it open still finds
+ *    each record with its lock, because searching the folder stays allowed.
+ * 2. Once no Git process has it open, it is renamed.
+ *
+ * Only processes of this user on this machine can be seen, and the permission does not
+ * stop root.
+ */
+
+/** How long to wait for a prune, which takes milliseconds unless something suspends it. */
+export const readerWait = { limitMs: 10_000, intervalMs: 20 };
+
+const OWNER_READ = 0o400;
+const OWNER_CHANGE = 0o300;
+
+/** Whether `/proc` shows a Git process that has the folder open. */
+async function openInProc({ dev, ino }: BigIntStats): Promise<boolean> {
+  // A process, or one of its files, can be gone at any time. Others belong to other users.
+  const unreadable = ignore("ENOENT", "ESRCH", "EACCES", "EPERM");
+  for (const { name: pid } of await entriesOf("/proc")) {
+    if (!/^\d+$/.test(pid)) continue;
+    const command = await fs.readFile(`/proc/${pid}/comm`, "utf8").catch(unreadable);
+    if (!command?.startsWith("git")) continue;
+    const files = `/proc/${pid}/fd`;
+    for (const file of (await fs.readdir(files).catch(unreadable)) ?? []) {
+      const stat = await fs.stat(`${files}/${file}`, { bigint: true }).catch(unreadable);
+      if (stat?.dev === dev && stat.ino === ino) return true;
+    }
+  }
+  return false;
+}
+
+/** The same with `lsof`, which comes with macOS. */
+async function openInLsof({ dev, ino }: BigIntStats, folder: string): Promise<boolean> {
+  // Commands that begin with "git", their numbered files only, one field a line.
+  const args = ["-w", "-n", "-P", "-a", "-c", "git", "-d", "0-999999", "-F", "fDin"];
+  let listing: string;
+  try {
+    listing = (await runCommand("/usr/sbin/lsof", args, { timeoutMs: 30_000 })).stdout;
+  } catch (error) {
+    // It also exits with 1 when there is nothing to list.
+    const none = error instanceof CommandFailedError && error.exitCode === 1;
+    if (!none || error.stderr.trim()) throw error;
+    listing = error.stdout;
+  }
+  let device: bigint | undefined;
+  for (const line of listing.split("\n")) {
+    const value = line.slice(1);
+    if (line[0] === "f") device = undefined;
+    else if (line[0] === "D") device = BigInt(value);
+    else if (line[0] === "i" && device === dev && value === String(ino)) return true;
+    else if (line[0] === "n" && value === folder) return true;
+  }
+  return false;
+}
+
+/** Throws when Git still has the folder open after {@link readerWait}. */
+async function waitForReaders(folder: string): Promise<void> {
+  const stat = await fs.stat(folder, { bigint: true });
+  const real = await fs.realpath(folder);
+  const isOpen = () => (process.platform === "linux" ? openInProc(stat) : openInLsof(stat, real));
+  const deadline = Date.now() + readerWait.limitMs;
+  // Twice: a process can have been about to open it when the permission went.
+  for (let clear = 0; clear < 2;) {
+    if (!(await isOpen())) clear += 1;
+    else if (Date.now() < deadline) clear = 0;
+    else throw new Error(`A Git process is still reading ${folder}`);
+    if (clear < 2) await Bun.sleep(readerWait.intervalMs);
+  }
+}
+
+/** Undoes what an interrupted {@link takeRecordsAway} has done to the folder, if it is there. */
+export async function makeRecordsReadable(records: string): Promise<void> {
+  const stat = await fs.lstat(records).catch(ignore("ENOENT", "ENOTDIR"));
+  if (stat?.isDirectory() && !(stat.mode & OWNER_READ))
+    await fs.chmod(records, (stat.mode & 0o7777) | OWNER_READ);
+}
+
+/**
+ * Renames the folder `records` to `target` when no prune can be at work in it. Throws, with
+ * the folder in its place and readable, when one still is after {@link readerWait}.
+ */
+export async function takeRecordsAway(records: string, target: string): Promise<void> {
+  const mode = (await fs.lstat(records)).mode & 0o7777;
+  let at = records;
+  try {
+    await fs.chmod(records, (mode | OWNER_CHANGE) & ~OWNER_READ);
+    await waitForReaders(records);
+    await fs.rename(records, target);
+    at = target;
+  } finally {
+    await fs.chmod(at, mode | OWNER_READ);
+  }
+}

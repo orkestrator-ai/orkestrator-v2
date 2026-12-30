@@ -3,6 +3,7 @@ import { existsSync, promises as fs, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { projectMoveLockReason } from "../environments/project-move-guard.js";
+import { readerWait } from "../environments/project-move-readers.js";
 import * as shell from "../shell.js";
 import { runCommand } from "../shell.js";
 import {
@@ -10,13 +11,20 @@ import {
   recoverProjectMoveFiles,
   type ProjectMoveRecord,
 } from "./project-move-files.js";
-import { canHoldPrune, startHeldPrune } from "./project-move-held-prune-test-support.js";
+import {
+  canHoldPrune,
+  startHeldPrune,
+  startReader,
+} from "./project-move-held-prune-test-support.js";
 
 const roots: string[] = [];
 const processes: Bun.Subprocess[] = [];
 
+const { limitMs } = readerWait;
+
 afterEach(async () => {
   mock.restore();
+  readerWait.limitMs = limitMs;
   for (const child of processes.splice(0)) {
     child.kill();
     await child.exited;
@@ -797,7 +805,7 @@ test("a project with a worktree inside its folder is not moved and stays as it w
  */
 function watchChanges(folder: string, each: (step: number) => Promise<unknown>) {
   let steps = 0;
-  for (const name of ["rename", "rm", "rmdir"] as const) {
+  for (const name of ["chmod", "rename", "rm", "rmdir"] as const) {
     const change = fs[name].bind(fs) as (...args: unknown[]) => Promise<void>;
     spyOn(fs, name).mockImplementation((async (...args: unknown[]) => {
       if (!String(args[0]).startsWith(`${folder}${path.sep}`)) return change(...args);
@@ -953,8 +961,9 @@ for (const outcome of ["finished", "rolled back"]) {
       const git = await fs.readdir(path.join(home, ".git"));
       expect(git.filter((name) => name.startsWith("orkestrator-"))).toEqual([]);
     }
-    // At least before and after the rename, and each of the two files of the record.
-    expect(crashes).toBeGreaterThanOrEqual(6);
+    // At least before and after each change of the permission, the rename, and each of the
+    // two files of the record.
+    expect(crashes).toBeGreaterThanOrEqual(10);
   }, 60_000);
 }
 
@@ -1152,34 +1161,123 @@ test("a late deletion spares a worktree added during a move, also when later mov
   await expectIntact(from, added, "during the move");
 }, 30_000);
 
-// What Git reports here is the limit that `removeEmptiedCheckout` describes.
-test.skipIf(!canHoldPrune)(
-  "a real prune held between two looks at a record reports it, and deletes no worktree's",
-  async () => {
-    const { root, from, to, tree, journal } = await fixture();
-    await stage(tree, "before the move");
-    const prune = await startHeldPrune(path.join(root, "hold"), tree);
-    processes.push(prune.child);
-    // It has found the folder of the record, and looks for the lock next.
-    await prune.held("look");
-    const options = { projectId, journal };
-    expect(await moveProjectFiles(from, to, async () => undefined, options)).toBe(undefined);
-    expect(await exists(from)).toBe(false);
-    await prune.release("look");
-    // It has judged the record dead, and deletes it next, by its absolute path.
-    await prune.held("delete");
-    expect(await moveProjectFiles(to, from, async () => undefined, options)).toBe(undefined);
-    const added = path.join(root, "more", "feature");
-    await addWorktree(from, added, "second");
-    await stage(added, "after the moves");
-    const reserved = path.join(from, ".git", "worktrees", "feature");
-    expect(await fs.readdir(reserved)).toEqual(["locked"]);
-    await prune.release("delete");
-    expect(await prune.report()).toMatch(/^Removing worktrees\/feature: /m);
-    expect(await exists(reserved)).toBe(false);
-    await expectRegistered(from, tree);
-    await expectIntact(from, tree, "before the move");
-    await expectIntact(from, added, "after the moves");
-  },
-  30_000,
-);
+for (const forceCopy of [false, true]) {
+  const route = forceCopy ? "copy" : "rename";
+  for (const outcome of ["finished", "rolled back"]) {
+    /** Moves the project while `start` runs something at the folder that has to go. */
+    const moveBeside = async (
+      { from, to, journal }: Awaited<ReturnType<typeof fixture>>,
+      start: () => Promise<unknown>,
+    ): Promise<string | undefined> => {
+      const publish = async () => {
+        await start();
+        if (outcome === "rolled back") throw new Error("publication refused");
+      };
+      const moving = moveProjectFiles(from, to, publish, { projectId, forceCopy, journal });
+      if (outcome === "finished") return moving;
+      return moving.then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+    };
+
+    test(`removing the leftovers of a ${route} that is ${outcome} waits for a Git process that reads them`, async () => {
+      const state = await fixture();
+      const { from, to, tree, journal, records } = state;
+      const [old, home] = outcome === "finished" ? [from, to] : [to, from];
+      const leftovers = path.join(old, ".git", "worktrees");
+      let reader!: Awaited<ReturnType<typeof startReader>>;
+      let locks: string[] = [];
+      let ended = false;
+      const chmod = fs.chmod.bind(fs);
+      const closed = Promise.withResolvers<void>();
+      spyOn(fs, "chmod").mockImplementation(async (file, mode) => {
+        await chmod(file, mode);
+        if (file === leftovers && !(Number(mode) & 0o400)) closed.resolve();
+      });
+      const moving = moveBeside(state, async () => {
+        reader = await startReader(tree, leftovers);
+        processes.push(reader.child);
+        locks = readdirSync(leftovers).map((name) => path.join(leftovers, name, "locked"));
+      }).finally(() => (ended = true));
+      await closed.promise;
+      // Longer than it takes to look for readers twice.
+      await Bun.sleep(500);
+      expect(ended).toBe(false);
+      expect(((await fs.stat(leftovers)).mode & 0o700).toString(8)).toBe("300");
+      expect(locks.length).toBeGreaterThan(0);
+      expect(await Promise.all(locks.map(exists))).not.toContain(false);
+      await reader.finish();
+      expect(await moving).toBe(outcome === "finished" ? undefined : "publication refused");
+      expect(await exists(old)).toBe(false);
+      expect(records.at(-1)!.undone).toBeFalsy();
+      await expectRegistered(home, tree);
+      expect(await moveProjectFiles(home, old, async () => undefined, { projectId, journal })).toBe(
+        undefined,
+      );
+      await expectRegistered(old, tree);
+    }, 30_000);
+
+    test(`the leftovers of a ${route} that is ${outcome} stay whole while Git does not stop reading them`, async () => {
+      readerWait.limitMs = 100;
+      const state = await fixture();
+      const { from, to, tree, parent, journal, records } = state;
+      await stage(tree, "before the move");
+      const [old, home] = outcome === "finished" ? [from, to] : [to, from];
+      const leftovers = path.join(old, ".git", "worktrees");
+      let reader!: Awaited<ReturnType<typeof startReader>>;
+      const message = await moveBeside(state, async () => {
+        reader = await startReader(tree, leftovers);
+        processes.push(reader.child);
+      });
+      expect(message).toContain("tries again at its next start");
+      // The project can be used, and its worktrees can go, before the next start.
+      await expectRegistered(home, tree);
+      expect(await stagedContent(tree)).toBe("before the move");
+      await runCommand("git", ["-C", home, "worktree", "remove", "--force", tree]);
+      const record = records.at(-1)!;
+      expect(record[outcome === "finished" ? "committed" : "undone"]).toBe(true);
+      const again = recoverProjectMoveFiles(record, outcome === "finished", journal);
+      await expect(again).rejects.toThrow("still reading");
+      for (const name of await fs.readdir(leftovers))
+        expect(await fs.readdir(path.join(leftovers, name))).toContain("locked");
+      await reader.finish();
+      expect(await recoverProjectMoveFiles(record, outcome === "finished", journal)).toEqual([]);
+      expect(await exists(old)).toBe(false);
+      expect(await fs.readdir(parent)).toEqual(outcome === "finished" ? ["moved"] : []);
+      expect(await exists(path.join(home, "README.md"))).toBe(true);
+    }, 30_000);
+
+    test.skipIf(!canHoldPrune)(
+      `a real prune held at a leftover record of a ${route} that is ${outcome} reports and deletes nothing`,
+      async () => {
+        readerWait.limitMs = 100;
+        const state = await fixture();
+        const { root, from, to, tree, journal, records } = state;
+        await stage(tree, "before the move");
+        const [old, home] = outcome === "finished" ? [from, to] : [to, from];
+        // Started in the worktree, it would delete the record by its absolute path. It has found the folder of the record, and looks for the lock next. While the
+        // new path is being published, the worktree leads to the new place.
+        const start = () =>
+          startHeldPrune(path.join(root, "hold"), tree, path.basename(recordOf(old, tree)));
+        let prune!: Awaited<ReturnType<typeof startHeldPrune>>;
+        if (outcome === "finished") prune = await start();
+        const message = await moveBeside(state, async () => {
+          if (outcome === "rolled back") prune = await start();
+        });
+        processes.push(prune.child);
+        expect(message).toContain("tries again at its next start");
+        const options = { projectId, forceCopy };
+        const back = () => moveProjectFiles(home, old, async () => undefined, options);
+        // Nothing takes the place of a folder that a prune is at work in.
+        await expect(back()).rejects.toThrow("not an empty folder");
+        expect(await prune.finish()).toBe("");
+        await recoverProjectMoveFiles(records.at(-1)!, outcome === "finished", journal);
+        expect(await back()).toBe(undefined);
+        await expectRegistered(old, tree);
+        await expectIntact(old, tree, "before the move");
+      },
+      30_000,
+    );
+  }
+}

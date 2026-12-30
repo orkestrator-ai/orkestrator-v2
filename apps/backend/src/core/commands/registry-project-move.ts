@@ -18,7 +18,11 @@ import { comparableProjectPath } from "./projects.js";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import { stopLocalServersForEnvironmentUnlocked } from "./local-server-lifecycle.js";
-import { projectMoveJournal, settleEarlierProjectMove } from "./project-move-journal.js";
+import {
+  projectMoveJournal,
+  removeEarlierMoveLeftovers,
+  settleEarlierProjectMove,
+} from "./project-move-journal.js";
 import { configuredWorktreeLocations, resolveEnvironmentWorktreeRoot } from "../worktrees/index.js";
 import {
   inside,
@@ -187,6 +191,7 @@ export async function moveProject(
     )
       throw new Error("Choose the project's actual checkout before moving it.");
     const from = await resolveProjectGitRoot(storage, projectId);
+    await removeEarlierMoveLeftovers(context, projectId);
     const to = await moveDestination(from, input.parent, input.folderName, storage.getDataDir());
     for (const other of await storage.loadProjects()) {
       if (other.id === projectId || !other.localPath) continue;

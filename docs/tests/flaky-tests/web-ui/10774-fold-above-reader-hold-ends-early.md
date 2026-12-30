@@ -53,3 +53,27 @@
   page for 700 ms gave the same message in 6 of 6 WebKit runs with the old
   helper. With the new one 6 of 6 passed, and the reader moved at most 1.75 px.
   Repeats on the final commit had not run when this was written.
+
+## Group unmounted during the test's setup (2026-12-30)
+
+- **Failure:** `TypeError: null is not an object (evaluating 'list.scrollTop')`
+  in 4 of 800 runs of the WebKit stress run on `2cad545cc` (16 workers, phone
+  layout, three plain runs and one `… and a slow start`). The same run in Chromium
+  passed 800 of 800. The group had not grown yet, so no fold was tested.
+- **Root cause:** the test's setup. It scrolled up until the list mounted the
+  group, then placed it with a second call from the runner. In all four traces the
+  group was then at the edge of the 400 px overscan, and three of them caught it
+  gone (the fourth ends just before). The offsets show the row above it measured
+  210 px shorter than its 320 px estimate. Virtuoso computed its range from the
+  new sizes and the old offset (26,872 - 400 = 26,472, past the group's end at
+  26,469) and only then scrolled by -210 px, so the group left the page until the
+  next `scroll` event. The second call found the row and ran after it was gone.
+- **Not the patch:** Virtuoso orders its range and its upward compensation this
+  way itself, and Orkestrator's clamp handling acts only on an offset at the
+  list's end. The rows on screen kept their place (offset and rows both moved
+  210 px), and all four page snapshots show the group mounted again.
+  `main`'s copy of the test has the same two calls.
+- **Fix:** one call in the page mounts and places the group, and ends only when
+  the group is in place after two rendered frames. No check or limit changed.
+- **Reproduced:** no; the cause was read from the four traces and the library's
+  source. Repeats with this fix had not run when this was written.

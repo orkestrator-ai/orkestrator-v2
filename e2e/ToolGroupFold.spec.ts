@@ -79,7 +79,9 @@ async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
       const running = (element: Element | null, name: string) =>
         element
           ?.getAnimations()
-          .find((animation) => animation instanceof CSSAnimation && animation.animationName === name);
+          .find(
+            (animation) => animation instanceof CSSAnimation && animation.animationName === name,
+          );
       const observer = new MutationObserver((records) => {
         const body = records
           .map((record) => record.target as HTMLElement)
@@ -402,25 +404,35 @@ for (const { reducedMotion, slowStart } of [
       const group = page.locator('[data-chat-message-key="live-fold"]');
       if (position === "above") {
         // Bring the group into overscan immediately above a released viewport:
-        // move up a step at a time until the list mounts it. Each step waits
-        // for rendered frames, not time, so a slow host takes longer instead of
-        // running out of steps. It sits several rows above the end.
+        // move up a step at a time until the list mounts it, then put its end
+        // 40 px above the viewport. Each step waits for rendered frames, not
+        // time, so a slow host takes longer instead of running out of steps. It
+        // sits several rows above the end.
+        // The page does both, and is done once the group is still there after
+        // those frames: when a row above it measures shorter than its estimate,
+        // Virtuoso picks its range from the new sizes and the old offset, and
+        // unmounts a group at the edge of the overscan until the corrected
+        // offset is reported. A second call from the runner landed in that gap
+        // (flake 10774).
         await scroller.evaluate(async (element) => {
           const frame = () =>
             new Promise<void>((resolve) => {
               requestAnimationFrame(() => setTimeout(resolve, 0));
             });
-          while (!element.querySelector('[data-chat-message-key="live-fold"]')) {
-            if (element.scrollTop === 0) throw new Error("The live group never mounted");
-            element.scrollTop -= 250;
+          for (;;) {
+            const row = element.querySelector('[data-chat-message-key="live-fold"]');
+            if (row) {
+              const offset =
+                row.getBoundingClientRect().bottom - element.getBoundingClientRect().top + 40;
+              if (Math.abs(offset) <= 1) return;
+              element.scrollTop += offset;
+            } else {
+              if (element.scrollTop === 0) throw new Error("The live group never mounted");
+              element.scrollTop -= 250;
+            }
             await frame();
             await frame();
           }
-        });
-        await group.evaluate((element) => {
-          const list = element.closest<HTMLElement>('[data-transcript-scroller="true"]')!;
-          list.scrollTop +=
-            element.getBoundingClientRect().bottom - list.getBoundingClientRect().top + 40;
         });
         await readerSettled(scroller);
         const groupBox = (await group.boundingBox())!;

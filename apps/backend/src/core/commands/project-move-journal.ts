@@ -56,7 +56,7 @@ function parseRecord(text: string): ProjectMoveRecord | null {
   try {
     const value = JSON.parse(text) as Partial<ProjectMoveRecord>;
     if (
-      (value?.version !== 1 && value?.version !== 2) ||
+      (value?.version !== 1 && value?.version !== 2 && value?.version !== 3) ||
       typeof value.projectId !== "string" ||
       (value.moveId !== undefined && typeof value.moveId !== "string") ||
       typeof value.from !== "string" ||
@@ -64,7 +64,8 @@ function parseRecord(text: string): ProjectMoveRecord | null {
       !path.isAbsolute(value.from) ||
       !path.isAbsolute(value.to) ||
       (value.mode !== "rename" && value.mode !== "copy") ||
-      !Array.isArray(value.trees)
+      !Array.isArray(value.trees) ||
+      (value.recordNames !== undefined && !Array.isArray(value.recordNames))
     )
       return null;
     return value as ProjectMoveRecord;

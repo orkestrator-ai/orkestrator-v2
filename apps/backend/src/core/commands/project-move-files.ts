@@ -4,10 +4,14 @@ import path from "node:path";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { captureWorktreePathIdentity } from "@orkestrator/protocol/node/worktree-paths";
 import {
+  formerRecordNames,
   guardProjectWorktrees,
   makeFolderLike,
+  newRecordNames,
+  type RecordNames,
   releaseProjectWorktrees,
   removeEmptiedCheckout,
+  renameCopiedRecords,
   transferCheckout,
 } from "../environments/index.js";
 import { listLinkedSubmodules, relinkSubmodules } from "../environments/move.js";
@@ -161,8 +165,19 @@ export async function worktrees(root: string) {
 
 export type LinkedTree = { tree: string; modules: WorktreeMoveSubmodule[] };
 
-/** Connects the worktrees with the checkout at `root`, where it was just moved to. */
-async function repair(root: string, trees: LinkedTree[]) {
+/** Where a submodule's git dir is, when it is in the record of a worktree in `names`. */
+function renamedGitDir(gitDir: string, names: RecordNames): string {
+  const [git, worktrees, record, ...rest] = gitDir.split(path.sep);
+  const name = names.find(([before]) => before === record)?.[1];
+  return name ? path.join(git!, worktrees!, name, ...rest) : gitDir;
+}
+
+/**
+ * Connects the worktrees with the checkout at `root`, where it was just moved to. `names`
+ * says what their records are called there, unless they have the names from before.
+ */
+async function repair(root: string, trees: LinkedTree[], names: RecordNames = []) {
+  // First by the records: a worktree does not know a new name yet, only the old one.
   await git(root, "worktree", "repair");
   // By name as well: Git finds a worktree by its record, and that one is wrong when it
   // is relative to the old place, or empty because Git was stopped while writing it.
@@ -170,7 +185,7 @@ async function repair(root: string, trees: LinkedTree[]) {
   for (const { tree, modules } of [{ tree: root, modules: [] }, ...trees]) {
     await relinkSubmodules(
       tree,
-      modules.map((sub) => ({ ...sub, gitDir: path.join(root, sub.gitDir) })),
+      modules.map((sub) => ({ ...sub, gitDir: path.join(root, renamedGitDir(sub.gitDir, names)) })),
     );
     const common = (await git(tree, "rev-parse", "--git-common-dir")).trimEnd();
     if ((await fs.realpath(path.resolve(tree, common))) !== path.join(root, ".git"))
@@ -189,9 +204,10 @@ type Identity = { dev: number; ino: number };
 export interface ProjectMoveRecord {
   /**
    * 1: the folder itself was renamed. 2: its contents are moved, so that they can be in
-   * two places, which a version that knows only 1 must not try to recover.
+   * two places, which a version that knows only 1 must not try to recover. 3: with
+   * `recordNames`, which a version that does not know them would leave as they are.
    */
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   projectId: string;
   /** In the reason of the locks this move sets. Missing until recovery of version 1. */
   moveId?: string;
@@ -205,6 +221,8 @@ export interface ProjectMoveRecord {
   /** The destination was an empty folder that rollback recreates. */
   emptyTarget: { mode: number } | null;
   trees: LinkedTree[];
+  /** What Git's records of the worktrees are called at `from` and everywhere else. */
+  recordNames?: RecordNames;
   /** Agent session owners whose history follows the checkout. */
   sessionOwners: string[];
   /** The folder at `from`, which stays there until the move is final. */
@@ -269,15 +287,15 @@ async function unchanged(root: string, before: Map<string, string>): Promise<boo
 }
 
 /** Moves the original's contents to `copy`. Returns false, with all of it back, across disks. */
-async function takeContents(from: string, copy: string): Promise<boolean> {
+async function takeContents(from: string, copy: string, names: RecordNames): Promise<boolean> {
   try {
-    await transferCheckout(from, copy, "first");
+    await transferCheckout(from, copy, "first", names);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
   }
   // At once, or at a folder in the checkout that another disk is mounted on.
-  await transferCheckout(copy, from, "last");
+  await transferCheckout(copy, from, "last", formerRecordNames(names));
   if (!(await removeEmptiedCheckout(copy))) throw new Error(`${copy} is in use`);
   return false;
 }
@@ -301,7 +319,7 @@ export async function moveProjectFiles(
   const empty = await inspect(to);
   const moveId = randomUUID();
   const record: ProjectMoveRecord = {
-    version: 2,
+    version: 3,
     projectId: options.projectId,
     moveId,
     expectedPath: options.expectedPath ?? from,
@@ -337,6 +355,9 @@ export async function moveProjectFiles(
     await journal();
     recheckSource();
     await guardProjectWorktrees(from, record.projectId, moveId);
+    const names = await newRecordNames(from);
+    // In the journal before the first of them is used.
+    record.recordNames = names;
     staged = await fs.mkdtemp(path.join(path.dirname(to), ".ork-move-"));
     checkStaged = captureWorktreePathIdentity(staged);
     record.staged = staged;
@@ -348,7 +369,7 @@ export async function moveProjectFiles(
       // while it is still this directory, never a replacement.
       record.copyIdentity = identity(await fs.lstat(copy));
       await journal();
-      if (!(await takeContents(from, copy))) {
+      if (!(await takeContents(from, copy, names))) {
         record.mode = "copy";
         record.copyIdentity = undefined;
       }
@@ -358,6 +379,7 @@ export async function moveProjectFiles(
       if (options.copy) await options.copy(from, copy);
       else await runCommand("cp", ["-Rp", from, copy], { timeoutMs: 7_200_000 });
       await verifyProjectCopy(from, copy);
+      await renameCopiedRecords(from, copy, names);
       record.copyIdentity = identity(await fs.lstat(copy));
       await journal();
     }
@@ -374,7 +396,7 @@ export async function moveProjectFiles(
       await journal();
       recheckSource();
       const kept = checkoutIn(backup);
-      await transferCheckout(from, kept, "first");
+      await transferCheckout(from, kept, "first", names);
       checkBackup = captureWorktreePathIdentity(kept);
       original = await snapshot(kept);
       // Catch edits to early files that landed while later files were being checked.
@@ -382,7 +404,7 @@ export async function moveProjectFiles(
       await options.afterBackup?.(backup);
     }
     checkInstalled = captureWorktreePathIdentity(to);
-    await repair(to, trees);
+    await repair(to, trees, names);
     checkInstalled();
     if (!same(await inspect(to), record.copyIdentity))
       throw new Error("The destination changed during the move.");
@@ -516,7 +538,8 @@ async function restoreOriginal(
     record.sourceIdentity = identity(await fs.lstat(from));
     await journal();
     if (record.moveId) await guardProjectWorktrees(folder, record.projectId, record.moveId);
-    for (const kept of await transferCheckout(folder, from, "last"))
+    const names = formerRecordNames(record.recordNames);
+    for (const kept of await transferCheckout(folder, from, "last", names))
       notes.push(`a file written to ${from} during the move was kept as ${kept}`);
     if (!(await removeEmptiedCheckout(folder)))
       notes.push(`files written to ${folder} during the move are still there`);

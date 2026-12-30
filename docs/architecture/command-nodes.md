@@ -1294,12 +1294,17 @@ which then gets the new name:
 
 - The old folder stays where it is until the new path is published. In it stays a stub
   of each worktree's record, with the two files prune decides by: `gitdir`, which names
-  the worktree, and Git's own lock. A prune always finds a valid, locked record there,
-  so it never decides to delete one, and no late deletion can hit a move that was
-  undone. Undoing moves the contents back.
+  the worktree, and Git's own lock. As long as the folder is there, a prune finds a
+  valid, locked record, so it does not decide to delete one, and no late deletion can hit
+  a move that was undone. Undoing moves the contents back.
 - After publication the live records are in a folder that no earlier process has as its
-  working directory. What is left of the old folder is removed. A file that something
-  has written there meanwhile is kept, and the move reports it.
+  working directory. What is left of the old folder is removed, as is what is left of the
+  new one after an undone move ([below](#removing-the-emptied-records)). A file that
+  something has written there meanwhile is kept, and the move reports it.
+- Each move gives the records new names, `<name>-moved-<random>`, and undoing it the
+  former ones. Only the folder in `.git/worktrees/` is called that: worktree folders,
+  branches and what `git worktree list` shows stay as they are. The journal has both
+  names.
 - Moving the contents is one rename per entry and copies no project files. Across
   disks, also for a mounted folder inside the project, the move is a verified copy, and
   the original is set aside the same way. A process that still has the old folder as its
@@ -1323,6 +1328,28 @@ removed, and the next start tries again. Another move of the project finishes th
 one first. Deleting an environment also takes away the lock a project move left on its
 worktree. Moving a single environment is protected separately
 ([disk-usage.md](../development/disk-usage.md)).
+
+#### Removing the emptied records
+
+A prune that was started before the move can still be at work in the old folder when what
+is left there is removed. It reads the names in `.git/worktrees` first, then looks at
+each record, and can be suspended anywhere in between. Two things keep it from doing harm:
+
+- **`worktrees` leaves in one rename**, with every record in it complete and locked, and
+  is deleted as `.git/orkestrator-emptied-worktrees`, where Git does not look. A prune
+  finds all records or no `worktrees` folder, and Git 2.48 and later then stops with
+  `Invalid path`. Taking out one record at a time would not do: a record that is missing
+  from an existing `worktrees` folder counts as dead. When something else was written to
+  a record, all of them stay where they are, locked.
+- **The new names.** A prune can still decide to delete a record that has just gone: with
+  a Git before 2.48, whenever it had read the names before, and with any Git when the
+  rename falls between two of its looks at one record. `git worktree prune -v` then
+  reports `not a valid directory` or `gitdir file does not exist`. There is nothing left
+  to delete, unless the project returns to the same path first: a prune that was started
+  in a linked worktree deletes by the absolute path. It then deletes a name that no
+  record there has any more.
+
+A backend that stops during the removal finishes it at the next start.
 
 ### Comparing and updating project files across leaves
 

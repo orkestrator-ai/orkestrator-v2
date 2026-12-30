@@ -52,6 +52,13 @@ async function commonDir(tree: string) {
   return fs.realpath(path.resolve(tree, stdout.trim()));
 }
 
+/** The lock of a worktree's record, which a move gives a new name. */
+async function movedLock(root: string, worktree: string) {
+  const records = path.join(root, ".git", "worktrees");
+  const name = (await fs.readdir(records)).find((entry) => entry.startsWith(`${worktree}-moved-`));
+  return path.join(records, name!, "locked");
+}
+
 for (const forceCopy of [false, true]) {
   test(`project ${forceCopy ? "verified copy" : "rename"} preserves dirty files and repairs a stopped worktree`, async () => {
     const { projectPath, startLocal, storage, input, dest, context, commands } = await fixture();
@@ -121,6 +128,10 @@ test("linked submodules keep their own backlinks to the moved checkout", async (
   const env = await startLocal();
   await storage.updateEnvironment(env.id, { status: "stopped" });
   await addNestedSubmodules(root, projectPath, env.worktreePath!);
+  const commit = spyOn(storage, "commitProjectMove").mockRejectedValueOnce(new Error("refused"));
+  await expect(moveProject(input, context)).rejects.toThrow("refused");
+  await expectSubmodulesLinked(env.worktreePath!);
+  commit.mockRestore();
   await moveProject(input, context);
   await expectSubmodulesLinked(env.worktreePath!);
 }, 30_000);
@@ -457,7 +468,8 @@ test("startup recovery restores a move the backend stopped during publication", 
   await stopped;
   expect(await exists(path.join(projectPath, "README.md"))).toBe(false);
   const locked = path.join(".git", "worktrees", path.basename(env.worktreePath!), "locked");
-  expect(await exists(path.join(dest, locked))).toBe(true);
+  expect(await exists(path.join(projectPath, locked))).toBe(true);
+  expect(await exists(await movedLock(dest, path.basename(env.worktreePath!)))).toBe(true);
   await recoverInterruptedProjectMoves(context);
   expect(await exists(path.join(projectPath, locked))).toBe(false);
   expect(await fs.readFile(path.join(projectPath, "README.md"), "utf8")).toBe("fixture");
@@ -482,7 +494,6 @@ test("startup recovery keeps its record until every worktree is unlocked", async
       name,
       path.join(root, "extra", name),
     ]);
-  const locks = names.map((name) => path.join(dest, ".git", "worktrees", name, "locked"));
   const journals = path.join(storage.getDataDir(), "project-moves");
   let reached!: () => void;
   const stopped = new Promise<void>((resolve) => (reached = resolve));
@@ -500,6 +511,7 @@ test("startup recovery keeps its record until every worktree is unlocked", async
     },
   );
   await stopped;
+  const locks = await Promise.all(names.map((name) => movedLock(dest, name)));
 
   // The disk with the new checkout is offline, which is not a checkout without locks.
   const offline = path.join(root, "offline");

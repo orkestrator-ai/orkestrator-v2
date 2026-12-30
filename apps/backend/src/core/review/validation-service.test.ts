@@ -558,3 +558,98 @@ test("preparation carries how many tests a command ran and rejects a negative co
     )[0]!.status,
   ).toBe("failed");
 });
+
+test.each([
+  ["the default branch's setup commands", undefined, 1],
+  [
+    "setup commands only this branch has",
+    '{"setupLocal":["echo other >> .orkestrator/installs"]}',
+    0,
+  ],
+])(
+  "a pipeline's run after a merge with changed packages, with %s",
+  async (_name, ownConfig, expectedInstalls) => {
+    const { root, git } = await fixture();
+    const commitFile = async (file: string, contents: string) => {
+      await writeFile(path.join(root, file), contents);
+      git("add", ".");
+      git("commit", "-m", file);
+    };
+    await commitFile("orkestrator-ai.json", '{"setupLocal":["echo run >> .orkestrator/installs"]}');
+    await commitFile("package.json", "{}\n");
+    const createdFromCommit = git("rev-parse", "HEAD");
+    git("switch", "-c", "work");
+    await commitFile("change.txt", "change\n");
+    if (ownConfig) await commitFile("orkestrator-ai.json", ownConfig);
+    git("switch", "main");
+    await commitFile("package.json", '{"version":"2.0.0"}\n');
+    git("update-ref", "refs/remotes/origin/main", "main");
+    git("switch", "work");
+    git("merge", "main", "-m", "take in the target");
+    const context = {
+      storage: {
+        getEnvironment: async () => ({
+          id: "env",
+          projectId: "project",
+          name: "env",
+          status: "running",
+          environmentType: "local",
+          worktreePath: root,
+          buildPipelineId: "pipeline",
+          createdFromCommit,
+        }),
+        getBuildPipeline: async () => ({ id: "pipeline", environmentId: "env" }),
+        getProject: async () => ({ id: "project", localPath: root }),
+        getRepositoryConfig: async () => ({ defaultBranch: "main" }),
+        setupApprovals: { isSetupCommandsApproved: () => false },
+        environmentIsolation: { assignEnvironmentPortBase: async () => 21_000 },
+      },
+      appRoot: root,
+      resourceRoot: root,
+      toolchainBinDir: path.dirname(process.execPath),
+      runtime: new BackendRuntime({ emit: () => undefined }),
+    } as unknown as CommandContext;
+    const initial = newReviewValidationRun(`review-validation-install-${expectedInstalls}`, {
+      headRef: git("rev-parse", "HEAD"),
+      commands: [command("check", "true")],
+      limitations: [],
+    });
+    const previous = {
+      ORKESTRATOR_TEST_SCHEDULER_DIR: process.env.ORKESTRATOR_TEST_SCHEDULER_DIR,
+      SHELL: process.env.SHELL,
+    };
+    process.env.ORKESTRATOR_TEST_SCHEDULER_DIR = path.join(root, ".orkestrator", "test-scheduler");
+    process.env.SHELL = "/bin/bash";
+    try {
+      let run = await controlReviewValidation("env", initial, "start", context, {
+        targetBranch: "main",
+      });
+      const deadline = Date.now() + 10_000;
+      while (["planned", "running"].includes(run.status) && Date.now() < deadline) {
+        await Bun.sleep(50);
+        run = await controlReviewValidation("env", run, "status", context);
+      }
+      const installs = await readFile(path.join(root, ".orkestrator/installs"), "utf8").catch(
+        () => "",
+      );
+      expect(installs).toBe("run\n".repeat(expectedInstalls));
+      expect(run.results[0]!.status).toBe(expectedInstalls ? "passed" : "incomplete");
+      // The Test step and the review package read what kept the tests from running.
+      const [validation] = parseReviewPreparationValidation(
+        validationPreparation(run).validation,
+        run.id,
+      );
+      if (!expectedInstalls) {
+        expect(validation!.limitation).toContain("have not been approved on this machine");
+      }
+    } finally {
+      await controlReviewValidation("env", initial, "cancel", context).catch(() => {});
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      await cleanupReviewValidationFixtures();
+    }
+  },
+  30_000,
+);

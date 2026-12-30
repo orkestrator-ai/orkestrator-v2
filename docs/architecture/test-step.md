@@ -688,6 +688,43 @@ is gone or does not answer any more is replaced by itself
   named runs again after any later commit, one that only edits documentation
   included.
 
+### Changed packages
+
+An environment installs its packages once, when it is created. A pipeline's
+branch can take in commits later, through a merge, a rebase or a resolved
+conflict, and those can change what has to be installed. The worker therefore
+checks before a run's first command (`review/package-install.ts`):
+
+- **What counts.** A package manifest, a lock file or a package patch of any
+  common package manager differs from the last install, and a commit from outside
+  the branch changed it. A patch outside a `patches/` folder counts when a
+  manifest names it. The branch's own package changes do not count: the agent that
+  makes them installs them. Git's history answers this, so a run without such a
+  commit starts no install.
+- **What runs.** The project's own setup commands, as at creation: `setupLocal` in
+  the user's login shell, or the `setupContainer` steps. No package manager is
+  known by name. Without setup commands nothing runs. `aptPackages` and the root
+  steps of a container do not run again.
+- **Approval stays as it was.** A local environment's commands run only when they
+  are [trusted on this machine](setup-approval.md). Nobody is asked: commands
+  without trust do not run, and the tests are reported as below.
+- **When it fails** no test runs. Each entry says that the packages could not be
+  installed, which setup command failed and where its output is
+  (`package-install.txt` beside the run's results). That is a problem of the
+  machine: it is tried once more and is then a [gap](#test-gaps), without a Fix.
+- **What it changes is taken back.** Tracked files that were clean before the
+  install are restored, and lock files it created are removed. A file that already
+  had uncommitted changes is left as it is. Any other new file stays, because tests
+  may need it, and is listed as changed since the snapshot.
+
+The commit of the last install is kept in the checkout's own Git folder, so each
+environment answers for itself, on whatever machine it runs. Until there is one,
+the commit the environment was created from counts. An install has 30 minutes
+(`ORKESTRATOR_PACKAGE_INSTALL_TIMEOUT_MS`) and holds no place in the machine's test
+queue. It happens only in a build pipeline's own environment, in both test orders.
+[Long checks](pipeline-long-checks.md) never install, because an agent is at work
+beside them, and neither does a Multi Review of any other environment.
+
 ### A test runner that hangs or is gone
 
 A worker writes a sign of life twice a second. When it stops doing so, the step
@@ -1136,6 +1173,13 @@ the counts, the gaps and any reason no pull request opened
 - Default (chosen): every project gets the shorter build. A project whose tests
   cannot be traced relies on its agents' list and its own rules, and the result
   says so. `before-review` brings the full validation back.
+
+**Changed packages are installed with the project's setup commands.**
+- A package manager's own install command, chosen by lock file: faster where setup
+  also builds, but needs a rule per manager, misses workspaces and patches set up
+  another way, and would be a command nobody approved.
+- The setup commands (chosen): what the environment was created with, under the
+  approval that already exists. They may do more than install.
 
 **Direct users and nearby tests, not everything that reaches the change.**
 - Everything reachable: catches indirect breaks. In this repository most

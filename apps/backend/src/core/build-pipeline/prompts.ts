@@ -1315,7 +1315,7 @@ function baseSyncStep(targetBranch: string, existing?: string): string {
  * generators for them says how to use them in its instructions.
  */
 export const MERGE_REPOSITORY_TOOLING_INSTRUCTION =
-  "Before merging, run any merge setup the repository's instructions name (such as registering its merge drivers). Regenerate files the repository generates, such as indexes and manifests, with its own commands rather than editing them by hand.";
+  "Before merging, run any merge setup the repository's instructions name (such as registering its merge drivers). Regenerate files the repository generates, such as indexes and manifests, with its own commands rather than editing them by hand. When the merge brings in a changed package manifest, lockfile or package patch, install the packages the way the repository's instructions or setup commands do before you run any check, and commit nothing that install changed unless it belongs to the merge.";
 
 /**
  * The base keeps moving while a conflict is resolved: a second merge pass was

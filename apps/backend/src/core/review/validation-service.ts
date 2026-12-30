@@ -25,6 +25,7 @@ import {
   type ReviewValidationControlAction,
 } from "./validation-worker.js";
 import { localEnvironmentIsolationEnv, withEnvironmentIsolation } from "../environments/index.js";
+import { packageInstallInput } from "./package-install-input.js";
 import type { ReviewPreparationResult } from "./prompts.js";
 
 // The per-test list a validation row expands to; read beside the output.
@@ -358,6 +359,9 @@ async function controlReviewValidationOnce(
           ? await validationTargetRef(environment, context)
           : `origin/${validateGitRefName(options.targetBranch, "target branch")}`))
       : undefined;
+  // An agent is at work beside a long check, and an install would get in its way.
+  const install =
+    action === "start" && !longCheck ? await packageInstallInput(environment, context) : undefined;
   // Compact transport only: neither command output nor file contents return here.
   const { args, stdin, redactValues } = validationControlRequest({
     root,
@@ -367,6 +371,7 @@ async function controlReviewValidationOnce(
     targetRef,
     longCheck: longCheck || undefined,
     ...(action === "start" ? { label: environment.name } : {}),
+    ...(install ? { install } : {}),
   });
   // A start launches the worker, which hands its environment to every planned
   // command: the worktree's own Compose project and port block, as its

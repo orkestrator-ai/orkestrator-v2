@@ -1265,7 +1265,9 @@ export async function readPullRequestEnding(
   ref: GitHubPullRequestRef,
   options: GitHubPullRequestRequestOptions,
 ): Promise<
-  | { state: "open" | "closed" | "unconfirmed" }
+  | { state: "open" }
+  | { state: "closed" }
+  | { state: "unconfirmed" }
   | { state: "merged"; sha: string; headSha: string; baseRef: string }
 > {
   assertPullRequestRef(ref);

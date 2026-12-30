@@ -568,11 +568,17 @@ and `dist/index.d.ts`:
   engines, and CI's Mobile shell job runs it.
 - The list can grow again before that event, when its last message streams, and
   the offset is then no longer at the end. So Virtuoso's own resize delivery,
-  which runs between the clamp and the growth, notes the clamped offset and
-  height (`orkDelivered`), and an event at that offset is measured first too.
-  Virtuoso would compensate for the net change; `orkShift` corrects that to what
-  the rows above lost and the clamp did not already move, so growth below never
-  counts. A measurement can also move the list at once (a follower is pinned to
+  which runs between the clamp and the growth, notes the clamped offset and the
+  list's own height (`orkDelivered`), and an event at that offset is measured
+  first too. Virtuoso would compensate for the net change; `orkShift` corrects
+  that to what the rows above lost and the clamp did not already move, so growth
+  below never counts. The list's height is used, not the scroller's, because the
+  scroller's also holds the footer, whose growth Virtuoso does not compensate
+  for. The correction is owed even when the last row grew by exactly what was
+  lost and the total did not change. It is therefore applied once, to the first
+  list state of that measurement's sizes, in place of the part Virtuoso noted for
+  the last clamp, which it does not renew while the height stays the same. A
+  measurement can also move the list at once (a follower is pinned to
   the new end), so the event reports the offset read after it. Reporting the
   earlier one made the next clamp look too small, and a follower was moved 272 px
   off the end by a reflow (11 of 120 WebKit runs of a probe). Without the note

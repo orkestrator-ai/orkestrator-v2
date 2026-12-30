@@ -985,6 +985,13 @@ An Address Findings answer ends with a fenced `orkestrator-test-list` block. A
 missing or unreadable one never blocks: Orkestrator's own checked list covers
 those changes and the result says so.
 
+The transcript shows the block as one closed line, "Test list handed over: 5
+tests, 4 checks", that opens into the entries with their reasons and can copy
+the original text. The line never says that anything ran. A block that cannot
+be read says so instead ([rich-transcripts.md](rich-transcripts.md#test-list-blocks)).
+The block's name and how it is read are shared by the backend and the interface
+(`packages/protocol/src/test-list-block.ts`).
+
 ### What happens after a run
 
 | Result | Next |

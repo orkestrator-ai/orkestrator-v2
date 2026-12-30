@@ -57,6 +57,20 @@ export function useRichMessageIdentity(): RichMessageIdentity | null {
   return useContext(RichMessageContext);
 }
 
+/**
+ * The message the running turn is still writing, or null. A shell that knows
+ * its turn state provides it: text alone cannot tell a reply whose output has
+ * paused from one that ended early.
+ */
+export const WritingMessageContext = createContext<string | null>(null);
+
+/** Whether the message around this block is still being written. */
+export function useIsMessageBeingWritten(): boolean {
+  const writing = useContext(WritingMessageContext);
+  const message = useContext(RichMessageContext);
+  return writing !== null && writing === message?.messageId;
+}
+
 /** Fallback scope for transcripts rendered outside a native agent tab (previews, tests). */
 const DETACHED_SCOPE: RichTranscriptScope = {
   backendId: null,

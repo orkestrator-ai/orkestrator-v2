@@ -456,6 +456,42 @@ describe("GraphRunTab inspector", () => {
     });
   });
 
+  test("a preparation's test list shows as one line, not raw JSON", async () => {
+    stored = reviewRun([act({ nodeId: "plan" }, { outputs: { tests: "artifact-tests" } })]);
+    const list = {
+      tests: [{ kind: "file", target: "src/cart.test.ts", reason: "Covers the cart" }],
+      checks: [],
+      testFilesCommand: null,
+      notCovered: [],
+    };
+    handlers.graph_run_artifact = (args) => ({
+      artifact: {
+        formatVersion: 1,
+        id: args.artifactId,
+        digest: "d",
+        type: "markdown@1",
+        runId: "run-1",
+        producer: { nodeId: "plan", activation: "x", port: "tests" },
+        inputs: [],
+        createdAt: "2026-10-29T10:00:00.000Z",
+        bytes: 64,
+        state: "live",
+      },
+      value: {
+        markdown: `Committed.\n\n\`\`\`orkestrator-test-list\n${JSON.stringify(list)}\n\`\`\`\n\n\`\`\`json\n{"a":1}\n\`\`\``,
+      },
+    });
+    renderTab();
+    await screen.findByTestId("graph-run-title");
+    fireEvent.click(faceOf("plan"));
+    const line = await screen.findByRole("button", { name: /Test list handed over/ });
+    expect(line.textContent).toBe("Test list handed over: 1 test, no checks");
+    fireEvent.click(line);
+    expect(screen.getByRole("list", { name: "Tests" }).textContent).toContain("src/cart.test.ts");
+    // Any other block is the plain code block it was.
+    expect(inspector().querySelector("pre")!.textContent).toBe('{"a":1}\n');
+  });
+
   test("answers an agent's question through graph_run_answer", async () => {
     const question = {
       id: "22222222-2222-4222-8222-222222222222",

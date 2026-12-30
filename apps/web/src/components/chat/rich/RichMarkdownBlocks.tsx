@@ -7,6 +7,7 @@
  * Fence routing is explicit and lives only here:
  *  - `mermaid` → `MermaidBlock` (renders only once the fence is closed);
  *  - `chart`   → `ChartFenceBlock` (the native chart workstream validates it);
+ *  - `orkestrator-test-list` → `TestListBlock` (one closed line);
  *  - anything else, including `json`, `html`, `svg` and JavaScript, is inert
  *    source in `CodeBlock` — never executed, never promoted to an artifact.
  */
@@ -18,6 +19,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Components, ExtraProps } from "react-markdown";
+import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import { MarkdownLink } from "@/components/chat/MessageMarkdown";
 import { inlineCodeFileReference } from "@/lib/chat/inline-file-reference";
 import { useRichBlockViewKey } from "@/lib/chat/rich-identity";
@@ -36,6 +38,7 @@ import { isRichCalloutKind, RichCallout } from "./RichCallout";
 import { RichDetails } from "./RichDetails";
 import { RichSearchMirror } from "./RichMarkdownBlocks.shared";
 import { richTablePropsFromHast, RichTable } from "./RichTable";
+import { TestListBlock } from "./TestListBlock";
 
 interface ElementProps {
   node?: HastNode;
@@ -82,6 +85,17 @@ function RichCodeElement(
         </div>
         <RichSearchMirror text={chartFenceSearchText(source, closed)} />
       </div>
+    );
+  }
+  if (language === TEST_LIST_BLOCK) {
+    return (
+      <TestListBlock
+        source={source}
+        closed={closed}
+        blockKey={blockKey}
+        live={render.live}
+        clipped={render.clipped}
+      />
     );
   }
   return (

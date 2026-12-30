@@ -14,7 +14,8 @@
  *    `MarkdownListItem` does; images and checkboxes contribute nothing;
  *  - each rich block contributes its semantic search segment: a code block its
  *    displayed body, a diagram its source (kept findable, and revealable, even
- *    while the preview is shown), a chart its labels, a disclosure its summary
+ *    while the preview is shown), a chart its labels, a test list its entries
+ *    (or its source when it cannot be read), a disclosure its summary
  *    plus its body (findable while collapsed through a hidden mirror the block
  *    renders, with a reveal action that opens it).
  *
@@ -30,7 +31,9 @@
  */
 import Markdown from "react-markdown";
 import { parseChartSpec } from "@orkestrator/protocol/chart-spec";
+import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import { chartSpecSearchText } from "@/lib/chat/rich-search-text";
+import { readTestListView, testListViewSearchText } from "@/lib/chat/test-list-view";
 import {
   blockMarkdownPlugins,
   INLINE_PLUGINS,
@@ -81,6 +84,8 @@ export function richCodeSearchText(properties: Record<string, unknown> | undefin
   const source = typeof properties?.source === "string" ? properties.source : "";
   if (properties?.language === "chart")
     return chartFenceSearchText(source, properties.closed === true);
+  if (properties?.language === TEST_LIST_BLOCK)
+    return testListViewSearchText(readTestListView(source, properties.closed === true));
   return codeDisplayText(source);
 }
 
@@ -132,6 +137,8 @@ function keyedBlock(
     case RICH_ELEMENTS.code: {
       const language = node.properties?.language;
       if (language === "chart") return null;
+      if (language === TEST_LIST_BLOCK)
+        return { blockId, kind: "details", reveal: "open-disclosure" };
       return language === "mermaid"
         ? { blockId, kind: "diagram", reveal: "show-source" }
         : { blockId, kind: "code", reveal: null };

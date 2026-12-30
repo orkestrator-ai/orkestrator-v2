@@ -139,6 +139,27 @@ describe("message History source", () => {
     expect(await search("bk_node_0")).toEqual([]);
   });
 
+  test("a handed-over test list is found by its entries and quoted without JSON", async () => {
+    const list = JSON.stringify({
+      tests: [{ kind: "file", target: "src/cart.test.ts", reason: "Covers the cart" }],
+      checks: ["bun run lint"],
+      testFilesCommand: null,
+      notCovered: [],
+    });
+    const provider = createMessageHistoryProvider({
+      machine: () => null,
+      sources: () => [
+        source("t1", [
+          message("m1", `Fixed the cart total.\n\n\`\`\`orkestrator-test-list\n${list}\n\`\`\``),
+        ]),
+      ],
+    });
+    const { rows } = await provider.search("cart.test.ts", new AbortController().signal);
+    expect(rows.map((row) => row.snippet)).toEqual([
+      "Fixed the cart total. src/cart.test.ts Covers the cart bun run lint",
+    ]);
+  });
+
   test("an excerpt is one line around the match", () => {
     const content = `${"a ".repeat(60)}needle\n\nin the\n haystack ${"b ".repeat(60)}`;
     const snippet = messageSnippet(content, "needle");

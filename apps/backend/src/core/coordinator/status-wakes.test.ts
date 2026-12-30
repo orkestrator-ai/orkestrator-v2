@@ -2009,6 +2009,14 @@ describe("status classification and bounds", () => {
         { role: "assistant", content: "", parts: [{ type: "tool-invocation" }] },
       ]),
     ).toBe("newest answer");
+    expect(
+      lastAssistantText([
+        {
+          role: "assistant",
+          content: 'Fixed.\n\n```orkestrator-test-list\n{"tests":[]}\n```\n',
+        },
+      ]),
+    ).toBe("Fixed. [Test list handed over]");
     expect(lastAssistantText(undefined)).toBeUndefined();
     expect(lastAssistantText([{ role: "assistant", content: "x".repeat(2_000) }])!.length).toBe(
       400,

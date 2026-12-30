@@ -35,6 +35,9 @@ const ON_DEMAND_MODULES = [
   "components/chat/NativeMessage.tsx",
   "components/chat/native-message-search.ts",
   "components/chat/rich/ArtifactLiveHost.tsx",
+  "components/chat/rich/TestListBlock.tsx",
+  "lib/chat/test-list-view.ts",
+  "../../../packages/protocol/src/test-list-block.ts",
   // Its store and live-session client show nothing until an artifact is opened.
   "components/chat/rich/LazyArtifactLiveHost.tsx",
   "stores/artifactLiveHostStore.ts",

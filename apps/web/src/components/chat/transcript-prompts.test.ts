@@ -123,6 +123,13 @@ describe("replyPreviewFor", () => {
     expect(replyPreviewFor(messages, "a")).toBe("What it is An answer");
   });
 
+  test("names a handed-over test list instead of showing its JSON", () => {
+    const reply = `Fixed.\n\n\`\`\`orkestrator-test-list\n{"tests":["${"x".repeat(3_000)}"]}\n\`\`\``;
+    expect(replyPreviewFor([row("a", "user", "Fix"), row("b", "assistant", reply)], "a")).toBe(
+      "Fixed. [Test list handed over]",
+    );
+  });
+
   test("is empty for a prompt not yet answered, or one that is gone", () => {
     expect(replyPreviewFor(messages.slice(0, 2), "a")).toBe("");
     expect(replyPreviewFor(messages, "c")).toBe("");

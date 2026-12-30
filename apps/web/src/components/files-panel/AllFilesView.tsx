@@ -175,7 +175,7 @@ export function AllFilesView({
   const expandedFolders = useFilesPanelStore((state) => state.expandedFolders);
   const closePanel = useFilesPanelChromeStore((state) => state.closePanel);
   const setFolderExpanded = useFilesPanelStore((state) => state.setFolderExpanded);
-  const { createFileTab } = useTerminalContext();
+  const { createFileTab, openFilePaths } = useTerminalContext();
   const isMobile = useMediaQuery("(max-width: 767px)");
   const [moveSourcePaths, setMoveSourcePaths] = useState<string[] | null>(null);
   const [createParentDirectory, setCreateParentDirectory] = useState<string | null>(null);
@@ -521,6 +521,7 @@ export function AllFilesView({
         <FileTreeList
           nodes={fileTree}
           selectedPath={anchorPath ?? selectedPaths.at(-1)}
+          openPaths={openFilePaths}
           revealPath={revealPath}
           onRevealed={clearReveal}
           onFileClick={stableFileClick}

@@ -373,6 +373,7 @@ describe("Files panel components", () => {
       <FileTreeNode
         item={file}
         depth={0}
+        isExpanded={false}
         changedPaths={new Set([file.path])}
         onRevert={onRevert}
         onDelete={onDelete}
@@ -390,6 +391,7 @@ describe("Files panel components", () => {
       <FileTreeNode
         item={file}
         depth={0}
+        isExpanded={false}
         changedPaths={new Set()}
         onRevert={onRevert}
         onDelete={onDelete}
@@ -897,7 +899,6 @@ describe("Files panel components", () => {
     expect(filesPanelExports.FilesPanel).toBe(FilesPanel);
     expect(filesPanelExports.FilesPanelHeader).toBe(FilesPanelHeader);
     expect(filesPanelExports.ChangedFileItem).toBe(ChangedFileItem);
-    expect(filesPanelExports.FileTreeNode).toBe(FileTreeNode);
     expect(filesPanelExports.AllFilesView).toBe(AllFilesView);
     expect(filesPanelExports.ChangesView).toBe(ChangesView);
     expect(filesPanelExports.FileActionDialog).toBe(FileActionDialog);

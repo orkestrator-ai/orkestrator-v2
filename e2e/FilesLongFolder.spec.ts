@@ -15,8 +15,8 @@ const pane = (page: Page) => page.locator("[data-scroll-viewport]");
 const row = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const rowCount = (page: Page) => pane(page).getByRole("listitem").count();
 
-async function openLongFolder(page: Page) {
-  await page.goto("/files-empty-space?tree=huge");
+async function openLongFolder(page: Page, params = "") {
+  await page.goto(`/files-empty-space?tree=huge${params}`);
   await row(page, "build").click();
   await expect(row(page, "artifact-0000.o")).toBeVisible();
 }
@@ -27,6 +27,50 @@ async function scrollToFile(page: Page, index: number) {
     element.scrollTop = target * 28;
   }, index);
   await expect(row(page, `artifact-${String(index + 5).padStart(4, "0")}.o`)).toBeInViewport();
+}
+
+/** Scrolls to each place in turn and names the points that show no row in the next frame. */
+async function pointsWithoutRow(page: Page, places: number[]) {
+  return pane(page).evaluate(async (element, targets) => {
+    const box = element.getBoundingClientRect();
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const missing: string[] = [];
+    for (const target of targets) {
+      element.scrollTop = target;
+      await frame();
+      for (const offset of [60, box.height / 2, box.height - 20]) {
+        const hit = document.elementFromPoint(box.x + 120, box.y + offset);
+        if (!hit?.closest("button")) missing.push(`${target}+${offset}`);
+      }
+    }
+    return missing;
+  }, places);
+}
+
+/** Lists 60 more files at the start of the long folder, above what is in view. */
+async function addFilesAbove(page: Page) {
+  await page.evaluate(() => {
+    for (let index = 0; index < 60; index += 1) {
+      window.addFixtureFile?.("build", `a-new-${index}.o`);
+    }
+  });
+}
+
+/** The app's own zoom in a browser client, with a page that still fits the window. */
+async function zoomPage(page: Page, zoom: number) {
+  await page.evaluate((factor) => {
+    document.documentElement.style.zoom = `${factor * 100}%`;
+    document.querySelector("main")!.style.height = `${100 / factor}vh`;
+  }, zoom);
+}
+
+async function renameTo(page: Page, name: string, newName: string) {
+  await row(page, name).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Rename file" });
+  await dialog.getByLabel("File name").fill(newName);
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
 }
 
 async function top(locator: Locator) {
@@ -70,21 +114,9 @@ test("scrolling anywhere shows rows in the same frame, with their place in the f
   page,
 }) => {
   await openLongFolder(page);
-  const misses = await pane(page).evaluate(async (element) => {
-    const box = element.getBoundingClientRect();
-    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
-    const missing: string[] = [];
-    for (const target of [300, 4_000, 60_000, 139_000, 90_000, 91_500, 0]) {
-      element.scrollTop = target;
-      await frame();
-      for (const offset of [60, box.height / 2, box.height - 20]) {
-        const hit = document.elementFromPoint(box.x + 120, box.y + offset);
-        if (!hit?.closest("button")) missing.push(`${target}+${offset}`);
-      }
-    }
-    return missing;
-  });
-  expect(misses).toEqual([]);
+  expect(await pointsWithoutRow(page, [300, 4_000, 60_000, 139_000, 90_000, 91_500, 0])).toEqual(
+    [],
+  );
 
   await scrollToFile(page, 2_500);
   expect(await rowCount(page)).toBeLessThan(MAX_ROWS);
@@ -127,7 +159,8 @@ test("a selected file can be focused and shown after its row left the screen", a
   const selected = row(page, "artifact-1005.o");
   await selected.click();
   await scrollToFile(page, 4_000);
-  // Another row takes the focus; the selection alone keeps the first one.
+  // Another row takes the focus, and the press ended: the selection alone,
+  // passed down by the view, keeps the first one.
   await row(page, "artifact-4005.o").focus();
   await expect(selected).not.toBeInViewport();
   await expect(selected).toHaveAttribute("aria-pressed", "true");
@@ -162,11 +195,7 @@ test("renaming shows the file where its new name puts it, and cancelling leaves 
   await expect(renamed).toBeInViewport();
   await expect(renamed).toHaveAttribute("aria-pressed", "true");
 
-  await renamed.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Rename…" }).click();
-  await dialog.getByLabel("File name").fill("zz-last.o");
-  await page.keyboard.press("Enter");
-  await expect(dialog).toHaveCount(0);
+  await renameTo(page, "artifact-2005.o", "zz-last.o");
   await expect(renamed).toHaveCount(0);
   await expect(row(page, "zz-last.o")).toBeInViewport();
   await expect(row(page, "zz-last.o")).toHaveAttribute("aria-pressed", "true");
@@ -206,14 +235,152 @@ test("files listed above the view do not move the rows in it", async ({ page }) 
   await scrollToFile(page, 2_000);
   const watched = row(page, "artifact-2005.o");
   const before = await top(watched);
-  await page.evaluate(() => {
-    for (let index = 0; index < 60; index += 1) {
-      window.addFixtureFile?.("build", `a-new-${index}.o`);
-    }
-  });
+  await addFilesAbove(page);
   await expect(page.getByRole("listitem").filter({ has: watched }).last()).toHaveAttribute(
     "aria-setsize",
     String(FILES + 61),
   );
   expect(Math.abs((await top(watched)) - before)).toBeLessThanOrEqual(1);
+});
+
+for (const zoom of [0.8, 1.25]) {
+  test(`at ${zoom * 100}% app zoom the rows in view are drawn, held still and revealed`, async ({
+    page,
+  }) => {
+    await openLongFolder(page);
+    await zoomPage(page, zoom);
+    expect(await pointsWithoutRow(page, [4_000, 70_000, 138_000])).toEqual([]);
+
+    await scrollToFile(page, 2_500);
+    const watched = row(page, "artifact-2505.o");
+    const before = await top(watched);
+    await addFilesAbove(page);
+    await expect(page.getByRole("listitem").filter({ has: watched }).last()).toHaveAttribute(
+      "aria-setsize",
+      String(FILES + 61),
+    );
+    expect(Math.abs((await top(watched)) - before)).toBeLessThanOrEqual(1);
+
+    await renameTo(page, "artifact-2505.o", "zz-last.o");
+    await expect(row(page, "zz-last.o")).toBeInViewport({ ratio: 0.9 });
+  });
+}
+
+test("Tab from outside enters a long list at its first and last rows", async ({ page }) => {
+  await openLongFolder(page);
+  await scrollToFile(page, 2_500);
+  await page.getByRole("button", { name: "Before", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(row(page, "build")).toBeFocused();
+  await expect(row(page, "build")).toBeInViewport();
+
+  await scrollToFile(page, 2_500);
+  await page.getByRole("button", { name: "After", exact: true }).focus();
+  await page.keyboard.press("Shift+Tab");
+  // The last control of the last row.
+  const last = page.getByRole("button", { name: "Move README.md to another folder" });
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport();
+});
+
+test("a folder below a long open one opens without scrolling to it first", async ({ page }) => {
+  await openLongFolder(page);
+  const below = row(page, "src");
+  await expect(below).toBeVisible();
+  await expect(below).not.toBeInViewport();
+  await below.focus();
+  await page.keyboard.press("Enter");
+  await expect(row(page, "main.ts")).toBeInViewport();
+});
+
+test("a row is let go once its drag ends and the focus leaves the list", async ({ page }) => {
+  await openLongFolder(page);
+  await scrollToFile(page, 1_000);
+  const source = row(page, "artifact-1005.o");
+  const box = (await source.boundingBox())!;
+  await page.mouse.move(box.x + 60, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 60, box.y + 40, { steps: 4 });
+  await expect(source).toHaveClass(/opacity-50/);
+  // Dropped on another file, which takes nothing.
+  await page.mouse.up();
+  await expect(source).not.toHaveClass(/opacity-50/);
+
+  await page.getByRole("button", { name: "Before", exact: true }).focus();
+  await scrollToFile(page, 4_000);
+  await expect(source).toHaveCount(0);
+  expect(await rowCount(page)).toBeLessThan(MAX_ROWS);
+});
+
+test("a file open in a tab can be focused without scrolling to it, and does not move the list", async ({
+  page,
+}) => {
+  await openLongFolder(page, "&open=build/artifact-3000.o");
+  const open = row(page, "artifact-3000.o");
+  await expect(open).toHaveCount(1);
+  await expect(open).not.toBeInViewport();
+  expect(await rowCount(page)).toBeLessThan(MAX_ROWS);
+  await page.evaluate(() => window.addFixtureFile?.("build", "zz-other.o"));
+  expect(await pane(page).evaluate((element) => element.scrollTop)).toBe(0);
+
+  await open.focus();
+  await expect(open).toBeInViewport();
+  await expect(open).toBeFocused();
+});
+
+test("a created file is shown once, when a later refresh lists it", async ({ page }) => {
+  await openLongFolder(page, "&late");
+  await row(page, "build").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "New file" }).click();
+  const dialog = page.getByRole("dialog", { name: "New file" });
+  await dialog.getByLabel("File name").fill("zz-late.o");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+
+  const scrollTop = () => pane(page).evaluate((element) => element.scrollTop);
+  const refresh = (name: string) =>
+    page.evaluate((file) => window.addFixtureFile?.("build", file), name);
+  // A refresh that does not list it yet leaves the view alone.
+  await refresh("zz-first.o");
+  await expect(
+    page
+      .getByRole("listitem")
+      .filter({ has: row(page, "artifact-0000.o") })
+      .last(),
+  ).toHaveAttribute("aria-setsize", String(FILES + 2));
+  expect(await scrollTop()).toBe(0);
+
+  await refresh("zz-late.o");
+  await expect(row(page, "zz-late.o")).toBeInViewport();
+
+  // From here on the view is the user's again.
+  await scrollToFile(page, 1_000);
+  const chosen = await scrollTop();
+  await refresh("zz-more.o");
+  await expect(
+    page
+      .getByRole("listitem")
+      .filter({ has: row(page, "artifact-1005.o") })
+      .last(),
+  ).toHaveAttribute("aria-setsize", String(FILES + 4));
+  expect(Math.abs((await scrollTop()) - chosen)).toBeLessThanOrEqual(1);
+});
+
+test("a notice that wraps keeps its height once it is out of view", async ({ page }) => {
+  await openLongFolder(page);
+  await page.getByTestId("files-pane").evaluate((element) => {
+    element.style.width = "160px";
+  });
+  await row(page, ".cache").click();
+  const notice = page.getByText("Some folder contents are not shown.");
+  await expect(notice).toBeVisible();
+  expect((await notice.boundingBox())!.height).toBeGreaterThan(30);
+  // Nothing in the folder keeps its rows drawn.
+  await page.getByRole("button", { name: "Before", exact: true }).focus();
+
+  const length = () => pane(page).evaluate((element) => element.scrollHeight);
+  const drawn = await length();
+  await scrollToFile(page, 2_500);
+  await expect(notice).toHaveCount(0);
+  expect(Math.abs((await length()) - drawn)).toBeLessThanOrEqual(1);
 });

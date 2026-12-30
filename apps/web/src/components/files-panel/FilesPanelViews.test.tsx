@@ -270,7 +270,9 @@ describe("files panel views", () => {
   });
 
   test("FileTreeNode exposes Copy path without optional action callbacks", async () => {
-    renderInAppCommandScope(<FileTreeNode item={fileTree[0]!.children![0]!} depth={1} />);
+    renderInAppCommandScope(
+      <FileTreeNode item={fileTree[0]!.children![0]!} depth={1} isExpanded={false} />,
+    );
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "App.tsx" }));
     fireEvent.click(await screen.findByText("Copy path"));

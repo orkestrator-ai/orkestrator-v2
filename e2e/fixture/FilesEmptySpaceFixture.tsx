@@ -1,6 +1,7 @@
+import { useEffect } from "react";
 import { AllFilesView } from "../../apps/web/src/components/files-panel/AllFilesView";
 import { ScrollArea } from "../../apps/web/src/components/ui/scroll-area";
-import { TerminalProvider } from "../../apps/web/src/contexts/TerminalContext";
+import { TerminalProvider, useTerminalContext } from "../../apps/web/src/contexts/TerminalContext";
 import type { FileNode } from "../../apps/web/src/lib/backend";
 import { useFilesPanelStore } from "../../apps/web/src/stores/filesPanelStore";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
@@ -51,7 +52,11 @@ const hugeTree: FileNode[] = [
 
 const trees: Record<string, FileNode[]> = { empty: [], long: longTree, huge: hugeTree };
 
-/** `?tree=empty|short|long|huge` picks the workspace the All files pane lists. */
+/**
+ * `?tree=empty|short|long|huge` picks the workspace the All files pane lists.
+ * `?open=<path>` has that file open in a tab. With `?late`, a created file is
+ * listed only once the test calls `addFixtureFile`, as by a later refresh.
+ */
 export function installFilesEmptySpaceFixture() {
   window.addFixtureFile = (parent, name) => void addEntry(parent, name, false);
   const params = new URLSearchParams(window.location.search);
@@ -117,13 +122,28 @@ declare global {
   }
 }
 
-/** The files panel's own layout: a fixed-height column whose list scrolls. */
+const pageParams = () => new URLSearchParams(window.location.search);
+
+/** Says which files are open, as the environment's tabs do. */
+function OpenFiles() {
+  const { setOpenFilePaths } = useTerminalContext();
+  useEffect(() => setOpenFilePaths(pageParams().getAll("open")), [setOpenFilePaths]);
+  return null;
+}
+
+/**
+ * The files panel's own layout: a fixed-height column whose list scrolls, with
+ * a control before and after it for Tab to come from.
+ */
 export function FilesEmptySpaceFixture() {
   return (
     <TerminalProvider>
-      <main className="h-screen bg-background text-foreground">
-        <div className="flex h-full w-80 flex-col bg-zinc-900" data-testid="files-pane">
-          <div className="h-10 shrink-0 border-b border-border" />
+      <OpenFiles />
+      <main className="flex h-screen bg-background text-foreground">
+        <div className="flex h-full w-80 shrink-0 flex-col bg-zinc-900" data-testid="files-pane">
+          <div className="h-10 shrink-0 border-b border-border">
+            <button type="button">Before</button>
+          </div>
           <ScrollArea className="min-h-0 flex-1">
             <AllFilesView
               onMove={(paths, destination) => {
@@ -136,11 +156,16 @@ export function FilesEmptySpaceFixture() {
                 editTree((nodes) => withoutPath(nodes, path));
                 return addEntry(parentOf(path), name, false);
               }}
-              onCreateFile={async (parent, name) => addEntry(parent, name, false)}
+              onCreateFile={async (parent, name) =>
+                pageParams().has("late") ? `${parent}/${name}` : addEntry(parent, name, false)
+              }
               onCreateFolder={async (parent, name) => addEntry(parent, name, true)}
             />
           </ScrollArea>
         </div>
+        <button type="button" className="self-start">
+          After
+        </button>
       </main>
     </TerminalProvider>
   );

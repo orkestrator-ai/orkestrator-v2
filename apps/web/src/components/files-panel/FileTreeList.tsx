@@ -11,6 +11,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import type { FileNode } from "@/lib/backend";
+import { rootCssZoom } from "@/lib/root-zoom";
 import { useFilesPanelStore } from "@/stores/filesPanelStore";
 import { FileTreeNode, fileTreeIndent, type FileTreeRowActions } from "./FileTreeNode";
 import {
@@ -27,6 +28,10 @@ import {
 /** Rows drawn beyond each edge of the view, and how few may be left before more are. */
 const OVERSCAN_ROWS = 15;
 const MIN_OVERSCAN_ROWS = 5;
+/** A root folder listing at most this many entries keeps all their rows drawn. */
+const MAX_KEPT_TOP_LEVEL_ROWS = 50;
+/** Measured heights closer than this are the same; dividing by the zoom leaves noise. */
+const SAME_HEIGHT_PX = 0.1;
 /** What is drawn before the pane has been measured. */
 const INITIAL_SPAN: FileTreeSpan = { top: 0, bottom: 1_000 };
 /** Outside a `ScrollArea` nothing says which rows are in view, so all are drawn. */
@@ -34,10 +39,18 @@ const WHOLE_LIST: FileTreeSpan = { top: -Infinity, bottom: Infinity };
 
 const PATH_ATTRIBUTE = "data-file-tree-path";
 const NOTICE_ATTRIBUTE = "data-file-tree-notice";
+/** What takes the focus for a moment and gives it back to the row it opened from. */
+const OVERLAY_SELECTOR = '[role="menu"], [role="dialog"], [role="alertdialog"]';
+const NO_PATHS: readonly string[] = [];
 
 function rootFontSize(): number {
   const size = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
   return size > 0 ? size : 16;
+}
+
+/** How far the top of the pane is below the top of the list, in the layout's pixels. */
+function paneOffset(pane: HTMLElement, list: HTMLElement): number {
+  return (pane.getBoundingClientRect().top - list.getBoundingClientRect().top) / rootCssZoom();
 }
 
 /** Whether `drawn` still holds enough rows around `visible`, and not far too many. */
@@ -97,6 +110,8 @@ interface FileTreeListProps extends FileTreeRowActions {
   nodes: FileNode[];
   /** Kept in the page wherever the view is, so it can be focused or scrolled to. */
   selectedPath?: string | null;
+  /** The files open in tabs, kept in the page like the selected one. */
+  openPaths?: readonly string[];
   /** Scrolls this row into view once it is listed, then calls `onRevealed`. */
   revealPath?: string | null;
   onRevealed?: () => void;
@@ -105,13 +120,20 @@ interface FileTreeListProps extends FileTreeRowActions {
 /**
  * The tree's rows. Only those in or near the view of the surrounding
  * `ScrollArea` are drawn; gaps of the same height stand in for the others, so
- * the scrollbar is that of the whole list. Rows the user is working with stay
- * drawn wherever the view is: the focused one with its neighbours (Tab moves
- * to them), the one last pressed (a drag or its menu) and the selected one.
+ * the scrollbar is that of the whole list. Some rows stay drawn wherever the
+ * view is:
+ *
+ * - the focused one with its neighbours, which Tab moves to;
+ * - the one being dragged or showing its menu, until that ends;
+ * - the selected one and the files open in tabs;
+ * - the first and last, where Tab enters the list from outside;
+ * - the top level when it is short, so a folder below a long open one can be
+ *   reached without scrolling past it.
  */
 export function FileTreeList({
   nodes,
   selectedPath = null,
+  openPaths = NO_PATHS,
   revealPath = null,
   onRevealed,
   ...actions
@@ -125,7 +147,8 @@ export function FileTreeList({
   const [noticeHeights, setNoticeHeights] = useState<ReadonlyMap<string, number>>(new Map());
   const [drawn, setDrawn] = useState(INITIAL_SPAN);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  const [pressedPath, setPressedPath] = useState<string | null>(null);
+  /** The row being dragged or showing its menu. */
+  const [heldPath, setHeldPath] = useState<string | null>(null);
 
   const rowHeight = rem * FILE_TREE_ROW_REM;
   const layout = useMemo(
@@ -138,10 +161,22 @@ export function FileTreeList({
     [nodes, expandedFolders, loadingFolders, failedFolders, rowHeight, rem, noticeHeights],
   );
 
+  // A held row that is no longer listed took its drag or menu with it, and
+  // the browser sends no `dragend` for it.
+  if (heldPath !== null && !layout.byPath.has(heldPath)) setHeldPath(null);
+  const onMenuOpenChange = useCallback(
+    (path: string, open: boolean) =>
+      setHeldPath((current) => (open ? path : current === path ? null : current)),
+    [],
+  );
+
   /** The rows to keep, and the folders that hold them. */
   const kept = useMemo(() => {
-    const rows = new Set<string>();
-    for (const path of [pressedPath, selectedPath]) if (path) rows.add(path);
+    const rows = new Set<string>(openPaths);
+    for (const path of [heldPath, selectedPath]) if (path) rows.add(path);
+    const ends = [layout.order[0], layout.order.at(-1)];
+    const topLevel = layout.rows.length <= MAX_KEPT_TOP_LEVEL_ROWS ? layout.rows : [];
+    for (const row of [...ends, ...topLevel]) if (row) rows.add(row.item.path);
     const focused = focusedPath === null ? undefined : layout.byPath.get(focusedPath);
     if (focused) {
       for (const row of layout.order.slice(Math.max(0, focused.index - 1), focused.index + 2)) {
@@ -155,7 +190,7 @@ export function FileTreeList({
       }
     }
     return { rows, branches };
-  }, [layout, focusedPath, pressedPath, selectedPath]);
+  }, [layout, focusedPath, heldPath, selectedPath, openPaths]);
 
   /** The part of the list in view when it was last measured. */
   const visibleRef = useRef<FileTreeSpan | null>(null);
@@ -167,24 +202,26 @@ export function FileTreeList({
       setDrawn(WHOLE_LIST);
       return;
     }
-    const paneBox = pane.getBoundingClientRect();
+    // Rectangles include the app's zoom; row positions and `scrollTop` do not.
+    const zoom = rootCssZoom();
+    const paneHeight = pane.getBoundingClientRect().height / zoom;
     // Not laid out, for example in a hidden tab: keep what is drawn.
-    if (paneBox.height === 0) return;
+    if (paneHeight === 0) return;
     setRem(rootFontSize());
     setNoticeHeights((current) => {
       let next: Map<string, number> | null = null;
       for (const notice of list.querySelectorAll(`[${NOTICE_ATTRIBUTE}]`)) {
         const path = notice.getAttribute(NOTICE_ATTRIBUTE)!;
-        const { height } = notice.getBoundingClientRect();
-        if (height > 0 && current.get(path) !== height) {
+        const height = notice.getBoundingClientRect().height / zoom;
+        if (height > 0 && Math.abs((current.get(path) ?? 0) - height) > SAME_HEIGHT_PX) {
           next ??= new Map(current);
           next.set(path, height);
         }
       }
       return next ?? current;
     });
-    const top = paneBox.top - list.getBoundingClientRect().top;
-    const visible = { top, bottom: top + paneBox.height };
+    const top = paneOffset(pane, list);
+    const visible = { top, bottom: top + paneHeight };
     visibleRef.current = visible;
     const overscan = OVERSCAN_ROWS * rowHeight;
     setDrawn((current) =>
@@ -201,18 +238,17 @@ export function FileTreeList({
     const list = listRef.current;
     const pane = list?.closest<HTMLElement>("[data-scroll-viewport]");
     if (list && pane && pane.clientHeight > 0) {
-      const visibleTop = () => pane.getBoundingClientRect().top - list.getBoundingClientRect().top;
       // Rows that come or go above the view must not move what is in it. The
       // browser's own scroll anchoring cannot see rows that are not drawn, so
       // the view turns it off and this stands in for it.
       const visible = visibleRef.current;
       if (previous !== layout && visible && visible.top > 0) {
         const shift = visibleRowShift(previous, layout, visible);
-        if (shift !== 0) pane.scrollTop += visible.top + shift - visibleTop();
+        if (shift !== 0) pane.scrollTop += visible.top + shift - paneOffset(pane, list);
       }
       const revealed = revealPath === null ? undefined : layout.byPath.get(revealPath);
       if (revealed) {
-        const top = visibleTop();
+        const top = paneOffset(pane, list);
         const below = revealed.top + layout.rowHeight - (top + pane.clientHeight);
         if (revealed.top < top) pane.scrollTop += revealed.top - top;
         else if (below > 0) pane.scrollTop += below;
@@ -282,6 +318,7 @@ export function FileTreeList({
               depth={row.depth}
               isExpanded={row.children !== null}
               contentsId={contentsId}
+              onMenuOpenChange={onMenuOpenChange}
             />
           ) : (
             <Gap height={rowHeight} />
@@ -314,7 +351,20 @@ export function FileTreeList({
       role="list"
       aria-label="Files"
       onFocus={(event) => setFocusedPath((current) => rowPath(event) ?? current)}
-      onPointerDownCapture={(event) => setPressedPath((current) => rowPath(event) ?? current)}
+      onBlur={(event) => {
+        // A menu is drawn outside the list, but its events arrive here too.
+        if (!event.currentTarget.contains(event.target)) return;
+        const next = event.relatedTarget;
+        if (event.currentTarget.contains(next)) return;
+        if (next instanceof Element && next.closest(OVERLAY_SELECTOR)) return;
+        // Still the active element: the whole window lost the focus, for now.
+        if (document.activeElement === event.target) return;
+        setFocusedPath(null);
+      }}
+      onDragStart={(event) => {
+        if (!event.defaultPrevented) setHeldPath(rowPath(event));
+      }}
+      onDragEnd={() => setHeldPath(null)}
     >
       {drawRows(layout.rows)}
     </div>

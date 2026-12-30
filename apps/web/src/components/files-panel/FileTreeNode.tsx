@@ -118,10 +118,12 @@ export interface FileTreeRowActions {
 interface FileTreeNodeProps extends FileTreeRowActions {
   item: FileNode;
   depth: number;
-  /** Whether this folder is open. */
-  isExpanded?: boolean;
+  /** Whether this folder is open; the list knows, the row does not look it up. */
+  isExpanded: boolean;
   /** The element holding an open folder's contents. */
   contentsId?: string;
+  /** Called when the row's own menu opens and closes. */
+  onMenuOpenChange?: (path: string, open: boolean) => void;
 }
 
 /** The left padding of a row's content at `depth`. */
@@ -133,8 +135,9 @@ export function fileTreeIndent(depth: number): number {
 export const FileTreeNode = memo(function FileTreeNode({
   item,
   depth,
-  isExpanded = false,
+  isExpanded,
   contentsId,
+  onMenuOpenChange,
   onFileClick,
   onReveal,
   changedPaths = EMPTY_CHANGED_PATHS,
@@ -240,7 +243,7 @@ export const FileTreeNode = memo(function FileTreeNode({
 
     if (!onCreateFile && !onCreateFolder && !onDeleteFolder && !onRequestRename) return folderRow;
     return (
-      <ContextMenu>
+      <ContextMenu onOpenChange={(open) => onMenuOpenChange?.(item.path, open)}>
         <ContextMenuTrigger
           asChild
           onPointerDown={stopContextMenuPropagation}
@@ -343,7 +346,7 @@ export const FileTreeNode = memo(function FileTreeNode({
   );
 
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={(open) => onMenuOpenChange?.(item.path, open)}>
       <ContextMenuTrigger
         asChild
         onPointerDown={stopContextMenuPropagation}

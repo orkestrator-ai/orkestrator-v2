@@ -239,6 +239,22 @@ describe("Control MCP GitHub tools", () => {
       number: 3,
     });
   });
+  test("cancel-merge takes a request back for the authenticated coordinator", async () => {
+    overrides.set("cancel_coordinator_merge", () => ({
+      url: "https://github.com/acme/project/pull/3",
+      ended: true,
+    }));
+    const result = await call("github_write", { kind: "cancel-merge", number: 3 });
+    expect(result?.isError).not.toBe(true);
+    expect(argsOf("cancel_coordinator_merge")).toEqual({
+      scope: {
+        projectId: "project-1",
+        coordinatorId: "coordinator-1",
+        conversationId: "conversation-1",
+      },
+      number: 3,
+    });
+  });
   test("a scheduled action cannot merge, whatever turn set its schedule", async () => {
     overrides.set("merge_coordinator_pr", () => ({ url: "unexpected", method: "merge", sha: "x" }));
     for (const turnOrigin of ["user", "mail"] as const) {

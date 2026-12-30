@@ -288,6 +288,8 @@ export const prepareControllerMergeCommand = defineCommand({
   result: Schema.Struct({
     kind: Schema.Literals(["checks-required", "ready", "testing", "refused"]),
     reason: Schema.optional(Schema.String),
+    /** Why it was refused: its tests wait and start by themselves, or did not pass. */
+    cause: Schema.optional(Schema.Literals(["held", "failed"])),
     report: Schema.optional(Schema.Array(Schema.String)),
     /**
      * Only with `ready`: this machine's own merges of the repository wait until

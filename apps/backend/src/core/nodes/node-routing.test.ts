@@ -50,6 +50,7 @@ test("controller PR publication is node-link only, never workspace-grant access"
   expect(isNodeRoutingExcludedCommand("finish_controller_merge")).toBe(false);
   expect(grantAdmits("finish_controller_merge")).toBe(false);
   expect(isNodeRoutingExcludedCommand("merge_coordinator_pr")).toBe(true);
+  expect(isNodeRoutingExcludedCommand("cancel_coordinator_merge")).toBe(true);
 });
 
 test("controller worker surfaces are node-link only, never workspace-grant access", () => {

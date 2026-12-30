@@ -195,6 +195,20 @@ export function whenFileExists(file: string, release: () => void): void {
   poll();
 }
 
+/**
+ * Like `whenFileExists`, but without its backstop: only the file runs
+ * `release`. For a gate whose order is what the test checks, where opening
+ * after a while would let a wrong file name pass. The timer is unreferenced,
+ * so a gate that never opens does not keep the agent alive once its input ends.
+ */
+export function onlyWhenFileExists(file: string, release: () => void): void {
+  if (existsSync(file)) {
+    release();
+    return;
+  }
+  setTimeout(() => onlyWhenFileExists(file, release), 20).unref();
+}
+
 export function whenReleased(release: () => void): void {
   if (!holdTurnFile) {
     release();

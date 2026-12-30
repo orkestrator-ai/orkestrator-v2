@@ -198,12 +198,20 @@ export function DraggableTabBar({
     [],
   );
 
+  // The keyboard close whose tab hands its focus on once it is gone.
   const keyboardClosedTabRef = useRef<{ tabId: string; index: number } | null>(null);
 
   const closeRequestedTabs = useCallback(
     async (tabIds: string[], confirmed = false) => {
       const tabs = pane.tabs.filter((tab) => tabIds.includes(tab.id));
       if (tabs.length === 0) return;
+      // A failure can arrive after a newer close was asked for, so it forgets
+      // only the keyboard close it belongs to.
+      const keyboardClose = keyboardClosedTabRef.current;
+      const forgetKeyboardClose = (failedTabIds: ReadonlySet<string>) => {
+        if (!keyboardClose || keyboardClosedTabRef.current !== keyboardClose) return;
+        if (failedTabIds.has(keyboardClose.tabId)) keyboardClosedTabRef.current = null;
+      };
 
       const confirmDirtyFiles = () => {
         const dirtyFiles = tabs.filter((tab) => tab.type === "file" && isDirty(tab.id));
@@ -234,7 +242,7 @@ export function DraggableTabBar({
       try {
         await Promise.all(awaitedIds.map(discardTabDraft));
       } catch (error) {
-        keyboardClosedTabRef.current = null;
+        forgetKeyboardClose(new Set(awaitedIds));
         log.warn("draft.discard-failed", {
           environmentId,
           tabCount: awaitedIds.length,
@@ -246,9 +254,7 @@ export function DraggableTabBar({
       if (draftScope.disposed || (!confirmed && confirmDirtyFiles())) return;
       const failedTabIds = await closeParentMultiReviews(awaitedIds);
       if (draftScope.disposed) return;
-      if (keyboardClosedTabRef.current && failedTabIds.has(keyboardClosedTabRef.current.tabId)) {
-        keyboardClosedTabRef.current = null;
-      }
+      forgetKeyboardClose(failedTabIds);
       const closableTabIds = awaitedIds.filter((tabId) => !failedTabIds.has(tabId));
       for (let i = closableTabIds.length - 1; i >= 0; i--) {
         clearDirty(closableTabIds[i]!);
@@ -267,11 +273,22 @@ export function DraggableTabBar({
     ],
   );
 
-  const handleClose = useCallback(
-    (tabId: string) => {
-      void closeRequestedTabs([tabId]);
+  // Only a single keyboard close hands focus on. Any other close of the same tab
+  // takes over from one still in progress, whether that one succeeds or fails.
+  const closeWithoutFocusHandoff = useCallback(
+    (tabIds: string[]) => {
+      const keyboardClose = keyboardClosedTabRef.current;
+      if (keyboardClose && tabIds.includes(keyboardClose.tabId)) {
+        keyboardClosedTabRef.current = null;
+      }
+      void closeRequestedTabs(tabIds);
     },
     [closeRequestedTabs],
+  );
+
+  const handleClose = useCallback(
+    (tabId: string) => closeWithoutFocusHandoff([tabId]),
+    [closeWithoutFocusHandoff],
   );
 
   // Closing a tab from the keyboard removes the element holding focus. Focus
@@ -330,23 +347,23 @@ export function DraggableTabBar({
   }, [reselection]);
 
   const handleCloseAll = useCallback(() => {
-    void closeRequestedTabs(visibleTabs.map((tab) => tab.id));
-  }, [closeRequestedTabs, visibleTabs]);
+    closeWithoutFocusHandoff(visibleTabs.map((tab) => tab.id));
+  }, [closeWithoutFocusHandoff, visibleTabs]);
 
   const handleCloseOthers = useCallback(
     (tabId: string) => {
-      void closeRequestedTabs(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
+      closeWithoutFocusHandoff(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
     },
-    [closeRequestedTabs, visibleTabs],
+    [closeWithoutFocusHandoff, visibleTabs],
   );
 
   const handleCloseToRight = useCallback(
     (tabId: string) => {
       const index = visibleTabs.findIndex((tab) => tab.id === tabId);
       if (index < 0) return;
-      void closeRequestedTabs(visibleTabs.slice(index + 1).map((tab) => tab.id));
+      closeWithoutFocusHandoff(visibleTabs.slice(index + 1).map((tab) => tab.id));
     },
-    [closeRequestedTabs, visibleTabs],
+    [closeWithoutFocusHandoff, visibleTabs],
   );
 
   const pendingCloseTabLabel = useMemo(() => {

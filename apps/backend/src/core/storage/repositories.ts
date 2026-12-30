@@ -158,6 +158,9 @@ export class StorageRepositories {
     this.githubDelivery = new GitHubDeliveryRepository(context);
     this.publicOperations = new PublicOperationsRepository(context, files, this);
     this.coordinators = new CoordinatorsRepository(context, files, this);
+    const { coordinators } = this;
+    this.config.onMergeRequestsOff = (projectId) =>
+      coordinators.endCoordinatorMergeRequests(projectId);
     this.bugReports = new BugReportsRepository(context, files);
     this.graphTemplates = new GraphTemplatesRepository(context);
     this.graphRuns = new GraphRunsRepository(context, this);

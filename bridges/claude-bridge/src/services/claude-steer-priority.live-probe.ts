@@ -9,6 +9,13 @@
 // the command finished, what the model was sent, which result answered what,
 // and what a reload of the conversation shows.
 //
+// Every step waits for what it depends on, never for a time counted from the
+// start: the message for the command's own first line, the action for the CLI's
+// `task_started` frame (before it, about 3 seconds in, the CLI refuses to move
+// the command), the command's end for the step under test, and the end of the
+// observation for the CLI to go quiet. A CLI that never gets there runs into
+// one of the bounds below, and the outcome shows how far it came.
+//
 //   env -u CLAUDE_CLI_PATH bun src/services/claude-steer-priority.live-probe.ts
 //   ... --write   records test-fixtures/claude-steer-priority.json again
 //
@@ -42,17 +49,25 @@ const STEER_TEXT = "STEER-MARK";
 const EARLIER_UUID = "33333333-3333-4333-8333-333333333333";
 const EARLIER_TEXT = "EARLIER-MARK";
 const AGAIN_UUID = "44444444-4444-4444-8444-444444444444";
+/** The command's shortest run. It then goes on until the probe lets it end. */
 const COMMAND_SECONDS = 8;
-const STEER_AT_MS = 1_000;
-const ACT_AT_MS = 3_500;
-/** Long enough after the command for whatever the CLI does next. */
-const OBSERVE_MS = 12_500;
+/** How long the command has run when the message is written. */
+const STEER_AFTER_MS = 1_000;
+/** Silence after the last expected event, for whatever else the CLI may do. */
+const QUIET_MS = 4_000;
+// Bounds for a CLI that behaves differently. None is reached otherwise.
+/** Act although the CLI never reported the command as a task. */
+const ACT_BOUND_MS = 15_000;
+/** Let the command end although the step under test never came. */
+const RELEASE_BOUND_MS = 25_000;
+/** Report what there is; inside the 90 seconds the test gives the whole probe. */
+const SCENARIO_BOUND_MS = 75_000;
 
 type Scenario = {
   /** Shell commands the scripted model asks for in one response. */
   batch: string[];
   priority: "now" | "next";
-  /** What the probe does at `ACT_AT_MS`, while the first command runs. */
+  /** What the probe does once the CLI can move the running first command. */
   act?:
     | "background"
     | "interrupt"
@@ -82,7 +97,7 @@ export type SteerPriorityOutcome = {
   firstCommandFinished: boolean;
   /** What each command's tool result said, ids and paths removed. */
   toolResults: string[];
-  /** The model was sent the message before the first command could have ended. */
+  /** The model was sent the message before the first command had ended. */
   steerReadBeforeCommandEnd: boolean;
   /** The message is written into a tool result, so it is read within the turn. */
   steerReadInsideToolResult: boolean;
@@ -104,7 +119,16 @@ export type SteerPriorityOutcome = {
   reloadShowsSteer: boolean;
 };
 
-const slow = `sleep ${COMMAND_SECONDS}; echo first > first; echo first-done`;
+/** Written by the first command as it starts, in its working directory. */
+const STARTED_FILE = "started";
+/** While it exists, the first command does not end (for a minute at most). */
+const HOLD_FILE = "hold";
+/** The same for the background task that comes before a continuation. */
+const HOLD_TASK_FILE = "hold-task";
+const holdWhile = (file: string) =>
+  `n=0; while [ -e ${file} ] && [ $n -lt 600 ]; do n=$((n+1)); sleep 0.1; done`;
+
+const slow = `echo > ${STARTED_FILE}; sleep ${COMMAND_SECONDS}; ${holdWhile(HOLD_FILE)}; echo first > first; echo first-done`;
 
 export const STEER_PRIORITY_SCENARIOS = {
   now: { batch: [slow], priority: "now" },
@@ -216,6 +240,11 @@ function contentBlocks(content: unknown): Block[] {
   return Array.isArray(content) ? (content as Block[]) : [];
 }
 
+/** Only the newest message counts: a request repeats the whole conversation. */
+function newestMessageHolds(messages: Array<{ content: unknown }>, text: string): boolean {
+  return JSON.stringify(messages.at(-1)?.content ?? "").includes(text);
+}
+
 function normalizedToolResult(content: unknown): string {
   return (
     contentBlocks(content)
@@ -238,7 +267,11 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
   await mkdir(cwd);
   await writeFile(join(config, ".claude.json"), JSON.stringify({ hasCompletedOnboarding: true }));
 
-  let commandStartedAt = 0;
+  const deadline = Date.now() + SCENARIO_BOUND_MS;
+  await writeFile(join(cwd, HOLD_FILE), "");
+  await writeFile(join(cwd, HOLD_TASK_FILE), "");
+  const commandEnded = () => existsSync(join(cwd, "first"));
+
   let calls = 0;
   let sessionId = "";
   const outcome: SteerPriorityOutcome = {
@@ -261,6 +294,15 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
   let backgroundAsked = false;
   const toolResults = new Map<string, string>();
   let steerSeen = false;
+  /** The CLI has registered the first command, so it can be moved. */
+  let commandRegistered = false;
+  /** The model was told that the moved command has ended. */
+  let commandReported = false;
+  /** A model request the CLI has not yet ended with a result. */
+  let turnOpen = false;
+  let lastActivityAt = Date.now();
+  /** The last state the CLI reported for each message written into the turn. */
+  const messageStates = new Map<string, string>();
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -275,6 +317,8 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
         messages: Array<{ role: string; content: unknown }>;
       };
       calls += 1;
+      turnOpen = true;
+      lastActivityAt = Date.now();
       const blocks = body.messages.flatMap((message) => contentBlocks(message.content));
       for (const block of blocks) {
         if (block.type === "tool_result") {
@@ -289,9 +333,12 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
       }
       if (copies.length > 0 && !steerSeen) {
         steerSeen = true;
-        outcome.steerReadBeforeCommandEnd =
-          Date.now() - commandStartedAt < COMMAND_SECONDS * 1_000 - 500;
+        outcome.steerReadBeforeCommandEnd = !commandEnded();
         outcome.steerReadInsideToolResult = copies.every((block) => block.type === "tool_result");
+      }
+      // The task before a continuation is reported while the command has not ended.
+      if (commandEnded() && newestMessageHolds(body.messages, "<task-notification>")) {
+        commandReported = true;
       }
       if (scenario.continuation && !backgroundAsked) {
         backgroundAsked = true;
@@ -301,7 +348,11 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
               type: "tool_use",
               id: "toolu_fixture_background",
               name: "Bash",
-              input: { command: "sleep 2", description: "fixture", run_in_background: true },
+              input: {
+                command: `sleep 2; ${holdWhile(HOLD_TASK_FILE)}`,
+                description: "fixture",
+                run_in_background: true,
+              },
             },
           ],
           body.model,
@@ -340,6 +391,7 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
       ...(priority ? { priority, session_id: sessionId } : {}),
       ...(priority && scenario.relayed ? { isSynthetic: true } : {}),
     });
+    messageStates.set(uuid, "written");
     wake?.();
   };
   async function* prompt(): AsyncGenerator<SDKUserMessage> {
@@ -351,12 +403,6 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
   }
   push("go", PROMPT_UUID);
 
-  const timers: Array<ReturnType<typeof setTimeout>> = [];
-  let finishObserving!: () => void;
-  const observed = new Promise<void>((resolve) => (finishObserving = resolve));
-  // A CLI that never asks for the command must fail the probe, not hang it.
-  timers.push(setTimeout(() => finishObserving(), 45_000));
-
   const control = query({
     prompt: prompt(),
     options: {
@@ -366,44 +412,6 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
       model: "claude-sonnet-4-6",
       permissionMode: "bypassPermissions",
       allowDangerouslySkipPermissions: true,
-      hooks: {
-        PreToolUse: [
-          {
-            hooks: [
-              async () => {
-                // Not the background task that comes before a continuation.
-                if (commandStartedAt || !commandAsked) return {};
-                commandStartedAt = Date.now();
-                const sendsLater = scenario.act?.endsWith("then-send") === true;
-                if (scenario.act === "take-back-interrupt-send-again") {
-                  timers.push(
-                    setTimeout(
-                      () => push(EARLIER_TEXT, EARLIER_UUID, scenario.priority),
-                      STEER_AT_MS / 2,
-                    ),
-                  );
-                }
-                if (!sendsLater || scenario.act === "withdraw-interrupt-then-send") {
-                  timers.push(
-                    setTimeout(
-                      () =>
-                        sendsLater
-                          ? push(EARLIER_TEXT, EARLIER_UUID, scenario.priority)
-                          : push(STEER_TEXT, STEER_UUID, scenario.priority),
-                      STEER_AT_MS,
-                    ),
-                  );
-                }
-                timers.push(
-                  setTimeout(() => void act(), ACT_AT_MS),
-                  setTimeout(() => finishObserving(), OBSERVE_MS),
-                );
-                return {};
-              },
-            ],
-          },
-        ],
-      },
       env: {
         PATH: process.env.PATH,
         HOME: root,
@@ -420,7 +428,8 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
     },
   });
 
-  async function act(): Promise<void> {
+  /** Waits for the message until `giveUpAt` only: the command is held meanwhile. */
+  async function act(giveUpAt: number): Promise<void> {
     if (!scenario.act) return;
     try {
       if (scenario.act === "background") {
@@ -433,8 +442,13 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
           control as unknown as { cancelAsyncMessage: (uuid: string) => Promise<boolean> }
         ).cancelAsyncMessage(uuid);
       if (scenario.act === "take-back-once-read") {
-        await control.backgroundTasks("toolu_fixture_0");
-        while (!steerSeen) await Bun.sleep(5);
+        // Not moved, the command keeps the message unread for as long as it is held.
+        const moved = await control.backgroundTasks("toolu_fixture_0");
+        while (moved && !steerSeen && Date.now() < giveUpAt) await Bun.sleep(5);
+        if (!steerSeen) {
+          outcome.act = `not read while the command ran; moved: ${String(moved)}`;
+          return;
+        }
         outcome.act = `withdrawn: ${String(await takeBack(STEER_UUID))}`;
         return;
       }
@@ -461,17 +475,81 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
     }
   }
 
+  const until = async (reached: () => boolean, bound = deadline): Promise<void> => {
+    while (!reached() && Date.now() < Math.min(bound, deadline)) await Bun.sleep(25);
+  };
+  const queued = (uuid: string) => (messageStates.get(uuid) ?? "written") !== "written";
+  const settled = () =>
+    Array.from(messageStates).every(
+      // The prompt was not written into a running turn, so its state is not awaited.
+      ([uuid, state]) => uuid === PROMPT_UUID || state === "completed" || state === "cancelled",
+    );
+
+  async function drive(): Promise<void> {
+    await until(() => existsSync(join(cwd, STARTED_FILE)));
+    const startedAt = Date.now();
+    const releaseBy = startedAt + RELEASE_BOUND_MS;
+    const sendsLater = scenario.act?.endsWith("then-send") === true;
+    if (scenario.act === "take-back-interrupt-send-again") {
+      await Bun.sleep(STEER_AFTER_MS / 2);
+      push(EARLIER_TEXT, EARLIER_UUID, scenario.priority);
+      await until(() => queued(EARLIER_UUID), startedAt + ACT_BOUND_MS);
+    }
+    await Bun.sleep(Math.max(0, startedAt + STEER_AFTER_MS - Date.now()));
+    const writesFirst = !sendsLater || scenario.act === "withdraw-interrupt-then-send";
+    const first = sendsLater ? EARLIER_UUID : STEER_UUID;
+    if (writesFirst) {
+      push(sendsLater ? EARLIER_TEXT : STEER_TEXT, first, scenario.priority);
+      await until(() => queued(first), startedAt + ACT_BOUND_MS);
+    }
+    // With background tasks disabled the CLI reports none and refuses at any time.
+    if (!scenario.disableBackgroundTasks) {
+      await until(() => commandRegistered, startedAt + ACT_BOUND_MS);
+    }
+    // An action the CLI never answers must not keep the command from ending.
+    if (scenario.act) await Promise.race([act(releaseBy), until(() => false, releaseBy)]);
+
+    // The command may end once the step under test is over. Where nothing makes
+    // the CLI read the message early, that is its shortest run.
+    const readsEarly =
+      scenario.act !== undefined &&
+      scenario.act !== "interrupt-cancel-queued" &&
+      !scenario.disableBackgroundTasks;
+    // The turn that reads it ends first, so the report of a moved command starts
+    // a turn of its own.
+    await until(() => !readsEarly || (steerSeen && !turnOpen), releaseBy);
+    await rm(join(cwd, HOLD_FILE), { force: true });
+
+    // An interrupted command that survived would end by now, so look after it.
+    await until(() => Date.now() >= startedAt + COMMAND_SECONDS * 1_000);
+    const moved = () => /backgrounded/.test(toolResults.get("toolu_fixture_0") ?? "");
+    await until(() => settled() && !turnOpen && (!moved() || commandReported));
+    lastActivityAt = Date.now();
+    await until(() => !turnOpen && Date.now() - lastActivityAt >= QUIET_MS);
+  }
+
   const consume = async () => {
     for await (const message of control) {
+      lastActivityAt = Date.now();
       const frame = message as SDKMessage | { type: "command_lifecycle"; [key: string]: unknown };
       if ("session_id" in frame && typeof frame.session_id === "string")
         sessionId = frame.session_id;
-      if (frame.type === "command_lifecycle") {
+      if (
+        frame.type === "system" &&
+        frame.subtype === "task_started" &&
+        frame.tool_use_id === "toolu_fixture_0"
+      ) {
+        commandRegistered = true;
+      } else if (frame.type === "command_lifecycle") {
+        messageStates.set(String(frame.command_uuid), String(frame.state));
         if (frame.command_uuid === STEER_UUID) outcome.steerLifecycle.push(String(frame.state));
         if (frame.command_uuid === AGAIN_UUID) outcome.againLifecycle?.push(String(frame.state));
         if (frame.command_uuid === EARLIER_UUID)
           outcome.earlierLifecycle?.push(String(frame.state));
       } else if (frame.type === "result") {
+        turnOpen = false;
+        // The task before a continuation ends only after the turn that started it.
+        await rm(join(cwd, HOLD_TASK_FILE), { force: true });
         const result = frame as { terminal_reason?: string; user_message_uuids?: string[] };
         outcome.results.push({
           subtype: frame.subtype,
@@ -483,9 +561,11 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
   };
 
   try {
-    await Promise.race([observed, consume()]);
-    if (!commandStartedAt) throw new Error("The CLI never started the scripted command");
-    outcome.firstCommandFinished = existsSync(join(cwd, "first"));
+    await Promise.race([drive(), consume()]);
+    if (!existsSync(join(cwd, STARTED_FILE))) {
+      throw new Error("The CLI never started the scripted command");
+    }
+    outcome.firstCommandFinished = commandEnded();
     outcome.toolResults = scenario.batch.map(
       (_, index) => toolResults.get(`toolu_fixture_${index}`) ?? "(none)",
     );
@@ -496,7 +576,6 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
     ).includes(STEER_TEXT);
     return outcome;
   } finally {
-    timers.forEach(clearTimeout);
     closed = true;
     wake?.();
     control.close();

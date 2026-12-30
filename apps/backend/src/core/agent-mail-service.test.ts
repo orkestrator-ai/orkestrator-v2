@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, jest, mock, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
@@ -41,6 +41,18 @@ async function eventually(done: () => boolean | Promise<boolean>, what: string):
   while (!(await done())) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// Captured before any test fakes timers: stepping the fake clock needs a real
+// macrotask so promise continuations run between steps.
+const realSetImmediate = globalThis.setImmediate;
+
+/** Advances the fake clock in small steps, settling promises after each one. */
+async function advanceFakeClock(ms: number, stepMs = 10): Promise<void> {
+  for (let elapsed = 0; elapsed < ms; elapsed += stepMs) {
+    jest.advanceTimersByTime(Math.min(stepMs, ms - elapsed));
+    await new Promise<void>((resolve) => realSetImmediate(resolve));
   }
 }
 
@@ -280,11 +292,12 @@ describe("AgentMailService", () => {
         },
       );
 
-      let delivered = await storage.getAgentMailMessage("recipient", "agent", message.id);
-      for (let attempt = 0; attempt < 50 && delivered.placement !== "injected"; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        delivered = await storage.getAgentMailMessage("recipient", "agent", message.id);
-      }
+      const read = () => storage.getAgentMailMessage("recipient", "agent", message.id);
+      await eventually(
+        async () => (await read()).placement === "injected",
+        "the message to be injected",
+      );
+      const delivered = await read();
       expect(dispatches).toHaveLength(1);
       expect(dispatches[0]).toMatchObject({
         environmentId: "recipient",
@@ -421,7 +434,8 @@ describe("AgentMailService", () => {
         placement: "inject-held",
         placementReason: "delegation-running",
       });
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      // The pass a new-mail event wakes must leave the held report alone.
+      await service.drainInjects({ includeDeferred: false });
       expect(dispatches).toHaveLength(0);
 
       await storage.coordinators.closeCoordinatorDelegation("delegation-1", "completed");
@@ -432,11 +446,12 @@ describe("AgentMailService", () => {
         "sender",
         "agent",
       );
-      let delivered = await storage.getAgentMailMessage(runtimeId, "coordinator-tab", report.id);
-      for (let attempt = 0; attempt < 50 && delivered.placement !== "injected"; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        delivered = await storage.getAgentMailMessage(runtimeId, "coordinator-tab", report.id);
-      }
+      const read = () => storage.getAgentMailMessage(runtimeId, "coordinator-tab", report.id);
+      await eventually(
+        async () => (await read()).placement === "injected",
+        "the released report to be injected",
+      );
+      const delivered = await read();
 
       expect(dispatches).toHaveLength(1);
       expect(dispatches[0]).toMatchObject({
@@ -482,8 +497,11 @@ describe("AgentMailService", () => {
     );
     try {
       await service.init();
+      // The delays are the subject here, so they run on a controlled clock: a
+      // busy machine cannot deliver the changes late and the count on time.
+      jest.useFakeTimers();
       listener?.({ resource: "agent-mail", id: "recipient\0agent", revision: 1 });
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await advanceFakeClock(300);
       expect(syncs).toBe(1);
       const interval = setInterval(
         () =>
@@ -494,17 +512,23 @@ describe("AgentMailService", () => {
           }),
         50,
       );
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      // Every window needs a sync of its own while the changes keep arriving, so
+      // a delay that each change restarts fails, and so does a sync that stops.
+      for (let window = 1; window <= 3; window += 1) {
+        const before = syncs;
+        await advanceFakeClock(400);
+        expect(syncs).toBeGreaterThan(before);
+      }
       clearInterval(interval);
-      expect(syncs).toBeGreaterThanOrEqual(2);
 
       listener?.({ resource: "pane-layout", id: "recipient", revision: Date.now() });
       await service.shutdown();
       const stoppedAt = syncs;
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await advanceFakeClock(300);
       expect(syncs).toBe(stoppedAt);
       expect(unsubscribed).toBe(true);
     } finally {
+      jest.useRealTimers();
       await service.shutdown();
       await fs.rm(dataDir, { recursive: true, force: true });
     }
@@ -756,7 +780,8 @@ describe("AgentMailService", () => {
       );
       await service.init();
       await service.drainInjects();
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // The pass a new-mail event wakes must not retry the deferred message.
+      await service.drainInjects({ includeDeferred: false });
       expect(dispatches).toBe(1);
       const pending = await storage.listPendingAgentMailInjects(100, { includeDeferred: true });
       expect(pending).toHaveLength(1);

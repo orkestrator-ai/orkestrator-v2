@@ -67,6 +67,7 @@ describe("who decides", () => {
       expect(await harness.decide()).toEqual({
         kind: "refused",
         reason: expect.stringContaining(reason),
+        ...(change.phase === "failed" ? { cause: "failed" } : {}),
       });
     }
     expect(harness.check).toBeUndefined();
@@ -246,7 +247,9 @@ describe("a check that cannot go on", () => {
     expect(await harness.decide(sha("b"))).toEqual({
       kind: "refused",
       reason: "The workspace has changes that are not committed. It is tried again by itself.",
+      cause: "held",
     });
+    expect(harness.environment.prPipelineResult).toMatchObject({ held: true });
     expect(harness.ended).toEqual([]);
     // A restart waits for the same time instead of starting at once.
     harness.service.stop();
@@ -494,7 +497,7 @@ describe("a failure is settled with evidence", () => {
     // With the affected tests, then once more alone.
     expect(ranFiles()).toEqual(["bun test src/app.test.ts", "bun test src/app.test.ts"]);
     expect(harness.environment.prPipelineResult).toMatchObject({ status: "failed" });
-    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "refused" });
+    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "refused", cause: "failed" });
     // Not even much later without a new commit.
     harness.now += 24 * 60 * 60_000;
     expect(await harness.decide(sha("b"))).toMatchObject({ kind: "refused" });
@@ -890,6 +893,64 @@ describe("a target branch that moved", () => {
     expect(harness.calls).toContain("undo c");
   });
 
+  test("a check for a user's request pushes only while that request stands", async () => {
+    const run = async (prepare: () => void) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      relevant();
+      harness.environment.autoMerge = false;
+      harness.origin = {
+        kind: "coordinator",
+        projectId: "project",
+        coordinatorId: "coordinator",
+        mode: "on-request",
+      };
+      harness.authorizedMerge = "on-request";
+      const requestedAt = new Date(harness.now).toISOString();
+      harness.coordinator = {
+        projectId: "project",
+        lifecycleState: "ready",
+        conversations: [
+          {
+            id: "main",
+            role: "main",
+            tabId: "tab",
+            logicalSessionKey: "key",
+            title: "Main",
+            createdAt: requestedAt,
+            mailboxIncarnationId: "incarnation",
+            lastTurnOrigin: "mail",
+            requestedMerges: [
+              {
+                url: harness.environment.prUrl!,
+                requestedAt,
+                headSha: sha("a"),
+                baseBranch: "main",
+                waiting: true,
+              },
+            ],
+          },
+        ],
+      };
+      await harness.decide();
+      prepare();
+      const { outcome, reason } = await harness.finishCheck();
+      return { outcome, reason, pushed: harness.calls.some((call) => call.startsWith("push")) };
+    };
+    expect(await run(() => {})).toMatchObject({ outcome: "passed", pushed: true });
+    const ended = {
+      outcome: "blocked",
+      reason: "The user's request to merge it has ended.",
+      pushed: false,
+    };
+    expect(
+      await run(() => (harness.coordinator!.conversations[0]!.requestedMerges = [])),
+    ).toMatchObject(ended);
+    expect(await run(() => (harness.now += 24 * 60 * 60_000))).toMatchObject(ended);
+    // The setting was off for a while and is back.
+    expect(await run(() => (harness.mergeRequestEpoch = "second"))).toMatchObject(ended);
+  });
+
   test("a coordinator's check pushes only while its mode allows it, and another machine's for a while", async () => {
     const run = async (prepare: () => void) => {
       harness.service.stop();
@@ -903,7 +964,7 @@ describe("a target branch that moved", () => {
         mode: "autonomous",
       };
       harness.authorizedMerge = "autonomous";
-      harness.coordinator = { projectId: "project", lifecycleState: "ready" };
+      harness.coordinator = { projectId: "project", lifecycleState: "ready", conversations: [] };
       await harness.decide();
       prepare();
       return (await harness.finishCheck()).outcome;

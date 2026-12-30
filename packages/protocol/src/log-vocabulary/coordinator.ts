@@ -9,6 +9,13 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "GitHub confirmed a coordinator merge for the project, with PR number, method and commit.",
       "pr.merge-reconciled":
         "A coordinator merge whose answer was lost was read back from GitHub as merged; `pr.merged` follows.",
+      "pr.merge-request-ended": "A user's request to merge a pull request ended before the merge.",
+      "pr.merge-request-kept":
+        "A user's request could not be ended after its pull request merged; it ends with the next notice or after a day.",
+      "pr.merge-request-unread":
+        "GitHub gave no answer about a pull request the user asked to merge, so nothing was permitted.",
+      "pr.merge-wait-unfollowed":
+        "The pull request of a postponed merge could not be followed, so nobody may be woken for it.",
       "pr.review-watch-failed":
         "A followed PR's blocking review could not be read; the next pass asks again.",
       "pr.checks-watch-failed":
@@ -91,6 +98,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "GitHub could not be read for a watched pull request; `code` is the error category.",
       "pr-watch.removed":
         "A watched pull request stopped being watched without a reading; `reason` is `deleted` (GitHub confirmed it is gone) or `unreadable` (not found for the give-up period).",
+      "store.merge-requests-kept":
+        "Merge requests could not be ended after Authorized merge left On request.",
       "store.malformed": "The coordinator store was malformed and is treated as empty.",
       "store.unsupported-version":
         "The coordinator store has an unsupported version and is treated as empty.",

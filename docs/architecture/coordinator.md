@@ -3058,9 +3058,10 @@ a PR number. The internal `merge_coordinator_pr` command resolves the project
 from the authenticated scope and checks the current setting again before the GitHub write.
 
 - **Off** is the default. The user merges.
-- **On request** accepts a direct instruction for one PR in the current
-  user turn, such as “Merge PR #42” or “Please merge https://github.com/acme/repo/pull/42”.
-  An ambiguous message, a scheduled call or a readiness wake gives no permission.
+- **On request** merges what the user's own message asks for: one PR (“Merge
+  PR #42”), several (“Merge PR #7, #8 and #9”, also as links) or every one that
+  was reported ready (“Merge them all”). See
+  [Merge requests](#merge-requests-on-request).
 - **Autonomous** requires the exact URL recorded for a coordinator publication,
   a review's auto-PR, a completed project pipeline or an
   [AGENTS.md proposal](#saving-decisions-to-agentsmd) of this project that the user
@@ -3094,10 +3095,10 @@ most 50 seconds for this; after that it says that nothing merged and to ask agai
 ([the wait](merge-decisions.md#after-the-last-finished-check)). Off, the pipeline's own results decide and failed
 checks are only reported. When affected tests have to run first, the tool says so
 and starts them; the coordinator does not retry and is woken with `pr-ready` or
-`pr-tests-failed` when they end. Under On request the user then asks once more,
-because the permission was for that turn.
+`pr-tests-failed` when they end. Under On request the user's request stays until
+then, so they do not ask again.
 
-Ownership is checked first, because the decision can start tests and push the
+Ownership, or what the user asked for, is checked first, because the decision can start tests and push the
 target branch into the PR. The tool then checks GitHub again for the open, non-draft PR, reviews, checks (when
 they decide), mergeability and write access. It uses the viewer's default allowed method,
 pins the head and rechecks the base, with no branch deletion or override.
@@ -3154,6 +3155,71 @@ The two tools replace eleven, one per read and write, because every tool's
 schema is sent on every turn: together they cost about 3.6 KB
 (`coordinator-schema-size.test.ts`). They run on this machine, with this
 machine's credential, and take no `nodeId`.
+
+#### Merge requests (On request)
+
+The backend reads the user's message (`parseMergeInstruction`,
+`coordinator/merge-request.ts`); the agent never decides what it permits.
+
+- **The whole message is the instruction.** A condition, a negation, a quote,
+  pasted text, an attachment or another task beside it permits nothing. Neither
+  does a question, except “Can you merge …?” and one PR with a question mark.
+- **Named:** up to 20 PRs of this project by number or link, separated by commas,
+  spaces, “and”, “&” or new lines.
+- **All:** “Merge all”, “Merge all three”, “Yes to all, merge please”. That is
+  every open PR whose newest notice in this conversation said it is ready
+  (`pr-ready`, or a finished Resolve tab with a ready PR). Only notices this
+  machine's Orkestrator wrote and the conversation was given count, for as long
+  as the mailbox keeps them; a notice another machine relayed does not, so such a
+  PR is asked for by number. A notice given after the user sent the message adds
+  no PR, because they had not been told. When the message names another count, or
+  names one while GitHub gives no answer about one of them, nothing is
+  permitted and the turn is told which ones are ready.
+- **Only a turn the user sent** can make a request (`turnMayRequestMerge`). Mail,
+  wakes, timers, recovery, a retry, a resend, a queued prompt and an API caller
+  cannot make one or extend it.
+
+Each PR is read on GitHub when the message is sent, and its request
+(`requestedMerges` on the conversation) covers that commit and base branch. One
+that is not open, or that GitHub gives no answer about, is not permitted. The
+turn's context block says what is permitted, in which order, or why nothing is.
+Every PR is then decided and merged by itself. The first try of each has to
+follow the order of the message (`assertMergeOrder`): a call for a later PR is
+refused until every earlier one was tried. A refusal or a wait counts as a try.
+
+**How long it lasts.** A request ends with its turn. Which turns still run is
+kept in memory (`MergeRequestActivity`, `core/merge-requests.ts`), so a backend
+restart ends it too, and the user asks again. When Orkestrator itself
+postpones the merge because affected tests have to run, or wait to run, it is
+marked `waiting` and stands without another message. The PR is followed, its
+notices come even with status wakes Off, and its `pr-ready` notice says that the
+user already asked. When the PR could not be followed, the request stays and the
+coordinator is told to call merge again in a few minutes instead of waiting to be
+woken. A waiting request ends when:
+
+- the PR is merged or closed, or its check fails. A failed check of another
+  commit, or one read before the user asked again, does not count;
+- its commits or base branch are not what the user asked to merge. Orkestrator's
+  own update with the target branch does not end it: the merge check recorded
+  that commit (`mergedFrom`), and a worker's machine relays it. One that does not
+  relay it, because it is older, ends the request and the user is asked again;
+- Authorized merge leaves On request, also when it is turned back on. That save
+  gives the project a new period (`mergeRequestEpochs` in `config.json`), and a
+  request counts only in the period it was made in, even when it could not be
+  removed or its message was still being sent;
+- 24 hours have passed since the user asked;
+- the user takes it back: `github_write` with `kind: "cancel-merge"`
+  (`cancel_coordinator_merge`) ends it, up to the moment the merge is sent to
+  GitHub. After that the answer is that it is too late. Nothing the coordinator
+  can call makes or extends one.
+
+An answer about one request never changes a newer one for the same PR: each is
+told apart by its time, commit, base branch and period (`sameMergeRequest`).
+
+A merge check for a request that ended pushes nothing more to the PR on this
+machine. On another machine it can still update the branch until its own
+15 minutes are over; nothing is merged. A request stored before this field
+existed (`requestedMergeUrl`) no longer counts.
 
 ## Worker delegation
 
@@ -3311,7 +3377,9 @@ is left the line opens with `Nothing pending is sure to wake this conversation.`
   status wakes are off. A worker with another request still running counts as
   running;
 - pull requests with nothing left but the merge: "waiting only for the user's
-  merge", or "ready for you to merge" while Authorized merge is Autonomous;
+  merge", or "ready for you to merge" while Authorized merge is Autonomous or
+  the user [already asked](#merge-requests-on-request) for it. One whose request
+  still waits for tests counts as a wake, also while status wakes are off;
 - work already reported that moves on only when someone acts: a paused build or
   review, a pull request that conflicts or fails its checks with no Resolve tab
   at work, a graph run waiting for a person. So is an open pull request held by a
@@ -4413,7 +4481,7 @@ stable key; a key is sent once, recorded on the association
 | Graph run | ended: `completed` (agent sessions and tokens), `failed` (the run's error), `cancelled`, keyed `complete`, `failed` or `cancelled` | always |
 | Feature plan | the planning reply to the coordinator's message is ready (`ready`; tone `attention` while the planner asks a question or for confirmation, `success` once it has stories), keyed `ready`, once | always |
 | Feature plan | planning `failed` (the failure's code and bounded message), keyed per failure, so a retry's own failure or reply is reported too | always |
-| Pull request | opened (`pr-opened`, with the URL), conflicts with its base (`pr-conflicts`), a required check failed (`pr-checks-failed`; any failing check when GitHub does not say which are required), ready to merge (`pr-ready`), with checks not required also a failed check before the merge (`pr-tests-failed`) and required checks that block it, by name and once (`pr-required-checks`), merged (`pr-merged`) or closed (`pr-closed`); keyed per state and PR URL | `settled` |
+| Pull request | opened (`pr-opened`, with the URL), conflicts with its base (`pr-conflicts`), a required check failed (`pr-checks-failed`; any failing check when GitHub does not say which are required), ready to merge (`pr-ready`; when a merge the user asked for waited for tests, it says so and is sent whatever the mode), with checks not required also a failed check before the merge (`pr-tests-failed`) and required checks that block it, by name and once (`pr-required-checks`), merged (`pr-merged`) or closed (`pr-closed`); keyed per state and PR URL | `settled` |
 | Pull request | its Resolve tab finished (`resolve-finished`), with the PR's state after the PR monitor's recheck | `settled` |
 | Worker outcome | a worker the coordinator owns: its PR merged (`pr-merged`) or closed (`pr-closed`), naming the deletion when the environment is going too, or the environment deleted (`deleted`, resource `environment`) with its PR still open or without one; once per worker, unless a PR follow reports the merge or close | `settled` |
 | Delegated tab | `waiting` for 20 s: on an approval, a question, or both when its pending interactions say which (otherwise "input or an approval"), with its last message; for a question, a line that the coordinator may propose an answer with `answer_worker_question` for the user to confirm; for a plan, how to read it and accept it or send it back, never the plan or the last message. A plan beside another request says both, and leaves the other request to the person. Each further plan of the same episode is held and reported once, keyed per plan request, also when the worker was never seen running in between. Reading idle, working or stopped ends the episode, so a later wait is sent again; an unreadable state does not | `settled` |

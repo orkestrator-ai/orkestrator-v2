@@ -17,14 +17,17 @@
 - **Root cause:** the test started the script as a child and gave it 10 s. The
   child loads the backend's tmux modules again, about 0.7 s of CPU, which a
   starved process does not get in that time.
-- **Fix:** the script's command is now a function, `runExecCount`, and this test
-  calls it in its own process, where the modules are loaded already. It has no
-  child to wait for. `loads the relocated modules without --src` still starts
-  the script as a process and checks its exit and its empty stderr. It had the
-  same 10 s limit; now the run ends by itself, and one that hangs is stopped
-  when the test reaches the shared 60 s budget. The report's assertions are the
-  same for both.
+- **Fix:** the 10 s deadline is gone, for this test and for `loads the relocated
+  modules without --src`, which had the same one. The script measures simulated
+  time and ends by itself, so the deadline only measured how fast a child
+  starts. A run that hangs is stopped when its test reaches the shared 60 s
+  budget. Both tests still start the script as a process and check its exit, its
+  empty stderr and its report.
+- **Not kept:** running the `--src` case inside the test process. It needs no
+  child, but it no longer noticed a warning on that path or a lost `--src`.
 - **Reproduced:** yes, with
   `bun scripts/test-under-contention.ts --burners 20 -- bun test ./tests/tmux-exec-count.test.ts --parallel=1 -t "loads flat"`
   from `apps/backend`. The old test failed with the recorded error after 10.3 s.
-  With `-t "loads"`, both new tests passed under the same load (1 of 1 each).
+  `loads the relocated modules without --src`, already a child without a
+  deadline, passed under the same load (1 of 1). The `--src` test now runs the
+  same way; it was not run again under that load.

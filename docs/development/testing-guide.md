@@ -106,10 +106,14 @@ can affect instead of always running every suite:
   renderer or design-canvas changes. Add one only when the ticket or user asks
   for real-stack qualification, or the change edits the real-stack harness
   itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`) or
-  a file outside that folder that the app specs import, such as
+  a file outside that folder that the browser suite loads, such as
   `e2e/transcript-hold.ts`. The browser suite's `onDemand.when` rule names each
   of those files, and `apps/desktop/scripts/dev/isolated-browser.test.ts` fails
-  when a spec imports one it does not cover.
+  when it misses one. That test follows the relative imports of the specs, the
+  Playwright config and its global setup, teardown and reporter to any depth.
+  From a workspace package such as `@orkestrator/protocol` it counts only the
+  files that code in the folder imports directly, not what those import in turn,
+  so most protocol changes do not start the suite.
   Spec names (`mise run test:agent:browser:isolated <name>.spec.ts`) are for your
   own runs while you work on a spec. A review plan or a pipeline's list still
   takes the whole suite, also when only one spec changed.
@@ -788,7 +792,8 @@ skip it) or `FAILED ALONE` (a real failure). The files come from Bun's
 `<file>:` header before each `(fail)` line, per Turbo task. An error can quote
 such a line, from a nested `bun test` for example, so a header counts only when
 the suite has that file, and a stack frame in a file seen earlier decides over a
-later header. A group that failed
+later header. A quoted `(fail)` line under the name of a real test file adds
+that file to the reruns, beside the file that really failed. A group that failed
 without one (a crash, a build error) is named as having nothing to rerun. The
 exit status stays the failure. `ORKESTRATOR_TEST_RERUN_FAILED=0` turns the
 reruns off.

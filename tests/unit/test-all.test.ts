@@ -2002,6 +2002,34 @@ describe("rerunning failing test files alone", () => {
     ]);
   });
 
+  test("a nested failure quoted in an error does not hide the real file", () => {
+    const failing = failingFilesOf([
+      "tests/unit/a.test.ts:",
+      "error: the nested run failed:",
+      "",
+      "tests/unit/b.test.ts:",
+      "error: inner",
+      "      at <anonymous> (/repo/tests/unit/b.test.ts:3:1)",
+      "(fail) b > inner [1.00ms]",
+      "",
+      " 0 pass",
+      " 1 fail",
+      "      at run (/repo/tests/helpers/run.ts:9:3)",
+      "      at async <anonymous> (/repo/tests/unit/a.test.ts:12:5)",
+      "(fail) a > one [1.00ms]",
+      // Without a stack, a failure stays with the file of the one before it.
+      "(fail) a > two [60000.00ms]",
+      "tests/unit/c.test.ts:",
+      "(fail) c > one [60000.00ms]",
+    ]);
+    // The quoted line looks exactly like Bun's own, so its file is repeated too.
+    expect(failing).toEqual([
+      { taskPrefix: "", file: "tests/unit/b.test.ts" },
+      { taskPrefix: "", file: "tests/unit/a.test.ts" },
+      { taskPrefix: "", file: "tests/unit/c.test.ts" },
+    ]);
+  });
+
   test("a stack logged by an earlier file does not claim the next file's failure", () => {
     expect(
       failingFilesOf([

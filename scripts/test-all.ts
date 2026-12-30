@@ -302,13 +302,13 @@ export interface FailingFile {
 const BUN_FILE_HEADER = /^(?:::group::)?(?!.*:\s)(\S(?:.*\S)?\.(?:test|spec)\.[cm]?[jt]sx?):$/;
 /** The test file a stack frame points into: `at <anonymous> (/repo/src/a.test.ts:12:3)`. */
 const TEST_FILE_FRAME = /^\s+at (?:.*\()?([^()]*\.(?:test|spec)\.[cm]?[jt]sx?):\d+(?::\d+)?\)?$/;
-/** Header lines remembered per task between two failures. */
+/** Header lines remembered per task. */
 const MAX_HEADER_CANDIDATES = 64;
 
-/** The header lines since a task's last failure, oldest first. */
+/** A task's header lines, oldest first; the file of its last failure counts as the newest. */
 interface HeaderCandidates {
   files: string[];
-  /** The one a stack frame after the newest header points into. */
+  /** The one a stack frame after the newest header or failure points into. */
   framed?: string;
 }
 
@@ -419,13 +419,17 @@ export class FailureReportCollector {
   /**
    * The file a `(fail)` line belongs to. An error that quotes a header line is
    * followed by its own stack, so the last frame in a candidate decides; a
-   * failure without one, such as a timeout, belongs to the newest header.
+   * failure without one, such as a timeout, belongs to the newest header. The
+   * other candidates stay: an error can quote a nested run's own `(fail)` line,
+   * and the outer file's stack only comes after it.
    */
   private failedFile(bucket: string): string | undefined {
     const candidates = this.headers.get(bucket);
     if (!candidates) return undefined;
     const file = candidates.framed ?? candidates.files.at(-1)!;
-    this.headers.set(bucket, { files: [file] });
+    this.headers.set(bucket, {
+      files: [...candidates.files.filter((entry) => entry !== file), file],
+    });
     return file;
   }
 

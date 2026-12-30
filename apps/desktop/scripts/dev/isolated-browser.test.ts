@@ -860,20 +860,36 @@ test("spec names and profile flags are told apart on one command line", () => {
   expect(resolveBrowserSpecs([])).toEqual([]);
 });
 
-test("the specs that can be named are the ones Playwright's config selects", () => {
+/**
+ * What the browser suite's Playwright config selects, and the files it names by
+ * path instead of importing them. Loaded in a child: the config changes the
+ * process that loads it.
+ */
+function browserConfig(): { testMatch: string[]; named: string[] } {
+  const file = path.join(repositoryRoot, "e2e/agent-testing/playwright.browser.config.ts");
   const listed = Bun.spawnSync(
     [
       process.execPath,
       "-e",
-      `const { default: config } = await import(${JSON.stringify(path.join(repositoryRoot, "e2e/agent-testing/playwright.browser.config.ts"))});
-       process.stdout.write(JSON.stringify(config.testMatch));`,
+      `const { default: config } = await import(${JSON.stringify(file)});
+       const named = [config.globalSetup, config.globalTeardown, ...config.reporter.map(([name]) => name)];
+       process.stdout.write(JSON.stringify({ testMatch: config.testMatch, named: named.flat().filter(Boolean) }));`,
     ],
     { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
   );
   expect(listed.exitCode, listed.stderr.toString()).toBe(0);
-  expect(browserSuiteSpecs().map((spec) => path.basename(spec))).toEqual(
-    JSON.parse(listed.stdout.toString()),
-  );
+  const config = JSON.parse(listed.stdout.toString()) as { testMatch: string[]; named: string[] };
+  return {
+    testMatch: config.testMatch,
+    named: config.named
+      // The rest are Playwright's own reporters, such as `line`.
+      .filter((name) => path.isAbsolute(name) || name.startsWith("."))
+      .map((name) => path.relative(repositoryRoot, path.resolve(path.dirname(file), name))),
+  };
+}
+
+test("the specs that can be named are the ones Playwright's config selects", () => {
+  expect(browserSuiteSpecs().map((spec) => path.basename(spec))).toEqual(browserConfig().testMatch);
 });
 
 test("a change to shared app test code, the launcher or the config asks for the whole suite", async () => {
@@ -892,30 +908,46 @@ test("a change to shared app test code, the launcher or the config asks for the 
 });
 
 /**
- * The files outside `e2e/agent-testing/` that the browser suite's specs, config
- * and their helpers in that folder load, each with a file that imports it.
- * Type-only imports are left out: they cannot change what a spec does.
+ * The files outside `e2e/agent-testing/` that the browser suite loads, each with
+ * a file that imports it. The scan starts at the specs, the config and the files
+ * the config names (global setup, teardown and reporter), and follows relative
+ * imports to any depth, outside the folder too.
+ *
+ * A workspace package, such as `@orkestrator/protocol`, counts by the file that
+ * code in the folder imports from it. Its own imports, and the packages that
+ * outside files import, are left out: they reach most of the protocol package,
+ * and every change there would start this long suite.
+ *
+ * Also left out are type-only imports, which cannot change what a spec does,
+ * third-party packages, and `/src/…` imports, which the page under test loads
+ * from its own dev server.
  */
 function sharedSuiteImports(): Map<string, string> {
   const folder = "e2e/agent-testing/";
-  const transpiler = new Bun.Transpiler({ loader: "ts" });
+  const transpilers = {
+    ts: new Bun.Transpiler({ loader: "ts" }),
+    tsx: new Bun.Transpiler({ loader: "tsx" }),
+  };
   const outside = new Map<string, string>();
-  const queue = [...browserSuiteSpecs(), `${folder}playwright.browser.config.ts`];
+  const queue = [
+    ...browserSuiteSpecs(),
+    `${folder}playwright.browser.config.ts`,
+    ...browserConfig().named,
+  ];
   const seen = new Set(queue);
   for (let file = queue.pop(); file; file = queue.pop()) {
-    const source = readFileSync(path.join(repositoryRoot, file), "utf8");
-    for (const { path: specifier } of transpiler.scanImports(source)) {
-      if (!specifier.startsWith(".")) continue;
-      const target = path.posix.join(path.posix.dirname(file), specifier);
-      const found = [target, `${target}.ts`, `${target}.tsx`, target.replace(/\.js$/, ".ts")]
-        .concat(`${target}/index.ts`)
-        .find(
-          (candidate) =>
-            /\.\w+$/.test(candidate) && existsSync(path.join(repositoryRoot, candidate)),
-        );
-      if (!found) throw new Error(`${file} imports ${specifier}, which is no file`);
-      if (!found.startsWith(folder)) outside.set(found, file);
-      else if (/\.tsx?$/.test(found) && !seen.has(found)) {
+    const absolute = path.join(repositoryRoot, file);
+    const transpiler = file.endsWith("x") ? transpilers.tsx : transpilers.ts;
+    for (const { path: specifier } of transpiler.scanImports(readFileSync(absolute, "utf8"))) {
+      const relative = specifier.startsWith(".");
+      if (specifier.startsWith("/") || (!relative && !file.startsWith(folder))) continue;
+      // Throws for an import that is no file; a workspace package resolves to its source.
+      const resolved = Bun.resolveSync(specifier, path.dirname(absolute));
+      if (!path.isAbsolute(resolved) || resolved.includes("/node_modules/")) continue;
+      const found = path.relative(repositoryRoot, resolved);
+      if (found.startsWith("..")) throw new Error(`${file} imports ${specifier} from ${resolved}`);
+      if (!found.startsWith(folder) && !outside.has(found)) outside.set(found, file);
+      if (relative && /\.tsx?$/.test(found) && !seen.has(found)) {
         seen.add(found);
         queue.push(found);
       }
@@ -930,12 +962,18 @@ test("a change to any file the app specs import from outside their folder asks f
   ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
   const when = config.commandProfiles["mise run test:agent:browser:isolated"]!.onDemand!.when!;
   const imports = sharedSuiteImports();
-  // The scan sees direct imports and those of the helpers in the folder.
   expect([...imports.keys()]).toEqual(
     expect.arrayContaining([
+      // Imported by specs and by the helpers in the folder.
       "e2e/docker-reachability-warning.ts",
       "e2e/transcript-hold.ts",
       "e2e/process-cleanup.ts",
+      // Imported by the global setup, which the config names by path.
+      "apps/desktop/scripts/dev/bridge-builds.ts",
+      // Imported by a file outside the folder, `tests/private-tmpdir.ts`.
+      "tests/temp-sweep.ts",
+      // Imported through its workspace package.
+      "packages/protocol/src/agent-accounts.ts",
     ]),
   );
   // Add a file listed here to that command's `onDemand.when`.

@@ -23,8 +23,8 @@ import { canStillFire, isRemovable } from "./retention.js";
  *
  * A finished schedule removed on its own leaves a row in
  * `scheduled-job-receipts`, written in the transaction that removes it, so the
- * request that created it is still recognised. A receipt lives as long as its
- * owner and is read only by id.
+ * request that created it is still recognised. Only agents and coordinators
+ * need one; it lives as long as its owner and is read only by id.
  */
 
 export class ScheduledJobCapacityError extends Error {}
@@ -33,7 +33,7 @@ export class ScheduleConflictError extends Error {}
 /** What is left of a removed schedule: whose it was, and nothing of its content. */
 interface ScheduleReceipt {
   ownerKey: string;
-  projectId?: string;
+  projectId: string;
 }
 
 export interface ScheduledJobStoreOptions {
@@ -89,9 +89,14 @@ export class ScheduledJobStore {
    * One row's read-modify-write. `mutate` sees the committed value (null when
    * absent) and must be synchronous. A schedule that is new, or that can fire
    * again, is checked against the store and per-owner bounds inside the same
-   * transaction, and an insert against the receipts of removed ones.
+   * transaction, and an insert against the receipts of removed ones. `nowMs`
+   * decides which paused schedules still have a time to come.
    */
-  mutate<T>(id: string, mutate: (current: ScheduledJob | null) => JobMutation<T>): T {
+  mutate<T>(
+    id: string,
+    mutate: (current: ScheduledJob | null) => JobMutation<T>,
+    nowMs = Date.now(),
+  ): T {
     let changed = false;
     const result = this.options
       .database()
@@ -105,7 +110,7 @@ export class ScheduledJobStore {
         }
         if (!("value" in update)) return { result: update.result };
         if (!existing) this.assertNotRemoved(id);
-        this.assertCapacity(update.value, existing);
+        this.assertCapacity(update.value, existing, nowMs);
         this.assertSelfTimerCapacity(update.value, existing);
         changed = !existing || existing.revision !== update.value.revision;
         return { result: update.result, value: update.value };
@@ -115,18 +120,21 @@ export class ScheduledJobStore {
   }
 
   /**
-   * Removes a finished schedule, leaving its receipt, if it may still go: it
-   * can have been given a new time since it was picked.
+   * Removes a finished schedule, leaving its receipt, unless it changed since
+   * it was picked at `revision`: a change starts its retention time again.
+   *
+   * An operator's or a Control MCP credential's schedule leaves none. Its
+   * request key is a public operation's id, which is new for every admission
+   * and runs once; the operation ledger answers the repeats.
    */
-  removeFinished(id: string): boolean {
+  removeFinished(id: string, revision: number): boolean {
     return this.mutate<boolean>(id, (current) => {
-      if (!current || !isRemovable(current)) return { result: false };
-      if (current.createRequest) {
-        const projectId = scheduleOwnerProjectId(current.owner);
-        const receipt: ScheduleReceipt = {
-          ownerKey: current.ownerKey,
-          ...(projectId ? { projectId } : {}),
-        };
+      if (!current || current.revision !== revision || !isRemovable(current)) {
+        return { result: false };
+      }
+      const projectId = scheduleOwnerProjectId(current.owner);
+      if (current.createRequest && projectId) {
+        const receipt: ScheduleReceipt = { ownerKey: current.ownerKey, projectId };
         // Nested in this row's transaction: both rows change, or neither.
         this.options.database().updateStoreRow(SCHEDULE_RECEIPTS_STORE, id, () => ({
           result: undefined,
@@ -196,11 +204,13 @@ export class ScheduledJobStore {
   }
 
   /**
-   * The bounds on schedules that can still fire, for a new one and for a
-   * finished one brought back, and for a new one also those on stored rows.
+   * The bounds on schedules that can still fire, for a new one and for one
+   * that could not and now can (a new time, or a manual run of a finished
+   * one), and for a new one also those on stored rows.
    */
-  private assertCapacity(job: ScheduledJob, existing: ScheduledJob | null): void {
-    if (existing && (canStillFire(existing) || !canStillFire(job))) return;
+  private assertCapacity(job: ScheduledJob, existing: ScheduledJob | null, nowMs: number): void {
+    const counts = canStillFire(job, nowMs);
+    if (existing && (!counts || canStillFire(existing, nowMs))) return;
     const limits = SCHEDULED_JOB_LIMITS;
     const { ownerKey } = job;
     const limited = job.owner.kind !== "operator";
@@ -208,21 +218,21 @@ export class ScheduledJobStore {
       const rows = this.options.database().rows(SCHEDULED_JOBS_STORE).list({ values: false });
       if (rows.length >= limits.maxStored) {
         throw new ScheduledJobCapacityError(
-          `At most ${limits.maxStored} schedules can be stored, and finished ones that failed are kept until someone deletes them; delete some first`,
+          `At most ${limits.maxStored} schedules can be stored, and those that failed or are paused are kept until someone deletes them; delete some first`,
         );
       }
       const owned = rows.filter((entry) => entry.owner === ownerKey).length;
       if (limited && owned >= limits.maxStoredPerOwner) {
         throw new ScheduledJobCapacityError(
-          `This owner already has ${limits.maxStoredPerOwner} stored schedules, and finished ones that failed are kept until someone deletes them. ${howToDelete(job.owner)}`,
+          `This owner already has ${limits.maxStoredPerOwner} stored schedules, and those that failed or are paused are kept until someone deletes them. ${howToDelete(job.owner)}`,
         );
       }
     }
-    if (!canStillFire(job)) return;
-    const others = this.list().filter((other) => other.id !== job.id && canStillFire(other));
+    if (!counts) return;
+    const others = this.list().filter((other) => other.id !== job.id && canStillFire(other, nowMs));
     if (others.length >= limits.maxSchedules) {
       throw new ScheduledJobCapacityError(
-        `At most ${limits.maxSchedules} active or paused schedules can exist; delete one that is no longer needed first`,
+        `At most ${limits.maxSchedules} active or paused schedules can exist (finished ones with nothing left to run do not count); delete one that is no longer needed first`,
       );
     }
     if (
@@ -230,7 +240,7 @@ export class ScheduledJobStore {
       others.filter((other) => other.ownerKey === ownerKey).length >= limits.maxPerOwner
     ) {
       throw new ScheduledJobCapacityError(
-        `This owner already has ${limits.maxPerOwner} active or paused schedules (finished ones do not count). ${howToDelete(job.owner)}`,
+        `This owner already has ${limits.maxPerOwner} active or paused schedules (finished ones with nothing left to run do not count). ${howToDelete(job.owner)}`,
       );
     }
   }

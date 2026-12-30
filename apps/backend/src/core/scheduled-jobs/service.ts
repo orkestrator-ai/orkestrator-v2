@@ -72,7 +72,7 @@ import {
   type FireResult,
 } from "./model.js";
 import { finishedToRemove } from "./retention.js";
-import { ScheduleConflictError, type ScheduledJobStore } from "./store.js";
+import { ScheduleConflictError, type JobMutation, type ScheduledJobStore } from "./store.js";
 
 /**
  * The backend's scheduler for scheduled jobs.
@@ -220,6 +220,8 @@ export class ScheduledJobService {
   private rerun = false;
   /** Whether the timers an earlier version lost to a full mail store were looked for. */
   private revived = false;
+  /** Finished schedules that cannot be aged, each reported once per run. */
+  private readonly unreadable = new Set<string>();
   /** The last tick's reading of `enabled`. */
   private enabled = true;
   private readonly inFlight = new Map<string, Promise<void>>();
@@ -305,7 +307,7 @@ export class ScheduledJobService {
       if (attention === null || attention > now) continue;
       let claimed: ScheduleFire | null = null;
       try {
-        claimed = this.options.store.mutate(job.id, (current) => {
+        claimed = this.write(job.id, (current) => {
           if (!current) return { result: null };
           const claim = claimDueFire(current, now, this.token, feed);
           return claim.job ? { result: claim.fire, value: claim.job } : { result: null };
@@ -327,9 +329,18 @@ export class ScheduledJobService {
 
   /** Old finished one-shots leave on their own; what is over the batch waits for the next tick. */
   private removeFinished(jobs: readonly ScheduledJob[], now: number): void {
-    for (const id of finishedToRemove(jobs, now).slice(0, MAX_REMOVALS_PER_TICK)) {
+    const { remove, unreadable } = finishedToRemove(jobs, now);
+    for (const id of unreadable) {
+      if (this.unreadable.has(id)) continue;
+      this.unreadable.add(id);
+      this.options.log?.(
+        { event: "job.remove-failed", jobId: id },
+        new Error("The record's owner or time of last change cannot be read"),
+      );
+    }
+    for (const { id, revision } of remove.slice(0, MAX_REMOVALS_PER_TICK)) {
       try {
-        this.options.store.removeFinished(id);
+        this.options.store.removeFinished(id, revision);
       } catch (error) {
         this.options.log?.({ event: "job.remove-failed", jobId: id }, error);
       }
@@ -344,7 +355,7 @@ export class ScheduledJobService {
     for (const job of jobs) {
       if (!reviveForRoom(job, now)) continue;
       try {
-        this.options.store.mutate(job.id, (current) => {
+        this.write(job.id, (current) => {
           const next = current && reviveForRoom(current, now);
           return next ? { result: undefined, value: next } : { result: undefined };
         });
@@ -410,7 +421,7 @@ export class ScheduledJobService {
       try {
         const problem = await this.eventProblem(job, refresh, feed);
         const now = this.now();
-        const fire = this.options.store.mutate<ScheduleFire | null>(job.id, (current) => {
+        const fire = this.write<ScheduleFire | null>(job.id, (current) => {
           if (!current || !isEventJob(current)) return { result: null };
           const next = cloneJob(current) as EventJob;
           // A running fire keeps its automation's place until it is over.
@@ -483,7 +494,7 @@ export class ScheduledJobService {
       this.options.log?.({ event: "notice.delivery-failed", jobId: job.id }, error);
       told = false;
     }
-    this.options.store.mutate(job.id, (current) => {
+    this.write(job.id, (current) => {
       if (!current || !isEventJob(current)) return { result: undefined };
       const next = cloneJob(current) as EventJob;
       // An owner that cannot be reached any more: a person sees it instead.
@@ -543,7 +554,7 @@ export class ScheduledJobService {
     if (!job) return;
     const heartbeat = setInterval(() => {
       try {
-        this.options.store.mutate(scheduleId, (current) => {
+        this.write(scheduleId, (current) => {
           const next = current && heartbeatFire(current, fire.fireId, this.token, this.now());
           return next ? { result: undefined, value: next } : { result: undefined };
         });
@@ -555,7 +566,7 @@ export class ScheduledJobService {
     let result: FireResult;
     try {
       result = await this.options.executor.execute(job, fire, (base) => {
-        this.options.store.mutate(scheduleId, (current) => {
+        this.write(scheduleId, (current) => {
           const next = current && cloneJob(current);
           const held = next?.fires.find((item) => item.fireId === fire.fireId);
           if (!next || !held || held.state !== "running" || held.claimedBy !== this.token) {
@@ -582,7 +593,7 @@ export class ScheduledJobService {
     // stale and the next backend re-claims it under the same request key.
     if (!result.ok && this.stopping) return;
     try {
-      this.options.store.mutate(scheduleId, (current) => {
+      this.write(scheduleId, (current) => {
         const next = current && settleFire(current, fire.fireId, this.token, result, this.now());
         return next ? { result: undefined, value: next } : { result: undefined };
       });
@@ -625,6 +636,11 @@ export class ScheduledJobService {
 
   // -------------------------------------------------------------------------
   // Mutations
+
+  /** One row's change, with the limits judged by this service's clock. */
+  private write<T>(id: string, change: (current: ScheduledJob | null) => JobMutation<T>): T {
+    return this.options.store.mutate(id, change, this.now());
+  }
 
   /** Refuses what `owner` could not run, or an event it cannot wait for, before anything is stored. */
   async validateFor(
@@ -713,7 +729,7 @@ export class ScheduledJobService {
       ...(trigger.kind === "event" ? { watch: newAutomationWatchState() } : {}),
       ...(filled.from ? { template: filled.from.template.id } : {}),
     };
-    const outcome = this.options.store.mutate(id, (current) => {
+    const outcome = this.write(id, (current) => {
       if (current) return { result: { job: current, inserted: false } };
       return { result: { job, inserted: true }, value: job };
     });
@@ -861,7 +877,7 @@ export class ScheduledJobService {
       }
       await this.options.executor.validate(existing.owner, action, trigger ?? existing.trigger);
     }
-    const job = this.options.store.mutate(scheduleId, (current) => {
+    const job = this.write(scheduleId, (current) => {
       if (!current) throw new ScheduleNotFoundError("Schedule not found");
       if (input.expectedRevision !== undefined && current.revision !== input.expectedRevision) {
         throw new ScheduleConflictError(
@@ -910,7 +926,7 @@ export class ScheduledJobService {
   /** Clears something an automation showed to a person. */
   dismissNotice(actor: ScheduleActor, scheduleId: string, noticeId: string): ScheduledJob {
     this.requireManageable(actor, scheduleId);
-    const job = this.options.store.mutate(scheduleId, (current) => {
+    const job = this.write(scheduleId, (current) => {
       if (!current) throw new ScheduleNotFoundError("Schedule not found");
       if (!isEventJob(current)) return { result: current };
       const next = cloneJob(current) as EventJob;
@@ -924,7 +940,7 @@ export class ScheduledJobService {
 
   pause(actor: ScheduleActor, scheduleId: string): ScheduledJob {
     this.requireManageable(actor, scheduleId);
-    const job = this.options.store.mutate(scheduleId, (current) => {
+    const job = this.write(scheduleId, (current) => {
       if (!current) throw new ScheduleNotFoundError("Schedule not found");
       if (current.state === "paused") return { result: current };
       if (current.state === "completed") {
@@ -939,7 +955,7 @@ export class ScheduledJobService {
 
   resume(actor: ScheduleActor, scheduleId: string): ScheduledJob {
     this.requireManageable(actor, scheduleId);
-    const job = this.options.store.mutate(scheduleId, (current) => {
+    const job = this.write(scheduleId, (current) => {
       if (!current) throw new ScheduleNotFoundError("Schedule not found");
       if (current.state === "active") return { result: current };
       const next = markedByActor(resumeJob(current, this.now()), actor);
@@ -952,7 +968,7 @@ export class ScheduledJobService {
   /** Fires once now, outside the schedule; the regular slots are unchanged. */
   runNow(actor: ScheduleActor, scheduleId: string): { job: ScheduledJob; fire: ScheduleFire } {
     this.requireManageable(actor, scheduleId);
-    const result = this.options.store.mutate(scheduleId, (current) => {
+    const result = this.write(scheduleId, (current) => {
       if (!current) throw new ScheduleNotFoundError("Schedule not found");
       const request = requestManualFire(current, this.now());
       return request.job
@@ -967,7 +983,7 @@ export class ScheduledJobService {
     const job = this.options.store.get(scheduleId);
     if (!job) return { scheduleId, deleted: false };
     if (!canManage(actor, job)) throw new ScheduleNotFoundError("Schedule not found");
-    const deleted = this.options.store.mutate(scheduleId, (current) =>
+    const deleted = this.write(scheduleId, (current) =>
       current ? { result: true, delete: true } : { result: false },
     );
     return { scheduleId, deleted };
@@ -1008,7 +1024,7 @@ export class ScheduledJobService {
     for (const job of this.options.store.list()) {
       if (job.owner.kind === "coordinator" && job.owner.projectId === projectId) {
         if (
-          this.options.store.mutate(job.id, (current) =>
+          this.write(job.id, (current) =>
             current ? { result: true, delete: true } : { result: false },
           )
         ) {
@@ -1028,7 +1044,7 @@ export class ScheduledJobService {
     const paused: string[] = [];
     for (const job of this.options.store.list()) {
       if (job.state !== "active" || !predicate(job)) continue;
-      const changed = this.options.store.mutate(job.id, (current) => {
+      const changed = this.write(job.id, (current) => {
         if (!current || current.state !== "active") return { result: false };
         return {
           result: true,

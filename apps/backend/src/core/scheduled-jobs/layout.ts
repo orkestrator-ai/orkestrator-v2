@@ -8,8 +8,8 @@ import type { StoreLayout } from "../storage/index.js";
 export const SCHEDULED_JOBS_STORE = "scheduled-jobs";
 
 /**
- * One small row per finished schedule that was removed on its own, under the
- * schedule's id. The id is derived from the owner and the request key, so the
+ * One small row per finished schedule of an agent or a coordinator that was
+ * removed on its own, under the schedule's id. The id is derived from the owner and the request key, so the
  * row is what still refuses a repeat of the request that created it.
  */
 export const SCHEDULE_RECEIPTS_STORE = "scheduled-job-receipts";

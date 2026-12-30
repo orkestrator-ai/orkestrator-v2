@@ -220,11 +220,14 @@ after now.
 
 ## Finished schedules
 
-A schedule that can still fire is active or paused. Only those count towards
-the limits on how many an owner, or the data directory, may have. Giving a
-finished one a new time makes it count again, so that needs room as well. The
-check runs under the write lock of the row it admits, so two creations
-cannot pass it together.
+Only schedules that can still fire count towards the limits on how many an
+owner, or the data directory, may have (`canStillFire`): active ones, paused
+ones, and a finished one while a manual run of it waits or runs. A paused
+one-shot whose time has passed cannot be resumed, so it does not count, however
+it came to be paused. Giving such a schedule or a finished one a new time, or
+running it now, makes it count again, so that needs room as well. The check runs
+under the write lock of the row it admits, so two creations cannot pass it
+together.
 
 A finished schedule stays in every list with its last outcome, and the
 scheduler then removes it on its own:
@@ -235,21 +238,30 @@ scheduler then removes it on its own:
   removed on its own (`isRemovable`).
 - **When.** 7 days after its last change, or earlier when its owner has 50
   newer ones or the data directory 1 000. The tick of the backend that fires
-  removes at most 50, each in its own transaction, which looks at the row again
-  first.
-- **Failed ones add up.** They do not count as able to fire, so a separate
-  bound on stored rows (300 per owner other than the operator, 3 000 in all)
-  refuses new schedules until some are deleted.
+  removes at most 50, each in its own transaction, which leaves the row alone
+  when it changed after it was picked. A finished schedule whose record has no
+  readable owner or time of last change is kept and logged once per run
+  (`job.remove-failed`); the others still go.
+- **What is kept adds up.** Failed ones, and paused ones whose time has passed,
+  do not count as able to fire, so a separate bound on stored rows (300 per
+  owner other than the operator, 3 000 in all) refuses new schedules until some
+  are deleted.
 
-**A repeated request stays a repeat.** The schedule's id comes from its owner
-and `requestId`, and its row is what recognises a repeat. The transaction that
-removes the row therefore writes a receipt under the same id: the owner key and
-project, nothing of the content. Creating a schedule whose id has a receipt is
-refused (`ScheduleConflictError`), before its time is read and again under the
-write lock. Receipts have no age limit, because "+2h" repeated a year later
-would be a new timer. They are read only by id, and are deleted with their
-owner: the environment, the side conversation or the project. A schedule that
-someone deletes leaves no receipt, as before.
+**A repeated request stays a repeat.** The id of an agent's or coordinator's
+schedule comes from its owner and `requestId`, and its row is what recognises a
+repeat. The transaction that removes the row therefore writes a receipt under
+the same id: the owner key and project, nothing of the content. Creating a
+schedule whose id has a receipt is refused (`ScheduleConflictError`), before its
+time is read and again under the write lock. Receipts have no age limit, because
+"+2h" repeated a year later would be a new timer. They are read only by id, and
+are deleted with their owner: the environment, the side conversation or the
+project. A schedule that someone deletes leaves no receipt, as before.
+
+The operator's and a Control MCP credential's schedules leave no receipt. They
+are created through `schedule.create`, whose repeats the
+[operation ledger](public-cli.md) answers before the scheduler is asked. The key
+the scheduler gets is the operation's id, which is new for every admission and
+runs once, so a receipt could never match and nothing would ever delete it.
 
 ## Actions
 
@@ -608,12 +620,13 @@ Each decision lists the options, the choice and its trade-offs.
     a repeat never sets a second timer, and the scheduler, which reads
     every schedule on each tick, never reads receipts. Cons: about a hundred
     bytes stay for each removed schedule of a coordinator, and a very late
-    repeat gets an error instead of the first answer.
+    repeat gets an error instead of the first answer. The operator and Control
+    MCP credentials get none: the operation ledger recognises their repeats.
 
 ## Limits
 
-1 000 active or paused schedules per data directory; 50 per owner other than the
-operator; finished ones are kept and bounded separately
+1 000 schedules that can still fire per data directory; 50 per owner other than
+the operator; the rest are kept and bounded separately
 ([Finished schedules](#finished-schedules)); 20
 active self-timers per coordinator owner, each at most 7 days ahead; 20
 fires of history each; action input 64 KiB; prompt 100 000 characters;
@@ -630,8 +643,8 @@ executing at once per backend.
   one data directory, the writer gate, busy retries, run now, pause and
   resume, bounded history, visibility and lifecycle hooks.
 - `apps/backend/src/core/scheduled-jobs/retention.test.ts`: what counts towards
-  the limits, which finished schedules are removed and when, months of use, and
-  a repeated request after its schedule was removed.
+  the limits, for one owner and in all, which finished schedules are removed and
+  when, months of use, and a repeated request after its schedule was removed.
 - `apps/backend/src/core/public-api/public-api-schedules.test.ts`: the real
   registry and storage with a scripted provider. A schedule fires each action
   kind (mail, a prompt that waits out a busy session, a launch whose base

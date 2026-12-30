@@ -12,7 +12,7 @@ import {
 import { newAutomationWatchState } from "@orkestrator/protocol/automation-events";
 import { StorageService } from "../storage/service.js";
 import type { ScheduledJobExecutor } from "./executor.js";
-import { SCHEDULE_RECEIPTS_STORE } from "./layout.js";
+import { SCHEDULE_RECEIPTS_STORE, SCHEDULED_JOBS_STORE } from "./layout.js";
 import type { FireResult } from "./model.js";
 import { finishedToRemove, isRemovable } from "./retention.js";
 import { ScheduledJobService, type ScheduledJobWarning } from "./service.js";
@@ -33,6 +33,7 @@ const COORDINATOR: ScheduleOwner = {
   role: "main",
 };
 const SIDE: ScheduleOwner = { ...COORDINATOR, conversationId: "side-1", role: "side" };
+const CREDENTIAL: ScheduleOwner = { kind: "control-mcp", credentialId: "laptop" };
 const AGENT: ScheduleOwner = {
   kind: "agent",
   projectId: "p1",
@@ -46,7 +47,8 @@ const MAIL: ScheduleAction = {
 };
 const T0 = Date.parse("2026-10-25T10:00:00Z");
 const DAY = 24 * 60 * 60_000;
-const { maxPerOwner, maxFinishedPerOwner, finishedRetentionMs } = SCHEDULED_JOB_LIMITS;
+const { maxPerOwner, maxSchedules, maxStored, maxFinishedPerOwner, finishedRetentionMs } =
+  SCHEDULED_JOB_LIMITS;
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -134,6 +136,18 @@ function seed(store: ReturnType<StorageService["scheduledJobStore"]>, value: Sch
   return value;
 }
 
+/** Many rows at once, past the checks a write through the store makes. */
+function seedRows(storage: StorageService, values: ScheduledJob[]) {
+  const database = storageDatabase(storage);
+  database.transaction(() => {
+    const rows = database.rows(SCHEDULED_JOBS_STORE);
+    for (const value of values) rows.put(value.id, JSON.stringify(value));
+  }, SCHEDULED_JOBS_STORE);
+}
+
+const toRemove = (jobs: ScheduledJob[], nowMs: number) =>
+  finishedToRemove(jobs, nowMs).remove.map((item) => item.id);
+
 describe("what counts towards the limits", () => {
   test("a coordinator whose stored schedules are mostly finished can set another", async () => {
     const { store, service } = await backend();
@@ -179,6 +193,92 @@ describe("what counts towards the limits", () => {
     const active = service.list(COORDINATOR).find((item) => item.state === "active")!;
     await service.update(COORDINATOR, active.id, { at: "+3h" });
     await service.update(COORDINATOR, finished.id, { name: "renamed" });
+  });
+
+  test("a finished schedule being run again counts until that run is over", async () => {
+    const { store, service, tick } = await backend();
+    const [first, second] = [seed(store, job()), seed(store, job())];
+    for (let index = 0; index < maxPerOwner - 1; index += 1) {
+      await service.create(COORDINATOR, { at: "+1h", action: MAIL });
+    }
+    expect(service.runNow(COORDINATOR, first.id).fire.state).toBe("pending");
+    // The run took the last place, for a new schedule and for another run.
+    await expect(service.create(COORDINATOR, { at: "+1h", action: MAIL })).rejects.toThrow(
+      ScheduledJobCapacityError,
+    );
+    expect(() => service.runNow(COORDINATOR, second.id)).toThrow(ScheduledJobCapacityError);
+    expect(service.get(COORDINATOR, second.id).fires).toHaveLength(1);
+    // Asking again for the run that waits is no new work.
+    service.runNow(COORDINATOR, first.id);
+
+    await tick();
+    expect(service.get(COORDINATOR, first.id).fires.at(-1)).toMatchObject({
+      kind: "manual",
+      state: "succeeded",
+    });
+    await service.create(COORDINATOR, { at: "+1h", action: MAIL });
+    expect(() => service.runNow(COORDINATOR, second.id)).toThrow(ScheduledJobCapacityError);
+  });
+
+  test("a paused one-shot whose time has passed no longer counts, but is kept", async () => {
+    const { service, clock, tick } = await backend();
+    const input = {
+      at: "+1h",
+      action: { kind: "prompt", environmentId: "env-9", tabId: "t9", prompt: "go" } as const,
+    };
+    for (let index = 0; index < maxPerOwner; index += 1) await service.create(COORDINATOR, input);
+    const { paused } = service.environmentDeleted("env-9");
+    expect(paused).toHaveLength(maxPerOwner);
+    // They could still be resumed.
+    await expect(service.create(COORDINATOR, { at: "+3h", action: MAIL })).rejects.toThrow(
+      ScheduledJobCapacityError,
+    );
+    clock.now += 2 * 60 * 60_000;
+    for (let index = 0; index < maxPerOwner; index += 1) {
+      await service.create(COORDINATOR, { at: "+30d", action: MAIL });
+    }
+    await expect(service.update(COORDINATOR, paused[0]!, { at: "+2h" })).rejects.toThrow(
+      ScheduledJobCapacityError,
+    );
+    clock.now += 2 * finishedRetentionMs;
+    await tick();
+    expect(service.list(COORDINATOR, { state: "paused" })).toHaveLength(maxPerOwner);
+  });
+
+  test("the limit for all owners counts what can fire, and nobody is exempt", async () => {
+    const { storage, service } = await backend();
+    const spread = (index: number, state: ScheduledJob["state"]) =>
+      job({ ownerKey: `env:env-${index % 40}`, state });
+    const finished = job();
+    seedRows(storage, [
+      finished,
+      ...Array.from({ length: maxSchedules - 1 }, (_, index) => ({
+        ...spread(index, index % 2 ? "active" : "paused"),
+        trigger: { kind: "cron" as const, expression: "0 3 * * *" },
+      })),
+      ...Array.from({ length: 200 }, (_, index) => spread(index, "completed")),
+    ]);
+    await service.create(OPERATOR, { at: "+1h", action: MAIL });
+    const full = /At most 1000 active or paused schedules/;
+    for (const owner of [OPERATOR, SIDE]) {
+      await expect(service.create(owner, { at: "+1h", action: MAIL })).rejects.toThrow(full);
+    }
+    await expect(service.update(COORDINATOR, finished.id, { at: "+1h" })).rejects.toThrow(full);
+    expect(() => service.runNow(COORDINATOR, finished.id)).toThrow(full);
+  });
+
+  test("stored schedules of all owners are bounded too", async () => {
+    const { storage, service } = await backend();
+    seedRows(
+      storage,
+      Array.from({ length: maxStored - 1 }, (_, index) =>
+        job({ ownerKey: `env:env-${index % 40}`, fires: [fire("failed")] }),
+      ),
+    );
+    await service.create(OPERATOR, { at: "+1h", action: MAIL });
+    await expect(service.create(OPERATOR, { at: "+1h", action: MAIL })).rejects.toThrow(
+      /At most 3000 schedules can be stored/,
+    );
   });
 
   test("competing creates cannot pass the limit together", async () => {
@@ -247,9 +347,7 @@ describe("which finished schedules may go", () => {
     test(`${name}: ${expected ? "yes" : "no"}`, () => {
       const value = job(patch);
       expect(isRemovable(value)).toBe(expected);
-      expect(finishedToRemove([value], T0 + 10 * finishedRetentionMs)).toEqual(
-        expected ? [value.id] : [],
-      );
+      expect(toRemove([value], T0 + 10 * finishedRetentionMs)).toEqual(expected ? [value.id] : []);
     });
   }
 
@@ -259,12 +357,12 @@ describe("which finished schedules may go", () => {
       job({ updatedAt: at(index) }),
     );
     const other = job({ ownerKey: "env:env-1", updatedAt: at(0) });
-    expect(finishedToRemove([...mine, other], T0 + DAY)).toEqual([mine[0]!.id, mine[1]!.id]);
+    expect(toRemove([...mine, other], T0 + DAY)).toEqual([mine[0]!.id, mine[1]!.id]);
 
     const many = Array.from({ length: SCHEDULED_JOB_LIMITS.maxFinished + 1 }, (_, index) =>
       job({ ownerKey: `env:env-${index}`, updatedAt: at(index) }),
     );
-    expect(finishedToRemove(many, T0 + DAY)).toEqual([many[0]!.id]);
+    expect(toRemove(many, T0 + DAY)).toEqual([many[0]!.id]);
   });
 });
 
@@ -361,10 +459,55 @@ describe("removal by the scheduler", () => {
     const { store, service } = await backend();
     const finished = seed(store, job());
     await service.update(COORDINATOR, finished.id, { at: "+1h" });
-    expect(store.removeFinished(finished.id)).toBe(false);
+    expect(store.removeFinished(finished.id, finished.revision)).toBe(false);
     expect(service.get(COORDINATOR, finished.id).state).toBe("active");
   });
+
+  test("one renamed after it was picked starts its week again", async () => {
+    const { storage, store, service, clock, tick } = await backend();
+    const finished = seed(store, job({ createRequest: { key: "k", fingerprint: "f" } }));
+    clock.now += 2 * finishedRetentionMs;
+    const [picked] = finishedToRemove(store.list(), clock.now).remove;
+    expect(picked).toEqual({ id: finished.id, revision: finished.revision });
+    await service.update(COORDINATOR, finished.id, { name: "renamed" });
+    expect(store.removeFinished(picked!.id, picked!.revision)).toBe(false);
+    await tick();
+    expect(service.get(COORDINATOR, finished.id).name).toBe("renamed");
+    expect(receiptIds(storage)).toEqual([]);
+    clock.now += finishedRetentionMs + 1;
+    await tick();
+    expect(service.list(OPERATOR)).toHaveLength(0);
+    expect(receiptIds(storage)).toEqual([finished.id]);
+  });
+
+  test("records without a readable age or owner are kept, reported once, and stop nothing", async () => {
+    const { storage, store, clock, tick, warnings } = await backend();
+    const valid = job();
+    const { updatedAt: _updatedAt, ...ageless } = job();
+    const undated = job({ updatedAt: "soon" });
+    const { ownerKey: _ownerKey, ...ownerless } = job();
+    const unreadable = [ageless, undated, ownerless] as ScheduledJob[];
+    seedRows(storage, [valid, ...unreadable, job({ id: "sch_last" })]);
+    clock.now += 2 * finishedRetentionMs;
+    await tick();
+    await tick();
+    const ids = unreadable.map((item) => item.id).sort();
+    expect(
+      store
+        .list()
+        .map((item) => item.id)
+        .sort(),
+    ).toEqual(ids);
+    expect(warnings.map((item) => item.event)).toEqual(ids.map(() => "job.remove-failed"));
+    expect(warnings.map((item) => item.jobId!).sort()).toEqual(ids);
+  });
 });
+
+const receiptIds = (storage: StorageService) =>
+  storageDatabase(storage)
+    .rows(SCHEDULE_RECEIPTS_STORE)
+    .list({ values: false })
+    .map((row) => row.key);
 
 describe("a repeated request after its schedule was removed", () => {
   async function removed(owner: ScheduleOwner) {
@@ -378,11 +521,6 @@ describe("a repeated request after its schedule was removed", () => {
     expect(bench.service.list(OPERATOR)).toHaveLength(0);
     return { ...bench, input, timer, receipts: () => receiptIds(bench.storage) };
   }
-  const receiptIds = (storage: StorageService) =>
-    storageDatabase(storage)
-      .rows(SCHEDULE_RECEIPTS_STORE)
-      .list({ values: false })
-      .map((row) => row.key);
 
   test("creates and fires nothing, however late, and says why", async () => {
     const { store, service, input, timer, clock, fired, tick, storage } =
@@ -421,10 +559,17 @@ describe("a repeated request after its schedule was removed", () => {
       if (args[0] === SCHEDULE_RECEIPTS_STORE) throw new Error("disk full");
       return result;
     }) as typeof database.updateStoreRow);
-    expect(() => store.removeFinished(timer.id)).toThrow("disk full");
+    const { revision } = store.get(timer.id)!;
+    expect(() => store.removeFinished(timer.id, revision)).toThrow("disk full");
     write.mockRestore();
     expect(store.get(timer.id)).not.toBeNull();
     expect(receiptIds(storage)).toEqual([]);
+  });
+
+  test("the operator and Control MCP credentials leave no receipt nothing would delete", async () => {
+    for (const owner of [OPERATOR, CREDENTIAL]) {
+      expect((await removed(owner)).receipts()).toEqual([]);
+    }
   });
 
   test("receipts leave with their owner", async () => {

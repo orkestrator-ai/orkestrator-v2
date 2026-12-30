@@ -456,7 +456,7 @@ describe("bridgeRemoteCoordinatorEvents", () => {
       settleRemoteWorker: async () => undefined,
       noteRemoteWorkflowChange: () => undefined,
       noteRemoteWorkDeleted: (nodeId, work) => deleted.push(`${nodeId}/${work.kind}/${work.id}`),
-      timers: { setTimeout: () => undefined },
+      timers: { setTimeout: () => undefined, clearTimeout: () => undefined },
     });
     const emit = (payload: unknown) => listener!(RESOURCE_CHANGED_EVENT, payload, "bk_leaf");
 

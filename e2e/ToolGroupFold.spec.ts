@@ -47,15 +47,21 @@ async function observeGroupBody(page: Page) {
 
 /**
  * Keeps the next automatic fold running until `FOLD_FRAMES` painted frames of
- * it were sampled. A busy host draws WebKit's frames 100 ms or more apart, so
- * the 500 ms fold was over after a handful, most of them read too late to count
- * as painted (`painted-frames.ts`), and a probe took one sample of it or none.
- * The fold runs at a tenth of its speed (`startRate`) until then and at its own
- * speed after.
- * The clock still moves it, so each frame is laid out, measured and corrected
- * in the page's own order. The head line grows in while the body folds, and the
- * row's height is the sum of both, so the two animations change speed together.
- * `expectPairedFold` checks that they did.
+ * it were sampled, then lets it go on at its own speed. A busy host draws
+ * WebKit's frames 100 ms or more apart, so the 500 ms fold was over after a
+ * handful, most of them read too late to count as painted
+ * (`painted-frames.ts`), and a probe took one sample of it or none.
+ *
+ * Until then the fold runs at `startRate`, a tenth of its speed, and each
+ * frame holds it where that frame painted it until the frame was sampled. So a
+ * late sample still reads what was on screen, and the fold cannot run out while
+ * samples are being missed: slowing it alone gave it 5 s, and a busy host used
+ * them up with one sample taken (flake 10774). Held, it is still "running" to
+ * the page. The clock moves it between a sample and the next frame, so each
+ * frame is laid out, measured and corrected in the page's own order. The head
+ * line grows in while the body folds, and the row's height is the sum of both,
+ * so the two animations change speed together. `expectPairedFold` checks that
+ * they did.
  *
  * They change speed in the task that closes the group, before any frame. Their
  * `animationstart` comes with the first frame after that. When a busy host drew
@@ -95,24 +101,33 @@ async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
           body.closest("[data-transcript-group-frame]")!.querySelector(".tool-group-head-enter"),
           "tool-group-head-enter",
         );
+        // Set directly, not with `updatePlaybackRate()`: that applies later.
         const setRate = (rate: number) => {
-          fold.updatePlaybackRate(rate);
-          head?.updatePlaybackRate(rate);
+          fold.playbackRate = rate;
+          if (head) head.playbackRate = rate;
         };
+        const hold = () => setRate(0);
         setRate(startRate);
+        requestAnimationFrame(hold);
         let painted = 0;
-        const stop = eachPaintedFrame(() => {
-          painted += 1;
-          if (fold.playState === "running") {
-            samples.push({
-              body: Number(fold.currentTime),
-              head: head ? Number(head.currentTime) : null,
-            });
-          }
-          if (painted < frames && fold.playState !== "finished") return;
-          stop();
-          setRate(1);
-        });
+        const stop = eachPaintedFrame(
+          () => {
+            const time = Number(fold.currentTime);
+            // The first frame can paint the fold before it has moved.
+            if (time > 0) {
+              painted += 1;
+              samples.push({ body: time, head: head ? Number(head.currentTime) : null });
+            }
+            if (painted < frames) {
+              setRate(startRate);
+              requestAnimationFrame(hold);
+              return;
+            }
+            stop();
+            setRate(1);
+          },
+          () => [Number(fold.currentTime)],
+        );
       });
       observer.observe(document.body, {
         attributes: true,
@@ -278,7 +293,9 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     const rowCount = await page.getByTestId("transcript-row-count").textContent();
     const frame = await row.locator("[data-transcript-group-frame]").elementHandle();
     await observeGroupBody(page);
-    await foldAcrossPaintedFrames(page);
+    // Half speed: the fold has to pass through several heights, and it moves
+    // only between a sample and the next frame while it is being sampled.
+    await foldAcrossPaintedFrames(page, 0.5);
 
     await page.getByRole("button", { name: "Grow tool group" }).click();
     // The rows fold away under the head line in the same host.
@@ -468,6 +485,18 @@ for (const { reducedMotion, slowStart } of [
       }
       expect(probe.missing).toBe(0);
       expect(probe.maxError).toBeLessThanOrEqual(2);
+      // The end of the fold runs at its own speed, where a busy host can miss
+      // every sample. A reader it moved is still off their place at rest.
+      await readerSettled(scroller);
+      const resting = await scroller.evaluate(
+        (element, index) =>
+          element.querySelector(`[data-chat-message-index="${index}"]`)!.getBoundingClientRect()
+            .top - element.getBoundingClientRect().top,
+        anchorIndex,
+      );
+      expect(Math.abs(resting - probe.expected), "the reader's place at rest").toBeLessThanOrEqual(
+        2,
+      );
       await expect.poll(() => bottomGap(page)).toBeGreaterThan(100);
     });
   }

@@ -77,3 +77,33 @@
   the group is in place after two rendered frames. No check or limit changed.
 - **Reproduced:** no; the cause was read from the four traces and the library's
   source. Repeats with this fix had not run when this was written.
+
+## Fold ran out with one sample taken (2026-12-30)
+
+- **Failure:** `painted anchor samples during the fold`, 1 where more than 1 is
+  expected, in 2 of 800 runs of the WebKit stress run on `4c0c15b2a` (16
+  workers, phone layout, the plain case). Chromium passed 800 of 800. No movement
+  was reported.
+- **Root cause:** the test's sampling, not the app. In both traces the fold ran
+  for the whole 5 s its tenth of a speed allows, so the 12 samples that end the
+  slowing were never reached. `painted-frames.ts` skips a sample when the
+  document's animation clock has moved since its frame. On a bare page in WebKit
+  that clock moved for every late task once a frame's own work took 20 ms (0 of
+  497 samples kept; all 794 with no work), although every height read was still
+  the painted one. It differed only when the animated element's own style had
+  changed. In Chromium a late read does run ahead of its frame.
+- **Fix:** each frame holds the fold where it was painted until the frame is
+  sampled, and a probe that names its animation judges a late sample by that
+  animation's clock, provided the DOM did not change either. The fold cannot run
+  out while samples are missed. No check or limit changed. One check was added:
+  the reader's place at rest, because a slow WebKit run takes almost no sample
+  after the fold.
+- **Reproduced:** yes, with 40 ms of work in every frame. In WebKit the old
+  helper failed 12 of 12 (3 with this message, 3 with no sample at all, 6 because
+  the group had not folded within the 30 s wait) and the new one passed 12 of 12.
+  Chromium passed 12 of 12 with each.
+- **Still finds the fault:** with the controller's fix switched off, the slow
+  start case failed 18 of 18 by 68.5 to 71 px: 6 in Chromium, 6 in WebKit, and 6
+  in WebKit with slow frames, which only the new check caught.
+- **Under load:** 32 of 32 in WebKit (load average 36 to 51), with 11 or more
+  samples of every fold. The 800-run repeat had not run when this was written.

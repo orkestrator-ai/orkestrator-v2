@@ -128,6 +128,7 @@ export interface MergeDecisionDependencies {
     | "loadConfig"
     | "loadEnvironments"
     | "mergeChecks"
+    | "mergeRequestEpoch"
     | "updateEnvironment"
   >;
   invoke: ChangeTestRunIo["invoke"];

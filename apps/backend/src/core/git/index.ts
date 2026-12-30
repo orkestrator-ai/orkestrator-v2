@@ -26,6 +26,14 @@
 //   `commands/pr-monitor.ts`.
 export { resolveFollowUp, resolveOutcome } from "./pr-resolve-retry.js";
 export {
+  CHECKS_SETTLE_CALL_MS,
+  CHECKS_SETTLE_MS,
+  ChecksUnsettledError,
+  checksSettleWait,
+  latestCheckAt,
+  retryWhileChecksSettle,
+} from "./checks-settling.js";
+export {
   backgroundBranchFetchRefspec,
   backgroundFetchArgs,
   backgroundFetchRefspec,

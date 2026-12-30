@@ -291,6 +291,7 @@ describe("an approval that covers merging", () => {
             url: opened.url,
             changes: approval.changes,
             headSha,
+            baseBranch: "main",
           },
         },
       ]);
@@ -525,6 +526,32 @@ describe("an approval that covers merging", () => {
     expect((await run()).message).toContain("after an hour");
     expect(new Set(commands)).toEqual(new Set(["merge_project_agents_md_pr"]));
   });
+});
+
+test("the merge names the approved base branch, and a request that stored none names none", async () => {
+  const changes = [{ action: "add" as const, text: "Use bun." }];
+  for (const baseBranch of ["main", undefined]) {
+    const sent: Record<string, unknown>[] = [];
+    await executeAgentsMdUpdate(
+      {
+        requestId: "r",
+        targets: [{ nodeId: "bk_self", nodeName: "this machine", projectId: "p1" }],
+        agentsMd: { changes },
+        pullRequest: { url: opened.url, openedAt: new Date().toISOString(), baseBranch },
+      } as unknown as NodeActionRequest,
+      { merge: true, changes },
+      { pullRequest: async () => undefined },
+      {
+        onTargetNode: async (_node, _command, args) => {
+          sent.push(args);
+          return { outcome: "ok", result: { status: "merged" } as never };
+        },
+      },
+    );
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.baseBranch).toBe(baseBranch);
+    expect("baseBranch" in sent[0]!).toBe(baseBranch !== undefined);
+  }
 });
 
 describe("restart mid-approval", () => {

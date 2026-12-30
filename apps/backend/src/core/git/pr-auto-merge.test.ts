@@ -11,6 +11,7 @@ import {
   PR_AUTO_MERGE_RETRY_MAX_MS,
   PrAutoMergeController,
 } from "./pr-auto-merge.js";
+import { ChecksUnsettledError } from "./checks-settling.js";
 import type { Environment } from "../models.js";
 import { createEnvironment } from "../storage/service.js";
 
@@ -1056,6 +1057,26 @@ test("a merge refused because the base moved is retried without an error, and it
   expect(h.invocations.map((invocation) => invocation.command)).toEqual([
     "merge_environment_pr",
     "launch_native_agent_job",
+  ]);
+  h.controller.dispose();
+});
+
+test("a merge held for a check that may still appear is tried again by itself, without an error", async () => {
+  const h = harness(environment());
+  h.failNextInvoke(new ChecksUnsettledError());
+  await h.controller.evaluate("env-1");
+  expect(h.invocations).toHaveLength(1);
+  expect(h.stored.autoMergeError ?? null).toBeNull();
+  expect(h.stored.autoMerge).toBe(true);
+  expect(h.warnings).toEqual([]);
+  expect(h.timers.at(-1)?.delayMs).toBe(PR_AUTO_MERGE_RETRY_BASE_MS);
+
+  h.setMonitor(monitor(h.stored));
+  h.timers.at(-1)?.callback();
+  await h.controller.evaluate("env-1");
+  expect(h.invocations.map((invocation) => invocation.command)).toEqual([
+    "merge_environment_pr",
+    "merge_environment_pr",
   ]);
   h.controller.dispose();
 });

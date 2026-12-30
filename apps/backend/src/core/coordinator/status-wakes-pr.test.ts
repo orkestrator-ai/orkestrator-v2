@@ -15,6 +15,7 @@ import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";
 import type { CoordinatorPrHealth } from "./pr-status.js";
 import { REQUIRED_CHECKS_GRACE_MS } from "./required-checks-watch.js";
 import {
+  COORDINATOR_CHECKS_REREAD_MS,
   COORDINATOR_RESOLVE_REFRESH_WAIT_MS,
   COORDINATOR_RESOLVE_START_GRACE_MS,
   COORDINATOR_STATUS_COALESCE_MS,
@@ -153,6 +154,7 @@ async function monitor(
     ...(monitorHealth.confirmed ? { prMonitorConfirmed: true } : {}),
     ...(monitorHealth.checks ? { prCheckSummary: monitorHealth.checks } : {}),
     lastSuccessfulCheckAt: new Date(timers.now()).toISOString(),
+    lastSuccessfulCheckStartedAt: new Date(timers.now()).toISOString(),
   });
 }
 
@@ -1020,6 +1022,50 @@ describe("Authorized merge: Autonomous", () => {
     await settle(current);
     expect(current.wakes(coordinator)).toBe(2);
   });
+
+  for (const dated of [true, false])
+    test(`a job no reading saw running still sends one new ready wake (${dated ? "dated readings" : "a machine that does not date them"})`, async () => {
+      const current = await createWorld();
+      const coordinator = await current.main();
+      const worker = await current.addEnvironment("pr-env");
+      const followed = await follow(current, worker, "create-pr", { prUrl: PR_URL });
+      await autonomous(current);
+      const green = async () => {
+        await monitor(current, worker, READY, PASSING);
+        if (!dated) delete health.get(worker.environmentId)!.lastSuccessfulCheckStartedAt;
+      };
+      await green();
+      await settle(current);
+      expect(states(current, coordinator)).toEqual(["pr-ready"]);
+      await current.finishTurn(coordinator);
+
+      // The merge met a running job after that reading.
+      timers.advance(1_000);
+      await current.storage.coordinators.updateCoordinatorWorkflowAssociation(
+        followed.id,
+        (item) => {
+          item.pullRequest = {
+            ...item.pullRequest!,
+            checksPendingAt: new Date(timers.now()).toISOString(),
+          };
+          return true;
+        },
+      );
+      await settle(current);
+      await settle(current);
+      expect(current.wakes(coordinator)).toBe(1);
+
+      // The job ended before the next reading, which is green as well.
+      timers.advance(dated ? 1_000 : COORDINATOR_CHECKS_REREAD_MS);
+      await green();
+      await settle(current);
+      expect(states(current, coordinator)).toEqual(["pr-ready", "pr-ready"]);
+      expect((await followOf(current, worker))?.pullRequest?.checksPendingAt).toBeUndefined();
+      await current.finishTurn(coordinator);
+      await green();
+      await settle(current);
+      expect(current.wakes(coordinator)).toBe(2);
+    });
 
   test("a review-blocked PR that changes state is reported as usual and ends the hold", async () => {
     const current = await createWorld();

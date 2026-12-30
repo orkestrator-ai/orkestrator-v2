@@ -40,6 +40,7 @@ import {
   type CommandContext,
 } from "./commands/index.js";
 import {
+  ChecksUnsettledError,
   GitHubApiError,
   mergeChecksOf,
   mergeGitHubPullRequest,
@@ -59,10 +60,11 @@ import { CommandFailedError } from "./shell.js";
 const log = createLogger("coordinator");
 
 /**
- * How long checks may still have to appear after the push, after the pull
- * request was opened, which starts checks of its own, and after another check
- * ended, which a summary job may wait for. Until then no checks reads like a
- * repository that has none.
+ * How long checks may still have to appear after the push and after the pull
+ * request was opened, which starts checks of its own. Until then no checks
+ * reads like a repository that has none. A check branch protection requires
+ * gets as long after another one ended; any other one has the shorter
+ * `CHECKS_SETTLE_MS` of every merge.
  */
 export const CHECKS_APPEAR_MS = 2 * 60_000;
 /** GitHub computes whether a new pull request can merge; it is usually quick. */
@@ -87,6 +89,7 @@ export interface AgentsMdMergeResult {
 
 export interface AgentsMdMergeInput {
   root: string;
+  /** The branch the user approved the merge into; no other one is merged into. */
   baseBranch: string;
   /** The request's key, which names the branch. */
   key: string;
@@ -119,6 +122,9 @@ const refused = (
   reason,
   ...(pullRequest ? { pullRequest } : {}),
 });
+
+const retargeted = (baseRef: string, approved: string): AgentsMdMergeResult =>
+  refused(`The pull request targets ${baseRef} now, not ${approved}.`, "open");
 
 /** GitHub did not answer, or answered that something changed under the merge. */
 function isTransient(error: unknown): boolean {
@@ -182,10 +188,10 @@ const approvedCommit = async (
   input.headSha ??
   (await readRecordedCommit({ root: input.root, key: input.key, deps: depsOf(context, input) }));
 
-/** The answer for a pull request that ended, or null while it is open. */
+/** The answer for a pull request that ended or left the approved base branch, or null. */
 type EndingReader = () => Promise<AgentsMdMergeResult | null>;
 
-/** A merge counts only for the approved commit on the project's base branch, whoever made it. */
+/** A merge counts only for the approved commit on the approved base branch, whoever made it. */
 function endingReader(
   context: CommandContext,
   input: AgentsMdMergeInput,
@@ -197,7 +203,11 @@ function endingReader(
       fetchImpl: input.fetchImpl,
       cache: null,
     });
-    if (ending.state === "open") return null;
+    // Said before anything GitHub finds wrong with a merge into the other branch.
+    if (ending.state === "open")
+      return ending.baseRef && ending.baseRef !== input.baseBranch
+        ? retargeted(ending.baseRef, input.baseBranch)
+        : null;
     if (ending.state === "unconfirmed")
       return waiting("github", "GitHub does not name the merge commit yet.");
     if (ending.state === "closed") return refused("It was closed without merging.", "closed");
@@ -297,9 +307,7 @@ async function mergeApproved(at: {
   if (ready.expectedHeadSha !== headSha)
     return refused("The pull request no longer holds exactly the approved commit.");
   if (ready.expectedBaseRef !== input.baseBranch)
-    return refused(
-      `The pull request targets ${ready.expectedBaseRef} now, not ${input.baseBranch}.`,
-    );
+    return retargeted(ready.expectedBaseRef, input.baseBranch);
   if (requireChecks && checksMayAppear(ready.createdAt))
     return waiting("checks", "GitHub's checks may not have started yet.");
 
@@ -373,8 +381,9 @@ async function readReady(
   const sleep = at.input.sleep ?? Bun.sleep;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await readReadyMerge(token, ref, options, { requireChecks });
+      return await readReadyMerge(token, ref, options, { requireChecks, now: at.input.now });
     } catch (error) {
+      if (error instanceof ChecksUnsettledError) return waiting("checks", error.message);
       const checks = mergeChecksOf(error);
       if (checks)
         return checks.failed.length > 0

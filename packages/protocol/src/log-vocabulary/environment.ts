@@ -15,9 +15,9 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
       "project-seed.refused":
         "A project file the Environment Files setting matched was not copied into a new local worktree: a link, not a regular file, outside the project, too large, behind a link in the worktree, or over the match bounds. Path and reason only, never contents.",
       "project-files.decided":
-        "A new environment's commit tracks files from the project's files-to-copy list. Counts of those left to Git, copied because the user changed them, copied because Git could not answer, and (container only) meant for Git but with a staged copy that could not be removed. The setup log names the files.",
+        "A new environment's commit tracks files from the project's files-to-copy list or, in a container, Environment Files matches or opencode.json. Counts of those left to Git, copied because the user changed them, copied because Git could not answer, and (container only) copied because a Git filter stores them in another form, and meant for Git but with a staged copy that could not be removed. The setup log names the files.",
       "project-files.git-unavailable":
-        "A container's files-to-copy entries could not all be left to Git: its labels or its commit could not be read, or a staged copy could not be removed. The setup log says what was copied. Environment id and error only.",
+        "A container's project files could not all be left to Git: its labels or its commit could not be read, or a staged copy could not be removed. The setup log says what was copied. Environment id and error only.",
       "create.persisted":
         "The node stored a new environment. Timings cover preparation, branch allocation, saving the repository preference and inserting the environment. Compare durationMs with web.environment create.completed for the same environment id.",
       "worktree.created":

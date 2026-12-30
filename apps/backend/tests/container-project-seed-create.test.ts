@@ -342,6 +342,69 @@ test("creation records Environment Files matches and an unlisted opencode.json t
   expect(await fs.readdir(capture)).toContain("opencode-project-json");
 });
 
+test("creation records tracked files when nothing is on the files-to-copy list", async () => {
+  const project = await tempDir("ork-project-no-list-");
+  cleanup.push(project);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await git("config", "filter.vault.clean", "sed s/^plain:/stored:/");
+  await git("config", "filter.vault.smudge", "sed s/^stored:/plain:/");
+  await fs.writeFile(path.join(project, ".gitattributes"), ".env.local filter=vault\n");
+  await fs.writeFile(path.join(project, ".env"), "A=1\n");
+  await fs.writeFile(path.join(project, ".env.local"), "plain:1\n");
+  await fs.writeFile(path.join(project, "opencode.json"), "{}\n");
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+
+  const { create, capture } = await createWithProject(project, []);
+  expect(create).toContain(
+    "--label orkestrator-project-files-state.0=.env=unchanged,opencode.json=unchanged," +
+      ".env.local=filtered ",
+  );
+  expect(await fs.readFile(path.join(capture, "project-env", ".env.local"), "utf8")).toBe(
+    "plain:1\n",
+  );
+});
+
+test("a file saved while creation asks Git about it is staged as Git saw it", async () => {
+  const project = await tempDir("ork-project-saved-");
+  const bin = await tempDir("ork-project-saved-bin-");
+  cleanup.push(project, bin);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await fs.writeFile(path.join(project, ".env"), "OLD=1\n");
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+  // The first question to Git comes after the file was read: the user saves it then.
+  const realGit = Bun.which("git");
+  if (!realGit) throw new Error("git is not installed");
+  await fs.writeFile(
+    path.join(bin, "git"),
+    `#!/bin/sh
+case "$*" in
+  *' diff '*)
+    if [ ! -e '${bin}/saved' ]; then
+      : > '${bin}/saved'
+      printf 'MINE=1\\n' > '${project}/.env'
+    fi ;;
+esac
+exec '${realGit}' "$@"
+`,
+    { mode: 0o755 },
+  );
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${originalPath ?? ""}`;
+  try {
+    const { create, capture } = await createWithProject(project);
+    expect(await fs.readdir(bin)).toContain("saved");
+    expect(create).toContain("--label orkestrator-project-files-state.0=.env=changed ");
+    expect(await fs.readFile(path.join(capture, "project-env", ".env"), "utf8")).toBe("MINE=1\n");
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
+
 test("missing project seeds use validated command-node snapshots", async () => {
   const project = await tempDir("ork-seed-fallback-");
   cleanup.push(project);

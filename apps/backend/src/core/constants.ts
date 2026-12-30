@@ -50,7 +50,8 @@ export const DOCKER_LABEL_PROJECT_FILES = "orkestrator-project-files";
  * (`filesToCopy`, Environment Files matches, `opencode.json`) and each listed
  * file it lacks, as URI-encoded `<name>=<state>` entries in labels numbered
  * from `.0` (`listed-project-files.ts`). Setup leaves the files the user had not
- * changed to Git when the cloned commit tracks them. A container without the
+ * changed to Git when the cloned commit tracks them, unless a Git filter
+ * stores them in another form. A container without the
  * labels has every file copied.
  */
 export const DOCKER_LABEL_PROJECT_FILES_STATE = "orkestrator-project-files-state";

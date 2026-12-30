@@ -22,6 +22,11 @@
  *   staged copy is dropped between the clone and the setup script that would
  *   copy it into the workspace.
  *
+ * A Git filter, such as git-crypt's, can keep a file in the commit in another
+ * form. A container's clone does not have the project folder's filters, so
+ * Git's version would arrive there encrypted: a container gets the project
+ * folder's copy of such a file. A local worktree shares the project's filters.
+ *
  * A listed file the project folder does not have is left to the commit as
  * well, and is an error only when the commit lacks it too.
  *
@@ -42,7 +47,7 @@ import { runCommand } from "./shell.js";
 
 type Git = (args: string[], stdin?: Buffer) => Promise<string>;
 
-const COPY_STATES = ["unchanged", "changed", "unknown", "missing"] as const;
+const COPY_STATES = ["unchanged", "changed", "unknown", "missing", "filtered"] as const;
 type CopyState = (typeof COPY_STATES)[number];
 
 /**
@@ -51,7 +56,9 @@ type CopyState = (typeof COPY_STATES)[number];
  * - `unchanged`: the user has no version of their own;
  * - `changed`: the user does;
  * - `unknown`: Git could not say;
- * - `missing`: there is no copy, here or from another machine.
+ * - `missing`: there is no copy, here or from another machine;
+ * - `filtered`: the user has no version of their own, but a Git filter keeps
+ *   the file in the commit in another form (asked for a container only).
  */
 export type ProjectCopies = Record<CopyState, string[]>;
 
@@ -65,6 +72,8 @@ export interface ListedFileDecision {
 }
 
 export interface ContainerFileDecision extends ListedFileDecision {
+  /** Copied because the commit has it in a form only a Git filter can read. */
+  filtered: string[];
   /** Should have been left to Git, but the staged copy may still be there. */
   notDropped: string[];
   /** What creation recorded could not be read, so nothing was decided. */
@@ -124,7 +133,107 @@ export async function readProjectCopies(
     changed: inState("changed"),
     unknown: inState("unknown"),
     missing: inState("missing"),
+    filtered: [],
   };
+}
+
+/**
+ * `readProjectCopies` for a container, whose clone has none of the project
+ * folder's Git filters: an unchanged file that one of them stores in another
+ * form is `filtered`.
+ */
+export async function readContainerProjectCopies(
+  projectPath: string,
+  files: readonly string[],
+  seeded: readonly string[] = [],
+): Promise<ProjectCopies> {
+  const copies = await readProjectCopies(projectPath, files, seeded);
+  try {
+    const filtered = await filteredFiles(projectPath, copies.unchanged);
+    return {
+      ...copies,
+      unchanged: copies.unchanged.filter((file) => !filtered.has(file)),
+      filtered: copies.unchanged.filter((file) => filtered.has(file)),
+    };
+  } catch {
+    // A file that is not here was never a question for this folder's Git.
+    const unchanged: string[] = [];
+    const unknown = [...copies.unknown];
+    for (const file of copies.unchanged) {
+      ((await hasCopy(projectPath, file)) ? unknown : unchanged).push(file);
+    }
+    return { ...copies, unchanged, unknown };
+  }
+}
+
+/**
+ * Those of the unchanged files that a Git filter stores in another form. A
+ * file with a filter whose bytes are the commit's own, such as one that is
+ * still locked here, reads the same without it. Another machine's copy of a
+ * file that is not here cannot be compared, so its filter alone decides.
+ */
+async function filteredFiles(root: string, files: readonly string[]): Promise<Set<string>> {
+  const filtered = new Set<string>();
+  if (files.length === 0) return filtered;
+  const git = projectGit(root);
+  // `<path> filter <value>` triples; these three values name no filter.
+  const answer = (await git(["check-attr", "-z", "filter", "--", ...files])).split("\0");
+  for (let index = 0; index + 2 < answer.length; index += 3) {
+    if (!["unspecified", "unset", "set"].includes(answer[index + 2]!)) filtered.add(answer[index]!);
+  }
+  if (filtered.size === 0) return filtered;
+  for (const [file, { mode, object }] of await committedFiles(git, [...filtered])) {
+    // Git filters no links.
+    if (mode === "120000") filtered.delete(file);
+    else if (await hasCopy(root, file)) {
+      const raw = await git(["hash-object", "--no-filters", "--", file]);
+      if (raw.trim() === object) filtered.delete(file);
+    }
+  }
+  return filtered;
+}
+
+/** Reads of one set of files before those that keep changing are `unknown`. */
+const SETTLED_READ_ATTEMPTS = 3;
+
+/**
+ * Reads files and what the project folder says about them as one answer. The
+ * bytes are read first and Git looks at the folder after that, so a file saved
+ * in between would be called the user's change while the bytes are the old
+ * ones. The files are therefore read again after Git's answer, and both steps
+ * are repeated when one is no longer the same. A file that does not settle is
+ * `unknown`.
+ */
+export async function readSettledProjectCopies<
+  Read extends { accepted: readonly { name: string; contents: Buffer }[] },
+>(
+  read: () => Promise<Read>,
+  classify: (files: Read) => Promise<ProjectCopies>,
+): Promise<{ files: Read; copies: ProjectCopies }> {
+  let files = await read();
+  for (let attempt = 1; ; attempt += 1) {
+    const copies = await classify(files);
+    const after = await read();
+    const now = new Map(after.accepted.map(({ name, contents }) => [name, contents]));
+    const edited = files.accepted
+      .filter(({ name, contents }) => !now.get(name)?.equals(contents))
+      .map(({ name }) => name);
+    if (edited.length === 0) return { files, copies };
+    if (attempt === SETTLED_READ_ATTEMPTS) {
+      const settled = (names: string[]) => names.filter((name) => !edited.includes(name));
+      return {
+        files,
+        copies: {
+          unchanged: settled(copies.unchanged),
+          changed: settled(copies.changed),
+          unknown: [...settled(copies.unknown), ...edited],
+          missing: settled(copies.missing),
+          filtered: settled(copies.filtered),
+        },
+      };
+    }
+    files = after;
+  }
 }
 
 /**
@@ -252,7 +361,7 @@ export async function decideWorktreeFiles(
 const LABEL_MAX_CHARS = 60_000;
 
 /**
- * Labels that carry `readProjectCopies` to the container's setup, as
+ * Labels that carry `readContainerProjectCopies` to the container's setup, as
  * `<name>=<state>` entries. Names are URI-encoded, so none can hold a
  * separator. A long list continues in the next numbered label.
  */
@@ -275,7 +384,13 @@ export function projectCopiesLabelArguments(copies: ProjectCopies): string[] {
 
 /** Throws for an entry it cannot read, so that no file is silently left out. */
 function parseProjectCopiesLabels(labels: Readonly<Record<string, string>>): ProjectCopies {
-  const copies: ProjectCopies = { unchanged: [], changed: [], unknown: [], missing: [] };
+  const copies: ProjectCopies = {
+    unchanged: [],
+    changed: [],
+    unknown: [],
+    missing: [],
+    filtered: [],
+  };
   for (let index = 0; ; index += 1) {
     const value = labels[`${DOCKER_LABEL_PROJECT_FILES_STATE}.${index}`];
     if (value === undefined) return copies;
@@ -367,7 +482,14 @@ export async function leaveContainerFilesToGit(
   containerId: string,
   stagedTarget: (file: string) => string,
 ): Promise<ContainerFileDecision> {
-  const none = { leftToGit: [], userVersion: [], unknown: [], notDropped: [], undecided: false };
+  const none = {
+    leftToGit: [],
+    userVersion: [],
+    unknown: [],
+    filtered: [],
+    notDropped: [],
+    undecided: false,
+  };
   let copies: ProjectCopies;
   try {
     const { stdout } = await runCommand(
@@ -396,7 +518,7 @@ export async function leaveContainerFilesToGit(
     if (copies.missing.length > 0) {
       throw missingFileError(copies.missing[0]!, "the environment's commit could not be read");
     }
-    // The user's own versions are copied whatever Git would have said.
+    // The user's own versions and filtered files are copied whatever Git would have said.
     const unknown = [...copies.unchanged, ...copies.unknown];
     return { ...none, unknown, error: formatLogError(error) };
   }
@@ -415,6 +537,7 @@ export async function leaveContainerFilesToGit(
   return {
     ...decision,
     leftToGit: decision.leftToGit.filter((file) => !notDropped.includes(file)),
+    filtered: copies.filtered.filter((file) => committed.has(file)),
     notDropped,
     undecided: false,
     ...(error ? { error } : {}),
@@ -432,7 +555,7 @@ function missingFileError(file: string, commit: string): Error {
 /** One line per file whose copy did not simply go ahead, for the setup log. */
 export function formatListedFileDecision(
   decision: Pick<ListedFileDecision, "leftToGit" | "unknown"> &
-    Partial<Pick<ContainerFileDecision, "notDropped" | "undecided">>,
+    Partial<Pick<ContainerFileDecision, "filtered" | "notDropped" | "undecided">>,
 ): string[] {
   return [
     ...(decision.undecided
@@ -451,6 +574,12 @@ export function formatListedFileDecision(
       (file) =>
         `[orkestrator] Copied ${file} from the project folder: Git could not say whether ` +
         "its own version should stay.",
+    ),
+    ...(decision.filtered ?? []).map(
+      (file) =>
+        `[orkestrator] Copied ${file} from the project folder: the environment's commit has it ` +
+        "in the form a Git filter stores, such as encrypted, and the container does not have " +
+        "that filter. The copy can be older than the commit and shows as a change.",
     ),
     ...(decision.notDropped ?? []).map(
       (file) =>

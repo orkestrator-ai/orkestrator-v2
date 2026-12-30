@@ -554,6 +554,13 @@ a worktree is removed in the cleanup ledger's `worktree` step, in
 `removeLocalWorktree` and `cleanupFailedLocalWorktree`, and when a move quiesces
 an environment (the daemon would keep watching the old folder).
 
+A daemon that does not stop in those 5 s still accepts connections, so Git goes
+on calling it "watching" and `git status` with fsmonitor on waits for it. Its
+socket (`fsmonitor--daemon.ipc` in the worktree's Git directory) is then removed.
+Git finds no daemon from that moment, and the daemon ends by itself: every minute
+it checks that the socket is still its own. A checkout on a network disk keeps
+the socket elsewhere (`fsmonitor.socketDir`), so there the daemon is left.
+
 ### Daemons left by older versions
 
 A daemon whose worktree was deleted before v2.34.2-beta has no path left to

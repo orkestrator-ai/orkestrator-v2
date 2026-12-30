@@ -10,6 +10,7 @@ import {
 import { assertEnvironmentDeletionNotRequested, type CommandContext } from "../commands/index.js";
 import { stopLocalServersForEnvironmentUnlocked } from "../commands/local-server-lifecycle.js";
 import { enqueueEnvironmentLifecycleOperation } from "../commands/environment.js";
+import { lockWorktreeForMove, unlockMovedWorktree } from "./move-lock.js";
 import type { EnvironmentMutationFence } from "./replacement-fence.js";
 import { stopGitFsmonitorDaemon } from "../git/index.js";
 import {
@@ -238,6 +239,7 @@ async function moveEnvironmentOnce(
   let movedByRename = false;
   let committed = false;
   let commitAttempted = false;
+  let locked = false;
   try {
     await assertFreshAgentIdle(environmentId, context);
     await quiesceLocalEnvironment(environment, context, options);
@@ -252,9 +254,10 @@ async function moveEnvironmentOnce(
     await fs.mkdir(destinationRoot, { recursive: true });
     recheckDestination();
 
+    locked = await lockWorktreeForMove(projectPath, environment.id, from, to);
     const viaGit = options.forceCopy
       ? ({ moved: false, crossDevice: true } as const)
-      : await tryGitWorktreeMove(projectPath, from, to);
+      : await tryGitWorktreeMove(projectPath, from, to, locked);
     // Submodule checkouts keep their git dirs in the repository; a rename or
     // copy re-links each one to its new folder.
     const submodules = viaGit.moved ? [] : await listLinkedSubmodules(from);
@@ -358,9 +361,7 @@ async function moveEnvironmentOnce(
       rolledBack = await (
         movedByRename
           ? restoreRenamedWorktree(projectPath, to, from, record.submodules)
-          : runCommand("git", ["-C", projectPath, "worktree", "move", to, from], {
-              timeoutMs: GIT_TIMEOUT_MS,
-            })
+          : gitWorktreeMove(projectPath, to, from, locked)
       ).then(
         () => true,
         () => false,
@@ -379,6 +380,8 @@ async function moveEnvironmentOnce(
       .catch(() => undefined);
     await context.runtime.diffStats.sync(context).catch(() => undefined);
     throw error;
+  } finally {
+    if (locked) await unlockMovedWorktree(projectPath, environment.id);
   }
 }
 
@@ -418,15 +421,27 @@ async function quiesceLocalEnvironment(
   }
 }
 
+/** `locked`: this move holds the worktree's lock, which Git moves only when told so twice. */
+async function gitWorktreeMove(
+  projectPath: string,
+  from: string,
+  to: string,
+  locked: boolean,
+): Promise<void> {
+  const force = locked ? ["--force", "--force"] : [];
+  await runCommand("git", ["-C", projectPath, "worktree", "move", ...force, from, to], {
+    timeoutMs: GIT_TIMEOUT_MS,
+  });
+}
+
 async function tryGitWorktreeMove(
   projectPath: string,
   from: string,
   to: string,
+  locked: boolean,
 ): Promise<{ moved: true } | { moved: false; crossDevice: boolean }> {
   try {
-    await runCommand("git", ["-C", projectPath, "worktree", "move", from, to], {
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
+    await gitWorktreeMove(projectPath, from, to, locked);
     return { moved: true };
   } catch (error) {
     const message = errorMessage(error);
@@ -716,6 +731,33 @@ export async function recoverInterruptedEnvironmentMove(
 ): Promise<void> {
   const record = environment.worktreeMove;
   if (!record) return;
+  const project = await storage.getProject(environment.projectId).catch(() => null);
+  const projectPath = project?.localPath?.trim() || null;
+  try {
+    await settleInterruptedMove(
+      environment,
+      record,
+      projectPath,
+      storage,
+      worktreeRoot,
+      fence,
+      sessionHomes,
+    );
+  } finally {
+    // The interrupted move's own lock kept Git from pruning the worktree until here.
+    if (projectPath) await unlockMovedWorktree(projectPath, environment.id);
+  }
+}
+
+async function settleInterruptedMove(
+  environment: Environment,
+  record: WorktreeMoveRecord,
+  projectPath: string | null,
+  storage: StorageService,
+  worktreeRoot: string,
+  fence: EnvironmentMutationFence,
+  sessionHomes?: SessionRelocationHomes,
+): Promise<void> {
   fence.setMoveRecoveryPending(environment.id, true);
   fence.bindMovePaths(environment.id, [
     record.from,
@@ -727,8 +769,6 @@ export async function recoverInterruptedEnvironmentMove(
     pathExists(record.from),
     pathExists(record.to),
   ]);
-  const project = await storage.getProject(environment.projectId).catch(() => null);
-  const projectPath = project?.localPath?.trim() || null;
   const adopt =
     toExists && (record.phase === "committed" || record.phase === "copied" || !fromExists);
   if (adopt) {

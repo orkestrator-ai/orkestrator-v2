@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Environment } from "../models.js";
 import type { CommandContext } from "../commands/context.js";
 import { moveEnvironmentTask, recoverInterruptedEnvironmentMoves } from "./move.js";
+import { lockWorktreeForMove } from "./move-lock.js";
 import { runCommand } from "../shell.js";
 import * as shell from "../shell.js";
 import * as tmux from "../tmux/commands.js";
@@ -221,6 +222,104 @@ for (const forceCopy of [false, true]) {
     expect(await registeredWorktrees(projectPath)).toContain(environment.worktreePath!);
   });
 }
+
+// Case 9822. `git worktree move` and `worktree repair` empty the worktree's
+// `gitdir` file before they write the new path, and the maintenance any
+// `git fetch` starts prunes a worktree it finds like that. The prune is put
+// into that moment here, before each command that has one.
+for (const [route, options] of [
+  ["Git's move", {}],
+  ["a copy", { forceCopy: true }],
+] as const) {
+  for (const outcome of ["finished", "rolled back"]) {
+    test(`a prune beside ${route} that is ${outcome} does not unregister the worktree`, async () => {
+      const { root, storage, context, startLocal, projectPath } = await setup();
+      const environment = await startLocal();
+      const from = environment.worktreePath!;
+      const gitdir = path.join(projectPath, ".git", "worktrees", path.basename(from), "gitdir");
+      const run = shell.runCommand;
+      let prunes = 0;
+      const command = spyOn(shell, "runCommand").mockImplementation(async (name, args, given) => {
+        if (args?.includes("worktree") && (args.includes("move") || args.includes("repair"))) {
+          const written = await fs.readFile(gitdir, "utf8");
+          await fs.writeFile(gitdir, "");
+          await run("git", ["-C", projectPath, "worktree", "prune", "--expire", "3.months.ago"]);
+          prunes += 1;
+          await fs.writeFile(gitdir, written);
+        }
+        return run(name, args, given);
+      });
+      const update = storage.updateEnvironment.bind(storage);
+      spyOn(storage, "updateEnvironment").mockImplementation(async (id, changes) => {
+        if (outcome === "rolled back" && changes.worktreePath) throw new Error("commit rejected");
+        return update(id, changes);
+      });
+      const moving = moveEnvironmentTask(environment.id, path.join(root, "moved"), context, {
+        ...options,
+        sessionHomes: isolatedHomes(root),
+      });
+      if (outcome === "finished") await moving;
+      else await expect(moving).rejects.toThrow("commit rejected");
+      command.mockRestore();
+      expect(prunes).toBe(outcome === "finished" ? 1 : 2);
+      const now = (await storage.getEnvironment(environment.id))!;
+      expect(now.worktreeMove).toBeUndefined();
+      expect(now.worktreePath === from).toBe(outcome === "rolled back");
+      expect(await registeredWorktrees(projectPath)).toContain(now.worktreePath!);
+      await runCommand("git", ["-C", now.worktreePath!, "status", "--porcelain"]);
+      // The lock ends with the move: it would keep the worktree from being removed.
+      expect(await exists(path.join(path.dirname(gitdir), "locked"))).toBe(false);
+    });
+  }
+}
+
+test("recovery takes away the lock of the move that was interrupted", async () => {
+  const { root, storage, context, startLocal, projectPath } = await setup();
+  const environment = await startLocal();
+  const from = environment.worktreePath!;
+  const to = path.join(root, "moved", path.basename(from));
+  expect(await lockWorktreeForMove(projectPath, environment.id, from, to)).toBe(true);
+  // The same move tried again has the lock already.
+  expect(await lockWorktreeForMove(projectPath, environment.id, from, to)).toBe(true);
+  await storage.updateEnvironment(environment.id, {
+    worktreeMove: { from, to, phase: "moving", startedAt: new Date().toISOString() },
+    lifecycleOperation: "moving",
+  });
+  await recoverInterruptedEnvironmentMoves(context, { sessionHomes: isolatedHomes(root) });
+  expect((await storage.getEnvironment(environment.id))?.worktreeMove).toBeUndefined();
+  await runCommand("git", ["-C", projectPath, "worktree", "remove", "--force", from]);
+});
+
+test("a worktree somebody else locked is not moved and stays locked", async () => {
+  const { root, context, startLocal, projectPath } = await setup();
+  const environment = await startLocal();
+  const from = environment.worktreePath!;
+  await runCommand("git", ["-C", projectPath, "worktree", "lock", "--reason", "mine", from]);
+  await expect(
+    moveEnvironmentTask(environment.id, path.join(root, "moved"), context, {
+      sessionHomes: isolatedHomes(root),
+    }),
+  ).rejects.toThrow("locked");
+  expect(await exists(from)).toBe(true);
+  const lock = path.join(projectPath, ".git", "worktrees", path.basename(from), "locked");
+  expect((await fs.readFile(lock, "utf8")).trim()).toBe("mine");
+});
+
+test("a destination Git knows as another, missing worktree is not taken over", async () => {
+  const { root, context, startLocal, projectPath } = await setup();
+  const environment = await startLocal();
+  const from = environment.worktreePath!;
+  const to = path.join(root, "moved", path.basename(from));
+  await runCommand("git", ["-C", projectPath, "worktree", "add", "-q", "--detach", to]);
+  await runCommand("git", ["-C", projectPath, "worktree", "lock", to]);
+  await fs.rm(to, { recursive: true });
+  await expect(
+    moveEnvironmentTask(environment.id, path.dirname(to), context, {
+      sessionHomes: isolatedHomes(root),
+    }),
+  ).rejects.toThrow("git could not move the worktree");
+  expect(await registeredWorktrees(projectPath)).toEqual(expect.arrayContaining([from, to]));
+});
 
 test("a nonzero Git exit after rename retains recovery and repairs the backlink", async () => {
   const { root, storage, context, startLocal, projectPath } = await setup();

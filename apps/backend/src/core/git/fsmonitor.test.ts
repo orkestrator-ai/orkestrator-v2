@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, mock, spyOn, setDefaultTimeout } from "bun:test";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../../tests/default-test-timeout.js";
 import { promises as fs } from "node:fs";
+import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { reconcileContainerDelegationBase } from "../commands/environment.js";
@@ -493,6 +494,44 @@ describe("git fsmonitor", () => {
       await runCommand("git", ["-C", worktree, "fsmonitor--daemon", "stop"]).catch(() => undefined);
     }
   });
+
+  // Case 10257: a daemon that is asked to quit and takes more than the 5 s, as
+  // some did on macOS, still accepts connections, which is all "watching" means.
+  for (const [end, taken] of [
+    ["times out", true],
+    ["fails for another reason", false],
+  ] as const) {
+    test(`a stop that ${end} ${taken ? "takes the daemon's socket away" : "leaves the socket alone"}`, async () => {
+      const { worktree } = await createRepositoryWithWorktree();
+      // A socket's path has a short limit, which the test's temporary folder can pass.
+      const short = await fs.mkdtemp("/tmp/ork-fsm-");
+      tempDirectories.push(short);
+      const linked = path.join(short, "git");
+      await fs.symlink(await git(worktree, ["rev-parse", "--absolute-git-dir"]), linked);
+      const hung = createServer();
+      const socket = path.join(linked, "fsmonitor--daemon.ipc");
+      await new Promise<void>((resolve) => hung.listen(socket, resolve));
+      try {
+        await stopGitFsmonitorDaemon(worktree, async (command, args, options) => {
+          if (args.includes("stop"))
+            throw new CommandFailedError("stop", taken ? { timedOut: true } : { exitCode: 128 });
+          return runCommand(command, args, options);
+        });
+        const left = await fs.lstat(socket).then(
+          () => true,
+          () => false,
+        );
+        expect(left).toBe(!taken);
+        if (daemonSupported) {
+          const status = git(worktree, ["fsmonitor--daemon", "status"]);
+          if (taken) await expect(status).rejects.toThrow();
+          else await expect(status).resolves.toContain("is watching");
+        }
+      } finally {
+        await new Promise((resolve) => hung.close(resolve));
+      }
+    });
+  }
 
   test("retries a timed-out read once without fsmonitor", async () => {
     const calls: string[][] = [];

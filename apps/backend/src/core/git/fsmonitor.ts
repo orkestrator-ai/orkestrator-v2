@@ -1,3 +1,5 @@
+import { promises as fs } from "node:fs";
+
 import { CommandFailedError, runCommand, type ExecResult } from "../shell.js";
 
 /**
@@ -54,17 +56,36 @@ type GitRunner = (
  *
  * Best effort and cheap. Git exits at once when no daemon is running, and
  * `core.fsmonitor=false` keeps this call itself from starting one. A hung daemon
- * costs at most the timeout.
+ * costs at most the timeout, and then loses its socket.
  */
 export async function stopGitFsmonitorDaemon(
   worktreePath: string,
   run: GitRunner = runCommand,
 ): Promise<void> {
-  await run(
+  const git = ["-C", worktreePath, ...GIT_FSMONITOR_DISABLED_ARGS];
+  try {
+    await run("git", [...git, "fsmonitor--daemon", "stop"], { timeoutMs: DAEMON_STOP_TIMEOUT_MS });
+  } catch (error) {
+    if (!(error instanceof CommandFailedError) || !error.timedOut) return;
+    await removeDaemonSocket(git, run).catch(() => undefined);
+  }
+}
+
+/**
+ * Cuts off a daemon that did not stop in time. Its socket still accepts
+ * connections then, so Git goes on calling it "watching" and waits for it.
+ * Without the socket no Git command finds it, and the daemon ends by itself: it
+ * looks once a minute whether the socket is still its own. A checkout on a network
+ * disk keeps its socket elsewhere (`fsmonitor.socketDir`) and is left alone.
+ */
+async function removeDaemonSocket(git: readonly string[], run: GitRunner): Promise<void> {
+  const answer = await run(
     "git",
-    ["-C", worktreePath, ...GIT_FSMONITOR_DISABLED_ARGS, "fsmonitor--daemon", "stop"],
+    [...git, "rev-parse", "--path-format=absolute", "--git-path", "fsmonitor--daemon.ipc"],
     { timeoutMs: DAEMON_STOP_TIMEOUT_MS },
-  ).catch(() => undefined);
+  );
+  const socket = (answer as Partial<ExecResult> | undefined)?.stdout?.replace(/\r?\n$/, "");
+  if (socket && (await fs.lstat(socket)).isSocket()) await fs.unlink(socket);
 }
 
 /**

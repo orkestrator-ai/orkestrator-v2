@@ -1,7 +1,7 @@
 # A rejected move commit leaves the restored worktree unregistered under CI load
 
 - **ID:** 9822
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-18
 - **Test:** `rejected path commit clears the journal and preserves subsequent edits (false)`
 - **File:** `apps/backend/src/core/environments/move.recovery.test.ts`
@@ -94,3 +94,31 @@ rollback, on rejection and after recovery. Removed the instrumentation.
 `mise run test:logged -- --name move-final --show-output -- bun scripts/test-under-contention.ts --burners 2 -- bash -ec 'for i in {1..2}; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts --parallel=1 --only-failures ./src/core/environments/move.recovery.test.ts; done'`
 passed 56/56. Needs the same checkpoints on the two-worker Linux CI shard during a
 failure. There is no evidence here to justify a repair or prune.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a race inside Git that the backend did not guard against. The
+  runner had Git 2.56.1. There, every `git fetch` starts `git maintenance run
+  --auto` in the background, and its `worktree-prune` task prunes any worktree
+  whose `gitdir` file it finds empty, whatever the expiry
+  (`should_prune_worktree` in Git's `worktree.c`). `git worktree move` and `git
+  worktree repair` empty exactly that file before they write the new path into it.
+  A prune in that moment deletes `.git/worktrees/<name>`, and the move still
+  exits 0. This matches the observation: a rollback that succeeded, followed by a
+  missing admin directory. The deletion of another environment of the project
+  prunes as well.
+- **In the tests** the maintenance is off since 2026-12-22 (#2975,
+  `tests/isolate-git-config.ts`), so this trigger was gone already. **In the app** it
+  was not: a moved environment could lose its index, HEAD and branch.
+- **Fix:** `environments/move-lock.ts`. A move holds Git's own lock on the worktree,
+  which prune respects, from before the first Git command to the end of the move
+  or its rollback. Recovery after a restart takes the lock away.
+- **Reproduced:** yes, with Git 2.56.0 built from source and four loops of `git
+  maintenance run --auto` beside repeated moves and their reverse: 5 of 7,430 moves
+  lost the registration, one of them with exit 0 from both moves. With `git worktree
+  prune --expire 3.months.ago` instead, 168 of 6,206 did, 68 of them with exit 0
+  from both. With the lock, none of 8,860 and none of 4,960.
+- **Tests:** `a prune beside … does not unregister the worktree` (four cases) puts
+  the prune into that moment. All four fail without the lock.
+- **Stress:** the whole file passed 6 of 6 times. The load was 24 busy loops on the
+  same four cores as the test (`taskset`), on Linux arm64 with 18 cores.

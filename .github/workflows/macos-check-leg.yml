@@ -1,0 +1,203 @@
+name: macOS check leg
+
+# One check on a GitHub-hosted Mac. Start it through "macOS checks"
+# (macos-checks.yml), which retries a leg that gets no Mac and reports it as not
+# run. A leg started directly has no such protection: GitHub ends it as failed
+# when it has no Mac to give. Never add another trigger here;
+# tests/unit/ci-workflows.test.ts fails if a hosted Mac job can start any other way.
+#
+# Every job checks out `sha`, the commit the supervising run is for: a run can
+# only be started on a branch, and that may have moved on since.
+run-name: "macOS check: ${{ inputs.check }}${{ inputs.sha && format(' at {0}', inputs.sha) }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      check:
+        description: The check to run (prefer the "macOS checks" workflow)
+        type: choice
+        required: true
+        options:
+          - preview-worker-parity
+          - bundled-bun-arm64
+          - bundled-bun-x64
+          - native-menu
+          - packaged-log-controls
+      sha:
+        description: The commit to check (default the tip of the chosen branch)
+        type: string
+        required: false
+
+jobs:
+  # The same staging as ci.yml's worker-context job, for the Mac to compare with.
+  worker-context:
+    name: Stage preview worker context (Linux x64)
+    if: ${{ inputs.check == 'preview-worker-parity' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.context.outputs.digest }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - name: Set up mise toolchain
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Stage and digest the worker context
+        id: context
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(bun --version)" = "$(mise current bun)"
+          bun docker/artifact-preview-worker/stage-context.ts "${RUNNER_TEMP}/worker-context"
+          digest="$(bun docker/artifact-preview-worker/context-digest.ts "${RUNNER_TEMP}/worker-context")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  preview-worker-parity:
+    name: Preview worker staging parity (macos-15)
+    needs: worker-context
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - name: Set up mise toolchain
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Compare independently staged context with Linux x64
+        shell: bash
+        env:
+          CONTEXT_DIGEST: ${{ needs.worker-context.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test "$(bun --version)" = "$(mise current bun)"
+          bun docker/artifact-preview-worker/stage-context.ts "${RUNNER_TEMP}/worker-context"
+          test "$(bun docker/artifact-preview-worker/context-digest.ts "${RUNNER_TEMP}/worker-context")" = "$CONTEXT_DIGEST"
+
+  bundled-bun:
+    name: Bundled Bun (${{ inputs.check == 'bundled-bun-x64' && 'macos-x64' || 'macos-arm64' }})
+    if: ${{ inputs.check == 'bundled-bun-arm64' || inputs.check == 'bundled-bun-x64' }}
+    runs-on: ${{ inputs.check == 'bundled-bun-x64' && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Set up mise toolchain
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+
+      - name: Verify active Bun matches mise
+        run: test "$(bun --version)" = "$(mise current bun)"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Download and verify bundled Bun
+        run: mise run download:bun
+
+      - name: Build the desktop application
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: mise run build:all
+
+      - name: Exercise the standalone packaged-backend layout
+        run: cd apps/backend && bun test --preload ../../tests/setup-node.ts tests/standalone.test.ts tests/standalone.lifecycle.test.ts tests/standalone.tailscale.test.ts
+
+      # The app's `mac.identity` is "-", so electron-builder ad-hoc signs it,
+      # opening every bundled file at once (over 20,000). That exceeds the macOS
+      # runner's kernel descriptor cap (EMFILE), and a shell `ulimit` cannot go
+      # above the cap, so raise the kernel limits first. This job has no signing
+      # identity or secrets, so any signature is ad hoc.
+      - name: Build an unpacked Electron application
+        shell: bash
+        run: |
+          echo "Descriptor limits before: kern.maxfiles=$(sysctl -n kern.maxfiles) kern.maxfilesperproc=$(sysctl -n kern.maxfilesperproc) ulimit=$(ulimit -Sn)/$(ulimit -Hn)"
+          sudo sysctl -w kern.maxfiles=262144 kern.maxfilesperproc=131072
+          ulimit -Sn 131072
+          echo "Descriptor limits after: ulimit=$(ulimit -Sn)/$(ulimit -Hn)"
+          bunx electron-builder --dir --publish never
+
+      - name: Verify the packaged backend and native Sharp runtime
+        run: mise run verify:packaged-backend
+
+  native-menu:
+    name: Native menu (macos-15)
+    if: ${{ inputs.check == 'native-menu' }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - run: bun install --frozen-lockfile
+      - name: Install Electron runtime
+        run: bun apps/desktop/node_modules/electron/install.js
+      - name: Check Windows process ownership tables
+        run: mise run test:logged -- --name process-tables -- bun test ./tests/unit/electron-process-table.test.ts --parallel=1
+      - name: Qualify native application menu
+        env:
+          ORKESTRATOR_NATIVE_MENU_INPUT: "1"
+        # The native-input test covers Windows and Linux; this runs the Help menu test.
+        run: mise run test:logged -- --name native-menu-macos -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts application-menu-electron.spec.ts --repeat-each=5 --retries=0
+      - name: Upload native menu and About evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-menu-macos-15-${{ github.run_id }}-${{ github.run_attempt }}
+          path: output/agent-testing/electron-smoke/electron
+          if-no-files-found: error
+          retention-days: 7
+
+  packaged-log-controls:
+    name: Packaged log controls (macos-15)
+    if: ${{ inputs.check == 'packaged-log-controls' }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - run: bun install --frozen-lockfile
+      - name: Install Electron runtime
+        run: bun apps/desktop/node_modules/electron/install.js
+      - name: Build the packaged test app, installing nothing
+        run: mise run package:mac:unpacked:test
+      - name: Qualify the log controls in the packaged app
+        env:
+          ORKESTRATOR_AGENT_TEST_RUN_ID: packaged-log-controls
+        run: mise run test:logged -- --name packaged-log-controls -- bunx playwright test --config e2e/agent-testing/playwright.packaged-electron.config.ts log-controls-packaged-electron.spec.ts --retries=0
+      - name: Upload packaged log controls evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packaged-log-controls-macos-15-${{ github.run_id }}-${{ github.run_attempt }}
+          path: output/agent-testing/packaged-log-controls/electron-packaged
+          if-no-files-found: error
+          retention-days: 7

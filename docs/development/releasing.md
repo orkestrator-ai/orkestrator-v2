@@ -496,6 +496,7 @@ What each build path reports:
 | The "Publish npm package" workflow (`publish-cli.ts --ci`; its `bun pm pack` rebuilds in `prepack` with the variable set, and the tarball it packs is the one published) | The tagged commit |
 | `pack:cli` | The commit |
 | `.github/workflows/validate-bun-runtime.yml` (`build:all`) | The checked-out commit; on a pull request, its merge commit |
+| `.github/workflows/macos-check-leg.yml` (`build:all`) | The checked-out commit |
 | `.github/workflows/publish-worker.yml` | The checked-out commit in the bundled backend and the OCI revision label |
 | Any path above from a modified tree, or with no Git repository | `null` |
 | `dev`, `dev:web`, `dev:test`, and the qualification scripts that start `apps/backend/src/main.ts` | `null`: they run from source |

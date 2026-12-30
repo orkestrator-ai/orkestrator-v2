@@ -1,5 +1,7 @@
 name: Native application menu
 
+# Linux and Windows. The macOS menu and packaged log controls run in
+# macos-checks.yml.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -55,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         shell: bash
@@ -76,10 +78,7 @@ jobs:
         env:
           ORKESTRATOR_NATIVE_MENU_INPUT: "1"
         run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            # The native-input test covers Windows and Linux; this runs the Help menu test.
-            mise run test:logged -- --name native-menu-macos -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts application-menu-electron.spec.ts --repeat-each=5 --retries=0
-          elif [ "$RUNNER_OS" = Linux ]; then
+          if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a mise run test:logged -- --name native-menu-linux -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts application-menu-electron.spec.ts electron-cleanup.spec.ts renderer-log-boundary-electron.spec.ts --repeat-each=5 --retries=0
           else
             mise run test:logged -- --name native-menu-windows -- bunx playwright test --config e2e/agent-testing/playwright.electron.config.ts application-menu-electron.spec.ts electron-cleanup.spec.ts --repeat-each=5 --retries=0
@@ -105,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest]
     defaults:
       run:
         shell: bash
@@ -116,17 +115,11 @@ jobs:
       - name: Install Electron runtime
         run: bun apps/desktop/node_modules/electron/install.js
       - name: Install Linux desktop libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install --yes libgtk-3-0 libnss3 libasound2t64
       - name: Build the packaged test app, installing nothing
-        run: |
-          if [ "$RUNNER_OS" = macOS ]; then
-            mise run package:mac:unpacked:test
-          else
-            mise run package:linux:unpacked:test
-          fi
+        run: mise run package:linux:unpacked:test
       - name: Qualify the log controls in the packaged app
         env:
           ORKESTRATOR_AGENT_TEST_RUN_ID: packaged-log-controls

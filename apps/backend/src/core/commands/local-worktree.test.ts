@@ -8,13 +8,14 @@ import {
   createLocalWorktree,
   removeLocalWorktree,
   cleanupFailedLocalWorktree,
-  showWorktreeSeedRefusalsWithoutSetup,
+  showWorktreeFileNoticesWithoutSetup,
 } from "./environment.js";
 import { setupTerminalSessionId } from "./terminal.js";
 import {
-  rememberWorktreeSeedRefusals,
-  takeWorktreeSeedRefusals,
+  rememberWorktreeFileNotices,
+  takeWorktreeFileNotices,
 } from "../containers/project-seed-files.js";
+import { formatListedFileDecision } from "../listed-project-files.js";
 import type { Environment } from "../models.js";
 import { createEnvironment } from "../storage/shared-core.js";
 import { unchangedSetupFiles } from "../setup-files.js";
@@ -345,6 +346,165 @@ test("a new worktree remembers which committed file its setup replaced", async (
   expect([...(await unchanged())]).toEqual([]);
 });
 
+async function commitAll(project: string, files: Record<string, string>): Promise<void> {
+  for (const [name, contents] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(project, name)), { recursive: true });
+    await fs.writeFile(path.join(project, name), contents);
+  }
+  await runCommand("git", ["-C", project, "add", "-f", "--", ...Object.keys(files)]);
+  const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+  await runCommand("git", ["-C", project, ...identity, "commit", "-m", "files"]);
+}
+
+test("a project folder that is behind never puts an old tracked file into a new worktree", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-tracked-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  await commitAll(project, {
+    "skill.md": "old\n",
+    "mine.json": "old\n",
+    ".env": "OLD=1\n",
+    ".env.local": "OLD=1\n",
+  });
+  const behind = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await commitAll(project, {
+    "skill.md": "new\n",
+    "mine.json": "new\n",
+    ".env": "NEW=1\n",
+    ".env.local": "NEW=1\n",
+  });
+  const newer = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await runCommand("git", ["-C", project, "reset", "--hard", behind]);
+  await fs.writeFile(path.join(project, "mine.json"), "my version\n");
+  await fs.writeFile(path.join(project, ".env.local"), "MINE=1\n");
+  await fs.writeFile(path.join(project, "secret.json"), "untracked\n");
+  const status = () => runCommand("git", ["-C", project, "status", "--porcelain"]);
+  const before = (await status()).stdout;
+  const listed = ["skill.md", "mine.json", ".env", ".env.local", "secret.json"];
+
+  const worktree = await createLocalWorktree(
+    project,
+    "app",
+    "tracked",
+    newer,
+    listed,
+    path.join(root, "trees"),
+  );
+
+  const read = (file: string) => fs.readFile(path.join(worktree.path, file), "utf8");
+  expect(await read("skill.md")).toBe("new\n");
+  expect(await read(".env")).toBe("NEW=1\n");
+  expect(await read("mine.json")).toBe("my version\n");
+  expect(await read(".env.local")).toBe("MINE=1\n");
+  expect(await read("secret.json")).toBe("untracked\n");
+  const changed = (await runCommand("git", ["-C", worktree.path, "status", "--porcelain"])).stdout;
+  expect(changed).not.toContain("skill.md");
+  expect(changed).not.toMatch(/ \.env$/m);
+  expect(changed).toContain(" M mine.json");
+  expect(worktree.listedFiles).toEqual({
+    leftToGit: ["skill.md", ".env"],
+    userVersion: ["mine.json", ".env.local"],
+    unknown: [],
+  });
+  // The project folder is only read.
+  expect((await status()).stdout).toBe(before);
+  expect(await fs.readFile(path.join(project, "skill.md"), "utf8")).toBe("old\n");
+
+  // Putting the project's old copy back is somebody's change, not setup's.
+  await fs.writeFile(path.join(worktree.path, "skill.md"), "old\n");
+  const setupFiles = await unchangedSetupFiles(
+    { environmentType: "local", worktreePath: worktree.path } as Environment,
+    {
+      git: async () => "",
+      project: async () => ({ localPath: project, filesToCopy: listed }),
+    },
+  );
+  expect([...setupFiles].sort()).toEqual([".env.local", "mine.json", "secret.json"]);
+});
+
+test("a listed file only the newer commit has is left to Git; one nobody has still fails", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-added-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  const behind = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await commitAll(project, { "docs/added.md": "new\n" });
+  const newer = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await runCommand("git", ["-C", project, "reset", "--hard", behind]);
+  const create = (name: string, files: string[]) =>
+    createLocalWorktree(project, "app", name, newer, files, path.join(root, "trees"));
+
+  const worktree = await create("added", ["docs/added.md"]);
+  expect(await fs.readFile(path.join(worktree.path, "docs", "added.md"), "utf8")).toBe("new\n");
+  expect(worktree.listedFiles).toEqual({
+    leftToGit: ["docs/added.md"],
+    userVersion: [],
+    unknown: [],
+  });
+  await expect(create("nowhere", ["docs/added.md", "nowhere.md"])).rejects.toThrow(
+    "Configured file to copy not found: nowhere.md",
+  );
+});
+
+test("a tracked .env is really copied when the setup log says so", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-unknown-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  await commitAll(project, { ".env": "COMMITTED=1\n", ".env.local": "COMMITTED=1\n" });
+  const commit = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await fs.writeFile(path.join(project, ".env"), "MINE=1\n");
+  await fs.rm(path.join(project, ".env.local"));
+  await fs.symlink(".env", path.join(project, ".env.local"));
+  // A branch without a commit: `git diff HEAD` cannot answer.
+  await runCommand("git", ["-C", project, "symbolic-ref", "HEAD", "refs/heads/unborn"]);
+
+  const worktree = await createLocalWorktree(
+    project,
+    "app",
+    "unknown",
+    commit,
+    [".env", ".env.local"],
+    path.join(root, "trees"),
+  );
+
+  expect(formatListedFileDecision(worktree.listedFiles)).toEqual([
+    expect.stringContaining("Copied .env from the project folder: Git could not say"),
+  ]);
+  const env = path.join(worktree.path, ".env");
+  expect(await fs.readFile(env, "utf8")).toBe("MINE=1\n");
+  expect((await fs.stat(env)).mode & 0o777).toBe(0o600);
+  // Refused as a link, so the committed one stays and only the refusal is shown.
+  expect(worktree.envFileRefusals).toEqual([{ name: ".env.local", reason: "symlink" }]);
+  expect(await fs.readFile(path.join(worktree.path, ".env.local"), "utf8")).toBe("COMMITTED=1\n");
+});
+
+test("a worktree whose only listed file is left to Git has no setup files", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-tracked-only-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  await commitAll(project, { "skill.md": "old\n" });
+  const trees = path.join(root, "trees");
+  const worktree = await createLocalWorktree(
+    project,
+    "app",
+    "only",
+    "main",
+    ["skill.md"],
+    trees,
+    undefined,
+    true,
+  );
+  await commitAll(worktree.path, { "skill.md": "newer\n" });
+  await fs.writeFile(path.join(worktree.path, "skill.md"), "old\n");
+  const setupFiles = await unchangedSetupFiles(
+    { environmentType: "local", worktreePath: worktree.path } as Environment,
+    {
+      git: async () => "",
+      project: async () => ({ localPath: project, filesToCopy: ["skill.md"] }),
+    },
+  );
+  expect([...setupFiles]).toEqual([]);
+});
+
 describe("worktree refusals with no setup commands", () => {
   const runtimes: BackendRuntime[] = [];
   afterEach(() => {
@@ -385,9 +545,9 @@ describe("worktree refusals with no setup commands", () => {
   test("opens a setup session to show them, and forgets them once shown", async () => {
     const { context, runtime, tabs } = await setupContext();
     const environment = localEnvironment("env-notices");
-    rememberWorktreeSeedRefusals(environment.id, [{ name: "leak.env", reason: "symlink" }]);
+    rememberWorktreeFileNotices(environment.id, [{ name: "leak.env", reason: "symlink" }]);
 
-    await showWorktreeSeedRefusalsWithoutSetup(environment, context, undefined);
+    await showWorktreeFileNoticesWithoutSetup(environment, context, undefined);
 
     const sessionId = setupTerminalSessionId(environment.id);
     const output = runtime.terminals.readOutput(sessionId);
@@ -395,7 +555,7 @@ describe("worktree refusals with no setup commands", () => {
     expect(output).toContain("Skipped leak.env from the project folder: it is a symbolic link");
     expect(runtime.environments.setupSession(environment.id)?.sessionId).toBe(sessionId);
     expect(tabs).toEqual([environment.id]);
-    expect(takeWorktreeSeedRefusals(environment.id)).toEqual([]);
+    expect(takeWorktreeFileNotices(environment.id)).toEqual([]);
   });
 
   test("writes them to an open preparation session instead", async () => {
@@ -403,11 +563,11 @@ describe("worktree refusals with no setup commands", () => {
     const environment = localEnvironment("env-preparing");
     const sessionId = setupTerminalSessionId(environment.id);
     runtime.terminals.emitOutput(sessionId, "preparing\r\n", context.emit);
-    rememberWorktreeSeedRefusals(environment.id, [
+    rememberWorktreeFileNotices(environment.id, [
       { name: "Environment Files", reason: "too-many-matches" },
     ]);
 
-    await showWorktreeSeedRefusalsWithoutSetup(environment, context, sessionId);
+    await showWorktreeFileNoticesWithoutSetup(environment, context, sessionId);
 
     const output = runtime.terminals.readOutput(sessionId);
     expect(output).toContain("preparing");
@@ -419,7 +579,7 @@ describe("worktree refusals with no setup commands", () => {
     const { context, runtime, tabs, events } = await setupContext();
     const environment = localEnvironment("env-quiet");
 
-    await showWorktreeSeedRefusalsWithoutSetup(environment, context, undefined);
+    await showWorktreeFileNoticesWithoutSetup(environment, context, undefined);
 
     expect(runtime.environments.setupSession(environment.id)).toBeUndefined();
     expect(runtime.terminals.readOutput(setupTerminalSessionId(environment.id))).toBe("");

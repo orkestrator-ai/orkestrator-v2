@@ -7,12 +7,14 @@
  * Fence routing is explicit and lives only here:
  *  - `mermaid` → `MermaidBlock` (renders only once the fence is closed);
  *  - `chart`   → `ChartFenceBlock` (the native chart workstream validates it);
+ *  - `orkestrator-test-list`, exactly → `TestListBlock` (one closed line);
  *  - anything else, including `json`, `html`, `svg` and JavaScript, is inert
  *    source in `CodeBlock` — never executed, never promoted to an artifact.
  */
 import {
   createContext,
   useContext,
+  useMemo,
   type AnchorHTMLAttributes,
   type HTMLAttributes,
   type ReactNode,
@@ -26,6 +28,7 @@ import {
   hastChildrenSearchText,
   type HastNode,
 } from "@/lib/chat/rich-markdown/markdown-search";
+import { uncutTestListBlock } from "@/lib/chat/test-list-view";
 import { useRichMarkdownRender } from "@/lib/chat/rich-markdown/render-context";
 import { RICH_ELEMENTS } from "@/lib/chat/rich-markdown/remark-rich-markdown";
 import { ChartFenceBlock } from "@/components/chat/rich/ChartFenceBlock";
@@ -36,6 +39,7 @@ import { isRichCalloutKind, RichCallout } from "./RichCallout";
 import { RichDetails } from "./RichDetails";
 import { RichSearchMirror } from "./RichMarkdownBlocks.shared";
 import { richTablePropsFromHast, RichTable } from "./RichTable";
+import { TestListBlock } from "./TestListBlock";
 
 interface ElementProps {
   node?: HastNode;
@@ -53,6 +57,7 @@ function RichCodeElement(
     title?: string;
     fileHint?: string;
     closed?: boolean;
+    testList?: boolean;
     blockId?: string;
   },
 ) {
@@ -84,6 +89,16 @@ function RichCodeElement(
       </div>
     );
   }
+  if (props.testList === true) {
+    return (
+      <TestListElement
+        source={source}
+        closed={closed}
+        blockKey={blockKey}
+        offset={props.node?.position?.start.offset ?? 0}
+      />
+    );
+  }
   return (
     <CodeBlock
       source={source}
@@ -94,6 +109,35 @@ function RichCodeElement(
       blockKey={blockKey}
       live={render.live}
       clipped={render.clipped}
+    />
+  );
+}
+
+/** A test list that the parser cap cut is read, and copied, from the message in full. */
+function TestListElement({
+  source,
+  closed,
+  blockKey,
+  offset,
+}: {
+  source: string;
+  closed: boolean;
+  blockKey: string;
+  offset: number;
+}) {
+  const { clipped, fullSource, live } = useRichMarkdownRender();
+  const cut = clipped && !closed;
+  const uncut = useMemo(
+    () => (cut ? uncutTestListBlock(fullSource, offset) : null),
+    [cut, fullSource, offset],
+  );
+  return (
+    <TestListBlock
+      source={uncut?.source ?? source}
+      closed={uncut?.closed ?? closed}
+      shownSource={uncut ? source : undefined}
+      blockKey={blockKey}
+      live={live}
     />
   );
 }

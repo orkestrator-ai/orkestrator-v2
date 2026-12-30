@@ -149,8 +149,9 @@ export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
   // Runs only from the user's approval of an `apply-root-changes` request.
   "apply_project_root_changes",
   "apply_controller_root_patch",
-  // Runs only from the user's approval of an `update-agents-md` request.
+  // Run only from the user's approval of an `update-agents-md` request.
   "open_project_agents_md_pr",
+  "merge_project_agents_md_pr",
   // Run only from the user's approval of an `answer-worker-question`
   // request; a coordinator never answers a worker's interaction itself.
   "answer_project_worker_question",

@@ -582,6 +582,9 @@ environment's running exec commands.
 `PUBLIC_PROJECT_SETTINGS`, `PUBLIC_ENVIRONMENT_SETTINGS`): repository branch
 defaults, port mappings, files to copy, entry port, allowed domains, and the
 agent defaults (`agent.defaultAgent`, `agent.<platform>.mode|model|reasoningEffort|fastMode`).
+Files to copy (`filesToCopy`) is meant for files outside Git; what happens to a
+tracked one is in
+[container-lifecycle.md](container-lifecycle.md#files-to-copy-that-git-tracks).
 Credentials are never settable here. App-level settings, such as the review
 focus presets (`reviewLensPresets`), have no CLI key; Settings in the app edits
 them.

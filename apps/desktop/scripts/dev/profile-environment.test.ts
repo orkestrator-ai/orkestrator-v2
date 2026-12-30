@@ -46,6 +46,7 @@ const productionShell: NodeJS.ProcessEnv = {
   ORKESTRATOR_VERSION: "2.39.15",
   // A parent profile's backend sets these for its own children.
   ORKESTRATOR_AGENT_TEST_ISOLATED: "1",
+  ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR: "/dev-root/github-ranges-shared",
   ORKESTRATOR_AGENT_TEST_HOST_CLAUDE_CONFIG_DIR: accountHome,
   // Some other tool's variable that happens to point into the data directory.
   SOME_TOOL_CACHE: `${productionDataDir}/cache`,

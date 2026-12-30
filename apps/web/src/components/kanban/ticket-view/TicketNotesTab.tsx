@@ -20,7 +20,7 @@ import { openPullRequestUrl, usePullRequestOpener } from "@/lib/pull-request-ope
 import { cn } from "@/lib/utils";
 import { useConfigStore, useEnvironmentStore } from "@/stores";
 import type { BuildPipeline } from "@/stores/buildPipelineStore";
-import { usePrMonitorStore } from "@/stores/prMonitorStore";
+import { monitoredPrTitle, usePrMonitorStore } from "@/stores/prMonitorStore";
 import { isEnvironmentOwnedBranch } from "@orkestrator/protocol/environment-branch";
 import {
   configuredPrTargetBranch,
@@ -243,13 +243,21 @@ function PullRequestBar({ environmentId }: { environmentId: string }) {
           mergeTarget ? (
             <span
               data-target-mismatch={targetMismatch ? "true" : undefined}
-              className={cn("font-mono", targetMismatch && "font-semibold text-failure")}
+              className={cn(
+                "font-mono [overflow-wrap:anywhere]",
+                targetMismatch && "font-semibold text-failure",
+              )}
             >
               {mergeTarget}
             </span>
           ) : null
         }
         targetMismatch={targetMismatch}
+        pullRequest={
+          environment?.prUrl
+            ? { url: environment.prUrl, title: monitoredPrTitle(monitor, environment.prUrl) }
+            : null
+        }
         prIdentity={JSON.stringify([environmentId, environment?.prUrl])}
         prLabel={pullRequestLabel(environment?.prUrl)}
         deletesBranch={Boolean(

@@ -10,7 +10,9 @@ import {
   openAgentsMdPullRequest,
   readAgentsMdSectionFromBase,
 } from "./agents-md-pr.js";
+import { mergeAgentsMdPullRequest } from "./agents-md-merge.js";
 import {
+  mergeProjectAgentsMdPrCommand,
   openProjectAgentsMdPrCommand,
   readProjectAgentsMdSectionCommand,
   requestCoordinatorAgentsMdUpdateCommand,
@@ -28,7 +30,8 @@ import { resolveProjectGitRoot } from "./project-git-root.js";
  * Backend commands behind `propose_agents_md_update`: a main coordinator
  * proposes entries for the `## Orkestrator` section of the project's root
  * AGENTS.md, the user reviews them, and only the user's approval opens a
- * pull request (`agents-md-pr.ts`), on the node that owns the project copy.
+ * pull request (`agents-md-pr.ts`) and, unless they chose otherwise, merges it
+ * (`agents-md-merge.ts`), on the node that owns the project copy.
  *
  * - `request_coordinator_agents_md_update` (coordinator scope): validates the
  *   proposal and creates an `update-agents-md` node action request. It writes
@@ -38,6 +41,8 @@ import { resolveProjectGitRoot } from "./project-git-root.js";
  *   fetched base branch, for the review dialog.
  * - `open_project_agents_md_pr` (any node): runs only from an approved request;
  *   the coordinator's command invoker refuses it by name.
+ * - `merge_project_agents_md_pr` (any node): likewise, and only from an
+ *   approval that covers the merge.
  */
 
 type JsonRecord = Record<string, unknown>;
@@ -183,6 +188,25 @@ export function registerAgentsMdCommands(
       gitHubConfig: context.storage,
       gitHubCli: context.runtime.gitHubCli,
       ...(typeof args.nodeName === "string" ? { nodeName: args.nodeName.slice(0, 64) } : {}),
+      ...(args.merge ? { merge: true } : {}),
+    });
+  });
+
+  /**
+   * One attempt to merge that pull request, for an approval that covers the
+   * merge. Safe to repeat: it answers `merged` for one that merged as approved.
+   */
+  register(mergeProjectAgentsMdPrCommand, async (args, context) => {
+    const projectId = asNonBlankString(args.projectId, "projectId");
+    return mergeAgentsMdPullRequest(context, {
+      root: await resolveProjectGitRoot(context.storage, projectId),
+      // The approved branch. A request that stored none, or a machine that does
+      // not send it, leaves the project's current one.
+      baseBranch: args.baseBranch?.trim() || (await agentsMdBaseBranch(context, projectId)),
+      key: asNonBlankString(args.requestKey, "requestKey"),
+      changes: parseAgentsMdChanges(args.changes),
+      url: asNonBlankString(args.url, "url"),
+      ...(args.headSha ? { headSha: args.headSha } : {}),
     });
   });
 }

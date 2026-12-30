@@ -179,6 +179,11 @@ export interface PrMonitorEnvironmentState {
    * including from backends that predate it; only `false` blocks readiness.
    */
   viewerCanMerge?: boolean | null;
+  /**
+   * The title of `prUrl`, from the lookup that reads its state. Null or absent
+   * until one has answered, including from backends that predate it.
+   */
+  prTitle?: string | null;
 }
 
 /**
@@ -289,7 +294,10 @@ export function isPrMonitorEnvironmentState(value: unknown): value is PrMonitorE
     (candidate.checkSummary === null || isPrCheckSummary(candidate.checkSummary)) &&
     (candidate.viewerCanMerge === undefined ||
       candidate.viewerCanMerge === null ||
-      typeof candidate.viewerCanMerge === "boolean")
+      typeof candidate.viewerCanMerge === "boolean") &&
+    (candidate.prTitle === undefined ||
+      candidate.prTitle === null ||
+      typeof candidate.prTitle === "string")
   );
 }
 

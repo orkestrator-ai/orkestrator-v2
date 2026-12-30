@@ -51,9 +51,44 @@ test("names what branch protection and rulesets require and the commit does not 
       "/status": () => Response.json({ statuses: [] }),
     }),
   );
-  expect(unmet).toEqual({ headSha: sha, failed: ["lint"], missing: ["e2e"], pending: ["slow"] });
+  expect(unmet).toEqual({
+    headSha: sha,
+    failed: ["lint"],
+    missing: ["e2e"],
+    pending: ["slow"],
+    running: true,
+    latestCheckAt: null,
+    createdAt: null,
+  });
   expect(requiredChecksMessage(unmet)).toBe(
     "The branch protection on GitHub requires checks this pull request does not pass: “lint” failed; “e2e” did not run; “slow” did not finish yet.",
   );
   expect(requiredChecksMessage({ failed: [], missing: [], pending: [] })).toBeNull();
+});
+
+test("says when checks last moved, and that one of the two sources did not answer", async () => {
+  const unmet = await read(
+    github({
+      "/rules/branches/main": () => Response.json({ message: "Server Error" }, { status: 502 }),
+      "/branches/main": () =>
+        Response.json({ protection: { required_status_checks: { contexts: ["gate"] } } }),
+      "/check-runs": () =>
+        Response.json({
+          check_runs: [
+            { ...run("build", "success"), completed_at: "2026-01-01T00:05:00Z" },
+            { ...run("lint", "success"), completed_at: "2026-01-01T00:03:00Z" },
+          ],
+        }),
+      "/status": () =>
+        Response.json({
+          statuses: [{ context: "docs", state: "success", updated_at: "2026-01-01T00:04:00Z" }],
+        }),
+    }),
+  );
+  expect(unmet).toMatchObject({
+    missing: ["gate"],
+    running: false,
+    latestCheckAt: "2026-01-01T00:05:00Z",
+  });
+  expect(unmet.unread).toMatchObject({ status: 502 });
 });

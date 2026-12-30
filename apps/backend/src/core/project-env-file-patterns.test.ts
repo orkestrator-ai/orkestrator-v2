@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   readlink,
   rm,
@@ -23,8 +25,8 @@ import {
   PROJECT_SEED_FILE_MAX_BYTES,
   projectSeedReadPlan,
   readProjectSeedFiles,
-  rememberWorktreeSeedRefusals,
-  takeWorktreeSeedRefusals,
+  rememberWorktreeFileNotices,
+  takeWorktreeFileNotices,
   writeProjectSeedFilesToWorktree,
 } from "./containers/project-seed-files.js";
 import {
@@ -356,10 +358,35 @@ test("worktree writes keep existing paths, refuse linked parents and create 0600
   expect((await stat(path.join(worktree, "config", "new.env"))).mode & 0o777).toBe(0o600);
 });
 
-test("worktree refusals are held for one setup terminal and then forgotten", () => {
-  rememberWorktreeSeedRefusals("env-a", [{ name: ".env", reason: "symlink" }]);
-  expect(takeWorktreeSeedRefusals("env-a")).toEqual([{ name: ".env", reason: "symlink" }]);
-  expect(takeWorktreeSeedRefusals("env-a")).toEqual([]);
+test("a committed file is replaced only when named, and never through a link", async () => {
+  const worktree = await tempDir();
+  const outside = await tempDir();
+  await files(worktree, { ".env": "COMMITTED=1\n" });
+  await chmod(path.join(worktree, ".env"), 0o644);
+  await files(outside, { target: "OUTSIDE=1\n" });
+  await symlink(path.join(outside, "target"), path.join(worktree, ".env.local"));
+  const accepted = [
+    { name: ".env", target: "project-env/.env", contents: Buffer.from("MINE=1\n") },
+    { name: ".env.local", target: "project-env/.env.local", contents: Buffer.from("MINE=2\n") },
+  ];
+  expect(await writeProjectSeedFilesToWorktree(worktree, accepted)).toEqual([]);
+  expect(await readFile(path.join(worktree, ".env"), "utf8")).toBe("COMMITTED=1\n");
+  expect(await writeProjectSeedFilesToWorktree(worktree, accepted, [".env", ".env.local"])).toEqual(
+    [{ name: ".env.local", reason: "linked-destination" }],
+  );
+  expect(await readFile(path.join(worktree, ".env"), "utf8")).toBe("MINE=1\n");
+  expect((await stat(path.join(worktree, ".env"))).mode & 0o777).toBe(0o600);
+  expect((await readdir(worktree)).sort()).toEqual([".env", ".env.local"]);
+  expect(await readFile(path.join(outside, "target"), "utf8")).toBe("OUTSIDE=1\n");
+});
+
+test("worktree file notices are held for one setup terminal and then forgotten", () => {
+  rememberWorktreeFileNotices("env-a", [{ name: ".env", reason: "symlink" }], ["Left a to Git"]);
+  expect(takeWorktreeFileNotices("env-a")).toEqual([
+    expect.stringContaining("Skipped .env from the project folder"),
+    "Left a to Git",
+  ]);
+  expect(takeWorktreeFileNotices("env-a")).toEqual([]);
 });
 
 test("the container archive creates every directory a nested match needs, owned by node", async () => {

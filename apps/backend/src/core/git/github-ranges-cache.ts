@@ -19,6 +19,8 @@ import {
 } from "../containers/index.js";
 import { runCommand } from "../shell.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
+import { agentTestGithubRangesDirectory } from "../agent-test-fixtures.js";
 import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 
 const log = createLogger("docker");
@@ -128,6 +130,13 @@ interface SeedOptions {
   token?: string;
   /** How long the fetch may take; 15 s unless a test shortens it. */
   timeoutMs?: number;
+  /**
+   * Where test profiles share one copy; {@link agentTestGithubRangesDirectory}
+   * unless a test passes it. Undefined in every ordinary installation.
+   */
+  sharedDirectory?: string;
+  /** How long to wait for another profile's fetch; a test shortens it. */
+  sharedLockWaitMs?: number;
 }
 
 /** Why a fetch produced no seed: a class, never the answer's body. */
@@ -145,9 +154,18 @@ class FetchFailure extends Error {
   constructor(
     readonly outcome: FetchOutcome,
     readonly status?: number,
+    /** When GitHub said a spent allowance resets, if it did. */
+    readonly resetsAt?: number,
   ) {
     super(outcome);
   }
+}
+
+/** The fetch's result: the seed to use, and why GitHub was asked in vain. */
+interface RefreshResult {
+  seed: string | null;
+  /** Set only when this call asked GitHub and got no new seed. */
+  failure?: FetchFailure;
 }
 
 function httpOutcome(response: Response): FetchOutcome {
@@ -161,6 +179,14 @@ function httpOutcome(response: Response): FetchOutcome {
   if (response.status >= 400 && response.status < 500) return "http-4xx";
   if (response.status >= 500 && response.status < 600) return "http-5xx";
   return "http-other";
+}
+
+/** `x-ratelimit-reset` as a time, when it lies in the next day (as `init-firewall.sh` reads it). */
+function rateLimitReset(response: Response, now: number): number | undefined {
+  const text = response.headers.get("x-ratelimit-reset") ?? "";
+  if (!/^[1-9][0-9]{8,10}$/.test(text)) return undefined;
+  const at = Number(text) * 1000;
+  return at > now && at <= now + 24 * 60 * 60_000 ? at : undefined;
 }
 
 /**
@@ -300,7 +326,231 @@ async function refreshStaleGithubRangesSeed(
   options: SeedOptions,
 ): Promise<string | null> {
   const age = await seedAge(file, options.now ?? Date.now);
-  return age < REFRESH_AFTER_MS ? file : refreshGithubRangesSeed(dataDir, file, age, options);
+  if (age < REFRESH_AFTER_MS) return file;
+  const shared = options.sharedDirectory ?? agentTestGithubRangesDirectory(dataDir);
+  return shared
+    ? refreshThroughSharedCopy(shared, dataDir, file, age, options)
+    : (await refreshGithubRangesSeed(dataDir, file, age, options)).seed;
+}
+
+// ---------------------------------------------------------------------------
+// The copy test profiles share
+// ---------------------------------------------------------------------------
+
+/**
+ * Says until when nobody should ask GitHub for the ranges, and why. Test
+ * profiles share one beside their copy, and a profile's backend puts the same
+ * file in its seed directory, where `init-firewall.sh` reads it
+ * (`ORK_GITHUB_HOLD`): a gateway asks GitHub itself unless it is told not to.
+ * An installation never writes one.
+ */
+export const GITHUB_RANGES_HOLD_FILENAME = "github-ranges-hold";
+/** Longer than one fetch may take, so a waiter finds what the holder fetched. */
+const SHARED_LOCK_WAIT_MS = 20_000;
+
+interface SharedCopy {
+  contents: string;
+  age: number;
+}
+
+interface FetchHold {
+  until: number;
+  /** One of the causes `init-firewall.sh` names; the firewall logs it as its own. */
+  cause: string;
+}
+
+const HOLD = /^# github-ranges-hold (\S+)\n([A-Za-z0-9 ,.:-]{1,120})\n$/;
+
+function formatHold(hold: FetchHold): string {
+  return `# github-ranges-hold ${new Date(hold.until).toISOString()}\n${hold.cause}\n`;
+}
+
+/**
+ * How long a failed fetch keeps every test profile from asking again: until a
+ * spent allowance resets, an hour at most, and five minutes for anything else,
+ * which may pass at once. Null when GitHub answered and only this profile's
+ * own disk refused the seed: another profile's fetch would succeed.
+ */
+function holdAfter(failure: FetchFailure, now: number): FetchHold | null {
+  const { outcome, status, resetsAt } = failure;
+  if (outcome === "write-failed") return null;
+  if (outcome === "rate-limited") {
+    const resets = resetsAt
+      ? `, resets ${new Date(resetsAt).toISOString().replace(/\.\d+Z$/, "Z")}`
+      : "";
+    return {
+      until: Math.min(now + REFRESH_AFTER_MS, resetsAt ?? Number.POSITIVE_INFINITY),
+      cause: `hourly limit used up${resets}`,
+    };
+  }
+  return {
+    until: now + GITHUB_RANGES_RETRY_AFTER_FAILURE_MS,
+    cause:
+      status !== undefined
+        ? `GitHub answered HTTP ${status}`
+        : outcome === "malformed"
+          ? "the answer was not a list of address ranges"
+          : "GitHub did not answer",
+  };
+}
+
+/** GitHub refused this machine's address, so a container's own call would be refused too. */
+function refusedByGithub(hold: FetchHold): boolean {
+  return /^(?:hourly limit used up|GitHub answered HTTP 4)/.test(hold.cause);
+}
+
+/**
+ * The shared copy, or null unless it is exactly what a backend writes: a
+ * regular file within the size bound, dated in the past week, and nothing but
+ * ranges. A damaged one is refused whole rather than read in part.
+ */
+async function readSharedCopy(directory: string, now: () => number): Promise<SharedCopy | null> {
+  const contents = await readBoundedSeed(path.join(directory, GITHUB_RANGES_SEED_FILENAME));
+  const seed = parseSeed(contents);
+  const fetchedAt = Date.parse(seed?.fetchedAt ?? "");
+  const age = now() - fetchedAt;
+  if (!seed?.ranges.length || !(age >= 0 && age < USABLE_FOR_MS)) return null;
+  return contents === formatGithubRangesSeed(seed.ranges, fetchedAt) ? { contents, age } : null;
+}
+
+/** Writes beside the target and renames, so no reader sees a partial file. */
+async function writeSharedFile(directory: string, name: string, contents: string): Promise<void> {
+  const temporary = path.join(directory, `.${name}.${process.pid}.tmp`);
+  await writeFile(temporary, contents, { mode: 0o600 });
+  await rename(temporary, path.join(directory, name));
+}
+
+/** The hold the profiles share, or null when there is none, it has passed or it is damaged. */
+async function readSharedHold(directory: string, now: () => number): Promise<FetchHold | null> {
+  const match = HOLD.exec(await readBoundedSeed(path.join(directory, GITHUB_RANGES_HOLD_FILENAME)));
+  if (!match) return null;
+  const until = Date.parse(match[1]!);
+  const left = until - now();
+  return left > 0 && left <= REFRESH_AFTER_MS ? { until, cause: match[2]! } : null;
+}
+
+/** Puts the hold where this profile's containers read it, or removes an earlier one. */
+async function tellContainers(dataDir: string, hold: FetchHold | null): Promise<void> {
+  const file = path.join(githubRangesSeedDirectory(dataDir), GITHUB_RANGES_HOLD_FILENAME);
+  // Best effort: a container that is told nothing asks GitHub itself.
+  await (hold ? writeSeedFile(dataDir, file, formatHold(hold)) : rm(file, { force: true })).catch(
+    () => undefined,
+  );
+}
+
+/**
+ * Takes the lock. `busy` means another live profile kept it for the whole
+ * wait, so it may still be asking GitHub; `unavailable` that the directory
+ * cannot hold a lock at all.
+ */
+async function lockSharedCopy(
+  directory: string,
+  waitMs: number,
+): Promise<(() => void) | "busy" | "unavailable"> {
+  const deadline = Date.now() + waitMs;
+  try {
+    const acquire = createProcessOwnerLock(directory, GITHUB_RANGES_SEED_FILENAME);
+    while (true) {
+      const release = acquire();
+      if (release) return release;
+      if (Date.now() >= deadline) return "busy";
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  } catch {
+    return "unavailable";
+  }
+}
+
+/**
+ * Refreshes a test profile's seed through the copy this machine's profiles
+ * share, so that a spent hourly limit is met once rather than by every fresh
+ * profile a suite starts. A copy under an hour old is used without asking.
+ * Otherwise one profile asks while the others wait, and its answer becomes the
+ * copy. When it gets none, a hold ({@link holdAfter}) keeps every profile from
+ * asking for a while, whether or not there is an older copy to use meanwhile;
+ * an older copy keeps its original date, so the firewall still judges its age.
+ *
+ * The profile's containers are told of the hold too, since a firewall given no
+ * seed, or one over a day old, asks GitHub first. Without any usable copy they
+ * are told only when GitHub refused: they would be refused as well, whereas a
+ * fetch that merely got no answer may work from there, and is still tried.
+ */
+async function refreshThroughSharedCopy(
+  directory: string,
+  dataDir: string,
+  file: string,
+  age: number,
+  options: SeedOptions,
+): Promise<string | null> {
+  const now = options.now ?? Date.now;
+  const lock = await lockSharedCopy(directory, options.sharedLockWaitMs ?? SHARED_LOCK_WAIT_MS);
+  try {
+    const shared = await readSharedCopy(directory, now);
+    /** The newer of the shared copy and this profile's own seed, without asking GitHub. */
+    const serve = async (hold: FetchHold | null): Promise<string | null> => {
+      let seed = age < USABLE_FOR_MS ? file : null;
+      if (shared && shared.age < age) {
+        await writeSeedFile(dataDir, file, shared.contents);
+        log.info("github-ranges.shared-copy-used", { ageMs: shared.age });
+        seed = file;
+      }
+      await tellContainers(dataDir, hold && (seed || refusedByGithub(hold)) ? hold : null);
+      return seed;
+    };
+    if (shared && shared.age < REFRESH_AFTER_MS) return await serve(null);
+    const held = await readSharedHold(directory, now);
+    if (held) return await serve(held);
+    if (lock === "busy") {
+      // The holder's own fetch is still out; a second one is what the lock prevents.
+      return await serve({
+        until: now() + GITHUB_RANGES_RETRY_AFTER_FAILURE_MS,
+        cause: "another test profile is still asking",
+      });
+    }
+    const { seed, failure } = await refreshGithubRangesSeed(dataDir, file, age, options);
+    if ((await seedAge(file, now)) < REFRESH_AFTER_MS) {
+      const contents = await readBoundedSeed(file);
+      await writeSharedFile(directory, GITHUB_RANGES_SEED_FILENAME, contents).catch(
+        () => undefined,
+      );
+      await tellContainers(dataDir, null);
+      return seed;
+    }
+    const hold = failure ? holdAfter(failure, now()) : null;
+    if (hold) {
+      await writeSharedFile(directory, GITHUB_RANGES_HOLD_FILENAME, formatHold(hold)).catch(
+        () => undefined,
+      );
+    }
+    return await serve(hold);
+  } catch {
+    // The profile's own data directory refused the write.
+    return age < USABLE_FOR_MS ? file : null;
+  } finally {
+    if (typeof lock === "function") lock();
+  }
+}
+
+/**
+ * Replaces a file in the seed directory. Written beside the bound directory, not in it, so a
+ * container never sees a partial file; the rename into it is atomic on one
+ * filesystem. `unless` is asked once the new file is ready to move in.
+ */
+async function writeSeedFile(
+  dataDir: string,
+  file: string,
+  contents: string,
+  unless?: () => Promise<boolean>,
+): Promise<boolean> {
+  const temporary = path.join(dataDir, `.${GITHUB_RANGES_SEED_FILENAME}.${process.pid}.tmp`);
+  await writeFile(temporary, contents, { mode: 0o644 });
+  await chmod(temporary, 0o644);
+  if (await unless?.()) {
+    await rm(temporary, { force: true });
+    return false;
+  }
+  await rename(temporary, file);
+  return true;
 }
 
 async function refreshGithubRangesSeed(
@@ -308,14 +558,16 @@ async function refreshGithubRangesSeed(
   file: string,
   age: number,
   options: SeedOptions,
-): Promise<string | null> {
+): Promise<RefreshResult> {
   const now = options.now ?? Date.now;
   // Keep serving the previous seed while it is still reasonably fresh.
   const fallback = age < USABLE_FOR_MS ? file : null;
   const failedAt = lastFailedFetch.get(file);
   if (failedAt !== undefined) {
     const since = now() - failedAt;
-    if (since >= 0 && since < GITHUB_RANGES_RETRY_AFTER_FAILURE_MS) return fallback;
+    if (since >= 0 && since < GITHUB_RANGES_RETRY_AFTER_FAILURE_MS) {
+      return { seed: fallback };
+    }
   }
   const token = (options.token ?? process.env[GITHUB_RANGES_FETCH_TOKEN_ENV] ?? "").trim();
   // Conditional only while the seed on disk is the one the validator names.
@@ -346,7 +598,13 @@ async function refreshGithubRangesSeed(
         ranges = validator.ranges;
         etag = validator.etag;
       } else {
-        if (!response.ok) throw new FetchFailure(httpOutcome(response), response.status);
+        if (!response.ok) {
+          throw new FetchFailure(
+            httpOutcome(response),
+            response.status,
+            rateLimitReset(response, now()),
+          );
+        }
         etag = response.headers.get("etag");
         const text = await response.text().catch(() => {
           throw new FetchFailure(controller.signal.aborted ? "timeout" : "network-error");
@@ -357,25 +615,24 @@ async function refreshGithubRangesSeed(
       clearTimeout(timer);
     }
     if (!ranges) throw new FetchFailure("malformed");
-    // Written beside the bound directory, not in it, so a container never
-    // sees a partial file; the rename into it is atomic on one filesystem.
-    const temporary = path.join(dataDir, `.${GITHUB_RANGES_SEED_FILENAME}.${process.pid}.tmp`);
     const contents = formatGithubRangesSeed(ranges, now());
     try {
-      await writeFile(temporary, contents, { mode: 0o644 });
-      await chmod(temporary, 0o644);
-      if (unchanged && (await readBoundedSeed(file)) !== validator?.contents) {
-        await rm(temporary, { force: true });
+      const written = await writeSeedFile(
+        dataDir,
+        file,
+        contents,
+        async () => unchanged && (await readBoundedSeed(file)) !== validator?.contents,
+      );
+      if (!written) {
         validators.delete(file);
-        return (await seedAge(file, now)) < USABLE_FOR_MS ? file : null;
+        return { seed: (await seedAge(file, now)) < USABLE_FOR_MS ? file : null };
       }
-      await rename(temporary, file);
     } catch {
       throw new FetchFailure("write-failed");
     }
     rememberValidator(file, etag, contents, ranges);
     lastFailedFetch.delete(file);
-    return file;
+    return { seed: file };
   } catch (error) {
     lastFailedFetch.set(file, now());
     // One line per fetch that produced no seed, so a CI log says why. The
@@ -387,7 +644,7 @@ async function refreshGithubRangesSeed(
       authenticated: token.length > 0,
       servingPrevious: fallback !== null,
     });
-    return fallback;
+    return { seed: fallback, failure };
   }
 }
 

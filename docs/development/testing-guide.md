@@ -23,8 +23,9 @@ with [agent-testing.md](agent-testing.md).
 | Test both tiers | `mise run test:full` | What CI runs; default and slow tiers |
 | Test everything, including iOS | `mise run test:all` | Release-sensitive or iOS validation on a Mac with Xcode |
 | Check format, lint, and types | `mise run test:logged -- --name check -- mise run check` | Static validation; this does not run tests |
-| Run browser component tests | `mise run test:logged -- --name browser -- mise run test:browser` | Playwright component/browser coverage |
+| Run browser component tests | `mise run test:logged -- --name browser -- mise run test:browser` | Playwright component/browser coverage. May run for 90 minutes, so give a background command [a limit to match](#watchdogs-and-stuck-processes) |
 | Run isolated-stack agent tests | `mise run test:agent:browser:isolated` | Creates disposable profiles, runs the browser tests split between them side by side, and cleans up |
+| Run named isolated-stack specs | `mise run test:agent:browser:isolated <name>.spec.ts...` | The same lifecycle for the named specs of that suite only, in as few profiles as they need ([agent-testing.md](agent-testing.md#one-shot-browser-validation)) |
 | Run design-only real-stack tests | `mise run test:agent:design:isolated` | Same lifecycle, only `design-canvas.spec.ts` |
 | Run Electron agent tests | `mise run test:logged -- --name agent-electron -- mise run test:agent:electron` | Main process, preload, IPC, clipboard, and shutdown. Needs a display; on a shared Linux host use a disposable one ([agent-testing.md](agent-testing.md#electron-specs-and-their-display)) |
 | Qualify the shipping package's fuses and dev-mode gate | `mise run test:logged -- --name package-security -- mise run test:package:security` | Unsigned local shipping `--dir` build of this host, fuses read from the binary, hostile-launch smoke ([agent-testing.md](agent-testing.md#packaged-app-electron-spec)) |
@@ -105,6 +106,9 @@ can affect instead of always running every suite:
   renderer or design-canvas changes. Add one only when the ticket or user asks
   for real-stack qualification, or the change edits the real-stack harness
   itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`).
+  Spec names (`mise run test:agent:browser:isolated <name>.spec.ts`) are for your
+  own runs while you work on a spec. A review plan or a pipeline's list still
+  takes the whole suite, also when only one spec changed.
 - The "Container live qualification" workflow
   (`.github/workflows/container-live-qualification.yml`) runs on pull requests
   that touch its paths but is not a required check, so GitHub merges a PR on
@@ -1254,7 +1258,14 @@ retired generations and abandoned staging copies. This is also required with
 `--force --prune` to migrate an older private cache containing a real WebKit
 directory instead of a symlink. Do not prune during browser tests. If a setup
 process crashes while holding `.prepare-lock`, confirm that process has stopped
-before removing that lock directory and retrying setup.
+before removing that lock directory and retrying setup. A setup stopped with
+SIGTERM or Ctrl-C removes its own lock and partial copy.
+
+The transcript-artifact engine tests (`content-server.engines-webkit-*.test.ts`)
+need no variable: when the installed WebKit cannot start for lack of libraries,
+they prepare this copy themselves (about 25 MB of downloads the first time) and
+run from it. If that fails they fail, naming the missing libraries and the
+command above. They are skipped only when WebKit is not installed at all.
 
 The preview suite uses a browser-local loopback proxy, throwaway certificates
 and fresh contexts; it changes neither system DNS nor the trust store. Chromium
@@ -2122,7 +2133,7 @@ The limits are:
 | Command output printed to the terminal | First 32 KiB and last 256 KiB, with a marker where the middle was left out |
 | Failure reports printed after the tail | Every `(fail)` line with up to 40 preceding lines of its own task, at most 25 per group |
 | No-output watchdog | 5 minutes |
-| Absolute group deadline | 30 minutes of running, or 60 minutes for the iOS group. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
+| Absolute group deadline | 30 minutes of running, 60 minutes for the iOS group, or 90 minutes for `mise run test:browser` in `test:logged`. Waiting for the machine is not counted ([below](#waiting-is-not-running)) |
 | Waiting for the machine | 2 hours for a group in all; a single queue wait gives up after 30 minutes |
 | Permissions | Directory `0700`, files `0600` |
 | Retention | Completed run directories expire after 7 days |
@@ -2160,7 +2171,18 @@ Every aggregate group and `test:logged` child has two watchdogs:
   also pin `--log-order=stream`.
 - Thirty minutes of total group time is treated as a runaway command even if it
   continues to print output. The iOS group builds and boots a simulator and
-  carries its own sixty-minute budget instead.
+  carries its own sixty-minute budget instead. The full browser suite
+  (`mise run test:logged -- --name browser -- mise run test:browser`) has ninety
+  minutes: on a busy host it is still passing tests after thirty, and the shorter
+  deadline cut healthy runs off just before their end. No other wrapped command
+  gets more (`loggedCommandGroup` in `scripts/test-all.ts`).
+
+**Give your own background command a limit to match.** An agent's shell tool has
+a limit of its own, often 30 minutes, and stops the command whatever this runner
+allows. Start the full browser suite in the background with a limit of at least
+95 minutes (5,700,000 ms). That leaves room for the browser install and
+clean-up. If your tool cannot wait that long, run the specs you need with
+`mise run test:browser:files`.
 
 When either fires, the runner sends `SIGTERM` to the command's process group and
 then `SIGKILL` after one second. That cleans up Bun workers, Turbo children, and

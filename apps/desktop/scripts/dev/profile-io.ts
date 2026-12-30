@@ -1270,6 +1270,9 @@ export function processStartTime(pid: number): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/** How far a process's start time may be from its record and still be the same process. */
+export const PROCESS_START_TOLERANCE_MS = 1_000;
+
 export function processMatches(
   pid: number | undefined,
   expectedStart: number | undefined,
@@ -1281,7 +1284,7 @@ export function processMatches(
     return false;
   }
   const actual = processStartTime(pid);
-  return actual !== null && Math.abs(actual - expectedStart) < 1_000;
+  return actual !== null && Math.abs(actual - expectedStart) < PROCESS_START_TOLERANCE_MS;
 }
 
 export function liveness(

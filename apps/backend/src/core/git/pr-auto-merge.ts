@@ -15,6 +15,7 @@ import {
 import { createResolveConflictsPrompt } from "@orkestrator/protocol/pr-prompt";
 import { resolveEnvironmentActionDefault } from "../action-default-selection.js";
 import type { CommandInvoker } from "../build-pipeline/index.js";
+import { ChecksUnsettledError } from "./checks-settling.js";
 import type { PrDetection } from "./pr-monitor.js";
 import type { ResolveOutcome } from "./pr-resolve-retry.js";
 import type { Environment } from "../models.js";
@@ -58,7 +59,9 @@ const AWAITING_PR_COMMITS =
  *
  * A merge GitHub refuses because a branch moved under it ("Base branch was
  * modified") is a race, not a failure: it is retried from the next reading,
- * which also notices any conflict the new base brought, without an error.
+ * which also notices any conflict the new base brought, without an error. So
+ * is one whose last check finished only just now (`checks-settling.ts`): the
+ * job that depends on it may not be listed yet.
  *
  * There is one Resolve tab per environment. A later conflict episode sends
  * the prompt again to the open Resolve tab (manual or automatic) through the
@@ -400,6 +403,11 @@ export class PrAutoMergeController {
       this.holdAttempt(environmentId, key, false);
     } catch (error) {
       if (this.closed) return;
+      if (decision.kind === "merge" && error instanceof ChecksUnsettledError) {
+        // A short wait for the next check, not a failure; no person has to act.
+        this.holdAttempt(environmentId, key, false);
+        return;
+      }
       if (decision.kind === "merge" && isMergeBranchRace(error)) {
         // Not a failure to show or back off from: hold for the next reading,
         // which merges, or finds the conflicts the new base brought.

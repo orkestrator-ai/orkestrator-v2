@@ -7,7 +7,7 @@ One setting decides, per machine: Settings → Version control → Auto-merge �
 
 | Setting | What has to be true |
 | --- | --- |
-| On (default) | GitHub's checks pass, as before. Nothing on this page runs |
+| On (default) | GitHub's checks pass, and [no further one appears](#after-the-last-finished-check) for a short while after the last one finished. Nothing else on this page runs |
 | Off | The environment's own build pipeline or Multi Review passed, for the commit that merges. GitHub's checks do not hold the merge |
 
 It covers every automatic merge and every "ready to merge" answer: a
@@ -17,15 +17,53 @@ environment is on, which other machines read as `prRequireChecks`
 ([below](#across-machines)). The Merge PR button is a person's own decision and
 asks nothing here.
 
+The pull request of an approved AGENTS.md proposal is the exception: it has no
+environment and no pipeline, so none of the decision below runs for it. The setting of the
+machine with the project copy still says whether GitHub's checks hold it: on, it waits
+for them, [the last finished one](#after-the-last-finished-check) included; off, it merges as soon as GitHub allows it
+([Saving decisions to AGENTS.md](coordinator.md#saving-decisions-to-agentsmd)).
+
 GitHub always decides conflicts, drafts, a reviewer who asked for changes,
 write access and branch protection. A check that branch protection requires
-still has to pass; the setting cannot change that. GitHub itself refuses for a
+still has to pass; the setting cannot change that. Where the target branch asks
+for an up-to-date branch, a pull request that is behind is refused, and the
+reason says that it is behind. GitHub itself refuses for a
 change request only where the branch requires reviews, so while the setting is
 off every automatic merge also reads the reviews right before it merges, and an
 outstanding change request or a list it cannot read refuses it.
 
 Who may merge is a different question: [Authorized merge](coordinator.md#github)
-for coordinators, the Auto-merge switch for environments.
+for coordinators, the Auto-merge switch for environments, the user's approval in
+the review window for an AGENTS.md proposal.
+
+## After the last finished check
+
+GitHub lists a job only once the jobs it needs have ended. For a moment every
+listed check has passed while the next job is still to come. So while the
+setting is on, Orkestrator merges only when 45 seconds (`CHECKS_SETTLE_MS`) have
+gone by since the last check of the commit finished. A job that appears in that
+time has to pass too, and its end starts the wait again. When none appears, the
+merge goes on by itself. A pull request without checks does not wait.
+
+One rule (`apps/backend/src/core/git/checks-settling.ts`) serves every merge that
+needs checks. No person has to act in any of them:
+
+| Merge | How it waits |
+| --- | --- |
+| A coordinator's own | Inside the merge call, without holding its [turn](#one-after-another), as long as the call stays under 50 seconds (`CHECKS_SETTLE_CALL_MS`), because providers give up on a tool call after about a minute. It then reads everything again. When a longer wait is needed it answers that nothing merged and that asking again is safe. When a job appeared and still runs, the call is refused and the next `pr-ready` notice says when it can merge |
+| The Auto-merge switch | It reads the checks once more right before the merge, then tries again after a minute without showing an error |
+| An approved AGENTS.md proposal | The attempt answers `waiting`, and the next pass asks again |
+
+The wait covers GitHub's delay in listing a job, nothing longer: a job that
+appears later than that is not seen. It compares GitHub's finish time with this
+machine's clock right before the checks were asked for, and passes over a finish
+time more than five minutes ahead. An answer that does not list the checks at all
+is an error, not a pull request without checks. Off,
+nothing here applies. The Merge PR button never waits. The green name and the
+`pr-ready` notice do not wait either, so they can show a moment early.
+
+A check that branch protection requires needs none of this, because GitHub blocks
+the merge until it passed.
 
 ## The decision
 
@@ -154,6 +192,11 @@ the file is exactly as setup left it, contents and executable bit
 | Local, from before that record | The project folder's copies of the files to copy, `.env` and `.env.local`, as they are now |
 | Container, old or new | The copies its setup read, which stay in the container (`/project-files`, `/project-env`, `/opencode-project-json`) |
 
+A tracked file to copy that the user has not changed in the project folder is
+[left to Git](container-lifecycle.md#files-to-copy-that-git-tracks), so it never
+starts as a change. In a container the same holds for an Environment Files match
+and `opencode.json`.
+
 Setup's version is never committed or pushed. When a commit that comes in
 changed, added or deleted the same file, the branch gets the commit's version
 and the workspace keeps setup's: Orkestrator makes that merge beside the
@@ -210,7 +253,7 @@ notes as not covered is no gap.
 ## One after another
 
 `MergeLanes` (`lane.ts`) runs the merges of one repository in turn, for
-coordinators and Auto-merge together, so each decision sees the target branch
+coordinators, Auto-merge and approved AGENTS.md proposals together, so each decision sees the target branch
 the merge before it left. A turn covers the decision and the merge, never a test
 run: a pull request that has to be tested gives its turn back at once. After a
 merge GitHub computes the next pull request again, so a coordinator's merge
@@ -256,6 +299,7 @@ woken when the pull request can merge. A merge attempt names them too.
 | Choice | Alternatives | Why |
 | --- | --- | --- |
 | The existing setting decides | A second setting | The user decided it (2026-12-25): one switch, with its stored value kept |
+| The wait after the last finished check is one short, fixed time | Read the workflow files to know which jobs follow; wait as long as after opening a pull request (two minutes) | The files do not say which jobs a run skips or which other apps report. Two minutes would delay every merge for a moment that takes GitHub seconds |
 | Test gaps do not hold a merge | Ask the user | The user wants no added approval; the report names them |
 | Only direct use makes a target change relevant | Any import distance; always update | Any distance reruns tests for nearly every commit on the target. A break through a longer chain can slip through, which the target branch's own checks show |
 | A repeated new failure without evidence from the target branch holds the merge | Merge and report it as a gap | Nothing shows that the change is innocent, and no Fix looked at it. One the workflow already recorded as a gap had its Fix |

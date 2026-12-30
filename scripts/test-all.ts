@@ -457,6 +457,25 @@ export const DEFAULT_TEST_GROUP_WAIT_LIMIT_MS = 2 * 60 * 60 * 1_000;
 export const TEST_PROGRESS_HEARTBEAT_MS = 60 * 1_000;
 /** iOS builds and boots a simulator, which is far slower than any Bun group. */
 export const IOS_GROUP_TIMEOUT_MS = 60 * 60 * 1_000;
+/**
+ * The full browser suite in `test:logged`. On a busy host it is still passing
+ * tests after 30 minutes: the default deadline cut off 12 runs in December
+ * 2026, one at test 2,344 of 2,414. A stuck run still ends after
+ * {@link DEFAULT_TEST_NO_PROGRESS_TIMEOUT_MS} without output.
+ */
+export const BROWSER_SUITE_TIMEOUT_MS = 90 * 60 * 1_000;
+
+/** The group `test:logged` runs its command as, with a longer deadline where that command needs one. */
+export function loggedCommandGroup(name: string, command: string, args: string[]): TestGroup {
+  const fullBrowserSuite =
+    path.basename(command) === "mise" && args[0] === "run" && args[1] === "test:browser";
+  return {
+    name,
+    command,
+    args,
+    ...(fullBrowserSuite ? { timeoutMs: BROWSER_SUITE_TIMEOUT_MS } : {}),
+  };
+}
 export const TEST_LOG_RETENTION_MS = 7 * 24 * 60 * 60 * 1_000;
 const TEST_LOG_DIRECTORY_PREFIX = "orkestrator-test-run.";
 const TEST_LOG_SENTINEL = ".orkestrator-test-log";

@@ -230,6 +230,9 @@ const MarkdownEditorDiagramFixture = lazy(async () => ({
 const RichBlockNoticesFixture = lazy(async () => ({
   default: (await import("./RichBlockNoticesFixture")).RichBlockNoticesFixture,
 }));
+const TestListBlockFixture = lazy(async () => ({
+  default: (await import("./TestListBlockFixture")).TestListBlockFixture,
+}));
 const ExpandedViewersFixture = lazy(async () => ({
   default: (await import("./ExpandedViewersFixture")).ExpandedViewersFixture,
 }));
@@ -2688,6 +2691,12 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <RichBlockNoticesFixture />
+      </Suspense>
+    );
+  if (window.location.pathname === "/test-list-block")
+    return (
+      <Suspense fallback={null}>
+        <TestListBlockFixture />
       </Suspense>
     );
   if (window.location.pathname === "/markdown-editor-diagram")

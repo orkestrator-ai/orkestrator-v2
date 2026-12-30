@@ -572,6 +572,12 @@ describe("Electron readiness", () => {
         expect(electronOptions?.env?.ORKESTRATOR_AGENT_TEST_OMITTED_TOOLS).toBe(
           flavor === "agent-test" ? "gh" : undefined,
         );
+        // One directory for every test profile on the machine, outside each.
+        expect(electronOptions?.env?.ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR).toBe(
+          flavor === "agent-test"
+            ? path.join(roots.developmentRoot, "github-ranges-shared")
+            : undefined,
+        );
         expect(electronOptions?.env?.ELECTRON_DEV).toBe("1");
         for (const name of productionValues) {
           const expected = flavor === "agent-test" ? undefined : launchEnv[name];

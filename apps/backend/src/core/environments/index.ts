@@ -77,9 +77,18 @@ export {
   LEGACY_TIMESTAMP_ENVIRONMENT_NAME,
 } from "./name.js";
 export { guardProjectWorktrees, releaseProjectWorktrees } from "./project-move-guard.js";
+export { newReaderBudget, type ReaderBudget } from "./project-move-readers.js";
 export {
+  formerRecordNames,
   makeFolderLike,
+  newRecordNames,
+  type RecordMove,
+  type RecordNames,
   removeEmptiedCheckout,
+  renameCopiedRecords,
+  reopenCheckoutRecords,
+  restoreCheckoutRecords,
+  retireCheckoutRecords,
   transferCheckout,
 } from "./project-move-transfer.js";
 export {

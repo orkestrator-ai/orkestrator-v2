@@ -13,7 +13,7 @@ import { backendForScope } from "@/lib/backend/scope-backend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { useCallback, useState } from "react";
 import { useEnvironmentStore } from "@/stores/environmentStore";
-import { usePrMonitorStore } from "@/stores/prMonitorStore";
+import { monitoredPrTitle, usePrMonitorStore } from "@/stores/prMonitorStore";
 import { openPullRequestUrl } from "@/lib/pull-request-opener";
 import type { Environment, PrState } from "@/types";
 import type { PrCheckSummary } from "@orkestrator/protocol/pr-monitor";
@@ -34,6 +34,8 @@ interface UsePullRequestReturn {
   prState: PrState | null;
   hasMergeConflicts: boolean | null;
   checkSummary: PrCheckSummary | null;
+  /** The title of `prUrl`; null until the monitor has read it. */
+  prTitle: string | null;
   isDetecting: boolean;
   /** Freshness of the PR monitor mirror these fields come from. */
   monitorSyncStatus: HydrationStatus;
@@ -85,6 +87,7 @@ export function usePullRequest({ environmentId }: UsePullRequestOptions): UsePul
   );
   const isDetecting = monitorState?.checkInProgress ?? false;
   const checkSummary = monitorState?.checkSummary ?? null;
+  const prTitle = monitoredPrTitle(monitorState, prUrl);
   const monitorSyncStatus = usePrMonitorStore((state) => state.syncStatus);
   const lastSuccessfulCheckAt = monitorState?.lastSuccessfulCheckAt ?? null;
 
@@ -186,6 +189,7 @@ export function usePullRequest({ environmentId }: UsePullRequestOptions): UsePul
     prState,
     hasMergeConflicts,
     checkSummary,
+    prTitle,
     isDetecting,
     monitorSyncStatus,
     lastSuccessfulCheckAt,

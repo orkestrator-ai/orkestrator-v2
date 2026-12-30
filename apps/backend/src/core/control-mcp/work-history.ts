@@ -3,6 +3,7 @@ import {
   WORK_HISTORY_LIMITS,
   WORK_KINDS,
   type ListRecentWorkResult,
+  withMachineWaits,
 } from "@orkestrator/protocol/work-history";
 import { Schema } from "effect";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
@@ -33,7 +34,7 @@ export function registerWorkHistoryTool(
     {
       title: "List finished builds and reviews",
       description:
-        "List finished build pipelines and Multi Reviews of the last 90 days, newest first, even when their environment is deleted: outcome, step reached, rounds, change size, each step's times, test commands with results, running and waiting time, and the PR. Times are ms; waiting for the machine is never in running time. unknown means not recorded.",
+        "List finished build pipelines and Multi Reviews of the last 90 days, newest first, even when their environment is deleted: outcome, step reached, rounds, change size, each step's times, test commands with results and times, and the PR. Times are ms; waitedMs is no running time, machineWaitMs is the machine's part of it. unknown means not recorded.",
       inputSchema: toolInput(
         Schema.Struct({
           kind: Schema.optionalKey(Schema.Literals(WORK_KINDS)),
@@ -57,7 +58,12 @@ export function registerWorkHistoryTool(
             projectId: context.projectId,
             ...query,
           });
-      return toolResult({ ...result, ...context.onNodeResult(target) });
+      return toolResult({
+        ...result,
+        // An older version on that machine sends its records as it stored them.
+        ...(target ? { work: result.work.map(withMachineWaits) } : {}),
+        ...context.onNodeResult(target),
+      });
     },
   );
 }

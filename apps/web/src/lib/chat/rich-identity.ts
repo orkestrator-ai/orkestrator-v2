@@ -42,6 +42,8 @@ export function useRichTranscriptScope(): RichTranscriptScope | null {
 
 export interface RichMessageIdentity {
   messageId: string;
+  /** The display row around this content, where `messageId` names a part's source message instead. */
+  rowId?: string;
   role: "user" | "assistant" | "system";
   /**
    * The display row's clock (ISO). For a coalesced row this is its latest
@@ -55,6 +57,20 @@ export const RichMessageContext = createContext<RichMessageIdentity | null>(null
 
 export function useRichMessageIdentity(): RichMessageIdentity | null {
   return useContext(RichMessageContext);
+}
+
+/**
+ * The display row the running turn is still writing, or null. A shell that knows
+ * its turn state provides it: text alone cannot tell a reply whose output has
+ * paused from one that ended early.
+ */
+export const WritingMessageContext = createContext<string | null>(null);
+
+/** Whether the display row around this block is still being written. */
+export function useIsMessageBeingWritten(): boolean {
+  const writing = useContext(WritingMessageContext);
+  const message = useContext(RichMessageContext);
+  return writing !== null && writing === (message?.rowId ?? message?.messageId);
 }
 
 /** Fallback scope for transcripts rendered outside a native agent tab (previews, tests). */

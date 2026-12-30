@@ -11,6 +11,7 @@ import {
   type ListRecentWorkResult,
   type WorkKind,
   type WorkRecord,
+  withMachineWaits,
 } from "@orkestrator/protocol/work-history";
 import {
   lastActivityAt,
@@ -364,7 +365,7 @@ export class WorkHistoryRepository {
         const live = await this.repos.reviews.getMultiReviewWorkflow(stored.id);
         if (live && !reviewHasEnded(live.snapshot)) continue;
       }
-      const record = withLivePullRequest(stored, environment);
+      const record = withMachineWaits(withLivePullRequest(stored, environment));
       const size = Buffer.byteLength(JSON.stringify(record));
       if (work.length === limit || (work.length && bytes + size > MAX_WORK_HISTORY_PAGE_BYTES)) {
         more = true;

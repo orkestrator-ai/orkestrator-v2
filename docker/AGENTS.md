@@ -117,7 +117,7 @@ pins above the browser rebuilt (and re-pulled) Chromium on every CLI bump. Each 
 ends with `npm cache clean --force` in the same `RUN`. Keep one apt layer:
 add packages to it, never a second `apt-get update`.
 
-Developer tooling:
+Developer tooling ([in which shells](../docs/architecture/container-lifecycle.md#tools-in-login-shells)):
 - Git, GitHub CLI (`gh`), git-delta, and SSH with GitHub/GitLab/Bitbucket host
   keys already known.
 - `mise`, installed from a pinned, checksum-verified release. `/workspace` is a
@@ -242,9 +242,8 @@ A default `chromium.launch()` works as-is for both the `node` user and the uid-0
 root terminal user. The image build proves it by running
 `docker/verify-playwright.cjs` once as each of those identities — Chromium
 refuses to start as uid 0 without `--no-sandbox`, so the root path is a separate
-claim and is not inferred from the `node` one. The same script stays in the image
-at `/usr/local/share/verify-playwright.cjs`, so a container can answer "does
-Playwright work here?" without reconstructing it:
+claim and is not inferred from the `node` one. The same script stays in the image,
+so a container can answer "does Playwright work here?":
 
 ```bash
 NODE_PATH=/usr/local/share/npm-global/lib/node_modules \
@@ -267,9 +266,9 @@ Three constraints apply:
   renderer shared memory in `/dev/shm` and Docker's 64MB default is far below
   what a real page needs. That failure surfaces as a renderer crash part-way
   through a run ("Target page, context or browser has been closed"), not as a
-  launch error, so it is invisible to a trivial smoke page. `--ipc=host` is the
-  other documented fix and is deliberately not used: it shares the host IPC
-  namespace and weakens the container boundary.
+  launch error, so it is invisible to a trivial smoke page. `--ipc=host`, the
+  other documented fix, is not used: it shares the host IPC namespace and
+  weakens the container boundary.
 - A project that pins a different Playwright version resolves a different
   Chromium revision and has to download it. `cdn.playwright.dev` is in the
   default allowlist for that case, but keeping the project on the image's pinned

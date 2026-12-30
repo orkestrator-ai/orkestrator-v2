@@ -45,6 +45,7 @@ import {
 } from "../../../packages/protocol/src/tmux-observation";
 import { spawnSync } from "node:child_process";
 import { existsSync, promises as fs, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { localClaudeAccountPrefix } from "../src/core/tmux/session-manager";
 import type { ExecOutput } from "../src/core/tmux/shared";
@@ -163,14 +164,38 @@ test("Claude tmux agent MCP config uses Claude's mcpServers document shape", () 
 });
 
 /**
- * The installed `claude` executable, resolved with this process's own
+ * The Claude CLI `bun install` places in this repository: the native binary of
+ * the Agent SDK version `claude-bridge` pins. A package manager installs only
+ * the platform package that fits the host, so the libc is the one found.
+ */
+function pinnedClaudeExecutable(): string {
+  const bridge = createRequire(
+    path.resolve(import.meta.dir, "../../../bridges/claude-bridge/package.json"),
+  );
+  // The platform package is a dependency of the SDK, not of the bridge.
+  const sdk = createRequire(realpathSync(bridge.resolve("@anthropic-ai/claude-agent-sdk")));
+  const target = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
+  const file = process.platform === "win32" ? "claude.exe" : "claude";
+  for (const name of [target, `${target}-musl`]) {
+    try {
+      return sdk.resolve(`${name}/${file}`);
+    } catch {
+      // Not this host's package.
+    }
+  }
+  throw new Error(`No claude on PATH and no pinned Claude CLI in ${target}; run bun install`);
+}
+
+/**
+ * The installed `claude` executable, or the repository's pinned one on a host
+ * that has none on `PATH`. It is resolved with this process's own
  * environment. A mise shim or command wrapper is mise itself; run under the
  * parser test's replaced HOME it reads the user's global config but cannot
  * find its trust records, and prints mise's refusal instead of running Claude.
  */
 function installedClaudeExecutable(): string {
   const found = Bun.which("claude");
-  if (!found) return "claude";
+  if (!found) return pinnedClaudeExecutable();
   const mise = realpathSync(found);
   if (path.basename(mise) !== "mise") return found;
   const resolved = spawnSync(mise, ["which", "claude"], { encoding: "utf8", timeout: 10_000 });

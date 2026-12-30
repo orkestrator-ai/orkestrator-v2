@@ -12,10 +12,12 @@ import {
 } from "../commands/index.js";
 import {
   isChangesRequestedError,
+  mergeChecksOf,
   verifyMergeCandidate,
   readMergedPullRequest,
   recheckMergeReviews,
   mergeGitHubPullRequest,
+  retryWhileChecksSettle,
   type GitHubFetch,
 } from "../git/index.js";
 import { actionHash, withCoordinatorReceipt, type CoordinatorCaller } from "./action-scope.js";
@@ -30,12 +32,18 @@ const GITHUB_CLOCK_SKEW_MS = 60_000;
 /**
  * How an Autonomous merge proves the coordinator raised the PR:
  * - `pipeline`: a build pipeline recorded this exact URL as the PR it shipped;
+ * - `proposal`: Orkestrator recorded this exact URL when it opened the PR of an
+ *   AGENTS.md proposal of this project, and the user approved merging it. That
+ *   covers one commit into one base branch, so the merge checks both on GitHub;
  * - `since`: a publication this coordinator launched (`create_pr`, or a
  *   review's automatic PR) was requested then. Those follows learn the URL from
  *   the PR monitor, which cannot tell who opened it, so the merge also checks
  *   GitHub: the PR must have been opened by the merging account after then.
  */
-type Ownership = { kind: "pipeline" } | { kind: "publication"; since: string };
+type Ownership =
+  | { kind: "pipeline" }
+  | { kind: "proposal"; headSha: string; baseBranch: string }
+  | { kind: "publication"; since: string };
 
 function sameLogin(a: string | null | undefined, b: string | null | undefined): boolean {
   return !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -85,7 +93,7 @@ function autonomousOwnership(
 }
 
 async function authorizeMerge(
-  { storage }: CommandContext,
+  { storage, nodeCoordination }: CommandContext,
   caller: CoordinatorCaller,
   number: number,
 ) {
@@ -111,6 +119,19 @@ async function authorizeMerge(
       throw new Error(`On request requires a direct user message such as “Merge PR #${number}”.`);
     return { url, mode, ownership: null };
   }
+  const approved = await nodeCoordination?.actions.approvedAgentsMdPullRequest(projectId, url);
+  if (approved?.covers === "merging") {
+    const { headSha, baseBranch } = approved;
+    if (!headSha || !baseBranch)
+      throw new Error(
+        "Orkestrator has no record of the commit the user approved for this AGENTS.md pull request, so Autonomous merge cannot check it. The user merges it, or asks you to directly under On request.",
+      );
+    return { url, mode, ownership: { kind: "proposal", headSha, baseBranch } as const };
+  }
+  if (approved?.covers === "opening")
+    throw new Error(
+      "The user approved opening this AGENTS.md pull request, not merging it. They merge it, or ask you to directly under On request.",
+    );
   const follows = await storage.coordinators.listCoordinatorWorkflowAssociations(projectId);
   const shipped = (await storage.listBuildPipelines(projectId)).some((pipeline) => {
     const snapshot = pipeline.snapshot as
@@ -129,12 +150,26 @@ async function authorizeMerge(
   return { url, mode, ownership };
 }
 
-/** A monitor-discovered URL counts only for a PR the merging account opened after the publication was requested. */
-function assertPublished(
-  ownership: Ownership | null,
-  pull: { author: string | null; createdAt: unknown },
-  viewerLogin: string,
-): void {
+interface OwnedPull {
+  author: string | null;
+  createdAt: unknown;
+  expectedHeadSha: string;
+  expectedBaseRef: string;
+}
+
+/**
+ * A proposal's approval counts only for its commit and base branch, and a
+ * monitor-discovered URL only for a PR the merging account opened after the
+ * publication was requested.
+ */
+function assertOwnedPull(ownership: Ownership | null, pull: OwnedPull, viewerLogin: string): void {
+  if (
+    ownership?.kind === "proposal" &&
+    (pull.expectedHeadSha !== ownership.headSha || pull.expectedBaseRef !== ownership.baseBranch)
+  )
+    throw new Error(
+      "This AGENTS.md pull request no longer holds exactly the change the user approved, or targets another branch. Do not retry: the user merges it, or asks you to directly under On request.",
+    );
   if (ownership?.kind !== "publication") return;
   if (!sameLogin(pull.author, viewerLogin) || !notBefore(pull.createdAt, ownership.since))
     throw new Error(
@@ -150,19 +185,21 @@ function openedBy(pull: Record<string, unknown>): { author: string | null; creat
 }
 
 /**
- * After an Autonomous refusal for requested changes, the PR's follows hold
- * their ready wake until the review clears (`CoordinatorStatusWakes`), so the
- * coordinator hears once when it can try again instead of never.
+ * After a refusal that ends without this coordinator, the PR's follows hold
+ * their ready wake (`CoordinatorStatusWakes`), so it hears once when it can try
+ * again instead of never: `reviewBlockedAt` until the requested changes clear,
+ * `checksPendingAt` until a reading that began after the check was seen running.
  */
-async function watchBlockingReview(
+async function holdReadyWake(
   context: CommandContext,
   caller: CoordinatorCaller,
   url: string,
+  hold: "reviewBlockedAt" | "checksPendingAt",
 ): Promise<void> {
   const follows = await context.storage.coordinators.listCoordinatorWorkflowAssociations(
     caller.projectId,
   );
-  const blockedAt = new Date().toISOString();
+  const heldAt = new Date().toISOString();
   for (const item of follows) {
     const prUrl = item.pullRequest?.prUrl;
     if (
@@ -174,8 +211,9 @@ async function watchBlockingReview(
     )
       continue;
     await context.storage.coordinators.updateCoordinatorWorkflowAssociation(item.id, (current) => {
-      if (!current.pullRequest || current.pullRequest.reviewBlockedAt) return false;
-      current.pullRequest = { ...current.pullRequest, reviewBlockedAt: blockedAt };
+      if (!current.pullRequest) return false;
+      if (hold === "reviewBlockedAt" && current.pullRequest.reviewBlockedAt) return false;
+      current.pullRequest = { ...current.pullRequest, [hold]: heldAt };
       return true;
     });
   }
@@ -193,14 +231,27 @@ export async function mergeCoordinatorPr(
   if (!ref) throw new Error("Invalid project pull request.");
   const watchIfBlocked = async (error: unknown) => {
     if (mode === "autonomous" && isChangesRequestedError(error))
-      await watchBlockingReview(context, caller, url).catch((watchError: unknown) => {
+      await holdReadyWake(context, caller, url, "reviewBlockedAt").catch((watchError: unknown) => {
         log.warn("pr.review-watch-failed", { error: formatLogError(watchError) });
       });
   };
+  const watchPendingChecks = async (error: unknown) => {
+    if (!mergeChecksOf(error)?.pending.length) return;
+    // The monitor may still show every check passed, and the job may end before
+    // it reads again. Marked first, so that the reading asked for here counts.
+    await holdReadyWake(context, caller, url, "checksPendingAt").catch((watchError: unknown) => {
+      log.warn("pr.checks-watch-failed", { error: formatLogError(watchError) });
+    });
+    void refreshMonitoredPullRequest(ref, context);
+  };
   // The ready pull requests of one repository merge one after another, each
-  // against the target branch the one before left behind.
+  // against the target branch the one before left behind. Waiting for a check
+  // that may still appear gives the turn back first, and then reads everything again.
   const inTurn = <T>(work: () => Promise<T>): Promise<T> =>
-    context.mergeDecisions?.lanes.run(`${ref.owner}/${ref.repo}`, work) ?? work();
+    retryWhileChecksSettle(
+      () => context.mergeDecisions?.lanes.run(`${ref.owner}/${ref.repo}`, work) ?? work(),
+      sleep,
+    );
   // GitHub merges a PR once. Keep its result in the project's coordinator
   // action receipts even when diagnostic logging is disabled.
   const result = await withCoordinatorReceipt(
@@ -229,7 +280,7 @@ export async function mergeCoordinatorPr(
               token,
               options,
               ...(sleep ? { sleep } : {}),
-              assertOwned: (pull, viewer) => assertPublished(ownership, pull, viewer),
+              assertOwned: (pull, viewer) => assertOwnedPull(ownership, pull, viewer),
             });
           } catch (error) {
             // A merge an earlier attempt of this request sent, whose answer or
@@ -239,10 +290,12 @@ export async function mergeCoordinatorPr(
             if (
               prior?.method &&
               sameLogin(prior.mergedBy, prior.viewerLogin) &&
+              (ownership?.kind !== "proposal" || prior.headSha === ownership.headSha) &&
               // GitHub's second precision only; never a merge from before this request.
               notBefore(prior.mergedAt, receipt.createdAt, 1_000)
             )
               return merged(prior.method, prior.sha, true);
+            await watchPendingChecks(error);
             await watchIfBlocked(error);
             throw error;
           }
@@ -272,7 +325,11 @@ export async function mergeCoordinatorPr(
                         .authorizedMerge !== mode
                     )
                       throw new Error("Project or merge permission changed. Check the PR again.");
-                    assertPublished(current.ownership, openedBy(latest), input.viewerLogin);
+                    assertOwnedPull(
+                      current.ownership,
+                      { ...openedBy(latest), ...candidate },
+                      input.viewerLogin,
+                    );
                     // Last read before the write: a review the head pin cannot see.
                     await recheckMergeReviews(token, ref, latest, options);
                     await reports?.write(environmentId!, url, report!);

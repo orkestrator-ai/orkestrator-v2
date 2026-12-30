@@ -216,6 +216,20 @@
       "reason": "It searches the backend and the image for commands run as root"
     },
     {
+      "when": [
+        "docker/firewall-domains.sh",
+        "docker/init-firewall.sh",
+        "docker/network-policy-entrypoint.sh"
+      ],
+      "files": ["apps/backend/src/core/containers/firewall-failure.test.ts"],
+      "reason": "It checks that every line that ends a firewall boot has a reason to show"
+    },
+    {
+      "when": ["docker/Dockerfile", "docker/tests/{final-image-smoke,login-shell-path-test}.sh"],
+      "files": ["tests/unit/docker-login-shell-path.test.ts"],
+      "reason": "It runs the image's login shell PATH step and the smoke's check of it"
+    },
+    {
       "when": ["apps/backend/src/**/*.ts"],
       "files": [
         "apps/backend/src/core/storage/writer-guards-raw.test.ts",
@@ -508,6 +522,7 @@
       "apps/backend/src/core/agent-accounts/accounts.test.ts",
       "apps/backend/src/core/agent-accounts/containers.test.ts",
       "apps/backend/src/core/agent-mail-service.test.ts",
+      "apps/backend/src/core/agents-md-merge.test.ts",
       "apps/backend/src/core/agents-md-pr.test.ts",
       "apps/backend/src/core/change-tracking/acceptance-sharing.test.ts",
       "apps/backend/src/core/change-tracking/review-regressions.test.ts",

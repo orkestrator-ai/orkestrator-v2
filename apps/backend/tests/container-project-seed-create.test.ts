@@ -3,12 +3,17 @@ import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createDockerContainer } from "../src/core/commands/containers";
-import { formatSetupTerminalIntro, spawnSetupTerminal } from "../src/core/commands/environment";
+import {
+  formatSetupTerminalIntro,
+  spawnSetupTerminal,
+  startEnvironmentSetupOnce,
+} from "../src/core/commands/environment";
 import type { PtyExitEvent, PtyProcess } from "../src/core/pty";
 import {
   formatProjectSeedRefusals,
   readProjectSeedRefusals,
 } from "../src/core/containers/project-seed-files";
+import { runCommand } from "../src/core/shell";
 import { resetResourceCaches } from "../src/core/containers/resources";
 import { resetDockerTopologyCache, resetImageManifestCache } from "../src/core/containers/image";
 import {
@@ -16,6 +21,7 @@ import {
   imageManifestArchive,
   lifecycleEnvironment,
   memoryLifecycleContext,
+  READY_BOOT_RECORD,
   tempDir,
   withDockerScript,
 } from "./container-lifecycle-fixtures";
@@ -42,6 +48,7 @@ async function createWithProject(
   filesToCopy: string[] = [],
   seeded = false,
   envFilePatterns?: string[],
+  plainCopies = false,
 ) {
   const dir = await tempDir("ork-project-seed-create-");
   cleanup.push(dir);
@@ -86,7 +93,7 @@ case "$1" in
     esac ;;
   cp)
     case "$2" in manifest-probe:*) cat '${manifest}'; exit 0 ;; esac
-    [ "$2" = -a ] || exit 1
+    [ "$2" = -a ] || exit ${plainCopies ? 0 : 1}
     tar -xf - -C '${capture}' ;;
 
 esac
@@ -272,6 +279,132 @@ for (const seeded of [false, true]) {
   }
 }
 
+test("creation records what the project folder said about each listed file", async () => {
+  const project = await tempDir("ork-project-listed-");
+  cleanup.push(project);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await fs.writeFile(path.join(project, "skill.md"), "old\n");
+  await fs.writeFile(path.join(project, "mine.md"), "old\n");
+  await git("add", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+  await fs.writeFile(path.join(project, "mine.md"), "mine\n");
+  await fs.writeFile(path.join(project, "secret.json"), "{}\n");
+
+  // The folder has no added.md: only the cloned commit can tell whether that is an error.
+  const listed = ["skill.md", "mine.md", "secret.json", "added.md"];
+  const { create, commands } = await createWithProject(project, listed, false, undefined, true);
+  expect(create).toContain(
+    "--label orkestrator-project-files-state.0=skill.md=unchanged,mine.md=changed,secret.json=changed,added.md=missing ",
+  );
+  expect(create).not.toContain("orkestrator-project-files-state.1");
+  expect(commands.some((line) => line.endsWith("seed-container:/project-files"))).toBe(true);
+});
+
+test("creation records Environment Files matches and an unlisted opencode.json too", async () => {
+  const project = await tempDir("ork-project-unlisted-");
+  cleanup.push(project);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await fs.mkdir(path.join(project, "config"));
+  for (const name of [".env", ".env.local", "config/app.env", "opencode.json", "skill.md"]) {
+    await fs.writeFile(path.join(project, name), "{}\n");
+  }
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+  await fs.writeFile(path.join(project, ".env.local"), "MINE=1\n");
+  await fs.writeFile(path.join(project, "config", "own.env"), "OWN=1\n");
+
+  const patterns = [".env", ".env.local", "config/*.env"];
+  // `.env` is listed as well: it is recorded once, with the listed files.
+  const { create, capture } = await createWithProject(
+    project,
+    ["skill.md", ".env"],
+    false,
+    patterns,
+    true,
+  );
+  expect(create).toContain(
+    "--label orkestrator-project-files-state.0=skill.md=unchanged,.env=unchanged," +
+      "config%2Fapp.env=unchanged,opencode.json=unchanged,.env.local=changed," +
+      "config%2Fown.env=changed ",
+  );
+  expect(create).not.toContain("MINE=1");
+  // All of them are still staged: only the cloned commit can tell which it tracks.
+  expect((await fs.readdir(path.join(capture, "project-env"))).sort()).toEqual([
+    ".env",
+    ".env.local",
+  ]);
+  expect((await fs.readdir(path.join(capture, "project-files", "config"))).sort()).toEqual([
+    "app.env",
+    "own.env",
+  ]);
+  expect(await fs.readdir(capture)).toContain("opencode-project-json");
+});
+
+test("creation records tracked files when nothing is on the files-to-copy list", async () => {
+  const project = await tempDir("ork-project-no-list-");
+  cleanup.push(project);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await git("config", "filter.vault.clean", "sed s/^plain:/stored:/");
+  await git("config", "filter.vault.smudge", "sed s/^stored:/plain:/");
+  await fs.writeFile(path.join(project, ".gitattributes"), ".env.local filter=vault\n");
+  await fs.writeFile(path.join(project, ".env"), "A=1\n");
+  await fs.writeFile(path.join(project, ".env.local"), "plain:1\n");
+  await fs.writeFile(path.join(project, "opencode.json"), "{}\n");
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+
+  const { create, capture } = await createWithProject(project, []);
+  expect(create).toContain(
+    "--label orkestrator-project-files-state.0=.env=unchanged,opencode.json=unchanged," +
+      ".env.local=filtered ",
+  );
+  expect(await fs.readFile(path.join(capture, "project-env", ".env.local"), "utf8")).toBe(
+    "plain:1\n",
+  );
+});
+
+test("a file saved while creation asks Git about it is staged as Git saw it", async () => {
+  const project = await tempDir("ork-project-saved-");
+  const bin = await tempDir("ork-project-saved-bin-");
+  cleanup.push(project, bin);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await fs.writeFile(path.join(project, ".env"), "OLD=1\n");
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+  // The first question to Git comes after the file was read: the user saves it then.
+  const realGit = Bun.which("git");
+  if (!realGit) throw new Error("git is not installed");
+  await fs.writeFile(
+    path.join(bin, "git"),
+    `#!/bin/sh
+case "$*" in
+  *' diff '*)
+    if [ ! -e '${bin}/saved' ]; then
+      : > '${bin}/saved'
+      printf 'MINE=1\\n' > '${project}/.env'
+    fi ;;
+esac
+exec '${realGit}' "$@"
+`,
+    { mode: 0o755 },
+  );
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${originalPath ?? ""}`;
+  try {
+    const { create, capture } = await createWithProject(project);
+    expect(await fs.readdir(bin)).toContain("saved");
+    expect(create).toContain("--label orkestrator-project-files-state.0=.env=changed ");
+    expect(await fs.readFile(path.join(capture, "project-env", ".env"), "utf8")).toBe("MINE=1\n");
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
+
 test("missing project seeds use validated command-node snapshots", async () => {
   const project = await tempDir("ork-seed-fallback-");
   cleanup.push(project);
@@ -338,6 +471,90 @@ esac
       expect(exec).toContain(
         `--env ORKESTRATOR_TERMINAL_SESSION=${shell?.token} seed-container bash -c`,
       );
+    },
+  );
+});
+
+/** Runs setup in a container whose commit tracks `skill.md` and `mine.md`. */
+async function setupListedFiles(
+  inspectLabels: string,
+  check: (run: {
+    start: () => Promise<{ setupStarted: boolean }>;
+    calls: () => Promise<string>;
+    output: () => string;
+  }) => Promise<void>,
+): Promise<void> {
+  const dir = await tempDir("ork-listed-setup-");
+  cleanup.push(dir);
+  const environment = lifecycleEnvironment({
+    containerId: "seed-container",
+    createdFromCommit: "a".repeat(40),
+    setupScriptsComplete: false,
+  });
+  const { context, events } = memoryLifecycleContext([environment], dir);
+  Object.assign(context.storage, { ensureSetupTab: async () => undefined });
+  const object = "b".repeat(40);
+  await withDockerScript(
+    `#!/bin/sh
+case "$*" in
+  *boot-status.json*) printf '%s\\n1\\n' '${READY_BOOT_RECORD}' ;;
+  *'json .Config.Labels'*) ${inspectLabels} ;;
+  *ls-tree*) printf '100644 blob ${object}\\tskill.md\\000100644 blob ${object}\\tmine.md\\000' ;;
+  *-delete*) echo drop "$*" >> "$FAKE_DOCKER_LOG" ;;
+  exec\\ -it*)
+    echo setup >> "$FAKE_DOCKER_LOG"
+    printf '${SETUP_DONE_PRINTF_FORMAT}'
+    ;;
+  *) printf 'running\\n' ;;
+esac
+`,
+    (log) =>
+      check({
+        start: async () => {
+          const started = await startEnvironmentSetupOnce(environment, context);
+          await context.runtime.environments.setupTask(environment.id);
+          return started;
+        },
+        calls: log.read,
+        output: () => JSON.stringify(events),
+      }),
+  );
+}
+
+const stateLabel = (entries: string) =>
+  `printf '{"orkestrator-project-files-state.0":"${entries}"}\\n'`;
+
+test("setup drops a file left to Git before its script runs, and its log names it", async () => {
+  await setupListedFiles(
+    stateLabel("skill.md=unchanged,gone.md=unchanged,mine.md=changed"),
+    async ({ start, calls, output }) => {
+      expect((await start()).setupStarted).toBe(true);
+      const log = await calls();
+      expect(log).toContain("/project-files/skill.md");
+      expect(log).not.toContain("/project-files/gone.md");
+      expect(log).not.toContain("/project-files/mine.md");
+      expect(log.indexOf("drop")).toBeLessThan(log.lastIndexOf("setup"));
+      expect(output()).toContain("Left skill.md to Git");
+      expect(output()).not.toContain("gone.md");
+    },
+  );
+});
+
+test("setup goes on with a warning when the container's labels cannot be read", async () => {
+  await setupListedFiles("exit 1", async ({ start, calls, output }) => {
+    expect((await start()).setupStarted).toBe(true);
+    expect(await calls()).not.toContain("drop");
+    expect(output()).toContain("Could not read which project files should be left to Git");
+  });
+});
+
+test("setup fails before its script for a listed file that neither the folder nor the commit has", async () => {
+  await setupListedFiles(
+    stateLabel("skill.md=missing,gone.md=missing"),
+    async ({ start, calls, output }) => {
+      await expect(start()).rejects.toThrow("Configured file to copy not found: gone.md");
+      expect(await calls()).not.toContain("setup");
+      expect(output()).toContain("Configured file to copy not found: gone.md");
     },
   );
 });

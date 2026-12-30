@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:67f4d19f1f0d75b594ea7e21ec9be46c6630a1800dbee6efa2fb48f2ba944b46",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "changes": {},
+        "merge": {
+          "type": "boolean"
+        },
+        "nodeName": {},
+        "projectId": {
+          "type": "string"
+        },
+        "reason": {},
+        "requestKey": {
+          "type": "string"
+        }
+      },
+      "required": ["projectId", "requestKey"],
+      "type": "object"
+    }
+  }
+}

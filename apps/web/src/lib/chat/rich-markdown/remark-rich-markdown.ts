@@ -23,6 +23,7 @@
  * because the boundary is not a genuine end of message.
  */
 import { MARKDOWN_POLICY } from "@orkestrator/protocol/rich-content-policy";
+import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import type { Processor } from "unified";
 import {
   classifyDisclosureLine,
@@ -75,6 +76,8 @@ export interface RichCodeProperties {
   fileHint: string | null;
   closed: boolean;
   fenced: boolean;
+  /** Named exactly as the backend reads a test list; `language` is normalized. */
+  testList: boolean;
   blockId: string;
 }
 
@@ -278,6 +281,7 @@ function annotateCode(
     fileHint: info.fileHint,
     closed: state.closed,
     fenced: state.fenced,
+    testList: node.lang === TEST_LIST_BLOCK,
     blockId: `code:${offsetOf(node, "start")}`,
   };
   node.type = "richCode";

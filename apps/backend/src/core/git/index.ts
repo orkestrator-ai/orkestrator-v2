@@ -26,6 +26,14 @@
 //   `commands/pr-monitor.ts`.
 export { resolveFollowUp, resolveOutcome } from "./pr-resolve-retry.js";
 export {
+  CHECKS_SETTLE_CALL_MS,
+  CHECKS_SETTLE_MS,
+  ChecksUnsettledError,
+  checksSettleWait,
+  latestCheckAt,
+  retryWhileChecksSettle,
+} from "./checks-settling.js";
+export {
   backgroundBranchFetchRefspec,
   backgroundFetchArgs,
   backgroundFetchRefspec,
@@ -46,6 +54,7 @@ export { GitFetchScheduler } from "./fetch-scheduler.js";
 export { neutralizeGitFilters } from "./filter-config.js";
 export {
   HARDENED_GIT_CONFIG,
+  LOCK_FREE_GIT_READ_ARGS,
   removeLegacyWorktreeFsmonitor,
   retryGitWithoutFsmonitorOnTimeout,
   runGitWithFsmonitorFallback,
@@ -103,9 +112,11 @@ export {
   getGitHubPullRequest,
   getGitHubPullRequestStatus,
   isChangesRequestedError,
+  mergeChecksOf,
   mergeHoldOf,
   pullRequestChangesRequested,
   readMergedPullRequest,
+  readPullRequestEnding,
   readReadyMerge,
   assertNoRequestedChanges,
   recheckMergeReviews,
@@ -114,7 +125,11 @@ export {
   type GitHubPullRequestStatus,
   type ResizableGitHubConditionalCache,
 } from "./github-pull-requests.js";
-export { readUnmetRequiredChecks, requiredChecksMessage } from "./github-required-checks.js";
+export {
+  quoteChecks,
+  readUnmetRequiredChecks,
+  requiredChecksMessage,
+} from "./github-required-checks.js";
 export {
   readFailedCheckLog,
   readFailedChecks,
@@ -123,6 +138,9 @@ export {
   type FailedCheckReport,
 } from "./github-failed-checks.js";
 export {
+  formatGithubRangesSeed,
+  githubRangesSeed,
+  githubRangesSeedDirectory,
   githubRangesSeedMountArguments,
   prepareGithubRangesSeedBind,
 } from "./github-ranges-cache.js";

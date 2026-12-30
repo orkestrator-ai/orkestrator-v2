@@ -172,14 +172,44 @@ Each image carries a manifest at `/usr/local/share/orkestrator/image-manifest.js
 
 `docker/tests/final-image-smoke.sh <image>` runs a built image with no
 network and checks the manifest's versions against the installed CLIs, every
-listed bridge's `/global/health`, Codex's code-mode host and Chromium; CI runs
-it on the native amd64 and arm64 builds, which also pass the contract build
-arguments so the capability label is verified. `docker/build.sh [tag]` builds
-from the repository root with those arguments.
+listed bridge's `/global/health`, Codex's code-mode host,
+[login shells](#tools-in-login-shells) and Chromium; CI runs it on the native
+amd64 and arm64 builds, which also pass the contract build arguments so the
+capability label is verified. `docker/build.sh [tag]` builds from the repository
+root with those arguments.
 
 `get_docker_image_status` reports `missing`, `compatible`, `legacy`,
 `incompatible` or `unavailable` with the missing capabilities and fixed
 remediation text.
+
+### Tools in login shells
+
+The image's tools (the agent CLIs, `playwright`, Node, Bun, mise and the rest
+listed in [docker/AGENTS.md](../../docker/AGENTS.md#image-contents)) are on `PATH`
+for `node` in every shell: `docker exec` commands, and `bash`, `sh` and `zsh`
+login shells, interactive or not.
+
+- **Why it needs a file.** Debian's `/etc/profile` replaces `PATH` in `bash` and
+  `sh` login shells, which drops `claude`, `codex`, `opencode` and `playwright`.
+  The image writes `/etc/profile.d/orkestrator-path.sh` from its own `ENV PATH`;
+  it adds each folder that is missing. `zsh` keeps the `PATH` it inherits, and
+  reads the file through `/etc/zsh/zprofile` for a login that starts without
+  the image's environment. To add a folder for every shell, change `ENV PATH`
+  in `docker/Dockerfile`, above the step that writes the file.
+- **Added folders go last.** `runtime-env.sh` puts mise's shims before the system
+  folders. With `npm-global/bin` ahead of them, the image's `playwright` would
+  hide a project's own version.
+- **Root gets nothing.** Two of the folders are `node`'s to write, so for uid 0 the
+  file does nothing. A root terminal has the root-owned folders only, and so no
+  npm globals (`claude`, `codex`, `playwright`) or OpenCode.
+- **The check.** `docker/tests/login-shell-path-test.sh`, part of the final-image
+  smoke, opens each login shell as `node` and as root. It fails with the shell and
+  the folder it lost, or with a root `PATH` that is not the expected one. The root
+  half starts with the backend's fixed root `PATH`, never the image's.
+  `root-boundary-smoke.sh` runs that half again after `node` has planted its own
+  `bash`, `sh` and `zsh`.
+- **Existing containers** keep the image they were created from, so an environment
+  gets this when it is rebuilt on a newer image.
 
 ## Daemon topology
 
@@ -1182,7 +1212,8 @@ them as a link to a host path, and Docker resolves a bind source on the host
   a real directory and the file absent or a regular file; anything else is
   skipped with a `Skipped <path>` line, never written through. Staged paths
   are read NUL-delimited, so a name with leading or trailing spaces is copied
-  exactly.
+  exactly. A file the branch tracks and the user has not changed is
+  [left to Git](#files-to-copy-that-git-tracks) before this step.
 - A refused file is skipped, never a failed environment. The refusal
   (`symlink`, `not-a-file`, `outside-project`, `too-large`,
   `changed-while-reading`, `unreadable`, `unsafe-name`, `invalid-pattern`,
@@ -1206,19 +1237,91 @@ them as a link to a host path, and Docker resolves a bind source on the host
   `stageConfiguredProjectFilesForContainer` (realpath-confined, `docker cp`
   into `/project-files`).
 - A new local worktree gets the same matches through the same reader
-  (`createLocalWorktree`). Its `opencode.json` is the checkout's, unless
-  files-to-copy or a command node's staged manifest names one: that copy then
-  goes through the generic configured-file copy, as before the setting was
-  honoured. A path the
+  (`createLocalWorktree`). It is not given the project folder's
+  `opencode.json` on its own account: that file is the checkout's, unless a
+  pattern such as `*.json` matches it, which makes it a match like any other,
+  or files-to-copy or a command node's staged manifest names it. A named one
+  that no pattern matches goes through the generic configured-file copy, as
+  before the setting was honoured. A path the
   branch already has in the worktree, a link included, is left alone, as
-  `.env` always was; one behind a linked or non-directory parent is refused
+  `.env` always was, unless files-to-copy names it and the user changed it or
+  Git cannot say ([below](#files-to-copy-that-git-tracks)); one behind a linked or non-directory parent is refused
   as `linked-destination`. New files are created `0600` with `O_EXCL`, so a
-  final link is never followed. The refusals are logged as
+  final link is never followed, and a replaced file becomes `0600` too: the
+  new contents go into a private file that is renamed over the committed one.
+  The refusals are logged as
   `environment project-seed.refused` and held in memory until the
   environment's setup terminal prints them once (a backend restart in
   between loses only that notice). An environment with no setup commands
   has no setup terminal, so its refusals are printed in a setup session
-  opened only for them (`showWorktreeSeedRefusalsWithoutSetup`).
+  opened only for them (`showWorktreeFileNoticesWithoutSetup`).
+
+#### Files to copy that Git tracks
+
+A project's files-to-copy list (`filesToCopy`) is meant for files Git does not
+have, such as local configuration and secrets. A listed file can still be
+tracked, and the project folder can be behind the environment's commit. The
+same rule holds for local and container environments
+(`apps/backend/src/core/listed-project-files.ts`), and in a container also for
+the other [project seed files](#project-seed-files): the Environment Files
+matches and `opencode.json`, listed or not.
+
+| The file | The environment gets |
+| --- | --- |
+| Not tracked by the environment's commit | The project folder's copy |
+| Tracked, no uncommitted change in the project folder | Git's version; nothing is copied |
+| Tracked, changed in the project folder and not committed | The project folder's copy |
+| Tracked, but Git cannot answer | The project folder's copy, and the setup log says so |
+| Tracked and not changed, but a Git filter stores it in another form | In a container, the project folder's copy, and the setup log says so; in a local worktree, Git's version |
+| Tracked, but the project folder does not have it | Git's version |
+| Listed, but neither tracked nor in the project folder | None: a local creation, or a container's setup, fails and names the file |
+
+- **Changed** means different from the project folder's own `HEAD`, staged or
+  not. A file that `HEAD` does not track is the user's own, so it counts as
+  changed. So does a change hidden by `git update-index --skip-worktree` or
+  `--assume-unchanged`. A file of which only the time changed is not changed.
+- A file the project folder lacks and a command node staged is left to Git
+  when the commit tracks it, and is otherwise the staged copy. A file the user
+  deleted without committing is one the project folder does not have.
+- A local worktree asks only about files the list (or a command node's
+  manifest) names. An unlisted Environment Files match never replaces a file
+  the branch has there. An unlisted `opencode.json` is copied only as such a
+  match, when a pattern such as `*.json` matches it and the branch lacks it.
+- **A Git filter**, such as git-crypt's, is configured in the project folder and
+  not in the container, so the container's clone has the stored, encrypted form.
+  Creation asks `git check-attr filter` about each unchanged file. One that has a
+  filter and whose bytes differ from the commit's is recorded as `filtered`, and
+  its staged copy stays. It can be older than the environment's commit and shows
+  as a change there. One that is still locked in the project folder has the
+  commit's bytes and is left to Git. Line-ending conversion is no filter. A local
+  worktree shares the project's Git configuration, so its checkout is readable.
+- An `opencode.json` left to Git is used as committed: setup adds its default
+  `model` only to a copy from the project folder.
+- A local worktree is asked at creation. A container's commit is known only
+  after its clone, so every one of these files the folder has is staged, and
+  creation records what the project folder said about each one (`unchanged`,
+  `changed`, `unknown`, `filtered` or, for a listed file, `missing`) as URI-encoded
+  `name=state` pairs in the `orkestrator-project-files-state.0` label. A long list continues in `.1` and
+  so on, because Linux bounds one argument. After the clone and before
+  `workspace-setup.sh` copies anything, the backend asks the workspace's `HEAD`
+  and deletes the staged copies of the files left to Git. This needs nothing
+  from the image. A container without the labels has every file copied.
+- Creation reads the seed files before it asks Git about them, and reads them
+  again afterwards. When one was saved in between, both steps are repeated, so
+  the bytes staged are the ones Git's answer is about. A file still changing at
+  the third attempt is recorded as `unknown`.
+- Setup goes on when one of those steps fails, and its terminal says what that
+  means: labels that cannot be read (every prepared copy is used), a commit that
+  cannot be read (the files are copied), or a staged copy that could not be
+  removed (that file may be the project folder's). Only a file that was missing
+  from the project folder and is not known to be in the commit fails it.
+- The setup terminal prints one `[orkestrator] Left <path> to Git` line per
+  file. The backend log has counts only (`environment project-files.decided`).
+- Nothing is written to the project folder, its Git index included. Git runs
+  there with `LOCK_FREE_GIT_READ_ARGS`: `git diff` would otherwise refresh the
+  index of a file with a new time, which takes `index.lock`. Without the
+  refresh, `--numstat` drops the text files of which only the time changed, and
+  the backend compares the contents of binary ones.
 
 #### Environment file patterns: security review
 
@@ -1236,7 +1339,7 @@ file outside the project, follow a link, or fill a container.
 | Where matches come from | The project checkout only (`project.localPath`, through its real path), never the worktree a branch produced. A command node's staged copy fills only an absent literal. |
 | Directories, links, devices, escapes | Matching never descends through a linked directory: the link is reported as `symlink` and its contents are not listed. Every matched path then passes the per-file reader above: a link, a directory, a FIFO or device, a real path outside the project, more than 1 MiB, or a file swapped while it was read is refused and reported. A matched name with a control character or backslash is refused as `unsafe-name` (it would be printed in the setup terminal and copied by a line-based loop). Names in the label are URI-encoded and parsed back only when printable. |
 | Bounds | A wildcard folder followed by a literal name (`apps/*/.env`) lists only the folders where that name exists, so folders without the file do not count. At most 32 matched files and 4 MiB in total (each file also at most 1 MiB), and at most 5,000 directory entries examined across wildcard listings. Over any bound, none of the matches is copied and one aggregate refusal says which bound (`opencode.json` is not a match and is unaffected). Copying up to the bound was rejected: which files arrive would depend on listing order, silently. |
-| Files staged by other paths | Matches land only below `/project-env/` (for `.env`, `.env.local`) and `/project-files/`, and from there only under `/workspace`, so a pattern cannot reach a staged credential (`/claude-config`, `/codex-home`, …) or `/opencode-project-json`. The setup's copy into `/workspace` refuses a committed link (or non-directory) on the destination path, so a branch cannot redirect a match to `/home/node/.codex` or any other path outside the workspace. A match that names a committed file overwrites the container's copy with the project folder's, as configured files do; in a local worktree the committed file is kept. |
+| Files staged by other paths | Matches land only below `/project-env/` (for `.env`, `.env.local`) and `/project-files/`, and from there only under `/workspace`, so a pattern cannot reach a staged credential (`/claude-config`, `/codex-home`, …) or `/opencode-project-json`. The setup's copy into `/workspace` refuses a committed link (or non-directory) on the destination path, so a branch cannot redirect a match to `/home/node/.codex` or any other path outside the workspace. A match that names a committed file replaces it in a container only when the user changed the file in the project folder without committing it, a Git filter stores it in another form, or Git cannot say ([the rule](#files-to-copy-that-git-tracks)); in a local worktree the committed file is kept, unless files-to-copy also names it: then the same rule decides. |
 | Restricted and full network modes | No difference: the copy happens before the container starts and does not use the network. A copied secret can leave through any allowed host in either mode, exactly as `.env` could. |
 | Stored settings that differ from the default | Honoured as written; refused matches show in the setup terminal. An empty setting copies no `.env` (unless files-to-copy names it). |
 | Rootless `docker cp` refusals | Every match travels in the one seed archive, so the refusals of [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) apply to it exactly as to `.env`: no extra copy call. |
@@ -1288,6 +1391,35 @@ a restarted backend's first refresh is unconditional).
 A backend fetch that writes no seed logs `github-ranges.fetch-failed` with its
 outcome class (`http-4xx`, `rate-limited`, `timeout`, `malformed`, …), never
 the answer's body or a token.
+
+When the firewall fails, `init-firewall.sh` ends its log with one `ERROR:` line
+that names the cause. For the ranges that is the hourly limit (with the reset
+time when GitHub's `x-ratelimit-reset` gave one within a day), another HTTP
+status, no answer, or an answer that was no list of ranges. The backend reads
+the failed container's log since that start and puts a fixed sentence for the
+line in the start error (`containers/firewall-failure.ts`), because the
+gateway and its log may be removed right after. It never passes on the log's
+own text, and a line it does not know gives the general message. An image
+built before the cause was in the line is read through curl's status.
+
+Test profiles (`dev:test`) on one machine also share one copy of the ranges,
+in `github-ranges-shared/` beside `profiles/` in the development root. A
+profile's hourly refresh takes a copy under an hour old without asking GitHub;
+otherwise one profile asks while the others wait, and its answer becomes the
+copy. A profile that waited in vain for another's fetch does not start its own.
+When the fetch gets no ranges, a copy under a week old is used with its original
+date, so the firewall still judges its age, and a hold (`github-ranges-hold`
+beside the copy) keeps every profile from asking again, with or without such a
+copy: until the hourly limit resets, an hour at most, or for five minutes after
+any other failure. The profile's backend puts the same hold in its seed
+directory, and `init-firewall.sh` then skips its own fetch, uses a seed or
+cached copy under a week old, or refuses with the hold's cause. Without any
+usable copy the containers are told only when GitHub refused (HTTP 4xx); after
+a timeout or a server error their own fetch is still tried. The hold only ever
+removes a source of ranges. A copy that is not exactly a seed (damaged,
+future-dated, over the size bound, a link) is refused whole. The launcher names the directory and only an
+isolated agent-test backend honours it (`agentTestGithubRangesDirectory`), so
+an installation neither reads nor writes it.
 
 The seed lives alone in `<data directory>/github-ranges-seed/github-ranges`,
 and whichever container runs the firewall (the egress gateway, or a

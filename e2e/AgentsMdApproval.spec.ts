@@ -110,7 +110,8 @@ test("review body scrolls while the header and actions stay visible and reachabl
   const body = page.getByTestId("agents-md-body");
   const header = dialog.getByRole("heading", { name: "Save decisions to AGENTS.md?" });
   const decline = dialog.getByRole("button", { name: "Decline" });
-  const approve = dialog.getByRole("button", { name: "Approve and open PR" });
+  const openOnly = dialog.getByRole("button", { name: "Open PR without merging" });
+  const approve = dialog.getByRole("button", { name: "Approve and merge" });
   await expect(page.getByTestId("agents-md-diff")).toBeAttached();
   await dialog.evaluate(async (element) => {
     await Promise.all(element.getAnimations().map((animation) => animation.finished));
@@ -119,6 +120,7 @@ test("review body scrolls while the header and actions stay visible and reachabl
   const before = await Promise.all([
     header.boundingBox(),
     decline.boundingBox(),
+    openOnly.boundingBox(),
     approve.boundingBox(),
   ]);
   // Wheel over the body's padding, outside the textareas' own scroll areas.
@@ -129,7 +131,7 @@ test("review body scrolls while the header and actions stay visible and reachabl
   const lastEntry = dialog.getByRole("textbox", { name: "Entry 6 text" });
   await lastEntry.scrollIntoViewIfNeeded();
   await expect(lastEntry).toBeInViewport();
-  for (const [index, control] of [header, decline, approve].entries()) {
+  for (const [index, control] of [header, decline, openOnly, approve].entries()) {
     await expect(control).toBeInViewport({ ratio: 1 });
     const after = (await control.boundingBox())!;
     expect(after.y).toBeCloseTo(before[index]!.y, 0);
@@ -165,15 +167,16 @@ test("AGENTS.md approval shows the section diff, takes edits and approves them",
   const first = dialog.getByRole("textbox", { name: "Entry 1 text" });
   await first.fill("## Injected heading");
   await expect(dialog.getByRole("alert")).toContainText("cannot start with a heading");
-  await expect(dialog.getByRole("button", { name: "Approve and open PR" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Approve and merge" })).toBeDisabled();
 
   await first.fill("Commit flaky-test records with the fix.");
   await expect(diff.locator('[data-diff="add"]')).toContainText([
     "+ - Commit flaky-test records with the fix.",
   ]);
   await expect(page.getByTestId("decision")).toHaveText("");
-  await dialog.getByRole("button", { name: "Approve and open PR" }).click();
+  await dialog.getByRole("button", { name: "Approve and merge" }).click();
   await expect(page.getByTestId("decision")).toContainText('"decision":"approve"');
+  await expect(page.getByTestId("decision")).toContainText('"merge":true');
   await expect(page.getByTestId("decision")).toContainText(
     '"text":"Commit flaky-test records with the fix."',
   );
@@ -181,6 +184,18 @@ test("AGENTS.md approval shows the section diff, takes edits and approves them",
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
+});
+
+test("the pull request can be opened without merging, by a second, less prominent button", async ({
+  page,
+}) => {
+  await page.goto("/agents-md-approval");
+  const dialog = page.getByTestId("agents-md-request");
+  await expect(page.getByTestId("agents-md-diff")).toBeVisible();
+  await expect(dialog).toContainText("opens a pull request for this change only and merges it");
+  await dialog.getByRole("button", { name: "Open PR without merging" }).click();
+  await expect(page.getByTestId("decision")).toContainText('"merge":false');
+  await expect(dialog).toHaveCount(0);
 });
 
 test("AGENTS.md approval can be declined without approving anything", async ({ page }) => {
@@ -195,7 +210,7 @@ test("AGENTS.md approval can be declined without approving anything", async ({ p
 
 test("approval waits for a successfully rendered preview", async ({ page }) => {
   await page.goto("/agents-md-approval?preview=pending");
-  const approve = page.getByRole("button", { name: "Approve and open PR" });
+  const approve = page.getByRole("button", { name: "Approve and merge" });
   await expect(approve).toBeDisabled();
   await expect(page.getByRole("button", { name: "Decline" })).toBeEnabled();
   await expect(page.getByTestId("decision")).toHaveText("");
@@ -208,7 +223,7 @@ test("approval waits for a successfully rendered preview", async ({ page }) => {
 test("a failed preview can be retried without approving it", async ({ page }) => {
   await page.goto("/agents-md-approval?preview=error");
   await expect(page.getByText(/The project node is offline/)).toBeVisible();
-  const approve = page.getByRole("button", { name: "Approve and open PR" });
+  const approve = page.getByRole("button", { name: "Approve and merge" });
   await expect(approve).toBeDisabled();
   await page.getByRole("button", { name: "Retry preview" }).click();
   await expect(page.getByTestId("agents-md-diff")).toBeVisible();
@@ -219,7 +234,7 @@ test("a failed preview can be retried without approving it", async ({ page }) =>
 test("a merge failure blocks approval and still allows decline", async ({ page }) => {
   await page.goto("/agents-md-approval?preview=invalid");
   await expect(page.getByText(/more than one ## Orkestrator/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve and open PR" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Approve and merge" })).toBeDisabled();
   await page.getByRole("button", { name: "Decline" }).click();
   await expect(page.getByTestId("decision")).toContainText('"decision":"reject"');
 });

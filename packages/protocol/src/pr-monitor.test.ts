@@ -72,6 +72,19 @@ describe("viewerCanMerge", () => {
   });
 });
 
+describe("prTitle", () => {
+  test("is optional, nullable, and otherwise a string", () => {
+    const event = (value: unknown) => ({
+      environmentId: "env-1",
+      state: { ...state(), prTitle: value },
+    });
+    expect(isPrMonitorEvent(event(undefined))).toBe(true);
+    expect(isPrMonitorEvent(event(null))).toBe(true);
+    expect(isPrMonitorEvent(event("fix: a title"))).toBe(true);
+    expect(isPrMonitorEvent(event(7))).toBe(false);
+  });
+});
+
 describe("isPrMonitorMode", () => {
   test("accepts the three modes and rejects everything else", () => {
     expect(isPrMonitorMode("normal")).toBe(true);

@@ -106,7 +106,7 @@ const buildStepFields = {
           `instructions must be at most ${MAX_BUILD_STEP_INSTRUCTIONS_BYTES} bytes of UTF-8 (16 KiB).`,
         ),
       ),
-      "Optional. The user's own instructions for this step, at most 16 KiB. The step's prompt carries them after its own contract; Rework uses the build step's. Set only when the user asks for them.",
+      "The user's own instructions for this step; rules in steps.",
     ),
   ),
 };
@@ -131,7 +131,7 @@ export const reviewLensSchema = describe(
       ),
     ),
   }),
-  "Optional. This reviewer's focus: a short label (at most 64 characters) and an instruction (at most 4 KiB) saying what to look at hardest. The reviewer still reports critical issues outside it. Omit to use the saved focus for this position (only when reviewers are omitted) or none. Set only when the user asks for a focus.",
+  "This reviewer's focus: a short label (at most 64 characters) and an instruction (at most 4 KiB) saying what to look at hardest. The reviewer still reports critical issues outside it. Omit to use the saved focus for this position (only when reviewers are omitted) or none. Set only when the user asks for a focus.",
 );
 
 /** A Build Pipeline reviewer row: a step that may also carry a focus. */

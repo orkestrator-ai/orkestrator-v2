@@ -1,13 +1,71 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { resolveRuntimeProfile, type RuntimeToolDownload } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
+import { PROCESS_START_TOLERANCE_MS, processStartTime } from "./profile-io.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
 const MAX_STATUS_BYTES = 64 * 1024;
+
+/** What must be running before the tests start; `dev:status` reports each one. */
+const REQUIRED_PROCESSES = ["launcher", "vite", "electron", "backend"] as const;
+
+/** The part of a profile's `dev:status --json` the runner reads. */
+interface ProfileSnapshot {
+  status?: string;
+  profile?: string;
+  error?: string;
+  live?: Record<string, boolean>;
+  pids?: Record<string, number>;
+  processStartTimes?: Record<string, number>;
+  toolDownload?: RuntimeToolDownload;
+}
+
+/**
+ * What a check made now finds for a process the last status did not see as live.
+ * It can differ from what that status found, so it states only what it sees.
+ */
+function processFinding(pid: number, recorded: number, startTimeOf: typeof processStartTime) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH"
+      ? "is not running"
+      : "runs, but this user may not signal it";
+  }
+  const started = startTimeOf(pid);
+  if (started === null) return "runs, but its start time could not be read";
+  const difference = Math.abs(started - recorded);
+  return difference < PROCESS_START_TOLERANCE_MS
+    ? "runs and matches its record now, although the last status did not see it"
+    : `runs; its start time differs from the recorded one by ${difference} ms`;
+}
+
+/**
+ * Why the runner stopped waiting: the profile's last status and each process it
+ * did not see as live. A process is live when its PID runs and started when the
+ * status file says it did, so the reason tells an exited process from one whose
+ * start time could not be read or no longer matches the recorded one.
+ */
+export function startupTimeoutMessage(
+  name: string,
+  last: ProfileSnapshot | undefined,
+  startTimeOf = processStartTime,
+): string {
+  const message = `Isolated profile startup timed out: ${name}`;
+  if (!last) return `${message} never reported a status`;
+  const missing = REQUIRED_PROCESSES.filter((key) => !last.live?.[key]).map((key) => {
+    const pid = last.pids?.[key];
+    const recorded = last.processStartTimes?.[key];
+    if (!pid || !recorded) return `${key} (not recorded)`;
+    return `${key} (PID ${pid} ${processFinding(pid, recorded, startTimeOf)})`;
+  });
+  return `${message} last reported ${last.status ?? "no status"}; not seen as live: ${missing.join(", ") || "none"}`;
+}
 
 type Exit = { code: number; output: string; failure?: string };
 
@@ -106,6 +164,12 @@ const PROFILE_OPTIONS = new Set([
   "--fixture-environments",
 ]);
 
+function unsupportedProfileOption(argument: string): Error {
+  return new Error(
+    `Unsupported isolated profile option ${argument}; accepted: ${[...PROFILE_OPTIONS, ...PROFILE_FLAGS].join(", ")}`,
+  );
+}
+
 /**
  * The disposable profile's `dev:test` arguments: a credential-free Codex
  * fixture unless the caller chooses credential sources or platforms, for
@@ -135,11 +199,7 @@ export function isolatedProfileArguments(input: readonly string[] = []): string[
   for (let index = 0; index < extra.length; index += 1) {
     const argument = extra[index]!;
     if (PROFILE_OPTIONS.has(argument)) index += 1;
-    else if (!PROFILE_FLAGS.has(argument)) {
-      throw new Error(
-        `Unsupported isolated profile option ${argument}; accepted: ${[...PROFILE_OPTIONS, ...PROFILE_FLAGS].join(", ")}`,
-      );
-    }
+    else if (!PROFILE_FLAGS.has(argument)) throw unsupportedProfileOption(argument);
   }
   const credentials = extra.some(
     (argument) => argument === "--credential-source" || argument === "--no-agent-credentials",
@@ -249,6 +309,91 @@ export const BROWSER_SUITE_PARTS: readonly (readonly string[])[] = [
     "e2e/agent-testing/graph-run-view.spec.ts",
   ],
 ];
+const BROWSER_SUITE_CONFIG = "e2e/agent-testing/playwright.browser.config.ts";
+const BROWSER_SPEC_DIRECTORY = "e2e/agent-testing";
+
+/**
+ * The specs the browser suite runs, by path from the repository root. Read from
+ * the config's text: importing the config would move this process to the
+ * suite's private temporary directory.
+ */
+export function browserSuiteSpecs(root = repositoryRoot): string[] {
+  const source = readFileSync(path.join(root, BROWSER_SUITE_CONFIG), "utf8");
+  const list = /testMatch: \[([^\]]*)\]/.exec(source)?.[1] ?? "";
+  const specs = [...list.matchAll(/"([^"]+\.spec\.ts)"/g)].map(
+    (match) => `${BROWSER_SPEC_DIRECTORY}/${match[1]}`,
+  );
+  if (specs.length === 0) throw new Error(`No specs found in ${BROWSER_SUITE_CONFIG}`);
+  return specs;
+}
+
+/**
+ * The specs `names` stand for, each once: a file name or its path, with or
+ * without `.spec.ts`. Throws for a name the browser suite does not run, since
+ * Playwright would only say "No tests found" once the profiles are up. Throws
+ * too for a listed spec whose file is gone: Playwright would run the others
+ * named with it and pass.
+ */
+export function resolveBrowserSpecs(names: readonly string[], root = repositoryRoot): string[] {
+  if (names.length === 0) return [];
+  const suite = new Set(browserSuiteSpecs(root));
+  const resolved = new Set<string>();
+  const problems: string[] = [];
+  for (const name of names) {
+    const file = name.endsWith(".spec.ts") ? name : `${name}.spec.ts`;
+    const spec = path
+      .relative(root, path.resolve(root, file.includes("/") ? "." : BROWSER_SPEC_DIRECTORY, file))
+      .split(path.sep)
+      .join("/");
+    const isFile = statSync(path.join(root, spec), { throwIfNoEntry: false })?.isFile() === true;
+    if (suite.has(spec)) {
+      if (isFile) resolved.add(spec);
+      else problems.push(`The browser suite lists ${name}, but there is no file ${spec}.`);
+    } else if (isFile)
+      problems.push(`${name} is not in the browser suite, so another task runs it.`);
+    else problems.push(`There is no app spec ${name}.`);
+  }
+  if (problems.length > 0)
+    throw new Error(
+      `${problems.join("\n")}\nNo profile was started. ${BROWSER_SUITE_CONFIG} lists the specs you can name.`,
+    );
+  return [...resolved];
+}
+
+/**
+ * Splits the command line into spec names and the profile's `dev:test` flags.
+ * Throws for a flag the profile does not take, whose value would otherwise be
+ * read as a spec name.
+ */
+export function splitSpecArguments(args: readonly string[]): {
+  specs: string[];
+  profileArgs: string[];
+} {
+  const specs: string[] = [];
+  const profileArgs: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (!argument.startsWith("-")) {
+      specs.push(argument);
+      continue;
+    }
+    const takesValue = PROFILE_OPTIONS.has(argument);
+    if (!takesValue && !PROFILE_FLAGS.has(argument)) throw unsupportedProfileOption(argument);
+    profileArgs.push(argument);
+    if (takesValue && index + 1 < args.length) profileArgs.push(args[++index]!);
+  }
+  return { specs, profileArgs };
+}
+
+/** The parts of {@link BROWSER_SUITE_PARTS} that hold `specs`, each with only those. */
+function partsOf(specs: readonly string[]): string[][] {
+  const listed = new Set(BROWSER_SUITE_PARTS.flat());
+  return [
+    ...BROWSER_SUITE_PARTS.map((part) => part.filter((spec) => specs.includes(spec))),
+    specs.filter((spec) => !listed.has(spec)),
+  ].filter((part) => part.length > 0);
+}
+
 /** Read by `playwright.browser.config.ts`: comma-separated spec names another part runs. */
 export const BROWSER_SUITE_ELSEWHERE_ENV = "ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE";
 
@@ -379,6 +524,11 @@ export interface IsolatedBrowserOptions {
   /** Runs this suite instead of the browser agent suite. */
   suite?: IsolatedSuite;
   /**
+   * Runs only these specs of the browser agent suite, named as for
+   * {@link resolveBrowserSpecs}, in the parts that hold them. Empty runs all.
+   */
+  specs?: readonly string[];
+  /**
    * The disposable profile's name; generated when absent. Further shard
    * profiles are named after it (`<profile>-2`, …).
    */
@@ -409,10 +559,13 @@ export interface IsolatedBrowserOptions {
 
 /** A foreground launcher is started concurrently, never awaited as a setup command. */
 export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): Promise<number> {
+  if (options.specs?.length && (options.docker || options.design || options.suite))
+    throw new Error("Only the browser agent suite takes spec names");
+  const root = options.root ?? repositoryRoot;
+  const specs = resolveBrowserSpecs(options.specs ?? [], root);
   const isolatedArgs = isolatedProfileArguments(options.profileArgs);
   const profileArgs = options.docker ? dockerProfileArguments(isolatedArgs) : isolatedArgs;
   const profile = options.profile ?? `qa-browser-${randomUUID().slice(0, 12)}`;
-  const root = options.root ?? repositoryRoot;
   const companions = [...(options.companionProfiles ?? [])];
   if (new Set([profile, ...companions]).size !== companions.length + 1)
     throw new Error("Companion profiles must be distinct from each other and the main profile");
@@ -420,7 +573,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     throw new Error("Docker qualification runs its own shard profiles, not companion profiles");
   // One Playwright run per entry, each in its own profile: the spec files it
   // selects. An entry with no files runs everything the config selects, less
-  // what the other entries name.
+  // what the other entries name. Named specs start only the parts they are in.
   // A fixed agent tools port can be bound by one backend only, so it keeps the
   // whole suite in one profile.
   const wholeSuite = !options.docker && !options.design && !options.suite;
@@ -429,8 +582,10 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   const shards: ReadonlyArray<readonly string[]> = options.docker
     ? dockerFixtureShards(profileArgs)
     : split
-      ? [...BROWSER_SUITE_PARTS, []]
-      : [[]];
+      ? specs.length > 0
+        ? partsOf(specs)
+        : [...BROWSER_SUITE_PARTS, []]
+      : [specs];
   const runProfiles = shards.map((_, index) => (index === 0 ? profile : `${profile}-${index + 1}`));
   // The runner is usually started by an agent inside the production app; its
   // launchers and Playwright runs must not inherit that app's addresses and
@@ -542,12 +697,13 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     const clock = new ReadinessClock(startupTimeout, (line) =>
       console.log(`Profile ${name}: ${line}`),
     );
+    let last: ProfileSnapshot | undefined;
     while (true) {
       signal?.throwIfAborted();
       // Read before the probe: a launcher that has exited by now wrote its
       // last status, so the probe below reads the reason it gave.
       const exited = started.finished;
-      if (clock.remainingMs() <= 0) throw new Error("Isolated profile startup timed out");
+      if (clock.remainingMs() <= 0) throw new Error(startupTimeoutMessage(name, last));
       // A probe is cut short by the startup deadline when less than its own
       // bound is left. Then the deadline is what ended it, so report that and
       // not "Command timed out", whichever of the two a slow host reaches first.
@@ -558,15 +714,9 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
         .done;
       signal?.throwIfAborted();
       if (status.failure === "Command timed out" && probeBudget < 10_000)
-        throw new Error("Isolated profile startup timed out");
+        throw new Error(startupTimeoutMessage(name, last));
       if (status.failure) throw new Error(status.failure);
-      let snapshot: {
-        status?: string;
-        profile?: string;
-        error?: string;
-        live?: Record<string, boolean>;
-        toolDownload?: RuntimeToolDownload;
-      };
+      let snapshot: ProfileSnapshot;
       try {
         snapshot = JSON.parse(status.output);
       } catch {
@@ -574,6 +724,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       }
       if (snapshot.profile !== name)
         throw new Error("Isolated profile status did not match its owner");
+      last = snapshot;
       if (snapshot.status === "failed" || snapshot.status === "stopped")
         // The first line is the reason; output tails may follow it.
         throw new Error(
@@ -586,7 +737,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       if (
         status.code === 0 &&
         snapshot.status === "ready" &&
-        ["launcher", "vite", "electron", "backend"].every((key) => snapshot.live?.[key])
+        REQUIRED_PROCESSES.every((key) => snapshot.live?.[key])
       )
         return;
       await Bun.sleep(options.statusPollMs ?? 250);
@@ -680,7 +831,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
           "playwright",
           "test",
           "--config",
-          options.suite?.config ?? "e2e/agent-testing/playwright.browser.config.ts",
+          options.suite?.config ?? BROWSER_SUITE_CONFIG,
           ...(options.design && !options.suite ? ["e2e/agent-testing/design-canvas.spec.ts"] : []),
           ...files,
           ...(options.docker ? ["--grep", "Docker fixture"] : []),

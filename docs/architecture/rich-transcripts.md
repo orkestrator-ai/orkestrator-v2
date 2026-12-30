@@ -367,7 +367,8 @@ and no interactive links. `TextPart` passes a stable `richPartId`
 - GFM alert blockquotes (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`,
   `[!CAUTION]`) become `RichCallout`; unknown markers stay quotes.
 - Fence routing: closed `mermaid` → `MermaidBlock`; closed `chart` →
-  `ChartFenceBlock` (strict `ChartSpecV1`, no publication affordance); `json`
+  `ChartFenceBlock` (strict `ChartSpecV1`, no publication affordance);
+  `orkestrator-test-list` → `TestListBlock` ([below](#test-list-blocks)); `json`
   keeps the existing JSON treatment; `html`, `svg` and JavaScript stay inert
   source. Open fences show source with a generating state.
 - `streaming-text.ts` coalesces display updates to at most one frame and
@@ -592,12 +593,50 @@ and no interactive links. `TextPart` passes a stable `richPartId`
   never counts or diffs. Bodies beyond their budget say so and keep exact
   counts. See [change-tracking.md](change-tracking.md).
 
+### Test list blocks
+
+An Address Findings reply, or a graph review's preparation, ends with the tests
+to run next in a fenced `orkestrator-test-list` block
+([test-step.md](test-step.md#when-it-runs)). `TestListBlock` shows it as one line,
+closed by default. The info string alone chooses it, matched exactly as the
+backend does; the same JSON in a `json` fence, or under the name in capitals,
+stays a code block.
+
+| Block | Line |
+| --- | --- |
+| Read | "Test list handed over: 5 tests, 4 checks". Opens into the tests with their reasons, the checks, the full suite when the list asks for it, and what is not covered. |
+| No tests | "Test list handed over: no tests needed, 4 checks", with the reason. |
+| Still arriving | "Writing the test list…", which does not open. |
+| Not valid, or cut off | "The test list could not be read". Opens to the original text. |
+
+- The content is untrusted: plain text, no links and nothing to run.
+  `parseSubmittedTestList` bounds the entries of a list that reads.
+- A list that the message's 32,000-character cap cuts is read, searched and
+  copied from the message in full, as the backend reads it. One that cannot be
+  read shows only its text within the cap.
+- Text alone cannot tell a paused reply from one that ended early, so
+  `NativeChatShell` names the row its running turn is writing
+  (`WritingMessageContext`). A part may carry its source message's id, so the
+  comparison uses `RichMessageIdentity.rowId`. Other lists fall back to the
+  `live` hint.
+- `lib/chat/test-list-view.ts` holds the entries that both the block and the find
+  projection use, so they cannot differ. A closed list keeps its text in a
+  hidden mirror that find opens.
+- Plain-text excerpts of a reply (a coordinator's status notice, the prompt
+  navigator's preview, message search in the command palette) replace the block
+  with `replaceTestListBlocks`. They say "[Test list handed over]" only for a list
+  that reads, "[Test list could not be read]" for one that does not, and
+  "[Test list]" when the text ends inside the block. Message search shows the
+  entries instead, and reads no further than its own limit for a message.
+- A graph run's artifact card shows the same line, and takes the closing fence
+  from the artifact in full.
+
 ## Find, copy and accessibility
 
 Find pairs model matches with DOM text per rich block
 (`lib/chat/rich-markdown/search-segments.ts`). `markdownSearchProjection`
 returns the searchable text plus one segment per outermost keyed block —
-code, diagram, disclosure, table — with its stable block id, its range in
+code, diagram, disclosure (a test list counts as one), table — with its stable block id, its range in
 the projected text, its range in the part's source and its reveal action
 (`open-disclosure`, `show-source`). `getNativeMessageSearchText` carries
 `getNativeMessageSearchProjection` (`withSearchProjection`), which numbers

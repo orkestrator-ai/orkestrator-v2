@@ -171,7 +171,7 @@ test("Docker fixture container merge from the UI reaches the origin and every vi
         timeout: PR_MONITOR_BUDGET_MS,
       });
       expect(inContainer(containerId, `cat ${FAKE_GH_DIR}/calls`)).toContain(
-        `pr view ${prUrl} --json url,state,headRefOid,mergeable`,
+        `pr view ${prUrl} --json url,title,state,headRefOid,mergeable`,
       );
     });
 

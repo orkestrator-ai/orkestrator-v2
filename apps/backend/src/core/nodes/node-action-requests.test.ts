@@ -94,6 +94,176 @@ test("approval parsing rejects malformed inputs and bounds paths, and trims loca
   expect(parseNodeActionApproval(null)).toEqual({});
 });
 
+test("an approval covers merging only when it says so", () => {
+  expect(parseNodeActionApproval({ merge: true })).toEqual({ merge: true });
+  // Older clients send nothing; anything but `true` is no permission.
+  expect(parseNodeActionApproval({ location: "/srv" }).merge).toBeUndefined();
+  for (const merge of [false, "true", 1, null])
+    expect(parseNodeActionApproval({ merge })).toEqual({ merge: false });
+});
+
+test("an approved request that waits stays approved, runs again when due and ends once", async () => {
+  let durable: NodeActionRequest[] = [];
+  let now = Date.parse("2026-01-01T00:00:00Z");
+  let runs = 0;
+  let saves = 0;
+  let checksDone = false;
+  const notified: string[] = [];
+  const pullRequest = { url: "https://x/pull/1", openedAt: new Date(now).toISOString() };
+  const options = {
+    now: () => now,
+    load: async () => structuredClone(durable),
+    save: async (requests: NodeActionRequest[]) => {
+      saves++;
+      durable = structuredClone(requests);
+    },
+    emit: () => {},
+    executors: {
+      "update-agents-md": async (
+        request: NodeActionRequest,
+        _approval: unknown,
+        hooks: { pullRequest(value: typeof pullRequest): Promise<void> },
+      ) => {
+        runs++;
+        if (!request.pullRequest) await hooks.pullRequest(pullRequest);
+        return checksDone
+          ? { code: "pr-merged", message: "Merged", url: pullRequest.url }
+          : { code: "pr-waiting", message: "Checks still run.", retryAfterMs: 120_000 };
+      },
+    },
+    notify: async (request: NodeActionRequest) => {
+      notified.push(request.state);
+    },
+  };
+  let actions = new NodeActionRequests(options);
+  await actions.create({ ...input, kind: "update-agents-md", requestId: "waits" });
+  const waiting = await actions.resolve("waits", "approve", { merge: true });
+  expect(waiting).toMatchObject({ state: "approved", result: { code: "pr-waiting" } });
+  expect(durable[0]).toMatchObject({ state: "approved", approval: { merge: true }, pullRequest });
+  // Not due yet: nothing runs, however often the timer fires.
+  await actions.resumeInterrupted();
+  expect(runs).toBe(1);
+  // Due, with the same answer: it runs, and an unchanged record is not written again.
+  now += 120_000;
+  const written = saves;
+  await actions.resumeInterrupted();
+  expect([runs, saves]).toEqual([2, written]);
+  expect(notified).toEqual([]);
+  // A restart asks at once and goes on with the stored pull request.
+  checksDone = true;
+  actions = new NodeActionRequests(options);
+  await actions.resumeInterrupted();
+  await actions.resumeInterrupted();
+  expect(runs).toBe(3);
+  expect(notified).toEqual(["executed"]);
+  expect(durable[0]).toMatchObject({ state: "executed", result: { code: "pr-merged" } });
+});
+
+test("a pull request counts as approved for merging only when the approval said so", async () => {
+  const url = "https://github.com/acme/widgets/pull/9";
+  const row = (requestId: string, extra: Partial<NodeActionRequest>): NodeActionRequest => ({
+    ...input,
+    requestId,
+    kind: "update-agents-md",
+    targets: [{ nodeId: "bk_self", nodeName: "Self", projectId: "p" }],
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date().toISOString(),
+    state: "executed",
+    ...extra,
+  });
+  const asked = (rows: NodeActionRequest[], projectId = "p", pull = url) =>
+    new NodeActionRequests({
+      load: async () => rows,
+      save: async () => {},
+      emit: () => {},
+      executors: {},
+    }).approvedAgentsMdPullRequest(projectId, pull);
+  const result = { code: "pr-not-merged", message: "m", url };
+  const merging = row("a", { approval: { merge: true }, result });
+  expect(await asked([merging])).toEqual({ covers: "merging" });
+  // Which commit and branch the approval covers, once the pull request is known.
+  const pullRequest = { url, headSha: "a".repeat(40), baseBranch: "main", openedAt: "" };
+  expect(await asked([{ ...merging, pullRequest }])).toEqual({
+    covers: "merging",
+    headSha: pullRequest.headSha,
+    baseBranch: "main",
+  });
+  expect(await asked([merging], "other-project")).toBeNull();
+  expect(await asked([merging], "p", "https://github.com/acme/widgets/pull/10")).toBeNull();
+  expect(await asked([row("b", { approval: { merge: false }, result })])).toEqual({
+    covers: "opening",
+  });
+  // Approved before approvals could cover merging.
+  expect(await asked([row("c", { approval: { changes: [] }, result })])).toEqual({
+    covers: "opening",
+  });
+});
+
+test("newer requests never push out a merge that waits, or one a coordinator may still finish", async () => {
+  let durable: NodeActionRequest[] = [];
+  let answer = "pr-waiting";
+  const runs: string[] = [];
+  const url = (requestId: string) => `https://github.com/acme/widgets/pull/${requestId}`;
+  const options = {
+    load: async () => structuredClone(durable),
+    save: async (requests: NodeActionRequest[]) => {
+      durable = structuredClone(requests);
+    },
+    emit: () => {},
+    executors: {
+      "update-agents-md": async (
+        request: NodeActionRequest,
+        _approval: unknown,
+        hooks: {
+          pullRequest(value: NonNullable<NodeActionRequest["pullRequest"]>): Promise<void>;
+        },
+      ) => {
+        runs.push(request.requestId);
+        await hooks.pullRequest({
+          url: url(request.requestId),
+          headSha: "a".repeat(40),
+          baseBranch: "main",
+          openedAt: new Date().toISOString(),
+        });
+        return {
+          code: answer,
+          message: "m",
+          url: url(request.requestId),
+          ...(answer === "pr-waiting" ? { retryAfterMs: 0 } : {}),
+        };
+      },
+    },
+  };
+  let actions = new NodeActionRequests(options);
+  const approve = async (requestId: string, code: string) => {
+    answer = code;
+    await actions.create({ ...input, kind: "update-agents-md", requestId });
+    await actions.resolve(requestId, "approve", { merge: true });
+  };
+  await approve("1", "pr-waiting");
+  await approve("2", "pr-not-merged");
+  await approve("3", "pr-merged");
+  for (let index = 0; index < 200; index += 1)
+    await actions.create({ ...input, requestId: `newer-${index}` });
+  // Also after the trimming a restart does.
+  actions = new NodeActionRequests(options);
+  expect(await actions.get("3")).toBeNull();
+  expect(await actions.list()).toHaveLength(202);
+  expect(await actions.approvedAgentsMdPullRequest("p", url("2"))).toMatchObject({
+    covers: "merging",
+    headSha: "a".repeat(40),
+  });
+  runs.length = 0;
+  answer = "pr-merged";
+  await actions.resumeInterrupted();
+  expect(runs).toEqual(["1"]);
+  expect(await actions.get("1")).toMatchObject({
+    state: "executed",
+    approval: { merge: true },
+    result: { code: "pr-merged" },
+  });
+});
+
 test("stable approval identities survive reload, reject changed payloads, and never reopen settled requests", async () => {
   let durable: NodeActionRequest[] = [];
   let notices = 0;

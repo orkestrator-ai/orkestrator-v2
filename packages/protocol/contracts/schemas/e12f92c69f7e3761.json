@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:e12f92c69f7e3761b7611b0d29173a7cc4b115abd5599f009f42d3c82dc801d3",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "baseBranch": {
+          "type": "string"
+        },
+        "changes": {},
+        "headSha": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestKey": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": ["projectId", "requestKey", "url"],
+      "type": "object"
+    }
+  }
+}

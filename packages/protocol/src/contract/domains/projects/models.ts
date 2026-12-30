@@ -233,6 +233,8 @@ export const AgentsMdPullRequestSchema = Schema.Struct({
   branch: Schema.String,
   baseBranch: Schema.String,
   baseCommit: optionalString,
+  /** The commit Orkestrator pushed for this request; absent when that node has no record of it. */
+  headSha: optionalString,
   outcomes: mutableArray(
     Schema.Struct({
       change: AgentsMdChangeSchema,
@@ -240,6 +242,27 @@ export const AgentsMdPullRequestSchema = Schema.Struct({
       detail: optionalString,
     }),
   ),
+});
+
+/**
+ * One attempt to merge an approved AGENTS.md pull request (`agents-md-merge.ts`).
+ * `waiting`: nothing refused it, so ask again later. `refused`: it did not
+ * merge as approved and `reason` says why.
+ */
+export const AgentsMdMergeSchema = Schema.Struct({
+  status: Schema.Literals(["merged", "waiting", "refused"]),
+  /** `waiting`: for GitHub's checks, or for GitHub or `origin` to answer. */
+  waitingFor: Schema.optionalKey(Schema.Literals(["checks", "github"])),
+  reason: optionalString,
+  /**
+   * `refused`: the pull request's state, when GitHub said so. `merged`: with
+   * something other than the approved change.
+   */
+  pullRequest: Schema.optionalKey(Schema.Literals(["open", "closed", "merged"])),
+  /** The approved commit, once it was found on the branch. */
+  headSha: optionalString,
+  /** The merge commit. */
+  mergeSha: optionalString,
 });
 
 /**

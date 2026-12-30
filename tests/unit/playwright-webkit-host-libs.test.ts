@@ -680,6 +680,174 @@ describe("review regressions", () => {
     }
   });
 
+  test("a setup stopped by a signal gives up its lock and partial copy", async () => {
+    const base = await tempDir();
+    try {
+      const shared = path.join(base, "shared");
+      const directory = path.join(base, "private");
+      await mkdir(path.join(shared, "webkit-1", WEBKIT_LIBRARY_DIRECTORY), { recursive: true });
+      await writeFile(path.join(shared, "webkit-1", "INSTALLATION_COMPLETE"), "source");
+      const setup = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `const { preparePrivateBrowsers, removeUnfinishedSetupOnSignal } = await import(${JSON.stringify(path.join(root, "scripts/playwright-webkit-host-libs.ts"))});
+           removeUnfinishedSetupOnSignal();
+           setInterval(() => {}, 1000);
+           await preparePrivateBrowsers({
+             directory: ${JSON.stringify(directory)}, shared: ${JSON.stringify(shared)}, revision: "1",
+             packages: [{ name: "stalled", version: "1", filename: "stalled.deb", size: 1, sha256: "" }],
+             fetchImpl: () => { console.log("downloading"); return new Promise(() => {}); },
+             log: () => {},
+           });`,
+        ],
+        { env: { ...process.env, TMPDIR: base }, stdout: "pipe", stderr: "inherit" },
+      );
+      try {
+        // Its first output is the stalled download, with the lock held and the copy staged.
+        await setup.stdout.getReader().read();
+        expect((await readdir(directory)).some((name) => name === ".prepare-lock")).toBe(true);
+        setup.kill("SIGTERM");
+        expect(await setup.exited).toBe(143);
+      } finally {
+        if (setup.exitCode === null) setup.kill("SIGKILL");
+      }
+      expect(await readdir(directory)).toEqual([]);
+      expect((await readdir(base)).sort()).toEqual(["private", "shared"]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Runs a setup that signals itself right after the first change to a path
+   * containing `at`, made by `change` or its synchronous form. The asynchronous
+   * form then waits, so the signal handler runs before the setup's next step.
+   */
+  async function setupStoppedAt(
+    base: string,
+    change: "mkdir" | "rename" | "rm",
+    at: string,
+    /** Run before the signal, with the changed path as `target`. */
+    first = "",
+  ): Promise<string> {
+    const shared = path.join(base, "shared");
+    const directory = path.join(base, "private");
+    await mkdir(path.join(shared, "webkit-1", WEBKIT_LIBRARY_DIRECTORY), { recursive: true });
+    await writeFile(path.join(shared, "webkit-1", "INSTALLATION_COMPLETE"), "source");
+    const setup = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `const { mock } = await import("bun:test");
+         const fs = { ...(await import("node:fs")) };
+         const promises = { ...(await import("node:fs/promises")) };
+         let stopped = false;
+         const changed = (args) => {
+           const target = args.map(String).find((arg) => arg.includes(${JSON.stringify(at)}));
+           if (stopped || !target) return false;
+           stopped = true;
+           ${first}
+           console.log("stopping");
+           process.kill(process.pid, "SIGTERM");
+           return true;
+         };
+         mock.module("node:fs", () => ({ ...fs, ${change}Sync(...args) {
+           fs.${change}Sync(...args);
+           changed(args);
+         } }));
+         mock.module("node:fs/promises", () => ({ ...promises, async ${change}(...args) {
+           await promises.${change}(...args);
+           if (changed(args)) await Bun.sleep(60_000);
+         } }));
+         const { preparePrivateBrowsers, removeUnfinishedSetupOnSignal } = await import(${JSON.stringify(path.join(root, "scripts/playwright-webkit-host-libs.ts"))});
+         removeUnfinishedSetupOnSignal();
+         setInterval(() => {}, 1000);
+         await preparePrivateBrowsers({
+           directory: ${JSON.stringify(directory)}, shared: ${JSON.stringify(shared)}, revision: "1",
+           packages: [], log: () => {},
+         });`,
+      ],
+      { env: { ...process.env, TMPDIR: base }, stdout: "pipe", stderr: "inherit" },
+    );
+    try {
+      expect(await new Response(setup.stdout).text()).toBe("stopping\n");
+      expect(await setup.exited).toBe(143);
+    } finally {
+      if (setup.exitCode === null) setup.kill("SIGKILL");
+    }
+    return directory;
+  }
+
+  test("a setup stopped while it publishes leaves no copy that nothing points to", async () => {
+    const base = await tempDir();
+    try {
+      const directory = await setupStoppedAt(base, "rename", ".generation-");
+      const entries = await readdir(directory);
+      const generations = entries.filter((name) => name.startsWith(".generation-"));
+      const current = await readlink(path.join(directory, "webkit-1")).catch(() => undefined);
+      expect(generations).toEqual(current ? [current] : []);
+      expect(entries.filter((name) => /prepare-lock|\.tmp-/.test(name))).toEqual([]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a setup stopped as it takes the lock gives it up", async () => {
+    const base = await tempDir();
+    try {
+      const directory = await setupStoppedAt(base, "mkdir", ".prepare-lock");
+      expect((await readdir(directory)).includes(".prepare-lock")).toBe(false);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a setup stopped as it gives up the lock leaves the next holder's alone", async () => {
+    const base = await tempDir();
+    try {
+      // Another setup takes the lock the moment it is free.
+      const directory = await setupStoppedAt(
+        base,
+        "rm",
+        ".prepare-lock",
+        'fs.mkdirSync(target); fs.writeFileSync(target + "/next-holder", "");',
+      );
+      expect(await readdir(path.join(directory, ".prepare-lock"))).toEqual(["next-holder"]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a setup that finds the lock held says so once, before it waits", async () => {
+    const base = await tempDir();
+    try {
+      const shared = path.join(base, "shared");
+      const directory = path.join(base, "private");
+      const lock = path.join(directory, ".prepare-lock");
+      await mkdir(path.join(shared, "webkit-1", WEBKIT_LIBRARY_DIRECTORY), { recursive: true });
+      await writeFile(path.join(shared, "webkit-1", "INSTALLATION_COMPLETE"), "source");
+      await mkdir(lock, { recursive: true });
+      const held: string[] = [];
+      await preparePrivateBrowsers({
+        directory,
+        shared,
+        revision: "1",
+        packages: [],
+        log: (message) => {
+          if (!message.includes(lock)) return;
+          held.push(message);
+          // Released only after several more attempts, which must stay quiet.
+          setTimeout(() => void rm(lock, { recursive: true }), 150);
+        },
+      });
+      expect(held).toEqual([expect.stringContaining("if that process died, remove this lock")]);
+      expect((await readdir(directory)).includes(".prepare-lock")).toBe(false);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   test("legacy directories migrate only during an explicit idle prune", async () => {
     const base = await tempDir();
     try {

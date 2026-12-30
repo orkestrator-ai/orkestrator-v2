@@ -69,6 +69,8 @@ export type PrDetectionResult = {
   baseSha?: string | null;
   baseBranch?: string;
   url: string;
+  /** Absent when the lookup did not return one. */
+  title?: string;
   state: PrState;
   hasMergeConflicts: boolean | null;
   /**
@@ -93,6 +95,7 @@ export type GhPrListEntry = {
   baseRefOid?: unknown;
   baseRefName?: unknown;
   url?: unknown;
+  title?: unknown;
   state?: unknown;
   mergeable?: unknown;
   mergeStateStatus?: unknown;
@@ -1421,6 +1424,8 @@ interface MergeDispatchGuard {
   expectedBaseRef?: string;
   /** Refuse while a reviewer's change request is outstanding, read now. */
   refuseRequestedChanges?: boolean;
+  /** Throws while GitHub's checks still hold the merge of that head, read now. */
+  verifyChecks?: (prUrl: string, runGh: GhCliRunner, headSha: string | undefined) => Promise<void>;
   beforeDispatch?: () => Promise<void>;
 }
 
@@ -1438,6 +1443,15 @@ async function prepareMergeDispatch(
     expectedHeadSha = head;
   }
   if (guard?.refuseRequestedChanges) await verifyNoRequestedChanges(prUrl, runGh);
+  await guard?.verifyChecks?.(prUrl, runGh, expectedHeadSha);
+  // The merge pins the head, not the base, and those reads take a while: the
+  // pull request may point at another branch by now.
+  if (
+    guard?.expectedBaseRef !== undefined &&
+    (guard.refuseRequestedChanges || guard.verifyChecks) &&
+    (await verifyPullRequestDestination(prUrl, runGh, guard.expectedBaseRef)) !== expectedHeadSha
+  )
+    throw new PrDestinationChangedError();
   await guard?.beforeDispatch?.();
   return expectedHeadSha;
 }
@@ -1868,6 +1882,9 @@ export function buildPrDetectionCandidate(
     throw new Error("GitHub returned an invalid pull request base branch");
   }
   const mergeable = typeof entry.mergeable === "string" ? entry.mergeable.toUpperCase() : null;
+  // Cut by code point, so the limit never splits an emoji.
+  const title =
+    typeof entry.title === "string" ? Array.from(entry.title.trim()).slice(0, 300).join("") : "";
   return {
     rank: prStateRank(state),
     updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : "",
@@ -1884,6 +1901,7 @@ export function buildPrDetectionCandidate(
           }
         : {}),
       url: entry.url,
+      ...(title ? { title } : {}),
       ...(typeof entry.baseRefName === "string" ? { baseBranch: entry.baseRefName } : {}),
       state,
       hasMergeConflicts:

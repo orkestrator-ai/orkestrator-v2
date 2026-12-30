@@ -1,8 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
 import { resolveElectronHeadless } from "./lifecycle.js";
 import { parseAgentTestArguments } from "./arguments.js";
@@ -11,11 +12,15 @@ import {
   BROWSER_SUITE_PARTS,
   DOCKER_FIXTURE_SHARDS,
   IMAGE_QUALIFICATION_TESTS,
+  browserSuiteSpecs,
   dockerFixtureShards,
   dockerProfileArguments,
   isolatedLauncherTimeoutMs,
   isolatedProfileArguments,
+  resolveBrowserSpecs,
   runIsolatedBrowser,
+  splitSpecArguments,
+  startupTimeoutMessage,
 } from "./isolated-browser.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
@@ -70,6 +75,12 @@ if (task === "dev:test") {
   const received = fs.statSync(count).size * 1000000;
   if (received >= 4000000) fs.writeFileSync(path.join(root, "downloaded"), "yes");
   console.log(JSON.stringify({ profile, status: "starting", live: { launcher: true }, toolDownload: { tools: ["codex"], bytesReceived: received, bytesTotal: 9000000 } }));
+} else if (task === "dev:status" && mode === "launcher-unseen") {
+  // Ready, and the launcher runs, but it is not the start the profile recorded.
+  const ready = fs.existsSync(readyFile(profile));
+  const launcher = ready ? Number(fs.readFileSync(path.join(root, "launcher"), "utf8")) : undefined;
+  console.log(JSON.stringify({ profile, status: ready ? "ready" : "starting", pids: { launcher }, processStartTimes: { launcher: 1000 }, live: { launcher: false, vite: ready, electron: ready, backend: ready } }));
+  if (ready) fs.writeFileSync(path.join(root, "answered-ready"), "yes");
 } else if (task === "dev:status") {
   const ready = fs.existsSync(readyFile(profile));
   console.log(JSON.stringify({ profile, status: ready ? "ready" : "starting", live: { launcher: ready, vite: ready, electron: ready, backend: ready } }));
@@ -541,6 +552,53 @@ test("a status probe cut short by the startup deadline reports the deadline", as
   expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
 });
 
+test("a profile that says it is ready but is not seen as live names the process", async () => {
+  const f = await fixture("launcher-unseen");
+  const startupTimeoutMs = 60_000;
+  // The limit passes once a probe has answered "ready", which the runner reads
+  // before it looks at the clock again.
+  const restoreClock = jumpClockWhen(
+    () => existsSync(path.join(f.root, "answered-ready")),
+    startupTimeoutMs + 1,
+  );
+  try {
+    await expect(
+      runIsolatedBrowser({ ...f, profile: "qa-unseen", startupTimeoutMs }),
+    ).rejects.toThrow(
+      /^Isolated profile startup timed out: qa-unseen last reported ready; not seen as live: launcher \(PID \d+ runs; its start time differs from the recorded one by \d+ ms\)$/,
+    );
+  } finally {
+    restoreClock();
+  }
+  expect((await f.events()).some((event) => event.task === "playwright")).toBe(false);
+});
+
+test("a startup timeout says only what it can tell about a process it did not see", () => {
+  const recorded = 1_700_000_000_000;
+  const reason = (pid: number, started: number | null) =>
+    startupTimeoutMessage(
+      "qa",
+      {
+        status: "ready",
+        live: { vite: true, electron: true, backend: true },
+        pids: { launcher: pid },
+        processStartTimes: { launcher: recorded },
+      },
+      () => started,
+    ).replace(/^.*not seen as live: launcher /, "");
+  const running = `(PID ${process.pid} runs`;
+  // `ps` failing says nothing about whether the process exited.
+  expect(reason(process.pid, null)).toBe(`${running}, but its start time could not be read)`);
+  for (const started of [recorded, recorded + 999])
+    expect(reason(process.pid, started)).toBe(
+      `${running} and matches its record now, although the last status did not see it)`,
+    );
+  expect(reason(process.pid, recorded - 1_000)).toBe(
+    `${running}; its start time differs from the recorded one by 1000 ms)`,
+  );
+  expect(reason(fakePid(1), recorded)).toBe(`(PID ${fakePid(1)} is not running)`);
+});
+
 test("a companion profile must not repeat the main one", async () => {
   const f = await fixture();
   await expect(
@@ -656,6 +714,181 @@ test("the parts of the full suite together run every configured spec once", asyn
   expect(whole!.length).toBeGreaterThan(200);
   for (const part of parts) expect(part.length).toBeGreaterThan(0);
   expect(parts.flat().sort()).toEqual([...whole!].sort());
+});
+
+const specsOf = (args: readonly string[]) => args.filter((arg) => arg.endsWith(".spec.ts"));
+
+/** Gives a fixture checkout its own browser suite: the specs its config lists, and spec files. */
+async function writeBrowserSuite(root: string, listed: string[], files = listed) {
+  const directory = path.join(root, "e2e/agent-testing");
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    path.join(directory, "playwright.browser.config.ts"),
+    `export default { testMatch: ${JSON.stringify(listed)} };\n`,
+  );
+  for (const file of files) await writeFile(path.join(directory, file), "");
+}
+
+test("named specs run alone, each in the part that holds it, and every profile is removed", async () => {
+  const f = await fixture();
+  await writeBrowserSuite(f.root, ["cli-ui.spec.ts", "graph-run-view.spec.ts"]);
+  // Inherited, this would drop a named spec and still pass.
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "cli-ui.spec.ts";
+  const specs = ["cli-ui.spec.ts", "e2e/agent-testing/graph-run-view.spec.ts", "cli-ui"];
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-named", specs })).toBe(0);
+  const events = await f.events();
+  const runs = events.filter((event) => event.task === "playwright");
+  // Two of the three parts: nothing named is in the first.
+  expect(
+    Object.fromEntries(runs.map((run) => [run.profile, [specsOf(run.args), run.elsewhere]])),
+  ).toEqual({
+    "qa-named": [["e2e/agent-testing/graph-run-view.spec.ts"], null],
+    "qa-named-2": [["e2e/agent-testing/cli-ui.spec.ts"], null],
+  });
+  expect(events.filter((event) => event.task === "dev:test")).toHaveLength(2);
+  expect(cleanupByProfile(events)).toEqual({
+    "qa-named": ["dev:stop", "dev:reset"],
+    "qa-named-2": ["dev:stop", "dev:reset"],
+  });
+});
+
+test("a failing named spec fails the run and still removes its one profile", async () => {
+  const f = await fixture("test-fail");
+  const specs = ["design-canvas.spec.ts", "browser-gateway.spec.ts"];
+  await writeBrowserSuite(f.root, specs);
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-one", specs })).toBe(7);
+  const events = await f.events();
+  const runs = events.filter((event) => event.task === "playwright");
+  expect(runs.map((run) => specsOf(run.args).sort())).toEqual([
+    ["e2e/agent-testing/browser-gateway.spec.ts", "e2e/agent-testing/design-canvas.spec.ts"],
+  ]);
+  expect(cleanupByProfile(events)).toEqual({ "qa-one": ["dev:stop", "dev:reset"] });
+});
+
+test("named specs share the one profile that can bind a fixed agent tools port", async () => {
+  const f = await fixture();
+  const specs = ["cli-ui.spec.ts", "design-canvas.spec.ts"];
+  await writeBrowserSuite(f.root, specs);
+  await runIsolatedBrowser({
+    ...f,
+    specs,
+    profileArgs: ["--agent-tools-port", "31500"],
+  });
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs.map((run) => specsOf(run.args))).toEqual([
+    ["e2e/agent-testing/cli-ui.spec.ts", "e2e/agent-testing/design-canvas.spec.ts"],
+  ]);
+});
+
+test("a spec name the suite does not have fails before any profile starts", async () => {
+  const f = await fixture();
+  await writeBrowserSuite(f.root, ["cli-ui.spec.ts"], ["cli-ui.spec.ts", "electron-main.spec.ts"]);
+  await expect(
+    runIsolatedBrowser({ ...f, specs: ["cli-ui.spec.ts", "cli-iu.spec.ts"] }),
+  ).rejects.toThrow("There is no app spec cli-iu.spec.ts.\nNo profile was started.");
+  // It exists, but Playwright's browser config leaves it out.
+  await expect(runIsolatedBrowser({ ...f, specs: ["electron-main.spec.ts"] })).rejects.toThrow(
+    "electron-main.spec.ts is not in the browser suite",
+  );
+  await expect(runIsolatedBrowser({ ...f, design: true, specs: ["cli-ui"] })).rejects.toThrow(
+    "Only the browser agent suite takes spec names",
+  );
+  expect(await exists(path.join(f.env.ORK_ISOLATED_TEST_ROOT!, "events"))).toBe(false);
+
+  const command = Bun.spawnSync(
+    [
+      process.execPath,
+      path.resolve(import.meta.dir, "../test-agent-browser-isolated.ts"),
+      "--headless",
+      "cli-iu.spec.ts",
+    ],
+    { cwd: repositoryRoot, env: f.env, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(command.exitCode).toBe(1);
+  expect(command.stderr.toString()).toStartWith("There is no app spec cli-iu.spec.ts.\n");
+  expect(await exists(path.join(f.env.ORK_ISOLATED_TEST_ROOT!, "events"))).toBe(false);
+});
+
+test("a listed spec whose file is gone fails before any profile starts", async () => {
+  const f = await fixture();
+  // Both are in the same part, so Playwright would run the other one and pass.
+  const specs = ["graph-designer.spec.ts", "graph-run-view.spec.ts"];
+  await writeBrowserSuite(f.root, specs, ["graph-designer.spec.ts"]);
+  await expect(runIsolatedBrowser({ ...f, specs })).rejects.toThrow(
+    "The browser suite lists graph-run-view.spec.ts, but there is no file e2e/agent-testing/graph-run-view.spec.ts.\nNo profile was started.",
+  );
+  expect(await exists(path.join(f.root, "events"))).toBe(false);
+});
+
+test("spec names are checked against the checkout that runs them", async () => {
+  const f = await fixture();
+  await writeBrowserSuite(f.root, ["only-here.spec.ts"]);
+  // This repository has it, that checkout does not.
+  await expect(runIsolatedBrowser({ ...f, specs: ["cli-ui.spec.ts"] })).rejects.toThrow(
+    "There is no app spec cli-ui.spec.ts.",
+  );
+  expect(await exists(path.join(f.root, "events"))).toBe(false);
+
+  expect(await runIsolatedBrowser({ ...f, specs: ["only-here"] })).toBe(0);
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs.map((run) => specsOf(run.args))).toEqual([["e2e/agent-testing/only-here.spec.ts"]]);
+});
+
+test("an unsupported flag is named, not its value as a missing spec", async () => {
+  const args = ["--seed-workflow-records", "5"];
+  const message = "Unsupported isolated profile option --seed-workflow-records; accepted: ";
+  expect(() => splitSpecArguments(args)).toThrow(message);
+
+  const f = await fixture();
+  const command = Bun.spawnSync(
+    [process.execPath, path.resolve(import.meta.dir, "../test-agent-browser-isolated.ts"), ...args],
+    { cwd: repositoryRoot, env: f.env, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(command.exitCode).toBe(1);
+  expect(command.stderr.toString()).toStartWith(message);
+  expect(command.stderr.toString()).toContain("\nUsage: test-agent-browser-isolated.ts");
+  expect(await exists(path.join(f.root, "events"))).toBe(false);
+});
+
+test("spec names and profile flags are told apart on one command line", () => {
+  expect(
+    splitSpecArguments(["cli-ui.spec.ts", "--agent-platforms", "codex", "--headless", "design"]),
+  ).toEqual({
+    specs: ["cli-ui.spec.ts", "design"],
+    profileArgs: ["--agent-platforms", "codex", "--headless"],
+  });
+  expect(resolveBrowserSpecs([])).toEqual([]);
+});
+
+test("the specs that can be named are the ones Playwright's config selects", () => {
+  const listed = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `const { default: config } = await import(${JSON.stringify(path.join(repositoryRoot, "e2e/agent-testing/playwright.browser.config.ts"))});
+       process.stdout.write(JSON.stringify(config.testMatch));`,
+    ],
+    { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(listed.exitCode, listed.stderr.toString()).toBe(0);
+  expect(browserSuiteSpecs().map((spec) => path.basename(spec))).toEqual(
+    JSON.parse(listed.stdout.toString()),
+  );
+});
+
+test("a change to shared app test code, the launcher or the config asks for the whole suite", async () => {
+  const config = JSON.parse(
+    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
+  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
+  // The command without spec names, so every part runs.
+  const when = config.commandProfiles["mise run test:agent:browser:isolated"]!.onDemand!.when!;
+  for (const file of [
+    "e2e/agent-testing/browser-test.ts",
+    "e2e/agent-testing/playwright.browser.config.ts",
+    "apps/desktop/scripts/test-agent-browser-isolated.ts",
+    "apps/desktop/scripts/dev/isolated-browser.ts",
+  ])
+    expect([file, when.some((pattern) => new Bun.Glob(pattern).match(file))]).toEqual([file, true]);
 });
 
 test("a tool download does not use up the time a profile has to become ready", async () => {

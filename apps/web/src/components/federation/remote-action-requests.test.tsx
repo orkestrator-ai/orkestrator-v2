@@ -172,7 +172,7 @@ test("a live leaf review survives a colliding command request and sends its edit
   local = [{ ...proposal, targets: [{ ...target, nodeId: command }] }];
   await act(async () => notify(NODE_ACTION_REQUESTS_CHANGED_EVENT));
   expect(entry.value).toBe("Edited on Desk.");
-  fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve and merge" }));
   await waitFor(() =>
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Entry 1 text" }).value).toBe(
       "Run tests.",
@@ -186,7 +186,7 @@ test("a live leaf review survives a colliding command request and sends its edit
         args: {
           requestId: "shared",
           decision: "approve",
-          approval: { changes: [{ action: "add", text: "Edited on Desk." }] },
+          approval: { changes: [{ action: "add", text: "Edited on Desk." }], merge: true },
         },
       },
       { node: command, args: { requestId: "shared", decision: "reject" } },
@@ -288,7 +288,7 @@ test("a disconnected owner keeps its open review and the user's edits", async ()
   expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Entry 1 text" }).value).toBe(
     "Kept while offline.",
   );
-  fireEvent.click(screen.getByRole("button", { name: "Approve and open PR" }));
+  fireEvent.click(screen.getByRole("button", { name: "Approve and merge" }));
   await waitFor(() =>
     expect(decisions).toEqual([
       {
@@ -296,7 +296,7 @@ test("a disconnected owner keeps its open review and the user's edits", async ()
         args: {
           requestId: "shared",
           decision: "approve",
-          approval: { changes: [{ action: "add", text: "Kept while offline." }] },
+          approval: { changes: [{ action: "add", text: "Kept while offline." }], merge: true },
         },
       },
     ]),

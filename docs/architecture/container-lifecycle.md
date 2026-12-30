@@ -1402,6 +1402,14 @@ gateway and its log may be removed right after. It never passes on the log's
 own text, and a line it does not know gives the general message. An image
 built before the cause was in the line is read through curl's status.
 
+The firewall's last check is that `https://github.com` answers. It gets three
+attempts, so that one slow or dropped connection does not fail the start: the
+first as before (5 s to connect, 15 s in all), then two of 8 s, each after a
+2 s pause. The start fails after 35 s of this at most, well inside the 120 s
+the backend waits for a boot and the 180 s for a gateway. The checks that a
+blocked name stays blocked run once and are judged before any retry, so a
+retry can neither hide a leak nor delay its report.
+
 Test profiles (`dev:test`) on one machine also share one copy of the ranges,
 in `github-ranges-shared/` beside `profiles/` in the development root. A
 profile's hourly refresh takes a copy under an hour old without asking GitHub;

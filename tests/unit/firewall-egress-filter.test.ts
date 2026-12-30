@@ -28,8 +28,11 @@ const NO_GNU_DATE = missingGnuTools("date");
 // SHELL_FIXTURE_TEST_TIMEOUT_MS.
 setDefaultTimeout(SHELL_FIXTURE_TEST_TIMEOUT_MS);
 
-/** Stubs for one init-firewall.sh boot on policy 3; `daemon` decides the filter. */
-function bootFixture(dir: string, daemon: "ready" | "never") {
+/**
+ * Stubs for one init-firewall.sh boot on policy 3; `daemon` decides the filter,
+ * and `githubFailures` how many requests to github.com time out first.
+ */
+function bootFixture(dir: string, daemon: "ready" | "never", githubFailures = 0) {
   const script = fixtureScript(dir, "init-firewall.sh");
   const filter = join(dir, "egress-filter-stub");
   // The installed daemon path. A daemon that never starts would hold the
@@ -90,8 +93,10 @@ function bootFixture(dir: string, daemon: "ready" | "never") {
   writeStub(
     bin,
     "curl",
-    `${quietLog}\ncase "$*" in *api.github.com/meta*) printf '{}\\n' ;; *orkestrator-sni-probe.invalid*) exit 35 ;; *example.com*) exit 22 ;; *) exit 0 ;; esac`,
+    `${quietLog}\ncase "$*" in *api.github.com/meta*) printf '{}\\n' ;; *orkestrator-sni-probe.invalid*) exit 35 ;; *example.com*) exit 22 ;; *https://github.com/*) [ "$(grep -c 'https://github.com/' "$CALL_LOG")" -gt ${githubFailures} ] || exit 28 ;; *) exit 0 ;; esac`,
   );
+  // The pause before a retry; the daemon's readiness loop keeps its real one.
+  writeStub(bin, "sleep", '[ "$1" = 2 ] || exec /bin/sleep "$@"');
   writeStub(
     bin,
     "jq",
@@ -219,6 +224,29 @@ describe("init-firewall.sh with name checks", () => {
           expect.stringMatching(/^counted /),
         ]);
         expect(() => readFileSync(join(status, "egress-filter.quiet"))).toThrow();
+      });
+    },
+  );
+
+  test.skipIf(Boolean(NO_GNU_DATE))(
+    titleWithSkip(
+      "a dropped connection to GitHub is tried again without repeating the leak checks",
+      NO_GNU_DATE,
+    ),
+    () => {
+      withDir((dir) => {
+        const result = bootFixture(dir, "ready", 1);
+        expect(result.exitCode).toBe(0);
+        const calls = readFileSync(join(dir, "calls"), "utf8").split("\n");
+        const asked = (text: string) => calls.filter((line) => line.includes(text));
+        expect(asked("https://github.com/")).toEqual([
+          expect.stringMatching(/^counted /),
+          expect.stringMatching(/^counted /),
+        ]);
+        expect(asked("https://example.com")).toHaveLength(1);
+        expect(asked("https://orkestrator-sni-probe.invalid")).toHaveLength(1);
+        expect(asked("orkestrator-dns-probe.invalid")).toHaveLength(1);
+        expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).state).toBe("applied");
       });
     },
   );

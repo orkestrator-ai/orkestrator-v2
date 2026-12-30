@@ -753,8 +753,8 @@ export class NodeLink {
       envelope?: ContractEnvelope;
       /** The node's hello advertises `coded-invoke-bodies`. */
       codedBodies?: boolean;
-      /** The proof an attachment offers; other commands use the known one. */
-      proof?: string;
+      /** The proof `attach` read, or `undefined` for none; without this key the known one is used. */
+      proof?: string | undefined;
       /** Send only while this is still the live route and `token` its credential. */
       active?: ActiveRoute;
     } = {},
@@ -767,8 +767,10 @@ export class NodeLink {
       options.envelope ? { command, args, ...options.envelope } : { command, args },
     );
     const coded = options.codedBodies ? await codedInvokeBody(json) : null;
+    const needsProof = command === "attach_controller" || LINK_PROOF_COMMANDS.has(command);
+    // `attach` decides once, so its header and signed digest cannot differ.
     const proof =
-      options.proof ?? (LINK_PROOF_COMMANDS.has(command) ? await this.linkProof() : undefined);
+      "proof" in options ? options.proof : needsProof ? await this.linkProof() : undefined;
     const signer = proof && command !== "get_node_diagnostics" ? this.deps.shellSigner : undefined;
     const signature = signer
       ? signBridgeRequest(signer.privateKey, {

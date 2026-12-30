@@ -52,9 +52,14 @@ async function observeGroupBody(page: Page) {
  * as painted (`painted-frames.ts`), and a probe took one sample of it or none.
  * The fold runs at a tenth of its speed until then and at its own speed after.
  * The clock still moves it, so each frame is laid out, measured and corrected
- * in the page's own order.
+ * in the page's own order. The head line grows in while the body folds, and the
+ * row's height is the sum of both, so the two animations change speed together.
+ * `expectPairedFold` checks that they did.
  */
 const FOLD_FRAMES = 12;
+
+/** Where each animation of an automatic fold was in one painted frame, in ms. */
+type FoldSample = { body: number; head: number | null };
 
 async function foldAcrossPaintedFrames(page: Page) {
   await page.evaluate(definePaintedFrames);
@@ -63,30 +68,57 @@ async function foldAcrossPaintedFrames(page: Page) {
       const { __eachPaintedFrame: eachPaintedFrame } = window as unknown as {
         __eachPaintedFrame: EachPaintedFrame;
       };
+      const samples: FoldSample[] = [];
+      (window as unknown as { foldSamples: FoldSample[] }).foldSamples = samples;
       const onStart = (event: AnimationEvent) => {
         const body = event.target;
         if (event.animationName !== "tool-group-fold-close") return;
         if (!(body instanceof HTMLElement) || !body.matches(selector)) return;
         document.removeEventListener("animationstart", onStart);
-        const fold = body
-          .getAnimations()
-          .find(
-            (animation) =>
-              animation instanceof CSSAnimation && animation.animationName === event.animationName,
-          )!;
-        fold.updatePlaybackRate(0.1);
+        const running = (element: Element | null, name: string) =>
+          element
+            ?.getAnimations()
+            .find(
+              (animation) => animation instanceof CSSAnimation && animation.animationName === name,
+            );
+        const fold = running(body, event.animationName)!;
+        const head = running(
+          body.closest("[data-transcript-group-frame]")!.querySelector(".tool-group-head-enter"),
+          "tool-group-head-enter",
+        );
+        const setRate = (rate: number) => {
+          fold.updatePlaybackRate(rate);
+          head?.updatePlaybackRate(rate);
+        };
+        setRate(0.1);
         let painted = 0;
         const stop = eachPaintedFrame(() => {
           painted += 1;
+          if (fold.playState === "running") {
+            samples.push({
+              body: Number(fold.currentTime),
+              head: head ? Number(head.currentTime) : null,
+            });
+          }
           if (painted < frames && fold.playState !== "finished") return;
           stop();
-          fold.updatePlaybackRate(1);
+          setRate(1);
         });
       };
       document.addEventListener("animationstart", onStart);
     },
     { selector: contentSelector, frames: FOLD_FRAMES },
   );
+}
+
+/** The head line grew in step with the folding body in every frame sampled. */
+async function expectPairedFold(page: Page) {
+  const samples = await page.evaluate(
+    () => (window as unknown as { foldSamples: FoldSample[] }).foldSamples,
+  );
+  expect(samples.length, "painted frames of the slowed fold").toBeGreaterThan(0);
+  const apart = samples.filter(({ body, head }) => head === null || Math.abs(head - body) > 1);
+  expect(apart, "frames with the head line and the body out of step").toEqual([]);
 }
 
 /** Waits for every running fold or open animation to finish. */
@@ -251,6 +283,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     } else {
       expect(folded.animations).toContainEqual({ name: "tool-group-fold-close", duration: 500 });
       expect(folded.animations).toContainEqual({ name: "tool-group-head-enter", duration: 500 });
+      await expectPairedFold(page);
       // The height passed through intermediate values on its way to zero.
       const settled = new Set(folded.heights.map(Math.round));
       expect(settled.size).toBeGreaterThan(4);
@@ -396,6 +429,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       expect(probe.count, "painted anchor samples").toBeGreaterThan(0);
       if (reducedMotion === "no-preference") {
         expect(probe.activeCount, "painted anchor samples during the fold").toBeGreaterThan(1);
+        await expectPairedFold(page);
       }
       expect(probe.missing).toBe(0);
       expect(probe.maxError).toBeLessThanOrEqual(2);

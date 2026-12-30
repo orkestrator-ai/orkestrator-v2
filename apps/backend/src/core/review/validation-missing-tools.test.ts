@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -315,6 +315,8 @@ test("the first read finds what a test's programs printed, and believes no saved
     entry.missing = [{ kind: "program", name: "sh" }];
     entry.namesMissing = ["sh"];
   }
+  // The worker saves its results read-only.
+  await chmod(saved, 0o600);
   await writeFile(saved, JSON.stringify(file));
   for (const lookFor of [undefined, [], ["sh"]]) {
     const report = read(root, done, lookFor, reference);

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
+// The reads import this contract on their first call in a process
+// (`lazy-domain-api.ts`), which can outlast `flush()` (flaky case 10755).
+// Loaded up front, the first test's reads settle like every later one's.
+import "@orkestrator/protocol/contract/domains/transcripts";
 import { STATIC_PRESENTATION_POLICY } from "@orkestrator/protocol/rich-content-policy";
 import {
   TRANSCRIPT_ARTIFACT_COMMANDS,

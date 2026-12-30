@@ -225,13 +225,13 @@ describe("PR monitor terminal lifecycle", () => {
       });
 
       harness.detectors.set("env-1", reading(PR2, "open", title));
-      const release = harness.gateNextTaskLookup();
+      const lookup = harness.gateNextTaskLookup();
       const advanced = harness.advance(DISCOVERY);
-      await harness.flush();
+      await lookup.reached;
       // Stored, and waiting for the ticket: the pause announces the entry as it is.
       expect(harness.durable.get("env-1")).toEqual({ prUrl: PR2, prState: "open" });
       harness.service.pause("env-1");
-      release();
+      lookup.release();
       await advanced;
       await harness.flush();
 

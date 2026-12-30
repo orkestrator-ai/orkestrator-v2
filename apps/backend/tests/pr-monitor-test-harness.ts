@@ -123,7 +123,7 @@ export function createLifecycleHarness(options: LifecycleHarnessOptions = {}) {
   let maxInFlight = 0;
   let resumeHook: ((environmentId: string) => void | Promise<void>) | null = null;
   let commentGate: Promise<void> | null = null;
-  let taskLookupGate: Promise<void> | null = null;
+  let taskLookupGate: { opened: Promise<void>; enter: () => void } | null = null;
 
   const defaultDetect: Detector = async (target, detectOptions) => {
     const pr = github.get(target.environmentId) ?? null;
@@ -191,7 +191,8 @@ export function createLifecycleHarness(options: LifecycleHarnessOptions = {}) {
         if (taskLookupGate) {
           const gate = taskLookupGate;
           taskLookupGate = null;
-          await gate;
+          gate.enter();
+          await gate.opened;
         }
         const task = taskFor(environmentId);
         if (!task) return null;
@@ -310,12 +311,18 @@ export function createLifecycleHarness(options: LifecycleHarnessOptions = {}) {
       });
       return release;
     },
+    /** Holds the next task lookup; `reached` resolves once it is waiting. */
     gateNextTaskLookup: () => {
       let release!: () => void;
-      taskLookupGate = new Promise<void>((resolve) => {
+      let enter!: () => void;
+      const opened = new Promise<void>((resolve) => {
         release = resolve;
       });
-      return release;
+      const reached = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      taskLookupGate = { opened, enter };
+      return { reached, release };
     },
     events: () =>
       emitted.filter((entry) => entry.event === PR_MONITOR_CHANGED_EVENT).map((e) => e.payload),

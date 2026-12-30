@@ -3409,6 +3409,11 @@ describe("NativeAgentService", () => {
           ...userAuthority,
         })),
       }));
+      storage.coordinators.mergeActivity.beginTurn(
+        runtimeId,
+        "request-still-running",
+        userAuthority.lastTurnStartedAt,
+      );
       await internalDispatch(
         {
           environmentId: runtimeId,

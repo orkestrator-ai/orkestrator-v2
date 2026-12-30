@@ -3,7 +3,7 @@
  * is admitted by the native agent service, the stored permission is checked by
  * the merge, and GitHub, the agent and the merge decision are fakes.
  */
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,8 +25,10 @@ import {
 import { NativeAgentService } from "../native-agent/service.js";
 import { createEnvironment, createProject, type StorageService } from "../storage/service.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
-import { dropMergeRequest } from "./merge-permissions.js";
+import { cancelMergeRequest } from "./merge-permissions.js";
 import { CoordinatorRequestFlights } from "./request-flights.js";
+
+type Hook = () => Promise<unknown>;
 
 const RUNTIME = coordinatorRuntimeId("coord", "main");
 const url = (number: number) => `https://github.com/acme/repo/pull/${number}`;
@@ -40,17 +42,25 @@ let provider: ReturnType<typeof createProviderStub>;
 let context: CommandContext;
 let pulls: Map<number, { state: string; head: string; base: string }>;
 let decisions: Map<number, MergeDecision>;
-let notices: { state: string; body: string }[];
+let notices: { state: string; body: string; deliveredAt: string }[];
 let merged: number[];
+/** Run while the session is prepared, GitHub is read, or a merge is decided. */
+let during: { preparation?: Hook; read?: Hook; decision?: Hook };
 let requestCount = 0;
 
 function startService() {
-  provider = createProviderStub("codex");
+  provider = createProviderStub("codex", {
+    createSession: async () => {
+      await during.preparation?.();
+      return "provider-session";
+    },
+  });
   service = new NativeAgentService(storage, refusingInvoke, {
     provider: async () => provider.provider,
     beginCoordinatorTurn: () => () => undefined,
     coordinatorDelegationAvailable: async () => true,
     readMergeTarget: async (link) => {
+      await during.read?.();
       const pull = pulls.get(Number(link.split("/").at(-1)));
       return pull
         ? {
@@ -106,6 +116,7 @@ beforeEach(async () => {
   decisions = new Map();
   notices = [];
   merged = [];
+  during = {};
   for (const number of [7, 8, 9]) {
     pulls.set(number, { state: "open", head: shaOf(number), base: "main" });
     await storage.addEnvironment({
@@ -122,8 +133,12 @@ beforeEach(async () => {
       lanes: new MergeLanes(),
       reports: new MergeReports(storage),
       requiresChecks: async () => false,
-      decide: async (input: { prUrl: string }) =>
-        decisions.get(Number(input.prUrl.split("/").at(-1))) ?? { kind: "ready", report: [] },
+      decide: async (input: { prUrl: string }) => {
+        await during.decision?.();
+        return (
+          decisions.get(Number(input.prUrl.split("/").at(-1))) ?? { kind: "ready", report: [] }
+        );
+      },
     },
   } as unknown as CommandContext;
   startService();
@@ -164,6 +179,19 @@ const github = (async (input, init) => {
   });
 }) as typeof fetch;
 
+/** The backend starts again on the same data. */
+async function restart() {
+  await service.shutdown();
+  storage = await createStorage(dataDir);
+  storage.deliveredWorkflowNotices = async () => notices;
+  context = {
+    ...context,
+    storage,
+    runtime: { coordinatorRequests: new CoordinatorRequestFlights() },
+  } as unknown as CommandContext;
+  startService();
+}
+
 const caller = () => ({ projectId, coordinatorId: "coord", conversationId: "main" });
 /** What the coordinator hears for each merge it tries. */
 const mergeEach = async (...numbers: number[]) => {
@@ -180,17 +208,22 @@ const mergeEach = async (...numbers: number[]) => {
 
 interface Turn {
   mail?: boolean;
+  /** Taken back right before it reaches the agent. */
+  withdrawn?: boolean;
   recovery?: boolean;
   input?: Record<string, unknown>;
 }
 /** Sends one prompt to the coordinator and answers what the agent was sent. */
-async function send(prompt: string, { mail = false, recovery = false, input = {} }: Turn = {}) {
+async function send(
+  prompt: string,
+  { mail = false, recovery = false, withdrawn = false, input = {} }: Turn = {},
+) {
   requestCount += 1;
   await (
     service as unknown as {
       dispatchPromptInternal(
         input: Record<string, unknown>,
-        prepare: undefined,
+        prepare: unknown,
         ambiguous: boolean,
         mail: boolean,
         recovery: boolean,
@@ -205,7 +238,7 @@ async function send(prompt: string, { mail = false, recovery = false, input = {}
       prompt,
       ...input,
     },
-    undefined,
+    withdrawn ? async () => ({ dispatch: true, stillEligible: () => false }) : undefined,
     false,
     mail,
     recovery,
@@ -213,6 +246,17 @@ async function send(prompt: string, { mail = false, recovery = false, input = {}
   return provider.send.mock.calls.at(-1)?.[1] ?? "";
 }
 const user = (prompt: string) => send(prompt, { input: { userInteraction: true } });
+/** The newest turn finished, as an observer of its outcome records it. */
+const endTurn = async () => {
+  const session = (await storage.listNativeAgentSessions()).find(
+    (item) => item.environmentId === RUNTIME,
+  );
+  (
+    service as unknown as { settleArtifactTurn(session: unknown, requestId: string): void }
+  ).settleArtifactTurn(session, `request-${requestCount}`);
+};
+const setMode = (authorizedMerge: "off" | "on-request" | "autonomous") =>
+  storage.patchRepositorySettings(projectId, { authorizedMerge });
 const requests = async () =>
   (await storage.coordinators.getCoordinatorWorkspace(projectId))!.conversations[0]!
     .requestedMerges ?? [];
@@ -220,6 +264,7 @@ const reportReady = (...numbers: number[]) =>
   notices.push(
     ...numbers.map((number) => ({
       state: "pr-ready",
+      deliveredAt: new Date(0).toISOString(),
       body: `Ready.\n- Pull request: ${url(number)}\n`,
     })),
   );
@@ -282,26 +327,122 @@ test("a postponed merge outlives other turns, mail and a restart, and then merge
   await user("Merge PR #8");
   await mergeEach(8);
   const [asked] = await requests();
+  await endTurn();
   await user("How is the other work going?");
-  await service.shutdown();
-  storage = await createStorage(dataDir);
-  storage.deliveredWorkflowNotices = async () => notices;
-  context = { ...context, storage };
-  startService();
+  await restart();
   // The wake that ends the tests: neither it nor the restart extends the time.
   const wake = await send("The pull request is ready.", { mail: true });
   expect(wake).toContain("Merge requests that wait for tests: PR #8.");
   expect(await requests()).toEqual([asked!]);
   decisions.delete(8);
   expect(await mergeEach(8)).toEqual(["merged"]);
+  // It waits no more, and a repeated call only reads the same answer again.
+  expect(await requests()).toEqual([]);
+  expect(await mergeEach(8)).toEqual(["merged"]);
+  expect(merged).toEqual([8]);
+  expect(await user("What is next?")).not.toContain("wait for tests");
+});
+
+test("a request that does not wait ends with its turn, and with a restart", async () => {
+  await user("Merge PR #7 and #8");
+  expect(await mergeEach(7)).toEqual(["merged"]);
+  await endTurn();
+  expect(await mergeEach(8)).toEqual([expect.stringContaining("direct user")]);
+  await restart();
+  expect(await mergeEach(8)).toEqual([expect.stringContaining("direct user")]);
+  // Also when the restart is what cut the turn off.
+  await user("Merge PR #8");
+  await restart();
+  expect(await requests()).toHaveLength(1);
+  expect(await mergeEach(8)).toEqual([expect.stringContaining("direct user")]);
+  expect(merged).toEqual([7]);
+});
+
+test("the first try of each goes in the order of the message", async () => {
+  decisions.set(7, TESTING);
+  await user("Merge PR #7 and #9");
+  expect(await mergeEach(9)).toEqual([
+    expect.stringContaining("Call github_write kind merge for #7 first"),
+  ]);
+  // A wait counts as a try, so it does not hold up the next one.
+  expect(await mergeEach(7, 9)).toEqual([
+    expect.stringContaining("merge it then without asking again"),
+    "merged",
+  ]);
+});
+
+test("calls at the same time still merge in the order of the message", async () => {
+  await user("Merge PR #7 and #9");
+  await Promise.all([mergeEach(9), mergeEach(7)]);
+  expect(merged[0]).toBe(7);
+  expect(await mergeEach(9)).toEqual(["merged"]);
+  expect(merged).toEqual([7, 9]);
+});
+
+test("a late answer about an earlier request changes nothing about a newer one", async () => {
+  decisions.set(8, TESTING);
+  await user("Merge PR #8");
+  const newer = "f".repeat(40);
+  during.decision = async () => {
+    during.decision = undefined;
+    await cancelMergeRequest(storage, caller(), url(8));
+    pulls.get(8)!.head = newer;
+    await user("Merge PR #8");
+  };
+  expect(await mergeEach(8)).toEqual([expect.stringContaining("request ended, so ask them")]);
+  const after = await requests();
+  expect(after).toMatchObject([{ url: url(8), headSha: newer }]);
+  expect(after[0]).not.toHaveProperty("waiting");
+});
+
+test("a wait nobody can be woken for says to try again", async () => {
+  decisions.set(8, TESTING);
+  await user("Merge PR #8");
+  const follow = spyOn(storage.coordinators, "followCoordinatorPullRequest").mockRejectedValue(
+    new Error("store unavailable"),
+  );
+  const [answer] = await mergeEach(8);
+  expect(follow).toHaveBeenCalled();
+  expect(answer).toContain("Call github_write kind merge again in a few minutes");
+  expect(answer).not.toContain("You are woken");
+  expect(await requests()).toMatchObject([{ url: url(8), waiting: true }]);
+  decisions.delete(8);
+  expect(await mergeEach(8)).toEqual(["merged"]);
+});
+
+test("a wait follows the pull request as its environment spells it", async () => {
+  const spelled = url(8).replace("acme/repo", "Acme/Repo");
+  const environment = (await storage.loadEnvironments()).find((item) => item.prUrl === url(8))!;
+  await storage.updateEnvironment(environment.id, { prUrl: spelled });
+  decisions.set(8, TESTING);
+  await user("Merge PR #8");
+  await mergeEach(8);
+  expect(await storage.coordinators.listCoordinatorWorkflowAssociations(projectId)).toMatchObject([
+    { resourceId: environment.id, pullRequest: { prUrl: spelled } },
+  ]);
+});
+
+test("a pull request reported while the message was being sent is not part of “all”", async () => {
+  reportReady(7);
+  during.preparation = async () => {
+    await Bun.sleep(5);
+    notices.push({
+      state: "pr-ready",
+      deliveredAt: new Date().toISOString(),
+      body: `Ready.\n- Pull request: ${url(9)}\n`,
+    });
+  };
+  await user("Merge them all");
+  expect(notices).toHaveLength(2);
+  expect((await requests()).map((request) => request.url)).toEqual([url(7)]);
 });
 
 test("the coordinator can take a request back, and nothing brings it back", async () => {
   decisions.set(8, TESTING);
   await user("Merge PR #8");
   await mergeEach(8);
-  expect(await dropMergeRequest(storage, caller(), url(8))).toBe(true);
-  expect(await dropMergeRequest(storage, caller(), url(8))).toBe(false);
+  expect(await cancelMergeRequest(storage, caller(), url(8))).toBe(true);
+  expect(await cancelMergeRequest(storage, caller(), url(8))).toBe(false);
   decisions.delete(8);
   await send("The pull request is ready.", { mail: true });
   expect(await mergeEach(8)).toEqual([expect.stringContaining("direct user")]);
@@ -318,6 +459,69 @@ test("leaving On request ends every request, also when it is turned on again", a
   await user("Merge PR #9");
   await storage.patchRepositorySettings(projectId, { prBaseBranch: "main" });
   expect(await requests()).toHaveLength(1);
+});
+
+test("a request stays ended when removing it failed as the setting changed", async () => {
+  decisions.set(8, TESTING);
+  await user("Merge PR #8");
+  await mergeEach(8);
+  const write = spyOn(storage.coordinators, "mutateCoordinatorWorkspace").mockRejectedValueOnce(
+    new Error("store unavailable"),
+  );
+  await setMode("off");
+  write.mockRestore();
+  await setMode("on-request");
+  // Still stored, but from a period that is over.
+  expect(await requests()).toHaveLength(1);
+  decisions.delete(8);
+  expect(await mergeEach(8)).toEqual([expect.stringContaining("direct user")]);
+  expect(await user("What is next?")).not.toContain("wait for tests");
+});
+
+test("a setting that changes while GitHub is read leaves the message without a request", async () => {
+  during.read = async () => {
+    during.read = undefined;
+    await setMode("off");
+    await setMode("on-request");
+  };
+  await user("Merge PR #7");
+  expect(await requests()).toEqual([]);
+  expect(await mergeEach(7)).toEqual([expect.stringContaining("direct user")]);
+});
+
+/** Runs `work` right after the next turn was admitted, before it is sent. */
+function afterAdmission(work: Hook) {
+  const mutate = storage.coordinators.mutateCoordinatorWorkspace.bind(storage.coordinators);
+  const write = spyOn(storage.coordinators, "mutateCoordinatorWorkspace").mockImplementation(
+    async (...args) => {
+      write.mockRestore();
+      const result = await mutate(...args);
+      await work();
+      return result;
+    },
+  );
+}
+
+test("a send that is taken back gives back only what still counts", async () => {
+  await user("Merge PR #7");
+  const asked = await requests();
+  // Nothing happened meanwhile: the turn it interrupted has its request again.
+  await send("A wake.", { mail: true, withdrawn: true });
+  expect(await requests()).toEqual(asked);
+  afterAdmission(async () => {
+    await setMode("off");
+    await setMode("on-request");
+  });
+  await send("A wake.", { mail: true, withdrawn: true });
+  expect(await requests()).toEqual([]);
+  expect(await mergeEach(7)).toEqual([expect.stringContaining("direct user")]);
+
+  decisions.set(8, TESTING);
+  await user("Merge PR #8");
+  await mergeEach(8);
+  afterAdmission(() => cancelMergeRequest(storage, caller(), url(8)));
+  await send("A wake.", { mail: true, withdrawn: true });
+  expect(await requests()).toEqual([]);
 });
 
 const SOURCES: [string, () => Turn][] = [
@@ -374,11 +578,7 @@ test("a restart grants nothing to the turn it interrupts or to an older record",
       requestedMergeUrl: url(7),
     })),
   }));
-  storage = await createStorage(dataDir);
-  storage.deliveredWorkflowNotices = async () => notices;
-  context = { ...context, storage };
-  await service.shutdown();
-  startService();
+  await restart();
   expect(await mergeEach(7)).toEqual([expect.stringContaining("direct user")]);
   // The conversation goes on, and one pull request can be asked for as before.
   await user("Merge PR #7");

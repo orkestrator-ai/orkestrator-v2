@@ -1,5 +1,6 @@
 import {
   coordinatorMainConversation,
+  coordinatorRuntimeId,
   type CoordinatorMergeRequest,
   type CoordinatorWorkflowAssociation,
 } from "@orkestrator/protocol/coordinator";
@@ -21,8 +22,14 @@ import {
 } from "../git/index.js";
 import { actionHash, withCoordinatorReceipt, type CoordinatorCaller } from "./action-scope.js";
 import { decideCoordinatorMerge, type CoordinatorMergeDecision } from "./merge-decision.js";
-import { standingMergeRequest } from "../merge-requests.js";
-import { assertRequestedPull, dropMergeRequest, keepMergeRequest } from "./merge-permissions.js";
+import { mergeRequestRules, standingMergeRequest } from "../merge-requests.js";
+import {
+  assertMergeOrder,
+  assertRequestedPull,
+  claimMergeRequest,
+  endMergeRequest,
+  keepMergeRequest,
+} from "./merge-permissions.js";
 import { mergeWordings, projectPullUrl } from "./merge-request.js";
 
 const log = createLogger("coordinator");
@@ -32,7 +39,8 @@ const GITHUB_CLOCK_SKEW_MS = 60_000;
 
 /**
  * What allows the merge. On request, `request`: the user asked for this PR at
- * that commit and base branch. Autonomous, the coordinator raised the PR:
+ * that commit and base branch, or `merged`: an earlier call merged it, and this
+ * one only reads that answer again. Autonomous, the coordinator raised the PR:
  * - `pipeline`: a build pipeline recorded this exact URL as the PR it shipped;
  * - `proposal`: Orkestrator recorded this exact URL when it opened the PR of an
  *   AGENTS.md proposal of this project, and the user approved merging it. That
@@ -44,9 +52,13 @@ const GITHUB_CLOCK_SKEW_MS = 60_000;
  */
 type Ownership =
   | { kind: "request"; request: CoordinatorMergeRequest }
+  | { kind: "merged" }
   | { kind: "pipeline" }
   | { kind: "proposal"; headSha: string; baseBranch: string }
   | { kind: "publication"; since: string };
+
+/** The receipt of a pull request's merge. GitHub merges it once. */
+const mergeReceiptId = (url: string): string => "merge-pr:" + actionHash(url);
 
 function sameLogin(a: string | null | undefined, b: string | null | undefined): boolean {
   return !!a && !!b && a.toLowerCase() === b.toLowerCase();
@@ -96,7 +108,7 @@ function autonomousOwnership(
 }
 
 async function authorizeMerge(
-  { storage, nodeCoordination }: CommandContext,
+  { storage, nodeCoordination, runtime }: CommandContext,
   caller: CoordinatorCaller,
   number: number,
 ) {
@@ -118,11 +130,20 @@ async function authorizeMerge(
   const matches = (value: unknown) =>
     typeof value === "string" && value.toLowerCase() === url.toLowerCase();
   if (mode === "on-request") {
-    const request = standingMergeRequest(conversation, url, Date.now());
-    if (!request)
+    const rules = await mergeRequestRules(storage, caller, Date.now());
+    const request = standingMergeRequest(conversation, url, rules);
+    if (!request) {
+      // The merge ended the request. A call repeated because its answer was lost gets that answer.
+      const receiptId = mergeReceiptId(url);
+      if (
+        runtime.coordinatorRequests.unsavedReceipt(`${coordinatorId}\0${receiptId}`) ||
+        (await storage.coordinators.getCompletedCoordinatorActionReceipt(coordinatorId, receiptId))
+      )
+        return { url, mode, ownership: { kind: "merged" } as const };
       throw new Error(
         `On request requires a direct user message that is only the instruction: ${mergeWordings(number)}. Tell the user these wordings.`,
       );
+    }
     return { url, mode, ownership: { kind: "request", request } as const };
   }
   const approved = await nodeCoordination?.actions.approvedAgentsMdPullRequest(projectId, url);
@@ -166,7 +187,8 @@ interface OwnedPull {
 /**
  * A request counts only for what the user asked to merge, a proposal's approval
  * only for its commit and base branch, and a monitor-discovered URL only for a
- * PR the merging account opened after the publication was requested.
+ * PR the merging account opened after the publication was requested. Answers the
+ * request as it stands now, when one allows the merge.
  */
 async function assertOwnedPull(
   context: CommandContext,
@@ -174,9 +196,10 @@ async function assertOwnedPull(
   ownership: Ownership,
   pull: OwnedPull,
   viewerLogin: string,
-): Promise<void> {
+): Promise<CoordinatorMergeRequest | undefined> {
   if (ownership.kind === "request")
     return assertRequestedPull(context, caller, ownership.request, pull);
+  if (ownership.kind === "merged") throw new Error("This pull request was already merged.");
   if (
     ownership.kind === "proposal" &&
     (pull.expectedHeadSha !== ownership.headSha || pull.expectedBaseRef !== ownership.baseBranch)
@@ -184,11 +207,12 @@ async function assertOwnedPull(
     throw new Error(
       "This AGENTS.md pull request no longer holds exactly the change the user approved, or targets another branch. Do not retry: the user merges it, or asks you to directly under On request.",
     );
-  if (ownership.kind !== "publication") return;
+  if (ownership.kind !== "publication") return undefined;
   if (!sameLogin(pull.author, viewerLogin) || !notBefore(pull.createdAt, ownership.since))
     throw new Error(
       "Autonomous merge could not confirm that this coordinator's publication opened this PR: it was opened by another GitHub account or before the publication was requested. Ask the user to merge it.",
     );
+  return undefined;
 }
 
 /** The opener and time in GitHub's own pull request record. */
@@ -240,6 +264,9 @@ export async function mergeCoordinatorPr(
   const { url, mode, ownership } = await authorizeMerge(context, caller, number);
   const ref = parseGitHubPullRequestLink(url);
   if (!ref) throw new Error("Invalid project pull request.");
+  // The request this call works for. Whatever it does to the stored one applies
+  // to this one alone, never to one the user makes meanwhile.
+  let request = ownership.kind === "request" ? ownership.request : undefined;
   const watchIfBlocked = async (error: unknown) => {
     if (mode === "autonomous" && isChangesRequestedError(error))
       await watchBlockingReview(context, caller, url).catch((watchError: unknown) => {
@@ -256,13 +283,14 @@ export async function mergeCoordinatorPr(
     context,
     caller,
     {
-      requestId: "merge-pr:" + actionHash(url),
+      requestId: mergeReceiptId(url),
       action: "merge-pr",
       payload: { url },
     },
     (receipt) =>
-      inTurn(() =>
-        withGitHubToken(context, async (token) => {
+      inTurn(async () => {
+        if (request) await assertMergeOrder(context.storage, caller, request);
+        return withGitHubToken(context, async (token) => {
           const options = { fetchImpl, cache: null };
           const merged = (method: string, sha: string, reconciled: boolean) => {
             if (reconciled) log.info("pr.merge-reconciled", { ...caller, number, sha });
@@ -278,13 +306,14 @@ export async function mergeCoordinatorPr(
               token,
               options,
               ...(sleep ? { sleep } : {}),
-              assertOwned: (pull, viewer) =>
-                assertOwnedPull(context, caller, ownership, pull, viewer),
-              ...(mode === "on-request"
+              assertOwned: async (pull, viewer) => {
+                request = await assertOwnedPull(context, caller, ownership, pull, viewer);
+              },
+              ...(request
                 ? {
                     request: {
-                      keep: (place) => keepMergeRequest(context, caller, url, place),
-                      end: () => dropMergeRequest(context.storage, caller, url),
+                      keep: (place) => keepMergeRequest(context, caller, request!, place),
+                      end: () => endMergeRequest(context.storage, caller, request!),
                     },
                   }
                 : {}),
@@ -307,6 +336,7 @@ export async function mergeCoordinatorPr(
           }
           const { input, requireChecks, environmentId, report } = decision;
           const reports = environmentId && report ? context.mergeDecisions?.reports : undefined;
+          const claims: (() => void)[] = [];
           let sent = false;
           let through = false;
           let failure: unknown;
@@ -331,7 +361,7 @@ export async function mergeCoordinatorPr(
                         .authorizedMerge !== mode
                     )
                       throw new Error("Project or merge permission changed. Check the PR again.");
-                    await assertOwnedPull(
+                    request = await assertOwnedPull(
                       context,
                       caller,
                       current.ownership,
@@ -341,6 +371,10 @@ export async function mergeCoordinatorPr(
                     // Last read before the write: a review the head pin cannot see.
                     await recheckMergeReviews(token, ref, latest, options);
                     await reports?.write(environmentId!, url, report!);
+                    // Nothing waits between this and the write, so a request
+                    // taken back during the reads above still stops it.
+                    if (request)
+                      claims.push(await claimMergeRequest(context.storage, caller, request));
                     sent = true;
                   },
                 },
@@ -378,11 +412,23 @@ export async function mergeCoordinatorPr(
                 log.warn("pr.report-drop-failed", { error: formatLogError(error) });
               });
             await decision.release?.();
+            for (const release of claims) release();
           }
-        }),
-      ),
+        });
+      }),
     { keepUnsaved: true },
   );
+  if (request) {
+    context.storage.coordinators.mergeActivity.noteAttempt(
+      coordinatorRuntimeId(caller.coordinatorId, caller.conversationId),
+      request,
+    );
+    // Later turns must not hear that a merged pull request still waits. The
+    // merge is done whether or not this can be stored.
+    await endMergeRequest(context.storage, caller, request).catch((error: unknown) => {
+      log.warn("pr.merge-request-kept", { error: formatLogError(error) });
+    });
+  }
   return {
     url,
     method: asNonBlankString(result.method, "merge method"),

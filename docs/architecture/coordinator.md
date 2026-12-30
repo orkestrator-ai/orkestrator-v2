@@ -3156,7 +3156,9 @@ The backend reads the user's message (`parseMergeInstruction`,
   (`pr-ready`, or a finished Resolve tab with a ready PR). Only notices this
   machine's Orkestrator wrote and the conversation was given count, for as long
   as the mailbox keeps them; a notice another machine relayed does not, so such a
-  PR is asked for by number. When the message names another count, nothing is
+  PR is asked for by number. A notice given after the user sent the message adds
+  no PR, because they had not been told. When the message names another count, or
+  names one while GitHub gives no answer about one of them, nothing is
   permitted and the turn is told which ones are ready.
 - **Only a turn the user sent** can make a request (`turnMayRequestMerge`). Mail,
   wakes, timers, recovery, a retry, a resend, a queued prompt and an API caller
@@ -3166,24 +3168,38 @@ Each PR is read on GitHub when the message is sent, and its request
 (`requestedMerges` on the conversation) covers that commit and base branch. One
 that is not open, or that GitHub gives no answer about, is not permitted. The
 turn's context block says what is permitted, in which order, or why nothing is.
-Every PR is then decided and merged by itself.
+Every PR is then decided and merged by itself. The first try of each has to
+follow the order of the message (`assertMergeOrder`): a call for a later PR is
+refused until every earlier one was tried. A refusal or a wait counts as a try.
 
-**How long it lasts.** A request ends with its turn. When Orkestrator itself
+**How long it lasts.** A request ends with its turn. Which turns still run is
+kept in memory (`MergeRequestActivity`, `core/merge-requests.ts`), so a backend
+restart ends it too, and the user asks again. When Orkestrator itself
 postpones the merge because affected tests have to run, or wait to run, it is
 marked `waiting` and stands without another message. The PR is followed, its
 notices come even with status wakes Off, and its `pr-ready` notice says that the
-user already asked. A waiting request ends when:
+user already asked. When the PR could not be followed, the request stays and the
+coordinator is told to call merge again in a few minutes instead of waiting to be
+woken. A waiting request ends when:
 
-- the PR is merged or closed, or its check fails;
+- the PR is merged or closed, or its check fails. A failed check of another
+  commit, or one read before the user asked again, does not count;
 - its commits or base branch are not what the user asked to merge. Orkestrator's
   own update with the target branch does not end it: the merge check recorded
   that commit (`mergedFrom`), and a worker's machine relays it. One that does not
   relay it, because it is older, ends the request and the user is asked again;
-- Authorized merge leaves On request, also when it is turned back on;
+- Authorized merge leaves On request, also when it is turned back on. That save
+  gives the project a new period (`mergeRequestEpochs` in `config.json`), and a
+  request counts only in the period it was made in, even when it could not be
+  removed or its message was still being sent;
 - 24 hours have passed since the user asked;
 - the user takes it back: `github_write` with `kind: "cancel-merge"`
-  (`cancel_coordinator_merge`) ends it. Nothing the coordinator can call makes
-  or extends one.
+  (`cancel_coordinator_merge`) ends it, up to the moment the merge is sent to
+  GitHub. After that the answer is that it is too late. Nothing the coordinator
+  can call makes or extends one.
+
+An answer about one request never changes a newer one for the same PR: each is
+told apart by its time, commit, base branch and period (`sameMergeRequest`).
 
 A merge check for a request that ended pushes nothing more to the PR on this
 machine. On another machine it can still update the branch until its own
@@ -3346,7 +3362,9 @@ is left the line opens with `Nothing pending is sure to wake this conversation.`
   status wakes are off. A worker with another request still running counts as
   running;
 - pull requests with nothing left but the merge: "waiting only for the user's
-  merge", or "ready for you to merge" while Authorized merge is Autonomous;
+  merge", or "ready for you to merge" while Authorized merge is Autonomous or
+  the user [already asked](#merge-requests-on-request) for it. One whose request
+  still waits for tests counts as a wake, also while status wakes are off;
 - work already reported that moves on only when someone acts: a paused build or
   review, a pull request that conflicts or fails its checks with no Resolve tab
   at work, a graph run waiting for a person. So is an open pull request held by a

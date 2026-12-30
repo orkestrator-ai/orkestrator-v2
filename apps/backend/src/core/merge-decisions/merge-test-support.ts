@@ -8,6 +8,7 @@ import {
 import type { CoordinatorWorkspace } from "@orkestrator/protocol/coordinator";
 import type { ReviewValidationTestReport } from "@orkestrator/protocol/review-workflow";
 import { FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
+import { MergeRequestActivity } from "../merge-requests.js";
 import type { Environment } from "../models.js";
 import type { PersistedBuildPipeline } from "../storage/index.js";
 import { createEnvironment } from "../storage/service.js";
@@ -163,6 +164,8 @@ export class MergeHarness {
   duringMerge: () => void = () => {};
   origin: MergeOrigin = AUTO_MERGE;
   authorizedMerge: "off" | "on-request" | "autonomous" = "off";
+  /** The project's On request period (`CoordinatorMergeRequest.epoch`). */
+  mergeRequestEpoch: string | undefined = undefined;
   coordinator: Pick<CoordinatorWorkspace, "projectId" | "lifecycleState" | "conversations"> | null =
     null;
   now = Date.parse("2026-12-26T10:00:00.000Z");
@@ -190,7 +193,11 @@ export class MergeHarness {
         prBaseBranch: "main",
         authorizedMerge: this.authorizedMerge,
       }),
-      coordinators: { getCoordinatorWorkspaceById: async () => this.coordinator },
+      mergeRequestEpoch: async () => this.mergeRequestEpoch,
+      coordinators: {
+        mergeActivity: new MergeRequestActivity(),
+        getCoordinatorWorkspaceById: async () => this.coordinator,
+      },
       getBuildPipeline: async (id: string) => this.persisted().find((entry) => entry.id === id),
       getMultiReviewWorkflow: async () => null,
       listMultiReviewWorkflows: async () => [],

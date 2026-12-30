@@ -134,6 +134,12 @@ export interface CoordinatorMergeRequest {
   /** The commit it covers: the one when asked, or Orkestrator's own update of it. */
   headSha: string;
   baseBranch: string;
+  /**
+   * The project's On request period it was made in. It counts in no other one,
+   * so turning the setting off and on again never brings it back. Absent until
+   * the setting has once been turned off.
+   */
+  epoch?: string;
   /** Orkestrator postponed the merge for affected tests, so it outlives that turn. */
   waiting?: true;
 }

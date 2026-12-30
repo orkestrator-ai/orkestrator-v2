@@ -18,7 +18,7 @@ import {
 } from "../git/index.js";
 import type { MergeDecision } from "../merge-decisions/index.js";
 import type { CoordinatorCaller } from "./action-scope.js";
-import type { MergeRequestPlace } from "./merge-permissions.js";
+import type { KeptMergeRequest, MergeRequestPlace } from "./merge-permissions.js";
 
 const log = createLogger("coordinator");
 
@@ -145,7 +145,7 @@ async function decider(
     const { projectId, coordinatorId } = caller;
     return {
       environmentId: local.id,
-      place: { environmentId: local.id },
+      place: { environmentId: local.id, prUrl: local.prUrl! },
       decide: async (input) => ({
         decision: await service.decide({
           environmentId: local.id,
@@ -161,7 +161,11 @@ async function decider(
   ).find((item) => item.nodeId && sameUrl(item.pullRequest?.prUrl, prUrl));
   if (follow?.nodeId)
     return {
-      place: { environmentId: follow.resourceId, nodeId: follow.nodeId },
+      place: {
+        environmentId: follow.resourceId,
+        nodeId: follow.nodeId,
+        prUrl: follow.pullRequest!.prUrl!,
+      },
       decide: remoteDecide(
         context,
         caller,
@@ -238,8 +242,8 @@ export async function decideCoordinatorMerge(
     ) => void | Promise<void>;
     /** The user's request behind an On request merge. */
     request?: {
-      /** It stays while Orkestrator tests first. False when it ended meanwhile. */
-      keep(place: MergeRequestPlace): Promise<boolean>;
+      /** It stays while Orkestrator tests first, unless it ended meanwhile. */
+      keep(place: MergeRequestPlace): Promise<KeptMergeRequest>;
       end(): Promise<unknown>;
     };
   },
@@ -264,20 +268,31 @@ export async function decideCoordinatorMerge(
   if (decision.kind !== "ready") {
     log.info("pr.merge-held", { ...caller, number: ref.number, decision: decision.kind });
     const waits = decision.kind === "testing" || decision.cause === "held";
-    const kept = waits && owner.place ? ((await input.request?.keep(owner.place)) ?? false) : false;
+    const kept = waits && owner.place ? await input.request?.keep(owner.place) : undefined;
+    // Without a follow no notice comes, so the coordinator has to ask itself.
+    const unfollowed =
+      "The user's request stays, but you could not be set up to be woken for it. Call github_write kind merge again in a few minutes, without asking the user again.";
     if (decision.kind === "refused") {
       if (decision.cause === "failed") await input.request?.end();
       throw new Error(
         `This pull request does not merge by itself: ${decision.reason}${
-          kept ? " The user's request stays: you are woken when it can merge." : ""
+          kept === "followed"
+            ? " The user's request stays: you are woken when it can merge."
+            : kept === "unfollowed"
+              ? ` ${unfollowed}`
+              : ""
         }`,
       );
     }
+    if (kept === "unfollowed")
+      throw new Error(
+        `Not merged yet: ${decision.reason} The affected tests run by themselves. ${unfollowed}`,
+      );
     throw new Error(
       `Not merged yet: ${decision.reason} The affected tests run by themselves, so do not retry. You are woken when they end; ${
         input.mode === "autonomous"
           ? "merge it then"
-          : kept
+          : kept === "followed"
             ? "the user's request stays, so merge it then without asking again"
             : "the user's request ended, so ask them then"
       }.`,

@@ -43,8 +43,13 @@ import {
 } from "./pr-attempt.js";
 import { CoordinatorNoticeRouter } from "./notice-router.js";
 import type { CoordinatorCaller } from "./action-scope.js";
-import { dropMergeRequest } from "./merge-permissions.js";
-import { standingMergeRequest } from "../merge-requests.js";
+import { endMergeRequest } from "./merge-permissions.js";
+import {
+  mergeRequestRules,
+  sameMergeRequest,
+  sameMergeUrl,
+  standingMergeRequest,
+} from "../merge-requests.js";
 import { multiReviewAddressFindingsIdentity } from "../review/index.js";
 import {
   agentMailStatusBudgetKey,
@@ -60,6 +65,7 @@ import {
   COORDINATOR_HANDOFF_RULE,
   COORDINATOR_PROGRESS_NOTICE_RULE,
   coordinatorMainConversation,
+  type CoordinatorMergeRequest,
   type CoordinatorWorkflowAssociation,
   type CoordinatorWorkspace,
 } from "@orkestrator/protocol/coordinator";
@@ -784,6 +790,24 @@ const REVIEW_PR_STATES: ReadonlySet<string> = new Set([
   "pr-unknown",
 ]);
 
+/**
+ * Whether what was read says that a waiting merge request is over. A failed
+ * check of another commit says nothing about it: the machine may not have
+ * reported the check that runs for this one yet.
+ */
+function endsMergeRequest(
+  { prState, pipelineResult }: CoordinatorPrReading,
+  { headSha }: CoordinatorMergeRequest,
+): boolean {
+  if (prState === "merged" || prState === "closed") return true;
+  if (pipelineResult?.status !== "failed" || pipelineResult.held) return false;
+  return (
+    pipelineResult.headSha === undefined ||
+    pipelineResult.headSha === headSha ||
+    pipelineResult.mergedFrom === headSha
+  );
+}
+
 /** Sends status wakes for coordinator-owned resources; see the module comment. */
 export class CoordinatorStatusWakes {
   private readonly timers: CoordinatorStatusWakeTimers;
@@ -1507,6 +1531,10 @@ export class CoordinatorStatusWakes {
     const remote = nodeId ? this.remote : null;
     if (nodeId && !remote?.pullRequestReading) return;
     mode = await this.effectiveMode(association.projectId, mode);
+    // Only a request that stood before the reading was taken can end by it.
+    const requestedBefore = association.pullRequest?.prUrl
+      ? await this.waitingMergeRequest(association, association.pullRequest.prUrl)
+      : null;
     let reading: CoordinatorPrReading;
     let name: string | undefined;
     let deleting = false;
@@ -1548,7 +1576,7 @@ export class CoordinatorStatusWakes {
       }
     }
     let follow = association.pullRequest ?? { source: "create-pr" as const };
-    if (follow.prUrl && reading.prUrl && reading.prUrl !== follow.prUrl) {
+    if (follow.prUrl && reading.prUrl && !sameMergeUrl(reading.prUrl, follow.prUrl)) {
       // Another pull request on the worker is not the one this conversation follows.
       await this.endFollow(association);
       return;
@@ -1572,13 +1600,13 @@ export class CoordinatorStatusWakes {
     if (requested) {
       // The user waits for this merge, so its notices come even with status wakes Off.
       if (MODE_ORDER[mode] < MODE_ORDER.settled) mode = "settled";
-      const { prState, pipelineResult } = reading;
+      const { request, caller } = requested;
       if (
-        prState === "merged" ||
-        prState === "closed" ||
-        (pipelineResult?.status === "failed" && !pipelineResult.held)
+        requestedBefore &&
+        sameMergeRequest(requestedBefore.request, request) &&
+        endsMergeRequest(reading, request)
       )
-        await dropMergeRequest(this.storage, requested, follow.prUrl!);
+        await endMergeRequest(this.storage, caller, request);
     }
     const held = prHeldReason(reading);
     if (held !== undefined && held !== (follow.heldReason ?? null)) {
@@ -1743,18 +1771,20 @@ export class CoordinatorStatusWakes {
     }
   }
 
-  /** The conversation whose user waits for this merge (On request), or null. */
+  /** The request of a user who waits for this merge (On request), or null. */
   private async waitingMergeRequest(
     { projectId, coordinatorId }: CoordinatorWorkflowAssociation,
     prUrl: string,
-  ): Promise<CoordinatorCaller | null> {
+  ): Promise<{ caller: CoordinatorCaller; request: CoordinatorMergeRequest } | null> {
     const workspace = await this.storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
     const main = workspace ? coordinatorMainConversation(workspace) : undefined;
-    if (!main || !standingMergeRequest(main, prUrl, this.timers.now())?.waiting) return null;
+    if (!main?.requestedMerges?.length) return null;
+    const caller = { projectId, coordinatorId, conversationId: main.id };
+    const rules = await mergeRequestRules(this.storage, caller, this.timers.now());
+    const request = standingMergeRequest(main, prUrl, rules);
+    if (!request?.waiting) return null;
     const { authorizedMerge } = await this.storage.getRepositoryConfig(projectId);
-    return authorizedMerge === "on-request"
-      ? { projectId, coordinatorId, conversationId: main.id }
-      : null;
+    return authorizedMerge === "on-request" ? { caller, request } : null;
   }
 
   /** Whether a review-blocked PR's change request has cleared; throttled, false when unknown. */

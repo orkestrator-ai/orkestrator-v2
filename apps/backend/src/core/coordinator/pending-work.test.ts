@@ -23,6 +23,7 @@ interface World {
   statusWakes?: "off" | "settled" | "stages";
   authorizedMerge?: "off" | "on-request" | "autonomous";
   suborks?: number;
+  requestedMerges?: string[];
   readings?: CoordinatorWorkReadings;
 }
 
@@ -73,6 +74,7 @@ function read(workflows: CoordinatorWorkflowAssociation[], world: World = {}) {
       coordinatorId: "coordinator-1",
       projectId: "project-1",
       suborks: world.suborks,
+      requestedMerges: world.requestedMerges,
       readings: "readings" in world ? world.readings : new CoordinatorWorkReadings(),
     },
     NOW,
@@ -243,6 +245,34 @@ describe("readCoordinatorPendingWork", () => {
       reviews: 1,
       pullRequests: 1,
     });
+  });
+
+  test("a merge the user asked for counts by its own notices, not as waiting for the user", async () => {
+    const prUrl = "https://github.com/acme/repo/pull/7";
+    const follow = (key: string) =>
+      association("pull-request", "env-1", {
+        ...told(`${key}:hash`),
+        pullRequest: { source: "create-pr", prUrl },
+      });
+    const world: World = {
+      statusWakes: "off",
+      authorizedMerge: "on-request",
+      requestedMerges: [prUrl.replace("acme/repo", "Acme/Repo")],
+    };
+    // Its tests run, and their end is told even with status wakes off.
+    expect(await read([follow("open")], world)).toEqual({
+      ...nothing,
+      pending: { pullRequests: 1 },
+    });
+    // Told ready: the coordinator merges it.
+    expect(await read([follow("ready")], world)).toEqual({ ...nothing, requestedPullRequests: 1 });
+    // Without the request both are as before.
+    const without = { ...world, requestedMerges: [] };
+    expect(await read([follow("open")], without)).toEqual({
+      ...nothing,
+      quiet: { pullRequests: 1 },
+    });
+    expect(await read([follow("ready")], without)).toEqual({ ...nothing, readyPullRequests: 1 });
   });
 
   test("work on another node counts by its machine's last answer", async () => {

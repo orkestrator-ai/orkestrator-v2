@@ -16,7 +16,7 @@ import {
   parseGitHubPullRequestLink,
 } from "@orkestrator/protocol/github-pull-requests";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { sameMergeUrl, standingMergeRequests } from "../merge-requests.js";
+import { mergeRequestRules, sameMergeUrl, standingMergeRequests } from "../merge-requests.js";
 import type { StorageService } from "../storage/index.js";
 
 const log = createLogger("coordinator");
@@ -161,7 +161,11 @@ export type ReadMergeTarget = (
 
 export type MergeRequestStorage = Pick<
   StorageService,
-  "coordinators" | "deliveredWorkflowNotices" | "getProject" | "getRepositoryConfig"
+  | "coordinators"
+  | "deliveredWorkflowNotices"
+  | "getProject"
+  | "getRepositoryConfig"
+  | "mergeRequestEpoch"
 >;
 
 /** What a turn's message grants, and what its context block says about merging. */
@@ -170,32 +174,43 @@ export interface TurnMergeRequest {
   note: string;
 }
 
+/** The conversation a message was sent in, and when. */
+interface AskingTurn {
+  projectId: string;
+  runtimeId: string;
+  tabId: string;
+  incarnationId: string;
+  submittedAt: number;
+}
+
 const NOTICE_URL = /^- Pull request: (https:\/\/github\.com\/\S+)$/m;
 
 /**
  * The pull requests whose newest notice in this conversation said that they are
  * ready, in the order they were reported. Only Orkestrator's own notices count
  * that the conversation was given: never an agent's mail or another machine's.
+ * One given after the user sent the message adds nothing to it, because they
+ * had not been told; it can only take a pull request away.
  */
 async function reportedReady(
   storage: MergeRequestStorage,
-  runtimeId: string,
-  tabId: string,
+  { runtimeId, tabId, incarnationId, submittedAt }: AskingTurn,
 ): Promise<string[]> {
   const ready = new Map<string, string>();
-  for (const { state, body } of await storage.deliveredWorkflowNotices(
+  for (const { state, body, deliveredAt } of await storage.deliveredWorkflowNotices(
     runtimeId,
     tabId,
+    incarnationId,
     "pull-request",
   )) {
     const url = NOTICE_URL.exec(body)?.[1];
     if (!url) continue;
-    ready.delete(url.toLowerCase());
-    if (
+    const isReady =
       state === "pr-ready" ||
-      (state === "resolve-finished" && body.includes("; ready to merge: yes"))
-    )
-      ready.set(url.toLowerCase(), url);
+      (state === "resolve-finished" && body.includes("; ready to merge: yes"));
+    if (isReady && Date.parse(deliveredAt) > submittedAt) continue;
+    ready.delete(url.toLowerCase());
+    if (isReady) ready.set(url.toLowerCase(), url);
   }
   return [...ready.values()];
 }
@@ -210,9 +225,7 @@ const NOTHING = "Merge permission: this message permits no merge, so merge nothi
 
 async function grantFor(
   deps: { storage: MergeRequestStorage; readTarget?: ReadMergeTarget },
-  projectId: string,
-  runtimeId: string,
-  tabId: string,
+  turn: AskingTurn,
   instruction: MergeInstruction,
 ): Promise<TurnMergeRequest> {
   const { storage, readTarget } = deps;
@@ -221,7 +234,7 @@ async function grantFor(
     note: `${NOTHING} ${why} Tell the user.`,
   });
   // Any valid number says which repository a link has to name.
-  const base = (await projectPullUrl(storage, projectId, 1))?.slice(0, -1);
+  const base = (await projectPullUrl(storage, turn.projectId, 1))?.slice(0, -1);
   if (!base) return refuse("This project has no GitHub repository.");
   let urls: string[];
   if (instruction.kind === "named") {
@@ -230,7 +243,7 @@ async function grantFor(
       return refuse("It names a pull request of another repository.");
   } else {
     const prefix = base.toLowerCase();
-    urls = (await reportedReady(storage, runtimeId, tabId)).filter((url) =>
+    urls = (await reportedReady(storage, turn)).filter((url) =>
       url.toLowerCase().startsWith(prefix),
     );
   }
@@ -266,6 +279,11 @@ async function grantFor(
       : "No open pull request was reported ready to merge in this conversation.";
     if (instruction.count !== undefined && instruction.count !== granted.length)
       return refuse(`It says ${instruction.count}, which does not match. ${ready}${unreadNote}`);
+    // One that could not be read may be open, so the number cannot be checked.
+    if (instruction.count !== undefined && unread.length > 0)
+      return refuse(
+        `It says ${instruction.count}, which cannot be checked, because GitHub gave no usable answer about ${pullNames(unread)}. ${ready}`,
+      );
     if (granted.length === 0)
       return refuse(`${ready}${unreadNote} The user can name them, such as “Merge PR #7 and #8”.`);
     if (granted.length > MAX_MERGE_REQUESTS) return refuse(`${tooMany} ${ready}`);
@@ -289,9 +307,19 @@ async function grantFor(
  */
 export async function turnMergeRequest(
   deps: { storage: MergeRequestStorage; readTarget?: ReadMergeTarget; now: number },
-  turn: { projectId: string; runtimeId: string; prompt: string; mayGrant: boolean },
+  turn: {
+    projectId: string;
+    runtimeId: string;
+    prompt: string;
+    mayGrant: boolean;
+    /** When the user sent it (ms). */
+    submittedAt: number;
+  },
 ): Promise<TurnMergeRequest | null> {
   const { storage, now } = deps;
+  // Before anything else is read: when the setting changes from here on, the
+  // requests carry a period that is over, and never count.
+  const epoch = await storage.mergeRequestEpoch(turn.projectId);
   if ((await storage.getRepositoryConfig(turn.projectId)).authorizedMerge !== "on-request")
     return null;
   const workspace = await storage.coordinators.getCoordinatorWorkspace(turn.projectId);
@@ -302,17 +330,29 @@ export async function turnMergeRequest(
     coordinatorRuntimeId(workspace.id, main.id) !== turn.runtimeId
   )
     return null;
-  const waiting = standingMergeRequests(main, now).filter((request) => request.waiting);
+  const rules = await mergeRequestRules(
+    storage,
+    { projectId: turn.projectId, coordinatorId: workspace.id, conversationId: main.id },
+    now,
+  );
+  const waiting = standingMergeRequests(main, rules).filter((request) => request.waiting);
   const instruction = turn.mayGrant ? parseMergeInstruction(turn.prompt) : null;
   const granted = instruction
-    ? await grantFor(deps, turn.projectId, turn.runtimeId, main.tabId, instruction)
+    ? await grantFor(
+        deps,
+        { ...turn, tabId: main.tabId, incarnationId: main.mailboxIncarnationId },
+        instruction,
+      )
     : null;
   if (!granted && waiting.length === 0) return null;
   const waitingNote = waiting.length
     ? `Merge requests that wait for tests: ${pullNames(waiting.map((request) => request.url))}. You are woken when each can merge; do not ask the user again. If the user no longer wants one, call github_write kind cancel-merge with its number.`
     : "";
   return {
-    requests: granted?.requests ?? [],
+    requests: (granted?.requests ?? []).map((request) => ({
+      ...request,
+      ...(epoch === undefined ? {} : { epoch }),
+    })),
     note: [granted?.note, waitingNote].filter(Boolean).join("\n"),
   };
 }

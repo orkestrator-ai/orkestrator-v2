@@ -1,13 +1,18 @@
 import { expect, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
-import type { CoordinatorMergeRequest } from "@orkestrator/protocol/coordinator";
+import {
+  coordinatorRuntimeId,
+  type CoordinatorMergeRequest,
+} from "@orkestrator/protocol/coordinator";
 import { buildCoordinatorRules } from "@orkestrator/protocol/coordinator-context";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import type { CommandContext } from "../commands/index.js";
 import type { CommandHandler } from "../commands/context.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { registerControllerWorkflowCommands } from "../commands/registry-controller-workflows.js";
+import { MergeRequestActivity } from "../merge-requests.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
+import { cancelMergeRequest } from "./merge-permissions.js";
 import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
 import type { ApprovedAgentsMdPullRequest } from "../nodes/node-action-requests.js";
 import { MergeReports } from "../merge-decisions/reports.js";
@@ -28,6 +33,8 @@ function fixture() {
     requestedMerges: [{ url, requestedAt, headSha: sha, baseBranch: "main" }] as
       CoordinatorMergeRequest[] | undefined,
   };
+  const mergeActivity = new MergeRequestActivity();
+  mergeActivity.beginTurn(coordinatorRuntimeId("coord", "main"), "request", requestedAt);
   const followed: Record<string, unknown>[] = [];
   const follows: {
     id?: string;
@@ -51,10 +58,14 @@ function fixture() {
       global: { useHostGitHubCredentials: false, githubToken: "fixture-only" },
     }),
     getRepositoryConfig: async () => config,
+    mergeRequestEpoch: async () => undefined,
     getProject: async () => ({ gitUrl: "git@github.com:acme/repo.git" }),
     loadEnvironments: async () => [],
     listBuildPipelines: async () => pipelines,
     coordinators: {
+      mergeActivity,
+      getCompletedCoordinatorActionReceipt: async () =>
+        receipt ? { state: "completed", result: receipt } : null,
       admitCoordinatorActionReceipt: async () =>
         receipt
           ? { claimed: false, receipt: { state: "completed", result: receipt } }
@@ -113,9 +124,10 @@ function fixture() {
   const writes: unknown[] = [];
   const hooks = {
     reviewsRead: 0,
-    afterReviews: () => {},
+    afterReviews: (): void | Promise<void> => {},
     /** The PUT's answer; GitHub records the merge first unless it refuses. */
-    putAnswer: (): Response => Response.json({ merged: true, sha: "b".repeat(40) }),
+    putAnswer: (): Response | Promise<Response> =>
+      Response.json({ merged: true, sha: "b".repeat(40) }),
     /** Replaces a read's answer for a path suffix (strict readiness reads). */
     route: (_url: URL): Response | undefined => undefined,
   };
@@ -140,7 +152,7 @@ function fixture() {
     if (path.endsWith("/reviews")) {
       const answer = Response.json([...reviews]);
       hooks.reviewsRead += 1;
-      hooks.afterReviews();
+      await hooks.afterReviews();
       return answer;
     }
     if (path.endsWith("/check-runs")) return Response.json({ check_runs: [] });
@@ -1116,11 +1128,46 @@ test("a request ends when somebody else changes the commits or the base branch",
   expect([...commit.writes, ...base.writes]).toEqual([]);
 });
 
-test("a commit pushed right before the write is not merged for the user", async () => {
+test("a commit pushed after the user asked, or right before the write, is not merged", async () => {
   const f = fixture();
   f.pull.head.sha = updated;
   await expect(f.merge()).rejects.toThrow("changed this pull request's commits");
   expect(f.writes).toEqual([]);
+  // The first reads still saw the commit the user asked for.
+  const late = fixture();
+  late.hooks.afterReviews = () => {
+    if (late.hooks.reviewsRead === 1) late.pull.head.sha = updated;
+  };
+  await expect(late.merge()).rejects.toThrow();
+  expect(late.hooks.reviewsRead).toBeGreaterThan(0);
+  expect(late.writes).toEqual([]);
+});
+
+test("a request taken back during the last read stops the merge", async () => {
+  const f = fixture();
+  let ended: unknown;
+  f.hooks.afterReviews = async () => {
+    if (f.hooks.reviewsRead === 2) ended = await cancelMergeRequest(f.context.storage, caller, url);
+  };
+  await expect(f.merge()).rejects.toThrow("ended before the merge was sent to GitHub");
+  expect(ended).toBe(true);
+  expect(f.writes).toEqual([]);
+});
+
+test("taking a request back is refused once the merge is on its way", async () => {
+  const f = fixture();
+  let answer: unknown;
+  f.hooks.putAnswer = async () => {
+    answer = await cancelMergeRequest(f.context.storage, caller, url).catch(
+      (error: Error) => error.message,
+    );
+    return Response.json({ merged: true, sha: "b".repeat(40) });
+  };
+  expect(await f.merge()).toMatchObject({ url });
+  expect(answer).toContain("already sent to GitHub");
+  expect(f.conversation.requestedMerges).toEqual([]);
+  // Afterwards there is nothing left to take back.
+  expect(await cancelMergeRequest(f.context.storage, caller, url)).toBe(false);
 });
 
 test("failed tests end a request; another refusal leaves it to its turn", async () => {

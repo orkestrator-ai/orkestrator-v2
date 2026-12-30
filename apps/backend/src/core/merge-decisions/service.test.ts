@@ -870,6 +870,8 @@ describe("a target branch that moved", () => {
       await run(() => (harness.coordinator!.conversations[0]!.requestedMerges = [])),
     ).toMatchObject(ended);
     expect(await run(() => (harness.now += 24 * 60 * 60_000))).toMatchObject(ended);
+    // The setting was off for a while and is back.
+    expect(await run(() => (harness.mergeRequestEpoch = "second"))).toMatchObject(ended);
   });
 
   test("a coordinator's check pushes only while its mode allows it, and another machine's for a while", async () => {

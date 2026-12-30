@@ -37,7 +37,7 @@ import {
   type CoordinatorCaller,
 } from "./action-scope.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
-import { dropMergeRequest } from "./merge-permissions.js";
+import { cancelMergeRequest } from "./merge-permissions.js";
 import { projectPullUrl } from "./merge-request.js";
 import { launchWorkerPr, launchWorkerResolve } from "./pr.js";
 import type { Environment } from "../models.js";
@@ -327,7 +327,7 @@ export function registerCoordinatorSurfaceActions(
     const caller = await coordinatorCaller(args.scope, context);
     const url = await projectPullUrl(context.storage, caller.projectId, args.number);
     if (!url) throw new Error("Expected a pull request in this project's GitHub repository.");
-    return { url, ended: await dropMergeRequest(context.storage, caller, url) };
+    return { url, ended: await cancelMergeRequest(context.storage, caller, url) };
   });
 
   /**

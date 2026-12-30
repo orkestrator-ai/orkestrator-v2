@@ -53,6 +53,7 @@ import { earlierOutboxThrough, withoutKeptReports, wokenDelegation } from "./lat
 import type { StorageDatabase } from "./database.js";
 import { deepFreeze } from "./frozen-snapshot.js";
 import { recurringWorkMetrics } from "../recurring/index.js";
+import { MergeRequestActivity, sameMergeUrl } from "../merge-requests.js";
 import type { StorageFiles } from "./files.js";
 import type { StorageRepositories } from "./repositories.js";
 import type { DraftsRepository } from "./drafts.js";
@@ -105,6 +106,8 @@ export interface CoordinatorReadSnapshot {
 }
 
 export class CoordinatorsRepository {
+  /** Which stored merge requests this process may still act on. Never stored. */
+  readonly mergeActivity = new MergeRequestActivity();
   /** The current connection and revision's snapshot, including while it loads. */
   private readSnapshot: {
     database: StorageDatabase;
@@ -793,7 +796,10 @@ export class CoordinatorsRepository {
     });
   }
 
-  /** Ends every merge the user asked this project's coordinator for. Never rejects. */
+  /**
+   * Removes every merge the user asked this project's coordinator for. They
+   * stopped counting when the setting was saved, so a failure is only logged.
+   */
   async endCoordinatorMergeRequests(projectId: string): Promise<void> {
     await this.mutateCoordinatorWorkspace(projectId, (workspace) =>
       workspace?.conversations.some((conversation) => conversation.requestedMerges)
@@ -1595,7 +1601,9 @@ export class CoordinatorsRepository {
           item.resourceId === input.environmentId &&
           item.nodeId === input.nodeId &&
           !item.terminalNotifiedAt &&
-          (!input.prUrl || !item.pullRequest?.prUrl || item.pullRequest.prUrl === input.prUrl),
+          (!input.prUrl ||
+            !item.pullRequest?.prUrl ||
+            sameMergeUrl(item.pullRequest.prUrl, input.prUrl)),
       );
       // create_pr launches a PR tab only once the worker's record has no PR
       // URL (`launchWorkerPr`), so a live follow still bound to an earlier URL
@@ -1925,6 +1933,7 @@ export class CoordinatorsRepository {
  */
 export type CoordinatorsStorage = Pick<
   CoordinatorsRepository,
+  | "mergeActivity"
   | "getCoordinatorWorkspace"
   | "getCoordinatorWorkspaceById"
   | "listCoordinatorWorkspaces"

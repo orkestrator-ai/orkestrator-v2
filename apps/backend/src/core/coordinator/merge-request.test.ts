@@ -3,6 +3,8 @@ import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
 import {
   MERGE_REQUEST_MAX_AGE_MS,
+  MergeRequestActivity,
+  type MergeRequestRules,
   standingMergeRequest,
   standingMergeRequests,
 } from "../merge-requests.js";
@@ -121,14 +123,21 @@ test("only a fresh turn the user typed may carry a merge request", () => {
 const runtimeId = coordinatorRuntimeId("coord", "main");
 const ready = (number: number, state = "pr-ready", extra = "") => ({
   state,
+  deliveredAt: new Date(0).toISOString(),
   body: `Pull request of environment \`e${number}\` changed.\n- Pull request: ${pull(number)}\n- State: open; ready to merge: ${state === "pr-ready" || extra ? "yes" : "no"}\n`,
 });
 
 function world() {
-  const conversation: Record<string, unknown> = { id: "main", role: "main", tabId: "tab" };
+  const conversation: Record<string, unknown> = {
+    id: "main",
+    role: "main",
+    tabId: "tab",
+    mailboxIncarnationId: "incarnation",
+  };
   const state = {
     mode: "on-request",
-    notices: [] as { state: string; body: string }[],
+    epoch: undefined as string | undefined,
+    notices: [] as { state: string; body: string; deliveredAt: string }[],
     targets: new Map<string, Awaited<ReturnType<ReadMergeTarget>> | Error>(),
     conversation,
     reads: [] as string[],
@@ -136,14 +145,20 @@ function world() {
   const storage = {
     getProject: async () => ({ gitUrl: "git@github.com:acme/repo.git" }),
     getRepositoryConfig: async () => ({ authorizedMerge: state.mode }),
-    deliveredWorkflowNotices: async () => state.notices,
+    deliveredWorkflowNotices: async (_runtime: string, _tab: string, incarnation: string) =>
+      incarnation === "incarnation" ? state.notices : [],
+    mergeRequestEpoch: async () => state.epoch,
     coordinators: {
+      mergeActivity: new MergeRequestActivity(),
       getCoordinatorWorkspace: async () => ({ id: "coord", conversations: [conversation] }),
     },
   } as unknown as MergeRequestStorage;
   for (const number of [7, 8, 9])
     state.targets.set(pull(number), { state: "open", headSha: sha, baseBranch: "main" });
-  const ask = (prompt: string, turn: { runtimeId?: string; mayGrant?: boolean } = {}) =>
+  const ask = (
+    prompt: string,
+    turn: { runtimeId?: string; mayGrant?: boolean; submittedAt?: number } = {},
+  ) =>
     turnMergeRequest(
       {
         storage,
@@ -155,7 +170,14 @@ function world() {
           return target;
         },
       },
-      { projectId: "project", runtimeId, mayGrant: true, ...turn, prompt },
+      {
+        projectId: "project",
+        runtimeId,
+        mayGrant: true,
+        submittedAt: Date.now(),
+        ...turn,
+        prompt,
+      },
     );
   return { ...state, state, ask, storage };
 }
@@ -194,7 +216,13 @@ test("without a way to ask GitHub nothing is permitted", async () => {
   const w = world();
   const answer = await turnMergeRequest(
     { storage: w.storage, now: Date.now() },
-    { projectId: "project", runtimeId, prompt: "Merge PR #7", mayGrant: true },
+    {
+      projectId: "project",
+      runtimeId,
+      prompt: "Merge PR #7",
+      mayGrant: true,
+      submittedAt: Date.now(),
+    },
   );
   expect(answer!.requests).toEqual([]);
   expect(answer!.note).toContain("merge nothing");
@@ -225,7 +253,7 @@ test("all covers exactly the open pull requests last reported ready here", async
     ready(7, "resolve-finished", "ready"),
     // It was ready once; the newest report says otherwise.
     ready(6, "pr-conflicts"),
-    { state: "pr-ready", body: `- Pull request: ${pull(9, "acme/other")}\n` },
+    { ...ready(9), body: `- Pull request: ${pull(9, "acme/other")}\n` },
   );
   for (const prompt of ["Merge them all", "Yes to all, merge please", "Merge both"])
     expect(urls(await w.ask(prompt))).toEqual([pull(8), pull(7)]);
@@ -241,6 +269,41 @@ test("a count that differs permits nothing and names the ready ones", async () =
   const none = await world().ask("Merge them all");
   expect(none!.requests).toEqual([]);
   expect(none!.note).toContain("No open pull request was reported ready");
+});
+
+test("a count is not met by leaving out one that GitHub gave no answer about", async () => {
+  const w = world();
+  w.state.notices.push(ready(7), ready(8), ready(9));
+  w.targets.set(pull(9), new Error("timeout"));
+  const both = await w.ask("Merge both");
+  expect(both!.requests).toEqual([]);
+  expect(both!.note).toContain("no usable answer about PR #9");
+  expect(both!.note).toContain("reported ready to merge here: PR #7, PR #8.");
+  // Without a number the user named no set, so the others can go.
+  expect(urls(await w.ask("Merge them all"))).toEqual([pull(7), pull(8)]);
+});
+
+test("all covers only what the user had been told when they sent the message", async () => {
+  const w = world();
+  const submittedAt = Date.parse("2026-12-30T12:00:00.000Z");
+  const at = (offset: number) => ({ deliveredAt: new Date(submittedAt + offset).toISOString() });
+  w.state.notices.push(
+    { ...ready(7), ...at(-1) },
+    { ...ready(8), ...at(-1) },
+    { ...ready(9), ...at(1) },
+    // Reported again just now: it was ready before, and still is.
+    { ...ready(7), ...at(1) },
+    // Not ready any more, which counts whenever it came.
+    { ...ready(8, "pr-conflicts"), ...at(1) },
+  );
+  expect(urls(await w.ask("Merge them all", { submittedAt }))).toEqual([pull(7)]);
+});
+
+test("a request carries the On request period it was made in", async () => {
+  const w = world();
+  expect((await w.ask("Merge PR #7"))!.requests[0]).not.toHaveProperty("epoch");
+  w.state.epoch = "second";
+  expect((await w.ask("Merge PR #7"))!.requests).toMatchObject([{ epoch: "second" }]);
 });
 
 test("Off, Autonomous, a side agent and a turn that is not the user's ask GitHub nothing", async () => {
@@ -289,6 +352,13 @@ test("a new turn keeps what waits, ends the rest and never extends a wait by its
   ]);
 });
 
+const rules = (now: number, more: Partial<MergeRequestRules> = {}): MergeRequestRules => ({
+  now,
+  epoch: undefined,
+  turnRuns: () => true,
+  ...more,
+});
+
 test("a request counts in its own user turn, or for 24 hours while it waits", () => {
   const now = Date.parse("2026-12-30T12:00:00.000Z");
   const requestedAt = new Date(now).toISOString();
@@ -298,24 +368,53 @@ test("a request counts in its own user turn, or for 24 hours while it waits", ()
     lastTurnStartedAt: requestedAt,
     requestedMerges: [request],
   };
-  expect(standingMergeRequest(turn, pull(7).toUpperCase(), now)).toEqual(request);
-  expect(standingMergeRequest({ ...turn, lastTurnOrigin: "mail" }, pull(7), now)).toBeUndefined();
+  expect(standingMergeRequest(turn, pull(7).toUpperCase(), rules(now))).toEqual(request);
+  expect(
+    standingMergeRequest({ ...turn, lastTurnOrigin: "mail" }, pull(7), rules(now)),
+  ).toBeUndefined();
+  // Its turn is over, or this process never ran it.
+  expect(
+    standingMergeRequest(turn, pull(7), rules(now, { turnRuns: () => false })),
+  ).toBeUndefined();
   // An older backend starts turns without clearing a field it does not know.
   expect(
-    standingMergeRequest({ ...turn, lastTurnStartedAt: "2026-12-30T13:00:00.000Z" }, pull(7), now),
+    standingMergeRequest(
+      { ...turn, lastTurnStartedAt: "2026-12-30T13:00:00.000Z" },
+      pull(7),
+      rules(now),
+    ),
   ).toBeUndefined();
   const waits = {
     lastTurnOrigin: "mail" as const,
     requestedMerges: [{ ...request, waiting: true as const }],
   };
-  expect(standingMergeRequests(waits, now + MERGE_REQUEST_MAX_AGE_MS - 1)).toHaveLength(1);
-  expect(standingMergeRequests(waits, now + MERGE_REQUEST_MAX_AGE_MS)).toEqual([]);
-  expect(standingMergeRequests(waits, now - 24 * 60 * 60_000)).toEqual([]);
+  expect(standingMergeRequests(waits, rules(now + MERGE_REQUEST_MAX_AGE_MS - 1))).toHaveLength(1);
+  expect(standingMergeRequests(waits, rules(now + MERGE_REQUEST_MAX_AGE_MS))).toEqual([]);
+  expect(standingMergeRequests(waits, rules(now - 24 * 60 * 60_000))).toEqual([]);
+  // It does not need its turn, but the On request period it was made in.
+  expect(standingMergeRequests(waits, rules(now, { turnRuns: () => false }))).toHaveLength(1);
+  expect(standingMergeRequests(waits, rules(now, { epoch: "second" }))).toEqual([]);
+});
+
+test("a turn's requests end with that turn, and a withdrawn send gives back the one before", () => {
+  const activity = new MergeRequestActivity();
+  activity.beginTurn(runtimeId, "first", "1");
+  activity.beginTurn(runtimeId, "second", "2");
+  expect([activity.runs(runtimeId, "1"), activity.runs(runtimeId, "2")]).toEqual([true, true]);
+  activity.endTurns(runtimeId, ["second"]);
+  expect([activity.runs(runtimeId, "1"), activity.runs(runtimeId, "2")]).toEqual([true, false]);
+  activity.endTurns(runtimeId, ["unrelated"]);
+  expect(activity.runs(runtimeId, "1")).toBe(true);
+  expect(activity.runs(coordinatorRuntimeId("coord", "side"), "1")).toBe(false);
+  activity.endTurns(runtimeId, ["first"]);
+  expect(activity.runs(runtimeId, "1")).toBe(false);
 });
 
 test("malformed and older records hold no request", () => {
   const turn = { lastTurnOrigin: "user" as const, lastTurnStartedAt: "t" };
   for (const requestedMerges of [undefined, "x", {}, [null, 1, { url: pull(7) }]])
-    expect(standingMergeRequests({ ...turn, requestedMerges } as never, 0)).toEqual([]);
-  expect(standingMergeRequests({ ...turn, requestedMergeUrl: pull(7) } as never, 0)).toEqual([]);
+    expect(standingMergeRequests({ ...turn, requestedMerges } as never, rules(0))).toEqual([]);
+  expect(standingMergeRequests({ ...turn, requestedMergeUrl: pull(7) } as never, rules(0))).toEqual(
+    [],
+  );
 });

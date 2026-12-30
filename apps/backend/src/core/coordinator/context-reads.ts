@@ -11,9 +11,18 @@ import {
   type CoordinatorOpenWorkItem,
   type CoordinatorWaitingOn,
 } from "@orkestrator/protocol/coordinator-context";
-import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
+import {
+  coordinatorMainConversation,
+  type CoordinatorWorkflowAssociation,
+  type CoordinatorWorkspace,
+} from "@orkestrator/protocol/coordinator";
 import { normalizeAgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import {
+  mergeRequestRules,
+  type MergeRequestRulesStorage,
+  standingMergeRequests,
+} from "../merge-requests.js";
 import {
   type CoordinatorPendingInput,
   type CoordinatorPendingStorage,
@@ -66,6 +75,31 @@ function withKnownEnds(
   });
 }
 
+type CoordinatorWaitingStorage = CoordinatorPendingStorage & {
+  mergeRequestEpoch: MergeRequestRulesStorage["mergeRequestEpoch"];
+  coordinators: MergeRequestRulesStorage["coordinators"];
+};
+
+/** The pull requests this coordinator's user asked to merge and that wait for tests. */
+async function waitingMergeUrls(
+  storage: CoordinatorWaitingStorage,
+  workspaces: readonly CoordinatorWorkspace[],
+  { projectId, coordinatorId }: CoordinatorPendingInput,
+  authorizedMerge: unknown,
+): Promise<string[]> {
+  const workspace = workspaces.find((item) => item.id === coordinatorId);
+  const main = workspace ? coordinatorMainConversation(workspace) : undefined;
+  if (authorizedMerge !== "on-request" || !main?.requestedMerges?.length) return [];
+  const rules = await mergeRequestRules(
+    storage,
+    { projectId, coordinatorId, conversationId: main.id },
+    Date.now(),
+  );
+  return standingMergeRequests(main, rules)
+    .filter((request) => request.waiting)
+    .map((request) => request.url);
+}
+
 /**
  * What will wake a main coordinator, told to it on every turn. Null means the
  * state could not be read: the line is then left out, never "nothing pending".
@@ -73,7 +107,7 @@ function withKnownEnds(
  * open; a worker whose name cannot be read is named by its id.
  */
 export async function readCoordinatorWaitingOn(
-  storage: CoordinatorPendingStorage & Pick<StorageService, "getEnvironment">,
+  storage: CoordinatorWaitingStorage & Pick<StorageService, "getEnvironment">,
   input: CoordinatorPendingInput,
 ): Promise<CoordinatorWaitingOn | null> {
   try {
@@ -102,7 +136,14 @@ export async function readCoordinatorWaitingOn(
           return read || worker.recordedName || worker.resourceId;
         }),
       ),
-      readCoordinatorPendingWork(storage, workflows, input),
+      waitingMergeUrls(
+        storage,
+        snapshot.workspaces,
+        input,
+        config.repositories?.[input.projectId]?.authorizedMerge,
+      ).then((requestedMerges) =>
+        readCoordinatorPendingWork(storage, workflows, { ...input, requestedMerges }),
+      ),
     ]);
     const workersNeedingAnswer = open.length - workers.length;
     return {
@@ -123,7 +164,7 @@ export async function readCoordinatorWaitingOn(
  * line mentions. Throws when it cannot be read.
  */
 export async function listCoordinatorOpenWork(
-  storage: CoordinatorPendingStorage,
+  storage: CoordinatorWaitingStorage,
   input: CoordinatorPendingInput,
 ): Promise<CoordinatorOpenWorkItem[]> {
   const [snapshot, config] = await Promise.all([
@@ -145,5 +186,14 @@ export async function listCoordinatorOpenWork(
       ...(name ? { name } : {}),
     };
   });
-  return [...workers, ...(await readCoordinatorOpenWork(storage, workflows, input))];
+  const requestedMerges = await waitingMergeUrls(
+    storage,
+    snapshot.workspaces,
+    input,
+    config.repositories?.[input.projectId]?.authorizedMerge,
+  );
+  return [
+    ...workers,
+    ...(await readCoordinatorOpenWork(storage, workflows, { ...input, requestedMerges })),
+  ];
 }

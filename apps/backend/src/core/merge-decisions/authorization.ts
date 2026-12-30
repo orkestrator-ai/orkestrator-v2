@@ -7,14 +7,14 @@ import { coordinatorMainConversation } from "@orkestrator/protocol/coordinator";
 import type { Environment } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type { MergeOrigin } from "./record.js";
-import { standingMergeRequest } from "../merge-requests.js";
+import { mergeRequestRules, standingMergeRequest } from "../merge-requests.js";
 
 /** How long another machine's request stands without that machine asking again. */
 export const REMOTE_REQUEST_MS = 15 * 60_000;
 
 export type MergeAuthorizationStorage = Pick<
   StorageService,
-  "coordinators" | "getEnvironment" | "getRepositoryConfig" | "loadConfig"
+  "coordinators" | "getEnvironment" | "getRepositoryConfig" | "loadConfig" | "mergeRequestEpoch"
 >;
 
 /** Why nobody wants this merge any more, or null while the request stands. */
@@ -52,9 +52,20 @@ export async function withdrawnRequest(
         workspace.lifecycleState !== "ready"
       )
         return "The coordinator may not merge here any more.";
-      return origin.mode === "autonomous" ||
-        (current.prUrl &&
-          standingMergeRequest(coordinatorMainConversation(workspace), current.prUrl, now))
+      if (origin.mode === "autonomous") return null;
+      const main = coordinatorMainConversation(workspace);
+      const { projectId, coordinatorId } = origin;
+      return main &&
+        current.prUrl &&
+        standingMergeRequest(
+          main,
+          current.prUrl,
+          await mergeRequestRules(
+            storage,
+            { projectId, coordinatorId, conversationId: main.id },
+            now,
+          ),
+        )
         ? null
         : "The user's request to merge it has ended.";
     }

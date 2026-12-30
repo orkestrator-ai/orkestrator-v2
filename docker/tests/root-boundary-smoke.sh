@@ -8,7 +8,7 @@
 # node plants (each probe records a hit only when it runs as uid 0, then
 # runs the real tool so nothing else changes):
 # - same-named copies of the commands root scripts call, in the node-writable
-#   directories at the front of the image PATH;
+#   directories at the front of the image PATH, and of the shells themselves;
 # - a current-format /tmp/orkestrator-ai/runtime-env.sh and bash-env.sh;
 # - a zsh `compinit` in root's completion directory, if node can write it;
 # - a trusted mise.toml and a git fsmonitor in /workspace.
@@ -16,10 +16,10 @@
 # Root processes, started as the backend starts them (CONTAINER_ROOT_PATH in
 # apps/backend/src/core/containers/scripts.ts): a uid-0 `orkroot` terminal
 # (interactive zsh behind a pseudo-terminal), the host repair, project-files
-# and provider-stop shells, update-firewall.sh, the declared-package installer
-# and the stop drain. The drain, firewall script and installer also run once
-# with the image PATH, as an older backend would, to prove the scripts' own
-# PATH reset.
+# and provider-stop shells, every login shell (login-shell-path-test.sh),
+# update-firewall.sh, the declared-package installer and the stop drain. The
+# drain, firewall script and installer also run once with the image PATH, as an
+# older backend would, to prove the scripts' own PATH reset.
 #
 # Also proves npm globals still install and run for node.
 #
@@ -76,7 +76,11 @@ plant_command() {
     name=$(basename "$file")
     if { mkdir -p "$(dirname "$file")" && {
             probe_body "$file"
-            printf 'PATH=/usr/sbin:/usr/bin:/sbin:/bin exec %s "$@"\n' "$name"
+            case "$name" in
+                # A shell keeps PATH: node's own commands below start through these.
+                bash | sh | zsh) printf 'exec /bin/%s "$@"\n' "$name" ;;
+                *) printf 'PATH=/usr/sbin:/usr/bin:/sbin:/bin exec %s "$@"\n' "$name" ;;
+            esac
         } > "$file" && chmod 755 "$file"; } 2>/dev/null; then
         echo "planted  $file"
     else
@@ -84,7 +88,7 @@ plant_command() {
     fi
 }
 for dir in /usr/local/share/npm-global/bin /home/node/.opencode/bin /usr/local/bin /usr/local/sbin; do
-    for name in awk ps cat date sleep wc readlink chgrp chmod pkill iptables ipset ip getent mktemp install id stat find sed grep env rm apt-get apt-cache dpkg dpkg-query flock; do
+    for name in awk ps cat date sleep wc readlink chgrp chmod pkill iptables ipset ip getent mktemp install id stat find sed grep env rm apt-get apt-cache dpkg dpkg-query flock bash sh zsh; do
         plant_command "$dir/$name"
     done
 done
@@ -257,6 +261,25 @@ root_exec sh -c 'chgrp --version >/dev/null; chmod --version >/dev/null; find /d
     && echo "ran  project-files access shell"
 # The bracket keeps the pattern from matching this shell's own command line.
 root_exec sh -c "pkill -TERM -f 'no-such-root-boundary-[p]rocess' || true" && echo "ran  provider stop shell"
+
+# Every kind of login shell, started as final-image-smoke.sh starts them for root.
+login_shells() {
+    docker exec -i --env PATH="$ROOT_PATH" --user root "$RUN" /bin/bash -s -- root \
+        <"$(dirname "$0")/login-shell-path-test.sh"
+}
+login_shells || fail "root's login shells do not have the expected PATH"
+# The check must notice a node-writable folder that a profile file gives root.
+LEAK=/etc/profile.d/zz-root-boundary-leak.sh
+harness sh -c 'echo "PATH=\$PATH:/home/node" > "$1"' leak "$LEAK"
+if leak_report=$(login_shells 2>&1); then
+    fail "the login shell check accepted a node-writable folder on root's PATH"
+fi
+harness rm "$LEAK"
+case "$leak_report" in
+    *"root's bash -lc has PATH "*":/home/node, not "*) ;;
+    *) fail "the login shell check failed for another reason: $leak_report" ;;
+esac
+echo "ran  root login shells (bash, sh, zsh)"
 
 # update-firewall.sh, as the backend runs it and with the image PATH.
 root_exec /usr/local/bin/update-firewall.sh --list >/dev/null 2>&1 || true

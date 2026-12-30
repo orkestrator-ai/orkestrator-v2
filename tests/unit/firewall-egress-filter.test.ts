@@ -359,6 +359,8 @@ esac`;
     writeFileSync(
       join(dir, "check-connections.pl"),
       `${read("docker/orkestrator-egress-filter.pl").replace("main() unless caller;", "")}
+      # As main() has them: the option is required, and an edit writes to the set.
+      $opt{answers} = 'allowed-answers'; $SIG{PIPE} = 'IGNORE';
       $opt{names} = ${JSON.stringify(join(dir, "initial-names"))}; load_names();
       socketpair(my $client, my $peer, PF_UNIX, SOCK_STREAM, 0) or die $!;
       socketpair(my $upstream, my $origin, PF_UNIX, SOCK_STREAM, 0) or die $!;

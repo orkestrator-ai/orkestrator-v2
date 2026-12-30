@@ -1043,7 +1043,7 @@ sub change_answers {
 sub answer_open {
     my ($tuple) = @_;
     my $held = $answers{$tuple} or return 0;
-    return $held->{until} > monotonic();
+    return $held->{until} > monotonic() ? 1 : 0;
 }
 
 # When the last of a tuple's names lets go of it; 0 when none is left.

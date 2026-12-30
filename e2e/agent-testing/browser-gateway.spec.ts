@@ -29,6 +29,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { watchDockerCheck } from "./docker-startup-dialog";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { environmentChangeResourceKey } from "@orkestrator/protocol/change-resources";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
@@ -933,6 +934,18 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
         ),
       );
     }
+    // Without Docker access the app opens a dialog on every load, once its check
+    // answers. Let it come and go first: while it is open, `isVisible()` in
+    // `openFiles` finds no projects button, so the phone's drawer stays closed.
+    const reload = async () => {
+      const dockerCheck = watchDockerCheck(page);
+      try {
+        await page.reload();
+        await dockerCheck.settle();
+      } finally {
+        dockerCheck.stop();
+      }
+    };
     const openFiles = async () => {
       const expand = page.getByRole("button", {
         name: `Expand project ${fixture.name}`,
@@ -966,7 +979,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
         await page.keyboard.press("Enter");
       }
     };
-    await page.reload();
+    await reload();
     await openFiles();
     await expandFolder("src");
     await treeExpect(
@@ -1014,7 +1027,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
     await treeExpect(page.getByRole("button", { name: "inactive.o", exact: true })).toBeVisible();
     expect(subtreeReads).toBeGreaterThan(previousReads);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.reload();
+    await reload();
     await openFiles();
     await expandFolder("build");
     await treeExpect(

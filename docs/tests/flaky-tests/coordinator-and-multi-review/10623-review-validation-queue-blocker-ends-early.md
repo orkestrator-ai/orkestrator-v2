@@ -26,4 +26,5 @@
   - Fixed test with both 6.5 s pauses, in that same profile: passed.
 - **Stress:** `mise run test:logged -- --name queue-case-loaded -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/browser-gateway.spec.ts --workers=1 --repeat-each=2 --grep "review validation queues across"` passed 2 of 2 beside 32 busy loops on 16 cores.
 - **Changed after these runs:** they used a first version of the fix, whose blocker waited for a file to appear instead of a directory to go. The order of the test's steps is the same.
+- **Isolated suite:** at `3ea61483e`, which has the final version, this case passed in 22.4 s in `mise run test:agent:browser:isolated` (2026-12-30, three shards, one worker each). That run failed on another case, [2930](../previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md).
 - **Not shown:** the failure was reproduced with an injected pause, not with load alone, and which slow step used up the six seconds in the recorded run is unknown.

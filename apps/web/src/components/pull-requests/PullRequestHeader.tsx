@@ -517,26 +517,44 @@ export function PullRequestHeader({
 
   return (
     <header className="space-y-2 px-4 pt-3 pb-3">
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => openExternal(url)}
-          className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-          title="Open on GitHub"
-        >
-          <span className="truncate">
-            {pullRequest.owner}/{pullRequest.repo}
+      {/* The actions take a line of their own once the number, its link icon and
+          the state no longer fit beside them. The repository name gives way first. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-[1_1_min-content] items-center gap-2">
+          <button
+            type="button"
+            onClick={() => openExternal(url)}
+            className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            title="Open on GitHub"
+          >
+            {/* The grid track lets the name count for nothing in the row's
+                min-content width; `truncate` alone would count it whole. */}
+            <span className="grid min-w-0 grid-cols-[minmax(0,max-content)]">
+              <span className="truncate">
+                {pullRequest.owner}/{pullRequest.repo}
+              </span>
+            </span>
+            <span className="shrink-0 font-medium text-success">#{pullRequest.number}</span>
+            <ExternalLink className="size-3 shrink-0" />
+          </button>
+          {detail && <PullRequestStateBadge state={detail.state} isDraft={detail.isDraft} />}
+          {/* Counted in the min-content width while idle too, so that a refresh
+              never moves the actions to another line. Idle, it gives its room
+              (and the gap before it) to the name. */}
+          <span
+            className={cn(
+              "-ml-2 flex w-5 justify-end",
+              refreshing ? "shrink-0" : "min-w-0 shrink-[9999]",
+            )}
+          >
+            {refreshing && (
+              <Loader2
+                className="size-3 shrink-0 animate-spin text-muted-foreground"
+                aria-label="Refreshing"
+              />
+            )}
           </span>
-          <span className="shrink-0 font-medium text-success">#{pullRequest.number}</span>
-          <ExternalLink className="size-3 shrink-0" />
-        </button>
-        {detail && <PullRequestStateBadge state={detail.state} isDraft={detail.isDraft} />}
-        {refreshing && (
-          <Loader2
-            className="size-3 shrink-0 animate-spin text-muted-foreground"
-            aria-label="Refreshing"
-          />
-        )}
+        </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {detail && detail.state === "open" && (
             <MergeButton

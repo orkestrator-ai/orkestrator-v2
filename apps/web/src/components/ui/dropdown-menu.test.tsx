@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import {
   ContextMenu,
@@ -61,6 +61,32 @@ function openSubmenu(triggerName = "More"): HTMLElement {
   expect(submenu).toBeTruthy();
   return submenu!;
 }
+
+test.each([
+  ["modal", true, false],
+  ["non-modal", false, true],
+] as const)("a touch that closes a %s menu", async (_kind, modal, mayMoveFocus) => {
+  let outside = 0;
+  render(
+    <DropdownMenu defaultOpen modal={modal}>
+      <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+      <DropdownMenuContent onPointerDownOutside={() => (outside += 1)}>
+        <DropdownMenuItem>One</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>,
+  );
+  // Radix starts listening for outside presses in a task after the menu opens.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+
+  fireEvent(
+    document.body,
+    new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }),
+  );
+  expect(outside).toBe(1);
+  expect(screen.queryByRole("menu")).toBeNull();
+  // A modal menu returns focus to its trigger; a non-modal one leaves it to the touch.
+  expect(fireEvent.mouseDown(document.body)).toBe(mayMoveFocus);
+});
 
 describe("DropdownMenu primitives", () => {
   test("portals at the default overlay layer outside a raised surface", () => {

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { landFinger } from "./slow-tap";
 
 for (const forcedColors of ["none", "active"] as const) {
   test(`focus remains visible apart from selection (${forcedColors})`, async ({ page }) => {
@@ -194,3 +195,20 @@ for (const menu of ["Context", "Dropdown"] as const) {
     await expect(item).toHaveCSS("background-color", wash);
   });
 }
+
+test("a finger that lifts after a dropdown menu has closed leaves focus on its trigger", async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== "mobile-chromium", "Touch");
+  await page.goto("/focus-visibility");
+  const trigger = page.getByRole("button", { name: "Dropdown actions" });
+  await trigger.tap();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+
+  const liftFinger = await landFinger(page, { x: 5, y: 5 });
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await liftFinger();
+  await expect(trigger).toBeFocused();
+});

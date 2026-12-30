@@ -50,7 +50,9 @@ test("takes a shell's trailing newline and refuses what is not one PID", async (
 });
 
 test("a process that never writes its PID is named", async () => {
-  await expect(waitForPublishedPid(pidFile(), "the fixture", 0)).rejects.toThrow(
-    "the fixture did not publish its PID",
-  );
+  const file = pidFile();
+  const message = "the fixture did not publish its PID";
+  await expect(waitForPublishedPid(file, "the fixture", 0)).rejects.toThrow(message);
+  await Bun.write(file, "");
+  await expect(waitForPublishedPid(file, "the fixture", 0)).rejects.toThrow(message);
 });

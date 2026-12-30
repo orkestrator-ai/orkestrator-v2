@@ -30,7 +30,14 @@ export interface HeldTime {
  */
 export async function holdPageTime(page: Page): Promise<HeldTime> {
   await page.clock.install();
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  // The page's clock runs on between the read and the pause. When a busy host
+  // takes longer than the second allowed for that, `pauseAt` stops the clock
+  // and then refuses to go back. The second try reads the stopped clock, so no
+  // delay can make it fail the same way.
+  const pause = async () => {
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
+  };
+  await pause().catch(pause);
   await holdPassingEffects(page);
   return {
     advance: (ms) => page.clock.runFor(ms),

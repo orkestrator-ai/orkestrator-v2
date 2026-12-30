@@ -1412,12 +1412,16 @@ their own and are fixed:
 | `CoordinatorActions.spec.ts` glow cases | The same, for the glow around the target message. | 8 of 24 failed | 36 of 36 |
 
 - **Machine switcher fix:** `apps/web/src/components/ui/dismissing-touch.ts`,
-  used by the shared `Select`, stops the closing tap's own `mousedown` from
-  moving focus. The new case “a finger that lifts after the list has closed
+  used by the shared `Select` and by modal dropdown menus, stops the closing
+  tap's own `mousedown` from moving focus. The new case “a finger that lifts after the list has closed
   leaves focus on the Machine switcher” orders the events itself: it failed 6
-  of 6 without the fix and passed 6 of 6 with it.
+  of 6 without the fix and passed 6 of 6 with it. Those runs slept 100 ms
+  after the lift; since the review it waits for the `mousedown` itself
+  (`e2e/slow-tap.ts`). `FocusVisibility.spec.ts` has the same case for the
+  dropdown menu.
 - **Animation fix:** `e2e/held-time.ts` pauses the animation, or the page's
-  clock, until the test has read it. No assertion was removed.
+  clock, until the test has read it. No assertion was removed. Pausing the
+  clock is tried again when the host took longer than a second to get to it.
 
 **Why the case stays open:** two single failures are not explained.
 

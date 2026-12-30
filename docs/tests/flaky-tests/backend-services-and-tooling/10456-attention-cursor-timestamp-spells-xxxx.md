@@ -19,11 +19,13 @@
 - **Root cause:** the test looked for `xxxx` anywhere in the page, and the
   page's cursor carries times in base 36. At some moments those digits are
   `xxxx`.
-- **Fix:** the test looks for 32 `x` in a row. The body it must not find has
-  4,096, and no time has that many digits, so the check is as strict about the
-  body as before.
+- **Fix:** the test leaves the cursor out of the text it searches and still
+  looks for `xxxx`, so a short excerpt of the body fails it as before.
 - **Reproduced:** yes — the recorded cursor
   `att2-mxxvs3vn-mxxxx9nm-0mxxxx8vg-d53149cef99f3930` fails the old check and
-  passes the new one, by reading. The clock was not set back to that moment.
+  is not searched by the new one, by reading. The clock was not set back to
+  that moment.
 - **Stress:** `bun scripts/test-under-contention.ts --core <n> --burners 4 --
-  bun test <file> --parallel=2 --only-failures` passed 10 of 10.
+  bun test <file> --parallel=2 --only-failures` passed 10 of 10
+  with an earlier form of the check, which looked for 32 `x` in the whole page.
+  The present form was not stressed.

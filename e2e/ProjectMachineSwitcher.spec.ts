@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { landFinger } from "./slow-tap";
 
 test("Machine stays visible at the right while the desktop tabs scroll", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop-chromium", "Desktop project row");
@@ -80,22 +81,10 @@ test("a finger that lifts after the list has closed leaves focus on the Machine 
   // The list closes as the finger lands and returns focus once its closing
   // animation ends. Lift the finger only then: the tap's mousedown follows,
   // and it used to move focus to the page (flake 0382).
-  const touch = await page.context().newCDPSession(page);
-  await touch.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [{ x: toolsBox.x + 5, y: toolsBox.y + 16 }],
-  });
+  const liftFinger = await landFinger(page, { x: toolsBox.x + 5, y: toolsBox.y + 16 });
   await expect(list).toBeHidden();
   await expect(machine).toBeFocused();
-  await page.evaluate(() => {
-    document.addEventListener("pointerup", () => (document.body.dataset.lifted = "true"), {
-      once: true,
-    });
-  });
-  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  await expect(page.locator("body")).toHaveAttribute("data-lifted", "true");
-  // The browser sends the tap's mouse events after the touch's own.
-  await page.waitForTimeout(100);
+  await liftFinger();
   await expect(machine).toBeFocused();
   await expect(tools).toBeVisible();
 });

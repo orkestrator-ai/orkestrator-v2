@@ -13,13 +13,14 @@ export async function publishedPid(file: string): Promise<number | undefined> {
 }
 
 /**
- * Waits until the PID can be read. The limit is a hang watchdog below the 60 s
- * test budget, so a process that never starts is named by `what`.
+ * Waits until the PID can be read, or names the process by `what` when it never
+ * publishes one. Keep the limit below the caller's own test budget and the
+ * lifetime of its fixtures, or the test ends before the failure is named.
  */
 export async function waitForPublishedPid(
   file: string,
   what: string,
-  timeoutMs = 30_000,
+  timeoutMs = 5_000,
 ): Promise<number> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {

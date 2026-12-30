@@ -64,7 +64,7 @@ import {
   watchNodeEventsCommand,
   type RemoteAccessView,
 } from "@orkestrator/protocol/contract/domains/nodes";
-import { workerSessionActivity } from "../worker-session-activity.js";
+import { workerRequestState } from "../worker-session-activity.js";
 import { parseNodeImportEntries } from "@orkestrator/protocol/command-nodes";
 import { isBackendId } from "@orkestrator/protocol/federation";
 import {
@@ -461,18 +461,12 @@ export function registerNodeCommands(register: CommandRegistrar): void {
     if (typeof args.environmentId !== "string" || typeof args.tabId !== "string") {
       throw new Error("Expected environmentId and tabId.");
     }
-    const activity = await workerSessionActivity(
+    return workerRequestState(
       context.storage,
       context.nativeAgents,
       args.environmentId,
       args.tabId,
     );
-    return {
-      backgroundWorkPending: activity.backgroundWorkPending,
-      requestPending:
-        activity.requestPending === true ||
-        (await context.storage.hasUndeliveredCoordinatorRequest(args.environmentId, args.tabId)),
-    };
   });
 
   register(recordNodeEnvironmentOriginCommand, async (args, context) => {

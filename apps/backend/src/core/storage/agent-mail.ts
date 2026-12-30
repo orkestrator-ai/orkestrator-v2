@@ -122,6 +122,7 @@ function sendFingerprint(input: AgentMailSendInput): string {
         ...(input.attachments?.length
           ? { attachments: input.attachments.map(({ name, sha256 }) => ({ name, sha256 })) }
           : {}),
+        ...(input.needsUser ? { needsUser: true } : {}),
       }),
     )
     .digest("hex");
@@ -705,7 +706,9 @@ export class AgentMailRepository {
       throw new Error("subject must be at most 200 characters");
     // Idempotency keys on what the sender asked for, so a retry still matches
     // after "coordinator" has come to mean a different conversation.
-    const requested = input;
+    // The mark on node mail stays out of the match: its request ID is the
+    // outbox item, which this node may have delivered before it knew the mark.
+    const requested = sender.kind === "node" ? { ...input, needsUser: undefined } : input;
     const replay = await this.replayAgentMail(sender, {
       ...requested,
       ...(nodeParent
@@ -944,37 +947,38 @@ export class AgentMailRepository {
        * coordinator. The message is never lost: it is readable immediately
        * through the mail tools and delivered in full on completion.
        */
-      const holdingDelegation =
+      const agentToCoordinator =
         (sender.kind === "tab" || (sender.kind === "node" && sender.role === "agent")) &&
         recipient.ownerKind === "coordinator" &&
-        trust === "same-project"
-          ? (await this.repos.coordinators.listOpenCoordinatorDelegations()).find(
-              (association) =>
-                // A worker on another node is the same worker only on that node.
-                (sender.kind === "node"
-                  ? association.nodeId === sender.nodeId
-                  : association.nodeId === undefined) &&
-                association.resourceId === sender.environmentId &&
-                association.delegation?.workerTabId === sender.tabId &&
-                // A late report for an earlier request is nobody's to hold.
-                (options.answersDelegation === undefined ||
-                  association.id === options.answersDelegation) &&
-                !(
-                  options.outboxItem &&
-                  options.outboxItem.seq <= (association.delegation.earlierOutboxThrough ?? 0)
-                ) &&
-                // The delegation has to belong to *this* conversation. A second
-                // conversation that never asked this worker for anything is not
-                // waiting on it, so holding its mail would silence a message
-                // nothing will ever release.
-                association.conversationId !== undefined &&
-                (coordinatorRuntimeId(association.coordinatorId, association.conversationId) ===
-                  recipient.environmentId ||
-                  // Work moves to the main coordinator; so does the hold.
-                  (recipient.coordinatorRole === "main" &&
-                    recipient.coordinatorId === association.coordinatorId)),
-            )
-          : undefined;
+        trust === "same-project";
+      const holdingDelegation = agentToCoordinator
+        ? (await this.repos.coordinators.listOpenCoordinatorDelegations()).find(
+            (association) =>
+              // A worker on another node is the same worker only on that node.
+              (sender.kind === "node"
+                ? association.nodeId === sender.nodeId
+                : association.nodeId === undefined) &&
+              association.resourceId === sender.environmentId &&
+              association.delegation?.workerTabId === sender.tabId &&
+              // A late report for an earlier request is nobody's to hold.
+              (options.answersDelegation === undefined ||
+                association.id === options.answersDelegation) &&
+              !(
+                options.outboxItem &&
+                options.outboxItem.seq <= (association.delegation.earlierOutboxThrough ?? 0)
+              ) &&
+              // The delegation has to belong to *this* conversation. A second
+              // conversation that never asked this worker for anything is not
+              // waiting on it, so holding its mail would silence a message
+              // nothing will ever release.
+              association.conversationId !== undefined &&
+              (coordinatorRuntimeId(association.coordinatorId, association.conversationId) ===
+                recipient.environmentId ||
+                // Work moves to the main coordinator; so does the hold.
+                (recipient.coordinatorRole === "main" &&
+                  recipient.coordinatorId === association.coordinatorId)),
+          )
+        : undefined;
       const heldForDelegation =
         !options.keepWithoutWake &&
         Boolean(holdingDelegation) &&
@@ -1036,6 +1040,7 @@ export class AgentMailRepository {
             }
           : {}),
         ...(route ? { route } : {}),
+        ...(input.needsUser && agentToCoordinator && !isNotice ? { needsUser: true as const } : {}),
         ...(notice ? { notice } : {}),
         ...(attachments.length ? { attachments } : {}),
         ...(statusBudgetKey ? { statusBudgetKey } : {}),
@@ -1278,6 +1283,7 @@ export class AgentMailRepository {
     requestId: string,
     body: string,
     subject?: string,
+    needsUser?: true,
   ): Promise<AgentMailMessage> {
     const parent = await this.getAgentMailMessage(
       sender.environmentId,
@@ -1293,6 +1299,7 @@ export class AgentMailRepository {
       body,
       subject,
       replyToMessageId: parent.id,
+      ...(needsUser ? { needsUser } : {}),
     });
   }
 

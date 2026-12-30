@@ -127,6 +127,40 @@ describe("background-work delegation holds", () => {
   }
 });
 
+describe("a report from a worker whose background work still runs", () => {
+  test("goes out when the turn ends, and only once however the worker resumes", async () => {
+    const { world, worker, main, pause } = await fixture();
+    await world.send(worker, main, "the approval link");
+    await world.deliver();
+    // Mid-turn it is progress, held as before.
+    expect(await world.undelivered(main)).toMatchObject([
+      { placement: "inject-held", placementReason: "delegation-running" },
+    ]);
+
+    await pause();
+    await world.deliver();
+    expect(world.received(main)).toEqual(["the approval link"]);
+
+    // The command ends, the worker resumes by itself and its next turn ends.
+    await world.coordinator.noteWorkerTurnRan(worker);
+    await pause();
+    await world.coordinator.reconcileWorkerDelegations();
+    await world.finishTurn(main);
+    expect(world.received(main)).toEqual(["the approval link"]);
+    expect(await world.undelivered(main)).toEqual([]);
+  });
+
+  test("several held messages still wake the coordinator once", async () => {
+    const { world, worker, main, pause } = await fixture();
+    await world.send(worker, main, "first");
+    await world.send(worker, main, "second");
+    await pause();
+    await world.deliver();
+    expect(world.received(main)).toEqual(["first", "second"]);
+    expect(world.wakes(main)).toBe(1);
+  });
+});
+
 describe("a worker waiting on the user", () => {
   const prompt = {
     kind: "sign-in" as const,

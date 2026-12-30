@@ -117,7 +117,11 @@ import { HumanPromptRegistry } from "./human-prompt-registry.js";
 import { UserCommandService } from "./user-commands.js";
 import { isPipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { holdWorkerPlan, readTabPlan } from "./worker-plans.js";
-import { workerSessionActivity, workerSessionGoal } from "./worker-session-activity.js";
+import {
+  workerRequestState,
+  workerSessionActivity,
+  workerSessionGoal,
+} from "./worker-session-activity.js";
 import {
   defaultOwnerLabel,
   ScheduledJobExecutor,
@@ -153,6 +157,7 @@ import {
   controlMcpStateChangedEvent,
   nativeAgentAsyncQuestionEvent,
   nativeAgentSessionActivityEvent,
+  nodeWorkerTurnChangedEvent,
 } from "@orkestrator/protocol/contract/domains/events";
 import { createBackendEmit, type BackendEventSink } from "./backend-emit.js";
 import {
@@ -440,6 +445,7 @@ export class OrkestratorBackend {
   /** The `workflow` topic's `auto-pipeline` reads; built once the context exists. */
   private autoPipelineReadService: AutoPipelineService | null = null;
   private stopAutoPipelineWakes: (() => void) | null = null;
+  private readonly stopRemoteCoordinatorEvents: () => void;
   private readonly multiReviews: MultiReviewService;
   private readonly featurePlanning: FeaturePlanningService;
   private readonly coordinators: CoordinatorService;
@@ -1334,10 +1340,10 @@ export class OrkestratorBackend {
     this.nodeCoordination.setCoordinatorNotices(this.coordinators.noticeRouter.fromLeaf);
     // Coordinators refused this node while it was down hear that it is back.
     connectCoordinatorNodeWakes(this.nodeCoordination, this.coordinators);
-    bridgeRemoteCoordinatorEvents({
+    this.stopRemoteCoordinatorEvents = bridgeRemoteCoordinatorEvents({
       onNodeEvent: (listener) => this.nodePortal.readModel.onNodeEvent(listener),
-      settleRemoteWorker: (nodeId, environmentId) =>
-        this.coordinators.settleRemoteWorker(nodeId, environmentId),
+      settleRemoteWorker: (nodeId, environmentId, completedTurns) =>
+        this.coordinators.settleRemoteWorker(nodeId, environmentId, completedTurns),
       noteRemoteWorkflowChange: (nodeId, kind, id) =>
         this.coordinators.statusWakes.noteRemoteWorkflowChange(nodeId, kind, id),
       noteRemotePullRequestChange: (nodeId, environmentId) =>
@@ -1444,6 +1450,30 @@ export class OrkestratorBackend {
       claudeDefaultModel,
       openCodeWorkflow,
       compactionNotes: storedCompactionNotes(storage),
+    };
+    // A coordinator on a command node waits on this node's workers too.
+    // `completedTabId`: the tab whose turn just ended with nothing to follow it
+    // up. It is announced as completed only if no request still waits for a turn.
+    const announceWorkerTurn = (environmentId: string, completedTabId?: string): void => {
+      if (this.nodes.listControllers().length === 0) return;
+      if (!completedTabId) {
+        emit(nodeWorkerTurnChangedEvent, { environmentId });
+        return;
+      }
+      void workerRequestState(storage, this.nativeAgents, environmentId, completedTabId)
+        .then(
+          ({ requestPending }) => !requestPending,
+          () => false,
+        )
+        .then((completed) =>
+          emit(nodeWorkerTurnChangedEvent, {
+            environmentId,
+            ...(completed ? { completedTabId } : {}),
+          }),
+        )
+        .catch((error: unknown) => {
+          log.warn("notice.failed", { step: "worker-turn", error: formatLogError(error) });
+        });
     };
     this.nativeAgents = new NativeAgentService(
       storage,
@@ -1582,6 +1612,13 @@ export class OrkestratorBackend {
             }
             // A coordinator has no environment row and no PR to probe for.
             if (event.owner !== "coordinator") {
+              const prefix = `env-${event.environmentId}:`;
+              announceWorkerTurn(
+                event.environmentId,
+                !goalHolds && event.logicalSessionKey?.startsWith(prefix)
+                  ? event.logicalSessionKey.slice(prefix.length)
+                  : undefined,
+              );
               this.probeForAgentCreatedPullRequest(event.environmentId, context);
             }
             // Web annotation requests sent to this session read their turn
@@ -1661,6 +1698,38 @@ export class OrkestratorBackend {
               });
           }
         },
+        onBackgroundTurnEdge: (event) => {
+          const prefix = `env-${event.environmentId}:`;
+          if (event.owner === "coordinator" || !event.logicalSessionKey.startsWith(prefix)) return;
+          const worker = {
+            environmentId: event.environmentId,
+            tabId: event.logicalSessionKey.slice(prefix.length),
+          };
+          const settles =
+            event.turn === "ended" && !this.nativeAgents.goals.holdsTurnEnd(event.sessionKey);
+          announceWorkerTurn(event.environmentId, settles ? worker.tabId : undefined);
+          void this.coordinators
+            .noteWorkerTurnRan(worker)
+            .then(() =>
+              settles
+                ? this.coordinators.settleWorkerDelegations({ ...worker, state: "completed" })
+                : undefined,
+            )
+            .catch((error: unknown) => {
+              log.warn("notice.failed", {
+                step: "delegation-settle",
+                error: formatLogError(error),
+              });
+            })
+            // Settle first, drain second, as on a turn end.
+            .then(() => (settles ? this.agentMail.drainInjects() : undefined))
+            .catch((error: unknown) => {
+              log.warn("notice.failed", {
+                step: "agent-mail-drain",
+                error: formatLogError(error),
+              });
+            });
+        },
         goalEnvironment: {
           runCheck: async (input) => {
             const environment = await storage.getEnvironment(input.environmentId);
@@ -1690,9 +1759,11 @@ export class OrkestratorBackend {
             session.owner?.kind !== "coordinator" &&
             session.logicalSessionKey.startsWith(`env-${session.environmentId}:`)
           ) {
+            const tabId = session.logicalSessionKey.slice(`env-${session.environmentId}:`.length);
+            announceWorkerTurn(session.environmentId, tabId);
             await this.coordinators.settleWorkerDelegations({
               environmentId: session.environmentId,
-              tabId: session.logicalSessionKey.slice(`env-${session.environmentId}:`.length),
+              tabId,
               state: "completed",
             });
           }
@@ -3982,6 +4053,7 @@ export class OrkestratorBackend {
     // Questions not handed over yet stay recorded and resume on the next start.
     stopStepNow("home-status", () => this.context.homeStatus?.stop());
     stopStepNow("kept-test-output", () => this.context.keptTestOutput?.stop());
+    stopStepNow("remote-coordinator-events", () => this.stopRemoteCoordinatorEvents());
     stopStepNow("node-coordination", () => this.nodeCoordination.dispose());
     stopStepNow("capabilities", () => this.context.capabilities?.dispose());
     stopStepNow("usage-sync", () => {

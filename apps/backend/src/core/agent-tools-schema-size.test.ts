@@ -31,6 +31,9 @@ import { StorageService } from "./storage/service.js";
 // 2026-12-27: 43 tools and 35,259 bytes with get_project_notes
 // (docs/architecture/backend-operations.md, "Project notes"), which reads what
 // a first prompt had to cut from long notes.
+// 2026-12-30: 35,291 bytes with needsUser on send_message and reply_message
+// (docs/architecture/coordinator.md, "Messages for the user"); the mail tools'
+// other texts were trimmed to pay.
 const MAX_TOOLS = 43;
 const MAX_SCHEMA_BYTES = 35_300;
 /** Keywords the published lists leave to the backend's own validation. */

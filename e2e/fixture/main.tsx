@@ -343,6 +343,9 @@ const SetupRecoveryFixture = lazy(async () => ({
   default: (await import("./SetupRecoveryFixture")).SetupRecoveryFixture,
 }));
 
+const CoordinatorUserMessageFixture = lazy(async () => ({
+  default: (await import("./CoordinatorUserMessageFixture")).CoordinatorUserMessageFixture,
+}));
 const FloatingNoticesFixture = lazy(async () => ({
   default: (await import("./FloatingNoticesFixture")).FloatingNoticesFixture,
 }));
@@ -2543,6 +2546,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <SidebarActivityProbeFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/coordinator-user-message") {
+    return (
+      <Suspense fallback={null}>
+        <CoordinatorUserMessageFixture />
       </Suspense>
     );
   }

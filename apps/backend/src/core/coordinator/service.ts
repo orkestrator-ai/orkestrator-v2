@@ -186,10 +186,10 @@ export class CoordinatorService {
   private remote: CoordinatorRemoteAccess | null = null;
   /**
    * Remote delegations whose worker was seen working since the coordinator
-   * last asked it something. A remote turn end has no edge here, so "idle
-   * after working" is the edge; "idle" alone only counts after a grace
-   * period, in case the worker never started. Lost on restart, which only
-   * falls back to the grace period.
+   * last asked it something, or whose node reported a completed turn since.
+   * "Idle after working" stands in for the turn's edge; "idle" alone only
+   * counts after a grace period, in case the worker never started. Lost on
+   * restart, which only falls back to the grace period.
    */
   private readonly remoteSeenWorking = new Set<string>();
   private readonly remoteAskedAt = new Map<string, { at: number }>();
@@ -1055,17 +1055,20 @@ export class CoordinatorService {
     tabId: string;
     state: AgentActivityState | "unknown";
   }): Promise<void> {
-    if (event.state === "working") {
-      for (const association of await this.storage.coordinators.listOpenCoordinatorDelegations()) {
-        if (
-          !association.nodeId &&
-          association.resourceId === event.environmentId &&
-          association.delegation?.workerTabId === event.tabId
-        )
-          this.backgroundWorkSince.delete(association.id);
-      }
-    }
+    if (event.state === "working") await this.noteWorkerTurnRan(event);
     await this.statusWakes.noteWorkerActivity(event);
+  }
+
+  /** This worker's turn ran after any pause it was in, so its next pause is a new one. */
+  async noteWorkerTurnRan(worker: { environmentId: string; tabId: string }): Promise<void> {
+    for (const association of await this.storage.coordinators.listOpenCoordinatorDelegations()) {
+      if (
+        !association.nodeId &&
+        association.resourceId === worker.environmentId &&
+        association.delegation?.workerTabId === worker.tabId
+      )
+        this.backgroundWorkSince.delete(association.id);
+    }
   }
 
   /**
@@ -1348,7 +1351,7 @@ export class CoordinatorService {
     currentOpen: OpenDelegationLookup,
   ): Promise<void> {
     if (association.nodeId) {
-      await this.reconcileRemoteDelegation(association, currentOpen);
+      await this.reconcileRemoteDelegation(association, { currentOpen });
       return;
     }
     await this.storage.withAgentMailWorkerAdmission(association.resourceId, async () => {
@@ -1448,42 +1451,60 @@ export class CoordinatorService {
    * leave the worker looking busy.
    */
   async settleBeforeNewRequest(association: CoordinatorWorkflowAssociation): Promise<void> {
-    const open = currentOpenDelegation(this.storage.coordinators);
-    if (association.nodeId) await this.reconcileRemoteDelegation(association, open, true);
-    else await this.reconcileWorkerDelegation(association, open);
+    const currentOpen = currentOpenDelegation(this.storage.coordinators);
+    if (association.nodeId)
+      await this.reconcileRemoteDelegation(association, { currentOpen, newRequest: true });
+    else await this.reconcileWorkerDelegation(association, currentOpen);
     await this.deliverDelegationWakes();
   }
 
   /**
    * A worker environment on another node changed (its node's event, or the
    * sweep): settle the delegations it answers, and wake their coordinators.
+   * `completedTurns` holds when its node was heard to say a tab completed a turn.
+   * Resolves to how long until an idle worker's start grace ends, when that is
+   * all that keeps a delegation open: nothing else may ever say it changed.
    */
-  async settleRemoteWorker(nodeId: string, environmentId: string): Promise<void> {
+  async settleRemoteWorker(
+    nodeId: string,
+    environmentId: string,
+    completedTurns?: ReadonlyMap<string, number>,
+  ): Promise<number | undefined> {
     const open = (await this.storage.coordinators.listOpenCoordinatorDelegations()).filter(
       (association) => association.nodeId === nodeId && association.resourceId === environmentId,
     );
+    let lookAgainInMs: number | undefined;
     for (const association of open) {
-      await this.reconcileRemoteDelegation(association)
-        .then(() => {
+      await this.reconcileRemoteDelegation(association, {
+        completedAt: completedTurns?.get(association.delegation!.workerTabId),
+      })
+        .then((graceLeftMs) => {
           log.recovered("delegation.reconcile-failed", association.id);
+          if (graceLeftMs !== undefined)
+            lookAgainInMs = Math.min(lookAgainInMs ?? graceLeftMs, graceLeftMs);
         })
         .catch((error: unknown) => {
           this.noteDelegationReconcileFailure(association.id, error);
         });
     }
     if (open.length > 0) await this.deliverDelegationWakes();
+    return lookAgainInMs;
   }
 
   /**
    * Close one remote delegation when its node shows the worker can no longer
    * be working on it: the environment is gone, failed or stopped, or the
-   * worker's turn ended. An unreachable node changes nothing.
+   * worker's turn ended. An unreachable node changes nothing. Resolves to what
+   * is left of the start grace when only that keeps it open.
    */
   private async reconcileRemoteDelegation(
     association: CoordinatorWorkflowAssociation,
-    currentOpen: OpenDelegationLookup = currentOpenDelegation(this.storage.coordinators),
-    newRequest = false,
-  ): Promise<void> {
+    {
+      currentOpen = currentOpenDelegation(this.storage.coordinators),
+      newRequest = false,
+      completedAt,
+    }: { currentOpen?: OpenDelegationLookup; newRequest?: boolean; completedAt?: number } = {},
+  ): Promise<number | undefined> {
     const delegation = association.delegation;
     if (!this.remote || !association.nodeId || delegation?.state !== "running") return;
     const requestGeneration = this.remoteAskedAt.get(association.id);
@@ -1503,9 +1524,12 @@ export class CoordinatorService {
     this.workReadings.noteWorkerEnd(association, state.pipelineWorker?.ended);
     if (state.pipelineWorker) await this.noteRunOver(association.nodeId, state.pipelineWorker);
     const askedAt = Math.max(Date.parse(delegation.requestedAt) || 0, requestGeneration?.at ?? 0);
-    if (state.tab === "working" || state.tab === "waiting") {
-      this.remoteSeenWorking.add(association.id);
-    }
+    const running = state.tab === "working" || state.tab === "waiting";
+    // Heard before the latest request, it answers an earlier one. A pipeline
+    // worker's turns are its run's, which alone says when it is done.
+    const turnCompleted =
+      completedAt !== undefined && completedAt > askedAt && !state.pipelineWorker;
+    if (running || turnCompleted) this.remoteSeenWorking.add(association.id);
     const asked = { at: askedAt, seenWorking: this.remoteSeenWorking.has(association.id) };
     const gathered = {
       evidence: {
@@ -1513,6 +1537,7 @@ export class CoordinatorService {
         environment: state.environment,
         turn: state.tab,
         ...(state.pipelineWorker?.ended ? { workerEnded: state.pipelineWorker.ended } : {}),
+        ...(turnCompleted ? { turnCompleted } : {}),
       },
       undeliveredRequest: state.requestPending === true,
       goalRunning: state.goalRunning === true,
@@ -1522,7 +1547,10 @@ export class CoordinatorService {
     const inputs = this.delegationInputs(association, gathered, asked);
     const first = decideDelegation(inputs.state, inputs.observations);
     this.applyBackgroundHold(association, first);
-    if (first.action === "stay-open") return;
+    if (first.action === "stay-open")
+      return first.reason === "not-started"
+        ? Math.max(0, askedAt + DELEGATION_IDLE_RECONCILE_GRACE_MS - Date.now())
+        : undefined;
     // The worker's report may still be in its node's outbox: collect it first,
     // so it is held for this delegation and released as the wake. Only this
     // worker's mail has to have arrived; another item on the node that keeps
@@ -1553,7 +1581,9 @@ export class CoordinatorService {
         if (current.delegation?.requestedAt !== delegation.requestedAt) return;
         const decision = await this.decide(current, gathered, {
           asked,
-          backgroundWorkPending: !waiting && state.backgroundWorkPending === true,
+          // One that works again after a completed turn was resumed by such work.
+          backgroundWorkPending:
+            !waiting && (state.backgroundWorkPending === true || (turnCompleted && running)),
         });
         if (decision.action !== "close") return;
         this.remoteSeenWorking.delete(association.id);

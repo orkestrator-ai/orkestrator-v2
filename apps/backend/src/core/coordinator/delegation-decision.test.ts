@@ -44,6 +44,7 @@ const read = (
   environment: "missing" | "deleting" | "error" | "stopped" | "running" | "creating",
   turn: "working" | "waiting" | "idle" | "stopped" | "unknown" = "idle",
 ) => ({ source, environment, turn }) as const;
+const RESUMED = { ...read("remote", "running", "working"), turnCompleted: true };
 const LOCAL_IDLE = read("sweep", "running");
 const REMOTE_IDLE = read("remote", "running");
 const OLD = { askedAt: NOW - GRACE };
@@ -218,6 +219,44 @@ const TABLE: Row[] = [
     stays("request-undelivered"),
   ],
   ["remote idle, goal running", REMOTE_IDLE, { goalRunning: true }, OLD, stays("goal-running")],
+
+  // Its node reported a completed turn, and the read finds the worker in the next one.
+  ["remote resumed needs to know of a report", RESUMED, {}, FRESH, CHECK],
+  [
+    "remote resumed with a report held",
+    RESUMED,
+    { backgroundWork: { running: true, reportHeld: true } },
+    FRESH,
+    closes("completed"),
+  ],
+  [
+    "remote resumed and waiting on someone, with a report held",
+    { ...RESUMED, turn: "waiting" },
+    { backgroundWork: { running: true, reportHeld: true } },
+    FRESH,
+    closes("completed"),
+  ],
+  [
+    "remote resumed without a report: the pause is over",
+    RESUMED,
+    BUSY,
+    FRESH,
+    stays("turn-running", { resetBackgroundHold: true }),
+  ],
+  [
+    "remote working on a request that came after the completed turn",
+    RESUMED,
+    { undeliveredRequest: true },
+    OLD,
+    stays("turn-running", { resetBackgroundHold: true }),
+  ],
+  [
+    "remote resumed after the coordinator stopped it",
+    RESUMED,
+    {},
+    { stopRequested: true },
+    closes("completed"),
+  ],
 
   // Background work, on every path that can reach it.
   [

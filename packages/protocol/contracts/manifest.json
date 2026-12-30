@@ -5,7 +5,7 @@
     "commands": 1240,
     "defined": 1240,
     "untyped": 0,
-    "events": 50
+    "events": 51
   },
   "untypedByDomain": {},
   "domains": {
@@ -11548,6 +11548,10 @@
     "node-transfers-changed": {
       "domain": "nodes",
       "payloadDigest": "sha256:80d3e4c433e28f671d0b83085ef4ce3f902d909cc1d07a62a13ca324512d9776"
+    },
+    "node-worker-turn-changed": {
+      "domain": "node-mail",
+      "payloadDigest": "sha256:e866dde1ef7a19e39b4b9a392fea1729b23d80e1077e576c9d7d01162e414b0f"
     },
     "nodes-changed": {
       "domain": "nodes",

@@ -1824,6 +1824,19 @@ export class NativeAgentLaunchActivityReconciler {
         logicalSessionKey: session.logicalSessionKey,
       });
     }
+    const released = state === "working" && readyForInput === true;
+    const turnWasRunning =
+      previous === "waiting" ||
+      (previous === "working" && currentObservation?.readyForInput !== true);
+    if ((released && turnWasRunning) || resumedForegroundTurn) {
+      this.options.onBackgroundTurnEdge?.({
+        turn: released ? "ended" : "resumed",
+        environmentId: session.environmentId,
+        sessionKey: session.key,
+        logicalSessionKey: session.logicalSessionKey,
+        owner,
+      });
+    }
     // Incomplete-turn recovery keys its candidates on these applied edges.
     this.turnRecovery.noteActivity(session, state, previous);
     this.usageLimitResend?.noteActivity(session, state, previous);

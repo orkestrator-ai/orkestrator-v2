@@ -2410,8 +2410,16 @@ export class StorageService {
     requestId: string,
     body: string,
     subject?: string,
+    needsUser?: true,
   ): Promise<AgentMailMessage> {
-    return this.repos.agentMail.replyAgentMail(sender, parentMessageId, requestId, body, subject);
+    return this.repos.agentMail.replyAgentMail(
+      sender,
+      parentMessageId,
+      requestId,
+      body,
+      subject,
+      needsUser,
+    );
   }
 
   ackAgentMail(environmentId: string, tabId: string, messageId: string): Promise<AgentMailMessage> {

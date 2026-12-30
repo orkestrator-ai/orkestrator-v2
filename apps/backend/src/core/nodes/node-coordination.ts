@@ -970,6 +970,7 @@ export class NodeCoordination {
         toTabId: "",
         ...(item.subject ? { subject: item.subject } : {}),
         body: item.body,
+        ...(item.needsUser ? { needsUser: true } : {}),
       },
       {
         fallbackNotice: `${controller.displayName} has no coordinator for this repository, so this came to you instead.`,
@@ -1148,6 +1149,7 @@ export class NodeCoordination {
     repositoryHint?: string;
     subject?: string;
     body: string;
+    needsUser?: true;
     nodePrefix?: string;
     nodeParent?: { id: string; threadId: string; hopCount: number };
     requestId: string;
@@ -1252,6 +1254,7 @@ export class NodeCoordination {
         toTabId: address.tabId,
         ...(input.subject ? { subject: input.subject } : {}),
         body: input.body,
+        ...(input.needsUser ? { needsUser: true } : {}),
         ...(attachments.length ? { attachments } : {}),
       },
       {

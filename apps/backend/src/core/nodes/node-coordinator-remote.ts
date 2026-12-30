@@ -1,5 +1,6 @@
 import type { AgentRegistrySnapshot } from "@orkestrator/protocol/agent-registry";
 import { joinMultiReviewTesting } from "@orkestrator/protocol/multi-review";
+import { nodeWorkerTurnChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
 import { RESOURCE_CHANGED_EVENT, type ResourceChange } from "@orkestrator/protocol/resource-events";
 
@@ -351,13 +352,27 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
 const SETTLE_DEBOUNCE_MS = 1_500;
 
 /**
- * Turn a node's relayed resource changes into prompt coordinator work:
+ * Turn a node's relayed resource changes and turn edges into prompt coordinator work:
  * settle the delegations an environment answers, and observe a workflow's
  * new state. Debounced per resource, since a running environment saves often.
+ *
+ * A turn the node reports as completed is handed on with the time it was heard
+ * here: the worker may be working again when the debounced read reaches it.
+ *
+ * The returned function stops listening and drops what is still scheduled.
  */
 export function bridgeRemoteCoordinatorEvents(input: {
   onNodeEvent(listener: (event: string, payload: unknown, nodeId: string) => void): () => void;
-  settleRemoteWorker(nodeId: string, environmentId: string): Promise<void>;
+  /**
+   * `completedTurns`: when each tab's latest completed turn was heard of, by tab.
+   * Resolves to how long to wait before looking once more, when what it read was
+   * too early to tell a quick answer from a request that has not started.
+   */
+  settleRemoteWorker(
+    nodeId: string,
+    environmentId: string,
+    completedTurns: ReadonlyMap<string, number>,
+  ): Promise<number | undefined>;
   noteRemoteWorkflowChange(
     nodeId: string,
     kind: "multi-review" | "build-pipeline",
@@ -369,11 +384,70 @@ export function bridgeRemoteCoordinatorEvents(input: {
   noteRemoteWorkDeleted?(nodeId: string, work: RemoteWork): void;
   timers?: {
     setTimeout(callback: () => void, ms: number): unknown;
+    clearTimeout(timer: unknown): void;
   };
 }): () => void {
-  const pending = new Set<string>();
-  const schedule = input.timers?.setTimeout ?? ((callback, ms) => setTimeout(callback, ms));
-  return input.onNodeEvent((event, payload, nodeId) => {
+  const timers = input.timers ?? {
+    setTimeout: (callback: () => void, ms: number): unknown => setTimeout(callback, ms),
+    clearTimeout: (timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>),
+  };
+  let stopped = false;
+  const scheduled = new Set<unknown>();
+  const schedule = (callback: () => void, ms: number): void => {
+    if (stopped) return;
+    const timer = timers.setTimeout(() => {
+      scheduled.delete(timer);
+      if (!stopped) callback();
+    }, ms);
+    scheduled.add(timer);
+    (timer as { unref?: () => void } | null)?.unref?.();
+  };
+  /** Settles waiting out the debounce, with the completed turns heard meanwhile. */
+  const pending = new Map<string, Map<string, number>>();
+  /** Workers with one more look scheduled; at most one each. */
+  const lookingAgain = new Set<string>();
+  const settle = (
+    nodeId: string,
+    environmentId: string,
+    completedTurns: ReadonlyMap<string, number>,
+  ): void => {
+    input.settleRemoteWorker(nodeId, environmentId, completedTurns).then(
+      (lookAgainInMs) => {
+        const key = `${nodeId}\0${environmentId}`;
+        if (lookAgainInMs === undefined || lookingAgain.has(key)) return;
+        lookingAgain.add(key);
+        schedule(() => {
+          lookingAgain.delete(key);
+          settle(nodeId, environmentId, new Map());
+        }, lookAgainInMs);
+      },
+      (error: unknown) => {
+        log.warn("remote-worker.settle-failed", { error: formatLogError(error) });
+      },
+    );
+  };
+  const settleSoon = (nodeId: string, environmentId: string, completedTabId?: string) => {
+    const key = `${nodeId}\0${environmentId}`;
+    const waiting = pending.get(key);
+    const completedTurns = waiting ?? new Map<string, number>();
+    if (completedTabId) completedTurns.set(completedTabId, Date.now());
+    if (waiting) return;
+    pending.set(key, completedTurns);
+    schedule(() => {
+      pending.delete(key);
+      settle(nodeId, environmentId, completedTurns);
+    }, SETTLE_DEBOUNCE_MS);
+  };
+  const unsubscribe = input.onNodeEvent((event, payload, nodeId) => {
+    if (event === nodeWorkerTurnChangedEvent.name) {
+      if (isRecord(payload) && typeof payload.environmentId === "string")
+        settleSoon(
+          nodeId,
+          payload.environmentId,
+          typeof payload.completedTabId === "string" ? payload.completedTabId : undefined,
+        );
+      return;
+    }
     if (event !== RESOURCE_CHANGED_EVENT || !isRecord(payload)) return;
     const change = payload as Partial<ResourceChange>;
     if (typeof change.id !== "string") return;
@@ -391,16 +465,12 @@ export function bridgeRemoteCoordinatorEvents(input: {
     if (change.deleted === true)
       input.noteRemoteWorkDeleted?.(nodeId, { kind: "environment", id: change.id });
     input.noteRemotePullRequestChange?.(nodeId, change.id);
-    const key = `${nodeId}\0${change.id}`;
-    if (pending.has(key)) return;
-    pending.add(key);
-    const environmentId = change.id;
-    const timer = schedule(() => {
-      pending.delete(key);
-      void input.settleRemoteWorker(nodeId, environmentId).catch((error: unknown) => {
-        log.warn("remote-worker.settle-failed", { error: formatLogError(error) });
-      });
-    }, SETTLE_DEBOUNCE_MS);
-    (timer as { unref?: () => void } | null)?.unref?.();
+    settleSoon(nodeId, change.id);
   });
+  return () => {
+    stopped = true;
+    unsubscribe();
+    for (const timer of scheduled) timers.clearTimeout(timer);
+    scheduled.clear();
+  };
 }

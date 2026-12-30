@@ -490,6 +490,13 @@ export interface AgentMailMessage {
   ackedAt?: string;
   userSeenAt?: string;
   discardedAt?: string;
+  /**
+   * The worker says only the user can act on this. The coordinator conversation
+   * shows it to them until `userSeenAt`, whatever the placement; it changes
+   * nothing about when or how the coordinator gets it. Kept only on mail from an
+   * agent to its own project's coordinator.
+   */
+  needsUser?: true;
   /** Structured facts behind a workflow notice; only `system` senders carry one. */
   notice?: AgentMailNotice;
   /** Images sent with this message, copied before it was accepted. */
@@ -889,6 +896,8 @@ export interface AgentMailSendInput {
   replyToMessageId?: string;
   /** Already copied for the recipient; only a coordinator's send carries these. */
   attachments?: AgentMailAttachment[];
+  /** See `AgentMailMessage.needsUser`; ignored where that field is not kept. */
+  needsUser?: true;
 }
 
 export class AgentMailError extends Error {
@@ -1045,21 +1054,52 @@ export function agentMailConversationKey(a: string, b: string): string {
   return a < b ? `${a}\n${b}` : `${b}\n${a}`;
 }
 
+/** Whether a message its worker marked for the user still waits for them to look at it. */
+export function agentMailWaitsOnUser(
+  message: Pick<AgentMailMessage, "needsUser" | "userSeenAt" | "discardedAt">,
+): boolean {
+  return message.needsUser === true && !message.userSeenAt && !message.discardedAt;
+}
+
+/**
+ * How the framing before another node's agent mail ends; the message itself
+ * follows. Written by the command node (`describeLeafMail`).
+ */
+export function nodeMailReplyHint(nodeId: string): string {
+  return `Reply with send_message and nodeId "${nodeId}".\n\n`;
+}
+
+/** What the sender wrote, without the framing its recipient agent reads first. */
+export function agentMailOwnText(message: Pick<AgentMailMessage, "from" | "body">): string {
+  if (message.from.kind !== "node") return message.body;
+  const hint = nodeMailReplyHint(message.from.nodeId);
+  const start = message.body.indexOf(hint);
+  return start < 0 ? message.body : message.body.slice(start + hint.length);
+}
+
 /**
  * Whether a message needs the person rather than the agents: its delivery
  * failed, a wake budget is holding it, or it came from outside the project
- * and nobody has looked at it, or waits in an inbox with no agent to read it.
- * Routine system notices waiting for an agent do not need attention.
+ * and nobody has looked at it, or waits in an inbox with no agent to read it,
+ * or its worker marked it for the user. Routine system notices waiting for an agent do not need attention.
  */
 export function agentMailNeedsAttention(
   message: Pick<
     AgentMailMessage,
-    "placement" | "placementReason" | "trust" | "userSeenAt" | "ackedAt" | "discardedAt" | "from"
+    | "placement"
+    | "placementReason"
+    | "trust"
+    | "userSeenAt"
+    | "ackedAt"
+    | "discardedAt"
+    | "from"
+    | "needsUser"
   >,
   recipient?: Pick<MailboxCapabilities, "canPull">,
 ): boolean {
   if (message.discardedAt) return false;
   if (message.placement === "inject_failed" || isAgentMailBudgetHeld(message)) return true;
+  if (agentMailWaitsOnUser(message)) return true;
   if (
     recipient &&
     message.from.kind !== "system" &&

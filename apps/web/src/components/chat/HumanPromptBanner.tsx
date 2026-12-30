@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { KeyRound } from "lucide-react";
 
 import { HumanPromptActions, humanPromptHeadline } from "@/components/chat/HumanPromptActions";
@@ -10,14 +11,20 @@ import type { HumanPromptEntry } from "@orkestrator/protocol/human-prompts";
  * is asking, the link to open and the code to enter. Rendered in the tab the
  * command runs in and in the coordinator conversation that owns the worker,
  * from the same backend registry, so both clear when the command moves on.
+ *
+ * `messages` are other things only the user can act on, drawn by their owner
+ * as rows of the same notice, above the commands. A new one opens the card,
+ * because what it asks for may expire within minutes.
  */
 export function HumanPromptBanner<Entry extends HumanPromptEntry & { nodeId?: string }>({
   prompts,
+  messages = [],
   label,
   onOpen,
   canOpen,
 }: {
   prompts: readonly Entry[];
+  messages?: readonly { id: string; summary: string; row: ReactNode }[];
   /** Where each prompt is, when the banner covers several environments. */
   label?: (entry: Entry) => string | undefined;
   /** Opens the tab a prompt belongs to, when the banner is shown somewhere else. */
@@ -25,20 +32,33 @@ export function HumanPromptBanner<Entry extends HumanPromptEntry & { nodeId?: st
   /** Whether `onOpen` has anywhere to go for this entry; every entry when absent. */
   canOpen?: (entry: Entry) => boolean;
 }) {
-  if (prompts.length === 0) return null;
-  const first = humanPromptHeadline(prompts[0]!.prompt);
+  const count = prompts.length + messages.length;
+  if (count === 0) return null;
+  const first = messages[0]?.summary ?? humanPromptHeadline(prompts[0]!.prompt);
   return (
     <FloatingNotice
       tone="warning"
       label="Waiting for you"
-      summary={prompts.length === 1 ? first : `${prompts.length} commands are waiting for you`}
+      summary={
+        count === 1
+          ? first
+          : messages.length === 0
+            ? `${count} commands are waiting for you`
+            : `${count} things are waiting for you. ${first}`
+      }
       icon={KeyRound}
-      pill={prompts.length === 1 ? "Waiting for you" : `${prompts.length} waiting`}
+      openFor={messages[0]?.id}
+      pill={count === 1 ? "Waiting for you" : `${count} waiting`}
       role="status"
       aria-live="polite"
-      data-human-prompts={prompts.length}
+      data-human-prompts={count}
     >
       <div className="space-y-3">
+        {messages.map(({ id, row }) => (
+          <div key={`message:${id}`} className="min-w-0">
+            {row}
+          </div>
+        ))}
         {prompts.map((entry) => {
           const where = label?.(entry);
           return (

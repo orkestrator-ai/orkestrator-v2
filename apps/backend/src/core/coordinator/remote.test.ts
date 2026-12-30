@@ -20,6 +20,9 @@ import type {
   RemoteWorkerState,
   RemoteWorkflowRecord,
 } from "./remote.js";
+import { nodeWorkerTurnChangedEvent } from "@orkestrator/protocol/contract/domains/events";
+import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
+import { bridgeRemoteCoordinatorEvents } from "../nodes/node-coordinator-remote.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
 import { statusOnNode } from "./status-wakes.js";
 import { assertNoOutstandingDelegation } from "./worker-mail.js";
@@ -650,6 +653,151 @@ describe("remote delegations", () => {
       state: "completed",
     });
     expect((await delegationState(world, association.id))?.state).toBe("running");
+  });
+});
+
+describe("a remote worker's turn end, from its node's event to the wake", () => {
+  const REPORT = "Finished: tests pass.";
+  const stops: Array<() => void> = [];
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+  });
+
+  /** The production bridge and settlement; only the timers and the leaf are stand-ins. */
+  async function bridgedWorld() {
+    const fixture = await remoteWorld();
+    const { world, main, association } = fixture;
+    const due: Array<{ callback: () => void; ms: number }> = [];
+    let settling: Promise<unknown> = Promise.resolve();
+    let listener!: (event: string, payload: unknown, nodeId: string) => void;
+    const stop = bridgeRemoteCoordinatorEvents({
+      onNodeEvent: (next) => {
+        listener = next;
+        return () => undefined;
+      },
+      settleRemoteWorker: (...args) => {
+        const settled = world.coordinator.settleRemoteWorker(...args);
+        settling = settled;
+        return settled;
+      },
+      noteRemoteWorkflowChange: () => undefined,
+      timers: {
+        setTimeout: (callback, ms) => due.push({ callback, ms }),
+        clearTimeout: () => undefined,
+      },
+    });
+    stops.push(stop);
+    const askedAt = Date.parse((await delegationState(world, association.id))!.requestedAt);
+    return {
+      ...fixture,
+      due,
+      /** The clock, in milliseconds since the coordinator asked. */
+      at: (ms: number) => setSystemTime(new Date(askedAt + ms)),
+      turn: (completed: boolean) =>
+        listener(
+          nodeWorkerTurnChangedEvent.name,
+          { environmentId: "leaf-env", ...(completed ? { completedTabId: "startup-agent" } : {}) },
+          "bk_leaf",
+        ),
+      changed: () =>
+        listener(RESOURCE_CHANGED_EVENT, { resource: "environment", id: "leaf-env" }, "bk_leaf"),
+      /** Run what is scheduled now, and deliver what that released. */
+      fire: async () => {
+        for (const { callback } of due.splice(0)) callback();
+        await settling;
+        await Promise.resolve();
+        await world.deliver();
+      },
+      report: (requestId: string, body: string) =>
+        world.storage.sendAgentMail(
+          {
+            kind: "node",
+            nodeId: "bk_leaf",
+            nodeName: "Build box",
+            role: "agent",
+            projectId: world.projectId,
+            environmentId: "leaf-env",
+            tabId: "startup-agent",
+            title: "remote-worker",
+          },
+          { requestId, toEnvironmentId: main.environmentId, toTabId: main.tabId, body },
+        ),
+    };
+  }
+  test("a worker that resumes before the read still delivers its report, once", async () => {
+    const { world, main, association, remote, at, turn, fire, report } = await bridgedWorld();
+    at(20_000);
+    await report("report", REPORT);
+    turn(true);
+    turn(false);
+    remote.tab = "working";
+    await fire();
+    expect(await delegationState(world, association.id)).toMatchObject({
+      state: "completed",
+      wakeKind: "report",
+    });
+    expect(world.received(main)).toEqual([REPORT]);
+
+    remote.tab = "idle";
+    turn(true);
+    await fire();
+    expect(world.wakes(main)).toBe(1);
+  });
+
+  test("a worker that resumes without having reported stays open, and its progress mail held", async () => {
+    const { world, main, association, remote, at, turn, changed, fire, report } =
+      await bridgedWorld();
+    at(20_000);
+    turn(true);
+    turn(false);
+    remote.tab = "working";
+    await fire();
+    expect((await delegationState(world, association.id))?.state).toBe("running");
+    // Sent in the next turn, so the completed one does not release it.
+    await report("progress", "Still going.");
+    changed();
+    await fire();
+    expect((await delegationState(world, association.id))?.state).toBe("running");
+    expect(world.wakes(main)).toBe(0);
+  });
+
+  test("a turn completed before a follow-up request does not answer it", async () => {
+    const { world, main, association, remote, at, turn, fire, report } = await bridgedWorld();
+    at(20_000);
+    await report("report", REPORT);
+    turn(true);
+    world.coordinator.noteRemoteRequest(association.id);
+    remote.tab = "working";
+    await fire();
+    expect((await delegationState(world, association.id))?.state).toBe("running");
+    expect(world.wakes(main)).toBe(0);
+  });
+
+  test("a quick answer inside the start grace is delivered on its turn's end", async () => {
+    const { world, main, remote, due, at, turn, fire, report } = await bridgedWorld();
+    at(5_000);
+    remote.tab = "idle";
+    await report("report", REPORT);
+    turn(true);
+    await fire();
+    expect(world.received(main)).toEqual([REPORT]);
+    expect(due).toEqual([]);
+  });
+
+  test("a node that does not say a turn completed is looked at once more when the grace ends", async () => {
+    const { world, main, association, remote, due, at, changed, fire, report } =
+      await bridgedWorld();
+    at(5_000);
+    remote.tab = "idle";
+    await report("report", REPORT);
+    changed();
+    await fire();
+    expect((await delegationState(world, association.id))?.state).toBe("running");
+    expect(due.map(({ ms }) => ms)).toEqual([10_000]);
+    at(15_000);
+    await fire();
+    expect(world.received(main)).toEqual([REPORT]);
+    expect(due).toEqual([]);
   });
 });
 

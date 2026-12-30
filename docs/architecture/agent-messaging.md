@@ -404,6 +404,13 @@ sender  --send-->  store (placement + trust)
                               failed   --> inject_failed
 ```
 
+A worker's mail to a coordinator that waits on it is `inject-held`
+(`delegation-running`) and goes out when that worker's turn ends, even if the
+turn left background commands running; several held messages make one wake
+([coordinator.md](coordinator.md#delegation-round-trip)). A message sent with
+`needsUser` takes the same path to the coordinator, and is also shown to the user
+at once ([Messages for the user](coordinator.md#messages-for-the-user)).
+
 ### Routes
 
 Every same-project message from a tab, a coordinator, or a workflow is given a
@@ -466,7 +473,8 @@ the same repository. The node link authenticates it, so it is
 budgeted as one remote sender (`nodeMailSenderKey`), and a new request
 starts a pair budget as a local delegation does. A leaf agent's report to a
 coordinator waiting on it is held for that remote delegation like a local
-worker's, and released when the delegation settles.
+worker's, and released when the delegation settles. A `needsUser` mark crosses in
+the outbox item (`OutboxItem.needsUser`), never on a leaf coordinator's own mail.
 
 The two nodes' main coordinators for a repository use the same link
 ([coordinator.md](coordinator.md#coordinators-on-two-nodes)). The command
@@ -926,11 +934,11 @@ Tools (always the same set; enforcement is at call time):
 | Tool | Role |
 | --- | --- |
 | `list_mailboxes` | Directory, with `self` marked |
-| `send_message` | Send as this tab |
+| `send_message` | Send as this tab; `needsUser` also shows it to the user at once when it goes to the project's coordinator |
 | `check_inbox` | Metadata page, default unread |
 | `read_message` | One body, no ack |
 | `ack_message` | Agent receipt |
-| `reply_message` | Derived destination; acks the parent |
+| `reply_message` | Derived destination; acks the parent; `needsUser` as above |
 | `get_message_status` | Placement and receipts for mail this tab sent |
 | `ask_agents` | Ask other agents; the answers come back as mail ([suborks.md](suborks.md)) |
 | `create_schedule`, `list_schedules`, `cancel_schedule` | Mail (or a reminder to this tab) sent later by the backend, as this tab; see [scheduled-jobs.md](scheduled-jobs.md) |
@@ -992,6 +1000,7 @@ policy is. Mute, explicit Off, pause, hop budget, and `canInject` still apply.
 | Transcript, delivered mail | `MailTile` (`apps/web/src/components/chat/`) | Each injected message is a collapsed tile: an icon for its kind or notice tone, sender, subject and about three clamped lines of the body. The header is a button (`aria-expanded`); clicking it, or the clipped preview, expands the Markdown body, and the choice survives remounts and paging for the session. A batched prompt becomes one tile per message |
 | Transcript, sent and read mail | `MailToolPart` (`apps/web/src/components/chat/`) | `send_message`, `reply_message`, `read_message` and a coordinator's `get_message` calls render as mail tiles, not tool rows, and stay out of the collapsed tool group (`agentMailToolCall`, `apps/web/src/lib/chat/agent-mail-tool-call.ts`). A sent tile shows the recipient and its live delivery state from the recipient's mailbox; a read tile is where pull-only mail enters the transcript |
 | Per-tab banner | `AgentMailBanner` | A floating notice (`components/ui/floating-notice.tsx`) at the top right of environment tabs and coordinator conversations: beside the transcript column when there is room, a pill otherwise. Pending, failed, pull-only, waiting for an agent, budget or hourly-limit held; retry / resume / deliver now / discard |
+| Messages for the user | `CoordinatorWorkerPrompts` (`apps/web/src/components/projects/`) | The `needsUser` messages nobody has dismissed, in the coordinator panel's "Waiting for you" notice, with their text and links; **Dismiss** records `userSeenAt` |
 | Store full alert | `AgentMailFullNotice` (`apps/web/src/components/agent-mail/`) | One lasting toast while the command node's mail has no room for any message, opening Settings → Messaging; it clears itself when mail works again |
 | Removed | — | The messages panel (`AgentMailPanel`), its title-bar button, the "Messages…" tab-menu and Agent info entries, and the unread-mail counts on sidebar rows were removed on 2026-11-18: mail is read inline. The renderer no longer offers composing mail to a tab or per-mailbox mute and inject overrides; the backend commands (`list_agent_mail_conversations`, `get_agent_mail_conversation`, `mute_agent_mail`, …) remain |
 | Settings | Settings → Messaging | `enabled`, `paused`, `allowCrossProject`, `wakePeers`, `autonomousWakeBudget`, `hourlyWakeLimit`, `coordinatorStatusWakes` (`off` / `settled` / `stages`), `defaultInjectPolicy` (`off` / `idle`), `retentionDays` |

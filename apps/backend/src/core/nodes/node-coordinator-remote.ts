@@ -1,5 +1,6 @@
 import type { AgentRegistrySnapshot } from "@orkestrator/protocol/agent-registry";
 import { joinMultiReviewTesting } from "@orkestrator/protocol/multi-review";
+import { nodeWorkerTurnChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { NodeSummariesResult } from "@orkestrator/protocol/node-summaries";
 import { RESOURCE_CHANGED_EVENT, type ResourceChange } from "@orkestrator/protocol/resource-events";
 
@@ -351,7 +352,7 @@ export class NodeCoordinatorRemote implements CoordinatorRemoteAccess {
 const SETTLE_DEBOUNCE_MS = 1_500;
 
 /**
- * Turn a node's relayed resource changes into prompt coordinator work:
+ * Turn a node's relayed resource changes and turn edges into prompt coordinator work:
  * settle the delegations an environment answers, and observe a workflow's
  * new state. Debounced per resource, since a running environment saves often.
  */
@@ -373,7 +374,24 @@ export function bridgeRemoteCoordinatorEvents(input: {
 }): () => void {
   const pending = new Set<string>();
   const schedule = input.timers?.setTimeout ?? ((callback, ms) => setTimeout(callback, ms));
+  const settleSoon = (nodeId: string, environmentId: string) => {
+    const key = `${nodeId}\0${environmentId}`;
+    if (pending.has(key)) return;
+    pending.add(key);
+    const timer = schedule(() => {
+      pending.delete(key);
+      void input.settleRemoteWorker(nodeId, environmentId).catch((error: unknown) => {
+        log.warn("remote-worker.settle-failed", { error: formatLogError(error) });
+      });
+    }, SETTLE_DEBOUNCE_MS);
+    (timer as { unref?: () => void } | null)?.unref?.();
+  };
   return input.onNodeEvent((event, payload, nodeId) => {
+    if (event === nodeWorkerTurnChangedEvent.name) {
+      if (isRecord(payload) && typeof payload.environmentId === "string")
+        settleSoon(nodeId, payload.environmentId);
+      return;
+    }
     if (event !== RESOURCE_CHANGED_EVENT || !isRecord(payload)) return;
     const change = payload as Partial<ResourceChange>;
     if (typeof change.id !== "string") return;
@@ -391,16 +409,6 @@ export function bridgeRemoteCoordinatorEvents(input: {
     if (change.deleted === true)
       input.noteRemoteWorkDeleted?.(nodeId, { kind: "environment", id: change.id });
     input.noteRemotePullRequestChange?.(nodeId, change.id);
-    const key = `${nodeId}\0${change.id}`;
-    if (pending.has(key)) return;
-    pending.add(key);
-    const environmentId = change.id;
-    const timer = schedule(() => {
-      pending.delete(key);
-      void input.settleRemoteWorker(nodeId, environmentId).catch((error: unknown) => {
-        log.warn("remote-worker.settle-failed", { error: formatLogError(error) });
-      });
-    }, SETTLE_DEBOUNCE_MS);
-    (timer as { unref?: () => void } | null)?.unref?.();
+    settleSoon(nodeId, change.id);
   });
 }

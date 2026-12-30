@@ -507,6 +507,9 @@ test("outbox dedupe is scoped to sender and rejects conflicting request reuse", 
   await expect(mail.enqueue("bk_cmd" as never, { ...item, body: "different" })).rejects.toThrow(
     "Conflicting",
   );
+  await expect(mail.enqueue("bk_cmd" as never, { ...item, needsUser: true })).rejects.toThrow(
+    "Conflicting",
+  );
   await mail.ack("bk_cmd" as never, 0, [first.seq + 1]);
   expect((await mail.collect("bk_cmd" as never, 0)).items.map((entry) => entry.seq)).toEqual([
     first.seq,

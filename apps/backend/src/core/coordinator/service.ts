@@ -1055,17 +1055,20 @@ export class CoordinatorService {
     tabId: string;
     state: AgentActivityState | "unknown";
   }): Promise<void> {
-    if (event.state === "working") {
-      for (const association of await this.storage.coordinators.listOpenCoordinatorDelegations()) {
-        if (
-          !association.nodeId &&
-          association.resourceId === event.environmentId &&
-          association.delegation?.workerTabId === event.tabId
-        )
-          this.backgroundWorkSince.delete(association.id);
-      }
-    }
+    if (event.state === "working") await this.noteWorkerTurnRan(event);
     await this.statusWakes.noteWorkerActivity(event);
+  }
+
+  /** This worker's turn ran after any pause it was in, so its next pause is a new one. */
+  async noteWorkerTurnRan(worker: { environmentId: string; tabId: string }): Promise<void> {
+    for (const association of await this.storage.coordinators.listOpenCoordinatorDelegations()) {
+      if (
+        !association.nodeId &&
+        association.resourceId === worker.environmentId &&
+        association.delegation?.workerTabId === worker.tabId
+      )
+        this.backgroundWorkSince.delete(association.id);
+    }
   }
 
   /**

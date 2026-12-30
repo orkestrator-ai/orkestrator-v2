@@ -29,9 +29,9 @@ import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
  *   proof the turn ended, and its callers have settled the goal question: the
  *   activity edge skips settling while a goal holds the turn, and the goal's own
  *   release and an acknowledged `stop_worker_turn` are ends that should settle.
- * - **Only the remote path has seen-working.** A remote turn end has no edge here,
- *   so idle after working stands in for one. Locally it is always false, and the
- *   edge covers that case.
+ * - **Only the remote path has seen-working.** A remote turn's edge only brings the
+ *   next read forward, so idle after working stands in for one. Locally it is
+ *   always false, and the edge covers that case.
  * - **Only a remote stopped environment waits for grace.** A worker launched
  *   moments ago can still read as stopped on its node, and a node may not report
  *   the pending startup prompt. Locally that prompt counts as undelivered.

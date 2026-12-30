@@ -28,6 +28,7 @@ import {
   COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION,
   COORDINATOR_JOB_DELEGATION_INSTRUCTION,
   COORDINATOR_WORKER_EVIDENCE_INSTRUCTION,
+  COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION,
   COORDINATOR_WORKER_NO_PR_INSTRUCTION,
   COORDINATOR_WORKER_VALIDATION_INSTRUCTION,
 } from "@orkestrator/protocol/review-evidence-frames";
@@ -378,6 +379,18 @@ describe("coordinator read-only conformance", () => {
       "rerun at least the tests that cover the changed files yourself",
     );
     expect(COORDINATOR_CHECK_EVIDENCE_RULE).toContain("tell every worker and verifier");
+  });
+
+  test("every delegated worker is told, once and briefly, when to mark a message for the user", () => {
+    for (const instruction of [
+      COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION,
+      COORDINATOR_JOB_DELEGATION_INSTRUCTION,
+    ]) {
+      expect(instruction.split(COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION)).toHaveLength(2);
+    }
+    expect(COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION.match(/\./g)).toHaveLength(1);
+    // A worker on an older node reads this too, and has no such argument.
+    expect(COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION).toContain("if send_message offers it");
   });
 
   test("full validation belongs to review, not to the worker handing off to it", () => {

@@ -516,7 +516,21 @@ export interface NativeAgentObservationInvalidation {
 }
 
 /**
- * Whether a transition means an agent turn just ended in this backend.
+ * A turn ended, or started again, while the work the session left in the
+ * background kept its activity `working`. No transition reports either one.
+ */
+export interface NativeAgentBackgroundTurnEdge {
+  turn: "ended" | "resumed";
+  environmentId: string;
+  sessionKey: string;
+  logicalSessionKey: string;
+  owner: "environment" | "coordinator";
+}
+
+/**
+ * Whether a transition means an agent turn just ended in this backend. A turn
+ * that ends with background work still running makes no transition; that one is
+ * a {@link NativeAgentBackgroundTurnEdge}.
  *
  * Shared with the composition root so one-shot PR discovery hangs off exactly
  * this edge. A first observation (no previous state) is a backend restart or a
@@ -574,6 +588,11 @@ export interface NativeAgentServiceOptions {
   /** Launch/queue sweep cadence. Injectable so tests do not sleep through 2 s. */
   launchReconcileIntervalMs?: number;
   onActivityTransition?: (event: NativeAgentActivityTransition) => void;
+  /**
+   * The turn edges `onActivityTransition` cannot show, each reported once.
+   * What waits for a worker's answer hangs off this as well as the turn end.
+   */
+  onBackgroundTurnEdge?: (event: NativeAgentBackgroundTurnEdge) => void;
   /** The environment-side work of the goal loop; the composition root has the context it needs. */
   goalEnvironment?: {
     runCheck(input: {

@@ -14,7 +14,7 @@ import {
 } from "@orkestrator/protocol/coordinator";
 import { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
-import { int, refine, str, toolInput, withDefault } from "./tool-schema.js";
+import { describe as described, int, refine, str, toolInput, withDefault } from "./tool-schema.js";
 import { keepRefusedReport, refusedReportIsKept } from "./coordinator/index.js";
 import type { StorageService } from "./storage/index.js";
 
@@ -231,6 +231,21 @@ export type AgentMessagingScopeResolver =
       resolve(mailCapability: string): Promise<AgentMessagingToolScope>;
     };
 
+const needsUserField = Schema.optionalKey(
+  described(
+    Schema.Boolean,
+    "Set true only when the user themselves must act now, such as on an approval link: the user sees this message in the coordinator conversation at once. Only for mail to your project coordinator.",
+  ),
+);
+
+/** What the sender is told about a mark it asked for; empty when it asked for none. */
+function needsUserHint(asked: boolean | undefined, message: { needsUser?: true }): string {
+  if (!asked) return "";
+  return message.needsUser
+    ? "; the user sees it now in the coordinator conversation"
+    : "; needsUser had no effect, as only mail to your project coordinator is shown to the user";
+}
+
 const WORKER_CAPABILITY_HINT =
   " A build pipeline step whose instructions give it a mailCapability passes it instead, on every mail call.";
 
@@ -358,6 +373,7 @@ export function registerAgentMessagingTools(
             ),
           ),
           replyToMessageId: Schema.optionalKey(str({ trim: true, min: 1, max: 256 })),
+          needsUser: needsUserField,
         }),
       ),
       annotations: {
@@ -370,6 +386,7 @@ export function registerAgentMessagingTools(
     async (args) => {
       const { fromTabId, requestId, toEnvironmentId, toTabId, subject, body, replyToMessageId } =
         args;
+      const marked = args.needsUser ? { needsUser: true as const } : {};
       const input = {
         requestId,
         toEnvironmentId,
@@ -377,6 +394,7 @@ export function registerAgentMessagingTools(
         ...(toTabId !== undefined ? { toTabId } : {}),
         ...(subject !== undefined ? { subject } : {}),
         ...(replyToMessageId !== undefined ? { replyToMessageId } : {}),
+        ...marked,
       };
       const scope = await scopeFor(args);
       consumeRateLimit("send");
@@ -398,6 +416,7 @@ export function registerAgentMessagingTools(
             fromTabId: identity.tabId,
             ...(input.subject ? { subject: input.subject } : {}),
             body: input.body,
+            ...marked,
             ...(input.toEnvironmentId === COMMAND_NODE_COORDINATOR_MAIL_ADDRESS
               ? { allowLocalFallback: false as const }
               : {}),
@@ -443,12 +462,13 @@ export function registerAgentMessagingTools(
             : {}),
           placement: message.placement,
           presence: recipient.descriptor.presence,
-          deliveryHint: deliveryHint(
-            message.placement,
-            message.placementReason,
-            recipient.descriptor.injectPolicy,
-            recipient.descriptor.capabilities.canPull,
-          ),
+          deliveryHint:
+            deliveryHint(
+              message.placement,
+              message.placementReason,
+              recipient.descriptor.injectPolicy,
+              recipient.descriptor.capabilities.canPull,
+            ) + needsUserHint(args.needsUser, message),
         });
       } catch (error) {
         return errorText(error);
@@ -608,6 +628,7 @@ export function registerAgentMessagingTools(
               "body must be at most 32 KiB UTF-8",
             ),
           ),
+          needsUser: needsUserField,
         }),
       ),
       annotations: {
@@ -619,12 +640,13 @@ export function registerAgentMessagingTools(
     },
     async (input) => {
       const { fromTabId, messageId, requestId, body, subject } = input;
+      const marked = input.needsUser ? { needsUser: true as const } : {};
       const scope = await scopeFor(input);
       consumeRateLimit("send");
       try {
         const { identity } = await assertCallerMailbox(storage, scope, fromTabId);
         // Asked first: the message it answers may be gone by the time it is retried.
-        const repeated = { requestId, body, subject, replyToMessageId: messageId };
+        const repeated = { requestId, body, subject, replyToMessageId: messageId, ...marked };
         if (
           await refusedReportIsKept(
             storage,
@@ -654,6 +676,7 @@ export function registerAgentMessagingTools(
             fromTabId: identity.tabId,
             ...(subject ? { subject } : {}),
             body,
+            ...marked,
           });
           await storage.ackAgentMail(scope.environmentId, identity.tabId, messageId);
           return result({
@@ -670,7 +693,7 @@ export function registerAgentMessagingTools(
           tabId: identity.tabId,
         };
         const message = await storage
-          .replyAgentMail(sender, messageId, requestId, body, subject)
+          .replyAgentMail(sender, messageId, requestId, body, subject, marked.needsUser)
           .catch(async (error: unknown) => {
             if (!refusedForRoom(error)) throw error;
             const { from } = await storage.getAgentMailMessage(
@@ -686,6 +709,7 @@ export function registerAgentMessagingTools(
               body,
               ...(subject !== undefined ? { subject } : {}),
               replyToMessageId: messageId,
+              ...marked,
             };
             return keptForRoom(storage, sender, outgoing, error);
           });

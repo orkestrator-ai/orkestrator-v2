@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { nodeWorkerTurnChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 
@@ -358,6 +359,31 @@ describe("bridgeRemoteCoordinatorEvents", () => {
     expect(workflows).toEqual(["bk_leaf/build-pipeline/p1"]);
     emit({ resource: "environment", id: "e1" });
     expect(due).toHaveLength(1);
+  });
+
+  // A turn that ends beside background work changes no environment record.
+  test("settles on a worker's turn change, folded into the same burst", () => {
+    let listener: ((event: string, payload: unknown, nodeId: string) => void) | null = null;
+    const settled: string[] = [];
+    const due: Array<() => void> = [];
+    bridgeRemoteCoordinatorEvents({
+      onNodeEvent: (next) => {
+        listener = next;
+        return () => undefined;
+      },
+      settleRemoteWorker: async (nodeId, environmentId) => {
+        settled.push(`${nodeId}/${environmentId}`);
+      },
+      noteRemoteWorkflowChange: () => undefined,
+      timers: { setTimeout: (callback) => due.push(callback) },
+    });
+
+    listener!(nodeWorkerTurnChangedEvent.name, { environmentId: "e1" }, "bk_leaf");
+    listener!(nodeWorkerTurnChangedEvent.name, {}, "bk_leaf");
+    listener!(RESOURCE_CHANGED_EVENT, { resource: "environment", id: "e1" }, "bk_leaf");
+    expect(due).toHaveLength(1);
+    due.shift()!();
+    expect(settled).toEqual(["bk_leaf/e1"]);
   });
 
   test("forwards deletions at once, and only deletions", () => {

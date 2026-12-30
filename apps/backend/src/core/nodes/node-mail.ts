@@ -2,7 +2,7 @@ import { nodeOutboxReadyEvent } from "@orkestrator/protocol/contract/domains/eve
 import type { BackendEmit } from "../backend-emit.js";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { createHash } from "node:crypto";
-import type { HomeReportStatus } from "@orkestrator/protocol/agent-mail";
+import { nodeMailReplyHint, type HomeReportStatus } from "@orkestrator/protocol/agent-mail";
 import type { HomeQuestionAsker } from "@orkestrator/protocol/coordinator-surfaces";
 import type { BackendId } from "@orkestrator/protocol/federation";
 import {
@@ -116,6 +116,8 @@ export interface OutboxItem {
   allowLocalFallback?: false;
   subject?: string;
   body: string;
+  /** The agent marked it for the user; a command node that predates the mark ignores it. */
+  needsUser?: true;
   bytes: number;
   /** Sent by the leaf's main coordinator for the project, not by an agent. */
   fromCoordinator?: true;
@@ -208,6 +210,7 @@ function mailRequestFingerprint(item: Omit<OutboxItem, "seq" | "createdAt" | "by
         ...(item.homeReport ? [item.homeReport] : []),
         // Keep legacy generic-mail fingerprints stable across upgrades.
         ...(item.allowLocalFallback === false ? ["command-node-only"] : []),
+        ...(item.needsUser ? ["needs-user"] : []),
       ]),
     )
     .digest("hex");
@@ -763,7 +766,7 @@ export function describeLeafMail(item: OutboxItem, node: { nodeId: string; name:
     : `environment ${item.fromEnvironmentId}`;
   return (
     `From ${from}, tab ${item.fromTabId}, on node ${node.name} (nodeId ${node.nodeId}). ` +
-    `Reply with send_message and nodeId "${node.nodeId}".\n\n${item.body}`
+    `${nodeMailReplyHint(node.nodeId)}${item.body}`
   );
 }
 

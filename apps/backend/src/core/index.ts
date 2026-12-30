@@ -153,6 +153,7 @@ import {
   controlMcpStateChangedEvent,
   nativeAgentAsyncQuestionEvent,
   nativeAgentSessionActivityEvent,
+  nodeWorkerTurnChangedEvent,
 } from "@orkestrator/protocol/contract/domains/events";
 import { createBackendEmit, type BackendEventSink } from "./backend-emit.js";
 import {
@@ -1445,6 +1446,11 @@ export class OrkestratorBackend {
       openCodeWorkflow,
       compactionNotes: storedCompactionNotes(storage),
     };
+    // A coordinator on a command node waits on this node's workers too.
+    const announceWorkerTurn = (environmentId: string): void => {
+      if (this.nodes.listControllers().length > 0)
+        emit(nodeWorkerTurnChangedEvent, { environmentId });
+    };
     this.nativeAgents = new NativeAgentService(
       storage,
       async <T>(command: string, args: Record<string, unknown> = {}) => {
@@ -1582,6 +1588,7 @@ export class OrkestratorBackend {
             }
             // A coordinator has no environment row and no PR to probe for.
             if (event.owner !== "coordinator") {
+              announceWorkerTurn(event.environmentId);
               this.probeForAgentCreatedPullRequest(event.environmentId, context);
             }
             // Web annotation requests sent to this session read their turn
@@ -1660,6 +1667,38 @@ export class OrkestratorBackend {
                 });
               });
           }
+        },
+        onBackgroundTurnEdge: (event) => {
+          const prefix = `env-${event.environmentId}:`;
+          if (event.owner === "coordinator" || !event.logicalSessionKey.startsWith(prefix)) return;
+          const worker = {
+            environmentId: event.environmentId,
+            tabId: event.logicalSessionKey.slice(prefix.length),
+          };
+          announceWorkerTurn(event.environmentId);
+          const settles =
+            event.turn === "ended" && !this.nativeAgents.goals.holdsTurnEnd(event.sessionKey);
+          void this.coordinators
+            .noteWorkerTurnRan(worker)
+            .then(() =>
+              settles
+                ? this.coordinators.settleWorkerDelegations({ ...worker, state: "completed" })
+                : undefined,
+            )
+            .catch((error: unknown) => {
+              log.warn("notice.failed", {
+                step: "delegation-settle",
+                error: formatLogError(error),
+              });
+            })
+            // Settle first, drain second, as on a turn end.
+            .then(() => (settles ? this.agentMail.drainInjects() : undefined))
+            .catch((error: unknown) => {
+              log.warn("notice.failed", {
+                step: "agent-mail-drain",
+                error: formatLogError(error),
+              });
+            });
         },
         goalEnvironment: {
           runCheck: async (input) => {

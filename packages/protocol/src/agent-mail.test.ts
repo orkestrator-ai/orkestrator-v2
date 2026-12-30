@@ -15,10 +15,12 @@ import {
   agentMailboxId,
   agentMailConversationKey,
   agentMailNeedsAttention,
+  agentMailOwnText,
   agentMailParticipantKey,
   agentMailTranscriptTool,
   COORDINATOR_MAIL_ORIGIN_NOTE,
   isPeerMailCarrierContent,
+  nodeMailReplyHint,
   readAgentMailCarriers,
   resolveTabDisplayName,
   splitAgentMailboxId,
@@ -559,6 +561,37 @@ describe("agent mail protocol", () => {
     expect(
       agentMailNeedsAttention({ ...base, placement: "inject_failed", discardedAt: "now" }),
     ).toBe(false);
+  });
+
+  test("mail a worker marked for the user needs them until they look at it or discard it", () => {
+    const marked = {
+      placement: "injected" as const,
+      trust: "same-project" as const,
+      from: { kind: "user" as const },
+      needsUser: true as const,
+    };
+    expect(agentMailNeedsAttention(marked)).toBe(true);
+    expect(agentMailNeedsAttention({ ...marked, userSeenAt: "now" })).toBe(false);
+    expect(agentMailNeedsAttention({ ...marked, discardedAt: "now" })).toBe(false);
+  });
+
+  test("the sender's own text leaves out another node's framing, and nothing else", () => {
+    const from = {
+      kind: "node" as const,
+      role: "agent" as const,
+      projectId: "p",
+      nodeId: "bk_leaf",
+      nodeName: "Leaf",
+      environmentId: "e",
+      tabId: "t",
+      title: null,
+    };
+    const body = `Approve it. ${nodeMailReplyHint("bk_leaf")}quoted`;
+    expect(
+      agentMailOwnText({ from, body: `From worker. ${nodeMailReplyHint("bk_leaf")}${body}` }),
+    ).toBe(body);
+    expect(agentMailOwnText({ from, body: "unframed" })).toBe("unframed");
+    expect(agentMailOwnText({ from: { kind: "user" }, body })).toBe(body);
   });
 
   test("stored mail needs the person only when its recipient cannot read it", () => {

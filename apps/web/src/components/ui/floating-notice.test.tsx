@@ -207,6 +207,30 @@ describe("FloatingNotice", () => {
     expect(screen.queryByRole("region", { name: "Agent mail" }) === null).toBe(true);
   });
 
+  test("a notice that cannot wait opens in a narrow pane, and again for the next thing", () => {
+    paneWidth = 600;
+    const notice = (openFor?: string) => (
+      <FloatingNoticeLayer columnRem={TRANSCRIPT_COLUMN_REM}>
+        <FloatingNotice label="Waiting" summary="Approve it" openFor={openFor}>
+          Approve it
+        </FloatingNotice>
+      </FloatingNoticeLayer>
+    );
+    const { rerender } = render(notice("first"));
+    const open = () => screen.queryByRole("region", { name: "Waiting" }) !== null;
+    expect(open()).toBe(true);
+    // Not a dialog: it takes no focus from the composer.
+    expect(document.activeElement === document.body).toBe(true);
+    fireEvent.pointerDown(document.body);
+    expect(open()).toBe(false);
+    rerender(notice("first"));
+    expect(open()).toBe(false);
+    rerender(notice("second"));
+    expect(open()).toBe(true);
+    rerender(notice());
+    expect(open()).toBe(false);
+  });
+
   test("over a pane's content, the card can be minimized to a pill and reopened", () => {
     paneWidth = 900;
     render(<FloatingNoticeLayer>{notice()}</FloatingNoticeLayer>);

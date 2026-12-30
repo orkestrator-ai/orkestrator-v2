@@ -2684,10 +2684,15 @@ notices are recreated there, and stay out of the live regions until what they
 say changes. Stacks and cards scroll within the measured pane height,
 and pills stay within the pane width. Collapsed status and alert notices retain
 live summaries; opening a card returns announcements to its full content.
+Where room is so short that notices start as pills, a new message for the user
+opens the card (`openFor` on `FloatingNotice`); once folded, it stays folded until
+another arrives.
 
 `HumanPromptBanner`, floating at the top right of the conversation area with the
-coordinator's other notices (`CoordinatorWorkerPrompts`), shows the prompts of
-this coordinator's workers, with an **Open** that goes to the waiting tab. Local
+coordinator's other notices (`CoordinatorWorkerPrompts`), shows what of this
+coordinator's workers waits on the user: the messages they marked for the user
+(see [Messages for the user](#messages-for-the-user)), then the prompts of their
+commands, with an **Open** that goes to the waiting tab. For the prompts, local
 workers are read from this backend. Workers on another node, while a
 request to them is open, are read with `list_human_prompts` through that node's
 link (`useRemoteHumanPrompts`), on the node's `human-prompt` hint, on its resync,
@@ -3771,7 +3776,7 @@ arrives from there later as ordinary mail, and is not held for the new request. 
 
 Nothing the worker does mid-turn wakes the coordinator. Progress mail is stored
 and readable, held with reason `delegation-running`, and released together with
-the final report. The mail drain claims every ready message for one mailbox,
+the final report when the worker's turn ends, whatever the turn left running. The mail drain claims every ready message for one mailbox,
 renders them into a single carrier in send order (bounded at 10 messages and
 128 KiB), and settles them together. A worker that finishes without reporting
 still wakes its coordinator, with a system notice saying so.
@@ -3789,9 +3794,16 @@ while the follow-up is undelivered, so the worker reads it in its next turn and
 the coordinator is woken once, after both. (`send_prompt_to_tab` and
 `launch_job` still refuse a second live request to the same tab.)
 
-"Finished" is read from the turn, not the process: a worker whose turn ended
-while background tasks still run counts as idle on the sweep, so a missed
-turn-end edge cannot hold its report until those tasks finish. A worker that
+"Finished" is read from the turn, not the process. A turn that ends while
+background tasks still run makes no `working → idle` transition: its bridge goes on
+reporting `working` and only adds `readyForInput`. The activity reconciler reports
+that as its own edge (`onBackgroundTurnEdge`, once per turn end and once when the
+worker resumes by itself), which settles the delegation and drains mail as an
+ordinary turn end does. On a node with command nodes attached, both kinds of turn end
+and the resume also emit `node-worker-turn-changed`, because the environment's
+own record need not change; the command node then reads that worker within a few
+seconds. The 60-second sweep, which reads the same turn view, catches an edge that
+was missed, and is what serves a leaf that predates the event. A worker that
 ended its turn **without** a report while that background work (a shell,
 sub-agents) still runs is paused, not finished: its delegation stays open until
 the work reports and a later turn ends, for at most two minutes per pause,
@@ -3843,6 +3855,41 @@ default inject policy is. Workers are told to report with `send_message` to
 which resolves to the tab it is waiting on or the environment's agent tab. A
 pipeline environment never resolves that way: each of its workers has its own
 mailbox (see [Pipeline worker mailboxes](#pipeline-worker-mailboxes)).
+
+### Messages for the user
+
+A worker can hand something to the user that cannot wait for a turn to end, such as
+an approval link that expires in minutes: `send_message` and `reply_message` take
+`needsUser: true`. Every delegation instruction says when to use it
+(`COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION`), worded so that a worker on an older
+node, whose tools lack the argument, sends the message without it.
+
+- **The user sees it at once**, in the coordinator panel's "Waiting for you" notice,
+  also while the coordinator or the worker is mid-turn. It shows the sender, the
+  subject, the whole message and its links, and opens by itself where the pane is
+  too narrow to keep notices open. It reads the message from the mailbox of
+  whichever open conversation got it, so it does not depend on the coordinator's
+  delivery.
+- **For the coordinator it is ordinary mail.** The mark changes no placement, wake,
+  budget or delegation: the message is held and batched like any other, delivered
+  once, and is not the worker's final report.
+- **It stays until the user presses Dismiss** (`mark_agent_mail_seen`), across
+  reloads and windows, also when its link has expired or the coordinator has read
+  it. The five newest show, with a count of the rest. Mail that is discarded, or
+  removed with the mailbox of a closed conversation, goes with it.
+- **It is untrusted like any worker's mail.** Links follow the mail link policy,
+  nothing opens by itself, images are not fetched, and a link whose words are not
+  its address shows the address beside it.
+- **The mark is kept only on mail from an agent to its own project's coordinator**;
+  on other mail it is dropped and the sender is told. A report kept because agent
+  mail is full (`refusedReports`) keeps the mark but is shown only once it can be
+  sent.
+- **From another node** it crosses in the outbox item, and shows as soon as the
+  command node collects it. A command node that predates the mark ignores it and
+  delivers ordinary mail.
+
+A command that waits on the user in the worker needs no message: the panel finds
+its prompt by itself ([user-commands.md](user-commands.md#prompts-that-need-the-user)).
 
 ### Messages to pipeline workers
 

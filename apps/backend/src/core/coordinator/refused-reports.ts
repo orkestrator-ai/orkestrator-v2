@@ -62,7 +62,7 @@ type WorkerAddress = { environmentId: string; tabId: string };
 /** What a worker asked to send: `toEnvironmentId` and `toTabId` are absent on a reply. */
 type ReportRequest = Pick<
   CoordinatorRefusedReport,
-  "requestId" | "subject" | "body" | "replyToMessageId"
+  "requestId" | "subject" | "body" | "needsUser" | "replyToMessageId"
 > &
   Partial<Pick<CoordinatorRefusedReport, "toEnvironmentId" | "toTabId">>;
 
@@ -81,6 +81,7 @@ function sameReport(kept: CoordinatorRefusedReport, report: ReportRequest): bool
   return (
     kept.body === report.body &&
     kept.subject === report.subject &&
+    kept.needsUser === report.needsUser &&
     kept.replyToMessageId === report.replyToMessageId &&
     // A reply's destination follows from the message it answers.
     (kept.replyToMessageId !== undefined ||

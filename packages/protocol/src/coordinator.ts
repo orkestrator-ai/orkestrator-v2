@@ -428,6 +428,8 @@ export interface CoordinatorRefusedReport {
   toTabId: string;
   subject?: string;
   body: string;
+  /** See `AgentMailMessage.needsUser`. */
+  needsUser?: true;
   replyToMessageId?: string;
   /**
    * The message `replyToMessageId` names, as it was when the reply was refused.

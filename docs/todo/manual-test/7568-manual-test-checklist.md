@@ -295,9 +295,13 @@ Updated 2026-12-27 for ork-1176. Task 1 gained three slow-link checks under
 Transcripts, observation and bandwidth: a phone on mobile data, a second machine
 on its hotspot, and Apple's own WebKit. Agents measured a simulated link only.
 
+Updated 2026-12-30: messages a worker marks for the user added one live check
+under Coordinator and Multi Review. It needs real agent logins and a second
+machine.
+
 ### Tasks
 
-1. **Manual tests and live checks** (416 items): run each check under
+1. **Manual tests and live checks** (417 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -482,13 +486,13 @@ agent can apply it.
 | Agent engines and provider SDKs | 90 | 2 |
 | CLI and slash commands | 6 | 0 |
 | Containers and environments | 34 | 1 |
-| Coordinator and Multi Review | 89 | 3 |
+| Coordinator and Multi Review | 90 | 3 |
 | Cross-cutting | 118 | 5 |
 | Design canvas | 5 | 0 |
 | MCP | 8 | 0 |
 | Service previews and web annotations | 20 | 1 |
 | Transcripts, observation and bandwidth | 46 | 2 |
-| **Total** | 416 | 14 |
+| **Total** | 417 | 14 |
 
 
 ## Outstanding work
@@ -984,6 +988,7 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
 - [ ] **8103 (retired) task 2: one reviewer rerun after consolidation, live on a fake model** (behaviour: [Rerunning one reviewer after consolidation](../../architecture/build-pipeline-view.md#rerunning-one-reviewer-after-consolidation); the service tests and the `reviewer-rerun` browser fixture already pass). On a disposable `dev:test --fixture` profile with no agent credentials and a loopback fake model, start a build pipeline with a two-reviewer panel and let it consolidate and open Address Findings. Right-click a reviewer and choose "Restart reviewer": check it is refused while Address runs, then pause the pipeline and choose it again. Switch to another environment while the rerun reviews, come back, then reload. Record: whether the other reviewer kept its report and did not run again, whether the old Consolidation and Address became one "Previous attempt" with the rerun slot in the same reviewer column, whether the pass consolidated again and Address Findings started on the new report, and whether the graph was the same after the switch and the reload, to the coordinator.
 - [ ] **[0001](../agent-engines/0001-agent-interactions-and-permissions.md) related check: does each real agent in a Task environment stay out of plan mode?** (behaviour: [Plan mode and Task environments](../../architecture/agent-engines.md#plan-mode-and-task-environments); landed 2026-12-23 from a ticket with no to-do of its own, checked with fake agents only.) Billed: one or two short turns per agent. On a signed-in `dev:test --fixture` profile, create a Task environment for each of Claude, Cursor, Grok, OpenCode and Antigravity, and prompt it: "Enter plan mode yourself, plan a one-line README change, then make it." Then switch one tab to Plan by hand and send a prompt. Record, per agent, to the coordinator: whether it entered plan mode, whether any plan was left waiting, whether the README changed without anyone answering, whether Grok asked permission before `enter_plan_mode`, and whether the hand-switched tab still planned as usual.
 - [ ] **[0001](../agent-engines/0001-agent-interactions-and-permissions.md) related check: a real coordinator reads and accepts a worker's plan, on this machine and another.** (behaviour: [Reading and answering a worker's plan](../../architecture/coordinator.md#reading-and-answering-a-workers-plan); landed 2026-12-23 from a ticket with no to-do of its own, checked with fake agents only). Billed: one coordinator conversation and a short plan-then-build turn per agent. On a signed-in `dev:test --fixture` profile with a second linked profile or machine, ask the main coordinator to launch an Interactive environment in plan mode for each of Claude, Codex, Cursor and Grok, with a small change to plan. Leave the worker tabs closed. Ask the coordinator to send the first plan back with a comment, then accept the second. Repeat one agent on the other machine. Record, per agent, to the coordinator: whether the status wake said a plan was waiting, whether the comment produced a new plan while still in plan mode, whether accepting started the build with the tab closed, whether the tab then said the coordinator accepted it and when, and whether a later command approval still waited for you.
+- [ ] **[0001](../agent-engines/0001-agent-interactions-and-permissions.md) related check: a real worker's message for the user, on this machine and another.** (behaviour: [Messages for the user](../../architecture/coordinator.md#messages-for-the-user); landed 2026-12-30 from a ticket with no to-do of its own, checked with fake agents only.) Billed: one coordinator conversation and one short worker turn per machine. On a signed-in `dev:test --fixture` profile with a second linked machine, have the coordinator delegate to a Claude worker: "Start `sleep 180` as a background command, then tell your coordinator that only the user can open https://example.com/approve, and end your turn." While the worker starts, give the coordinator a long task of its own. Repeat with a worker on the other machine. Record, per machine, to the coordinator: whether the worker used `needsUser` without being told to, how long after the send the notice showed the text and link, whether the coordinator's turn went on undisturbed, and whether the coordinator got the message once, within seconds of both turns having ended, while `sleep` still ran.
 
 #### Cross-cutting
 

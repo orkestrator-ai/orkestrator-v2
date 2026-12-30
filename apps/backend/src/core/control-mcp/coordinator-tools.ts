@@ -401,7 +401,7 @@ export function registerCoordinatorWorkflowTools(
           agentType: Schema.optionalKey(
             describe(
               Schema.Literals(["claude", "codex", "cursor", "grok", "opencode", "pi"]),
-              "Omit to use the user's saved build agent.",
+              "Omit to use the user's saved build agent. Set only when the user asks for a specific agent.",
             ),
           ),
           steps: Schema.optionalKey(
@@ -414,7 +414,7 @@ export function registerCoordinatorWorkflowTools(
                 pr: Schema.optionalKey(buildStepOverrideSchema),
                 "resolve-conflicts": Schema.optionalKey(buildStepOverrideSchema),
               }),
-              "Per-step overrides. Each step you name replaces only that step's saved default; omitted steps keep theirs. A step that names only instructions keeps its saved agent and model. Rules for instructions, here and in reviewers and reviewPreparation: at most 16 KiB each, set only when the user asks for them. The step's prompt carries them after its own contract; Rework uses the build step's.",
+              "Per-step overrides. Each step you name replaces only that step's saved default; omitted steps keep theirs. Name a step only when the user asks for a specific agent, model or effort for that step, or gives instructions for it. A step that names only instructions keeps its saved agent and model. Rules for instructions, here and in reviewers and reviewPreparation: at most 16 KiB each, set only when the user asks for them. The step's prompt carries them after its own contract; Rework uses the build step's.",
             ),
           ),
           reviewers: Schema.optionalKey(

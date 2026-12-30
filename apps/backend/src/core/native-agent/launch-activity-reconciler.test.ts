@@ -27,6 +27,7 @@ function harness(
     sessions?: () => Promise<unknown[]>;
     stopped?: () => boolean;
     cachedEnvironmentIds?: () => string[];
+    noteTurnsSettled?: NativeAgentLaunchActivityReconcilerHost["noteTurnsSettled"];
   } = {},
 ) {
   const loadEnvironments = mock(overrides.environments ?? (async () => []));
@@ -50,7 +51,8 @@ function harness(
       cachedEnvironmentIds: overrides.cachedEnvironmentIds ?? (() => []),
     } as unknown as ProviderRegistry,
     observations: new NativeAgentObservationBroker(() => Date.now()),
-    turnRecovery: {} as NativeAgentTurnRecovery,
+    turnRecovery: { noteActivity: () => undefined } as unknown as NativeAgentTurnRecovery,
+    noteTurnsSettled: overrides.noteTurnsSettled,
     now: () => Date.now(),
     isStopped: overrides.stopped ?? (() => false),
     observeProvider: async () => undefined,
@@ -118,6 +120,50 @@ describe("NativeAgentLaunchActivityReconciler observed activity", () => {
     expect(reconciler.queueSessionObservedBusy("env-1", "codex", "env-env-1:tab-1", {})).toBe(
       false,
     );
+  });
+
+  test("a session seen without a running turn is reported as settled, a working one is not", async () => {
+    const settled = mock((_session: { key: string }) => undefined);
+    const { reconciler } = harness({ noteTurnsSettled: settled });
+    const session = {
+      key: sessionKey,
+      environmentId: coordinatorRuntimeId("coordinator-1", "conversation-1"),
+      agent: "codex",
+      logicalSessionKey: "coordinator-coordinator-1:conversation-1",
+      providerSessionId: "provider-session",
+      dispatchedRequestIds: ["request", "steer"],
+    };
+    const observe = (state: "working" | "idle", completionPending?: boolean) =>
+      (
+        reconciler as unknown as {
+          recordActivity(...args: unknown[]): Promise<unknown>;
+        }
+      ).recordActivity(
+        new Map(),
+        // As recorded by an earlier observation, so nothing is stored here.
+        {
+          ...session,
+          activityTurn: {
+            providerSessionId: "provider-session",
+            requestId: "steer",
+            state: state === "idle" && !completionPending ? "settled" : "active",
+          },
+        },
+        state,
+        false,
+        "coordinator",
+        undefined,
+        undefined,
+        completionPending,
+      );
+    await observe("working");
+    // Its background work still owes the turn a result.
+    await observe("idle", true);
+    expect(settled).not.toHaveBeenCalled();
+    await observe("idle");
+    expect(settled.mock.calls.map(([item]) => item)).toMatchObject([
+      { dispatchedRequestIds: ["request", "steer"] },
+    ]);
   });
 
   test("forgetting a provider group drops its activity back-off", () => {

@@ -44,6 +44,7 @@ const NAMES = [
   "assert_coordinator_delegation_available",
   "assign_coordinator_conversation_agent",
   "cancel_coordinator_graph_run",
+  "cancel_coordinator_merge",
   "clear_coordinator_worker_goal",
   "close_coordinator_conversation",
   "convert_coordinator_to_side_agent",
@@ -114,6 +115,7 @@ const NAMES = [
  * Control MCP tool steps that trust their caller's scope (plan item 7012).
  */
 const INTERNAL = new Set([
+  "cancel_coordinator_merge",
   "answer_controller_worker_plan",
   "answer_coordinator_worker_plan",
   "answer_controller_worker_question",

@@ -28,6 +28,7 @@ import { graphRunCoordinatorStatus } from "../graph/run-coordinator-status.js";
 import type { StorageService } from "../storage/index.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { featurePlanCoordinatorStatus } from "./feature-plan-status.js";
+import { sameMergeUrl } from "../merge-requests.js";
 import { runPhaseState } from "./pipeline-worker-runs.js";
 import { REQUIRED_CHECKS_KEY } from "./pr-status.js";
 import { record } from "./status-support.js";
@@ -49,6 +50,8 @@ export interface CoordinatorPendingInput {
   coordinatorId: string;
   projectId: string;
   suborks?: number;
+  /** Pull requests whose merge the user asked for and that wait for tests (On request). */
+  requestedMerges?: readonly string[];
   /** What this process last read on other machines. Without it, work there is never a sure wake. */
   readings?: CoordinatorWorkReadings;
 }
@@ -210,7 +213,10 @@ function remoteReviewPlace(
 function pullRequestPlace(
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
+  requested: boolean,
 ): Place {
+  // As `CoordinatorStatusWakes.observePullRequest`: the user waits for this merge.
+  if (requested && !sends(mode, "settled")) mode = "settled";
   const told = toldState(association);
   const follow = association.pullRequest;
   if (told === "ready" && !follow?.reviewBlockedAt && !follow?.checksPendingAt) return "ready";
@@ -241,6 +247,7 @@ async function placeOf(
   handedOver: boolean,
   readings: CoordinatorWorkReadings | undefined,
   now: number,
+  requested: boolean,
 ): Promise<Place> {
   switch (association.kind) {
     case "build-pipeline": {
@@ -255,7 +262,7 @@ async function placeOf(
       return review ? reviewPlace(review.snapshot, association, mode, handedOver, now) : null;
     }
     case "pull-request":
-      return pullRequestPlace(association, mode);
+      return pullRequestPlace(association, mode, requested);
     case "graph-run": {
       if (association.nodeId) return null;
       const run = await storage.graphRuns.getGraphRun(association.resourceId);
@@ -311,9 +318,21 @@ async function readPlaces(
   // The pull request of such a review is reported by a follow of its own. The
   // review still reports what else it does, such as addressing new findings.
   const handedOver = new Set(live.map((item) => item.pullRequest?.reviewAssociationId));
+  const requested = live.map(
+    ({ pullRequest }) =>
+      input.requestedMerges?.some((url) => sameMergeUrl(pullRequest?.prUrl, url)) === true,
+  );
   const places = await Promise.all(
-    live.map((association) =>
-      placeOf(storage, association, mode, handedOver.has(association.id), input.readings, now),
+    live.map((association, index) =>
+      placeOf(
+        storage,
+        association,
+        mode,
+        handedOver.has(association.id),
+        input.readings,
+        now,
+        requested[index]!,
+      ),
     ),
   );
   return {
@@ -321,7 +340,7 @@ async function readPlaces(
     open: live.flatMap((association, index) => {
       const place = places[index];
       const kind = KINDS[association.kind];
-      return place && kind ? [{ association, kind, place }] : [];
+      return place && kind ? [{ association, kind, place, requested: requested[index]! }] : [];
     }),
   };
 }
@@ -354,8 +373,11 @@ export async function readCoordinatorPendingWork(
     NonNullable<CoordinatorWaitingOn["pending"]>
   >;
   let readyPullRequests = 0;
-  for (const { kind, place } of open) {
-    if (place === "ready") readyPullRequests += 1;
+  let requestedPullRequests = 0;
+  for (const { kind, place, requested } of open) {
+    // Asked for already: the coordinator merges it, and the user is not waited for.
+    if (place === "ready" && requested) requestedPullRequests += 1;
+    else if (place === "ready") readyPullRequests += 1;
     else counts[place][kind] = (counts[place][kind] ?? 0) + 1;
   }
   if (input.suborks) counts.pending.suborks = input.suborks;
@@ -376,6 +398,7 @@ export async function readCoordinatorPendingWork(
   return {
     ...counts,
     readyPullRequests,
+    ...(requestedPullRequests > 0 ? { requestedPullRequests } : {}),
     ...(timers[0] ? { nextTimerAt: timers[0] } : {}),
     ...(others > 0 ? { otherSchedules: others } : {}),
   };

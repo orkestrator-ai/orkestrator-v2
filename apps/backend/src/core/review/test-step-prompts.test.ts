@@ -70,6 +70,7 @@ describe("the prompts of a review that tests after its fixes", () => {
     // Where the answer is text, its example shows the field.
     for (const prompt of [BUILD_HANDOVER_INSTRUCTION, multiReviewFixPrompt(review, "excuse")]) {
       expect(prompt).toContain('"fullSuiteRequest":null');
+      expect(prompt).toContain('"cannotRunHere":[]');
     }
     expect(TEST_LIST_RULES).toContain("they win over Orkestrator's wish for a small list");
     expect(TEST_LIST_RULES).toContain("does not ask for it");

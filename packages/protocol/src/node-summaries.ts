@@ -5,8 +5,9 @@
  * and environments and serves it to clients (`get_node_summaries`). These
  * are the bounded projections of a node's ordinary summary reads
  * (`get_projects`, `get_environment_snapshots`): names, status, activity and
- * tab references, never transcripts, prompts, paths or credentials. Summary reads ask
- * for {@link NODE_SUMMARY_ENVIRONMENT_READ_ARGS}, which adds the node's PR
+ * tab references, and which pull request an environment recorded (owner,
+ * repository and number), never transcripts, prompts, paths or credentials.
+ * Summary reads ask for {@link NODE_SUMMARY_ENVIRONMENT_READ_ARGS}, which adds the node's PR
  * monitor health, live pipeline membership, agent-mail counts and Docker
  * availability to each environment. The search fields
  * (`pathName`, `worktreeName`, `defaultBranch`, `createdAt`) carry what the
@@ -27,7 +28,11 @@ import type { NodeView } from "./command-nodes.js";
 import { isFinishedAttentionReason } from "./environment-attention.js";
 import { failureReason, type FailureReason } from "./failure-reasons.js";
 import type { NegotiatedDomains } from "./node-client.js";
-import type { GitHubPullRequestMergeability } from "./github-pull-requests.js";
+import {
+  boundedGitHubPullRequestRef,
+  type GitHubPullRequestMergeability,
+  type GitHubPullRequestRef,
+} from "./github-pull-requests.js";
 import {
   isPrMergeability,
   parsePrPipelineResult,
@@ -47,7 +52,8 @@ export const NODE_OUTCOMES_CHANGED_EVENT = "node-outcomes-changed";
 /**
  * Extra `get_environment_snapshots` arguments for a summary read: each
  * environment then carries confirmation, viewer permission and check counts from the
- * node's runtime PR monitor, plus pipeline membership from existing records.
+ * node's runtime PR monitor, plus pipeline membership from existing records and
+ * the reference of its recorded pull request (`prRef`).
  * `omitSettledInitialPrompt` leaves out an opening prompt no launch can still
  * read: the summary projection ({@link toNodeEnvironmentSummary}) reads
  * neither the prompt nor `hasInitialPrompt`, so the text only cost bytes
@@ -239,8 +245,9 @@ export interface NodeEnvironmentSummary {
   dockerAvailable?: boolean;
   /**
    * The node's last PR reading, so a command node can decide "ready to merge"
-   * (`pr-merge-readiness.ts`) for another machine's rows. States only, never
-   * the PR URL. Absent from nodes that predate them, or without a PR.
+   * (`pr-merge-readiness.ts`) for another machine's rows. States only; which
+   * pull request they are about is `prRef`. Absent from nodes that predate
+   * them, or without a PR.
    */
   prState?: PrState;
   prHasMergeConflicts?: boolean;
@@ -266,6 +273,15 @@ export interface NodeEnvironmentSummary {
    * from nodes that predate it.
    */
   prRequireChecks?: boolean;
+  /**
+   * The pull request the environment recorded, so an open pull request can
+   * name its environment. The node checks and sends the owner, repository and
+   * number alone, only on a summary read. The stored URL is free text and can
+   * hold more, so this projection drops it; the node's raw snapshot row still
+   * has it. Absent without a github.com pull request and from nodes that
+   * predate it.
+   */
+  prRef?: GitHubPullRequestRef;
   /** How the row's pipeline, Multi Review or merge check ended. States only. */
   prPipelineResult?: NodePrPipelineResult;
 }
@@ -756,6 +772,7 @@ export function toNodeEnvironmentSummary(
       : undefined;
   const userRequests = userRequestsFor(raw);
   const waitingTmuxTabs = waitingTmuxTabsFor(raw);
+  const prRef = boundedGitHubPullRequestRef(raw.prRef);
   return {
     ref,
     key: environmentKey(ref),
@@ -830,6 +847,7 @@ export function toNodeEnvironmentSummary(
       ? { prViewerCanMerge: raw.prViewerCanMerge }
       : {}),
     ...(typeof raw.prRequireChecks === "boolean" ? { prRequireChecks: raw.prRequireChecks } : {}),
+    ...(prRef ? { prRef } : {}),
     ...nodePipelineResult(raw),
   };
 }

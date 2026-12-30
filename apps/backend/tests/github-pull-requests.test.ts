@@ -8,6 +8,7 @@ import {
   listGitHubPullRequests,
   mergeabilityFromApi,
   mergeChecks,
+  readMergeTarget,
   rollUpChecks,
 } from "../src/core/git/github-pull-requests";
 import {
@@ -752,5 +753,37 @@ describe("pull request deletion probe", () => {
       json({ message: "Server error" }, { status: 502 }),
     );
     expect(await confirmGitHubPullRequestDeleted(TOKEN, REF, fake.options)).toBe(false);
+  });
+});
+
+describe("what a merge would merge now", () => {
+  test("reads the commit and target branch afresh each time", async () => {
+    const fake = createFakeGitHub();
+    const cache = createGitHubConditionalCache();
+    const moved = "b".repeat(40);
+    let head = HEAD_SHA;
+    fake.on("GET", "/repos/acme/repo/pulls/7", () =>
+      json(apiPull({ head: { ref: "feature", sha: head } }), { headers: { etag: '"one"' } }),
+    );
+    // A caller's cache must not answer for GitHub.
+    const options = { ...fake.options, cache };
+    expect(await readMergeTarget(TOKEN, REF, options)).toEqual({
+      state: "open",
+      headSha: HEAD_SHA,
+      baseBranch: "main",
+    });
+    head = moved;
+    expect((await readMergeTarget(TOKEN, REF, options)).headSha).toBe(moved);
+  });
+
+  test("a closed pull request is closed, and an unreadable one rejects", async () => {
+    const fake = createFakeGitHub();
+    fake.on("GET", "/repos/acme/repo/pulls/7", apiPull({ state: "closed" }));
+    expect((await readMergeTarget(TOKEN, REF, fake.options)).state).toBe("closed");
+    const refused = createFakeGitHub();
+    refused.on("GET", "/repos/acme/repo/pulls/7", () =>
+      json({ message: "Not Found" }, { status: 404 }),
+    );
+    await expect(readMergeTarget(TOKEN, REF, refused.options)).rejects.toThrow();
   });
 });

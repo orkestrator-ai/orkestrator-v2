@@ -273,6 +273,7 @@ export function NodeWorkspaceHost() {
       useFilesPanelChromeStore.getState().openPanel();
     }
     if (request.workTarget) openCoordinatorWorkTarget(request.workTarget, undefined, scope);
+    request.link?.onOpened?.();
     if (request.dialog) {
       // Opening its settings is not a request to start it.
       openDialog(request.dialog, environment.projectId, environment.id, scope.nodeId);

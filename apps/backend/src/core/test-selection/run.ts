@@ -12,6 +12,7 @@
 import { randomUUID } from "node:crypto";
 import {
   changeTestFailuresForFix,
+  forgetFixAsked,
   newChangeTestState,
   requiresChangeTests,
   type ChangeTestState,
@@ -38,11 +39,13 @@ import {
 } from "./capacity.js";
 import { checkTestList, earlierResults, listedTestFiles, quotedRequests } from "./checker.js";
 import { parseChangeTestConfig } from "./config.js";
+import { claimConcerns, claimedNames, judgeClaims } from "./failing-tests.js";
 import { planTestRun, runnableItems } from "./planner.js";
 import { FAILURE_WAIT_MS, TEST_RUN_PREFIX } from "./run-id.js";
 import type { ChangeTestScan } from "./scanner.js";
 import type { TicketChecks } from "./ticket-checks.js";
 import {
+  judgeAgain,
   LOST_WORKER,
   markRunStarted,
   MAX_TEST_RUN_ATTEMPTS,
@@ -168,7 +171,7 @@ export function requeueEveryTest(state: ChangeTestState | undefined): void {
     item.status = "pending";
     delete item.coveredBy;
     delete item.gap;
-    delete item.fixAsked;
+    forgetFixAsked(item);
     delete item.machineProblem;
     delete item.machineRetried;
     delete item.timedOut;
@@ -283,6 +286,7 @@ async function startRun(
       return { kind: "list-problem", problem: checked.problem, repeated };
     }
     ({ state, config } = checked);
+    await applyClaims(subject, io, state);
   }
   const { only } = subject;
   if (runnableItems(state, only).length === 0) return { kind: "settled" };
@@ -317,6 +321,46 @@ async function startRun(
     entries: state.runs.at(-1)?.items ?? 0,
   });
   return { kind: "waiting" };
+}
+
+/**
+ * Settles what a Fix said this machine cannot run from the results that are
+ * there already. A Fix that only says so commits nothing, so its tests do not
+ * run again, and they would go back to it for nothing. Where the results cannot
+ * be read any more the entry runs once more, now with the names to look for.
+ */
+async function applyClaims(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  state: ChangeTestState,
+): Promise<void> {
+  const open = (state.cannotRunHere ?? []).filter((claim) => !claim.problem && !claim.holds);
+  if (!requiresChangeTests(state) || open.length === 0) return;
+  const failed = state.items.filter(
+    (item) =>
+      item.status === "failed" &&
+      !item.gap &&
+      item.machineProblem === undefined &&
+      open.some((claim) => claimConcerns(claim, item)),
+  );
+  const reports = new Map<string, ReviewValidationTestReport | undefined>();
+  for (const item of failed) {
+    if (!item.runId || !item.commandId) continue;
+    const key = `${item.runId} ${item.commandId}`;
+    if (!reports.has(key)) {
+      reports.set(key, await readReport(subject, io, state, item.runId, item.commandId));
+    }
+    const report = reports.get(key);
+    if (report?.verdicts) judgeAgain(state, item, report);
+    else {
+      item.status = "pending";
+      item.rerunReason = "Fix said that some of its tests cannot run on this machine.";
+    }
+  }
+  const read = [...reports.values()].filter((report) => report?.verdicts !== undefined);
+  judgeClaims(state, read as ReviewValidationTestReport[], (claim) =>
+    state.items.some((item) => item.status === "pending" && claimConcerns(claim, item)),
+  );
 }
 
 /** Why there is more than one run, for the reader. */
@@ -627,24 +671,35 @@ async function testReports(
   const reports = new Map<string, ReviewValidationTestReport>();
   for (const result of run.results) {
     if (!result.stdoutPath) continue;
-    try {
-      reports.set(
-        result.id,
-        await io.invoke<ReviewValidationTestReport>("get_review_validation_tests", {
-          environmentId: subject.environmentId,
-          runId: run.id,
-          resultId: result.id,
-        }),
-      );
-    } catch (error) {
-      // The exit status still decides; only the detail per test is missing.
-      io.log.warn("test-step.report-unavailable", {
-        ...io.logFields,
-        runId: run.id,
-        resultId: result.id,
-        error: formatLogError(error),
-      });
-    }
+    const report = await readReport(subject, io, subject.tests, run.id, result.id);
+    if (report) reports.set(result.id, report);
   }
   return reports;
+}
+
+/** One command's per-test results, with what its failing tests lack on the machine. */
+async function readReport(
+  subject: ChangeTestSubject,
+  io: ChangeTestRunIo,
+  state: ChangeTestState | undefined,
+  runId: string,
+  resultId: string,
+): Promise<ReviewValidationTestReport | undefined> {
+  try {
+    return await io.invoke<ReviewValidationTestReport>("get_review_validation_tests", {
+      environmentId: subject.environmentId,
+      runId,
+      resultId,
+      ...(state && requiresChangeTests(state) ? { lookFor: claimedNames(state) } : {}),
+    });
+  } catch (error) {
+    // The exit status still decides; only the detail per test is missing.
+    io.log.warn("test-step.report-unavailable", {
+      ...io.logFields,
+      runId,
+      resultId,
+      error: formatLogError(error),
+    });
+    return undefined;
+  }
 }

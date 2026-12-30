@@ -1,15 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import type { BuildPipeline, TaskSnapshot } from "@orkestrator/protocol/build-pipeline";
 import { isBuildPipeline, pipelineRoundsUsed } from "@orkestrator/protocol/build-pipeline";
-import { newChangeTestState, type ChangeTestState } from "@orkestrator/protocol/change-tests";
+import {
+  newChangeTestState,
+  type ChangeTestState,
+  type SubmittedTestList,
+} from "@orkestrator/protocol/change-tests";
 import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import { buildPipelineStatus } from "../coordinator/build-pipeline-status.js";
 import { decideAutoMerge } from "../git/pr-auto-merge.js";
+import type { SuiteTest } from "../test-selection/test-selection-test-support.js";
 import { mutateStored } from "./service-test-support.js";
 import {
   commit,
   FakeRepository,
   NO_DOCKER,
+  suiteCommand,
   testList,
   withNewOrderBuild,
   type NewOrderBuild,
@@ -39,6 +45,141 @@ const ticket = (...checks: string[]): { taskSnapshot: TaskSnapshot } => ({
     comments: [],
     images: [],
   },
+});
+
+/** A build whose one test entry is a suite, and whose Fix turns hand over `claims` in order. */
+function suiteBuild(
+  tests: SuiteTest[],
+  ...fixes: Array<{ claims?: SubmittedTestList["cannotRunHere"]; commit?: string }>
+): FakeRepository {
+  const repo = new FakeRepository();
+  repo.suites.set(SUITE, tests);
+  const listed = (cannotRunHere?: SubmittedTestList["cannotRunHere"]) =>
+    testList([], { tests: [suiteCommand(SUITE)], cannotRunHere: cannotRunHere ?? [] });
+  repo.handovers = [
+    { list: listed(), commit: commit("a") },
+    ...fixes.map((fix) => ({
+      list: listed(fix.claims),
+      ...(fix.commit ? { commit: commit(fix.commit) } : {}),
+    })),
+  ];
+  return repo;
+}
+const SUITE = "npm run test:slow";
+const reworks = (build: NewOrderBuild) =>
+  build.provider.sent
+    .filter((sent) => sent.sessionId.startsWith("rework"))
+    .map((sent) => sent.prompt);
+
+describe("tests this machine cannot run", () => {
+  test("become a gap without a Fix when nothing else fails", async () => {
+    const repo = suiteBuild([
+      { test: "adds", is: "passed" },
+      { test: "refuses", is: "related", lacks: ["bwrap"] },
+    ]);
+    await withNewOrderBuild(repo, async (build) => {
+      const done = await build.until(complete);
+      expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+      expect(commands(repo).filter((one) => one === SUITE)).toHaveLength(1);
+      expect(item(done, SUITE).gap).toBe(
+        "The tool `bwrap` is missing on this machine. Cannot run here: tools > refuses.",
+      );
+      expect(prompt(build, "pr")).toContain("The tool `bwrap` is missing on this machine.");
+    });
+  });
+
+  test("do not hold the build once the failure beside them is repaired", async () => {
+    const needsTool: SuiteTest = { test: "refuses", is: "undetermined", lacks: ["bwrap"] };
+    const repo = suiteBuild([{ test: "adds", is: "related" }, needsTool], { commit: "b" });
+    await withNewOrderBuild(repo, async (build) => {
+      await build.until((value) => value.phase === "reworking");
+      repo.suites.set(SUITE, [{ test: "adds", is: "passed" }, needsTool]);
+      const done = await build.until(complete);
+      expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+      expect(reworks(build)[0]).toContain("1 more cannot run here: The tool `bwrap` is missing");
+      expect(item(done, SUITE).gap).toContain("The tool `bwrap` is missing on this machine.");
+      expect(testGapCount(done.changeTests!)).toBe(1);
+    });
+  });
+
+  test("are settled at once when Fix says so and the machine agrees, without another run", async () => {
+    const repo = suiteBuild([{ test: "opens", is: "undetermined", says: ["pw_run.sh"] }], {
+      claims: [{ test: "opens", missing: "pw_run.sh" }],
+    });
+    await withNewOrderBuild(repo, async (build) => {
+      const done = await build.until(complete);
+      expect(stages(done)).toEqual(["build", "review", "rework", "verify", "pr"]);
+      expect(commands(repo).filter((one) => one === SUITE)).toHaveLength(1);
+      expect(item(done, SUITE).gap).toStartWith("The tool `pw_run.sh` is missing");
+    });
+  });
+
+  test("a claim that settles a caused failure ends the rounds it would have used up", async () => {
+    const failing: SuiteTest[] = [{ test: "opens", is: "related", says: ["pw_run.sh"] }];
+    const repo = suiteBuild(failing, {
+      claims: [{ test: "opens", missing: "pw_run.sh" }],
+      commit: "b",
+    });
+    await withNewOrderBuild(repo, async (build) => {
+      const done = await build.until(complete);
+      expect(reworks(build)).toHaveLength(1);
+      expect(item(done, SUITE).gap).toStartWith("The tool `pw_run.sh` is missing");
+    });
+  });
+
+  test("stay a failure when the claim does not hold, and the next Fix reads why", async () => {
+    const repo = suiteBuild(
+      [{ test: "opens", is: "related", says: ["git"] }],
+      { claims: [{ test: "opens", missing: "git" }], commit: "b" },
+      { commit: "c" },
+      { commit: "d" },
+    );
+    repo.installed = ["git"];
+    await withNewOrderBuild(repo, async (build) => {
+      const failed = await build.until((value) => value.phase === "failed");
+      const [first, second] = reworks(build);
+      expect(first).not.toContain("Not accepted as unable to run here");
+      expect(second).toContain("Not accepted as unable to run here");
+      expect(second).toContain("`git` is installed on this machine.");
+      // What the change caused still fails the build after the last round, by name.
+      expect(failed.error).toStartWith(`Tests still fail or give no result after`);
+      expect(failed.error).toContain(SUITE);
+      expect(failed.error).toContain("tools > opens");
+      expect(testGapCount(failed.changeTests!)).toBe(0);
+    });
+  });
+
+  test("another test that fails for no clear reason is not taken for the repaired one", async () => {
+    const slow: SuiteTest = { test: "slow", is: "undetermined" };
+    const repo = suiteBuild([{ test: "adds", is: "related" }, slow], { commit: "b" });
+    await withNewOrderBuild(repo, async (build) => {
+      await build.until((value) => value.phase === "reworking");
+      repo.suites.set(SUITE, [{ test: "adds", is: "passed" }, slow]);
+      const done = await build.until(complete);
+      expect(reworks(build)).toHaveLength(1);
+      expect(item(done, SUITE).gap).toStartWith("It failed, and the cause is unclear.");
+    });
+  });
+
+  test("a build that recorded its failure before this finishes", async () => {
+    const needsTool: SuiteTest = { test: "refuses", is: "undetermined", lacks: ["bwrap"] };
+    const repo = suiteBuild([{ test: "adds", is: "related" }, needsTool], { commit: "b" });
+    await withNewOrderBuild(repo, async (build) => {
+      await build.until((value) => value.phase === "reworking");
+      await mutateStored(build.storage, build.id, (value) => {
+        // As an older version wrote it.
+        for (const entry of value.changeTests!.items) delete entry.failures;
+        delete value.changeTests!.cannotRunHere;
+        delete value.changeTests!.submission?.cannotRunHere;
+        for (const { list } of value.changeTests!.handovers ?? []) delete list.cannotRunHere;
+      });
+      expect(isBuildPipeline(await build.read())).toBe(true);
+      expect(item(await build.read(), SUITE)).toMatchObject({ caused: true });
+      repo.suites.set(SUITE, [{ test: "adds", is: "passed" }, needsTool]);
+      const done = await build.until(complete);
+      expect(item(done, SUITE).gap).toContain("The tool `bwrap` is missing on this machine.");
+    });
+  });
 });
 
 describe("a build with required checks", () => {

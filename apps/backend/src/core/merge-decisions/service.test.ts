@@ -11,6 +11,7 @@ import {
 } from "./merge-test-support.js";
 import { lostWorkerNote } from "../review/validation-worker-ends.js";
 import { CAPACITY_RETRY_MS } from "../test-selection/capacity.js";
+import type { SuiteTest } from "../test-selection/test-selection-test-support.js";
 import { REMOTE_REQUEST_MS } from "./authorization.js";
 import {
   MERGE_CHECK_HOLD_MS,
@@ -66,6 +67,7 @@ describe("who decides", () => {
       expect(await harness.decide()).toEqual({
         kind: "refused",
         reason: expect.stringContaining(reason),
+        ...(change.phase === "failed" ? { cause: "failed" } : {}),
       });
     }
     expect(harness.check).toBeUndefined();
@@ -245,7 +247,9 @@ describe("a check that cannot go on", () => {
     expect(await harness.decide(sha("b"))).toEqual({
       kind: "refused",
       reason: "The workspace has changes that are not committed. It is tried again by itself.",
+      cause: "held",
     });
+    expect(harness.environment.prPipelineResult).toMatchObject({ held: true });
     expect(harness.ended).toEqual([]);
     // A restart waits for the same time instead of starting at once.
     harness.service.stop();
@@ -493,7 +497,7 @@ describe("a failure is settled with evidence", () => {
     // With the affected tests, then once more alone.
     expect(ranFiles()).toEqual(["bun test src/app.test.ts", "bun test src/app.test.ts"]);
     expect(harness.environment.prPipelineResult).toMatchObject({ status: "failed" });
-    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "refused" });
+    expect(await harness.decide(sha("b"))).toMatchObject({ kind: "refused", cause: "failed" });
     // Not even much later without a new commit.
     harness.now += 24 * 60 * 60_000;
     expect(await harness.decide(sha("b"))).toMatchObject({ kind: "refused" });
@@ -670,6 +674,82 @@ describe("test gaps and new failures in the check", () => {
     expect(await run(false)).toBe("failed");
   });
 
+  test("a suite that fails only for a tool the machine lacks is named and does not hold", async () => {
+    const command = "bun run test:slow";
+    const run = async (lacking: Pick<SuiteTest, "is" | "lacks">) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      harness.pipelines = [
+        buildPipelineRecord({
+          changeTests: finishedTests([testItem(command, { kind: "command" })], {
+            rules: "required",
+          }),
+        }),
+      ];
+      harness.repo.suites.set(command, [
+        { test: "src/app.test.ts > adds", is: "passed" },
+        { test: "src/box.test.ts > runs in the box", ...lacking },
+      ]);
+      await harness.decide(sha("b"));
+      return (await harness.finishCheck()).outcome;
+    };
+    expect(await run({ is: "undetermined", lacks: ["bwrap"] })).toBe("passed");
+    expect(await harness.decide(sha("b"))).toEqual({
+      kind: "ready",
+      report: [expect.stringContaining("The tool `bwrap` is missing on this machine")],
+    });
+    // The same failure without that evidence is a new one, and still holds.
+    expect(await run({ is: "undetermined" })).toBe("failed");
+  });
+
+  test("what a Fix of the build said cannot run excuses nothing in the check", async () => {
+    const command = "bun run test:slow";
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests([testItem(command, { kind: "command" })], {
+          rules: "required",
+          cannotRunHere: [{ test: "runs in the box", missing: "bwrap", holds: true }],
+        }),
+      }),
+    ];
+    // Only that claim would explain it.
+    harness.repo.suites.set(command, [
+      { test: "adds", is: "passed" },
+      { test: "runs in the box", is: "undetermined", says: ["bwrap"] },
+    ]);
+    const lookedFor: unknown[] = [];
+    const { intercept } = harness.repo;
+    harness.repo.intercept = (name, args) => {
+      if (name === "get_review_validation_tests") lookedFor.push(args.lookFor);
+      return intercept(name, args);
+    };
+    await harness.decide(sha("b"));
+    const record = await harness.finishCheck();
+    expect(record.outcome).toBe("failed");
+    expect(record.tests!.cannotRunHere).toBeUndefined();
+    expect(lookedFor.length).toBeGreaterThan(0);
+    expect(lookedFor.flat()).toEqual([]);
+  });
+
+  test("a suite that lacks a tool on the target branch too is named once", async () => {
+    const command = "bun run test:slow";
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests([testItem(command, { kind: "command" })], { rules: "required" }),
+      }),
+    ];
+    harness.repo.suites.set(command, [
+      { test: "adds", is: "passed" },
+      { test: "runs in the box", is: "unrelated", lacks: ["bwrap"] },
+    ]);
+    await harness.decide(sha("b"));
+    expect((await harness.finishCheck()).outcome).toBe("passed");
+    expect(await harness.decide(sha("b"))).toEqual({
+      kind: "ready",
+      report: [expect.stringContaining("The tool `bwrap` is missing on this machine")],
+    });
+  });
+
   test("a gap that now fails because of the change holds the merge", async () => {
     harness.pipelines = [
       buildPipelineRecord({
@@ -813,6 +893,64 @@ describe("a target branch that moved", () => {
     expect(harness.calls).toContain("undo c");
   });
 
+  test("a check for a user's request pushes only while that request stands", async () => {
+    const run = async (prepare: () => void) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      relevant();
+      harness.environment.autoMerge = false;
+      harness.origin = {
+        kind: "coordinator",
+        projectId: "project",
+        coordinatorId: "coordinator",
+        mode: "on-request",
+      };
+      harness.authorizedMerge = "on-request";
+      const requestedAt = new Date(harness.now).toISOString();
+      harness.coordinator = {
+        projectId: "project",
+        lifecycleState: "ready",
+        conversations: [
+          {
+            id: "main",
+            role: "main",
+            tabId: "tab",
+            logicalSessionKey: "key",
+            title: "Main",
+            createdAt: requestedAt,
+            mailboxIncarnationId: "incarnation",
+            lastTurnOrigin: "mail",
+            requestedMerges: [
+              {
+                url: harness.environment.prUrl!,
+                requestedAt,
+                headSha: sha("a"),
+                baseBranch: "main",
+                waiting: true,
+              },
+            ],
+          },
+        ],
+      };
+      await harness.decide();
+      prepare();
+      const { outcome, reason } = await harness.finishCheck();
+      return { outcome, reason, pushed: harness.calls.some((call) => call.startsWith("push")) };
+    };
+    expect(await run(() => {})).toMatchObject({ outcome: "passed", pushed: true });
+    const ended = {
+      outcome: "blocked",
+      reason: "The user's request to merge it has ended.",
+      pushed: false,
+    };
+    expect(
+      await run(() => (harness.coordinator!.conversations[0]!.requestedMerges = [])),
+    ).toMatchObject(ended);
+    expect(await run(() => (harness.now += 24 * 60 * 60_000))).toMatchObject(ended);
+    // The setting was off for a while and is back.
+    expect(await run(() => (harness.mergeRequestEpoch = "second"))).toMatchObject(ended);
+  });
+
   test("a coordinator's check pushes only while its mode allows it, and another machine's for a while", async () => {
     const run = async (prepare: () => void) => {
       harness.service.stop();
@@ -826,7 +964,7 @@ describe("a target branch that moved", () => {
         mode: "autonomous",
       };
       harness.authorizedMerge = "autonomous";
-      harness.coordinator = { projectId: "project", lifecycleState: "ready" };
+      harness.coordinator = { projectId: "project", lifecycleState: "ready", conversations: [] };
       await harness.decide();
       prepare();
       return (await harness.finishCheck()).outcome;

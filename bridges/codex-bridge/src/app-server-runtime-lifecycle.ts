@@ -1523,8 +1523,24 @@ export class CodexRuntimeLifecycle {
         entry.draining = false;
       }
     })();
+    entry.drain = work;
     this.ctx.pendingFinalizations.add(work);
     void work.catch(() => undefined).finally(() => this.ctx.pendingFinalizations.delete(work));
+  }
+
+  /**
+   * Waits until the turn's events held behind a rollout read are applied.
+   *
+   * The engine knows a turn ended before its `turn/completed` is applied here.
+   * Whoever ends a turn from the engine's answer waits for this first and then
+   * checks `isTerminal()` again: finalizing drops what is still held, the last
+   * message and the turn's error included. The wait is for a local file read,
+   * the same one an ordinary turn end waits for.
+   */
+  async settleHeldEvents(context: ThreadContext, turn: TurnAccumulator): Promise<void> {
+    const entry = this.ctx.threadState.get(context.threadId)?.refusedCellTail;
+    if (entry?.turnId !== turn.turnId) return;
+    while (entry.draining) await entry.drain?.catch(() => undefined);
   }
 
   /** Detaches the turn's tail so its last read can run before finalization. */

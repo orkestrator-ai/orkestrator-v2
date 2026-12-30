@@ -527,9 +527,18 @@ interface ThreadBinding {
 
 type TerminalStatus = "completed" | "interrupted" | "failed";
 
+/** Watches for one turn's end for as long as somebody waits for it. */
 interface TerminalWaiter {
-  resolve: (status: TerminalStatus) => void;
   turnId: string;
+  /** How the turn ended; kept once known, whatever happens to its thread. */
+  status?: TerminalStatus;
+  /** Ends the timed wait in progress, if there is one. */
+  wake?: () => void;
+}
+
+function settleWaiter(waiter: TerminalWaiter, status: TerminalStatus): void {
+  waiter.status ??= status;
+  waiter.wake?.();
 }
 
 interface RuntimeNotice {
@@ -1577,7 +1586,7 @@ export class AppServerEngine implements CodexEngine {
 
   private rejectAllWaiters(): void {
     for (const waiters of this.terminalWaiters.values()) {
-      for (const waiter of waiters) waiter.resolve("failed");
+      for (const waiter of waiters) settleWaiter(waiter, "failed");
     }
     this.terminalWaiters.clear();
   }
@@ -1638,7 +1647,7 @@ export class AppServerEngine implements CodexEngine {
     if (!waiters) return;
     const remaining = waiters.filter((waiter) => {
       if (waiter.turnId !== turnId) return true;
-      waiter.resolve(status);
+      settleWaiter(waiter, status);
       return false;
     });
     if (remaining.length > 0) this.terminalWaiters.set(threadId, remaining);
@@ -3079,6 +3088,10 @@ export class AppServerEngine implements CodexEngine {
    * busy turn), then check persisted state, and only restart the child as a last
    * resort. Never silently return "idle" — that is what would let a new turn
    * overlap one that is still executing.
+   *
+   * One waiter watches throughout, requests between the timed waits included.
+   * `endedTurns` alone cannot answer for those: closing the last tab drops the
+   * thread's entry, and a later turn replaces it.
    */
   async waitForTurnTerminal(
     handle: string,
@@ -3087,26 +3100,44 @@ export class AppServerEngine implements CodexEngine {
   ): Promise<"completed" | "interrupted" | "failed" | "unknown"> {
     const binding = this.bindings.get(handle);
     if (!binding) return "unknown";
+    const waiter: TerminalWaiter = {
+      turnId,
+      status: this.endedStatus(binding.threadId, turnId),
+    };
+    const waiters = this.terminalWaiters.get(binding.threadId) ?? [];
+    this.terminalWaiters.set(binding.threadId, [...waiters, waiter]);
+    try {
+      return await this.escalateUntilTerminal(binding.threadId, waiter, options);
+    } finally {
+      this.releaseTerminalWaiter(binding.threadId, waiter);
+    }
+  }
+
+  private async escalateUntilTerminal(
+    threadId: string,
+    waiter: TerminalWaiter,
+    options: { timeoutMs?: number; allowRestart?: boolean },
+  ): Promise<TerminalStatus | "unknown"> {
+    const { turnId } = waiter;
     const timeoutMs = options.timeoutMs ?? this.interruptTimeoutMs;
 
-    const first = await this.raceTerminal(binding.threadId, turnId, timeoutMs);
+    const first = await this.raceTerminal(waiter, timeoutMs);
     if (first) return first;
 
     // Still running. Ask again before escalating.
     try {
-      await this.supervisor.request("turn/interrupt", { threadId: binding.threadId, turnId });
+      await this.supervisor.request("turn/interrupt", { threadId, turnId });
     } catch {
       // The process may already be gone; the read below settles it either way.
     }
-    const second = await this.raceTerminal(binding.threadId, turnId, timeoutMs);
+    const second = await this.raceTerminal(waiter, timeoutMs);
     if (second) return second;
 
     // Consult persisted state rather than guessing.
-    const persisted = await this.reconcileTurnById(binding.threadId, turnId);
+    const persisted = await this.reconcileTurnById(threadId, turnId);
     if (persisted.result === "terminal") return persisted.status;
     // The end may have been reported while history was read.
-    const ended = this.endedStatus(binding.threadId, turnId);
-    if (ended) return ended;
+    if (waiter.status) return waiter.status;
 
     if (options.allowRestart) {
       // Last resort: replacing the child guarantees the turn is not still
@@ -3117,34 +3148,24 @@ export class AppServerEngine implements CodexEngine {
     return "unknown";
   }
 
-  private raceTerminal(
-    threadId: string,
-    turnId: string,
-    timeoutMs: number,
-  ): Promise<TerminalStatus | null> {
-    const ended = this.endedStatus(threadId, turnId);
-    if (ended) return Promise.resolve(ended);
+  /** The turn's end, or null once `timeoutMs` passes without one. */
+  private raceTerminal(waiter: TerminalWaiter, timeoutMs: number): Promise<TerminalStatus | null> {
+    if (waiter.status) return Promise.resolve(waiter.status);
     return new Promise((resolve) => {
-      const waiters = this.terminalWaiters.get(threadId) ?? [];
-      const waiter: TerminalWaiter = {
-        turnId,
-        resolve: (status) => {
-          this.interruptTimers.clearTimeout(timer);
-          resolve(status);
-        },
+      const finish = () => {
+        waiter.wake = undefined;
+        this.interruptTimers.clearTimeout(timer);
+        resolve(waiter.status ?? null);
       };
-      waiters.push(waiter);
-      this.terminalWaiters.set(threadId, waiters);
-
-      const timer = this.interruptTimers.setTimeout(() => {
-        const current = this.terminalWaiters.get(threadId) ?? [];
-        this.terminalWaiters.set(
-          threadId,
-          current.filter((entry) => entry !== waiter),
-        );
-        resolve(null);
-      }, timeoutMs);
+      const timer = this.interruptTimers.setTimeout(finish, timeoutMs);
+      waiter.wake = finish;
     });
+  }
+
+  private releaseTerminalWaiter(threadId: string, waiter: TerminalWaiter): void {
+    const remaining = this.terminalWaiters.get(threadId)?.filter((entry) => entry !== waiter);
+    if (remaining?.length) this.terminalWaiters.set(threadId, remaining);
+    else this.terminalWaiters.delete(threadId);
   }
 
   async readTurnIndex(threadId: string, targetId?: string) {

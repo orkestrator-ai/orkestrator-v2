@@ -2203,6 +2203,55 @@ describe("interrupt lifecycle", () => {
     expect(h.children).toHaveLength(1);
   });
 
+  // Closing the last tab drops the thread's remembered end, and a later turn
+  // replaces it. A Stop already waiting must keep what it saw.
+  test.each(["the last tab closes", "a later turn ends"])(
+    "an end reported while history is read survives when %s",
+    async (then) => {
+      const clock = new ManualClock();
+      let answerHistory!: () => void;
+      const history = new Promise<void>((resolve) => {
+        answerHistory = resolve;
+      });
+      const h = harness(
+        {
+          "thread/start": () => ({ thread: thread("t1") }),
+          "turn/start": () => ({ turn: { id: "turn-1" } }),
+          "turn/interrupt": () => ({}),
+          "thread/unsubscribe": () => ({}),
+          "thread/read": () => history.then(() => ({ thread: thread("t1", { turns: [] }) })),
+        },
+        { interruptTimers: clock },
+      );
+      await h.engine.start();
+      const started = await h.engine.startThread({ config: BUILD });
+      await h.engine.startTurn({
+        handle: started.handle,
+        input: [{ type: "text", text: "x" }],
+        config: BUILD,
+      });
+      const end = (turnId: string, status: string) =>
+        h.child().notify("turn/completed", { threadId: "t1", turn: { id: turnId, status } });
+
+      const waiting = h.engine.waitForTurnTerminal(started.handle, "turn-1", {
+        allowRestart: true,
+      });
+      clock.advance(30);
+      while (clock.pendingCount() === 0) await settle();
+      clock.advance(30);
+      while (!h.child().requests.some((r) => r.method === "thread/read")) await settle();
+
+      end("turn-1", "completed");
+      if (then === "a later turn ends") end("turn-2", "failed");
+      await h.engine.getSupervisor().notificationQueue.drainAll();
+      if (then === "the last tab closes") await h.engine.unsubscribeThread(started.handle);
+      answerHistory();
+
+      expect(await waiting).toBe("completed");
+      expect(h.children).toHaveLength(1);
+    },
+  );
+
   test("re-asks before escalating when no terminal event arrives", async () => {
     const h = harness({
       "thread/start": () => ({ thread: thread("t1") }),

@@ -28,14 +28,23 @@
   app-server under every other tab when the history read failed or had no such
   turn.
 - **Fix:** the engine keeps the last ended turn of each thread (bounded, and
-  dropped on unsubscribe). `waitForTurnTerminal` answers from it at once,
-  before each wait and once more before the restart. Covered by two engine
-  tests ("a turn that ended before the wait began is not escalated", "an end
-  reported while persisted history is read prevents the restart"), a runtime
-  test ("a turn that ends while Stop is written down leaves nothing to
-  escalate"), and new assertions in this test: no escalation timer is left
-  armed and app-server was not replaced. With the fix disabled, all four fail
-  without any injected delay.
+  dropped on unsubscribe), and `waitForTurnTerminal` answers from it at once.
+  Otherwise it watches for the end until it returns, so an end reported between
+  its waits or during the history read is kept, even if the last tab closes or a
+  later turn ends meanwhile. Covered by two engine tests ("a turn that ended
+  before the wait began is not escalated", "an end reported while persisted
+  history is read prevents the restart"), a runtime test ("a turn that ends
+  while Stop is written down leaves nothing to escalate"), and new assertions in
+  this test: no escalation timer is left armed and app-server was not replaced.
+  With the remembered turn disabled, all four fail without any injected delay.
+- **Added in review:** "an end reported while history is read survives when …"
+  covers the closed tab and the later turn. Because Stop now hears of an end
+  sooner, it also waits for the turn's events still held behind a rollout read
+  before it ends the turn itself; otherwise it dropped the last message and the
+  turn's error. Covered by "Stop keeps the last message and error of a turn
+  whose end waits on a read" and "deleting the last session keeps a
+  continuation's end that waits on a rollout read". These faults were found by
+  reading the code, not from a recorded failure.
 - **Reproduced:** yes. A temporary `await Bun.sleep(100)` before the test reads
   the requests failed it with the recorded `Expected: < -1`, `Received: -1`; at
   0 and 40 ms it passed. With only the bridge fix, the same injection passed at

@@ -28,6 +28,7 @@ const nativeFetch = ((input: string, init?: RequestInit) =>
   nativeWebPlatform.fetch(input, { ...init, signal: undefined })) as typeof fetch;
 
 const MAC = "Native menu (macos-15)";
+const SHA = "3d276d6c023278bde786e84cf87caec681665b9d";
 const mac = (fields: Partial<RunJob> = {}): RunJob => ({
   name: MAC,
   status: "completed",
@@ -206,18 +207,53 @@ describe("one macOS check", () => {
     expect(calls).toEqual(["start native-menu"]);
   });
 
-  test("a job a Mac took just as this script cancelled it is repeated, but never excused", async () => {
+  test("a job a Mac took just as this script cancelled it fails, and its run is kept", async () => {
     const raced: Attempt = { open: () => [queued], cancelled: [mac({ conclusion: "cancelled" })] };
-    const recovered = fakeGitHub([raced, passing]);
-    expect((await runLeg(recovered.api, recovered.clock, "native-menu")).outcome).toBe("passed");
-    const always = fakeGitHub(Array(MAX_ATTEMPTS).fill(raced));
-    const result = await runLeg(always.api, always.clock, "native-menu");
-    expect(result.outcome).toBe("failed");
-    expect(always.calls).not.toContain("remove 7");
+    // Neither a later pass nor later starvation may hide the attempt that started.
+    for (const later of [passing, starved]) {
+      const { api, clock, calls } = fakeGitHub([raced, later, later, later]);
+      expect(await runLeg(api, clock, "native-menu")).toEqual({
+        check: "native-menu",
+        outcome: "failed",
+        detail: `${MAC}: cancelled after it started`,
+        runId: 7,
+      });
+      expect(calls).toEqual(["start native-menu", "cancel at 10m"]);
+    }
+    const second = fakeGitHub([starved, raced, passing]);
+    expect((await runLeg(second.api, second.clock, "native-menu")).outcome).toBe("failed");
+    expect(second.calls.filter((call) => call === "rerun")).toHaveLength(1);
     // One that finished and failed before the cancel arrived is a real failure.
     const finished = fakeGitHub([{ open: () => [queued], cancelled: [failed] }]);
     expect((await runLeg(finished.api, finished.clock, "native-menu")).outcome).toBe("failed");
     expect(finished.calls).not.toContain("rerun");
+  });
+
+  test("an attempt somebody else started is never judged by older jobs or deleted", async () => {
+    // Attempt 4 got no Mac; attempt 5, started from the Actions page, failed.
+    // It shows up before the script has judged attempt 4, or just afterwards.
+    for (const seen of ["while following", "before the deletion"]) {
+      const github = fakeGitHub(Array(MAX_ATTEMPTS).fill(starved));
+      const { run } = github.api;
+      let judged = false;
+      github.api.run = async (id) => {
+        const current = await run(id);
+        if (current.attempt < MAX_ATTEMPTS || current.status !== "completed") return current;
+        if (seen === "before the deletion" && !judged) {
+          judged = true;
+          return current;
+        }
+        return { status: "completed", conclusion: "failure", attempt: MAX_ATTEMPTS + 1 };
+      };
+      const result = await runLeg(github.api, github.clock, "native-menu");
+      expect(result, seen).toEqual({
+        check: "native-menu",
+        outcome: "failed",
+        detail: "somebody else started attempt 5 of this run, which this script did not follow",
+        runId: 7,
+      });
+      expect(github.calls, seen).not.toContain("remove 7");
+    }
   });
 
   test("a leg GitHub cannot start or follow fails, and an undeleted run does not", async () => {
@@ -350,6 +386,7 @@ describe("the script", () => {
             GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
             GITHUB_REPOSITORY: "owner/repo",
             GITHUB_REF_NAME: "main",
+            GITHUB_SHA: SHA,
             GITHUB_TOKEN: "test-token",
             GITHUB_STEP_SUMMARY: summary,
           },
@@ -374,6 +411,10 @@ describe("the script", () => {
 
 describe("GitHub's API", () => {
   test("sends each request GitHub documents, retrying reads but never a start", async () => {
+    // The branch may have moved on, so the start names the commit to check.
+    const start =
+      "POST /repos/owner/repo/actions/workflows/macos-check-leg.yml/dispatches " +
+      `{"ref":"main","inputs":{"check":"native-menu","sha":"${SHA}"}}`;
     const seen: string[] = [];
     let failures = 0;
     const server = Bun.serve({
@@ -405,6 +446,7 @@ describe("GitHub's API", () => {
           GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
           GITHUB_REPOSITORY: "owner/repo",
           GITHUB_REF_NAME: "main",
+          GITHUB_SHA: SHA,
           GITHUB_TOKEN: "test-token",
         },
         async () => {},
@@ -415,15 +457,16 @@ describe("GitHub's API", () => {
       expect(await api.run(7)).toEqual({ status: "queued", conclusion: null, attempt: 2 });
       expect(await api.jobs(7, 2)).toEqual([queued]);
       await api.cancel(7);
-      await api.rerun(7);
+      await api.rerun(7, 3);
       await api.remove(7);
       const runs = "/repos/owner/repo/actions/runs/7";
       expect(seen).toEqual([
-        'POST /repos/owner/repo/actions/workflows/macos-check-leg.yml/dispatches {"ref":"main","inputs":{"check":"native-menu"}}',
+        start,
         `GET ${runs}`,
         `GET ${runs}`,
         `GET ${runs}/attempts/2/jobs?per_page=100`,
         `POST ${runs}/cancel`,
+        `GET ${runs}`,
         `POST ${runs}/rerun`,
         `DELETE ${runs}`,
       ]);
@@ -435,5 +478,62 @@ describe("GitHub's API", () => {
       await server.stop(true);
     }
     expect(() => githubActionsApi({}, async () => {})).toThrow("GITHUB_REPOSITORY");
+  });
+
+  /** A GitHub at attempt 1 that gives each rerun request the next answer. */
+  function rerunning(answers: { status: number; begins: boolean }[]) {
+    let attempt = 1;
+    let posts = 0;
+    const answer = async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        // Attempt 1 got no Mac, and attempt 2 passes.
+        const jobs = attempt === 1 ? [neverAcquired] : [mac()];
+        if (url.includes("/jobs")) return NativeResponse.json({ jobs });
+        const conclusion = attempt === 1 ? "cancelled" : "success";
+        return NativeResponse.json({ status: "completed", conclusion, run_attempt: attempt });
+      }
+      if (url.endsWith("/dispatches")) return NativeResponse.json({ workflow_run_id: 7 });
+      const { status, begins } = answers[posts++] ?? { status: 403, begins: false };
+      if (begins) attempt += 1;
+      return new NativeResponse("{}", { status });
+    };
+    const api = githubActionsApi(
+      {
+        GITHUB_REPOSITORY: "owner/repo",
+        GITHUB_REF_NAME: "main",
+        GITHUB_SHA: SHA,
+        GITHUB_TOKEN: "test-token",
+      },
+      async () => {},
+      answer as typeof fetch,
+    );
+    return { api, posts: () => posts };
+  }
+
+  test("a rerun GitHub accepted but answered with an error is followed, not sent again", async () => {
+    const clock: Clock = { now: () => 0, sleep: async () => {} };
+    const accepted = rerunning([{ status: 502, begins: true }]);
+    expect((await runLeg(accepted.api, clock, "native-menu")).outcome).toBe("passed");
+    expect(accepted.posts()).toBe(1);
+    // One that did not begin is sent again.
+    const lost = rerunning([
+      { status: 502, begins: false },
+      { status: 201, begins: true },
+    ]);
+    expect((await runLeg(lost.api, clock, "native-menu")).outcome).toBe("passed");
+    expect(lost.posts()).toBe(2);
+    // One that never begins is a failure that says why.
+    const refused = rerunning([]);
+    const result = await runLeg(refused.api, clock, "native-menu");
+    expect(result.outcome).toBe("failed");
+    expect(result.detail).toContain("GitHub answered 403 to POST");
+    expect(refused.posts()).toBe(4);
+  });
+
+  test("a rerun somebody else already started is not started twice", async () => {
+    const { api, posts } = rerunning([{ status: 201, begins: true }]);
+    await api.rerun(7, 2);
+    await api.rerun(7, 2);
+    expect(posts()).toBe(1);
   });
 });

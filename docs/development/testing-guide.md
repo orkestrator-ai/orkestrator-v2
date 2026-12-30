@@ -808,21 +808,30 @@ summary job says. So `macos-checks.yml` is one Linux job
 (`scripts/macos-checks.ts`) that starts each check in a run of its own
 (`macos-check-leg.yml`) and watches it. It cancels a leg no Mac has taken after
 ten minutes, which ends that run as cancelled and not as failed, and tries it up
-to four times with ten-minute pauses.
+to four times with ten-minute pauses. Every leg checks out the commit the "macOS
+checks" run is for, even when the branch has moved on; GitHub still lists the
+leg's run under the branch's newer commit, so its title names the one it checked.
 
 What the "macOS checks" run shows, in its summary table and annotations:
 
 | Result | Meaning | The run |
 | --- | --- | --- |
 | Passed | The check ran on a Mac and passed | Green |
-| Failed | A job failed, was cancelled after it started, or could not be followed. The line names the check, the failing step and the leg's run | Red |
+| Failed | A job failed, was cancelled after it started, or could not be followed. The line names the check, the failing step and the leg's run, which is kept | Red |
 | Did not run | No Mac came in any attempt. **Nothing was checked**, so this is no evidence about macOS. A warning says so, and the empty leg run is deleted, because its cancelled job would mark the commit as failed | Green, unless another check failed |
+
+A Mac can take a job in the moment the script cancels it. That leg is reported as
+failed ("cancelled after it started"), not tried again, because the cut-short job
+may have been failing: start the check again. Rerunning a leg's own run while "macOS
+checks" is still watching it also fails that check, because the script judges only
+the attempts it follows.
 
 Start a leg only through "macOS checks": one started directly ends red when no Mac
 comes. Cancelling a "macOS checks" run leaves its legs unwatched, so cancel their
 runs too.
 
-To add a check that needs a Mac, add its job to `macos-check-leg.yml`, its id to
+To add a check that needs a Mac, add its job to `macos-check-leg.yml` (checking out
+`inputs.sha`), its id to
 `MACOS_CHECKS` in the script and to the `check` options of both workflows.
 `tests/unit/ci-workflows.test.ts` fails when any other workflow asks for a hosted
 Mac, and when a Mac job drifts from the Linux job it shares steps with.

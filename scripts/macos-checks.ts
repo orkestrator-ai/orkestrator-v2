@@ -17,15 +17,21 @@
  *   warning and a line in the run summary, and its empty run is deleted: a
  *   cancelled job marks the commit it ran on as failed, although nothing ran.
  * - Everything else that is not a success fails this script, naming the check:
- *   a failed job, a Mac job cancelled after it started, a run in which the Mac
- *   job is missing, and a leg GitHub's API could not start or follow.
+ *   a failed job, a Mac job cancelled after it started (also when this script's
+ *   own cancel arrived just after a Mac took it), a run in which the Mac job is
+ *   missing, a leg somebody else ran again, and a leg GitHub's API could not
+ *   start or follow. The leg's run is then kept.
+ *
+ * A leg can only be started on a branch, whose tip can move, so each leg is told
+ * to check out the commit this script's own run is for.
  *
  * Cancelling this script's own run leaves its legs unwatched.
  *
  * Usage: bun scripts/macos-checks.ts <all|check id>
  *
  * Environment: GITHUB_TOKEN (with `actions: write`), and GitHub's own
- * GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_REF_NAME and GITHUB_STEP_SUMMARY.
+ * GITHUB_API_URL, GITHUB_REPOSITORY, GITHUB_REF_NAME, GITHUB_SHA and
+ * GITHUB_STEP_SUMMARY.
  */
 
 import { appendFileSync } from "node:fs";
@@ -73,7 +79,8 @@ export interface ActionsApi {
   run(id: number): Promise<LegRun>;
   jobs(id: number, attempt: number): Promise<RunJob[]>;
   cancel(id: number): Promise<void>;
-  rerun(id: number): Promise<void>;
+  /** Starts the given attempt of a run, unless it has already begun. */
+  rerun(id: number, attempt: number): Promise<void>;
   remove(id: number): Promise<void>;
 }
 
@@ -122,14 +129,11 @@ function describeJob(job: RunJob): string {
   return `${job.name}: ${conclusion}${at}`;
 }
 
-/**
- * Judges a finished attempt. Only a Mac job no runner took is `no-runner`;
- * `interrupted` is one that was cancelled after it started.
- */
+/** Judges a finished attempt. Only a Mac job no runner took is `no-runner`. */
 export function judgeAttempt(
   conclusion: string | null,
   allJobs: RunJob[],
-): { verdict: "passed" | "failed" | "interrupted" | "no-runner"; detail: string } {
+): { verdict: "passed" | "failed" | "no-runner"; detail: string } {
   const jobs = relevant(allJobs);
   const problems = jobs.filter((job) => job.conclusion !== "success");
   if (!jobs.some(isMac) && problems.length === 0) {
@@ -143,25 +147,30 @@ export function judgeAttempt(
   if (problems.every(neverAcquiredMacosJob)) {
     return { verdict: "no-runner", detail: "GitHub had no hosted macOS runner" };
   }
-  const interrupted = problems.every((job) => isMac(job) && job.conclusion === "cancelled");
-  return {
-    verdict: interrupted ? "interrupted" : "failed",
-    detail: problems.map(describeJob).join("; "),
-  };
+  return { verdict: "failed", detail: problems.map(describeJob).join("; ") };
 }
 
+const startedElsewhere = (attempt: number) =>
+  `somebody else started attempt ${attempt} of this run, which this script did not follow`;
+
 /** Waits for one attempt to finish, cancelling it when no Mac takes it in time. */
-async function followAttempt(api: ActionsApi, clock: Clock, id: number, attempt: number) {
+async function followAttempt(
+  api: ActionsApi,
+  clock: Clock,
+  id: number,
+  attempt: number,
+): Promise<ReturnType<typeof judgeAttempt>> {
   let waitingSince: number | undefined;
   let cancelled = false;
   let started = false;
   for (;;) {
     const run = await api.run(id);
+    // The conclusion is the newer attempt's, so it says nothing about these jobs.
+    if (run.attempt > attempt) return { verdict: "failed", detail: startedElsewhere(run.attempt) };
     // Just after a rerun GitHub can still answer with the attempt before it.
-    if (run.attempt >= attempt) {
+    if (run.attempt === attempt) {
       if (run.status === "completed") {
-        const jobs = await api.jobs(id, attempt);
-        return { ...judgeAttempt(run.conclusion, jobs), cancelled };
+        return judgeAttempt(run.conclusion, await api.jobs(id, attempt));
       }
       if (!started && !cancelled) {
         const jobs = await api.jobs(id, attempt);
@@ -193,19 +202,14 @@ export async function runLeg(
     runId = await api.start(check);
     log(`${MACOS_CHECKS[check]}: started run ${runId}`);
     for (let attempt = 1; ; attempt += 1) {
-      const { verdict, detail, cancelled } = await followAttempt(api, clock, runId, attempt);
+      const { verdict, detail } = await followAttempt(api, clock, runId, attempt);
       log(`${MACOS_CHECKS[check]}: attempt ${attempt}: ${detail}`);
-      if (verdict === "passed") return { check, outcome: "passed", detail, runId };
-      // A Mac can take the job in the moment this script cancels it. That
-      // attempt says nothing about the check, so it is repeated; the last one
-      // still counts as a failure, because the job had started.
-      const repeat = verdict === "interrupted" && cancelled && attempt < MAX_ATTEMPTS;
-      if (verdict !== "no-runner" && !repeat) {
-        return { check, outcome: "failed", detail, runId };
-      }
+      // Only an attempt no Mac took is repeated. A job that started and was cut
+      // short may have been failing, so a later pass must not hide it.
+      if (verdict !== "no-runner") return { check, outcome: verdict, detail, runId };
       if (attempt >= MAX_ATTEMPTS) break;
       await clock.sleep(RETRY_PAUSE_MS);
-      await api.rerun(runId);
+      await api.rerun(runId, attempt + 1);
     }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
@@ -213,6 +217,11 @@ export async function runLeg(
   }
   const detail = `GitHub had no hosted macOS runner in ${MAX_ATTEMPTS} attempts, so nothing was checked`;
   try {
+    // Deleting the run would delete an attempt somebody else started since.
+    const { attempt } = await api.run(runId);
+    if (attempt > MAX_ATTEMPTS) {
+      return { check, outcome: "failed", detail: startedElsewhere(attempt), runId };
+    }
     await api.remove(runId);
     return { check, outcome: "not-run", detail, runId: null };
   } catch (error) {
@@ -266,9 +275,14 @@ export function githubActionsApi(
   sleep: (ms: number) => Promise<void>,
   fetchImpl: typeof fetch = fetch,
 ): ActionsApi {
-  const { GITHUB_REPOSITORY: repo, GITHUB_REF_NAME: ref, GITHUB_TOKEN: token } = env;
-  if (!repo || !ref || !token) {
-    throw new Error("GITHUB_REPOSITORY, GITHUB_REF_NAME and GITHUB_TOKEN are required");
+  const {
+    GITHUB_REPOSITORY: repo,
+    GITHUB_REF_NAME: ref,
+    GITHUB_SHA: sha,
+    GITHUB_TOKEN: token,
+  } = env;
+  if (!repo || !ref || !sha || !token) {
+    throw new Error("GITHUB_REPOSITORY, GITHUB_REF_NAME, GITHUB_SHA and GITHUB_TOKEN are required");
   }
   const base = `${env.GITHUB_API_URL ?? "https://api.github.com"}/repos/${repo}/actions`;
 
@@ -309,26 +323,29 @@ export function githubActionsApi(
     throw lastError;
   }
 
+  async function run(id: number): Promise<LegRun> {
+    const body = (await request("GET", `/runs/${id}`)).body as {
+      status: string;
+      conclusion: string | null;
+      run_attempt?: number;
+    };
+    return { status: body.status, conclusion: body.conclusion, attempt: body.run_attempt ?? 1 };
+  }
+
   return {
     async start(check) {
       // Not repeated on an error: GitHub may have started the first one, and
       // nothing would watch it.
       const { body } = await request("POST", `/workflows/${LEG_WORKFLOW}/dispatches`, {
-        body: { ref, inputs: { check } },
+        // GitHub takes only a branch or tag here, and it may have moved on.
+        body: { ref, inputs: { check, sha } },
         retry: false,
       });
       const id = (body as { workflow_run_id?: number } | null)?.workflow_run_id;
       if (!id) throw new Error("GitHub did not return the id of the run it started");
       return id;
     },
-    async run(id) {
-      const body = (await request("GET", `/runs/${id}`)).body as {
-        status: string;
-        conclusion: string | null;
-        run_attempt?: number;
-      };
-      return { status: body.status, conclusion: body.conclusion, attempt: body.run_attempt ?? 1 };
-    },
+    run,
     async jobs(id, attempt) {
       const { body } = await request("GET", `/runs/${id}/attempts/${attempt}/jobs?per_page=100`);
       const jobs = (body as { jobs?: RunJob[] } | null)?.jobs;
@@ -339,8 +356,23 @@ export function githubActionsApi(
       // 409: the run finished in the meantime.
       await request("POST", `/runs/${id}/cancel`, { accept: [409] });
     },
-    async rerun(id) {
-      await request("POST", `/runs/${id}/rerun`);
+    async rerun(id, attempt) {
+      const begun = async () => (await run(id)).attempt >= attempt;
+      if (await begun()) return;
+      let lastError: unknown;
+      for (let tries = 1; tries <= 4; tries += 1) {
+        try {
+          await request("POST", `/runs/${id}/rerun`, { retry: false });
+          return;
+        } catch (error) {
+          lastError = error;
+        }
+        // GitHub may have started the attempt although its answer was an error
+        // or got lost. It then refuses a second request, so look before that.
+        await sleep(tries * 5_000);
+        if (await begun()) return;
+      }
+      throw lastError;
     },
     async remove(id) {
       await request("DELETE", `/runs/${id}`);

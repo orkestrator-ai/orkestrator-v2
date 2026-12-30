@@ -1195,13 +1195,18 @@ describe("the summary gates", () => {
 describe("hosted macOS runners", () => {
   type Parsed = { on: unknown; jobs: Record<string, Record<string, unknown>> };
 
-  /** Every string a job's runner can come from: anything but its steps and names. */
   function strings(value: unknown): string[] {
     if (typeof value === "string") return [value];
     if (value === null || typeof value !== "object") return [];
-    return Object.entries(value).flatMap(([key, child]) =>
-      key === "steps" || key === "name" ? [] : strings(child),
-    );
+    return Object.values(value).flatMap(strings);
+  }
+
+  /**
+   * Every string a job's runner can come from: anything but its own steps and
+   * display name. A matrix key called `name` can hold the runner.
+   */
+  function runnerSources({ name: _name, steps: _steps, ...job }: Record<string, unknown>) {
+    return strings(job);
   }
 
   /** Workflows that ask for a hosted Mac and can start without the supervising job. */
@@ -1220,7 +1225,7 @@ describe("hosted macOS runners", () => {
       );
       return Object.entries(jobs)
         .filter(([, job]) =>
-          [...strings(job), ...inputs].some((text) => /\bmacos-(?:\d|latest)/i.test(text)),
+          [...runnerSources(job), ...inputs].some((text) => /\bmacos-(?:\d|latest)/i.test(text)),
         )
         .map(
           ([id]) =>
@@ -1257,6 +1262,8 @@ describe("hosted macOS runners", () => {
       "runs-on: [macos-15-xlarge]",
       'runs-on: "${{ matrix.os }}", strategy: { matrix: { os: [ubuntu-latest, macos-15] } }',
       'runs-on: "${{ matrix.r }}", strategy: { matrix: { include: [{ name: a, r: macos-26 }] } }',
+      'runs-on: "${{ matrix.name }}", strategy: { matrix: { name: [ubuntu-latest, macos-15] } }',
+      'runs-on: "${{ matrix.name }}", strategy: { matrix: { include: [{ name: macos-15 }] } }',
       "runs-on: \"${{ github.ref == 'x' && 'macos-15' || 'ubuntu-latest' }}\"",
       "uses: ./.github/workflows/x.yml, with: { runner: macos-15 }",
     ]) {
@@ -1273,6 +1280,8 @@ describe("hosted macOS runners", () => {
     expect(found("[workflow_dispatch, push]", "runs-on: macos-15", LEG_WORKFLOW)).toHaveLength(1);
     expect(found("[workflow_dispatch]", "runs-on: macos-15", LEG_WORKFLOW)).toEqual([]);
     expect(found("[push]", "runs-on: ubuntu-latest")).toEqual([]);
+    // A display name asks for nothing.
+    expect(found("[push]", "name: Like macos-15, runs-on: ubuntu-latest")).toEqual([]);
   });
 
   test("every check runs nightly and by hand, and has one Mac job", () => {
@@ -1318,6 +1327,14 @@ describe("hosted macOS runners", () => {
       "${{ inputs.check == 'bundled-bun-x64' && 'macos-15-intel' || 'macos-15' }}",
     );
     expect(Object.keys(leg.jobs)).toHaveLength(5);
+  });
+
+  test("every job of a leg checks out the commit its supervisor is for", () => {
+    for (const [id, job] of Object.entries(workflow("macos-check-leg").jobs)) {
+      const checkouts = job.steps!.filter((step) => step.uses?.startsWith("actions/checkout@"));
+      expect(checkouts, id).toHaveLength(1);
+      expect(checkouts[0]!.with?.ref, id).toBe("${{ inputs.sha }}");
+    }
   });
 
   test("the Mac jobs keep the steps of the Linux jobs they were split from", () => {

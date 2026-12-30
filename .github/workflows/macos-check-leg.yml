@@ -5,7 +5,10 @@ name: macOS check leg
 # run. A leg started directly has no such protection: GitHub ends it as failed
 # when it has no Mac to give. Never add another trigger here;
 # tests/unit/ci-workflows.test.ts fails if a hosted Mac job can start any other way.
-run-name: "macOS check: ${{ inputs.check }}"
+#
+# Every job checks out `sha`, the commit the supervising run is for: a run can
+# only be started on a branch, and that may have moved on since.
+run-name: "macOS check: ${{ inputs.check }}${{ inputs.sha && format(' at {0}', inputs.sha) }}"
 
 on:
   workflow_dispatch:
@@ -20,6 +23,10 @@ on:
           - bundled-bun-x64
           - native-menu
           - packaged-log-controls
+      sha:
+        description: The commit to check (default the tip of the chosen branch)
+        type: string
+        required: false
 
 jobs:
   # The same staging as ci.yml's worker-context job, for the Mac to compare with.
@@ -35,6 +42,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
       - name: Install dependencies
@@ -60,6 +69,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
       - name: Install dependencies
@@ -84,6 +95,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
 
       - name: Set up mise toolchain
         uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
@@ -134,6 +147,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
       - run: bun install --frozen-lockfile
       - name: Install Electron runtime
@@ -166,6 +181,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
       - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
       - run: bun install --frozen-lockfile
       - name: Install Electron runtime

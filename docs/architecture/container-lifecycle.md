@@ -1211,14 +1211,52 @@ them as a link to a host path, and Docker resolves a bind source on the host
   goes through the generic configured-file copy, as before the setting was
   honoured. A path the
   branch already has in the worktree, a link included, is left alone, as
-  `.env` always was; one behind a linked or non-directory parent is refused
+  `.env` always was, unless files-to-copy names it and the user changed it
+  ([below](#files-to-copy-that-git-tracks)); one behind a linked or non-directory parent is refused
   as `linked-destination`. New files are created `0600` with `O_EXCL`, so a
   final link is never followed. The refusals are logged as
   `environment project-seed.refused` and held in memory until the
   environment's setup terminal prints them once (a backend restart in
   between loses only that notice). An environment with no setup commands
   has no setup terminal, so its refusals are printed in a setup session
-  opened only for them (`showWorktreeSeedRefusalsWithoutSetup`).
+  opened only for them (`showWorktreeFileNoticesWithoutSetup`).
+
+#### Files to copy that Git tracks
+
+A project's files-to-copy list (`filesToCopy`) is meant for files Git does not
+have, such as local configuration and secrets. A listed file can still be
+tracked, and the project folder can be behind the environment's commit. The
+same rule holds for local and container environments
+(`apps/backend/src/core/listed-project-files.ts`):
+
+| The listed file | The environment gets |
+| --- | --- |
+| Not tracked by the environment's commit | The project folder's copy |
+| Tracked, no uncommitted change in the project folder | Git's version; nothing is copied |
+| Tracked, changed in the project folder and not committed | The project folder's copy |
+| Tracked, but Git cannot answer | The project folder's copy, and the setup log says so |
+
+- **Changed** means different from the project folder's own `HEAD`, staged or
+  not. A file that `HEAD` does not track is the user's own, so it counts as
+  changed. So does a change hidden by `git update-index --skip-worktree` or
+  `--assume-unchanged`.
+- A file the project folder lacks and a command node staged is left to Git
+  when the commit tracks it. One that is neither there nor staged fails the
+  creation, as before.
+- The rule covers `.env`, `.env.local` and `opencode.json` only when the list
+  (or a command node's manifest) names them. Environment Files matches and a
+  container's unlisted `opencode.json` are copied as described above.
+- A local worktree is asked at creation. A container's commit is known only
+  after its clone, so every listed file is staged, and creation records what
+  the project folder said as the `orkestrator-project-files-unchanged` and
+  `orkestrator-project-files-unknown` labels. After the clone and before
+  `workspace-setup.sh` copies anything, the backend asks the workspace's `HEAD`
+  and deletes the staged copies of the files left to Git. This needs nothing
+  from the image. A container without the labels has every file copied.
+- The setup terminal prints one `[orkestrator] Left <path> to Git` line per
+  file. The backend log has counts only (`environment project-files.decided`).
+- Nothing is written to the project folder: Git runs there with
+  `--no-optional-locks`.
 
 #### Environment file patterns: security review
 
@@ -1236,7 +1274,7 @@ file outside the project, follow a link, or fill a container.
 | Where matches come from | The project checkout only (`project.localPath`, through its real path), never the worktree a branch produced. A command node's staged copy fills only an absent literal. |
 | Directories, links, devices, escapes | Matching never descends through a linked directory: the link is reported as `symlink` and its contents are not listed. Every matched path then passes the per-file reader above: a link, a directory, a FIFO or device, a real path outside the project, more than 1 MiB, or a file swapped while it was read is refused and reported. A matched name with a control character or backslash is refused as `unsafe-name` (it would be printed in the setup terminal and copied by a line-based loop). Names in the label are URI-encoded and parsed back only when printable. |
 | Bounds | A wildcard folder followed by a literal name (`apps/*/.env`) lists only the folders where that name exists, so folders without the file do not count. At most 32 matched files and 4 MiB in total (each file also at most 1 MiB), and at most 5,000 directory entries examined across wildcard listings. Over any bound, none of the matches is copied and one aggregate refusal says which bound (`opencode.json` is not a match and is unaffected). Copying up to the bound was rejected: which files arrive would depend on listing order, silently. |
-| Files staged by other paths | Matches land only below `/project-env/` (for `.env`, `.env.local`) and `/project-files/`, and from there only under `/workspace`, so a pattern cannot reach a staged credential (`/claude-config`, `/codex-home`, …) or `/opencode-project-json`. The setup's copy into `/workspace` refuses a committed link (or non-directory) on the destination path, so a branch cannot redirect a match to `/home/node/.codex` or any other path outside the workspace. A match that names a committed file overwrites the container's copy with the project folder's, as configured files do; in a local worktree the committed file is kept. |
+| Files staged by other paths | Matches land only below `/project-env/` (for `.env`, `.env.local`) and `/project-files/`, and from there only under `/workspace`, so a pattern cannot reach a staged credential (`/claude-config`, `/codex-home`, …) or `/opencode-project-json`. The setup's copy into `/workspace` refuses a committed link (or non-directory) on the destination path, so a branch cannot redirect a match to `/home/node/.codex` or any other path outside the workspace. A match that names a committed file overwrites the container's copy with the project folder's; in a local worktree the committed file is kept. A file that files-to-copy also names follows [its own rule](#files-to-copy-that-git-tracks) in both. |
 | Restricted and full network modes | No difference: the copy happens before the container starts and does not use the network. A copied secret can leave through any allowed host in either mode, exactly as `.env` could. |
 | Stored settings that differ from the default | Honoured as written; refused matches show in the setup terminal. An empty setting copies no `.env` (unless files-to-copy names it). |
 | Rootless `docker cp` refusals | Every match travels in the one seed archive, so the refusals of [7549](../todo/containers-and-environments/7549-rootless-docker-cp-refusals.md) apply to it exactly as to `.env`: no extra copy call. |

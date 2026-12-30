@@ -44,6 +44,7 @@ import {
   ensureEnvironmentNetwork,
   ingressPorts,
 } from "../containers/network.js";
+import { projectCopiesLabelArguments, readProjectCopies } from "../listed-project-files.js";
 import {
   copyProjectSeedFilesIntoContainer,
   filesLeftForConfiguredCopy,
@@ -655,6 +656,15 @@ export async function createDockerContainer(
       })
     : { accepted: [], refused: [], handled: [] };
   const configuredFilesToCopy = filesLeftForConfiguredCopy(allFilesToCopy, projectSeedFiles);
+  // The environment's commit is known only once the container has cloned it,
+  // so every listed file is staged and setup drops the ones left to Git.
+  if (project.localPath) {
+    args.push(
+      ...projectCopiesLabelArguments(
+        await readProjectCopies(project.localPath, allFilesToCopy, seededFiles),
+      ),
+    );
+  }
   for (const { name, reason } of projectSeedFiles.refused) {
     dockerLog.warn("project-seed.refused", { environmentId: environment.id, file: name, reason });
   }

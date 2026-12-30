@@ -3,12 +3,17 @@ import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { createDockerContainer } from "../src/core/commands/containers";
-import { formatSetupTerminalIntro, spawnSetupTerminal } from "../src/core/commands/environment";
+import {
+  formatSetupTerminalIntro,
+  spawnSetupTerminal,
+  startEnvironmentSetupOnce,
+} from "../src/core/commands/environment";
 import type { PtyExitEvent, PtyProcess } from "../src/core/pty";
 import {
   formatProjectSeedRefusals,
   readProjectSeedRefusals,
 } from "../src/core/containers/project-seed-files";
+import { runCommand } from "../src/core/shell";
 import { resetResourceCaches } from "../src/core/containers/resources";
 import { resetDockerTopologyCache, resetImageManifestCache } from "../src/core/containers/image";
 import {
@@ -16,6 +21,7 @@ import {
   imageManifestArchive,
   lifecycleEnvironment,
   memoryLifecycleContext,
+  READY_BOOT_RECORD,
   tempDir,
   withDockerScript,
 } from "./container-lifecycle-fixtures";
@@ -42,6 +48,7 @@ async function createWithProject(
   filesToCopy: string[] = [],
   seeded = false,
   envFilePatterns?: string[],
+  plainCopies = false,
 ) {
   const dir = await tempDir("ork-project-seed-create-");
   cleanup.push(dir);
@@ -86,7 +93,7 @@ case "$1" in
     esac ;;
   cp)
     case "$2" in manifest-probe:*) cat '${manifest}'; exit 0 ;; esac
-    [ "$2" = -a ] || exit 1
+    [ "$2" = -a ] || exit ${plainCopies ? 0 : 1}
     tar -xf - -C '${capture}' ;;
 
 esac
@@ -272,6 +279,24 @@ for (const seeded of [false, true]) {
   }
 }
 
+test("creation records which listed files the user has not changed", async () => {
+  const project = await tempDir("ork-project-listed-");
+  cleanup.push(project);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await fs.writeFile(path.join(project, "skill.md"), "old\n");
+  await fs.writeFile(path.join(project, "mine.md"), "old\n");
+  await git("add", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+  await fs.writeFile(path.join(project, "mine.md"), "mine\n");
+  await fs.writeFile(path.join(project, "secret.json"), "{}\n");
+
+  const listed = ["skill.md", "mine.md", "secret.json"];
+  const { create } = await createWithProject(project, listed, false, undefined, true);
+  expect(create).toContain("--label orkestrator-project-files-unchanged=skill.md ");
+  expect(create).not.toContain("orkestrator-project-files-unknown");
+});
+
 test("missing project seeds use validated command-node snapshots", async () => {
   const project = await tempDir("ork-seed-fallback-");
   cleanup.push(project);
@@ -338,6 +363,45 @@ esac
       expect(exec).toContain(
         `--env ORKESTRATOR_TERMINAL_SESSION=${shell?.token} seed-container bash -c`,
       );
+    },
+  );
+});
+
+test("setup drops a file left to Git before its script runs, and its log names it", async () => {
+  const dir = await tempDir("ork-listed-setup-");
+  cleanup.push(dir);
+  const environment = lifecycleEnvironment({
+    containerId: "seed-container",
+    createdFromCommit: "a".repeat(40),
+    setupScriptsComplete: false,
+  });
+  const { context, events } = memoryLifecycleContext([environment], dir);
+  Object.assign(context.storage, { ensureSetupTab: async () => undefined });
+  await withDockerScript(
+    `#!/bin/sh
+case "$*" in
+  *boot-status.json*) printf '%s\\n1\\n' '${READY_BOOT_RECORD}' ;;
+  *'json .Config.Labels'*) printf '{"orkestrator-project-files-unchanged":"skill.md,gone.md"}\\n' ;;
+  *ls-tree*) printf '100644 blob ${"b".repeat(40)}\\tskill.md\\000' ;;
+  *-delete*) echo drop "$*" >> "$FAKE_DOCKER_LOG" ;;
+  exec\\ -it*)
+    echo setup >> "$FAKE_DOCKER_LOG"
+    printf '${SETUP_DONE_PRINTF_FORMAT}'
+    ;;
+  *) printf 'running\\n' ;;
+esac
+`,
+    async (log) => {
+      const started = await startEnvironmentSetupOnce(environment, context);
+      expect(started.setupStarted).toBe(true);
+      await context.runtime.environments.setupTask(environment.id);
+      const calls = await log.read();
+      expect(calls).toContain("/project-files/skill.md");
+      expect(calls).not.toContain("/project-files/gone.md");
+      expect(calls.indexOf("drop")).toBeLessThan(calls.lastIndexOf("setup"));
+      const output = JSON.stringify(events);
+      expect(output).toContain("Left skill.md to Git");
+      expect(output).not.toContain("gone.md");
     },
   );
 });

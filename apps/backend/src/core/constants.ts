@@ -46,6 +46,14 @@ export const DOCKER_LABEL_PROJECT_SEED_REFUSED = "orkestrator-project-seed-refus
  */
 export const DOCKER_LABEL_PROJECT_FILES = "orkestrator-project-files";
 /**
+ * Listed files (`filesToCopy`) the user had not changed in the project folder
+ * at creation, and those Git could not say it for, as URI-encoded names
+ * (`listed-project-files.ts`). Setup leaves the first to Git when the cloned
+ * commit tracks them. A container without the labels has every file copied.
+ */
+export const DOCKER_LABEL_PROJECT_FILES_UNCHANGED = "orkestrator-project-files-unchanged";
+export const DOCKER_LABEL_PROJECT_FILES_UNKNOWN = "orkestrator-project-files-unknown";
+/**
  * Host ports the backend chose for a rootless daemon's automatic mappings, as
  * comma-separated numbers (`containers/host-ports.ts`). Published as fixed
  * ports, but not ports the user fixed, so the start path may retry them.

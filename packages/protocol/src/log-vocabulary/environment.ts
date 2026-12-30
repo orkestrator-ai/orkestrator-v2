@@ -14,6 +14,10 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
         "No host port block could be reserved for a local environment; its processes start without the port variables. Environment id and error only.",
       "project-seed.refused":
         "A project file the Environment Files setting matched was not copied into a new local worktree: a link, not a regular file, outside the project, too large, behind a link in the worktree, or over the match bounds. Path and reason only, never contents.",
+      "project-files.decided":
+        "A new environment's commit tracks files from the project's files-to-copy list. Counts of those left to Git, copied because the user changed them, and copied because Git could not answer. The setup log names the files.",
+      "project-files.git-unavailable":
+        "A container could not be asked which files-to-copy entries its commit tracks, so they are copied. Environment id and error only.",
       "create.persisted":
         "The node stored a new environment. Timings cover preparation, branch allocation, saving the repository preference and inserting the environment. Compare durationMs with web.environment create.completed for the same environment id.",
       "worktree.created":

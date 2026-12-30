@@ -119,20 +119,21 @@ function loopbackPortFree(port: number): Promise<boolean> {
 }
 
 /**
- * `count` different free loopback ports, for a fixture with several listeners.
- * A port in {@link FORBIDDEN_PORTS} or `taken` is skipped before anything
- * binds it; each port returned is added to `taken`.
+ * `count` different port numbers for a fixture with several listeners. A port
+ * in {@link FORBIDDEN_PORTS} or `taken` is skipped before `usable` sees it;
+ * each port returned is added to `taken`. By default nothing is bound, so the
+ * caller binds the ports itself and retries with new ones on EADDRINUSE.
  */
-export async function freePorts(
+export async function chooseFixturePorts(
   count: number,
   taken: Set<number> = new Set(),
   candidate: () => number = fixturePortCandidate,
-  isFree: (port: number) => Promise<boolean> = loopbackPortFree,
+  usable: (port: number) => Promise<boolean> = async () => true,
 ): Promise<number[]> {
   const ports: number[] = [];
   for (let attempt = 0; ports.length < count && attempt < 50 * count; attempt++) {
     const port = candidate();
-    if (FORBIDDEN_PORTS.has(port) || taken.has(port) || !(await isFree(port))) continue;
+    if (FORBIDDEN_PORTS.has(port) || taken.has(port) || !(await usable(port))) continue;
     taken.add(port);
     ports.push(port);
   }
@@ -140,6 +141,15 @@ export async function freePorts(
     throw new SetupError("No free loopback port outside the forbidden set.");
   }
   return ports;
+}
+
+/**
+ * {@link chooseFixturePorts} that were free on loopback a moment ago, for a
+ * child process that is given its ports as flags and so cannot retry. A test
+ * that binds the ports itself uses `chooseFixturePorts` instead.
+ */
+export function freePorts(count: number, taken?: Set<number>): Promise<number[]> {
+  return chooseFixturePorts(count, taken, fixturePortCandidate, loopbackPortFree);
 }
 
 /** Run a setup command; a failure is a {@link SetupError} with its stderr. */

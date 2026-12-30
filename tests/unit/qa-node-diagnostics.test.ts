@@ -4,7 +4,6 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 
-import type { ControlMcpInvoker } from "../../apps/backend/src/core/control-shared-actions";
 import { qaRun } from "../../scripts/qa-command-nodes-support";
 import { checkRead, diagnosticsTool } from "../../scripts/qa-node-diagnostics";
 
@@ -19,9 +18,9 @@ async function printed(read: () => unknown): Promise<string> {
   });
   restore = () => spy.mockRestore();
   const call = (async (command: string) =>
-    command === "get_node_status"
-      ? { nodeId: "bk_desk", mode: "command" }
-      : read()) as ControlMcpInvoker;
+    command === "get_node_status" ? { nodeId: "bk_desk", mode: "command" } : read()) as Parameters<
+    typeof diagnosticsTool
+  >[0];
   const { check } = qaRun("test");
   await checkRead(check, diagnosticsTool(call), "bk_leaf", "now").catch((error: Error) =>
     lines.push(error.message),

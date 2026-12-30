@@ -16,8 +16,9 @@ import {
 } from "@orkestrator/protocol/command-nodes";
 import type { NodeDiagnostics } from "@orkestrator/protocol/contract/domains/nodes";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
+import { retryOnAddressInUse } from "@orkestrator/protocol/testing/ports";
 
-import { freePorts } from "../../../scripts/two-node/harness.js";
+import { chooseFixturePorts } from "../../../scripts/two-node/harness.js";
 import { requestUrl, startGateway } from "./gateway-test-harness.js";
 import type { CommandContext } from "../src/core/commands/context.js";
 import { registerNodeTools } from "../src/core/control-mcp/nodes.js";
@@ -88,14 +89,16 @@ async function pair() {
   let command = backend(commandDir);
   await Promise.all([leaf.init(), command.init()]);
   // Chosen before they are bound, so neither is one the production app uses.
-  const [port, controlPort] = await freePorts(2);
-  const remote = await startGateway({
-    port,
-    strictPort: true,
-    controlPort,
-    backend: leaf,
-    backendHello: () => leaf.backendHelloIdentity(),
-    nodeHooks: leaf.nodeGateway(),
+  const remote = await retryOnAddressInUse(async () => {
+    const [port, controlPort] = await chooseFixturePorts(2);
+    return startGateway({
+      port,
+      strictPort: true,
+      controlPort,
+      backend: leaf,
+      backendHello: () => leaf.backendHelloIdentity(),
+      nodeHooks: leaf.nodeGateway(),
+    });
   });
   await command.invoke("set_command_node_enabled", { enabled: true });
   const logs = path.join(leafDir, "backend", "logs");

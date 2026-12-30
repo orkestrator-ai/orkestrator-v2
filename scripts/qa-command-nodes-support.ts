@@ -2,7 +2,7 @@
  * Shared harness for the real-stack command-node QA scripts
  * (`qa-command-nodes.ts`, `qa-coordinator-image-mail.ts`).
  *
- * Each backend runs from source with a temporary data directory, a loopback
+ * Each backend runs from source with a temporary data directory, loopback
  * listeners on free ports chosen before they are bound (never one of the
  * harness's `FORBIDDEN_PORTS`) and a private random gateway token that is
  * never printed. Only processes started here are

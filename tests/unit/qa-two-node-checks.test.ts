@@ -13,8 +13,8 @@ import { goalIsRunning, isNativeAgentGoal } from "@orkestrator/protocol/native-a
 import { heldGoal, waitForFileCheck } from "../../scripts/qa-remote-goal-hold";
 import {
   bindFixtureListener,
+  chooseFixturePorts,
   FORBIDDEN_PORTS,
-  freePorts,
   gatewayInvoker,
   InvokeError,
 } from "../../scripts/two-node/harness";
@@ -61,7 +61,7 @@ test("a fixture's ports skip reserved and taken ones before binding, and all dif
   const offered = [...FORBIDDEN_PORTS, 51000, 51001, 51001, 51002, 51003].values();
   const probed: number[] = [];
   const taken = new Set([51000]);
-  const ports = await freePorts(
+  const ports = await chooseFixturePorts(
     2,
     taken,
     () => offered.next().value!,

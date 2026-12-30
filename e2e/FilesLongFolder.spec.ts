@@ -261,6 +261,20 @@ for (const zoom of [0.8, 1.25]) {
     );
     expect(Math.abs((await top(watched)) - before)).toBeLessThanOrEqual(1);
 
+    // The menu opens beside the pointer, not under it, where the release of the
+    // button would choose an item.
+    const box = (await watched.boundingBox())!;
+    const pointer = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.click(pointer.x, pointer.y, { button: "right" });
+    const menu = page.getByRole("menu");
+    const distance = async () => {
+      const place = await menu.boundingBox();
+      return place ? Math.hypot(place.x - pointer.x, place.y - pointer.y) : Infinity;
+    };
+    await expect.poll(distance).toBeLessThanOrEqual(4);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+
     await renameTo(page, "artifact-2505.o", "zz-last.o");
     await expect(row(page, "zz-last.o")).toBeInViewport({ ratio: 0.9 });
   });

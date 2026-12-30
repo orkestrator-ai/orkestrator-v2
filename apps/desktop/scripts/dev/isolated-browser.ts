@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { resolveRuntimeProfile, type RuntimeToolDownload } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
-import { processStartTime } from "./profile-io.js";
+import { PROCESS_START_TOLERANCE_MS, processStartTime } from "./profile-io.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 
@@ -25,21 +25,43 @@ interface ProfileSnapshot {
 }
 
 /**
+ * What a check made now finds for a process the last status did not see as live.
+ * It can differ from what that status found, so it states only what it sees.
+ */
+function processFinding(pid: number, recorded: number, startTimeOf: typeof processStartTime) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH"
+      ? "is not running"
+      : "runs, but this user may not signal it";
+  }
+  const started = startTimeOf(pid);
+  if (started === null) return "runs, but its start time could not be read";
+  const difference = Math.abs(started - recorded);
+  return difference < PROCESS_START_TOLERANCE_MS
+    ? "runs and matches its record now, although the last status did not see it"
+    : `runs; its start time differs from the recorded one by ${difference} ms`;
+}
+
+/**
  * Why the runner stopped waiting: the profile's last status and each process it
  * did not see as live. A process is live when its PID runs and started when the
  * status file says it did, so the reason tells an exited process from one whose
- * recorded start time no longer matches.
+ * start time could not be read or no longer matches the recorded one.
  */
-function startupTimeoutMessage(name: string, last: ProfileSnapshot | undefined): string {
+export function startupTimeoutMessage(
+  name: string,
+  last: ProfileSnapshot | undefined,
+  startTimeOf = processStartTime,
+): string {
   const message = `Isolated profile startup timed out: ${name}`;
   if (!last) return `${message} never reported a status`;
   const missing = REQUIRED_PROCESSES.filter((key) => !last.live?.[key]).map((key) => {
     const pid = last.pids?.[key];
     const recorded = last.processStartTimes?.[key];
     if (!pid || !recorded) return `${key} (not recorded)`;
-    const started = processStartTime(pid);
-    if (started === null) return `${key} (PID ${pid} is not running)`;
-    return `${key} (PID ${pid} runs; its start time differs from the recorded one by ${Math.abs(started - recorded)} ms)`;
+    return `${key} (PID ${pid} ${processFinding(pid, recorded, startTimeOf)})`;
   });
   return `${message} last reported ${last.status ?? "no status"}; not seen as live: ${missing.join(", ") || "none"}`;
 }

@@ -54,6 +54,8 @@ export function prepareWebkitLibraries(
     // The caller launches it next.
     "--no-launch-check",
   ],
+  /** Stops the script early, as the limit does, so a test need not wait for the limit. */
+  stopWhen?: Promise<unknown>,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, command, {
@@ -66,10 +68,12 @@ export function prepareWebkitLibraries(
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
     child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
     // SIGTERM, so the script gives up its lock and partial copy.
-    const timer = setTimeout(() => {
+    const stop = () => {
       timedOut = true;
       child.kill("SIGTERM");
-    }, timeoutMs);
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    void stopWhen?.then(stop);
     child.on("error", (error) => {
       clearTimeout(timer);
       reject(error);

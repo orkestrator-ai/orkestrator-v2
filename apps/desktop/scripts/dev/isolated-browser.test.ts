@@ -3,6 +3,7 @@ import { mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
 import { resolveElectronHeadless } from "./lifecycle.js";
 import { parseAgentTestArguments } from "./arguments.js";
@@ -16,6 +17,7 @@ import {
   isolatedLauncherTimeoutMs,
   isolatedProfileArguments,
   runIsolatedBrowser,
+  startupTimeoutMessage,
 } from "./isolated-browser.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
@@ -566,6 +568,32 @@ test("a profile that says it is ready but is not seen as live names the process"
     restoreClock();
   }
   expect((await f.events()).some((event) => event.task === "playwright")).toBe(false);
+});
+
+test("a startup timeout says only what it can tell about a process it did not see", () => {
+  const recorded = 1_700_000_000_000;
+  const reason = (pid: number, started: number | null) =>
+    startupTimeoutMessage(
+      "qa",
+      {
+        status: "ready",
+        live: { vite: true, electron: true, backend: true },
+        pids: { launcher: pid },
+        processStartTimes: { launcher: recorded },
+      },
+      () => started,
+    ).replace(/^.*not seen as live: launcher /, "");
+  const running = `(PID ${process.pid} runs`;
+  // `ps` failing says nothing about whether the process exited.
+  expect(reason(process.pid, null)).toBe(`${running}, but its start time could not be read)`);
+  for (const started of [recorded, recorded + 999])
+    expect(reason(process.pid, started)).toBe(
+      `${running} and matches its record now, although the last status did not see it)`,
+    );
+  expect(reason(process.pid, recorded - 1_000)).toBe(
+    `${running}; its start time differs from the recorded one by 1000 ms)`,
+  );
+  expect(reason(fakePid(1), recorded)).toBe(`(PID ${fakePid(1)} is not running)`);
 });
 
 test("a companion profile must not repeat the main one", async () => {

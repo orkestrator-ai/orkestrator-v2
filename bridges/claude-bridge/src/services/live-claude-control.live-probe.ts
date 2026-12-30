@@ -1,7 +1,6 @@
 // Runs outside the session harness's SDK mock, using only control requests,
 // temporary settings and a fake API key. No prompt or model request is sent.
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Query, SettingSource } from "@anthropic-ai/claude-agent-sdk";
 import { controlOnlyQuery } from "./control-only-query.js";
@@ -9,7 +8,11 @@ import { createSession, sessions } from "./session-manager-core.js";
 import { getAvailableModelCatalog } from "./session-manager-interactions.js";
 import { readClaudeAuthStatus, resetClaudeSignInForTesting } from "./claude-sign-in.js";
 import { liveInitializationResult } from "./live-claude-control.js";
-import { LIVE_CONTROL_PROXY_ENV, reportStep } from "./live-claude-control.live-fixture.js";
+import {
+  LIVE_CONTROL_PROXY_ENV,
+  LIVE_CONTROL_ROOT_ENV,
+  reportStep,
+} from "./live-claude-control.live-fixture.js";
 
 const open = new Set<Query>();
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
@@ -19,7 +22,13 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   });
 }
 
-const root = await mkdtemp(join(tmpdir(), "claude-live-control-"));
+// The runner stops the probe's process group itself. This ends a probe whose
+// runner was killed, which nothing else would.
+setTimeout(() => process.exit(1), 120_000).unref();
+
+// Made and removed by the runner, which outlives a probe that is stopped.
+const root = process.env[LIVE_CONTROL_ROOT_ENV];
+if (!root) throw new Error(`${LIVE_CONTROL_ROOT_ENV} is not set; use runLiveControlProbe`);
 const cwd = join(root, "project");
 const home = join(root, "home");
 const config = join(home, ".claude");
@@ -120,5 +129,4 @@ try {
   for (const control of open) control.close();
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, originalEnv);
-  await rm(root, { recursive: true, force: true });
 }

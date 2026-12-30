@@ -5,7 +5,7 @@
  * parts themselves start the real one.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -138,11 +138,20 @@ describe("WebKit on a machine without its libraries", () => {
     await expect(
       prepareWebkitLibraries(30_000, ["-e", "console.error('no such mirror'); process.exit(1)"]),
     ).rejects.toThrow("no such mirror");
+    const spoken = path.join(preparedCopy(), "spoken");
+    const hasSpoken = async () => {
+      while (!existsSync(spoken)) await Bun.sleep(10);
+    };
+    // Stopped once the script has spoken, however slowly it started.
     await expect(
-      prepareWebkitLibraries(1_500, [
-        "-e",
-        "require('fs').writeSync(2, 'copying'); setInterval(() => {}, 1000)",
-      ]),
-    ).rejects.toThrow(/did not finish within 1.5 s; it last said: (copying|nothing)/);
-  });
+      prepareWebkitLibraries(
+        30_000,
+        [
+          "-e",
+          `const fs = require("fs"); fs.writeSync(2, "copying"); fs.writeFileSync(${JSON.stringify(spoken)}, ""); setInterval(() => {}, 1000)`,
+        ],
+        hasSpoken(),
+      ),
+    ).rejects.toThrow(/did not finish within 30 s; it last said: copying$/);
+  }, 60_000);
 });

@@ -123,16 +123,28 @@ or any ad-hoc `ssh omarchy-hp` - do this:
    the same turn outlived it twice.
 4. You are re-invoked when the background task exits, or when the user replies.
    If it exited 255 with the link unapproved, start a fresh attempt, post the
-   **new** link the same way, and end the turn again. If two links in a row
+   **new** link the same way, and end the turn again (in the preflight, open the
+   bump PR first: section 0 says when to try again). If two links in a row
    expire with no reply, stop making new ones and ask the user to say when they
    are ready. When the user says they approved a link (even one that had already
    timed out), just retry: on 2.39.1-beta a late approval of an expired link
    still let the next connection through without a new check.
-5. After a passing `check` in the preflight, go back to section 1 (the bump PR)
-   and never start a Linux build: it would build the commit before the bump. Only
-   in section 3, once the Mac run has pushed the tag and created the draft and no
-   Linux build is running yet, does a passing `check` lead straight to the build;
-   post any new link that prints.
+5. A passing `check` proves only that the builder is reachable and ready: it
+   updates no checkout and starts no build. What comes next depends on where you
+   were:
+   - **Before section 3** (the preflight, waiting for the merge, or the Mac run has
+     not yet pushed the tag and created the draft): carry on with the step you were
+     at, which after the preflight is section 1, the bump PR. Never start a Linux
+     build: before the merge it would build the commit before the bump.
+   - **In section 3, no Linux build running yet:** rerun section 3 from its
+     checkout command, even if you had run it before. The attempt that stopped for
+     approval pulled nothing, so the builder may still be on an older commit. Start
+     the build only as section 3 says, once that command has succeeded and printed
+     this version.
+   - **In section 3, a Linux build already running:** go back to watching its log.
+     Never run the build command again: it kills the running build.
+
+   Post any new link these print, the same way.
 
 ## 0. Preflight (before the bump PR)
 
@@ -147,10 +159,18 @@ tailscale status | head -1                        # "Tailscale is stopped" after
 Then check the Linux builder with `mise run release:linux -- check`, as a
 background task with the log and link poll from "Tailscale SSH approval links"
 above. Never run it in the foreground or under a short `timeout`, which ends the
-connection, and the link with it, before the user can approve. `EXIT=0` means the
-builder is ready: go on to section 1. The check does not hold up the bump PR: if
-two links in a row expire, do section 1 next, say in the PR request that the Linux
-approval is still open, and start a new check when the user next replies.
+connection, and the link with it, before the user can approve.
+
+The check does not hold up the bump PR:
+
+- `EXIT=0`: the builder is ready. Go on to section 1.
+- It printed a Tailscale link: post it and end the turn. On your **first wake after
+  that**, do section 1, whether the check passed, expired or is still waiting.
+- The link expired unapproved: do not make a second one before the bump PR's link
+  is posted. Say in the PR request that the Linux approval is still open, and start
+  a new check when the user next replies, alongside whatever that reply asks for.
+
+The rest of the preflight:
 
 - npm needs no login on this path: the "Publish npm package" GitHub workflow
   publishes with trusted publishing (section 6). Run `bunx npm whoami` (logins
@@ -274,6 +294,10 @@ needs the forwarded agent to reach GitHub, so always use `ssh -A`.
 timeout 120 ssh -A -o BatchMode=yes omarchy-hp 'cd ~/project/apps/orkestrator-v2 \
   && git status --short && git switch main && git pull --ff-only && grep "\"version\"" package.json'
 ```
+
+Go on to the build only when this exits 0 and prints **this release's** version. If
+it stopped for a Tailscale approval instead, run it again once the approval is
+through: a passing `release:linux -- check` does not update this checkout.
 
 A pull there sometimes fails with `cannot lock ref 'refs/remotes/origin/main'`
 (a background fetch racing it); just pull again.
@@ -410,12 +434,17 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    ```
 
    The registry can take several minutes to show a version npm has accepted;
-   `release:publish` says so rather than failing. The npm page for the version
-   should show the provenance badge (the first CI release is a checklist item in
-   `docs/todo/manual-test/7568-manual-test-checklist.md`; ask the user to record the
-   result). Then report the release as finished with its link,
-   `https://github.com/orkestrator-ai/orkestrator-v2/releases/tag/v<version>`,
-   posted as "Reaching the user" says.
+   `release:publish` says so rather than failing, so don't wait for it.
+
+   With `EXIT=0`, report the release as finished in **one** message, posted as
+   "Reaching the user" says. It opens with the link,
+   `https://github.com/orkestrator-ai/orkestrator-v2/releases/tag/v<version>`.
+   Anything you still want from the user goes below the link in that same message,
+   never in an earlier one: ending the turn on a question leaves nothing to wake
+   you, and the link would wait for their answer. That includes the provenance
+   badge, which the npm page for the version should show: the first CI release is a
+   checklist item in `docs/todo/manual-test/7568-manual-test-checklist.md`, so ask
+   the user to record the result there.
 5. If the run fails, `release:publish` leaves the draft alone and names the run.
    Read it with `gh run view <id> --repo orkestrator-ai/orkestrator-v2 --log-failed`.
    An identity-token or 404 error at the publish step means the trusted publisher's

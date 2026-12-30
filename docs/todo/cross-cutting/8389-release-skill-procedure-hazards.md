@@ -58,7 +58,8 @@ follows a skill over its launch frame depends on the model.
 **Problem.** "Tailscale SSH approval links" step 4 ended "After a passing
 `check`, start `build` straight away". A `check` run during the preflight would
 then have built the previous HEAD before the bump merged or the Mac had created
-the draft. Its new step 5 sends a passing preflight `check` back to section 1.
+the draft. Its new step 5 sends a passing preflight `check` back to section 1,
+and one in section 3 back to the builder's checkout command.
 
 **Context.** Step 3 requires the Mac's tag and draft first;
 `scripts/release-linux-remote.ts` builds the Mac checkout's current HEAD.
@@ -262,11 +263,18 @@ Chose the recommended wording, and added "and no Linux build is running yet": a
 `check` can also be run during section 3 to get a live approval link while a
 build is already going.
 
+A passing `check` in section 3 leads back to the command that updates the
+builder's checkout, not straight to the build. `check` updates nothing, so if that
+command had stopped for the approval, the build would have run on an older commit.
+
 ### Task 5: an unapproved check does not hold up the bump PR
 
-Chose the recommended background `check`. If two links in a row expire, the
-worker opens the bump PR next and starts a new check when the user replies, so
-the pull request link never waits for a Tailscale approval.
+Chose the recommended background `check`. After posting its Tailscale link the
+worker opens the bump PR on its first wake, whether the check passed, expired or is
+still waiting. If the link expired, the new check starts when the user next
+replies, so the pull request link never waits for a second Tailscale link. Opening
+the PR before the check was the alternative; it would report an unreachable builder
+only after the PR exists.
 
 ### Task 5: the guide no longer tells agents to use `--unattended` by default
 

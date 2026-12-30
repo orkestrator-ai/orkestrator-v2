@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  leadingTestListBlock,
   readTestListBlock,
   replaceTestListBlocks,
   TEST_LIST_BLOCK,
@@ -32,7 +33,7 @@ describe("readTestListBlock", () => {
 describe("replaceTestListBlocks", () => {
   test("replaces a finished block and keeps the text around it", () => {
     expect(replaceTestListBlocks(`Fixed.\n\n${block(JSON.stringify(LIST))}\n\nBye.`)).toBe(
-      `Fixed.\n\n${TEST_LIST_BLOCK_EXCERPT}\n\nBye.`,
+      `Fixed.\n\n${TEST_LIST_BLOCK_EXCERPT.read}\n\nBye.`,
     );
     expect(
       replaceTestListBlocks(`${block("{}", "~~~~").replace(/\n/g, "\r\n")}\r\n`),
@@ -49,7 +50,18 @@ describe("replaceTestListBlocks", () => {
       }),
     ).toBe("Fixed.\n\n-");
     expect(seen).toEqual([undefined]);
-    expect(replaceTestListBlocks(`\`\`\`${TEST_LIST_BLOCK}`)).toBe(TEST_LIST_BLOCK_EXCERPT);
+    expect(replaceTestListBlocks(`\`\`\`${TEST_LIST_BLOCK}`)).toBe(
+      TEST_LIST_BLOCK_EXCERPT.unfinished,
+    );
+  });
+
+  test("calls only a list that reads handed over", () => {
+    const valid = block(JSON.stringify(LIST));
+    expect(replaceTestListBlocks(valid)).toBe("[Test list handed over]");
+    for (const body of ["", "{", '{"tests":[]}'])
+      expect(replaceTestListBlocks(block(body))).toBe("[Test list could not be read]");
+    // Complete JSON, but the closing fence has not come.
+    expect(replaceTestListBlocks(valid.slice(0, -4))).toBe("[Test list]");
   });
 
   test("hands the content of each block to the replacement", () => {
@@ -69,6 +81,33 @@ describe("replaceTestListBlocks", () => {
 
   test("takes a long run of unclosed openers as one block", () => {
     const text = `\`\`\`${TEST_LIST_BLOCK}\n`.repeat(20_000);
-    expect(replaceTestListBlocks(text)).toBe(TEST_LIST_BLOCK_EXCERPT);
+    expect(replaceTestListBlocks(text)).toBe(TEST_LIST_BLOCK_EXCERPT.unfinished);
+  });
+});
+
+describe("leadingTestListBlock", () => {
+  test("reads the block a text starts with, to its closing fence", () => {
+    expect(leadingTestListBlock(`${block("one")}\n\n${block("two")}`)).toEqual({
+      source: "one",
+      closed: true,
+    });
+    expect(leadingTestListBlock(block("one", "~~~~").replace(/\n/g, "\r\n"))).toEqual({
+      source: "one",
+      closed: true,
+    });
+    expect(leadingTestListBlock(block(""))).toEqual({ source: "", closed: true });
+  });
+
+  test("says when the closing fence is missing", () => {
+    expect(leadingTestListBlock(`\`\`\`${TEST_LIST_BLOCK}\none\ntwo`)).toEqual({
+      source: "one\ntwo",
+      closed: false,
+    });
+    expect(leadingTestListBlock(`\`\`\`${TEST_LIST_BLOCK}`)).toEqual({ source: "", closed: false });
+  });
+
+  test("is null for a text that starts with anything else", () => {
+    for (const text of ["", `Fixed.\n${block("one")}`, block("one").replace("test", "TEST")])
+      expect(leadingTestListBlock(text)).toBeNull();
   });
 });

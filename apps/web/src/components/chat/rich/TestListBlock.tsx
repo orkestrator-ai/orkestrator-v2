@@ -14,7 +14,7 @@ import { useRichViewField } from "@/stores/richContentViewStore";
 import { RichSearchMirror } from "./RichMarkdownBlocks.shared";
 
 export interface TestListBlockProps {
-  /** Exact fence body as the agent wrote it. */
+  /** Exact fence body as the agent wrote it, also where the render cap cut the message. */
   source: string;
   /** False while the fence is still arriving, or when it was cut off. */
   closed: boolean;
@@ -22,8 +22,8 @@ export interface TestListBlockProps {
   blockKey: string;
   /** The enclosing text changed a moment ago. */
   live?: boolean;
-  /** The enclosing document was clipped by the parser cap. */
-  clipped?: boolean;
+  /** The part of `source` within the render cap, when the cap cut it. */
+  shownSource?: string;
 }
 
 const ROW = "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text-xs leading-4";
@@ -35,7 +35,8 @@ const ROW = "flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left text
  * The line says that a list was handed over and what it holds. It never says
  * that anything ran: the Test step's own view shows results. The content is
  * untrusted, so it is shown as plain text only and nothing in it links or
- * runs. Its size is bounded by the message's render cap.
+ * runs. A list that reads is bounded by the reader's limits, and the text of
+ * one that does not by the message's render cap.
  *
  * Every label is chrome that find skips; the entries are the block's
  * searchable text, in a hidden mirror while it is closed.
@@ -45,12 +46,15 @@ export const TestListBlock = memo(function TestListBlock({
   closed,
   blockKey,
   live = false,
-  clipped = false,
+  shownSource,
 }: TestListBlockProps) {
   const [open, setOpen] = useRichViewField(blockKey, "open", false);
   const { revealed, endReveal } = useFindReveal(blockKey);
   const beingWritten = useIsMessageBeingWritten();
-  const view = useMemo(() => readTestListView(source, closed), [source, closed]);
+  const view = useMemo(
+    () => readTestListView(source, closed, shownSource),
+    [source, closed, shownSource],
+  );
   const bodyId = useId();
   const writing = !closed && (live || beingWritten);
   const expanded = !writing && (open || revealed);
@@ -109,9 +113,10 @@ export const TestListBlock = memo(function TestListBlock({
           ) : (
             <>
               <p data-rich-chrome="true" className="mb-1.5 text-muted-foreground">
-                {clipped && !closed
-                  ? "This message is longer than the transcript shows, and the list is cut off."
-                  : view.problem}
+                {view.problem}
+                {shownSource === undefined
+                  ? null
+                  : " This message is longer than the transcript shows, so only the start of the list is below."}
               </p>
               <pre className="m-0 whitespace-pre-wrap rounded-md bg-muted p-2 font-mono text-xs leading-5 text-foreground [overflow-wrap:anywhere]">
                 {view.source}
@@ -171,7 +176,13 @@ function Section({ section }: { section: TestListSection }) {
       <ul aria-labelledby={titleId} className="m-0 list-none space-y-1.5 p-0">
         {section.entries.map((entry, index) => (
           <li key={index} className="min-w-0 leading-5 [overflow-wrap:anywhere]">
-            <span className={cn("block text-foreground", entry.code && "font-mono")}>
+            <span
+              className={cn(
+                "block text-foreground",
+                // A command reads as it runs: its line breaks and spaces count.
+                entry.code && "whitespace-pre-wrap font-mono",
+              )}
+            >
               {entry.text}
             </span>
             {"\n"}

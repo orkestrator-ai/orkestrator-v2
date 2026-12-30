@@ -59,13 +59,15 @@ function searchableMessage(value: unknown): SearchableMessage | null {
   // A sent `@` mention carries a reference for the agent. Search and quote the
   // mention the user sees, folded before the text is cut to its limit.
   // A handed-over test list is searched and quoted as the transcript lists it.
+  // The reply is cut first, so a list past the limit is never read, and one that
+  // crosses it is only named.
   return {
     id,
     role,
     content:
       role === "user"
         ? userPromptCopyText(content)
-        : replaceTestListBlocks(content, testListPlainText),
+        : `${replaceTestListBlocks(content.slice(0, MESSAGE_TEXT_LIMIT), testListPlainText)}${content.length > MESSAGE_TEXT_LIMIT ? "…" : ""}`,
   };
 }
 

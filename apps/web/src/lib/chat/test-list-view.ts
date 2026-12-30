@@ -6,7 +6,12 @@
  * text followed by one `\n`, so the page and the find projection agree.
  */
 import type { SubmittedTestList } from "@orkestrator/protocol/change-tests";
-import { readTestListBlock, TEST_LIST_BLOCK_EXCERPT } from "@orkestrator/protocol/test-list-block";
+import {
+  leadingTestListBlock,
+  readTestListBlock,
+  testListBlockExcerpt,
+  type TestListBlockText,
+} from "@orkestrator/protocol/test-list-block";
 
 export interface TestListEntry {
   text: string;
@@ -71,12 +76,23 @@ function sectionsOf(list: SubmittedTestList): TestListSection[] {
   return sections.filter((section) => section.entries.length > 0);
 }
 
-/** Reads a block. Untrusted text: anything but a complete, valid list is `unreadable`. */
-export function readTestListView(source: string, closed: boolean): TestListView {
+/**
+ * The block at `offset` of a reply that the render cap cut inside it, from the
+ * reply in full: the backend reads that one, so it decides what the line says.
+ */
+export function uncutTestListBlock(fullSource: string, offset: number): TestListBlockText | null {
+  return leadingTestListBlock(fullSource.slice(offset));
+}
+
+/**
+ * Reads a block. Untrusted text: anything but a complete, valid list is
+ * `unreadable`, and shows `shown`, the part of `source` within the render cap.
+ */
+export function readTestListView(source: string, closed: boolean, shown = source): TestListView {
   const unreadable = (problem: string): TestListView => ({
     status: "unreadable",
     problem,
-    source: source.replace(/\r\n?/g, "\n"),
+    source: shown.replace(/\r\n?/g, "\n"),
   });
   if (!closed) return unreadable("It ends before the list is complete.");
   try {
@@ -108,7 +124,7 @@ export function testListViewSearchText(view: TestListView): string {
 
 /** A block's content as plain text for an excerpt, never its JSON. */
 export function testListPlainText(source: string | undefined): string {
-  if (source === undefined) return TEST_LIST_BLOCK_EXCERPT;
+  if (source === undefined) return testListBlockExcerpt(source);
   const view = readTestListView(source, true);
-  return view.status === "read" ? testListViewSearchText(view) : TEST_LIST_BLOCK_EXCERPT;
+  return view.status === "read" ? testListViewSearchText(view) : testListBlockExcerpt(source);
 }

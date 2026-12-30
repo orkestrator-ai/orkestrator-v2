@@ -20,7 +20,7 @@ const LIST = {
     },
     {
       kind: "command",
-      target: "bun run test:browser -- checkout",
+      target: 'bun run test:browser -- checkout \\\n  --grep "total  with tax"',
       reason: "Drives the changed screen.",
     },
   ],

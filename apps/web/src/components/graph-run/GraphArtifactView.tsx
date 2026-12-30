@@ -1,4 +1,12 @@
-import { useEffect, useId, useMemo, useState, type HTMLAttributes } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type HTMLAttributes,
+} from "react";
 import { ChevronDown, ChevronRight, FileText, Loader2 } from "lucide-react";
 import type { CompiledGraphPlan } from "@orkestrator/protocol/graphs/compile";
 import {
@@ -10,8 +18,11 @@ import type { GraphRunArtifactView } from "@orkestrator/protocol/graphs/run-view
 import { GraphTypeLibrary, type GraphTypeDefinition } from "@orkestrator/protocol/graphs/types";
 import { isStructuredReviewReport } from "@orkestrator/protocol/structured-review";
 import type { Components, ExtraProps } from "react-markdown";
-import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
-import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
+import { leadingTestListBlock, TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
+import {
+  MAX_BLOCK_MARKDOWN_RENDER_CHARACTERS,
+  MessageMarkdown,
+} from "@/components/chat/MessageMarkdown";
 import { TestListBlock } from "@/components/chat/rich/TestListBlock";
 import { StructuredReviewReportView } from "@/components/review/StructuredReviewReportView";
 import { RichMessageContext, useRichBlockViewKey } from "@/lib/chat/rich-identity";
@@ -86,12 +97,14 @@ export function graphArtifactRendering(
   return { kind: "json", text: jsonText(value) };
 }
 
+/** The Markdown an artifact's elements were parsed from, in full. */
+const ArtifactMarkdownContext = createContext("");
+
 /** A code block, except that a review preparation's test list shows as the transcript shows it. */
 function ArtifactPre({ node, children, ...props }: HTMLAttributes<HTMLPreElement> & ExtraProps) {
-  const blockKey = useRichBlockViewKey(
-    "graph-artifact",
-    `test-list:${node?.position?.start.offset ?? 0}`,
-  );
+  const markdown = useContext(ArtifactMarkdownContext);
+  const offset = node?.position?.start.offset ?? 0;
+  const blockKey = useRichBlockViewKey("graph-artifact", `test-list:${offset}`);
   const code = node?.children[0];
   const classes = code?.type === "element" ? code.properties.className : undefined;
   if (
@@ -99,10 +112,23 @@ function ArtifactPre({ node, children, ...props }: HTMLAttributes<HTMLPreElement
     Array.isArray(classes) &&
     classes.includes(`language-${TEST_LIST_BLOCK}`)
   ) {
-    const source = code.children
+    const rendered = code.children
       .map((child) => (child.type === "text" ? child.value : ""))
       .join("");
-    return <TestListBlock source={source} closed blockKey={blockKey} />;
+    // Markdown ends an unclosed block with the text, and the render cap may cut
+    // a closed one. The artifact in full says which, as it does to the backend.
+    const block = leadingTestListBlock(markdown.slice(offset));
+    const cut =
+      markdown.length > MAX_BLOCK_MARKDOWN_RENDER_CHARACTERS &&
+      !leadingTestListBlock(markdown.slice(offset, MAX_BLOCK_MARKDOWN_RENDER_CHARACTERS))?.closed;
+    return (
+      <TestListBlock
+        source={block?.source ?? rendered}
+        closed={block?.closed ?? false}
+        shownSource={cut ? rendered : undefined}
+        blockKey={blockKey}
+      />
+    );
   }
   return <pre {...props}>{children}</pre>;
 }
@@ -162,7 +188,9 @@ function ArtifactBody({
       ) : rendering?.kind === "markdown" ? (
         <div data-graph-artifact-render="markdown" className="min-w-0 text-sm">
           <RichMessageContext value={identity}>
-            <MessageMarkdown content={rendering.text} components={ARTIFACT_MARKDOWN_COMPONENTS} />
+            <ArtifactMarkdownContext value={rendering.text}>
+              <MessageMarkdown content={rendering.text} components={ARTIFACT_MARKDOWN_COMPONENTS} />
+            </ArtifactMarkdownContext>
           </RichMessageContext>
         </div>
       ) : rendering?.kind === "summary" ? (

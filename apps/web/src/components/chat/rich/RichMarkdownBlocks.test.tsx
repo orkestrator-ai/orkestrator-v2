@@ -526,6 +526,68 @@ describe("test list block", () => {
     expect(await screen.findByRole("button", { name: /Test list handed over/ })).toBeTruthy();
   });
 
+  test("a list still arriving after a tool step waits too, in a row named after its message", () => {
+    // Text after thinking or a tool gets a row of its own; its part keeps the message's id.
+    const row = message(reply(list()).slice(0, 90), "m1:text-block:1");
+    const later: NativeMessageType = {
+      ...row,
+      parts: row.parts.map((part) => ({ ...part, sourceMessageId: "m1" })),
+    };
+    const whileWriting = (rowId: string) => (
+      <WritingMessageContext value={rowId}>
+        <NativeMessage message={later} />
+      </WritingMessageContext>
+    );
+    const view = renderInAppCommandScope(whileWriting(later.id));
+    expect(screen.getByRole("status").textContent).toBe("Writing the test list…");
+    // Another row of the same message is not the one being written.
+    view.rerender(whileWriting("m1:text-block:3"));
+    expect(screen.getByRole("button", { name: "The test list could not be read" })).toBeTruthy();
+  });
+
+  test("a list past the render cap is read, found and copied in full", async () => {
+    const tests = Array.from({ length: 300 }, (_, index) => ({
+      kind: "file",
+      target: `src/cart-${index}.test.ts`,
+      reason: `Covers the cart total ${"x".repeat(80)}`,
+    }));
+    const body = list({ tests });
+    expect(body.length).toBeGreaterThan(32_000);
+    const container = show(body);
+    const line = screen.getByRole("button", { name: /Test list/ });
+    expect(line.textContent).toBe("Test list handed over: 300 tests, 1 check");
+    expectFindAgrees(container, body);
+    fireEvent.click(line);
+    expect(screen.getByText("src/cart-299.test.ts")).toBeTruthy();
+    expectFindAgrees(container, body);
+    fireEvent.click(screen.getByRole("button", { name: "Copy original text" }));
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(body));
+  });
+
+  test("an unreadable list past the render cap shows its start and copies all of it", async () => {
+    const body = `{"tests": "${"x".repeat(40_000)}"}`;
+    const container = show(body);
+    fireEvent.click(screen.getByRole("button", { name: "The test list could not be read" }));
+    expect(visibleText(container)).toContain("only the start of the list is below");
+    const shown = container.querySelector("pre")!.textContent!;
+    expect(shown.length).toBeLessThan(32_000);
+    expect(body.startsWith(shown)).toBe(true);
+    expectFindAgrees(container, body);
+    fireEvent.click(screen.getByRole("button", { name: "Copy original text" }));
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(body));
+  });
+
+  test("a name the backend does not read stays a code block, on the page and in find", () => {
+    for (const name of ["ORKESTRATOR-TEST-LIST", "orkestrator-test-list,"]) {
+      const row = message(`Fixed.\n\n\`\`\`${name}\n${list()}\n\`\`\``);
+      const { container } = renderInAppCommandScope(<NativeMessage message={row} />);
+      expect(container.querySelector("[data-rich-code-body]")!.textContent).toBe(list());
+      expect(container.querySelector('[data-rich-block="test-list"]') === null).toBe(true);
+      expect(getNativeMessageSearchText(row)).toBe(renderedSearchText(container));
+      cleanup();
+    }
+  });
+
   test("a list cut off when its turn ended is not shown as handed over", () => {
     const partial = message(reply(list()).slice(0, 90));
     renderInAppCommandScope(

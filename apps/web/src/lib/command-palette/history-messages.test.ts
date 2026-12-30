@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { formatDirectoryReference } from "@orkestrator/protocol/mention-references";
 import {
   createMessageHistoryProvider,
+  MESSAGE_TEXT_LIMIT,
   messageSnippet,
   type MessageHistorySource,
 } from "./history-messages";
@@ -158,6 +159,41 @@ describe("message History source", () => {
     expect(rows.map((row) => row.snippet)).toEqual([
       "Fixed the cart total. src/cart.test.ts Covers the cart bun run lint",
     ]);
+  });
+
+  test("a list past the text limit is never read, and one that crosses it is only named", async () => {
+    const list = (target: string) =>
+      `\`\`\`orkestrator-test-list\n${JSON.stringify({
+        tests: Array.from({ length: 300 }, (_, index) => ({
+          kind: "file",
+          target: `src/${target}-${index}.test.ts`,
+          reason: "Covers the cart",
+        })),
+        checks: [],
+        notCovered: [],
+      })}\n\`\`\``;
+    const provider = createMessageHistoryProvider({
+      machine: () => null,
+      sources: () => [
+        source("t1", [
+          message("m1", `Fixed crossing.\n\n${list("crossing")}`),
+          message("m2", `Fixed beyond. ${"x".repeat(MESSAGE_TEXT_LIMIT)}\n\n${list("beyond")}`),
+          message("m3", 'Broken.\n\n```orkestrator-test-list\n{"tests":[]}\n```'),
+        ]),
+      ],
+    });
+    const find = async (query: string) =>
+      (await provider.search(query, new AbortController().signal)).rows.map((row) => row.snippet);
+    const parse = spyOn(JSON, "parse");
+    try {
+      expect(await find("fixed crossing")).toEqual(["Fixed crossing. [Test list]…"]);
+      expect(await find("crossing-0.test.ts")).toEqual([]);
+      expect(await find("beyond-0.test.ts")).toEqual([]);
+      expect(parse.mock.calls.filter(([text]) => text.length > MESSAGE_TEXT_LIMIT)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+    expect(await find("broken")).toEqual(["Broken. [Test list could not be read]"]);
   });
 
   test("an excerpt is one line around the match", () => {

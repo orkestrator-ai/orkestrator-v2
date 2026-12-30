@@ -17,6 +17,7 @@ import {
   type AgentsMdPrDependencies,
 } from "./agents-md-pr.js";
 import type { CommandContext } from "./commands/index.js";
+import { CHECKS_SETTLE_MS } from "./git/index.js";
 import { CoordinatorRequestFlights } from "./coordinator/request-flights.js";
 import { MergeLanes } from "./merge-decisions/index.js";
 import { runCommand } from "./shell.js";
@@ -415,6 +416,37 @@ describe("mergeAgentsMdPullRequest", () => {
     github.checkRuns = [check("unit", "success"), check("gate", "success")];
     github.pull.mergeable_state = "clean";
     expect((await at(now)).status).toBe("merged");
+  });
+
+  test("a job that depends on the one that just passed is waited for, required or not", async () => {
+    github.requiresChecks = true;
+    const now = later();
+    const at = (time: number) => merge({ now: () => time });
+    // Opened long ago: only the last finished check says that another may follow.
+    github.pull.created_at = gitHubTime(now - 10 * 60_000);
+    github.checkRuns = [check("build", "success", now - 1_000)];
+    expect(await at(now)).toMatchObject({ status: "waiting", waitingFor: "checks" });
+    github.checkRuns = [check("build", "success", now - 1_000), check("test", null)];
+    expect((await at(now + CHECKS_SETTLE_MS)).status).toBe("waiting");
+    expect(github.writes).toEqual([]);
+    // Nothing further appeared within the short wait.
+    github.checkRuns = [check("build", "success", now - 1_000)];
+    expect((await at(now + CHECKS_SETTLE_MS)).status).toBe("merged");
+  });
+
+  test("where checks do not decide, a check that just passed delays nothing", async () => {
+    github.checkRuns = [check("build", "success", Date.now())];
+    expect((await merge()).status).toBe("merged");
+  });
+
+  test("a branch behind its base is refused with that reason", async () => {
+    github.pull.mergeable_state = "behind";
+    expect(await merge()).toMatchObject({
+      status: "refused",
+      reason: expect.stringContaining("branch is behind main"),
+      pullRequest: "open",
+    });
+    expect(github.writes).toEqual([]);
   });
 
   test("GitHub's own refusal of the merge is passed on", async () => {

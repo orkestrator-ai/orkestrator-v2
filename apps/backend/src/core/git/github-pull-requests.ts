@@ -30,6 +30,7 @@ import {
   type GitHubPullRequestUser,
 } from "@orkestrator/protocol/github-pull-requests";
 import { isFailingCheck } from "@orkestrator/protocol/github-pull-request-checks";
+import { ChecksUnsettledError, checksSettleWait, latestCheckAt } from "./checks-settling.js";
 import { githubGraphql } from "./github-graphql.js";
 import {
   GitHubApiError,
@@ -806,17 +807,16 @@ export async function loadChecks(
   };
 }
 
-/** The newest time GitHub gives for any of these checks. Its UTC format sorts as text. */
+/** The newest time GitHub gives for any of these checks. */
 function latestCheckTime(checkRuns: unknown[], statuses: unknown[]): string | null {
-  const times = [
+  return latestCheckAt([
     ...checkRuns.map((run) =>
       isRecord(run) ? stringValue(run.completed_at) || stringValue(run.started_at) : "",
     ),
     ...statuses.map((status) =>
       isRecord(status) ? stringValue(status.updated_at) || stringValue(status.created_at) : "",
     ),
-  ];
-  return times.reduce((newest, at) => (at > newest ? at : newest), "") || null;
+  ]);
 }
 
 /**
@@ -1313,12 +1313,16 @@ const checkNames = (checks: readonly GitHubPullRequestCheck[]): string[] => [
   ...new Set(checks.map((check) => check.name)),
 ];
 
-/** Fail closed on missing reviews or checks, even when the viewer could display partial data. */
+/**
+ * Fail closed on missing reviews or checks, even when the viewer could display
+ * partial data. Where checks decide, `ChecksUnsettledError` while a job that
+ * depends on the last finished one may not be listed yet.
+ */
 export async function readReadyMerge(
   token: string,
   ref: GitHubPullRequestRef,
   options: GitHubPullRequestRequestOptions,
-  policy: MergeReadinessPolicy = {},
+  { now = Date.now, ...policy }: MergeReadinessPolicy & { now?: () => number } = {},
 ) {
   assertPullRequestRef(ref);
   const client = pullRequestClient(token, options);
@@ -1350,6 +1354,11 @@ export async function readReadyMerge(
       } satisfies UnpassedMergeChecks,
     });
   if (!mergeable) {
+    // GitHub says so only where the base's protection asks for an up-to-date branch.
+    if (pull.mergeable_state === "behind")
+      throw new Error(
+        `The pull request's branch is behind ${expectedBaseRef}, and GitHub requires it to be up to date before it can merge.`,
+      );
     const error = new Error(
       "GitHub has not confirmed mergeability. Check branch protection, required checks and approvals.",
     );
@@ -1361,6 +1370,9 @@ export async function readReadyMerge(
   const method = defaultMergeMethod(allowedMergeMethods(identity.repository));
   if (!method || !identity.canWrite)
     throw new Error("The GitHub credential has no permitted merge method.");
+  // Last, so whatever refuses the merge for good is said at once.
+  const settleMs = checksDecide ? checksSettleWait(checks.latestAt, now()) : 0;
+  if (settleMs > 0) throw new ChecksUnsettledError(undefined, settleMs);
   return {
     method,
     expectedHeadSha,

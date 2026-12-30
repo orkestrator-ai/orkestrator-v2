@@ -3082,7 +3082,9 @@ that in the review window, whatever the setting is, Off included
 
 **What makes the PR good to merge** is the Require checks to pass setting of the
 machine its environment is on ([merge decisions](merge-decisions.md)). On,
-GitHub's checks have to pass. Off, the pipeline's own results decide and failed
+GitHub's checks have to pass, and the tool waits up to 45 seconds after the last one
+finished, because a job that depends on it may not be listed yet
+([the wait](merge-decisions.md#after-the-last-finished-check)). Off, the pipeline's own results decide and failed
 checks are only reported. When affected tests have to run first, the tool says so
 and starts them; the coordinator does not retry and is woken with `pr-ready` or
 `pr-tests-failed` when they end. Under On request the user then asks once more,
@@ -5641,17 +5643,22 @@ covers the change the user read and nothing else:
 
 - The branch has to pass `findApprovedCommit` again, that commit has to be the
   one step 6 recorded and pushed, and GitHub has to show it as the head of the pull request, from
-  that branch, against the same base branch and with one changed file. The merge request
-  pins it. Anything else is not merged, a commit with the same text included,
+  that branch, against the approved base branch and with one changed file. The approved
+  base branch is the one the pull request was opened against, stored on the request
+  and sent with each attempt. When the pull request targets another one it is not
+  merged and the reason names both, also when the project's base branch was changed to match. The merge request
+  pins the commit. Anything else is not merged, a commit with the same text included,
   and without a record of the pushed commit nothing merges.
 - **Require checks to pass** of the machine with the project copy decides about
   GitHub's checks. Off, they are not waited for. On, the merge waits until they
   pass and a failed one ends it. A new commit shows no checks for a moment, and
   opening the pull request starts checks of its own, so for two minutes after the
-  later of the two "no checks" does not count as passed (`CHECKS_APPEAR_MS`).
+  later of the two "no checks" does not count as passed (`CHECKS_APPEAR_MS`). It also
+  waits out the [45 seconds after the last finished check](merge-decisions.md#after-the-last-finished-check),
+  as every merge that needs checks does.
 - GitHub's own rules always hold: a conflict, a requested change, a missing
-  review, branch protection or a missing permission leaves the pull request
-  open. A check that branch protection requires is waited for while it runs,
+  review, branch protection, a branch that is behind and has to be up to date, or a
+  missing permission leaves the pull request open. A check that branch protection requires is waited for while it runs,
   also when the setting is off. One that nobody reported yet may be a summary job
   that starts when the others end: it is waited for while any check of the commit
   runs and for two minutes after the last one ended. Failing to read the required
@@ -5717,7 +5724,9 @@ a waiting merge nor lose what an Autonomous coordinator needs to finish it.
 
 **Older machines.** One that holds the project copy but does not know
 `merge_project_agents_md_pr` opens the pull request as before; the result is
-`pr-not-merged` and names the older version. One that holds the request drops `merge`
+`pr-not-merged` and names the older version. One that does not know the approved base
+branch, and a request that stored none, compare with the project's current base branch.
+One that holds the request drops `merge`
 and answers `pr-opened`, which the window shows as opened, not merged.
 
 ## Tests that exist today

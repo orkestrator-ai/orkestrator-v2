@@ -174,6 +174,7 @@ async function attemptMerge(
         url: pullRequest.url,
         changes: at.changes,
         ...(pullRequest.headSha ? { headSha: pullRequest.headSha } : {}),
+        ...(pullRequest.baseBranch ? { baseBranch: pullRequest.baseBranch } : {}),
       },
       `agents-md-merge:${at.key}`,
     );

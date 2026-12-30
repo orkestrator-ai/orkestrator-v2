@@ -200,7 +200,9 @@ export function registerAgentsMdCommands(
     const projectId = asNonBlankString(args.projectId, "projectId");
     return mergeAgentsMdPullRequest(context, {
       root: await resolveProjectGitRoot(context.storage, projectId),
-      baseBranch: await agentsMdBaseBranch(context, projectId),
+      // The approved branch. A request that stored none, or a machine that does
+      // not send it, leaves the project's current one.
+      baseBranch: args.baseBranch?.trim() || (await agentsMdBaseBranch(context, projectId)),
       key: asNonBlankString(args.requestKey, "requestKey"),
       changes: parseAgentsMdChanges(args.changes),
       url: asNonBlankString(args.url, "url"),

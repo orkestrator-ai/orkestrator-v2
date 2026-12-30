@@ -12,10 +12,12 @@ import {
 } from "../commands/index.js";
 import {
   isChangesRequestedError,
+  mergeChecksOf,
   verifyMergeCandidate,
   readMergedPullRequest,
   recheckMergeReviews,
   mergeGitHubPullRequest,
+  retryWhileChecksSettle,
   type GitHubFetch,
 } from "../git/index.js";
 import { actionHash, withCoordinatorReceipt, type CoordinatorCaller } from "./action-scope.js";
@@ -231,9 +233,13 @@ export async function mergeCoordinatorPr(
       });
   };
   // The ready pull requests of one repository merge one after another, each
-  // against the target branch the one before left behind.
+  // against the target branch the one before left behind. Waiting for a check
+  // that may still appear gives the turn back first, and then reads everything again.
   const inTurn = <T>(work: () => Promise<T>): Promise<T> =>
-    context.mergeDecisions?.lanes.run(`${ref.owner}/${ref.repo}`, work) ?? work();
+    retryWhileChecksSettle(
+      () => context.mergeDecisions?.lanes.run(`${ref.owner}/${ref.repo}`, work) ?? work(),
+      sleep,
+    );
   // GitHub merges a PR once. Keep its result in the project's coordinator
   // action receipts even when diagnostic logging is disabled.
   const result = await withCoordinatorReceipt(
@@ -277,6 +283,10 @@ export async function mergeCoordinatorPr(
               notBefore(prior.mergedAt, receipt.createdAt, 1_000)
             )
               return merged(prior.method, prior.sha, true);
+            // The monitor may still show every check passed. Once it saw them
+            // running, the notice that the pull request is ready is sent again.
+            if (mergeChecksOf(error)?.pending.length)
+              void refreshMonitoredPullRequest(ref, context);
             await watchIfBlocked(error);
             throw error;
           }

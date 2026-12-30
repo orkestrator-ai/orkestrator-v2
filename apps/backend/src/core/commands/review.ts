@@ -1421,6 +1421,8 @@ interface MergeDispatchGuard {
   expectedBaseRef?: string;
   /** Refuse while a reviewer's change request is outstanding, read now. */
   refuseRequestedChanges?: boolean;
+  /** Throws while GitHub's checks still hold the merge of that head, read now. */
+  verifyChecks?: (prUrl: string, runGh: GhCliRunner, headSha: string | undefined) => Promise<void>;
   beforeDispatch?: () => Promise<void>;
 }
 
@@ -1438,6 +1440,7 @@ async function prepareMergeDispatch(
     expectedHeadSha = head;
   }
   if (guard?.refuseRequestedChanges) await verifyNoRequestedChanges(prUrl, runGh);
+  await guard?.verifyChecks?.(prUrl, runGh, expectedHeadSha);
   await guard?.beforeDispatch?.();
   return expectedHeadSha;
 }

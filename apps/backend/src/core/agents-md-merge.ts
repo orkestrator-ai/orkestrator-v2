@@ -40,6 +40,7 @@ import {
   type CommandContext,
 } from "./commands/index.js";
 import {
+  ChecksUnsettledError,
   GitHubApiError,
   mergeChecksOf,
   mergeGitHubPullRequest,
@@ -59,10 +60,11 @@ import { CommandFailedError } from "./shell.js";
 const log = createLogger("coordinator");
 
 /**
- * How long checks may still have to appear after the push, after the pull
- * request was opened, which starts checks of its own, and after another check
- * ended, which a summary job may wait for. Until then no checks reads like a
- * repository that has none.
+ * How long checks may still have to appear after the push and after the pull
+ * request was opened, which starts checks of its own. Until then no checks
+ * reads like a repository that has none. A check branch protection requires
+ * gets as long after another one ended; any other one has the shorter
+ * `CHECKS_SETTLE_MS` of every merge.
  */
 export const CHECKS_APPEAR_MS = 2 * 60_000;
 /** GitHub computes whether a new pull request can merge; it is usually quick. */
@@ -87,6 +89,7 @@ export interface AgentsMdMergeResult {
 
 export interface AgentsMdMergeInput {
   root: string;
+  /** The branch the user approved the merge into; no other one is merged into. */
   baseBranch: string;
   /** The request's key, which names the branch. */
   key: string;
@@ -185,7 +188,7 @@ const approvedCommit = async (
 /** The answer for a pull request that ended, or null while it is open. */
 type EndingReader = () => Promise<AgentsMdMergeResult | null>;
 
-/** A merge counts only for the approved commit on the project's base branch, whoever made it. */
+/** A merge counts only for the approved commit on the approved base branch, whoever made it. */
 function endingReader(
   context: CommandContext,
   input: AgentsMdMergeInput,
@@ -373,8 +376,9 @@ async function readReady(
   const sleep = at.input.sleep ?? Bun.sleep;
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await readReadyMerge(token, ref, options, { requireChecks });
+      return await readReadyMerge(token, ref, options, { requireChecks, now: at.input.now });
     } catch (error) {
+      if (error instanceof ChecksUnsettledError) return waiting("checks", error.message);
       const checks = mergeChecksOf(error);
       if (checks)
         return checks.failed.length > 0

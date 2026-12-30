@@ -1,6 +1,8 @@
 import { defaultPrTargetBranch } from "@orkestrator/protocol/git-workflow-prompts";
 import { PrDestinationChangedError } from "./review.js";
 import { projectHomePrTarget } from "./pr-monitor.js";
+import { assertChecksSettled } from "./merge-checks.js";
+import { ChecksUnsettledError } from "../git/index.js";
 import {
   isProjectHomeEnvironment,
   reconcileProjectHomeEnvironment,
@@ -379,9 +381,11 @@ export function registerPullRequestCommands(
         }
       };
 
-      // While GitHub's checks do not decide, nothing else reads the reviews.
-      const refuseRequestedChanges =
-        automatic && (await context.storage.loadConfig()).global.autoMergeRequireChecks === false;
+      // Checks decide an automatic merge, or, while they do not, nothing else
+      // reads the reviews. A person's own merge asks neither.
+      const checksDecide =
+        automatic && (await context.storage.loadConfig()).global.autoMergeRequireChecks !== false;
+      const refuseRequestedChanges = automatic && !checksDecide;
       if (expectedBaseRef === undefined && requestedCleanup && !automatic) await beforeDispatch();
       try {
         return await runStoredEnvironmentMerge(
@@ -461,18 +465,19 @@ export function registerPullRequestCommands(
           },
           expectedHeadSha as string | undefined,
           autoMergeEnabledAt as string | undefined,
-          expectedBaseRef === undefined && !refuseRequestedChanges
+          expectedBaseRef === undefined && !automatic
             ? undefined
             : {
                 ...(expectedBaseRef === undefined ? {} : { expectedBaseRef }),
                 refuseRequestedChanges,
+                ...(checksDecide ? { verifyChecks: assertChecksSettled } : {}),
                 beforeDispatch,
               },
         );
       } catch (error) {
         if (error instanceof PrDestinationChangedError) {
           await context.runtime.prMonitor.requestRefresh(id, context).catch(() => undefined);
-        } else if (cleanupRequested) {
+        } else if (cleanupRequested && !(error instanceof ChecksUnsettledError)) {
           await armMergeReconciliation().catch(() => undefined);
         }
         throw error;

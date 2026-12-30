@@ -7,6 +7,7 @@ import type { CommandHandler } from "../commands/context.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { registerControllerWorkflowCommands } from "../commands/registry-controller-workflows.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
+import { CHECKS_SETTLE_MS } from "../git/index.js";
 import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
 import type { ApprovedAgentsMdPullRequest } from "../nodes/node-action-requests.js";
 import { MergeReports } from "../merge-decisions/reports.js";
@@ -690,6 +691,86 @@ test("with checks required, a failing or pending check refuses as before", async
     f.pull.mergeable_state = "unstable";
     await expect(f.merge()).rejects.toThrow("GitHub checks are failing or pending");
     expect(f.writes).toEqual([]);
+  }
+});
+
+/** Finished `secondsAgo`, or still running, as GitHub's check runs say it. */
+const checkRun = (name: string, secondsAgo: number | null) => ({
+  id: name,
+  name,
+  status: secondsAgo === null ? "in_progress" : "completed",
+  conclusion: secondsAgo === null ? null : "success",
+  ...(secondsAgo === null
+    ? {}
+    : { completed_at: new Date(Date.now() - secondsAgo * 1_000).toISOString() }),
+});
+
+/** A merge whose checks change with each wait; `waits` holds how long each one took. */
+function withChecks(rounds: unknown[][], requiresChecks = true) {
+  const f = withPipeline({ kind: "ready", report: [] }, requiresChecks);
+  const waits: number[] = [];
+  let laneFree = false;
+  f.hooks.route = (target) =>
+    target.pathname.endsWith("/check-runs")
+      ? Response.json({ check_runs: rounds[Math.min(waits.length, rounds.length - 1)] })
+      : undefined;
+  const merge = () =>
+    mergeCoordinatorPr(f.context, caller, 42, f.fetchImpl, async (ms) => {
+      waits.push(ms);
+      await f.context.mergeDecisions!.lanes.run("acme/repo", async () => {
+        laneFree = true;
+      });
+    });
+  return { ...f, merge, waits, laneFree: () => laneFree };
+}
+
+test("a job that is not listed yet when the one before it passed holds the merge", async () => {
+  const f = withChecks([[checkRun("build", 1)], [checkRun("build", 60), checkRun("test", null)]]);
+  await expect(f.merge()).rejects.toThrow("failing or pending");
+  expect(f.writes).toEqual([]);
+  // Another pull request of the repository could merge during the wait.
+  expect(f.laneFree()).toBe(true);
+});
+
+test("the wait after the last finished check ends by itself, and starts again when a job came", async () => {
+  const alone = withChecks([[checkRun("build", 1)], [checkRun("build", 60)]]);
+  expect(await alone.merge()).toMatchObject({ method: "merge" });
+  expect(alone.writes).toHaveLength(1);
+  expect(alone.waits).toHaveLength(1);
+  expect(alone.waits[0]).toBeGreaterThan(CHECKS_SETTLE_MS - 10_000);
+  expect(alone.waits[0]).toBeLessThanOrEqual(CHECKS_SETTLE_MS);
+
+  const quick = withChecks([
+    [checkRun("build", 1)],
+    [checkRun("build", 60), checkRun("test", 1)],
+    [checkRun("build", 120), checkRun("test", 60)],
+  ]);
+  await quick.merge();
+  expect([quick.waits.length, quick.writes.length]).toEqual([2, 1]);
+
+  // Checks that never stop finishing end in an answer, not in an endless call.
+  const endless = withChecks([[checkRun("build", 1)]]);
+  await expect(endless.merge()).rejects.toThrow("may not be listed yet");
+  expect(endless.writes).toEqual([]);
+});
+
+test("no wait without checks, long after them, or where checks do not decide", async () => {
+  for (const f of [
+    withChecks([[]]),
+    withChecks([[checkRun("build", 60)]]),
+    withChecks([[checkRun("build", 1)]], false),
+  ]) {
+    await f.merge();
+    expect([f.waits.length, f.writes.length]).toEqual([0, 1]);
+  }
+});
+
+test("a branch that is behind its base is refused with that reason", async () => {
+  for (const requiresChecks of [true, false]) {
+    const f = withChecks([[checkRun("build", 1)]], requiresChecks);
+    f.pull.mergeable_state = "behind";
+    await expect(f.merge()).rejects.toThrow("branch is behind main");
+    expect([f.waits, f.writes]).toEqual([[], []]);
   }
 });
 

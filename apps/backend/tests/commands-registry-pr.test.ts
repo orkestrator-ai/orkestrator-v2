@@ -1446,7 +1446,10 @@ exit 1
         `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_GH_LOG"
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
-  printf '%s\\n' 'false'
+  case "$*" in
+    *statusCheckRollup*) printf '%s\\n' '{"statusCheckRollup":[]}' ;;
+    *) printf '%s\\n' 'false' ;;
+  esac
   exit 0
 fi
 if [ "$1" = "api" ] && [ "$2" = "repos/acme/repo/pulls/42/merge" ]; then
@@ -1555,6 +1558,10 @@ if [ "$command" = "'gh' 'pr' 'view' '--json' 'url' '--jq' '.url'" ]; then
 fi
 if [ "$command" = "'gh' 'pr' 'view' 'https://github.com/acme/repo/pull/42' '--json' 'isDraft' '--jq' '.isDraft'" ]; then
   printf '%s\\n' 'false'
+  exit 0
+fi
+if [ "$command" = "'gh' 'pr' 'view' 'https://github.com/acme/repo/pull/42' '--json' 'statusCheckRollup,headRefOid'" ]; then
+  printf '%s\\n' '{"statusCheckRollup":[]}'
   exit 0
 fi
 if [ "$command" = "'gh' 'pr' 'merge' 'https://github.com/acme/repo/pull/42' '--rebase'" ]; then

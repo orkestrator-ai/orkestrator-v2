@@ -53,6 +53,7 @@ import type {
   RegistryDependencies,
 } from "./registry-types.js";
 import {
+  ChecksUnsettledError,
   addGitHubPullRequestComment,
   addGitHubPullRequestReviewComment,
   changeGitHubPullRequestBase,
@@ -161,7 +162,10 @@ function inlineComments(value: unknown): GitHubPullRequestInlineCommentInput[] |
   return value.map((comment, index) => inlineComment(comment, `comments[${index}]`));
 }
 
-/** Run with the Settings credential; GitHub errors never echo the token. */
+/**
+ * Run with the Settings credential; GitHub errors never echo the token. A merge
+ * that only waits for checks to settle stays recognisable: its text is ours.
+ */
 export async function withGitHubToken<T>(
   context: CommandContext,
   run: (token: string) => Promise<T>,
@@ -170,6 +174,7 @@ export async function withGitHubToken<T>(
   try {
     return await run(token);
   } catch (error) {
+    if (error instanceof ChecksUnsettledError) throw error;
     throw new Error(sanitizeGitHubError(error, token));
   }
 }

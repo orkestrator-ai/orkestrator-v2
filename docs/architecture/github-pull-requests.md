@@ -706,6 +706,11 @@ to a minute for the next throttled read. `decideAutoMerge` uses
   is recorded and the retry delay does not grow: the merge is tried again after
   the base delay (`PR_AUTO_MERGE_RETRY_BASE_MS`), and a reading that finds
   conflicts the new base brought launches Resolve at once.
+- **Merge held because a check only just finished**, with checks required: a job
+  that depends on it may not be listed yet. `merge_environment_pr` reads the checks
+  once more right before an automatic merge (`commands/merge-checks.ts`) and refuses
+  until [the short wait](merge-decisions.md#after-the-last-finished-check) is over. No
+  error is recorded, and the merge is tried again after the base delay.
 - **Anything else** (stale, mergeability unknown, draft, blocked, behind,
   no merge permission, and checks pending or failing when checks are
   required): it waits for the next reading.
@@ -730,7 +735,7 @@ Settings → Version control → Auto-merge → **Require checks to pass**
 (`global.autoMergeRequireChecks`, on when absent) decides whether GitHub's
 checks or the pipeline's own results decide a merge, for auto-merge and
 coordinators alike ([merge decisions](merge-decisions.md)). On, every check has
-to pass. Off, an `unstable` PR and a failing or pending check rollup count as
+to pass, with a short wait after the last one finished. Off, an `unstable` PR and a failing or pending check rollup count as
 ready, and before the merge `PrAutoMergeController` asks the merge decision
 service, which may run affected tests first. Checks required by branch
 protection always block, because GitHub reports them as `blocked`, and a

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -48,6 +48,50 @@ const packageRoot = path.join(repositoryRoot, "apps", "desktop");
 const electronExecutable = path.join(packageRoot, "node_modules", ".bin", "electron");
 const DIALOG_TEXT_MARKER = "hidden-dialog-text-marker";
 const EXCEPTION_MARKER = "hidden-dialog-synthetic-exception";
+
+/**
+ * Loaded into main before the app's own code (Electron's `-r`), it holds
+ * startup until the spec releases it.
+ *
+ * Main opens its first window while the backend is still starting, so after
+ * launch nothing orders that window behind the spec's first call: whichever
+ * is slower comes second (flake 10581). Everything main starts waits on
+ * `app.whenReady()`, which its module asks for as it loads, so those waits end
+ * only on `release`. `waiting` says that they were asked for: the module loads
+ * in one synchronous run, so its dialog router and exception handler are
+ * installed by then too. Once `admitting` is set a new wait passes through, so
+ * a dialog that wrongly asked for a host window would still get one, and the
+ * spec would count it.
+ */
+const HOLD_STARTUP_PRELOAD = `
+const { app } = require("electron");
+const whenReady = app.whenReady.bind(app);
+const hold = { waiting: false, admitting: false, release: null };
+const released = new Promise((resolve) => { hold.release = resolve; });
+globalThis.__startupHold = hold;
+app.whenReady = () => {
+  if (hold.admitting) return whenReady();
+  hold.waiting = true;
+  return whenReady().then((value) => released.then(() => value));
+};
+`;
+
+type StartupHold = { waiting: boolean; admitting: boolean; release: () => void };
+
+/** Resolves to true once main's own code has loaded and is held at startup. */
+function startupHeld(app: ElectronApplication): Promise<boolean> {
+  return app.evaluate(() => {
+    const hold = (globalThis as unknown as { __startupHold: StartupHold }).__startupHold;
+    hold.admitting = hold.waiting;
+    return hold.waiting;
+  });
+}
+
+function releaseStartup(app: ElectronApplication): Promise<void> {
+  return app.evaluate(() =>
+    (globalThis as unknown as { __startupHold: StartupHold }).__startupHold.release(),
+  );
+}
 
 type WindowFacts = { count: number; visible: number; focused: number };
 type MacAppFacts = { applicationType: string; front: boolean; onscreenWindows: number };
@@ -208,13 +252,20 @@ test("a hidden macOS profile cancels every native dialog without UI or focus", a
     response.end(`<!doctype html><title>${profile.electronTitle}</title>`);
   });
   const profilePath = await initializeProfile(profile);
+  const holdStartup = path.join(temporaryRoot, "hold-startup.cjs");
+  await writeFile(holdStartup, HOLD_STARTUP_PRELOAD);
   const rendererUrl = `http://127.0.0.1:${pageServer.port}`;
   let app: ElectronApplication | null = null;
   let output = "";
   try {
     app = await electron.launch({
       executablePath: electronExecutable,
-      args: [...ELECTRON_TEST_SWITCHES, path.join(packageRoot, "dist", "electron", "main.js")],
+      args: [
+        ...ELECTRON_TEST_SWITCHES,
+        "-r",
+        holdStartup,
+        path.join(packageRoot, "dist", "electron", "main.js"),
+      ],
       cwd: repositoryRoot,
       env: electronSpecEnvironment(process.env, {
         HOME: temporaryRoot,
@@ -236,11 +287,12 @@ test("a hidden macOS profile cancels every native dialog without UI or focus", a
     const pid = electronAppPid(electronApp.process().pid!);
 
     // Before main has created any window: no parent to find, no host to make.
-    // Main creates its first window only after the local backend has started
-    // (`startApplication` awaits `startLocal()`), seconds after launch, and
-    // `raiseDialogs` checks there was none inside its own synchronous phase.
+    // Startup is held (`HOLD_STARTUP_PRELOAD`), so main's first window cannot
+    // come first however late this call arrives.
+    await expect.poll(() => startupHeld(electronApp)).toBe(true);
     const early = await raiseDialogs(electronApp, false);
     const afterEarly = await windowFacts(electronApp);
+    await releaseStartup(electronApp);
 
     const window = await electronApp.firstWindow();
     await expect.poll(() => window.title(), { timeout: 120_000 }).toBe(profile.electronTitle);
@@ -288,8 +340,8 @@ test("a hidden macOS profile cancels every native dialog without UI or focus", a
       "main created a window before the windowless phase ran; it must run before startup's first window",
     ).toBe(0);
     expect(early.windowsAfter).toBe(0);
-    // Startup may have added its hidden main window since; none may show.
-    expect(afterEarly).toMatchObject({ visible: 0, focused: 0 });
+    // Startup was still held, so any window here would be a dialog's.
+    expect(afterEarly).toEqual({ count: 0, visible: 0, focused: 0 });
     expect(withWindow.visible).toBe(0);
     expect(afterLate).toEqual({ count: withWindow.count, visible: 0, focused: 0 });
     expect(early).toMatchObject({ windowless: 1, withParent: null });

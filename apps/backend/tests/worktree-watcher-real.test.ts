@@ -10,25 +10,41 @@ import {
   WATCH_PLAN_MAX_IGNORED_TREE_DIRECTORIES,
   type WorktreeWatchPlanIo,
 } from "../src/core/worktrees/watch-plan";
+import { watchDirectory } from "../src/core/watch-host";
 import {
   startWorktreeWatcher,
+  WATCH_HINT_MAX_PATHS,
   type WorktreeChangeHint,
   type WorktreeWatcherOptions,
 } from "../src/core/worktrees/watcher";
 
 /**
- * Real Git, real `fs.watch`, on whatever platform this runs on: this file is how
+ * Real Git, real watches, on whatever platform this runs on: this file is how
  * a change to the watch plan is proved on both macOS and Linux. A loaded host's
  * `fseventsd` has been measured taking 35 s to deliver a first event, so the only
  * safe assertions are "keeps writing until seen" and "absent from everything
  * delivered up to a later event".
+ *
+ * A test that wraps `startWatch` wraps `watchDirectory`, as the backend does:
+ * on macOS an in-process `fs.watch` can block this thread for seconds each time
+ * one starts or closes (flake 9821).
  */
 
 const DELIVERY_DEADLINE_MS = 90_000;
+/**
+ * Distinct files one `expectNoticed` writes. A hint names no paths past
+ * `WATCH_HINT_MAX_PATHS`, so a stalled `fseventsd` that delivers everything at
+ * once must still find few enough here, whatever the wait (flake 6613). Eight
+ * calls fit under the bound, more than any test makes.
+ */
+const PROBE_FILES = WATCH_HINT_MAX_PATHS / 8;
 const cleanups: Array<() => void | Promise<void>> = [];
 
 afterEach(async () => {
-  while (cleanups.length) await cleanups.pop()?.();
+  // Only this test's own: a hook that times out keeps running, and would go on
+  // to close the next test's watcher and remove its worktree (flake 9821).
+  const own = cleanups.splice(0);
+  while (own.length) await own.pop()?.();
 });
 
 function git(cwd: string, ...args: string[]): string {
@@ -137,7 +153,10 @@ async function watchWorktree(worktree: string, overrides: Partial<WorktreeWatche
   return opened;
 }
 
-/** Writes distinct files until the watcher names one, since one event can be lost. */
+/**
+ * Writes a set of distinct files, over and over, until the watcher names one,
+ * since one event can be lost.
+ */
 async function expectNoticed(
   worktree: string,
   seen: Set<string>,
@@ -145,7 +164,7 @@ async function expectNoticed(
 ): Promise<string> {
   const deadline = Date.now() + DELIVERY_DEADLINE_MS;
   for (let attempt = 0; Date.now() < deadline; attempt += 1) {
-    const name = `${directory}/probe-${attempt}.txt`;
+    const name = `${directory}/probe-${attempt % PROBE_FILES}.txt`;
     await write(worktree, name);
     await new Promise((resolve) => setTimeout(resolve, 150));
     for (const candidate of seen) {
@@ -191,16 +210,15 @@ async function watchProof(worktree: string) {
   let proof: readonly string[] | undefined;
   const result = await watchWorktree(worktree, {
     startWatch: (target, listener, options) =>
-      watch(target, { ...options, persistent: false }, (event, filename) => {
-        if (filename)
-          raw.add(
-            path
-              .relative(worktree, path.join(target, filename.toString()))
-              .split(path.sep)
-              .join("/"),
-          );
-        listener(event, filename?.toString() ?? null);
-      }),
+      watchDirectory(
+        target,
+        (event, filename) => {
+          if (filename)
+            raw.add(path.relative(worktree, path.join(target, filename)).split(path.sep).join("/"));
+          listener(event, filename);
+        },
+        options,
+      ),
     plan: provingPlan((read) => {
       proof = read;
     }),
@@ -449,9 +467,7 @@ describe("worktree watcher on this platform's real watch", () => {
         },
         startWatch: (target, listener, settings) => {
           targets.push(target);
-          return watch(target, { ...settings, persistent: false }, (event, name) =>
-            listener(event, name?.toString() ?? null),
-          );
+          return watchDirectory(target, listener, settings);
         },
       });
       const deadline = Date.now() + DELIVERY_DEADLINE_MS;
@@ -480,9 +496,7 @@ describe("worktree watcher on this platform's real watch", () => {
       const { seen, hints } = await watchWorktree(worktree, {
         startWatch: (target, listener, options) => {
           if (target === worktree) rootEvent = listener;
-          return watch(target, { ...options, persistent: false }, (event, filename) =>
-            listener(event, filename?.toString() ?? null),
-          );
+          return watchDirectory(target, listener, options);
         },
         plan: provingPlan((read) => {
           proof = read;
@@ -560,6 +574,33 @@ describe("worktree watcher on this platform's real watch", () => {
       await expectNoticed(worktree, seen, "node_modules/pkg-2/lib");
     },
     DELIVERY_DEADLINE_MS * 2,
+  );
+
+  // The write can arrive while its tree is still left out. It is dropped then,
+  // and must be made up for once Git says the tree is visible.
+  test(
+    "a write made as its ignore rule is removed is reported",
+    async () => {
+      const worktree = await makeWorktree();
+      const { seen, hints, raw, proof } = await watchProof(worktree);
+      await expectNoticed(worktree, seen, "src");
+      expect(proof()).toContain("node_modules");
+      const file = "node_modules/pkg-3/lib/same-moment.js";
+      const before = hints.length;
+      await refreshUntil(
+        async () => {
+          await Promise.all([write(worktree, file), write(worktree, ".gitignore", "\n")]);
+        },
+        () => raw.has(file) && raw.has(".gitignore") && !proof()!.includes("node_modules"),
+      );
+      // A hint that names no paths means any of them may have changed.
+      const reported = () =>
+        hints.slice(before).some((hint) => !hint.paths || hint.paths.includes(file));
+      const deadline = Date.now() + DELIVERY_DEADLINE_MS;
+      while (!reported() && Date.now() < deadline) await Bun.sleep(10);
+      expect(reported()).toBe(true);
+    },
+    DELIVERY_DEADLINE_MS * 3,
   );
 
   test(

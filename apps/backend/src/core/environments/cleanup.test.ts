@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import os from "node:os";
@@ -18,6 +19,8 @@ import {
   runEnvironmentCleanupStep,
   type CleanupCommandRunner,
 } from "./cleanup.js";
+import { lockWorktreeForMove } from "./move-lock.js";
+import { guardProjectWorktrees } from "./project-move-guard.js";
 import { environmentStateDirectories } from "./state-paths.js";
 import type { Environment } from "../models.js";
 import * as macosMounts from "../macos-mounts.js";
@@ -448,6 +451,40 @@ describe("environment cleanup steps", () => {
     expect(await git(projectPath, "worktree", "list", "--porcelain")).not.toContain(worktreePath);
     expect(await environmentCleanupLedger(dataDir).get(ENV_ID)).toBeNull();
   });
+
+  for (const [move, folder] of [
+    ["a move", "present"],
+    ["a move", "missing"],
+    ["a move of the project", "present"],
+    ["a move of the project", "missing"],
+  ]) {
+    test(`removes a worktree ${move} left locked (its folder ${folder})`, async () => {
+      const { context, dataDir, worktreeDir } = await cleanupContext();
+      const { projectPath, base } = await project();
+      const worktreePath = path.join(worktreeDir, "project-feature");
+      await git(projectPath, "worktree", "add", "-q", "-b", BRANCH, worktreePath, base);
+      if (move === "a move")
+        await lockWorktreeForMove(projectPath, ENV_ID, worktreePath, `${worktreePath}-moved`);
+      else await guardProjectWorktrees(projectPath, "p1", randomUUID());
+      if (folder === "missing") await fs.rm(worktreePath, { recursive: true });
+      const cleanup = entry({
+        projectId: "p1",
+        projectPath,
+        worktreePath,
+        branch: BRANCH,
+        createdFromCommit: base,
+        pending: ["worktree", "branch"],
+      });
+      await environmentCleanupLedger(dataDir).record(cleanup);
+
+      expect(await runEnvironmentCleanupStep(cleanup, "worktree", context)).toBe(true);
+      expect(await git(projectPath, "worktree", "list", "--porcelain")).not.toContain(worktreePath);
+      // A record that stayed would still count the branch as checked out.
+      const rest = (await environmentCleanupLedger(dataDir).get(ENV_ID))!;
+      expect(await runEnvironmentCleanupStep(rest, "branch", context)).toBe(true);
+      expect(await branchExists(projectPath, BRANCH)).toBe(false);
+    });
+  }
 
   // `cleanup-mounts.integration.test.ts` does this with a real volume.
   test("never asks git to remove a worktree something is mounted in", async () => {

@@ -353,7 +353,10 @@ import {
   reconcileInterruptedEnvironmentLifecycleTasks,
   StoredFailureCorrection,
 } from "./environments/index.js";
-import { recoverInterruptedEnvironmentMoves } from "./environments/move.js";
+import {
+  recoverInterruptedEnvironmentMoves,
+  releaseStrandedMoveLocks,
+} from "./environments/move.js";
 import { recoverInterruptedProjectMoves } from "./commands/project-move-journal.js";
 import { sweepRemovedProjectContentAtStartup } from "./removed-project-content-sweep.js";
 import { createBackendChangeTracking } from "./change-tracking/index.js";
@@ -2907,6 +2910,11 @@ export class OrkestratorBackend {
     await recoverInterruptedEnvironmentMoves(this.context);
     // And before any of them can start in a half-moved project checkout.
     await recoverInterruptedProjectMoves(this.context);
+    // After both, which may still rely on such a lock. Not awaited: it reads every
+    // local worktree, one of which may be on a slow disk, and nothing depends on it.
+    void releaseStrandedMoveLocks(this.context).catch((error: unknown) => {
+      log.warn("startup.step-failed", { step: "move-locks", error: formatLogError(error) });
+    });
     // Before background launch or cleanup can act on their resources:
     // operations a previous process left unresolved are settled by exact
     // Docker identity. An unreachable daemon leaves them for the next attempt.

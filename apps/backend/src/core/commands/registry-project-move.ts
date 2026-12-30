@@ -18,7 +18,7 @@ import { comparableProjectPath } from "./projects.js";
 import type { CommandContext } from "./context.js";
 import type { CommandRegistrar, RegistryDependencies } from "./registry-types.js";
 import { stopLocalServersForEnvironmentUnlocked } from "./local-server-lifecycle.js";
-import { projectMoveJournal } from "./project-move-journal.js";
+import { projectMoveJournal, settleEarlierProjectMove } from "./project-move-journal.js";
 import { configuredWorktreeLocations, resolveEnvironmentWorktreeRoot } from "../worktrees/index.js";
 import {
   inside,
@@ -247,6 +247,7 @@ export async function moveProject(
       runtime.prMonitor.invalidatePendingSync();
       for (const env of environments) runtime.diffStats.service.pause(env.id);
       runtime.diffStats.gitFetchScheduler.forget(expectedPath);
+      await settleEarlierProjectMove(context, projectId);
       await stopGitFsmonitorDaemon(from);
       const warnings: string[] = [];
       const warning = await moveProjectFiles(

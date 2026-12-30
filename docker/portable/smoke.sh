@@ -15,6 +15,42 @@ for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo d
   gcc g++ cc c++ ld make pkg-config; do
   command -v "$tool" >/dev/null || { echo "The image is missing $tool" >&2; exit 1; }
 done
+# This shell has the image's own environment. Login shells must keep each folder of
+# its PATH and the variables its tools need, also one that starts without the
+# image's environment, as over SSH.
+check_login_shell() {
+  local label=$1 found login_path folder folders name
+  shift
+  # The marker skips whatever an interactive shell prints first.
+  found=$("$@" 'printf "\nlogin:docker=%s\n" "$(command -v docker)"; env | sed "s/^/login:/"' 2>/dev/null </dev/null |
+    sed -n 's/^login://p') || :
+  login_path=$(sed -n 's/^PATH=//p' <<<"$found")
+  IFS=: read -ra folders <<<"$PATH"
+  for folder in "${folders[@]}"; do
+    [[ ":$login_path:" == *":$folder:"* ]] || { echo "A login shell ($label) lost $folder from PATH" >&2; exit 1; }
+  done
+  grep -Fqx 'docker=/opt/engine/docker' <<<"$found" ||
+    { echo "A login shell ($label) does not find the worker's own Docker" >&2; exit 1; }
+  for name in DOCKER_HOST LANG LANGUAGE LC_ALL PLAYWRIGHT_BROWSERS_PATH MISE_SELF_UPDATE_AVAILABLE STARSHIP_CONFIG; do
+    grep -Fqx "$name=${!name}" <<<"$found" ||
+      { echo "A login shell ($label) does not have the image's $name" >&2; exit 1; }
+  done
+}
+for login in 'bash -lc' 'sh -lc' 'zsh -lc' 'bash -ilc' 'zsh -ilc'; do
+  read -ra command <<<"$login"
+  check_login_shell "$login" "${command[@]}"
+done
+for login in 'bash -lc' 'sh -lc' 'zsh -lc'; do
+  read -ra command <<<"$login"
+  check_login_shell "$login without the image environment" env -i HOME="$HOME" PATH=/usr/bin:/bin "${command[@]}"
+done
+# zsh inherits PATH, so it can start with only some of the image's folders.
+check_login_shell 'zsh -lc with part of the image PATH' \
+  env -i HOME="$HOME" PATH=/opt/engine:/usr/bin:/bin zsh -lc
+# It keeps other entries: in front of a PATH it completes, in place in a complete one.
+test "$(PATH=/opt/engine:/opt/extra:/usr/bin:/bin zsh -lc 'echo "$PATH"')" = "/opt/extra:$PATH"
+test "$(PATH=$PATH:/opt/extra zsh -lc 'echo "$PATH"')" = "$PATH:/opt/extra"
+echo 'Login shells keep every PATH folder and tool variable of the image and find its Docker'
 zip -v >/dev/null
 python3 --version
 if sudo -n true 2>/dev/null; then exit 1; fi

@@ -141,7 +141,10 @@ addresses are never logged, journaled or put in a receipt.
   faster (`lanes.ts`). The number falls when a machine says it is busy or its
   event loop answers more than 100 ms late.
 - Blocks are compressed (zstd) only while a sample shows that packing takes less
-  time than this link needs for the bytes saved.
+  time than this link needs for the bytes saved. The answer holds for 32 blocks.
+  A sample that shrinks but took too long is timed up to five times and the
+  shortest time counts, so a moment in which the machine was busy does not
+  switch compression off (`coding.ts`).
 - The whole file's SHA-256 is computed off the main thread, as the blocks
   arrive in order. Both ends must agree before the file appears.
 - The state of the blocks travels as one bit each, in windows of 65,536 blocks

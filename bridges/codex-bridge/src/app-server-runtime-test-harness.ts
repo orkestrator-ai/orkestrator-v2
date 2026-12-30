@@ -308,6 +308,8 @@ export async function harness(
     /** Defaults to 0: the fake app-server answers its whole skill list at once. */
     skillColdSettleMs?: number;
     fingerprintEnvironment?: () => string;
+    /** Defaults to nothing: a test reads no real runtime environment unless it asks to. */
+    refreshEnvironment?: () => Promise<void>;
     /** Uses the production adaptive cadence instead of deterministic immediate publishes. */
     adaptiveCoalesce?: boolean;
     /** Leaves `runtime.start()` to the caller, so startup itself can be observed. */
@@ -340,7 +342,7 @@ export async function harness(
       pidFileEnabled: false,
       shutdownGraceMs: 5,
       backoffScheduleMs: [1],
-      refreshEnvironment: async () => undefined,
+      refreshEnvironment: options.refreshEnvironment ?? (async () => undefined),
       ...(options.fingerprintEnvironment
         ? { fingerprintEnvironment: options.fingerprintEnvironment }
         : {}),

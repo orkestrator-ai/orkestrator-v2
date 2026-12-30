@@ -1,3 +1,6 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
 import { CommandFailedError, runCommand, type ExecResult } from "../shell.js";
 
 /**
@@ -54,17 +57,63 @@ type GitRunner = (
  *
  * Best effort and cheap. Git exits at once when no daemon is running, and
  * `core.fsmonitor=false` keeps this call itself from starting one. A hung daemon
- * costs at most the timeout.
+ * costs at most the timeout, and then loses its socket.
  */
 export async function stopGitFsmonitorDaemon(
   worktreePath: string,
   run: GitRunner = runCommand,
 ): Promise<void> {
-  await run(
-    "git",
-    ["-C", worktreePath, ...GIT_FSMONITOR_DISABLED_ARGS, "fsmonitor--daemon", "stop"],
-    { timeoutMs: DAEMON_STOP_TIMEOUT_MS },
-  ).catch(() => undefined);
+  // Looked at before the stop: a daemon that ends late can have a successor by then.
+  const socket = await daemonSocket(worktreePath).catch(() => null);
+  try {
+    await run(
+      "git",
+      ["-C", worktreePath, ...GIT_FSMONITOR_DISABLED_ARGS, "fsmonitor--daemon", "stop"],
+      { timeoutMs: DAEMON_STOP_TIMEOUT_MS },
+    );
+  } catch (error) {
+    if (!socket || !(error instanceof CommandFailedError) || !error.timedOut) return;
+    await removeDaemonSocket(socket).catch(() => undefined);
+  }
+}
+
+interface DaemonSocket {
+  path: string;
+  /** Tells it from a socket another daemon binds at the same path later. */
+  identity: string;
+}
+
+/** The socket of the worktree's daemon, in its Git directory. Null when there is none. */
+async function daemonSocket(worktreePath: string): Promise<DaemonSocket | null> {
+  let gitDir = path.join(worktreePath, ".git");
+  // Not `resolveWorktreeGitPaths`: the worktrees domain imports this one.
+  if ((await fs.stat(gitDir)).isFile()) {
+    const pointer = /^gitdir:\s*(.+?)\s*$/m.exec(await fs.readFile(gitDir, "utf8"));
+    if (!pointer) return null;
+    gitDir = path.resolve(worktreePath, pointer[1]!);
+  }
+  const socket = path.join(gitDir, "fsmonitor--daemon.ipc");
+  const identity = await socketIdentity(socket);
+  return identity ? { path: socket, identity } : null;
+}
+
+/** The change time as well: a file system can give a new socket the old one's inode. */
+async function socketIdentity(socket: string): Promise<string | null> {
+  const stats = await fs.lstat(socket, { bigint: true });
+  return stats.isSocket() ? `${stats.dev}:${stats.ino}:${stats.ctimeNs}` : null;
+}
+
+/**
+ * Cuts off a daemon that did not stop in time. Its socket still accepts
+ * connections then, so Git goes on calling it "watching" and waits for it.
+ * Without the socket no Git command finds it, and the daemon ends by itself: it
+ * looks once a minute whether the socket is still its own. A socket that is no
+ * longer the one from before the stop belongs to another daemon and stays. A
+ * checkout on a network disk keeps its socket elsewhere (`fsmonitor.socketDir`)
+ * and is left alone.
+ */
+async function removeDaemonSocket(socket: DaemonSocket): Promise<void> {
+  if ((await socketIdentity(socket.path)) === socket.identity) await fs.unlink(socket.path);
 }
 
 /**

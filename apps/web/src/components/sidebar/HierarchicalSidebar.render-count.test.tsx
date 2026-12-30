@@ -8,16 +8,18 @@
  * Efficiency item 3002 reports two of its captures from here: the field
  * change, and opening the sidebar's largest project.
  */
-import { afterAll, afterEach, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, type Mock, mock, test } from "bun:test";
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { memo, Profiler, type ComponentProps } from "react";
 import * as realEnvironmentItem from "@/components/environments/EnvironmentItem";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { useGlobalActivityMonitor } from "@/hooks/useGlobalActivityMonitor";
+import { invoke } from "@/lib/native/backend";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { appCommandStore } from "@/test/app-command-store";
 import { reportRenderCapture, resetRenderProbe } from "@/test/react-render-probe";
 import { environmentStore, projectStore, uiStore } from "@/stores";
+import { environmentDiffStore } from "@/stores/environmentDiffStore";
 import { useUIChromeStore } from "@/stores/uiChromeStore";
 import type { Environment, Project } from "@/types";
 
@@ -44,14 +46,30 @@ const { HierarchicalSidebar } = await import("./HierarchicalSidebar");
 const initialUI = appCommandStore(uiStore).getState();
 const initialProjects = appCommandStore(projectStore).getState();
 const initialEnvironments = appCommandStore(environmentStore).getState();
+const initialDiffs = appCommandStore(environmentDiffStore).getState();
 const initialChrome = useUIChromeStore.getState();
+const invokeMock = invoke as unknown as Mock<(command: string) => Promise<unknown>>;
+
+beforeEach(() => {
+  // The sidebar mirrors the backend's diff statistics. An unusable answer is
+  // read again after 0.5 to 1 s, then 2 s and 4 s, and each retry changes the
+  // view's status twice, so two more commits (flaky case 10552).
+  invokeMock.mockImplementation(async (command) =>
+    command === "get_environment_diff_stats"
+      ? { generation: "backend-1", revision: 1, entries: [] }
+      : undefined,
+  );
+});
 
 afterEach(() => {
   cleanup();
+  invokeMock.mockReset();
+  invokeMock.mockImplementation(() => Promise.resolve());
   rowRenders.clear();
   appCommandStore(uiStore).setState(initialUI, true);
   appCommandStore(projectStore).setState(initialProjects, true);
   appCommandStore(environmentStore).setState(initialEnvironments, true);
+  appCommandStore(environmentDiffStore).setState(initialDiffs, true);
   useUIChromeStore.setState(initialChrome, true);
 });
 
@@ -92,6 +110,15 @@ function ActivityMonitor() {
 
 const TEN = Array.from({ length: 10 }, (_, index) => environment(index));
 
+/** The sidebar's own first reads are in, so nothing but the test changes it. */
+async function sidebarSettled(rows: number): Promise<void> {
+  await waitFor(() => {
+    expect(rowRenders.size).toBe(rows);
+    expect(appCommandStore(environmentDiffStore).getState().syncStatus).toBe("current");
+  });
+  await act(async () => undefined);
+}
+
 async function renderTenEnvironmentSidebar(sortMode: "project" | "activity") {
   if (!HTMLElement.prototype.scrollIntoView) HTMLElement.prototype.scrollIntoView = () => {};
   appCommandStore(projectStore).setState({ projects: [project], hasLoaded: true });
@@ -109,8 +136,7 @@ async function renderTenEnvironmentSidebar(sortMode: "project" | "activity") {
       </Profiler>
     </FederationProvider>,
   );
-  await waitFor(() => expect(rowRenders.size).toBe(10));
-  await act(async () => undefined);
+  await sidebarSettled(TEN.length);
   rowRenders.clear();
   commits = 0;
   resetRenderProbe();
@@ -183,8 +209,7 @@ test("opening the largest project renders each of its rows once", async () => {
       </Profiler>
     </FederationProvider>,
   );
-  await waitFor(() => expect(rowRenders.size).toBe(3));
-  await act(async () => undefined);
+  await sidebarSettled(small.length);
   expect(screen.queryByText("Environment 39") === null).toBe(true);
   rowRenders.clear();
   commits = 0;

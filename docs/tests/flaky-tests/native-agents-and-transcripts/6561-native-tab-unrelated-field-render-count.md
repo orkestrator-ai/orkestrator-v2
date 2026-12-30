@@ -1,7 +1,7 @@
 # Native tab render count after an unrelated environment update
 
 - **ID:** 6561
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-06 on macOS
 - **Test:** `an unrelated environment field does not render a tab holding a transcript`
 - **File:** `apps/web/src/components/native-agent/AgentNativeTab.render-count.test.tsx:365`
@@ -195,3 +195,19 @@ A timer probe with 12 burners identified the controller committing immediately a
 The owner now controls the read coordinator clock during render measurements and resets it after unmount. Mount reads, environment writes and the exact commit assertions still run. After removing probes, the same seven-burner pair (`mise run test:logged -- --name render-after -- bun scripts/test-under-contention.ts --core 11 --burners 7 -- bun --cwd=apps/web test ./src/components/native-agent/AgentNativeTab.render-count.test.tsx --parallel=1 --rerun-each=80 -t 'an unrelated environment field does not render a tab holding|a field the tab reads'`) passed 160/160. The complete owner command above passed 5/5 fresh processes (200 tests). The explicit cadence tests passed three runs (`mise run test:logged -- --name cadence -- bun --cwd=apps/web test ./src/hooks/useNativeAgentSession.visibility.test.tsx --parallel=1 --rerun-each=3`).
 
 Keep 6561 open. The controlled poll explains the sibling failure but did not independently reproduce the original zero-to-one transition. A recurrence needs the committing subtree and poll timing in that original cold-worker measurement.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** the tab loads its `transcripts` contract with a lazy import on
+  first use. In a cold worker that import outlived the test's settling, and its
+  commit landed in the measurement: one commit instead of none. The poll fixed on
+  this case earlier was a second, separate source.
+- **Fix:** the test imports the contract statically, so it is loaded before
+  anything is measured (`AgentNativeTab.render-count.test.tsx`). The exact commit
+  counts still apply.
+- **Reproduced:** yes — holding the import until the measurement gave expected 0,
+  received 1, in 3 of 3 runs; with the fix 3 of 3 passed under the same hold.
+- **Stress:** `bun scripts/test-under-contention.ts --core N --burners 3 -- bun
+  test src/components/native-agent/AgentNativeTab.render-count.test.tsx` in
+  `apps/web`, in 12 fresh processes on one pinned core, beside eight other files
+  stressed the same way: 12 of 12 passed.

@@ -1,5 +1,5 @@
 import { promisify } from "node:util";
-import { constants, zstdCompress, zstdDecompress } from "node:zlib";
+import { constants, zstdCompress, zstdCompressSync, zstdDecompress } from "node:zlib";
 
 import { TransferError } from "./errors.js";
 
@@ -15,12 +15,35 @@ export interface CodedData {
 
 const compressAsync = promisify(zstdCompress);
 const decompressAsync = promisify(zstdDecompress);
-const compress = (data: Uint8Array): Promise<Buffer> =>
-  compressAsync(data, { params: { [constants.ZSTD_c_compressionLevel]: 1 } });
+const FASTEST = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
+const compress = (data: Uint8Array): Promise<Buffer> => compressAsync(data, FASTEST);
 
 const SAMPLE_BYTES = 256 * 1024;
+/** How often a sample that shrinks but took too long is timed before that counts. */
+const SAMPLE_TRIES = 5;
 /** Samples taken again after this many blocks of one kind. */
 const RESAMPLE_BLOCKS = 32;
+
+/**
+ * Whether packing this sample takes less time than the link needs for the bytes
+ * it saves. Being busy can only make a measured time longer, never shorter, so
+ * a time that is too long is taken again and the shortest one counts. The
+ * sample is packed on this thread, for about a millisecond: a wait for a free
+ * pool thread, or for this one to notice the answer, says nothing about packing.
+ */
+function savesTime(sample: Uint8Array, rate: number): boolean {
+  for (let tries = 0; tries < SAMPLE_TRIES; tries += 1) {
+    const started = performance.now();
+    const packed = zstdCompressSync(sample, FASTEST);
+    // Unpacking costs less than packing; both together stay under twice it.
+    const cost = (2 * (performance.now() - started)) / 1000;
+    const saved = sample.length - packed.length;
+    // The size is the same every time, so only the time is worth a second look.
+    if (saved <= 0) return false;
+    if (saved / rate > cost) return true;
+  }
+  return false;
+}
 
 /**
  * Compresses only while that saves time on this link: a sample must compress
@@ -38,12 +61,7 @@ export class Compressor {
     if (rate <= 0 || data.length < 1024) return plain;
     if (this.untilSample <= 0) {
       this.untilSample = RESAMPLE_BLOCKS;
-      const sample = data.subarray(0, SAMPLE_BYTES);
-      const started = performance.now();
-      const packed = await compress(sample);
-      // Unpacking costs less than packing; both together stay under twice it.
-      const cost = (2 * (performance.now() - started)) / 1000;
-      this.worthwhile = (sample.length - packed.length) / rate > cost;
+      this.worthwhile = savesTime(data.subarray(0, SAMPLE_BYTES), rate);
     }
     this.untilSample -= 1;
     if (!this.worthwhile) return plain;

@@ -374,3 +374,11 @@ would remove the behavior this test exercises.
   `runtime-env.test.ts`, `fake-codex-app-server.test.ts` and
   `child-hang-watchdog.test.ts` in fresh processes: 30 of 30, 24.0 s, Bun
   1.5.0, base `575588b6d`.
+
+## Bound on the production read (2026-12-30)
+
+The product gap noted on 2026-11-06 and 2026-11-15 is closed:
+`refreshRuntimeEnvironment` now runs its shell through `runCommand`
+(`bridges/codex-bridge/src/runtime-env-shell.ts`), which stops it after 5 s and
+does not wait for a pipe's `close`. This test still watches an `execFile` of the
+same shell, because its hang report needs the child's own events.

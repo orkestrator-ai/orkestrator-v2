@@ -5,6 +5,7 @@
  * decides when it is sent.
  */
 import type { CoordinatorDelegation } from "@orkestrator/protocol/coordinator";
+import { replaceTestListBlocks } from "@orkestrator/protocol/test-list-block";
 import { hash } from "./status-support.js";
 import type { CoordinatorStatus } from "./status-wakes.js";
 
@@ -43,7 +44,8 @@ export function lastAssistantText(messages: unknown): string | undefined {
           .map((part) => (part as { content: string }).content)
       : [];
     const content = (parts.length > 0 ? parts.join("\n") : text(message.content)) ?? "";
-    if (content.trim()) return boundedLine(content);
+    // Read by a person or an agent: a handed-over test list is named, not quoted.
+    if (content.trim()) return boundedLine(replaceTestListBlocks(content));
   }
   return undefined;
 }

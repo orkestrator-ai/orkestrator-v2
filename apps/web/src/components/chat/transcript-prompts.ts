@@ -1,3 +1,4 @@
+import { replaceTestListBlocks } from "@orkestrator/protocol/test-list-block";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
 import {
   GOAL_TURN_MESSAGE_PREFIX,
@@ -86,7 +87,9 @@ export function replyPreviewFor(messages: readonly NativeMessage[], promptId: st
   for (const message of messages.slice(start + 1)) {
     if (isUserPrompt(message)) return "";
     if (message.role !== "assistant") continue;
-    const text = previewText(firstTextOf(message));
+    const text = previewText(
+      replaceTestListBlocks(firstTextOf(message).slice(0, PREVIEW_SOURCE_CHARACTERS)),
+    );
     if (text) return text;
   }
   return "";

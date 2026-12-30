@@ -210,6 +210,8 @@ export interface NativeAgentLaunchActivityReconcilerHost {
   /** Prompt dispatch with a preparation step run against the resolved session. */
   /** A running goal holds this session's turn-end: it is not finished yet. */
   goalHoldsTurnEnd?(sessionKey: string): boolean;
+  /** The session was observed with no turn running. */
+  noteTurnsSettled?(session: PersistedNativeAgentSession): void;
   /** Each sweep gives running goals a chance to notice what no edge reported. */
   sweepGoals?(): void;
   dispatchPromptWithPreparation(
@@ -1724,6 +1726,7 @@ export class NativeAgentLaunchActivityReconciler {
       return { completed: false, attentionRecorded: false };
     const turnState =
       (state === "idle" && completionPending !== true) || releasedCompletion ? "settled" : "active";
+    if (turnState === "settled") this.host.noteTurnsSettled?.(session);
     if (
       session.activityTurn?.providerSessionId !== session.providerSessionId ||
       session.activityTurn.requestId !== latestRequestId(session) ||

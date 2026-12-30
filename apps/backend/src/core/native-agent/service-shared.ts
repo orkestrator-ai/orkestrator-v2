@@ -90,7 +90,7 @@ import type {
   PersistedNativeAgentWaitingSteer,
 } from "../models.js";
 import type { AgentSessionOwner } from "@orkestrator/protocol/coordinator";
-import type { CoordinatorWorkReadings } from "../coordinator/index.js";
+import type { CoordinatorWorkReadings, ReadMergeTarget } from "../coordinator/index.js";
 import type { ViewRevisionStamp } from "@orkestrator/protocol/view-sync";
 import type { TrustedUserPromptPresentation } from "@orkestrator/protocol/review-evidence-frames";
 import {
@@ -770,6 +770,8 @@ export interface NativeAgentServiceOptions {
   coordinatorNodeContext?: () => Promise<string | null>;
   /** What coordinator work on other machines last said, for the "Waiting on" line. */
   coordinatorWorkReadings?: CoordinatorWorkReadings;
+  /** A pull request a user's message asks to merge; without it no message permits a merge. */
+  readMergeTarget?: ReadMergeTarget;
   /** Test seam for exercising deterministic detail-cache capacity eviction. */
   toolDetailCacheMaxEntries?: number;
   /** Test seam for exercising deterministic detail-cache byte eviction. */

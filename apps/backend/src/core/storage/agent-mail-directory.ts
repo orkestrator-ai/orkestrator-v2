@@ -1083,6 +1083,36 @@ export class AgentMailboxDirectory {
     };
   }
 
+  /**
+   * The notices about one kind of resource that Orkestrator itself wrote and
+   * this conversation was given, oldest first. Mail from an agent or another
+   * machine is never one, whatever it says, and neither is a notice given to an
+   * earlier conversation of the same tab.
+   */
+  async deliveredWorkflowNotices(
+    environmentId: string,
+    tabId: string,
+    incarnationId: string,
+    resourceKind: string,
+  ): Promise<Array<{ state: string; body: string; deliveredAt: string }>> {
+    const mailbox = await this.store.mailbox(agentMailboxId(environmentId, tabId));
+    if (mailbox?.incarnationId !== incarnationId) return [];
+    return mailbox.messages
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .flatMap((message) => {
+        const deliveredAt = [message.injectedAt, message.ackedAt]
+          .filter((at) => at !== undefined)
+          .toSorted()[0];
+        return deliveredAt !== undefined &&
+          message.toIncarnationId === incarnationId &&
+          message.from.kind === "system" &&
+          message.from.source === "workflow" &&
+          message.notice?.resource.kind === resourceKind
+          ? [{ state: message.notice.state, body: message.body, deliveredAt }]
+          : [];
+      });
+  }
+
   async getAgentMailMailboxes(
     addresses: Array<{ environmentId: string; tabId: string }>,
   ): Promise<AgentMailMailboxBatchSnapshot> {

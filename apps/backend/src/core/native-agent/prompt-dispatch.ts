@@ -1,4 +1,9 @@
-import { requestedProjectMerge, turnMayRequestMerge } from "../coordinator/index.js";
+import {
+  admittedMergeRequests,
+  turnMayRequestMerge,
+  turnMergeRequest,
+} from "../coordinator/index.js";
+import { mergeRequestRules, sameMergeUrl, standingMergeRequests } from "../merge-requests.js";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
 import { beginCapabilityTurn } from "../capabilities/index.js";
 import { bugReportInitialApprovalMode, validBugReportApprovalMode } from "../bug-report-runtime.js";
@@ -58,6 +63,7 @@ import {
 import { promptQueueMessageMatches } from "../storage/index.js";
 import {
   ORKESTRATOR_WORKSPACE_ID,
+  COORDINATOR_CONTEXT_OPEN_TAG,
   stripCoordinatorContext,
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
@@ -129,7 +135,11 @@ import type { ProviderRegistry } from "./provider-registry.js";
 import type { NativeAgentTurnRecovery } from "./turn-recovery.js";
 import type { NativeAgentGoalService } from "./goal-service.js";
 import type { NativeAgentHandoffs } from "./handoffs.js";
-import { planProjectNotes, type ProjectNotesPlan } from "./project-notes-delivery.js";
+import {
+  inCoordinatorContext,
+  planProjectNotes,
+  type ProjectNotesPlan,
+} from "./project-notes-delivery.js";
 import type { NativeAgentSignInResends } from "./sign-in-resend.js";
 import type { EnsuredNativeAgentSession } from "./service.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
@@ -205,7 +215,7 @@ export interface NativeAgentPromptDispatchHost {
   sessionTurnIsBusy(input: NativeAgentProjectionInput): boolean;
   recordObservedTurnOutcome: NativeAgentPromptQueueDispatcherHost["recordObservedTurnOutcome"];
   settleArtifactTurn(
-    session: Pick<PersistedNativeAgentSession, "environmentId" | "logicalSessionKey">,
+    session: Pick<PersistedNativeAgentSession, "environmentId" | "logicalSessionKey" | "owner">,
     requestId: string,
   ): void;
   tabMailFor(
@@ -230,7 +240,7 @@ interface CoordinatorTurnWrite {
     lastTurnOrigin?: "user" | "mail";
     lastTurnStartedAt?: string;
     lastUserTurnStartedAt?: string;
-    requestedMergeUrl?: string;
+    requestedMerges?: CoordinatorConversation["requestedMerges"];
     homeMachineFilter?: readonly string[];
     statusTurn?: CoordinatorConversation["statusTurn"];
   };
@@ -1658,10 +1668,12 @@ export class NativeAgentPromptDispatch {
     mailInject = false,
     recovery = false,
   ): Promise<PersistedNativeAgentSession> {
+    // Admission comes first: a refused prompt reads and changes nothing.
     const releaseBridge = this.host.beginBridgeWork(input);
     let releaseAgentWork: (() => void) | undefined;
     try {
       releaseAgentWork = this.host.environmentFence.beginAgentWork(input.environmentId);
+      const submittedAt = this.host.now();
       // A restart that begins after admission retires this generation: the
       // prompt must not wait it out and reach the replacement on its own.
       const runtimeGeneration = this.runtimeGeneration(input.environmentId);
@@ -1673,6 +1685,7 @@ export class NativeAgentPromptDispatch {
           mailInject,
           recovery,
           runtimeGeneration,
+          submittedAt,
         ),
       );
     } finally {
@@ -1705,6 +1718,8 @@ export class NativeAgentPromptDispatch {
     mailInject: boolean,
     recovery = false,
     runtimeGeneration = this.runtimeGeneration(input.environmentId),
+    /** Before any wait: “Merge them all” covers what the user had been told by then. */
+    submittedAt = this.host.now(),
   ): Promise<PersistedNativeAgentSession> {
     const queuedText = input.prompt;
     // Older sign-in holds may contain a brief carrier surrounded by the
@@ -1763,6 +1778,39 @@ export class NativeAgentPromptDispatch {
       if (failureRetry) input = { ...input, allowProviderCommands: false };
       const session: EnsuredNativeAgentSession = await this.host.ensureSession(input);
       const provider = await this.host.provider(input);
+      // Whether this turn may still grant a merge is checked again at admission.
+      const mergeTurn = {
+        userInteraction: input.userInteraction === true,
+        mailInject,
+        recovery,
+        signInResend: Boolean(input.signInResendOf),
+        failureRetry,
+        attachments: hasAttachments,
+      };
+      const mergeRequest =
+        input.owner?.kind === "coordinator" &&
+        input.owner.projectId !== ORKESTRATOR_WORKSPACE_ID &&
+        input.prompt.startsWith(COORDINATOR_CONTEXT_OPEN_TAG)
+          ? await turnMergeRequest(
+              {
+                storage: this.host.storage,
+                readTarget: this.host.options.readMergeTarget,
+                now: this.host.now(),
+              },
+              {
+                projectId: input.owner.projectId,
+                runtimeId: input.environmentId,
+                prompt: userPrompt,
+                submittedAt,
+                mayGrant: turnMayRequestMerge({
+                  ...mergeTurn,
+                  pendingDispatch: Boolean(session.pendingDispatch),
+                }),
+              },
+            )
+          : null;
+      if (mergeRequest)
+        input = { ...input, prompt: inCoordinatorContext(mergeRequest.note)(input.prompt) };
       // Codex holds effort on the session. Do not journal or replay a stale
       // Persistent preference that the effective model did not accept.
       if (input.agent === "codex" && input.reasoningEffort === "persistent") {
@@ -2382,15 +2430,16 @@ export class NativeAgentPromptDispatch {
             }
             if (input.owner?.kind === "coordinator") {
               const owner = input.owner;
-              const requestedMergeUrl = turnMayRequestMerge({
-                userInteraction: input.userInteraction === true,
-                mailInject,
-                recovery,
-                pendingDispatch: Boolean(durable.pendingDispatch),
-                signInResend: Boolean(input.signInResendOf),
-              })
-                ? await requestedProjectMerge(this.host.storage, owner.projectId, userPrompt)
-                : undefined;
+              const mergeRules = await this.mergeRulesFor(owner, input.environmentId);
+              const mergeRequests =
+                mergeRequest &&
+                turnMayRequestMerge({
+                  ...mergeTurn,
+                  pendingDispatch: Boolean(durable.pendingDispatch),
+                })
+                  ? // None when the setting changed while GitHub was read.
+                    mergeRequest.requests.filter(({ epoch }) => epoch === mergeRules.epoch)
+                  : [];
               const conversationId = coordinatorConversationIdFromRuntimeId(input.environmentId);
               const startedAt = new Date(this.host.now()).toISOString();
               // The user's own device's zone, for self-timers' absolute times.
@@ -2424,7 +2473,7 @@ export class NativeAgentPromptDispatch {
                       lastTurnOrigin: current.lastTurnOrigin,
                       lastTurnStartedAt: current.lastTurnStartedAt,
                       lastUserTurnStartedAt: current.lastUserTurnStartedAt,
-                      requestedMergeUrl: current.requestedMergeUrl,
+                      requestedMerges: current.requestedMerges,
                       statusTurn: current.statusTurn,
                       ...(writesHomeMachineFilter(current)
                         ? { homeMachineFilter: current.homeMachineFilter }
@@ -2437,7 +2486,14 @@ export class NativeAgentPromptDispatch {
                       conversation.id === conversationId
                         ? {
                             ...conversation,
-                            requestedMergeUrl,
+                            requestedMerges: admittedMergeRequests(
+                              standingMergeRequests(conversation, mergeRules).filter(
+                                (request) => request.waiting,
+                              ),
+                              mergeRequests,
+                              startedAt,
+                            ),
+                            requestedMergeUrl: undefined,
                             statusTurn: nextStatusTurn(conversation, {
                               statusQuestion: mailInject && input.statusQuestion === true,
                               replay: recovery || Boolean(durable.pendingDispatch),
@@ -2463,6 +2519,13 @@ export class NativeAgentPromptDispatch {
                   };
                 },
               );
+              // Its requests count from here until the turn ends (`settleArtifactTurn`).
+              if (mergeRequests.length > 0)
+                this.host.storage.coordinators.mergeActivity.beginTurn(
+                  input.environmentId,
+                  input.requestId,
+                  startedAt,
+                );
             }
             return this.host.applySessionHeldDispatchModel(input, durable, provider);
           },
@@ -2776,8 +2839,29 @@ export class NativeAgentPromptDispatch {
     return plan;
   }
 
-  /** Run a command that resolved to an Orkestrator session action. */
+  private mergeRulesFor(
+    owner: { projectId: string; coordinatorId: string },
+    runtimeId: string,
+  ): ReturnType<typeof mergeRequestRules> {
+    return mergeRequestRules(
+      this.host.storage,
+      { ...owner, conversationId: coordinatorConversationIdFromRuntimeId(runtimeId) ?? "" },
+      this.host.now(),
+    );
+  }
+
   private async restoreWithdrawnCoordinatorTurn(write: CoordinatorTurnWrite): Promise<void> {
+    const rules = await mergeRequestRules(this.host.storage, write, this.host.now());
+    // Only what still counts for the turn before: not what a changed setting
+    // ended, nor one that waited and was ended meanwhile.
+    const restoredMerges = (conversation: CoordinatorConversation) => {
+      const standing = standingMergeRequests(write.previous, rules).filter(
+        (request) =>
+          !request.waiting ||
+          conversation.requestedMerges?.some((item) => sameMergeUrl(item.url, request.url)),
+      );
+      return standing.length > 0 ? standing : undefined;
+    };
     await this.host.storage.coordinators.mutateCoordinatorWorkspace(write.projectId, (workspace) =>
       workspace && workspace.id === write.coordinatorId
         ? {
@@ -2786,7 +2870,11 @@ export class NativeAgentPromptDispatch {
               conversation.id === write.conversationId &&
               conversation.lastTurnOrigin === write.origin &&
               conversation.lastTurnStartedAt === write.startedAt
-                ? { ...conversation, ...write.previous }
+                ? {
+                    ...conversation,
+                    ...write.previous,
+                    requestedMerges: restoredMerges(conversation),
+                  }
                 : conversation,
             ),
           }
@@ -2794,6 +2882,7 @@ export class NativeAgentPromptDispatch {
     );
   }
 
+  /** Run a command that resolved to an Orkestrator session action. */
   private async performCommandSessionAction(
     input: DispatchNativeAgentPromptInput,
     session: PersistedNativeAgentSession,

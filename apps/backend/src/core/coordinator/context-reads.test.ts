@@ -1,5 +1,8 @@
 import { describe, expect, mock, spyOn, test } from "bun:test";
-import type { CoordinatorWorkflowAssociation } from "@orkestrator/protocol/coordinator";
+import type {
+  CoordinatorWorkflowAssociation,
+  CoordinatorWorkspace,
+} from "@orkestrator/protocol/coordinator";
 import { buildCoordinatorContext } from "@orkestrator/protocol/coordinator-context";
 import {
   agentMessagingEnabled,
@@ -8,6 +11,7 @@ import {
 } from "./context-reads.js";
 
 import * as providers from "./providers.js";
+import { MergeRequestActivity } from "../merge-requests.js";
 
 const config = (agentMessaging?: { enabled: boolean }) => ({
   loadConfig: async () => ({ global: { agentMessaging } }) as never,
@@ -34,22 +38,25 @@ function open(id: string, overrides: Partial<CoordinatorWorkflowAssociation> = {
 function storageWith(
   associations: CoordinatorWorkflowAssociation[],
   names: Record<string, string> = {},
+  { workspaces = [], config: stored = {} }: { workspaces?: unknown[]; config?: object } = {},
 ) {
   const getEnvironment = mock(async (id: string) =>
     names[id] ? ({ id, name: names[id] } as never) : null,
   );
   return {
     getEnvironment,
-    loadConfig: async () => ({ global: {}, repositories: {} }) as never,
+    loadConfig: async () => ({ global: {}, repositories: {}, ...stored }) as never,
+    mergeRequestEpoch: async (): Promise<string | undefined> => undefined,
     getBuildPipeline: async () => null,
     getMultiReviewWorkflow: async () => null,
     scheduledJobStore: () => ({ list: () => [] }) as never,
     graphRuns: { getGraphRun: async () => null },
     kanban: { getFeaturePlan: async () => null },
     coordinators: {
+      mergeActivity: new MergeRequestActivity(),
       readCoordinatorSnapshot: async () => ({
         revision: 1,
-        workspaces: [],
+        workspaces: workspaces as CoordinatorWorkspace[],
         workflows: associations,
       }),
     },
@@ -127,6 +134,56 @@ describe("readCoordinatorWaitingOn", () => {
         coordinator,
       ),
     ).toEqual({ names: [], total: 0, ...nothing });
+  });
+
+  test("a merge the user asked for is a sure wake while its request stands", async () => {
+    const url = "https://github.com/acme/repo/pull/7";
+    const follow = open("env-1", {
+      kind: "pull-request",
+      delegation: undefined,
+      pullRequest: { source: "create-pr", prUrl: url },
+    });
+    const at = (authorizedMerge: string) =>
+      storageWith(
+        [follow],
+        {},
+        {
+          config: {
+            global: { agentMessaging: { enabled: true, coordinatorStatusWakes: "off" } },
+            repositories: { "project-1": { authorizedMerge } },
+          },
+          workspaces: [
+            {
+              id: "coordinator-1",
+              projectId: "project-1",
+              conversations: [
+                {
+                  id: "main",
+                  role: "main",
+                  requestedMerges: [
+                    {
+                      url,
+                      requestedAt: new Date().toISOString(),
+                      headSha: "a".repeat(40),
+                      baseBranch: "main",
+                      waiting: true,
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      );
+    expect(await readCoordinatorWaitingOn(at("on-request"), coordinator)).toMatchObject({
+      pending: { pullRequests: 1 },
+      quiet: {},
+    });
+    const quiet = { pending: {}, quiet: { pullRequests: 1 } };
+    expect(await readCoordinatorWaitingOn(at("off"), coordinator)).toMatchObject(quiet);
+    // Made in an On request period that is over.
+    const later = { ...at("on-request"), mergeRequestEpoch: async () => "second" };
+    expect(await readCoordinatorWaitingOn(later, coordinator)).toMatchObject(quiet);
   });
 
   test("reads one environment per spelled-out name, however many are open", async () => {

@@ -525,6 +525,36 @@ ENV STARSHIP_CONFIG=/etc/starship.toml
 RUN printf '%s\n' 'source /etc/orkestrator/zshrc' >> /etc/zsh/zshrc \
   && STARSHIP_CONFIG=/etc/starship.toml starship prompt >/dev/null
 
+# Debian's /etc/profile gives every sh and bash login shell a PATH of its own,
+# without npm-global, ~/.opencode/bin, the sbin folders and the bun-node
+# fallback. Put back each folder of the image's PATH that is missing, from a list
+# written from ENV PATH so that the two cannot differ (keep this step after the
+# last ENV PATH). docker/portable/Dockerfile does the same for its image.
+# - Missing folders go last, not first: runtime-env.sh puts mise's shims before
+#   the system folders, and a project's own tools must keep winning over
+#   npm-global's.
+# - Nothing happens for uid 0: npm-global and ~/.opencode/bin are node's to
+#   write, and a root shell keeps root-owned folders only.
+# zsh does not read /etc/profile and keeps the PATH it inherits; it reads the file
+# too, for a login that starts without the image's environment.
+RUN printf '%s\n' \
+    '# Written from ENV PATH by docker/Dockerfile. Do not edit.' \
+    'case "$(/usr/bin/id -u 2>/dev/null)" in' \
+    '  "" | 0) ;;' \
+    '  *)' \
+    "    for orkestrator_folder in $(printf '%s' "$PATH" | tr ':' ' '); do" \
+    '      case ":${PATH:-}:" in' \
+    '        *":$orkestrator_folder:"*) ;;' \
+    '        *) PATH="${PATH:+$PATH:}$orkestrator_folder" ;;' \
+    '      esac' \
+    '    done' \
+    '    unset orkestrator_folder' \
+    '    export PATH' \
+    '    ;;' \
+    'esac' > /etc/profile.d/orkestrator-path.sh \
+  && chmod 644 /etc/profile.d/orkestrator-path.sh \
+  && printf '%s\n' '. /etc/profile.d/orkestrator-path.sh' >> /etc/zsh/zprofile
+
 USER node
 WORKDIR /workspace
 RUN test "$(/usr/local/bin/bun --version)" = "1.5.0" \

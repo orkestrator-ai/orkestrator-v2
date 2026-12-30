@@ -12,6 +12,8 @@
 # - every bridge the manifest lists starts from its built entry point and
 #   answers /global/health;
 # - Codex's code-mode host is installed beside it;
+# - every login shell of node keeps each folder of the image's PATH, and root's
+#   login shells get none of them (login-shell-path-test.sh);
 # - each bridge directory holds only `dist`;
 # - the firewall's batched `ipset restore` builds the sets per-entry adds did;
 # - Chromium launches for the `node` user;
@@ -175,6 +177,13 @@ test "$(/opt/bun/bin/bunx --no-install linked-bunx-probe)" = linked-bunx-ok
 test "$(mise exec -- bunx --no-install linked-bunx-probe)" = linked-bunx-ok
 BUN_CHECK
     echo "ok   offline linked bun/bunx (node, $home_mode home)"
+done
+
+# Login shells: Debian's /etc/profile replaces PATH. The check names the shell and
+# the folder it lost.
+for user in node root; do
+    docker exec -i -u "$user" "$RUN" bash -s -- "$user" \
+        <"$(dirname "$0")/login-shell-path-test.sh" || fail "login shell PATH checks failed ($user)"
 done
 
 # Versions: the manifest must name what is installed.

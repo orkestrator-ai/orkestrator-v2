@@ -14,6 +14,7 @@ import type {
   ReviewValidationMissing,
   ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
+import type { shownToolName } from "../test-selection/index.js";
 
 /** One name a test's output gives as missing. */
 export interface NamedMissing extends ReviewValidationMissing {
@@ -310,23 +311,6 @@ export function printedByFailures(
     stream.lines = [];
   }
   return tests;
-}
-
-/**
- * A tool's name as it is stored and shown: a path is cut to its last two parts,
- * without the folder that names a person (`/home/<user>`).
- */
-export function shownToolName(name: string, home = ""): string {
-  if (!name.startsWith("/")) return name;
-  const parts = (value: string): string[] => value.split("/").filter(Boolean);
-  const own = home.replace(/\/+$/, "");
-  const personal =
-    own !== "" && (name + "/").startsWith(own + "/")
-      ? own
-      : (/^(?:\/var)?\/(?:home|Users)\/[^/]+/.exec(name)?.[0] ?? "");
-  const rest = parts(name).slice(parts(personal).length).slice(-2);
-  // Cut to one part it would read as a program that is looked up by name.
-  return personal && rest.length < 2 ? ["~", ...rest].join("/") : rest.join("/");
 }
 
 export interface MissingToolsInput {

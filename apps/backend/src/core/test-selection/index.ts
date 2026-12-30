@@ -36,6 +36,7 @@ export {
   MISSING_TOOL_LIMITATION,
   missingToolLimitation,
   NO_TESTS_LIMITATION,
+  shownToolName,
 } from "./missing-tool.js";
 export { planTestRun, runnableItems, type PlannedTestRun } from "./planner.js";
 export { TEST_RUN_PREFIX } from "./run-id.js";

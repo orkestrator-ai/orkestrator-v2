@@ -10,12 +10,12 @@ import {
   type ReviewValidationRun,
   type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
+import { shownToolName } from "../test-selection/index.js";
 import {
   attachMissingTools,
   createPresenceCheck,
   namedAsMissing,
   printedByFailures,
-  shownToolName,
 } from "./validation-missing-tools.js";
 import { REVIEW_VALIDATION_TESTS_READER } from "./validation-tests-read.js";
 import {
@@ -176,20 +176,6 @@ test("a package is missing only when dpkg-query answers that it is", () => {
   expect(lookUp({ status: 0, stdout: "half-installed\n" })).toBe("unknown");
   expect(lookUp({ status: null })).toBe("unknown");
   expect(lookUp({ status: null, error: new Error("ENOENT") })).toBe("unknown");
-});
-
-test("a shown path never names the user whose home folder it is in", () => {
-  for (const [name, home, shown] of [
-    ["ffmpeg", "/home/alice", "ffmpeg"],
-    ["/opt/browsers/webkit-1/pw_run.sh", "/home/alice", "webkit-1/pw_run.sh"],
-    ["/home/alice/ffmpeg", "/home/alice", "~/ffmpeg"],
-    ["/home/alice/ffmpeg", "", "~/ffmpeg"],
-    ["/Users/alice/tools/bin/ffmpeg", "", "bin/ffmpeg"],
-    ["/srv/people/alice/ffmpeg", "/srv/people/alice/", "~/ffmpeg"],
-    ["/srv/alice-tools/ffmpeg", "/srv/alice", "alice-tools/ffmpeg"],
-  ] as const) {
-    expect([name, shownToolName(name, home)]).toEqual([name, shown]);
-  }
 });
 
 test("what a failing test's programs printed is found before its own line", () => {

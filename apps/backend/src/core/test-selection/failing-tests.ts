@@ -17,8 +17,8 @@ import type {
   ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 
-import { shownToolName } from "../review/validation-missing-tools.js";
 import { FAILED_BEFORE } from "./gaps.js";
+import { shownToolName } from "./missing-tool.js";
 
 type Verdict = NonNullable<ReviewValidationTestReport["verdicts"]>[number];
 

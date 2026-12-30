@@ -10,6 +10,7 @@ import {
 import type { CommandContext } from "../commands/index.js";
 import { quoteShell, resolveBunBinary } from "../commands/agent-support.js";
 import { runCommand } from "../shell.js";
+import { shownToolName } from "../test-selection/index.js";
 import { MAX_PERSISTED_REVIEW_PACKAGE_BYTES } from "./package.js";
 import { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
 import {
@@ -17,7 +18,6 @@ import {
   createPresenceCheck,
   namedAsMissing,
   printedByFailures,
-  shownToolName,
 } from "./validation-missing-tools.js";
 
 /**

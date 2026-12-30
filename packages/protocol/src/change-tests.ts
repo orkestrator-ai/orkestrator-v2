@@ -384,6 +384,12 @@ export interface ChangeTestItem {
   /** Runs that ended at this time limit at one commit, unchanged. */
   timedOut?: { headRef: string; limitMs: number; runs: number };
   /**
+   * Every test in this file skipped itself in a command that then failed with
+   * this exit code, although nothing it reported failed. From then on the file
+   * runs without the others, which shows whether its skip is why.
+   */
+  skipCheck?: { runId: string; commandId: string; exitCode: number };
+  /**
    * The change caused a failure of it, and it has not passed since, nor failed
    * for a reason that is not the change's. It cannot become a gap by not
    * running any more, or by failing in a way the evidence cannot place.
@@ -664,6 +670,14 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
     optional(
       value.timedOut,
       (entry) => record(entry) && sha(entry.headRef) && uint(entry.limitMs) && uint(entry.runs),
+    ) &&
+    optional(
+      value.skipCheck,
+      (entry) =>
+        record(entry) &&
+        filled(entry.runId, 200) &&
+        filled(entry.commandId, 64) &&
+        Number.isSafeInteger(entry.exitCode),
     ) &&
     optional(value.caused, (entry) => entry === true) &&
     optional(

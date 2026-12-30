@@ -400,6 +400,20 @@ list that held nothing else counts as empty, and its correction is told why.
 - **A file whose every test skipped itself** tested nothing, so it is a
   [gap](#test-gaps). Fix is not asked about it. A `runners` rule with
   `command: null` and a reason reports such a file as not covered instead.
+- **A command that failed only because a file skipped itself** keeps its passes.
+  Some runners exit with an error for such a file, and the report then looks the
+  same as after a crash that no test shows. When a complete JUnit report holds no
+  failure, shows every file and has one whose tests all skipped, that file runs once
+  more by itself (`skipCheck`), and the files that passed wait as not finished. If
+  the skip alone gives the same exit code, again with nothing but skipped tests,
+  it explains the failure: the passes count and do not run again. If not, the other
+  files run again without it, and a failure then is theirs. From then on the
+  skipping file runs in a command of its own, so one run settles all of them. What
+  this cannot see is a second problem that leaves no trace in the report and ends
+  with the same exit code as the skip.
+- **A failure outside the listed files**, such as an error no test caught, is no
+  skip. The files that passed count as failed with an unclear cause, and the one that
+  skipped itself stays a gap.
 - **A change cannot waive its own tests.** When it edits the rules, a
   `command: null` runner counts only for files the merge base's rules leave out
   as well (`baseConfig` in the scan). Any other file stays on the list, whether
@@ -900,6 +914,7 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | Tests that only lack a program or library this machine really does not have | A gap |
 | Any other problem on this machine, after one more try | A gap |
 | A file that skipped itself, or a command of the ticket that cannot run | A gap |
+| A command that failed beside a file that skipped itself, with no failure in its report | [That file runs alone](#what-a-result-settles), then its result decides what the passes are worth |
 | Only gaps are left | Verify, then the pull request |
 | Fix committed nothing and a failure the change caused remains | Pause, naming it |
 | The round limit is reached with such a failure | The build fails, naming it |

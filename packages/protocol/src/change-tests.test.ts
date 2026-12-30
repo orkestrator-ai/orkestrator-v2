@@ -337,6 +337,10 @@ describe("a change's test state", () => {
       expect(isChangeTestState(state({ capacityWaitMs: 5, timedOut }))).toBe(true);
       expect(isChangeTestState(state({ capacityWaitMs: -5 }))).toBe(false);
       expect(isChangeTestState(state({ timedOut: { ...timedOut, headRef: "main" } }))).toBe(false);
+      const skipCheck = { runId: "run-1", commandId: "test-01", exitCode: 1 };
+      expect(isChangeTestState(state({ skipCheck }))).toBe(true);
+      expect(isChangeTestState(state({ skipCheck: { ...skipCheck, exitCode: 0.5 } }))).toBe(false);
+      expect(isChangeTestState(state({ skipCheck: { ...skipCheck, runId: "" } }))).toBe(false);
       const at = "2026-12-26T10:00:00.000Z";
       const capacityStop: NonNullable<ChangeTestState["capacityStop"]> = {
         reason: "No room.",

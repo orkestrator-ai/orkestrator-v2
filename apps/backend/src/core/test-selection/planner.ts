@@ -92,7 +92,10 @@ function groupFiles(
     const whole =
       run !== undefined && run.byDefault && wholePackages.has(packageOf(item.target) ?? "");
     const unsure = !whole && file?.unsure === true;
-    const key = `${command}\0${cwd}\0${whole}\0${unsure}`;
+    // A runner may fail for a file that skips itself, which would leave the
+    // passes beside it in doubt (`settle.ts`).
+    const apart = item.skipCheck ? `${item.skipCheck.runId} ${item.skipCheck.commandId}` : "";
+    const key = `${command}\0${cwd}\0${whole}\0${unsure}\0${apart}`;
     let group = groups.get(key);
     if (!group) {
       group = {

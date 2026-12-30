@@ -64,6 +64,11 @@ const PROGRESS_WINDOW_MS = 5 * 60_000;
 const clip = (value: string, max: number): string =>
   value.length <= max ? value : `${value.slice(0, max - 1)}…`;
 const ALL_SKIPPED = "Every test in this file skipped itself.";
+const SKIP_IN_DOUBT =
+  "Its tests passed, but its command failed and no test says why. A file beside it skipped itself, and runs alone to show whether that is the reason.";
+const SKIP_CHECK =
+  "Its command failed although no test in it did, so it runs alone to show whether its skip is why.";
+const SKIP_EXPLAINS = "Its command failed only because a file beside it skipped itself.";
 const VERDICT_RANK: Record<ValidationFailureVerdict, number> = {
   unrelated: 0,
   undetermined: 1,
@@ -135,6 +140,7 @@ function settle(
   else if (outcome.status === "passed" || outcome.status === "failed") delete item.knownBroken;
   // A pass ends what was tried for an earlier problem of the machine.
   if (outcome.status === "passed") delete item.machineRetried;
+  if (outcome.status === "passed" || outcome.status === "failed") delete item.skipCheck;
   delete item.capacityWaitMs;
   delete item.unstarted;
   if (!TIMED_OUT.test(result.limitation?.trim() ?? "")) delete item.timedOut;
@@ -199,6 +205,20 @@ const showsFailure = (report: ReviewValidationTestReport | undefined): boolean =
   (report?.summary?.failed ?? 0) > 0 ||
   failedVerdicts(report).length > 0 ||
   (report?.tests ?? []).some((test) => test.status === "failed");
+
+/** Whether a command failed while its complete report holds no failure at all. */
+const failedWithoutFailure = (
+  result: ReviewValidationResult,
+  report: ReviewValidationTestReport | undefined,
+): boolean =>
+  result.status === "failed" &&
+  !missedGroups(result) &&
+  report?.summary?.source === "junit" &&
+  !report.summary.partial &&
+  !report.summary.lowerBound &&
+  report.omitted === 0 &&
+  !showsFailure(report) &&
+  (result.testSummary?.failed ?? 0) === 0;
 
 /**
  * What on the machine kept a command from giving a result: a missing tool,
@@ -476,22 +496,38 @@ function settleCommand(
   // result has to answer for it, or all of them when each one passed.
   const open = items.filter((item) => item.status === "unfinished");
   // A runner may refuse a file that skipped itself, which looks the same as a
-  // crash. The skipped file blocks either way; the others run again without it.
-  if (
-    !machineProblem &&
-    open.length === 0 &&
-    complete &&
-    items.some((item) => item.status === "skipped")
-  ) {
-    for (const item of items.filter((entry) => entry.status === "passed")) {
+  // crash. So that file runs alone, and `keepPassesBesideSkips` says what the
+  // passes are worth. The skipped file has no pass either way.
+  const skipped = items.filter((item) => item.status === "skipped");
+  const whole = !machineProblem && open.length === 0 && complete;
+  if (whole && skipped.length > 0 && !showsFailure(report)) {
+    const passed = items.filter((item) => item.status === "passed");
+    const { exitCode } = result;
+    const check =
+      passed.length > 0 && exitCode !== null && failedWithoutFailure(result, report)
+        ? { runId: run.id, commandId: result.id, exitCode }
+        : undefined;
+    for (const item of passed) {
       settle(item, result, run, {
         status: "unfinished",
-        detail: "Its command failed, perhaps only because another file in it skipped itself.",
+        detail: check
+          ? SKIP_IN_DOUBT
+          : "Its command failed, perhaps only because another file in it skipped itself.",
       });
+    }
+    if (!check) return;
+    for (const item of skipped) {
+      item.status = "pending";
+      item.skipCheck = check;
+      item.rerunReason = SKIP_CHECK;
+      delete item.detail;
     }
     return;
   }
-  for (const item of open.length > 0 ? open : items) {
+  // Beside a failure of its own, such as an error outside any test, a file that
+  // skipped itself still tested nothing.
+  const answers = whole ? items.filter((item) => item.status !== "skipped") : items;
+  for (const item of open.length > 0 ? open : answers) {
     if (machineProblem) {
       settle(item, result, run, { status: "unfinished", detail: machineProblem, machineProblem });
       continue;
@@ -501,6 +537,46 @@ function settleCommand(
       verdict: "undetermined",
       detail: `The command failed without naming a failing test. ${limitation || `Exit code ${result.exitCode}.`}`,
     });
+  }
+}
+
+/** Whether this file's skip put the passes of that entry's command in doubt. */
+const leftInDoubt = (skipped: ChangeTestItem, item: ChangeTestItem): boolean =>
+  skipped.skipCheck !== undefined &&
+  skipped.skipCheck.runId === item.runId &&
+  skipped.skipCheck.commandId === item.commandId;
+
+/**
+ * Keeps the passes of a command that failed beside files that skipped
+ * themselves, once those files alone make the same runner fail in the same way:
+ * then their skip explains the failure. Anything else explains nothing, and the
+ * files in doubt run again without them ({@link requeueUnfinished}).
+ */
+function keepPassesBesideSkips(
+  state: ChangeTestState,
+  own: ChangeTestItem[],
+  result: ReviewValidationResult,
+  run: ReviewValidationRun,
+  report: ReviewValidationTestReport | undefined,
+): void {
+  const check = own[0]?.skipCheck;
+  if (
+    !check ||
+    check.exitCode !== result.exitCode ||
+    !own.every((item) => isSkippedTestFile(item) && item.skipCheck?.runId === check.runId) ||
+    !failedWithoutFailure(result, report) ||
+    // A command that runs a whole package says nothing about these files alone.
+    !report!.tests.every((test) => test.status === "skipped")
+  ) {
+    return;
+  }
+  for (const item of state.items) {
+    if (item.status !== "unfinished" || !leftInDoubt(own[0]!, item)) continue;
+    const { headRef, runId, commandId, durationMs } = item;
+    if (headRef !== run.plan.headRef) continue;
+    settle(item, result, run, { status: "passed", detail: SKIP_EXPLAINS });
+    // The pass is the earlier run's.
+    Object.assign(item, { runId, commandId, durationMs });
   }
 }
 
@@ -898,6 +974,7 @@ export function settleTestRun(
     }
     const report = reports.get(result.id);
     settleCommand(own, result, run, report, strict, state.cannotRunHere);
+    keepPassesBesideSkips(state, own, result, run, report);
     if (TIMED_OUT.test(result.limitation?.trim() ?? "")) {
       for (const item of own) {
         if (item.status === "unfinished") noteTimeout(item, result, run, report);
@@ -959,7 +1036,8 @@ const gaveNoResult = (item: ChangeTestItem): boolean =>
  * Puts entries without a result back in the queue. Returns how many another
  * run may still settle; at the attempt limit it changes nothing. An entry a
  * problem of the machine stopped runs once more, whatever the limit says, and
- * one that reached its time limit runs once more unchanged, and not again.
+ * one that reached its time limit runs once more unchanged, and not again. A
+ * file in doubt because another one skipped itself waits until that one ran.
  */
 export function requeueUnfinished(state: ChangeTestState): number {
   const spent = state.attempts >= MAX_TEST_RUN_ATTEMPTS;
@@ -969,12 +1047,16 @@ export function requeueUnfinished(state: ChangeTestState): number {
     item.fixAsked === true &&
     (item.timedOut !== undefined ||
       /^Validation command (?:timed out|produced no output)/.test(item.detail ?? ""));
-  const items = state.items.filter(
+  const open = state.items.filter(
     (item) =>
       gaveNoResult(item) &&
       !tooLong(item) &&
       (item.machineProblem ? !item.machineRetried : !spent && !hopeless(item)),
   );
+  const checking = state.items.filter(
+    (item) => item.skipCheck && (item.status === "pending" || open.includes(item)),
+  );
+  const items = open.filter((item) => !checking.some((skipped) => leftInDoubt(skipped, item)));
   for (const item of items) if (item.machineProblem) item.machineRetried = true;
   return requeue(
     items,

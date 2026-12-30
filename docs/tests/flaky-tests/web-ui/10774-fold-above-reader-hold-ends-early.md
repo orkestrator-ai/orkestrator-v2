@@ -34,3 +34,22 @@
   Chromium case ran 200 times on each app side by side (load average 39 to 72):
   4 failed on `fdc1f5c3e` (69.5 px twice, 5.7 and 2.5), none with the fix. macOS,
   real Safari, iPhone and iPad were not tested.
+
+## Slow-start case without samples (2026-12-30)
+
+- **Failure:** the `… and a slow start` case failed 1 of 800 runs in the WebKit
+  stress run on `060400981` (16 workers, desktop layout): `painted anchor samples
+  during the fold`, 0 where more than 1 is expected. No movement was reported.
+- **Root cause:** the test helper, not the app. It slowed the fold at
+  `animationstart`, which comes with the first frame after the fold begins. The
+  trace has no screencast frame for 556 ms around the fold. On a bare page in
+  WebKit, a first frame 498 or 499 ms late found the fold running, but it ended
+  before `updatePlaybackRate()` applied (6 of 6); from 500 ms it was already gone.
+  The second also throws in the listener, which the failing trace does not show.
+- **Fix:** `foldAcrossPaintedFrames` slows the fold in the task that closes the
+  group, before any frame. No check or limit changed.
+- **Reproduced:** by forcing it, not by load: 700 instrumented runs at a load
+  average up to 145 all passed. Closing the group inside a frame and blocking the
+  page for 700 ms gave the same message in 6 of 6 WebKit runs with the old
+  helper. With the new one 6 of 6 passed, and the reader moved at most 1.75 px.
+  Repeats on the final commit had not run when this was written.

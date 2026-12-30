@@ -56,6 +56,11 @@ async function observeGroupBody(page: Page) {
  * in the page's own order. The head line grows in while the body folds, and the
  * row's height is the sum of both, so the two animations change speed together.
  * `expectPairedFold` checks that they did.
+ *
+ * They change speed in the task that closes the group, before any frame. Their
+ * `animationstart` comes with the first frame after that. When a busy host drew
+ * that frame about 500 ms later, the fold was over, or ended before the new
+ * speed applied, and no frame of it was sampled (flake 10774).
  */
 const FOLD_FRAMES = 12;
 
@@ -71,18 +76,19 @@ async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
       };
       const samples: FoldSample[] = [];
       (window as unknown as { foldSamples: FoldSample[] }).foldSamples = samples;
-      const onStart = (event: AnimationEvent) => {
-        const body = event.target;
-        if (event.animationName !== "tool-group-fold-close") return;
-        if (!(body instanceof HTMLElement) || !body.matches(selector)) return;
-        document.removeEventListener("animationstart", onStart);
-        const running = (element: Element | null, name: string) =>
-          element
-            ?.getAnimations()
-            .find(
-              (animation) => animation instanceof CSSAnimation && animation.animationName === name,
-            );
-        const fold = running(body, event.animationName)!;
+      const running = (element: Element | null, name: string) =>
+        element
+          ?.getAnimations()
+          .find((animation) => animation instanceof CSSAnimation && animation.animationName === name);
+      const observer = new MutationObserver((records) => {
+        const body = records
+          .map((record) => record.target as HTMLElement)
+          .find((target) => target.matches(selector) && target.dataset.state === "closed");
+        if (!body) return;
+        observer.disconnect();
+        const fold = running(body, "tool-group-fold-close");
+        // Reduced motion folds without an animation.
+        if (!fold) return;
         const head = running(
           body.closest("[data-transcript-group-frame]")!.querySelector(".tool-group-head-enter"),
           "tool-group-head-enter",
@@ -105,8 +111,12 @@ async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
           stop();
           setRate(1);
         });
-      };
-      document.addEventListener("animationstart", onStart);
+      });
+      observer.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["data-state"],
+        subtree: true,
+      });
     },
     { selector: contentSelector, frames: FOLD_FRAMES, startRate },
   );

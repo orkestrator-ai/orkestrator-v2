@@ -16,7 +16,8 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  * The pull request header with the environments that recorded it, for
  * `e2e/PullRequestEnvironments.spec.ts`. `?case=` chooses them: `one`, `long`
  * (a long name on a machine with a long name), `many`, `closed` (one being
- * deleted, one on a machine that is not connected) or `none`.
+ * deleted, one whose deletion failed, one on a machine that is not connected)
+ * or `none`.
  */
 const ref = { owner: "acme", repo: "widget-dashboard", number: 42 };
 const LONG = "usage-history-tab-with-daily-weekly-and-monthly-totals-for-every-workspace";
@@ -86,7 +87,7 @@ function machine(id: string, name: string, available: boolean, environments: str
   } satisfies NodeSummary;
 }
 
-function own(name: string, day: number) {
+function own(name: string, day: number, extra: Partial<Environment> = {}) {
   return {
     id: name,
     name,
@@ -97,6 +98,7 @@ function own(name: string, day: number) {
     prUrl: detail.htmlUrl,
     createdAt: `2026-12-0${day}T00:00:00.000Z`,
     order: 0,
+    ...extra,
   } as unknown as Environment;
 }
 
@@ -111,7 +113,13 @@ const CASES: Record<string, { environments: Environment[]; nodes: NodeSummary[] 
     ],
   },
   closed: {
-    environments: [own("usage-tab", 9)],
+    environments: [
+      own("usage-tab", 9),
+      own("usage-tab-review", 7, {
+        deletionRequestedAt: "2026-12-08T00:00:00.000Z",
+        deletionError: "The worktree is in use",
+      }),
+    ],
     nodes: [machine("bk_spare", "Spare machine", false, ["usage-api"])],
   },
   none: { environments: [], nodes: [machine("bk_build", "Build machine", true, [])] },

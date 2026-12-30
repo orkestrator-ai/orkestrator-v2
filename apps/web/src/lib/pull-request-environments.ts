@@ -13,6 +13,7 @@ import {
 } from "@orkestrator/protocol/github-pull-requests";
 import {
   boundedText,
+  environmentDeletionFailure,
   environmentHasDeletionTombstone,
   type NodeSummary,
 } from "@orkestrator/protocol/node-summaries";
@@ -29,7 +30,7 @@ export interface PullRequestEnvironment {
   projectHome: boolean;
   lastActivityAt?: string;
   /** Why it cannot be opened now; null when it can. */
-  unavailable: "deleting" | "offline" | null;
+  unavailable: "deleting" | "delete-failed" | "offline" | null;
 }
 
 export interface PullRequestEnvironmentSources {
@@ -44,6 +45,19 @@ export interface PullRequestEnvironmentSources {
   };
   /** Every other machine, by its summary. */
   nodes: readonly NodeSummary[];
+}
+
+/**
+ * This machine's own deletion state. A failed delete keeps its tombstone, so
+ * the failure is read before it, unless this window is deleting again.
+ */
+function ownDeletionState(
+  environment: Environment,
+  deletingHere: boolean,
+): "deleting" | "delete-failed" | null {
+  if (deletingHere) return "deleting";
+  if (environmentDeletionFailure(environment)) return "delete-failed";
+  return environmentHasDeletionTombstone(environment) ? "deleting" : null;
 }
 
 /** Newest activity first; equal times keep a stable order. */
@@ -70,10 +84,7 @@ export function pullRequestEnvironments(
       machine: own.machine,
       projectHome: environment.projectHome === true,
       lastActivityAt: environment.lastActivityAt ?? environment.createdAt,
-      unavailable:
-        own.deletingEnvironments.has(environment.id) || environmentHasDeletionTombstone(environment)
-          ? "deleting"
-          : null,
+      unavailable: ownDeletionState(environment, own.deletingEnvironments.has(environment.id)),
     }));
   for (const node of nodes) {
     for (const environment of node.environments) {
@@ -86,7 +97,13 @@ export function pullRequestEnvironments(
         machine: boundedText(node.view.displayName) || "another machine",
         projectHome: environment.isProjectHome,
         lastActivityAt: environment.lastActivityAt ?? environment.createdAt,
-        unavailable: !node.available ? "offline" : environment.deleting ? "deleting" : null,
+        unavailable: !node.available
+          ? "offline"
+          : environment.deleteFailure
+            ? "delete-failed"
+            : environment.deleting
+              ? "deleting"
+              : null,
       });
     }
   }
@@ -97,9 +114,30 @@ export function pullRequestEnvironments(
   );
 }
 
-/** Why it cannot be opened, as a sentence; null when it can. */
-export function unavailableReason({ unavailable, machine }: PullRequestEnvironment): string | null {
-  if (unavailable === "deleting") return "It is being deleted, so it cannot be opened.";
-  if (unavailable === "offline") return `${machine} is not connected, so it cannot be opened.`;
-  return null;
+/** The unavailable states in a word or two, beside the name. */
+export const UNAVAILABLE_LABELS = {
+  deleting: "deleting",
+  "delete-failed": "delete failed",
+  offline: "offline",
+} as const satisfies Record<NonNullable<PullRequestEnvironment["unavailable"]>, string>;
+
+/**
+ * What to say about an environment that is on show or cannot be opened, as
+ * sentences; null for one that a click opens. One on show can be unavailable
+ * too, and then says both.
+ */
+export function closedReason(
+  { unavailable, machine }: PullRequestEnvironment,
+  shown: boolean,
+): string | null {
+  const state =
+    unavailable === "deleting"
+      ? "It is being deleted"
+      : unavailable === "delete-failed"
+        ? "Its deletion failed"
+        : unavailable === "offline"
+          ? `${machine} is not connected`
+          : null;
+  if (shown) return `You are in this environment.${state ? ` ${state}.` : ""}`;
+  return state && `${state}, so it cannot be opened.`;
 }

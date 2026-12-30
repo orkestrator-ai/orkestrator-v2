@@ -559,7 +559,7 @@ test("a leaf's PR monitor health hint re-reads that project's summaries with the
         projectId: "p1",
         name: "feature",
         status: "running",
-        prUrl: "https://github.com/o/r/pull/1",
+        prUrl: "https://github.com/o/r/pull/1?note=stored-text",
         prState: "open",
         hasMergeConflicts: false,
         prMergeability: "clean",
@@ -599,9 +599,12 @@ test("a leaf's PR monitor health hint re-reads that project's summaries with the
     await settle(40);
     expect(snapshotArgs.length).toBeGreaterThan(reads);
     expect((await model.summaries()).nodes[0]!.environments[0]!.prMonitorConfirmed).toBe(true);
-    // Which pull request it is arrives as the leaf's checked reference; the URL stays there.
+    // The leaf's raw row carries the stored URL to this node. The summary served
+    // to clients keeps the checked reference and drops the URL.
     expect(first.prRef).toEqual({ owner: "o", repo: "r", number: 1 });
-    expect(JSON.stringify((await model.summaries()).nodes[0])).not.toContain("github.com");
+    const served = JSON.stringify((await model.summaries()).nodes[0]);
+    expect(served).not.toContain("github.com");
+    expect(served).not.toContain("stored-text");
   } finally {
     model.stop();
   }

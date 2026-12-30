@@ -2585,6 +2585,8 @@ printf '%s\\n' '{}' > "$out"
         prViewerCanMerge: false,
         prRequireChecks: true,
         prRef: { owner: "o", repo: "r", number: 1 },
+        // Still the full row: the reading node's projection drops the URL.
+        prUrl,
         prCheckSummary: { passed: 0, total: 1, pending: 1 },
         dockerAvailable: false,
       });

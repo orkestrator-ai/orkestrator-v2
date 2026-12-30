@@ -39,17 +39,20 @@ async function expectContained(page: Page) {
   );
 }
 
-test("the keyboard reaches the environment and Enter goes there", async ({ page }, testInfo) => {
-  await open(page, "one");
-  const link = line(page).getByRole("link", { name: "Environment usage-tab" });
-  await preview(page, testInfo, "one");
-  await link.focus();
-  await page.keyboard.press("Enter");
-  await expect(selected(page)).toHaveText("usage-tab");
-  // It is now the environment on show: named, no longer a link.
-  await expect(line(page).getByRole("link")).toHaveCount(0);
-  await expect(line(page)).toContainText("usage-tab");
-});
+for (const key of ["Enter", "Space"]) {
+  test(`the keyboard reaches the environment and ${key} goes there`, async ({ page }, testInfo) => {
+    await open(page, "one");
+    const link = line(page).getByRole("link", { name: "Environment usage-tab" });
+    if (key === "Enter") await preview(page, testInfo, "one");
+    await link.focus();
+    await expect(selected(page)).toHaveText("");
+    await page.keyboard.press(key);
+    await expect(selected(page)).toHaveText("usage-tab");
+    // It is now the environment on show: named, no longer a link.
+    await expect(line(page).getByRole("link")).toHaveCount(0);
+    await expect(line(page)).toContainText("usage-tab");
+  });
+}
 
 for (const width of [260, 390, 900]) {
   test(`long names are cut at ${width}px and read in full in the tooltip`, async ({
@@ -104,7 +107,8 @@ test("a wide header names three and counts the rest", async ({ page }, testInfo)
 test("one that cannot be opened says why", async ({ page }, testInfo) => {
   await open(page, "closed", 900);
   const links = line(page).getByRole("link");
-  await expect(links).toHaveCount(2);
+  await expect(links).toHaveCount(3);
+  await expect(links.nth(1)).toContainText("delete failed");
   await links.last().hover();
   await expect(page.locator('[data-slot="tooltip-content"]')).toContainText(
     "Spare machine is not connected, so it cannot be opened.",
@@ -112,6 +116,7 @@ test("one that cannot be opened says why", async ({ page }, testInfo) => {
   // Forced: Playwright waits for a disabled link to become enabled.
   await links.last().click({ force: true });
   await links.first().click({ force: true });
+  await links.nth(1).click({ force: true });
   await expect(selected(page)).toHaveText("");
   await preview(page, testInfo, "closed");
 });

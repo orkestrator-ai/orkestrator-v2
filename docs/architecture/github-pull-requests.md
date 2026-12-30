@@ -330,19 +330,30 @@ naming each environment that recorded the pull request
 - **`prRef`.** The machine that owns the environment parses the stored URL and
   sends the checked owner, repository and number (at most 100 characters each
   for the names), only on a summary read. The receiver checks and bounds it
-  again (`boundedGitHubPullRequestRef`). The URL itself is stored text that
-  could hold more, so it is not relayed.
+  again (`boundedGitHubPullRequestRef`).
+- **Where the URL goes.** The stored URL is free text that could hold more than
+  the reference. The snapshot rows a command node reads from another machine
+  (`get_environment_snapshots`) are that machine's full list rows, so they still
+  carry `prUrl` beside `prRef`. The command node drops it when it projects them
+  (`toNodeEnvironmentSummary`): the node summary it keeps and serves to clients
+  has `prRef` only.
 - **What it shows.** The environment's name and, while the window knows more
   than one machine, its machine's. Newest activity first. A narrow header names
   the first with a count that opens the rest; a wide one names three. No match,
   no line. Names are cut to fit and are whole in the tooltip.
 - **Opening.** [`openEnvironmentLink`](environment-links.md): navigation only,
-  it never starts the environment. The right panel keeps the pull request open
-  beside an environment of the same machine. Another machine's workspace has
-  its own panel and GitHub credential, so the pull request is not carried there.
+  it never starts the environment. The right panel changes only once the
+  environment is on show: at once on this machine, and on another when that
+  machine has confirmed it (the link's `onOpened`), so a refused link leaves the
+  selection, the panel and its tabs as they were. The panel keeps the pull
+  request open beside an environment of the same machine. Another machine's
+  workspace has its own panel and GitHub credential, so the pull request is not
+  carried there.
   On a phone the panel closes, because it covers the environment.
-- **Not a link.** The environment already on show. One being deleted, or on a
-  machine that is not connected, is a disabled link that says why.
+- **Not a link.** The environment already on show; it also says when it is being
+  deleted, its deletion failed or its machine is not connected. Any other in one
+  of those states is a disabled link that says why. A failed deletion keeps its
+  tombstone, so the failure is read before it.
 
 ### Telling the open tabs about a merge
 
@@ -624,8 +635,10 @@ check, recovery, a different PR, conflicts, permission, removal) the node
 announces a content-free `environment-pr-health` resource change for the
 environment and its project; the command node re-reads that project's
 summaries. Inputs on the environment record announce themselves when written.
-Reconnects and the 60 s summary reconcile cover a missed hint. The PR URL is not
-relayed; `prRef` holds its owner, repository and number.
+Reconnects and the 60 s summary reconcile cover a missed hint. The hint and the
+node summary never hold the PR URL; the summary has its owner, repository and
+number as `prRef`
+([Environments of an open pull request](#environments-of-an-open-pull-request)).
 
 With confirmation relayed, another machine's rows show both the green ready
 and the red conflicts signal in the remote sidebar; search and the mobile

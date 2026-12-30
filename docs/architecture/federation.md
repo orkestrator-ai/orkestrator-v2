@@ -467,8 +467,9 @@ which runs with the command node's authority.
   sends only on a summary read, so an open pull request can
   [name its environments](github-pull-requests.md#environments-of-an-open-pull-request).
   A node that predates `prRef` sends none and nothing is inferred for it.
-  Summaries never carry the PR URL, transcripts or opening prompts (the read
-  sends `omitSettledInitialPrompt`).
+  Summaries never carry the PR URL, transcripts or opening prompts. The read
+  leaves out settled opening prompts (`omitSettledInitialPrompt`); the PR URL
+  is in the rows the command node reads and is dropped when it projects them.
 - **Conditional reads.** The read of another node sends the digest of each
   project's rows it holds (`get_environment_snapshots` with `knownDigest`);
   a node answers `{ unchanged: true, digest }` when the enriched rows (PR

@@ -1,7 +1,7 @@
 /**
  * The pull request header's environment line: which environments it names, on
- * which machine, and what a click, Enter and an environment that cannot be
- * opened do.
+ * which machine, and what a click and an environment that cannot be opened do.
+ * Enter and Space are pressed in a browser (`e2e/PullRequestEnvironments.spec.ts`).
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
@@ -10,16 +10,19 @@ import { toNodeEnvironmentSummary, type NodeSummary } from "@orkestrator/protoco
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { invoke } from "@/lib/native/backend";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
+import type { NodeScope } from "@/lib/node-scope/node-scope";
+import { NodeScopeProvider } from "@/lib/node-scope/providers";
+import { returnFromEnvironmentLink } from "@/lib/open-environment-link";
 import { portalStore } from "@/lib/portal/portal-store";
 import { environmentStore } from "@/stores/environmentStore";
 import { useFilesPanelChromeStore } from "@/stores/filesPanelChromeStore";
-import { filesPanelStore } from "@/stores/filesPanelStore";
+import { filesPanelStore, MAX_PULL_REQUEST_TABS_PER_TARGET } from "@/stores/filesPanelStore";
 import { projectStore } from "@/stores/projectStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { uiStore } from "@/stores/uiStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { clientEnvironmentFixture } from "@/test/environments-results";
-import { renderInAppCommandScope } from "@/test/render-in-node-scope";
+import { FakeNodeClient, renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { Environment } from "@/types";
 import { mockToastInfo, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
 import { PullRequestEnvironments } from "./PullRequestEnvironments";
@@ -67,19 +70,46 @@ const setOwn = (...environments: Environment[]) =>
   appCommandStore(environmentStore).setState({ environments });
 const setNodes = (...nodes: NodeSummary[]) => portalStore.store.setState({ nodes });
 
+/** The other machine's scope, while a test shows the header in its workspace. */
+let leafScope: NodeScope | null = null;
+
 function show(props: Partial<Parameters<typeof PullRequestEnvironments>[0]> = {}) {
+  const header = (
+    <PullRequestEnvironments
+      pullRequest={prRef}
+      detail={makeDetail()}
+      layout="sidebar"
+      view="code"
+      {...props}
+    />
+  );
   return renderInAppCommandScope(
     <FederationProvider>
-      <PullRequestEnvironments
-        pullRequest={prRef}
-        detail={makeDetail()}
-        layout="sidebar"
-        view="code"
-        {...props}
-      />
+      {leafScope ? <NodeScopeProvider scope={leafScope}>{header}</NodeScopeProvider> : header}
     </FederationProvider>,
   );
 }
+
+/** Shows the window in the other machine's workspace, where `show` then draws the header. */
+function enterLeaf(environmentId: string): NodeScope {
+  const windowScope = getWindowScope();
+  leafScope = windowScope.open({ role: "leaf", client: new FakeNodeClient({ nodeId: leaf }) });
+  windowScope.select({ nodeId: leaf, projectId: "p", environmentId });
+  return leafScope;
+}
+
+/** What the window asked the other machine to open, which its workspace confirms or refuses. */
+const askedLink = () => useRemoteWorkspaceStore.getState().requests[leaf]!.request.link!;
+
+const onPhone = () => {
+  window.matchMedia = (query) =>
+    ({
+      matches: true,
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }) as never;
+};
 
 const line = () => screen.queryByTestId("pull-request-environments");
 const links = () => screen.queryAllByRole("link").map((item) => item.textContent);
@@ -123,6 +153,10 @@ afterEach(() => {
   appCommandStore(uiStore).getState().selectProject(null);
   appCommandStore(environmentStore).setState(originalEnvironments, true);
   appCommandStore(projectStore).setState(originalProjects, true);
+  // Its panel is saved by machine, so the next test would read these tabs.
+  leafScope?.store(filesPanelStore).setState({ pullRequestTabs: {} });
+  leafScope?.dispose();
+  leafScope = null;
   invokeMock.mockReset().mockResolvedValue(undefined);
 });
 
@@ -143,15 +177,23 @@ describe("which environments are named", () => {
     ]);
   });
 
-  test("owner and repository match without regard to case; another number does not", () => {
-    setOwn(
-      own("cased", { prUrl: "https://github.com/ACME/Widget/pull/42" }),
-      own("other", { prUrl: "https://github.com/acme/widget/pull/43" }),
-    );
+  test("owner and repository match without regard to case", () => {
+    setOwn(own("cased", { prUrl: "https://github.com/ACME/Widget/pull/42" }));
     setNodes(machine([{ id: "far", name: "far", prRef: { ...prRef, owner: "Acme" } }]));
     show();
     expect(links()).toHaveLength(2);
-    expect(line()!.textContent).not.toContain("other");
+  });
+
+  test.each([
+    ["number", { ...prRef, number: 43 }],
+    ["owner", { ...prRef, owner: "other" }],
+    ["repository", { ...prRef, repo: "other" }],
+  ])("another %s does not match, here or on another machine", (_part, other) => {
+    const prUrl = `https://github.com/${other.owner}/${other.repo}/pull/${other.number}`;
+    setOwn(own("here", { prUrl }));
+    setNodes(machine([{ id: "far", name: "far", prRef: other }]));
+    show();
+    expect(line()).toBeNull();
   });
 
   test("a branch name or title that matches is not enough", () => {
@@ -246,7 +288,7 @@ describe("opening", () => {
     expect(effects()).toEqual([]);
   });
 
-  test("the link is a focusable button, which Enter and Space press", () => {
+  test("the link is a focusable button", () => {
     setOwn(own("env-1"));
     show();
     const link = screen.getByRole("link");
@@ -256,13 +298,7 @@ describe("opening", () => {
   });
 
   test("on a phone the panel closes, as it covers the environment", () => {
-    window.matchMedia = (query) =>
-      ({
-        matches: true,
-        media: query,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-      }) as never;
+    onPhone();
     useFilesPanelChromeStore.getState().openPanel();
     setOwn(own("env-1"));
     show();
@@ -295,6 +331,109 @@ describe("opening", () => {
   });
 });
 
+describe("opening on another machine, which confirms the environment first", () => {
+  const isPanelOpen = () => useFilesPanelChromeStore.getState().isOpen;
+
+  test("on a phone the panel stays until the machine confirms", () => {
+    onPhone();
+    useFilesPanelChromeStore.getState().openPanel();
+    setNodes(machine([{ id: "far", name: "far", prRef }]));
+    show();
+    fireEvent.click(screen.getByRole("link"));
+    expect(isPanelOpen()).toBe(true);
+    act(() => askedLink().onOpened!());
+    expect(isPanelOpen()).toBe(false);
+  });
+
+  test("on a phone a refused environment leaves the selection and the panel as they were", () => {
+    onPhone();
+    useFilesPanelChromeStore.getState().openPanel();
+    setNodes(machine([{ id: "gone", name: "gone", prRef }]));
+    const before = selection();
+    show();
+    fireEvent.click(screen.getByRole("link"));
+    act(() => returnFromEnvironmentLink(askedLink(), { reason: "gone" }));
+    expect(selection()).toEqual(before);
+    expect(isPanelOpen()).toBe(true);
+  });
+
+  test("in that machine's workspace a refused environment changes none of its tabs", () => {
+    const leafPanel = enterLeaf("shown").store(filesPanelStore);
+    setNodes(machine([{ id: "gone", name: "gone", prRef }]));
+    // Full, so opening one more would close the oldest.
+    for (let number = 1; number <= MAX_PULL_REQUEST_TABS_PER_TARGET; number++)
+      leafPanel.getState().openPullRequest("gone", { ...prRef, number });
+    leafPanel.getState().setActiveTab("changes");
+    const { pullRequestTabs } = leafPanel.getState();
+    const before = selection();
+    show();
+    fireEvent.click(screen.getByRole("link"));
+    act(() => returnFromEnvironmentLink(askedLink(), { reason: "gone" }));
+    expect(selection()).toEqual(before);
+    expect(leafPanel.getState().pullRequestTabs).toEqual(pullRequestTabs);
+    expect(leafPanel.getState().activeTab).toBe("changes");
+  });
+});
+
+describe("in another machine's workspace", () => {
+  test("this machine's environments still come from this machine", () => {
+    enterLeaf("shown")
+      .store(environmentStore)
+      .setState({
+        environments: [own("not-ours")],
+        authoritativeProjectIds: new Set(["project-1"]),
+      });
+    setOwn(own("here"));
+    setNodes(machine([{ id: "far", name: "far", prRef }]));
+    show();
+    expect(links()).toEqual([
+      "Environment here on ·This machine",
+      "Environment far on ·Build machine",
+    ]);
+  });
+
+  test("another environment there keeps the pull request in that machine's panel", () => {
+    const leafPanel = enterLeaf("shown").store(filesPanelStore);
+    setNodes(machine([{ id: "far", name: "far", prRef }]));
+    show();
+    fireEvent.click(screen.getByRole("link"));
+    expect(leafPanel.getState().pullRequestTabs.far).toBeUndefined();
+    act(() => askedLink().onOpened!());
+    expect(selection()).toMatchObject({ nodeId: leaf, environmentId: "far" });
+    expect(leafPanel.getState().activeTab).toBe(TAB);
+    expect(leafPanel.getState().pullRequestTabs.far).toMatchObject([{ ref: prRef, view: "code" }]);
+    expect(panel().pullRequestTabs.far).toBeUndefined();
+  });
+
+  test("going back to this machine opens the pull request in neither panel", () => {
+    const leafPanel = enterLeaf("shown").store(filesPanelStore);
+    setOwn(own("here"));
+    show();
+    fireEvent.click(screen.getByRole("link"));
+    expect(selection()).toMatchObject({ projectId: "project-1", environmentId: "here" });
+    expect(panel().pullRequestTabs.here).toBeUndefined();
+    expect(leafPanel.getState().pullRequestTabs.here).toBeUndefined();
+  });
+
+  test("only the environment on show there is named without a link", () => {
+    enterLeaf("far");
+    // The same ID on this machine is another environment.
+    setOwn(own("far"));
+    setNodes(
+      machine([
+        { id: "far", name: "far", prRef },
+        { id: "near", name: "near", prRef },
+      ]),
+    );
+    show();
+    expect(links()).toEqual([
+      "Environment far on ·This machine",
+      "Environment near on ·Build machine",
+    ]);
+    expect(line()!.querySelector("[aria-current]")!.textContent).toContain("far on ·Build machine");
+  });
+});
+
 describe("an environment that cannot be opened", () => {
   const expectClosed = (reason: string) => {
     const link = screen.getByRole("link");
@@ -319,6 +458,36 @@ describe("an environment that cannot be opened", () => {
     setNodes(machine([{ id: "g", name: "g", prRef, lifecycleOperation: "deleting" }]));
     show();
     expectClosed("It is being deleted, so it cannot be opened.");
+  });
+
+  const failed = { deletionRequestedAt: "2026-12-05T00:00:00.000Z", deletionError: "disk busy" };
+
+  test("whose deletion failed here, until it is tried again", () => {
+    setOwn(own("stuck", failed));
+    show();
+    expectClosed("Its deletion failed, so it cannot be opened.");
+    expect(line()!.textContent).not.toContain("being deleted");
+    act(() =>
+      appCommandStore(environmentStore).setState({ deletingEnvironments: new Set(["stuck"]) }),
+    );
+    expectClosed("It is being deleted, so it cannot be opened.");
+  });
+
+  test("whose deletion failed on another machine", () => {
+    setNodes(machine([{ id: "stuck", name: "stuck", prRef, ...failed }]));
+    show();
+    expectClosed("Its deletion failed, so it cannot be opened.");
+    expect(line()!.textContent).not.toContain("being deleted");
+  });
+
+  test("the one on show says so, and why", () => {
+    setOwn(own("env-1", { deletionRequestedAt: failed.deletionRequestedAt }));
+    appCommandStore(uiStore).getState().selectProjectAndEnvironment("project-1", "env-1");
+    show();
+    expect(links()).toEqual([]);
+    expect(line()!.querySelector("[aria-current]")!.textContent).toContain(
+      "You are in this environment. It is being deleted.",
+    );
   });
 
   test("on a machine that is not connected", () => {
@@ -363,5 +532,21 @@ describe("several environments", () => {
     expect(selection()).toEqual(before);
     fireEvent.click(items[2]!);
     expect(selection()).toMatchObject({ environmentId: "oldest" });
+  });
+
+  test("the list says that the one on show is being deleted", async () => {
+    setOwn(
+      own("newest", { lastActivityAt: at(5) }),
+      own("env-1", { lastActivityAt: at(1), deletionRequestedAt: at(6) }),
+    );
+    appCommandStore(uiStore).getState().selectProjectAndEnvironment("project-1", "env-1");
+    show();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "1 more environment" }), {
+      button: 0,
+      ctrlKey: false,
+    });
+    const item = within(await screen.findByRole("menu")).getByRole("menuitem");
+    expect(item.textContent).toBe("env-1You are in this environment. It is being deleted.");
+    expect(item.getAttribute("aria-disabled")).toBe("true");
   });
 });

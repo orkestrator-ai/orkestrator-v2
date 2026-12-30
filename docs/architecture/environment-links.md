@@ -104,6 +104,9 @@ failed read does not hold it up.
 - **It is there.** The environment opens.
 - **It is gone or being deleted.** The window goes back to what it was showing
   and says so.
+- **A caller's own follow-up waits too.** What `openEnvironmentLink` is given as
+  `onOpened` runs only once the environment is on show, and never for a link
+  that is refused or replaced by another navigation.
 - **The machine does not answer.** An environment that an earlier read confirmed
   still opens. Otherwise the window goes back and says "Could not check that
   environment".

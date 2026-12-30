@@ -20,8 +20,9 @@ import { MOBILE_SHELL_MEDIA_QUERY } from "@/lib/mobile-shell";
 import { useNodeScope, useWindowScope } from "@/lib/node-scope/providers";
 import { openEnvironmentLink } from "@/lib/open-environment-link";
 import {
+  UNAVAILABLE_LABELS,
+  closedReason,
   pullRequestEnvironments,
-  unavailableReason,
   type PullRequestEnvironment,
 } from "@/lib/pull-request-environments";
 import { cn } from "@/lib/utils";
@@ -84,7 +85,7 @@ function useIsShown(): (environment: PullRequestEnvironment) => boolean {
     !showsProjectBoard(selection.projectId, environment, boardTab);
 }
 
-/** Name, machine and, when it cannot be opened, one word of why. */
+/** Name, machine and, when it cannot be opened, a word or two of why. */
 function EnvironmentLabel({ environment }: { environment: PullRequestEnvironment }) {
   return (
     <>
@@ -102,7 +103,7 @@ function EnvironmentLabel({ environment }: { environment: PullRequestEnvironment
       )}
       {environment.unavailable && (
         <span className="shrink-0 text-muted-foreground italic" aria-hidden>
-          {environment.unavailable}
+          {UNAVAILABLE_LABELS[environment.unavailable]}
         </span>
       )}
     </>
@@ -118,7 +119,7 @@ function EnvironmentEntry({
   shown: boolean;
   onOpen: () => void;
 }) {
-  const reason = unavailableReason(environment);
+  const reason = closedReason(environment, shown);
   const className = "focus-hairline flex min-w-0 max-w-full items-center gap-1.5 rounded-sm";
   const label = <EnvironmentLabel environment={environment} />;
   return (
@@ -128,6 +129,7 @@ function EnvironmentEntry({
           // Focusable, so the keyboard reaches a name that is cut short.
           <span tabIndex={0} aria-current="true" className={cn(className, "text-foreground")}>
             {label}
+            <span className="sr-only">. {reason}</span>
           </span>
         ) : reason ? (
           <span
@@ -160,9 +162,7 @@ function EnvironmentEntry({
             on <bdi>{environment.machine}</bdi>
           </span>
         )}
-        <span className="block text-muted-foreground">
-          {shown ? "You are in this environment." : (reason ?? "Go to this environment")}
-        </span>
+        <span className="block text-muted-foreground">{reason ?? "Go to this environment"}</span>
       </TooltipContent>
     </Tooltip>
   );
@@ -196,9 +196,7 @@ function MoreEnvironments({
           className="w-max max-w-[min(24rem,var(--radix-dropdown-menu-content-available-width))]"
         >
           {environments.map((environment) => {
-            const reason = isShown(environment)
-              ? "You are in this environment."
-              : unavailableReason(environment);
+            const reason = closedReason(environment, isShown(environment));
             return (
               <DropdownMenuItem
                 key={environment.key}
@@ -253,8 +251,8 @@ export function PullRequestEnvironments({
   const phone = useMediaQuery(MOBILE_SHELL_MEDIA_QUERY);
   if (environments.length === 0) return null;
 
-  const open = ({ nodeId, environmentId }: PullRequestEnvironment) => {
-    if (!openEnvironmentLink({ nodeId, environmentId }) || layout !== "sidebar") return;
+  /** What the right panel does once the environment is on show, never before. */
+  const settlePanel = ({ nodeId, environmentId }: PullRequestEnvironment) => {
     // On a phone the panel covers the environment.
     if (phone) return useFilesPanelChromeStore.getState().closePanel();
     // Each machine's workspace has its own panel, with its own pull request
@@ -271,6 +269,13 @@ export function PullRequestEnvironments({
       const { title, state, isDraft } = detail;
       panel.updatePullRequestTab(environmentId, key, { title, state, isDraft });
     }
+  };
+  const open = (environment: PullRequestEnvironment) => {
+    const { nodeId, environmentId } = environment;
+    openEnvironmentLink(
+      { nodeId, environmentId },
+      layout === "sidebar" ? () => settlePanel(environment) : undefined,
+    );
   };
 
   return (

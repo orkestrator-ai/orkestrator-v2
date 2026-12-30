@@ -276,9 +276,10 @@ export interface NodeEnvironmentSummary {
   /**
    * The pull request the environment recorded, so an open pull request can
    * name its environment. The node checks and sends the owner, repository and
-   * number alone, only on a summary read; never the stored URL, which is free
-   * text and can hold more. Absent without a github.com pull request and from
-   * nodes that predate it.
+   * number alone, only on a summary read. The stored URL is free text and can
+   * hold more, so this projection drops it; the node's raw snapshot row still
+   * has it. Absent without a github.com pull request and from nodes that
+   * predate it.
    */
   prRef?: GitHubPullRequestRef;
   /** How the row's pipeline, Multi Review or merge check ended. States only. */

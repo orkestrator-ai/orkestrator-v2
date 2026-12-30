@@ -111,15 +111,19 @@ function linkedEnvironment({ nodeId, environmentId }: EnvironmentLinkTarget): Li
   };
 }
 
-/** Whether the window went there; when not, a message says why. */
-export function openEnvironmentLink(target: EnvironmentLinkTarget): boolean {
+/**
+ * Goes to the environment, or says why not. `onOpened` runs once it is on
+ * show: at once for this machine, and for another only after that machine
+ * confirmed it, so what it changes needs no undoing when the link is refused.
+ */
+export function openEnvironmentLink(target: EnvironmentLinkTarget, onOpened?: () => void): void {
   const environment = linkedEnvironment(target);
   if (!environment.found) {
     toast.info(
       environment.title,
       environment.description ? { description: environment.description } : undefined,
     );
-    return false;
+    return;
   }
   const { projectId } = environment;
   const { nodeId, environmentId, tabId } = target;
@@ -136,11 +140,12 @@ export function openEnvironmentLink(target: EnvironmentLinkTarget): boolean {
     title: environment.name,
     ...(environment.home ? { boardTab: "home" as const } : {}),
     ...(workTarget ? { workTarget } : {}),
-    link: { previous },
+    link: { previous, ...(onOpened && !environment.local ? { onOpened } : {}) },
   });
   // Another machine's workspace opens the tab itself once it has loaded.
-  if (environment.local && workTarget) openCoordinatorWorkTarget(workTarget);
-  return true;
+  if (!environment.local) return;
+  if (workTarget) openCoordinatorWorkTarget(workTarget);
+  onOpened?.();
 }
 
 /** Why another machine did not open the environment a link named. */

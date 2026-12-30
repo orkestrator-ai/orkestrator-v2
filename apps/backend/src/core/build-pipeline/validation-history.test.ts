@@ -68,10 +68,11 @@ describe("validation history", () => {
 
   test("a summary keeps how long each command waited, when the run measured it", () => {
     const waited = run("run-1");
-    waited.results[0] = { ...waited.results[0]!, queuedMs: 61_000.4 };
+    waited.results[0] = { ...waited.results[0]!, queuedMs: 61_000.4, machineWaitMs: 41_000.4 };
     const summary = summarizeValidationRun(waited, 0, false)!;
-    expect(summary.commands[0]!.queuedMs).toBe(61_000);
+    expect(summary.commands[0]).toMatchObject({ queuedMs: 61_000, machineWaitMs: 41_000 });
     expect(summary.commands[1]).not.toHaveProperty("queuedMs");
+    expect(summary.commands[1]).not.toHaveProperty("machineWaitMs");
   });
 
   test("a summary keeps the command that ran in place of the planned one, bounded", () => {

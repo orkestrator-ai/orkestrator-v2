@@ -37,12 +37,13 @@ function harness(budget?: OperationBudget) {
     ({ top: rowTop - top, bottom: rowTop - top + 200, height: 200 }) as DOMRect;
   document.body.appendChild(scroller);
   const scrollToIndex = mock((_location: unknown) => {});
+  const cancelPendingNavigation = mock(() => {});
   const controller = new TranscriptScrollController(
     {
       current: {
         scrollToIndex,
         scrollTo: mock(() => {}),
-        cancelPendingNavigation: mock(() => {}),
+        cancelPendingNavigation,
       },
     },
     { budget },
@@ -57,6 +58,7 @@ function harness(budget?: OperationBudget) {
     scroller,
     row,
     scrollToIndex,
+    cancelPendingNavigation,
     scrollTo(value: number) {
       top = value;
       scroller.dispatchEvent(new Event("scroll"));
@@ -151,17 +153,135 @@ describe("transcript at-bottom UI state", () => {
     expect(view.controller.getSnapshot().isAtBottom).toBe(true);
   });
 
-  test("a shrinking end preserves follow for compensation but releases a real departure", () => {
+  test.each(["before", "after"])(
+    "a shrinking end preserves follow for compensation but releases a real departure %s its resize delivery",
+    (order) => {
+      const frame = controlledFrames();
+      const view = harness();
+      view.grow(-120);
+      view.scrollTo(4280);
+      expect(view.controller.wantsFollow).toBe(true);
+      expect(view.controller.getSnapshot().isAtBottom).toBe(true);
+      view.grow(-120);
+      if (order === "after") view.controller.notifyLayout("resize");
+      view.scrollTo(2000);
+      expect(view.controller.wantsFollow).toBe(false);
+      expect(view.controller.getSnapshot().isAtBottom).toBe(false);
+      // The delivery that follows must not pin the reader back to the end.
+      view.controller.notifyLayout("resize");
+      frame();
+      expect(view.scroller.scrollTop).toBe(2000);
+      expect(view.controller.wantsFollow).toBe(false);
+    },
+  );
+
+  test("a list that shrinks and grows again before its scroll event keeps the follower", () => {
+    const frame = controlledFrames();
+    const view = harness();
+    // Flake 1601: the shrink clamps the offset to 4170, rows re-wrap and grow
+    // the list by 87, and only then is the clamp's `scroll` dispatched.
+    view.grow(-230);
+    view.scroller.scrollTop = 4170;
+    view.grow(87);
+    view.scroller.dispatchEvent(new Event("scroll"));
+    expect(view.controller.wantsFollow).toBe(true);
+    view.controller.notifyLayout("resize");
+    frame();
+    expect(view.scroller.scrollTop).toBe(4257);
+    // The same again once the browser has delivered the shorter list.
+    view.scrollTo(4257);
+    view.grow(-230);
+    view.scroller.scrollTop = 4027;
+    view.controller.notifyLayout("resize");
+    view.grow(87);
+    view.scroller.dispatchEvent(new Event("scroll"));
+    expect(view.controller.wantsFollow).toBe(true);
+    view.controller.notifyLayout("resize");
+    frame();
+    expect(view.scroller.scrollTop).toBe(4114);
+  });
+
+  test("a clamp to a delivered shorter end keeps the follower however much the list regrows", () => {
+    const frame = controlledFrames();
+    const view = harness();
+    view.grow(-1000);
+    view.scroller.scrollTop = 3400;
+    view.controller.notifyLayout("resize");
+    view.grow(800); // More than the 600 px viewport.
+    view.scroller.dispatchEvent(new Event("scroll"));
+    expect(view.controller.wantsFollow).toBe(true);
+    view.controller.notifyLayout("resize");
+    frame();
+    expect(view.scroller.scrollTop).toBe(4200);
+  });
+
+  test("pinning growth retires the virtualizer's pending navigation first", () => {
     controlledFrames();
     const view = harness();
-    view.grow(-120);
-    view.scrollTo(4280);
+    // Flake 10150: a remounted list retries its restored offset when rows
+    // refresh, which would undo the pin and read as the reader leaving.
+    const topsAtCancel: number[] = [];
+    view.cancelPendingNavigation.mockImplementation(() => {
+      topsAtCancel.push(view.scroller.scrollTop);
+    });
+    view.controller.notifyLayout("resize");
+    expect(view.cancelPendingNavigation).not.toHaveBeenCalled();
+    view.grow(38);
+    view.controller.notifyLayout("resize");
+    expect(view.scroller.scrollTop).toBe(4438);
+    expect(topsAtCancel[0]).toBe(4400);
+  });
+
+  test("a follower moved above the end no longer follows at the end before its scroll event", () => {
+    controlledFrames();
+    const view = harness();
+    expect(view.controller.followsAtEnd).toBe(true);
+    view.scroller.scrollTop = 4356;
     expect(view.controller.wantsFollow).toBe(true);
-    expect(view.controller.getSnapshot().isAtBottom).toBe(true);
-    view.grow(-120);
-    view.scrollTo(2000);
+    expect(view.controller.followsAtEnd).toBe(false);
+    view.scroller.dispatchEvent(new Event("scroll"));
     expect(view.controller.wantsFollow).toBe(false);
-    expect(view.controller.getSnapshot().isAtBottom).toBe(false);
+    expect(view.controller.followsAtEnd).toBe(false);
+  });
+
+  test.each(["bare", "wheel", "pointer"])(
+    "a %s scroll away releases follow though the rows it mounts clamp it to the end",
+    (input) => {
+      controlledFrames();
+      const view = harness();
+      if (input === "wheel") view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -44 }));
+      if (input === "pointer") view.scroller.dispatchEvent(new PointerEvent("pointerdown"));
+      // Rows above measure shorter than estimated; the browser clamps the offset
+      // until the virtualizer's compensation gives the reader their gap back.
+      const measureRows = () => {
+        view.grow(-231);
+        view.scroller.scrollTop = 4169;
+      };
+      document.addEventListener("scroll", measureRows, { capture: true, once: true });
+      disposals.push(() => document.removeEventListener("scroll", measureRows, true));
+      view.scrollTo(4356);
+      expect(view.controller.wantsFollow).toBe(false);
+      view.scrollTo(4125);
+      view.controller.notifyLayout("list-height");
+      expect(view.scroller.scrollTop).toBe(4125);
+      expect(view.controller.getSnapshot().isAtBottom).toBe(false);
+    },
+  );
+
+  test("a bare scroll away releases follow though an earlier listener resized the list", () => {
+    controlledFrames();
+    const view = harness();
+    // The virtualizer's listener runs first and shows the "Scroll down"
+    // button, whose dock growth is not what moved the reader.
+    const growDock = () => {
+      if (view.scroller.scrollTop < 4400) view.grow(22);
+    };
+    document.addEventListener("scroll", growDock, true);
+    disposals.push(() => document.removeEventListener("scroll", growDock, true));
+    view.scrollTo(4312);
+    expect(view.controller.wantsFollow).toBe(false);
+    view.controller.notifyLayout("resize");
+    expect(view.scroller.scrollTop).toBe(4312);
   });
 
   // WebKit's animated wheel tick (to-do 7766, retired; transcript-scroll.md, "Reader input"): its first step meets a list that

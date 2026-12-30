@@ -1,7 +1,7 @@
 # Tool group fold: a long group's inner viewport shows no entries in time
 
 - **ID:** 9980
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-11
 - **Base:** `14df965440e658e09a7b3ce03530bc1781ac2b01` (`main`).
 - **Observed head:** `aa7b41b35` on branch `fix-failing-ci-fc33ea27615f-r1`.
@@ -168,3 +168,30 @@ stays `open`.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Focus and selection passed 16/16 in the long list.
 
 Still open. A miss needs the pointerdown and pointerup targets, intervening scroll writes and expanded state to distinguish a lost click from delayed rendering.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a product fault: the click was lost. Playwright scrolls the
+  button into view (44 px up) and presses before the browser has sent the `scroll`
+  event, so the list still counted the reader as following the end. It then
+  mounted the focus-protected rows during the press instead of after it. The list
+  shrank by 465 px, the browser clamped the offset, the button moved, and the
+  release hit another element.
+- **Fix:** the press rule asks whether the list is following *and* at its end
+  (`followsAtEnd` in
+  `apps/web/src/lib/transcript-scroll/transcript-scroll-controller.ts`, used by
+  `VirtualizedMessageList.tsx`). A list that is not at its end waits for the press
+  to finish. `ToolGroupFold.spec.ts` has a test that scrolls and presses in one
+  task.
+- **Reproduced:** yes — a probe logged the pointer targets of one lost click in
+  640 on the old build. The new test failed 20 of 20 on the old build (the button
+  moved 43.5 to 44 px) and passed 20 of 20 after. The click probe then lost 0 of
+  1,280.
+- **Stress:** `bunx playwright test --config e2e/playwright.config.ts
+  e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
+  e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
+  --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
+  projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
+  none failed. In WebKit, some `ToolGroupFold.spec.ts` cases fail on both the
+  original and the fixed build. CI does not run this spec in WebKit. macOS was not
+  tested.

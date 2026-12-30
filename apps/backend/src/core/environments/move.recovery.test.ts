@@ -359,6 +359,14 @@ test("a lock that outlived its move is taken away at the next start", async () =
   expect(await exists(locked)).toBe(true);
 
   await storage.updateEnvironment(environment.id, { worktreeMove: null });
+
+  // So does one that a move of the project folder found and relies on.
+  const { fence } = context.runtime.environments;
+  expect(fence.beginMove(environment.id)).toBe(true);
+  await releaseStrandedMoveLocks(context);
+  expect(await exists(locked)).toBe(true);
+  fence.endMove(environment.id);
+
   await releaseStrandedMoveLocks(context);
   expect(await exists(locked)).toBe(false);
 

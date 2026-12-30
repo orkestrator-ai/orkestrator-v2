@@ -625,7 +625,8 @@ export const PUBLIC_PROJECT_SETTINGS: readonly PublicSettingDescriptor[] = Objec
     type: "string-list",
     inherits: false,
     application: "next-environment",
-    description: "Untracked files copied into new environments.",
+    description:
+      "Files outside Git copied into new environments. A file Git tracks is copied only when it has uncommitted changes in the project folder.",
   },
   {
     key: "entryPort",

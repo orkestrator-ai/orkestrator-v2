@@ -1113,6 +1113,8 @@ when an affected leaf cannot supply enough evidence. The model is in
   first and only reclaims a destination that is still its own copy. A journal
   under `project-moves/` in the data directory records each destructive step,
   and startup restores (or, if the commit landed, keeps) an interrupted move.
+  Every linked worktree stays registered
+  ([below](#worktrees-during-a-project-move)).
   The status read keeps the latest outcome under its request key, so a
   refusal because the location changed is shown, and a start whose reply was
   lost is matched with its job. For older nodes it reads the path with
@@ -1264,6 +1266,141 @@ when an affected leaf cannot supply enough evidence. The model is in
   them; the approval panel can record it on every machine with the project
   ([setup-approval.md](setup-approval.md#several-machines)).
 - File contents are never written to logs, receipts or transcripts.
+
+### Worktrees during a project move
+
+A `git worktree prune` deletes Git's record of a worktree (its index, HEAD and refs)
+when the record looks dead. Orkestrator prunes when it deletes an environment, and
+since Git 2.5x the maintenance that any `git fetch` starts prunes in the background.
+Beside a move of the project folder, a prune could do that to a healthy environment:
+
+| Step of the move | Can a prune remove a worktree's record? |
+| --- | --- |
+| Copying to another disk, and before the folder moves | No |
+| The instant the project folder is renamed | Yes, even a locked one: prune looks for the record at its absolute path, which has just gone, and deletes it by a path relative to its working directory, which moved along |
+| Folder moved, record not yet repaired | Only with relative links (`worktree.useRelativePaths`), which then point nowhere |
+| `git worktree repair` writes the record | Yes: Git empties the `gitdir` file before it writes the path |
+| Record repaired, new path being published | No |
+| Undoing the move, or recovering it after a crash | As for the move itself: the same rename and repair |
+
+Those are the answers for a move that renames the folder. A prune can also be
+suspended between finding a record dead and deleting it, for longer than the move
+takes, so nothing done after the rename can make up for it. Worktrees inside the
+project folder are not affected: such a move is refused.
+
+A project move therefore never renames the project folder
+(`environments/project-move-transfer.ts`). It moves what is in it to a new folder,
+which then gets the new name:
+
+- The old folder stays where it is until the new path is published. In it stays a stub
+  of each worktree's record, with the two files prune decides by: `gitdir`, which names
+  the worktree, and Git's own lock. As long as the folder is there, a prune finds a
+  valid, locked record, so it does not decide to delete one, and no late deletion can hit
+  a move that was undone. Undoing moves the contents back.
+- After publication the live records are in a folder that no earlier process has as its
+  working directory. What is left of the old folder is removed, as is what is left of the
+  new one after an undone move ([below](#removing-the-emptied-records)). A file that
+  something has written there meanwhile is kept, and the move reports it.
+- Each move gives the records new names, `<name>-moved-<random>`, and undoing it the
+  former ones. Only the folder in `.git/worktrees/` is called that: worktree folders,
+  branches and what `git worktree list` shows stay as they are. The journal has both
+  names. A move whose journal would be too large for recovery to read (more than about
+  2,000 records with very long names) is refused before it touches anything.
+- A former name stays reserved in the checkout, as a folder in `.git/worktrees/` with
+  nothing but a lock. A new worktree of that name gets Git's next one, `<name>1`. Git
+  neither lists nor prunes a reservation. Names of more than 250 bytes are not reserved,
+  because Git could then not add a worktree of that name at all.
+- A worktree that is added to the new place before an undone move ends is kept. Its record
+  gets a name of its own, which each attempt to undo that move works out again.
+- A record that is a link, or whose `gitdir` file is one, stops the move: writing there
+  would change a file outside the checkout.
+- Moving the contents is one rename per entry and copies no project files. Across
+  disks, also for a mounted folder inside the project, the move is a verified copy, and
+  the original is set aside the same way. A process that still has the old folder as its
+  working directory does not follow the move, as with a copy. The new folder has the
+  permissions of the old one, but not its extended attributes or access control list.
+
+`environments/project-move-guard.ts` sets Git's lock (`.git/worktrees/<name>/locked`),
+which prune respects, on every linked worktree, also those that are no environment. It
+protects the records at the new place until they are repaired:
+
+- The reason names the project and a random id of this move, which the journal keeps. A
+  lock is taken away only when it has that id. One that somebody else has set is left as
+  it is, during the move and afterwards.
+- A lock appears together with its reason, so a crash leaves none that nobody can place.
+
+The journal is written before the first lock, so a start after a crash finds the locks
+and wherever the contents are. Recovery puts the contents back (or, if the commit landed,
+leaves them), repairs the records, and only then takes the locks away. The journal stays
+until all of that is done, also when the new disk is offline or one lock could not be
+removed, and the next start tries again. Another move of the project finishes the earlier
+one first. Deleting an environment also takes away the lock a project move left on its
+worktree. Moving a single environment is protected separately
+([disk-usage.md](../development/disk-usage.md)).
+
+#### Removing the emptied records
+
+A prune that was started before the move can still be at work in the old folder when what
+is left there is to be removed, and can be suspended anywhere in its work. It opens
+`.git/worktrees`, reads the names, looks at each record, and closes the folder only after
+it has judged and perhaps deleted the last one. So a prune that does not have the folder
+open cannot decide about a record any more
+(`environments/project-move-readers.ts`):
+
+- **New prunes are kept out.** `.git/worktrees` loses the permission to be read. A prune
+  that comes now cannot open it and ends without a report. One that is already at work
+  still finds every record complete and locked, because searching the folder stays allowed.
+- **Running ones are waited for.** The move looks for Git processes that have the folder
+  open, with `/proc` on Linux and `lsof` on macOS, until there is none. That takes a
+  fraction of a second, unless something suspends the prune.
+  On a busy Mac `lsof` sometimes fails for a moment. That answers nothing, so the move
+  looks again: it goes on only after two looks in a row that worked and found no process.
+- **Then `worktrees` leaves in one rename** and is deleted as
+  `.git/orkestrator-emptied-worktrees-<move id>`, where Git does not look. When something
+  else was written to a record, all of them stay where they are, locked. One that it was
+  written to after the rename stays as well, with its lock.
+
+So no prune reports or deletes a leftover record. The records of a whole copy that is
+deleted, after an undone move across disks or as the backup of a finished one, leave the
+same way first.
+
+The wait for the records of a backup can take seconds. So the backup is checked for changes
+once more after it, however it ended. When a file in it has changed meanwhile, the backup is
+kept with its records in their place, and the user is told, as when it had changed before.
+
+**When a prune does not end within ten seconds**, or `lsof` still fails then, the
+leftovers stay, whole, locked and readable. The move itself is finished or undone all
+the same, and the project can be used. The user is told that the rest is done at the
+next start, and the journal says that only that is left (`committed` or `undone`).
+Another move of the project, also one back to that folder, finishes it first, and is
+refused for as long as Git is still reading there.
+
+The ten seconds are for the whole move: a copy across disks has two folders to clean up,
+which share them. No look is repeated after that, and a repeated `lsof` is stopped at the
+end of them. A folder whose turn comes later is still looked at, for at most five seconds a
+look, and goes when two looks in a row find nobody.
+
+**The backup of a finished copy is the exception to the next start.** When only its
+records cannot be removed, and no file in it has changed, it stays, whole and with its
+locks, and the message names its place. The journal is cleared, and Orkestrator does not
+try again: the user deletes the backup. When something else is left to do as well, the
+next start does that, takes this move's locks off the backup and keeps it. It could no
+longer tell whether a file there has changed since the copy.
+
+**What this cannot see** is a prune of another user or one on another machine that shares
+the disk, and the permission does not stop one that runs as root. Such a prune can find a
+record gone and then reports `not a valid directory` or `gitdir file does not exist`. The
+new and the reserved names are for that case: when the project has returned to the same
+path, a late deletion there hits a name that no record has any more, or the reservation of
+that name. The first one uses up the reservation, so a second could delete a worktree that
+was added under that name since. The same holds for names of more than 250 bytes, and for
+a name whose worktree was deleted after an undone move, when the project moves to the
+refused path later.
+
+The removal deletes only what a move leaves there. It never follows a link, and the random
+id of the move in the folder's name keeps it from taking anything else for its own.
+
+A backend that stops during the removal finishes it at the next start.
 
 ### Comparing and updating project files across leaves
 

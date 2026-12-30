@@ -693,11 +693,13 @@ export function VirtualizedMessageList<TMessage>({
     };
     // A press focuses its control at pointerdown. Protecting that row grows
     // the overscan, and measuring the rows it mounts shrinks the list. A
-    // follower stays pinned to the end, but a released reader near the end
-    // is clamped and only put back a frame later, so the control can move
-    // before pointerup: the click lands on another element and is lost. For
-    // a released reader, protect the row once the press has finished (after
-    // its click, which the browser dispatches in the same task as pointerup).
+    // follower at the end stays pinned to it, but a reader above the end is
+    // clamped and only put back a frame later, so the control can move before
+    // pointerup: the click lands on another element and is lost. For a reader
+    // above the end, protect the row once the press has finished (after its
+    // click, which the browser dispatches in the same task as pointerup). That
+    // is judged on the offset, not only on follow: a control scrolled into view
+    // for the press moves the list before its `scroll` event releases follow.
     // A follower keeps protection at once: deferred, its rows would mount
     // while the click's own growth is being followed.
     const view = ownerDocument.defaultView ?? window;
@@ -706,7 +708,7 @@ export function VirtualizedMessageList<TMessage>({
     let pressTimer: ReturnType<typeof setTimeout> | null = null;
     const onPointerDown = () => {
       const current = controllerRef.current;
-      pressing = current !== undefined && !current.wantsFollow;
+      pressing = current !== undefined && !current.followsAtEnd;
     };
     const onPointerEnd = () => {
       if (!pressing) return;

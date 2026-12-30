@@ -320,6 +320,7 @@ For shared workflows, apply the [backend ownership checklist](docs/architecture/
 
 - Avoid files larger than 2000 lines of code. Where files get this big, split them into smaller files, groups around a logical boundary. Also split the tests so that they line up with the split on the file they are testing.
 - Do not log secrets such as API keys, tokens, SSH keys, or credential file contents.
+- Send look-ups that do not depend on each other together, in one step, and search with `git grep` or `rg`, not `grep -r` from the top of a checkout.
 
 ## Reporting checks
 

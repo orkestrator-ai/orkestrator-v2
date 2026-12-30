@@ -671,6 +671,35 @@ describe("GraphRunTab rehydration", () => {
     expect(calls("graph_run_get").at(-1)).toEqual({ runId: "run-1", knownRevision: 1 });
   });
 
+  test("a focused step keeps its focus and its keyboard menu when an update fails or restarts it", async () => {
+    stored = reviewRun([act({ nodeId: "plan" }, { state: "running" })]);
+    renderTab();
+    await screen.findByTestId("graph-run-title");
+    const step = faceOf("plan");
+    step.focus();
+    const updates = [
+      act({ nodeId: "plan" }, { state: "failed", error: "The planner exited" }),
+      act({ nodeId: "plan" }, { state: "running" }),
+    ];
+    for (const [index, activation] of updates.entries()) {
+      reactAct(() => {
+        appCommandStore(graphRunStore)
+          .getState()
+          .applyRun(reviewRun([activation], { revision: index + 2 }));
+      });
+      expect(faceOf("plan").getAttribute("data-flow-state")).toBe(activation.state);
+      // The same button, not one drawn anew: a replaced button drops the focus,
+      // and with it the key press that opens the menu.
+      expect(faceOf("plan") === step).toBe(true);
+      expect(document.activeElement === step).toBe(true);
+      fireEvent.keyDown(document.activeElement!, { key: "F10", shiftKey: true });
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).getAllByRole("menuitem").length).toBeGreaterThan(0);
+      fireEvent.keyDown(menu, { key: "Escape" });
+      await waitFor(() => expect(document.activeElement === step).toBe(true));
+    }
+  });
+
   test("a run that finished while the tab was unmounted shows its final state on return", async () => {
     stored = reviewRun([act({ nodeId: "plan" }, { state: "running" })]);
     const first = renderTab();

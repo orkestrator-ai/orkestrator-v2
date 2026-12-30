@@ -345,6 +345,8 @@ export class TranscriptScrollController {
   private atBottom = true;
   private lastObservedTop = 0;
   private lastObservedEnd = 0;
+  /** The end when layout was last delivered or pinned; a `scroll` that finds another came with a layout change. */
+  private laidOutEnd = 0;
   private userScrollUntil = 0;
   /** When the reader last gave input that will scroll this transcript. */
   private lastInputAt = Number.NEGATIVE_INFINITY;
@@ -412,6 +414,17 @@ export class TranscriptScrollController {
 
   get wantsFollow(): boolean {
     return this.state.wantsFollow;
+  }
+
+  /**
+   * Following, with the viewport at the end now. A viewport moves before its
+   * `scroll` event is dispatched, so `wantsFollow` alone still holds for a
+   * reader who has just left.
+   */
+  get followsAtEnd(): boolean {
+    if (!this.state.wantsFollow) return false;
+    const el = this.scroller;
+    return !el || readScrollMetrics(el).distanceFromEnd < STICK_RELEASE_DISTANCE_PX;
   }
 
   get mode(): ViewportMode {
@@ -606,6 +619,7 @@ export class TranscriptScrollController {
     if (!element) return;
     this.lastObservedTop = element.scrollTop;
     this.lastObservedEnd = readScrollMetrics(element).maxScrollTop;
+    this.laidOutEnd = this.lastObservedEnd;
     if (element.clientHeight > 0) this.shownTop = element.scrollTop;
     const detach = this.listen(element);
     Object.defineProperty(element, SCROLL_DIAGNOSTICS_PROPERTY, {
@@ -748,6 +762,9 @@ export class TranscriptScrollController {
    * correction it causes is never painted at the displaced position.
    */
   notifyLayout(source: "resize" | "list-height" | "mutation" | "tool-group-fold"): void {
+    if (source === "resize" && this.scroller) {
+      this.laidOutEnd = readScrollMetrics(this.scroller).maxScrollTop;
+    }
     if (!this.state.active) return;
     if (source === "mutation") {
       this.scheduleGrowthFrame();
@@ -971,11 +988,17 @@ export class TranscriptScrollController {
       return;
     }
     const metrics = readScrollMetrics(el);
+    this.laidOutEnd = metrics.maxScrollTop;
     if (this.readerMovedUpUnobserved(metrics)) return;
     // Only ever move down. Shrinking content is clamped by the browser, and
     // pulling the viewport up would fight a reader mid-gesture.
     if (metrics.maxScrollTop > metrics.scrollTop) {
       this.counters.growthPins += 1;
+      // The end supersedes wherever the virtualizer was still going. It
+      // retries its last navigation when rows refresh within 150 ms, and after
+      // a remount that is the restored offset: the retry undid this pin and
+      // read as the reader leaving (flake 10150).
+      this.adapter.cancelPendingNavigation();
       this.adapter.writeScrollTop(metrics.maxScrollTop);
     }
   }
@@ -1593,7 +1616,8 @@ export class TranscriptScrollController {
     return true;
   }
 
-  private handleScroll(el: HTMLElement): void {
+  /** `atEvent` is the geometry before any other listener of the event ran. */
+  private handleScroll(el: HTMLElement, atEvent: ScrollMetrics | null = null): void {
     if (this.keepOffsetAcrossHide(el)) return;
     const metrics = readScrollMetrics(el);
     const previous = this.lastObservedTop;
@@ -1627,18 +1651,23 @@ export class TranscriptScrollController {
       this.lastInputAt = t;
     }
     const armed = t < this.userScrollUntil;
+    // Judge a departure on the geometry the event arrived with: the
+    // virtualizer's listener runs first and can already have resized the dock
+    // (the "Scroll down" button), or mounted rows above that measure shorter,
+    // which clamps the offset to the end until it compensates for them.
+    const moved = atEvent ?? metrics;
     if (!armed && !this.pointerHeld && !this.touchActive) {
       // Browser find, focus navigation and assistive technology can move an
       // idle viewport without a classified input event. Upward movement that
       // increases the gap without end growth is a departure too. Comparing
       // gaps also excludes shrinking-content compensation at the end.
-      // Release follow before the affordance resizes the dock and pins again.
+      // A clamp followed by growth is not a departure either.
       if (
-        metrics.maxScrollTop <= previousEnd &&
-        metrics.scrollTop < previous - POINTER_SCROLL_UP_TOLERANCE_PX &&
-        metrics.distanceFromEnd >= STICK_RELEASE_DISTANCE_PX &&
-        metrics.distanceFromEnd >
-          Math.max(0, previousEnd - previous) + POINTER_SCROLL_UP_TOLERANCE_PX
+        moved.maxScrollTop <= previousEnd &&
+        !this.clampedThenRegrown(moved) &&
+        moved.scrollTop < previous - POINTER_SCROLL_UP_TOLERANCE_PX &&
+        moved.distanceFromEnd >= STICK_RELEASE_DISTANCE_PX &&
+        moved.distanceFromEnd > Math.max(0, previousEnd - previous) + POINTER_SCROLL_UP_TOLERANCE_PX
       ) {
         this.dispatch({ type: "user-departed" }, "cancelled");
         this.scheduleAnchorCapture();
@@ -1652,22 +1681,49 @@ export class TranscriptScrollController {
       if (op) this.counters.userInterruptions += 1;
       this.dispatch({ type: "user-navigation" }, "cancelled");
     }
-    this.evaluateMovement(metrics.scrollTop, previous, metrics.distanceFromEnd, armed);
+    this.evaluateMovement(metrics, previous, armed, moved);
     // The first departure changes follow intent inside evaluateMovement.
     // Capture only after that transition so a single scroll establishes a place.
     this.scheduleAnchorCapture();
   }
 
-  private evaluateMovement(top: number, previous: number, distance: number, armed: boolean): void {
+  /**
+   * Whether an idle upward movement is the browser's clamp to a list that
+   * shrank and has grown again since. Both reach the controller as the one
+   * `scroll` event of the clamp, which shows a lower offset with a gap below it
+   * (flake 1601); the resize delivery of that growth pins the follower.
+   *
+   * Only an end that moved since layout was last delivered can hide a clamp.
+   * The offset then sits exactly at the shorter end when that end was
+   * delivered. When it was not (a script laid the list out twice within one
+   * frame), nothing recorded where the clamp was, so a movement that stays
+   * within a viewport of the end is taken for one; a longer jump is the reader's
+   * (browser find, focus navigation) and must not be pinned back.
+   */
+  private clampedThenRegrown(moved: ScrollMetrics): boolean {
+    if (Math.abs(moved.maxScrollTop - this.laidOutEnd) < STICK_RELEASE_DISTANCE_PX) return false;
+    return (
+      Math.abs(moved.scrollTop - this.laidOutEnd) < STICK_RELEASE_DISTANCE_PX ||
+      moved.distanceFromEnd < moved.clientHeight
+    );
+  }
+
+  /** `moved` is the geometry the movement itself left; `metrics` is current. */
+  private evaluateMovement(
+    metrics: ScrollMetrics,
+    previous: number,
+    armed: boolean,
+    moved: ScrollMetrics = metrics,
+  ): void {
     const tolerance = armed ? 0 : POINTER_SCROLL_UP_TOLERANCE_PX;
-    if (top < previous - tolerance) {
+    if (moved.scrollTop < previous - tolerance) {
       // A shrinking list or growing viewport lowers scrollTop while leaving
       // the reader at the end; only movement that ends away from it counts.
-      if (distance >= STICK_RELEASE_DISTANCE_PX)
+      if (moved.distanceFromEnd >= STICK_RELEASE_DISTANCE_PX)
         this.dispatch({ type: "user-departed" }, "cancelled");
       return;
     }
-    if (top > previous && distance < STICK_RELEASE_DISTANCE_PX) {
+    if (metrics.scrollTop > previous && metrics.distanceFromEnd < STICK_RELEASE_DISTANCE_PX) {
       this.dispatch({ type: "user-arrived" });
     }
   }
@@ -1728,6 +1784,7 @@ export class TranscriptScrollController {
      *   so the offset put back was clamped again, to that shorter range.
      */
     let browserScroll: Event | null = null;
+    let captured: { event: Event; metrics: ScrollMetrics } | null = null;
     const onScrollCapture = (event: Event) => {
       if (event.target !== el) return;
       if (el.clientHeight === 0 && el.scrollHeight === 0) {
@@ -1736,13 +1793,16 @@ export class TranscriptScrollController {
         return;
       }
       if (this.keepOffsetAcrossHide(el)) browserScroll = event;
+      else captured = { event, metrics: readScrollMetrics(el) };
     };
     const onScroll = (event: Event) => {
+      const atEvent = captured?.event === event ? captured.metrics : null;
+      captured = null;
       if (event === browserScroll) {
         browserScroll = null;
         return;
       }
-      this.handleScroll(el);
+      this.handleScroll(el, atEvent);
     };
     const onPointerDown = (event: PointerEvent) => {
       this.pointerHeld = true;
@@ -1772,7 +1832,7 @@ export class TranscriptScrollController {
       const metrics = readScrollMetrics(el);
       const previous = this.touchScrollTop;
       this.touchScrollTop = metrics.scrollTop;
-      this.evaluateMovement(metrics.scrollTop, previous, metrics.distanceFromEnd, false);
+      this.evaluateMovement(metrics, previous, false);
     };
     const onTouchEnd = () => {
       this.touchActive = false;

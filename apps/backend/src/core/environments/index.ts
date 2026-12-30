@@ -10,8 +10,10 @@
 // `cleanup-ledger.ts`, `cleanup-reconciler.ts`; see
 // docs/architecture/environment-deletion.md) and what it could not finish
 // (`unfinished-deletions.ts`), moving an environment's
-// checkout (`move.ts`, `move-sessions.ts`), local environment isolation
-// (`isolation.ts`, `port-probe.ts`; see
+// checkout (`move.ts`, `move-sessions.ts`) and keeping its worktree registered
+// while the project folder moves (`project-move-guard.ts`,
+// `project-move-transfer.ts`), local environment isolation (`isolation.ts`,
+// `port-probe.ts`; see
 // docs/architecture/environment-isolation.md), per-environment data
 // directories (`state-paths.ts`), process usage (`process-usage.ts`), the
 // in-environment agent-skills scanner (`agent-skills.ts`), generated names
@@ -74,6 +76,21 @@ export {
   isGeneratedEnvironmentName,
   LEGACY_TIMESTAMP_ENVIRONMENT_NAME,
 } from "./name.js";
+export { guardProjectWorktrees, releaseProjectWorktrees } from "./project-move-guard.js";
+export { newReaderBudget, type ReaderBudget } from "./project-move-readers.js";
+export {
+  formerRecordNames,
+  makeFolderLike,
+  newRecordNames,
+  type RecordMove,
+  type RecordNames,
+  removeEmptiedCheckout,
+  renameCopiedRecords,
+  reopenCheckoutRecords,
+  restoreCheckoutRecords,
+  retireCheckoutRecords,
+  transferCheckout,
+} from "./project-move-transfer.js";
 export {
   EnvironmentOperations,
   type ClientEnvironmentSetupStartResult,

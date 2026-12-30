@@ -123,9 +123,10 @@ function PriorityProbe({ id }: { id: string }) {
 }
 
 /** A transcript controller holding only what these tests read: follow intent. */
-function fakeController(wantsFollow: boolean) {
+function fakeController(wantsFollow: boolean, atEnd = wantsFollow) {
   return {
     wantsFollow,
+    followsAtEnd: wantsFollow && atEnd,
     generation: 0,
     currentOwner: null,
     holdingStructure: false,
@@ -290,6 +291,25 @@ describe("VirtualizedMessageList keep-mounted protection", () => {
     scrollTo(9);
     expect(document.activeElement).toBe(button);
     expect(rowElement("m-5")?.contains(button)).toBe(true);
+  });
+
+  test("a follower already moved above the end is pressed like a released reader", async () => {
+    // Flake 9980: the control was scrolled into view for the press, and the
+    // press came before the `scroll` event that releases follow.
+    renderList({ controller: fakeController(true, false) });
+    scrollTo(4);
+    const button = screen.getByRole("button", { name: "Action m-5" });
+    act(() => {
+      fireEvent.pointerDown(button);
+      button.focus();
+    });
+    expect(rowElement("m-2") === null).toBe(true);
+    act(() => {
+      fireEvent.pointerUp(button);
+    });
+    expect(rowElement("m-2") === null).toBe(true);
+    await settleTask();
+    expect(rowElement("m-2")?.isConnected).toBe(true);
   });
 
   test("a cancelled press protects its row once it ends, like a released one", async () => {

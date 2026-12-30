@@ -56,13 +56,29 @@ function launch(root: string, timeout: number) {
   return { child, output: new Response(child.stdout).text() };
 }
 
-function expectStopped(ready: string) {
+/** Gone, or a killed orphan the OS has yet to reap. */
+const STOPPED = /^(?:Z.*)?$/;
+
+async function expectStopped(ready: string) {
   const pid = readFileSync(ready, "utf8");
   expect(pid).toMatch(/^\d+$/);
-  // A killed orphan may briefly remain as a zombie until the OS reaps it.
+  // The classifier returns once the group's output pipes close. A killed process
+  // closes them before the OS has finished ending it, so on a busy host it can
+  // still show as running for a moment. Nothing else ends this process: one the
+  // classifier did not kill is still here at the deadline.
+  const deadline = Date.now() + 2_000;
+  let state = processState(pid);
+  while (!STOPPED.test(state) && Date.now() < deadline) {
+    await Bun.sleep(20);
+    state = processState(pid);
+  }
+  expect(state).toMatch(STOPPED);
+}
+
+function processState(pid: string) {
   const state = spawnSync("ps", ["-o", "stat=", "-p", pid], { encoding: "utf8" });
   expect(state.error).toBeUndefined();
-  expect(state.stdout.trim()).toMatch(/^(?:Z.*)?$/);
+  return state.stdout.trim();
 }
 
 test("SIGTERM reaps a live classifier group without starting another test or writing the list", async () => {
@@ -78,7 +94,7 @@ test("SIGTERM reaps a live classifier group without starting another test or wri
     expect(await child.exited).toBe(143);
     expect(await output).not.toContain("Node set:");
     expect(readFileSync(list, "utf8")).toBe("original list");
-    expectStopped(ready);
+    await expectStopped(ready);
   } finally {
     if (child.exitCode === null) child.kill("SIGTERM");
     await child.exited;
@@ -92,7 +108,7 @@ test("a timeout kills descendants and named writes drop only the failed classifi
   try {
     expect(await child.exited).toBe(0);
     expect(await output).toContain(`DOM  ${blocked}: timed out`);
-    expectStopped(ready);
+    await expectStopped(ready);
     const contents = readFileSync(list, "utf8");
     expect(contents).not.toContain(blocked);
     expect(contents).toContain(passing);

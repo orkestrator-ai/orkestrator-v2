@@ -41,6 +41,27 @@ operation owns it) or **inactive**.
   growth releases follow even without classified input (browser find,
   focus navigation, assistive technology), so the control remains available
   after the dock lays out again.
+- Movement is judged on the geometry its `scroll` event arrived with, read in
+  the window's capture phase. Virtuoso's own listener runs before the
+  controller's and re-renders synchronously: it can grow the dock (the "Scroll
+  down" button) or mount rows above that measure shorter, which clamps the
+  offset to the end for a frame. Judged after that, a small upward move read as
+  growth or as still being at the end, and the reader was pulled back.
+- A clamp that growth follows is not the reader's movement. The browser
+  reports a clamp only in the next frame's `scroll` event; when the
+  list shrank, clamped a follower and grew again before it, the one event
+  showed a lower offset with a gap below it and released follow short of the
+  latest row (flake 1601). So while the end is not where the last resize
+  delivery or pin left it (`laidOutEnd`), idle movement keeps follow when it
+  stops at that delivered end, which is a clamp, or within one viewport of the
+  current end, since a shorter list laid out twice in one frame is never
+  delivered. A longer jump (browser find, focus navigation) releases follow
+  whether or not the layout change has been delivered.
+- A growth pin retires the library's pending navigation first
+  (`cancelPendingNavigation`). Virtuoso retries its last index navigation when
+  rows refresh within 150 ms, and after a remount that is the restored offset:
+  the retry undid the pin and read as the reader leaving, so a transcript
+  reopened while it streamed stopped following (flake 10150).
 - Every navigation (latest, find, message link, history, restore, row) is one
   operation with a generation. Starting one retires the previous one at every
   layer: its frames, the library's pending work (`cancelPendingNavigation`)
@@ -175,14 +196,16 @@ focused a link) is.
 The hold restores the place a frame later, which is too late for a click: a
 press focuses its control at pointerdown, and a released reader near the end
 is clamped as the protected rows measure, so the control moved before
-pointerup and the click was lost (flake 9980). For a reader who is not
-following, `VirtualizedMessageList` therefore protects focus that arrives
-during a press in the task after the press ends. The press ends at
+pointerup and the click was lost (flake 9980). For a reader who is not at the
+end, `VirtualizedMessageList` therefore protects focus that arrives
+during a press in the task after the press ends. The offset decides, not only
+follow (`followsAtEnd`): a control scrolled into view for the press moves the
+list before the `scroll` event that releases follow is dispatched. The press ends at
 `pointerup` or `pointercancel`, or, when no release arrives, at a
 non-modifier key, a context menu, a native drag or the window losing focus,
 so a lost release cannot defer later keyboard focus. Focus that moves
-outside a press supersedes a protection the press left pending. A follower
-is protected at pointerdown as before.
+outside a press supersedes a protection the press left pending. A follower at
+the end is protected at pointerdown as before.
 
 ## Semantic anchors and history
 

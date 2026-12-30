@@ -8,6 +8,7 @@ import {
 import { createHash } from "node:crypto";
 import { startEnvironmentOnce } from "../commands/environment.js";
 import { moveProjectFiles } from "../commands/project-move-files.js";
+import { startReader } from "../commands/project-move-held-prune-test-support.js";
 import {
   projectMoveJournal,
   recoverInterruptedProjectMoves,
@@ -26,6 +27,7 @@ import {
   isolatedHomes,
   registerEnvironmentMoveFixtureHooks,
 } from "./move-test-support.js";
+import { readerWait } from "./project-move-readers.js";
 
 registerEnvironmentMoveFixtureHooks();
 
@@ -50,6 +52,13 @@ async function fixture() {
 async function commonDir(tree: string) {
   const { stdout } = await runCommand("git", ["-C", tree, "rev-parse", "--git-common-dir"]);
   return fs.realpath(path.resolve(tree, stdout.trim()));
+}
+
+/** The lock of a worktree's record, which a move gives a new name. */
+async function movedLock(root: string, worktree: string) {
+  const records = path.join(root, ".git", "worktrees");
+  const name = (await fs.readdir(records)).find((entry) => entry.startsWith(`${worktree}-moved-`));
+  return path.join(records, name!, "locked");
 }
 
 for (const forceCopy of [false, true]) {
@@ -121,6 +130,10 @@ test("linked submodules keep their own backlinks to the moved checkout", async (
   const env = await startLocal();
   await storage.updateEnvironment(env.id, { status: "stopped" });
   await addNestedSubmodules(root, projectPath, env.worktreePath!);
+  const commit = spyOn(storage, "commitProjectMove").mockRejectedValueOnce(new Error("refused"));
+  await expect(moveProject(input, context)).rejects.toThrow("refused");
+  await expectSubmodulesLinked(env.worktreePath!);
+  commit.mockRestore();
   await moveProject(input, context);
   await expectSubmodulesLinked(env.worktreePath!);
 }, 30_000);
@@ -266,7 +279,7 @@ test("an EXDEV rename falls back to verified copy and a late notification failur
   const { input, storage, context, projectPath, dest } = await fixture();
   const rename = fs.rename.bind(fs);
   const attempt = spyOn(fs, "rename").mockImplementation(async (from, to) => {
-    if (from === projectPath && to === dest)
+    if (String(from).startsWith(projectPath + path.sep) && String(to).includes(".ork-move-"))
       throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
     return rename(from, to);
   });
@@ -277,7 +290,10 @@ test("an EXDEV rename falls back to verified copy and a late notification failur
   }));
   try {
     const result = await moveProject(input, context);
-    expect(attempt).toHaveBeenCalledWith(projectPath, dest);
+    expect(attempt).toHaveBeenCalledWith(
+      path.join(projectPath, ".git", "HEAD"),
+      expect.stringContaining(".ork-move-"),
+    );
     expect(result.message).toContain("Refresh");
     expect((await storage.getProject(input.projectId))?.localPath).toBe(dest);
     expect(await commonDir(dest)).toBe(path.join(dest, ".git"));
@@ -452,14 +468,114 @@ test("startup recovery restores a move the backend stopped during publication", 
     },
   );
   await stopped;
-  expect(await exists(projectPath)).toBe(false);
+  expect(await exists(path.join(projectPath, "README.md"))).toBe(false);
+  const locked = path.join(".git", "worktrees", path.basename(env.worktreePath!), "locked");
+  expect(await exists(path.join(projectPath, locked))).toBe(true);
+  expect(await exists(await movedLock(dest, path.basename(env.worktreePath!)))).toBe(true);
   await recoverInterruptedProjectMoves(context);
+  expect(await exists(path.join(projectPath, locked))).toBe(false);
   expect(await fs.readFile(path.join(projectPath, "README.md"), "utf8")).toBe("fixture");
   expect(await commonDir(env.worktreePath!)).toBe(path.join(projectPath, ".git"));
   expect(await exists(dest)).toBe(false);
   expect(await fs.readdir(path.join(storage.getDataDir(), "project-moves"))).toEqual([]);
   await startEnvironmentOnce(env.id, context, () => {});
   expect((await storage.getEnvironment(env.id))?.status).toBe("running");
+}, 30_000);
+
+test("startup recovery keeps its record until every worktree is unlocked", async () => {
+  const { storage, context, input, root, projectPath, dest } = await fixture();
+  const names = ["one", "two"];
+  for (const name of names)
+    await runCommand("git", [
+      "-C",
+      projectPath,
+      "worktree",
+      "add",
+      "-q",
+      "-b",
+      name,
+      path.join(root, "extra", name),
+    ]);
+  const journals = path.join(storage.getDataDir(), "project-moves");
+  let reached!: () => void;
+  const stopped = new Promise<void>((resolve) => (reached = resolve));
+  void moveProjectFiles(
+    projectPath,
+    dest,
+    async () => {
+      await storage.updateProject(input.projectId, { localPath: dest });
+      reached();
+      return new Promise<void>(() => undefined);
+    },
+    {
+      projectId: input.projectId,
+      journal: projectMoveJournal(storage.getDataDir(), input.projectId),
+    },
+  );
+  await stopped;
+  const locks = await Promise.all(names.map((name) => movedLock(dest, name)));
+
+  // The disk with the new checkout is offline, which is not a checkout without locks.
+  const offline = path.join(root, "offline");
+  await fs.rename(dest, offline);
+  await recoverInterruptedProjectMoves(context);
+  expect(await fs.readdir(journals)).toEqual([`${input.projectId}.json`]);
+  await fs.rename(offline, dest);
+  expect(await Promise.all(locks.map(exists))).toEqual([true, true]);
+
+  const rm = fs.rm.bind(fs);
+  const failing = spyOn(fs, "rm").mockImplementation(async (file, options) => {
+    if (file === locks[0]) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return rm(file, options);
+  });
+  await recoverInterruptedProjectMoves(context);
+  expect(await Promise.all(locks.map(exists))).toEqual([true, false]);
+  expect(await fs.readdir(journals)).toEqual([`${input.projectId}.json`]);
+
+  // Another move would overwrite the record, so it finishes the earlier one first.
+  const again = { ...input, expectedPath: dest, folderName: "again" };
+  await expect(moveProject(again, context)).rejects.toThrow("earlier move");
+  failing.mockRestore();
+  await moveProject(again, context);
+  const { stdout } = await runCommand("git", [
+    "-C",
+    path.join(input.parent, "again"),
+    "worktree",
+    "list",
+    "--porcelain",
+  ]);
+  expect(stdout.match(/^worktree /gm)).toHaveLength(3);
+  expect(stdout).not.toMatch(/^(locked|prunable)/m);
+  expect(await fs.readdir(journals)).toEqual([]);
+}, 30_000);
+
+test("a project returns to a folder that Git was still reading once Git is done", async () => {
+  const { storage, context, input, root, projectPath, dest } = await fixture();
+  const tree = path.join(root, "extra", "one");
+  await runCommand("git", ["-C", projectPath, "worktree", "add", "-q", "-b", "one", tree]);
+  const records = path.join(projectPath, ".git", "worktrees");
+  const reader = await startReader(tree, records);
+  const { limitMs } = readerWait;
+  readerWait.limitMs = 100;
+  const back = {
+    ...input,
+    expectedPath: dest,
+    parent: path.dirname(projectPath),
+    folderName: path.basename(projectPath),
+  };
+  try {
+    await moveProject(input, context);
+    expect(await fs.readdir(path.join(records, "one"))).toContain("locked");
+    await expect(moveProject(back, context)).rejects.toThrow("still reading");
+    expect((await storage.getProject(input.projectId))?.localPath).toBe(dest);
+  } finally {
+    readerWait.limitMs = limitMs;
+    await reader.finish();
+  }
+  await moveProject(back, context);
+  expect(await commonDir(tree)).toBe(path.join(projectPath, ".git"));
+  expect(await exists(dest)).toBe(false);
+  expect(await fs.readdir(path.join(storage.getDataDir(), "project-moves"))).toEqual([]);
 }, 30_000);
 
 test("a stopped container environment keeps its record and seeds from the moved checkout", async () => {

@@ -92,6 +92,11 @@ test("Graph Run follows a newer snapshot while collapsed and restores keyboard a
   await toggle.press("Enter");
   const selected = page.getByRole("tab", { name: /^consolidate,/ });
   await expect(selected).toHaveAttribute("aria-selected", "true");
+  // The reader is on the step. A closing menu gives the focus back to what had
+  // it when the menu opened, a task after the menu left the page: were that the
+  // Graph button, it would take the focus from the step in the middle of the
+  // key press below (flaky case 10586).
+  await selected.focus();
   // An untrusted keydown has no browser default. This also covers hosts
   // where Shift+F10 or the ContextMenu key does not generate a native
   // context menu. Either opens the menu at the node's bottom-left corner
@@ -111,11 +116,31 @@ test("Graph Run follows a newer snapshot while collapsed and restores keyboard a
     expect(touches(menu.y, menu.height, anchor.y), key.key).toBeLessThanOrEqual(2);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(selected).toBeFocused();
   }
   await selected.press("Shift+F10");
   await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(selected).toBeFocused();
+});
+
+test("a focused step still opens its menu from the keyboard after an update fails it", async ({
+  page,
+}) => {
+  await page.goto("/graph-run-flow?advanced");
+  const step = page.getByRole("tab", { name: /^consolidate,/ });
+  await step.focus();
+  await expect(step).toBeFocused();
+  // Dispatched, so the click does not take the focus: the update arrives by itself.
+  await page.getByRole("button", { name: "Fail running step" }).dispatchEvent("click");
+  await expect(step).toHaveAttribute("data-flow-state", "failed");
+  await expect(step).toBeFocused();
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByRole("menuitem", { name: "Restart from here" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(step).toBeFocused();
 });
 
 test("a reload keeps the pinned step and the overview scroll position", async ({ page }) => {

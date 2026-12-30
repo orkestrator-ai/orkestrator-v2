@@ -211,8 +211,8 @@ describe("runtime environment refresh", () => {
       process.env.CODEX_PATH = "codex";
       delete process.env.BUN_INSTALL;
 
-      // Flake 0093: the production executor, watched, so a recurrence names
-      // whether the shell was spawned, exited or closed.
+      // Flake 0093: an `execFile` of the same shell, watched, so a recurrence
+      // names whether it was spawned, exited or closed.
       const watches: ChildProcessWatch[] = [];
       await withChildHangReport((signal) => {
         const run: Parameters<typeof __testing.refreshRuntimeEnvironment>[0] = async (...args) => {

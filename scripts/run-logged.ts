@@ -3,8 +3,8 @@ import process from "node:process";
 import {
   defaultRunGroup,
   finalizeTestLogs,
+  loggedCommandGroup,
   pruneExpiredTestLogDirectories,
-  type TestGroup,
 } from "./test-all";
 
 function usage(): never {
@@ -28,7 +28,7 @@ const command = args.shift();
 if (!command) usage();
 
 await pruneExpiredTestLogDirectories().catch(() => undefined);
-const group: TestGroup = { name, command, args };
+const group = loggedCommandGroup(name, command, args);
 const startedAt = Date.now();
 const result = await defaultRunGroup(group, process.env);
 const elapsedMs = Date.now() - startedAt;

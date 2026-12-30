@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 test("live transcript follow releases on scroll-up and re-engages at bottom", async ({
   page,
@@ -15,6 +15,7 @@ test("live transcript follow releases on scroll-up and re-engages at bottom", as
   const followDecision = page.getByTestId("virtuoso-follow-decision");
 
   await expect(scroller).toBeVisible();
+  await expectOpenedAtLastMessage(page);
   await expect(atBottom).toHaveText("true");
   await expect.poll(() => distanceFromBottom(scroller)).toBeLessThanOrEqual(50);
 
@@ -51,6 +52,17 @@ test("live transcript follow releases on scroll-up and re-engages at bottom", as
   await expect(page.getByText("Message 82")).toBeVisible();
 });
 
+/**
+ * An empty list is at its own end too, and Virtuoso places its first row a few
+ * frames after it lays out, keeping the rows hidden until then. A wheel given
+ * before that is spent on, or undone by, the opening (flake 0153).
+ */
+async function expectOpenedAtLastMessage(page: Page) {
+  const last = page.getByText("Message 80", { exact: true });
+  await expect(last).toBeVisible();
+  await expect(last).toBeInViewport();
+}
+
 async function distanceFromBottom(scroller: Locator) {
   return scroller.evaluate(
     (element) => element.scrollHeight - element.clientHeight - element.scrollTop,
@@ -65,6 +77,7 @@ test("a small wheel release stays unfollowed through growth inside the bottom ba
   const scroller = page.locator('[data-virtuoso-scroller="true"]');
   const atBottom = page.getByTestId("virtuoso-at-bottom");
   const decision = page.getByTestId("virtuoso-follow-decision");
+  await expectOpenedAtLastMessage(page);
   await expect(atBottom).toHaveText("true");
   await expect.poll(() => distanceFromBottom(scroller)).toBeLessThan(1);
 

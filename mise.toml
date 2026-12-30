@@ -338,7 +338,7 @@ depends = ["build:cli:test", "playwright:install"]
 run = "bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts"
 
 [tasks."test:agent:browser:isolated"]
-description = "Start disposable profiles, run all browser agent tests split between them, then stop/reset them"
+description = "Start disposable profiles, run all browser agent tests, or only the specs named (<name>.spec.ts), split between them, then stop/reset them"
 raw_args = true
 depends = ["build:cli:test", "playwright:install"]
 run = "bun apps/desktop/scripts/test-agent-browser-isolated.ts"

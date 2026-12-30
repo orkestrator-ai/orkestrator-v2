@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import { pack } from "tar-stream";
 import path from "node:path";
@@ -52,6 +53,13 @@ export const PROJECT_OPENCODE_SEED = { name: "opencode.json", target: "opencode-
 /** Where a matched file lands below the container root. */
 export function envFileContainerTarget(name: string): string {
   return PROJECT_ENV_DIRECT_NAMES.has(name) ? `project-env/${name}` : `project-files/${name}`;
+}
+
+/** Where setup finds any staged project file, `opencode.json` included. */
+export function stagedProjectFileTarget(name: string): string {
+  return name === PROJECT_OPENCODE_SEED.name
+    ? PROJECT_OPENCODE_SEED.target
+    : envFileContainerTarget(name);
 }
 
 export type ProjectSeedFileName = string;
@@ -307,15 +315,21 @@ export function filesLeftForConfiguredCopy(
 /**
  * Writes accepted files into a fresh local worktree. A path the branch
  * already has (a committed file, or a link, dangling or not) is left alone,
- * as `.env` always was; a link on the way to it is refused rather than
- * written through. `wx` creates the file and never follows a final link.
+ * as `.env` always was, unless `replace` names it: a committed file on the
+ * files-to-copy list that the user changed in the project folder, or for
+ * which Git could not say. A link on the way to it, or in place of a file to
+ * replace, is refused rather than written through. `wx` creates the file and
+ * never follows a final link.
+ * Both ways the file is private to the user, whatever mode Git gave it.
  */
 export async function writeProjectSeedFilesToWorktree(
   worktreeRoot: string,
   files: ReadProjectSeedFiles["accepted"],
+  replace: readonly string[] = [],
 ): Promise<ProjectSeedRefusal[]> {
   const refused: ProjectSeedRefusal[] = [];
   for (const file of files) {
+    const replaces = replace.includes(file.name);
     const parts = file.name.split("/");
     let current = worktreeRoot;
     let blocked = false;
@@ -327,16 +341,21 @@ export async function writeProjectSeedFilesToWorktree(
         throw error;
       });
       if (!stats) break;
-      if (index === parts.length - 1) exists = true;
-      else if (stats.isSymbolicLink() || !stats.isDirectory()) blocked = true;
+      if (index === parts.length - 1) {
+        exists = true;
+        blocked = replaces && !stats.isFile();
+      } else if (stats.isSymbolicLink() || !stats.isDirectory()) blocked = true;
       if (blocked) break;
     }
     if (blocked) {
       refused.push({ name: file.name, reason: "linked-destination" });
       continue;
     }
-    if (exists) continue;
     const destination = path.join(worktreeRoot, ...parts);
+    if (exists) {
+      if (replaces) await replaceWithPrivateFile(destination, file.contents);
+      continue;
+    }
     await fs.mkdir(path.dirname(destination), { recursive: true });
     await fs
       .writeFile(destination, file.contents, { mode: 0o600, flag: "wx" })
@@ -346,6 +365,18 @@ export async function writeProjectSeedFilesToWorktree(
       });
   }
   return refused;
+}
+
+/** Never puts the contents in a file that others may read, not even for a moment. */
+async function replaceWithPrivateFile(destination: string, contents: Buffer): Promise<void> {
+  const temporary = `${destination}.orkestrator-${randomUUID()}`;
+  try {
+    await fs.writeFile(temporary, contents, { mode: 0o600, flag: "wx" });
+    await fs.rename(temporary, destination);
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**
@@ -504,31 +535,37 @@ export function formatProjectSeedRefusals(
 }
 
 /**
- * Refusals from creating a local worktree, held until its setup terminal
- * shows them once. Bounded: a worktree whose setup never runs cannot grow it.
+ * The lines about project files from creating a local worktree (refusals, and
+ * listed files left to Git), held until its setup terminal shows them once.
+ * Bounded: a worktree whose setup never runs cannot grow it.
  */
-const pendingWorktreeRefusals = new Map<string, ProjectSeedRefusal[]>();
-const PENDING_WORKTREE_REFUSALS_MAX = 64;
+const pendingWorktreeNotices = new Map<string, string[]>();
+const PENDING_WORKTREE_NOTICES_MAX = 64;
 
-export function rememberWorktreeSeedRefusals(
+export function rememberWorktreeFileNotices(
   environmentId: string,
   refused: readonly ProjectSeedRefusal[],
+  listedFileNotices: readonly string[] = [],
 ): void {
-  pendingWorktreeRefusals.delete(environmentId);
-  if (refused.length === 0) return;
-  while (pendingWorktreeRefusals.size >= PENDING_WORKTREE_REFUSALS_MAX) {
-    const oldest = pendingWorktreeRefusals.keys().next().value;
+  pendingWorktreeNotices.delete(environmentId);
+  const notices = [
+    ...formatProjectSeedRefusals(
+      refused.slice(0, PROJECT_SEED_REFUSAL_LABEL_MAX_ENTRIES),
+      "worktree",
+    ),
+    ...listedFileNotices,
+  ];
+  if (notices.length === 0) return;
+  while (pendingWorktreeNotices.size >= PENDING_WORKTREE_NOTICES_MAX) {
+    const oldest = pendingWorktreeNotices.keys().next().value;
     if (oldest === undefined) break;
-    pendingWorktreeRefusals.delete(oldest);
+    pendingWorktreeNotices.delete(oldest);
   }
-  pendingWorktreeRefusals.set(
-    environmentId,
-    refused.slice(0, PROJECT_SEED_REFUSAL_LABEL_MAX_ENTRIES),
-  );
+  pendingWorktreeNotices.set(environmentId, notices);
 }
 
-export function takeWorktreeSeedRefusals(environmentId: string): ProjectSeedRefusal[] {
-  const refused = pendingWorktreeRefusals.get(environmentId) ?? [];
-  pendingWorktreeRefusals.delete(environmentId);
-  return refused;
+export function takeWorktreeFileNotices(environmentId: string): string[] {
+  const notices = pendingWorktreeNotices.get(environmentId) ?? [];
+  pendingWorktreeNotices.delete(environmentId);
+  return notices;
 }

@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, readFile, rm, access } from "node:fs/promises";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { homedir, tmpdir } from "node:os";
@@ -12,11 +12,14 @@ import {
   BROWSER_SUITE_PARTS,
   DOCKER_FIXTURE_SHARDS,
   IMAGE_QUALIFICATION_TESTS,
+  browserSuiteSpecs,
   dockerFixtureShards,
   dockerProfileArguments,
   isolatedLauncherTimeoutMs,
   isolatedProfileArguments,
+  resolveBrowserSpecs,
   runIsolatedBrowser,
+  splitSpecArguments,
   startupTimeoutMessage,
 } from "./isolated-browser.js";
 
@@ -711,6 +714,181 @@ test("the parts of the full suite together run every configured spec once", asyn
   expect(whole!.length).toBeGreaterThan(200);
   for (const part of parts) expect(part.length).toBeGreaterThan(0);
   expect(parts.flat().sort()).toEqual([...whole!].sort());
+});
+
+const specsOf = (args: readonly string[]) => args.filter((arg) => arg.endsWith(".spec.ts"));
+
+/** Gives a fixture checkout its own browser suite: the specs its config lists, and spec files. */
+async function writeBrowserSuite(root: string, listed: string[], files = listed) {
+  const directory = path.join(root, "e2e/agent-testing");
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    path.join(directory, "playwright.browser.config.ts"),
+    `export default { testMatch: ${JSON.stringify(listed)} };\n`,
+  );
+  for (const file of files) await writeFile(path.join(directory, file), "");
+}
+
+test("named specs run alone, each in the part that holds it, and every profile is removed", async () => {
+  const f = await fixture();
+  await writeBrowserSuite(f.root, ["cli-ui.spec.ts", "graph-run-view.spec.ts"]);
+  // Inherited, this would drop a named spec and still pass.
+  f.env.ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE = "cli-ui.spec.ts";
+  const specs = ["cli-ui.spec.ts", "e2e/agent-testing/graph-run-view.spec.ts", "cli-ui"];
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-named", specs })).toBe(0);
+  const events = await f.events();
+  const runs = events.filter((event) => event.task === "playwright");
+  // Two of the three parts: nothing named is in the first.
+  expect(
+    Object.fromEntries(runs.map((run) => [run.profile, [specsOf(run.args), run.elsewhere]])),
+  ).toEqual({
+    "qa-named": [["e2e/agent-testing/graph-run-view.spec.ts"], null],
+    "qa-named-2": [["e2e/agent-testing/cli-ui.spec.ts"], null],
+  });
+  expect(events.filter((event) => event.task === "dev:test")).toHaveLength(2);
+  expect(cleanupByProfile(events)).toEqual({
+    "qa-named": ["dev:stop", "dev:reset"],
+    "qa-named-2": ["dev:stop", "dev:reset"],
+  });
+});
+
+test("a failing named spec fails the run and still removes its one profile", async () => {
+  const f = await fixture("test-fail");
+  const specs = ["design-canvas.spec.ts", "browser-gateway.spec.ts"];
+  await writeBrowserSuite(f.root, specs);
+  expect(await runIsolatedBrowser({ ...f, profile: "qa-one", specs })).toBe(7);
+  const events = await f.events();
+  const runs = events.filter((event) => event.task === "playwright");
+  expect(runs.map((run) => specsOf(run.args).sort())).toEqual([
+    ["e2e/agent-testing/browser-gateway.spec.ts", "e2e/agent-testing/design-canvas.spec.ts"],
+  ]);
+  expect(cleanupByProfile(events)).toEqual({ "qa-one": ["dev:stop", "dev:reset"] });
+});
+
+test("named specs share the one profile that can bind a fixed agent tools port", async () => {
+  const f = await fixture();
+  const specs = ["cli-ui.spec.ts", "design-canvas.spec.ts"];
+  await writeBrowserSuite(f.root, specs);
+  await runIsolatedBrowser({
+    ...f,
+    specs,
+    profileArgs: ["--agent-tools-port", "31500"],
+  });
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs.map((run) => specsOf(run.args))).toEqual([
+    ["e2e/agent-testing/cli-ui.spec.ts", "e2e/agent-testing/design-canvas.spec.ts"],
+  ]);
+});
+
+test("a spec name the suite does not have fails before any profile starts", async () => {
+  const f = await fixture();
+  await writeBrowserSuite(f.root, ["cli-ui.spec.ts"], ["cli-ui.spec.ts", "electron-main.spec.ts"]);
+  await expect(
+    runIsolatedBrowser({ ...f, specs: ["cli-ui.spec.ts", "cli-iu.spec.ts"] }),
+  ).rejects.toThrow("There is no app spec cli-iu.spec.ts.\nNo profile was started.");
+  // It exists, but Playwright's browser config leaves it out.
+  await expect(runIsolatedBrowser({ ...f, specs: ["electron-main.spec.ts"] })).rejects.toThrow(
+    "electron-main.spec.ts is not in the browser suite",
+  );
+  await expect(runIsolatedBrowser({ ...f, design: true, specs: ["cli-ui"] })).rejects.toThrow(
+    "Only the browser agent suite takes spec names",
+  );
+  expect(await exists(path.join(f.env.ORK_ISOLATED_TEST_ROOT!, "events"))).toBe(false);
+
+  const command = Bun.spawnSync(
+    [
+      process.execPath,
+      path.resolve(import.meta.dir, "../test-agent-browser-isolated.ts"),
+      "--headless",
+      "cli-iu.spec.ts",
+    ],
+    { cwd: repositoryRoot, env: f.env, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(command.exitCode).toBe(1);
+  expect(command.stderr.toString()).toStartWith("There is no app spec cli-iu.spec.ts.\n");
+  expect(await exists(path.join(f.env.ORK_ISOLATED_TEST_ROOT!, "events"))).toBe(false);
+});
+
+test("a listed spec whose file is gone fails before any profile starts", async () => {
+  const f = await fixture();
+  // Both are in the same part, so Playwright would run the other one and pass.
+  const specs = ["graph-designer.spec.ts", "graph-run-view.spec.ts"];
+  await writeBrowserSuite(f.root, specs, ["graph-designer.spec.ts"]);
+  await expect(runIsolatedBrowser({ ...f, specs })).rejects.toThrow(
+    "The browser suite lists graph-run-view.spec.ts, but there is no file e2e/agent-testing/graph-run-view.spec.ts.\nNo profile was started.",
+  );
+  expect(await exists(path.join(f.root, "events"))).toBe(false);
+});
+
+test("spec names are checked against the checkout that runs them", async () => {
+  const f = await fixture();
+  await writeBrowserSuite(f.root, ["only-here.spec.ts"]);
+  // This repository has it, that checkout does not.
+  await expect(runIsolatedBrowser({ ...f, specs: ["cli-ui.spec.ts"] })).rejects.toThrow(
+    "There is no app spec cli-ui.spec.ts.",
+  );
+  expect(await exists(path.join(f.root, "events"))).toBe(false);
+
+  expect(await runIsolatedBrowser({ ...f, specs: ["only-here"] })).toBe(0);
+  const runs = (await f.events()).filter((event) => event.task === "playwright");
+  expect(runs.map((run) => specsOf(run.args))).toEqual([["e2e/agent-testing/only-here.spec.ts"]]);
+});
+
+test("an unsupported flag is named, not its value as a missing spec", async () => {
+  const args = ["--seed-workflow-records", "5"];
+  const message = "Unsupported isolated profile option --seed-workflow-records; accepted: ";
+  expect(() => splitSpecArguments(args)).toThrow(message);
+
+  const f = await fixture();
+  const command = Bun.spawnSync(
+    [process.execPath, path.resolve(import.meta.dir, "../test-agent-browser-isolated.ts"), ...args],
+    { cwd: repositoryRoot, env: f.env, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(command.exitCode).toBe(1);
+  expect(command.stderr.toString()).toStartWith(message);
+  expect(command.stderr.toString()).toContain("\nUsage: test-agent-browser-isolated.ts");
+  expect(await exists(path.join(f.root, "events"))).toBe(false);
+});
+
+test("spec names and profile flags are told apart on one command line", () => {
+  expect(
+    splitSpecArguments(["cli-ui.spec.ts", "--agent-platforms", "codex", "--headless", "design"]),
+  ).toEqual({
+    specs: ["cli-ui.spec.ts", "design"],
+    profileArgs: ["--agent-platforms", "codex", "--headless"],
+  });
+  expect(resolveBrowserSpecs([])).toEqual([]);
+});
+
+test("the specs that can be named are the ones Playwright's config selects", () => {
+  const listed = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `const { default: config } = await import(${JSON.stringify(path.join(repositoryRoot, "e2e/agent-testing/playwright.browser.config.ts"))});
+       process.stdout.write(JSON.stringify(config.testMatch));`,
+    ],
+    { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(listed.exitCode, listed.stderr.toString()).toBe(0);
+  expect(browserSuiteSpecs().map((spec) => path.basename(spec))).toEqual(
+    JSON.parse(listed.stdout.toString()),
+  );
+});
+
+test("a change to shared app test code, the launcher or the config asks for the whole suite", async () => {
+  const config = JSON.parse(
+    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
+  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
+  // The command without spec names, so every part runs.
+  const when = config.commandProfiles["mise run test:agent:browser:isolated"]!.onDemand!.when!;
+  for (const file of [
+    "e2e/agent-testing/browser-test.ts",
+    "e2e/agent-testing/playwright.browser.config.ts",
+    "apps/desktop/scripts/test-agent-browser-isolated.ts",
+    "apps/desktop/scripts/dev/isolated-browser.ts",
+  ])
+    expect([file, when.some((pattern) => new Bun.Glob(pattern).match(file))]).toEqual([file, true]);
 });
 
 test("a tool download does not use up the time a profile has to become ready", async () => {

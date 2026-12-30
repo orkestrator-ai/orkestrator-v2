@@ -16,6 +16,7 @@
  * module is evaluated once per file exactly as the duplicated preambles were.
  */
 import { afterEach, beforeEach } from "bun:test";
+import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import type { TimeoutTimers } from "@orkestrator/protocol/timers";
 
 import { EventEmitter } from "node:events";
@@ -287,6 +288,14 @@ export async function harness(
     ambiguousRecoveryTimeoutMs?: number;
     compactionTimeoutMs?: number;
     compactionTimers?: TimeoutTimers;
+    /**
+     * Timers for Stop's 30 ms escalation (ask again, read history, restart
+     * app-server). Defaults to a clock nobody advances: on real time, a host
+     * that stalled a test for 60 ms restarted its scripted child underneath it
+     * (flakes 10138 and 10642). A test of the escalation itself passes
+     * `unrefTimers` or advances its own clock.
+     */
+    interruptTimers?: TimeoutTimers;
     orderedEventMaxCount?: number;
     orderedEventMaxBytes?: number;
     initialPromptRetryDelayMs?: number;
@@ -325,6 +334,7 @@ export async function harness(
     codexHome,
     clientInfo: { name: "orkestrator", title: "Orkestrator", version: "2.4.9" },
     interruptTimeoutMs: 30,
+    interruptTimers: options.interruptTimers ?? new ManualClock(),
     toolHistoryVerdict: async () => "clean",
     supervisorOverrides: {
       pidFileEnabled: false,

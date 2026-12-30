@@ -156,6 +156,7 @@ export class CodexCapacityRetry {
       await this.ctx.options.engine.waitForTurnTerminal(context.engineHandle, turn.turnId, {
         allowRestart: true,
       });
+      await this.lifecycle.settleHeldEvents(context, turn);
       if (!turn.isTerminal()) {
         turn.complete("interrupted");
         await this.lifecycle.runFinalization(context, turn);

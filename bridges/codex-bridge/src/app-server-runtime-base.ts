@@ -290,6 +290,8 @@ export interface ThreadRuntimeState {
     events: EngineEvent[];
     bytes: number;
     draining: boolean;
+    /** The drain of `events` in progress while `draining` is set. */
+    drain?: Promise<void>;
   };
 }
 

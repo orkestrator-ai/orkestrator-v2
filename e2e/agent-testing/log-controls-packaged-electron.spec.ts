@@ -2,7 +2,7 @@
  * The log controls in the packaged app, which is what the efficiency report's
  * users run: the app's own executable, `app.asar`, the bundled backend and the
  * `file://` renderer. Build it first (see agent-testing.md, "Packaged-app
- * Electron spec"); `native-application-menu.yml` runs this on Linux and macOS.
+ * Electron spec"); `native-application-menu.yml` runs this on Linux, `macos-checks.yml` on macOS.
  *
  * It runs on a disposable agent-test profile under a temporary root with an
  * allowlisted environment (packaged-electron-app.ts), and always headless on

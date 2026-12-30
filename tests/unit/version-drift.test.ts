@@ -594,9 +594,15 @@ describe("version drift between SDK pins and managed/container CLIs", () => {
       .map((line) => line.slice("runner: ".length));
 
     expect(Array.from(new Set(configuredRunners)).sort()).toEqual(
-      ["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15-intel", "macos-15"].sort(),
+      ["ubuntu-24.04", "ubuntu-24.04-arm"].sort(),
     );
-    for (const source of [workflow, ciWorkflow]) {
+    // The two Mac hosts, each building and verifying the same bundled Bun.
+    const macWorkflow = read(".github/workflows/macos-check-leg.yml");
+    expect(macWorkflow).toContain(
+      "runs-on: ${{ inputs.check == 'bundled-bun-x64' && 'macos-15-intel' || 'macos-15' }}",
+    );
+    expect(macWorkflow).toContain("run: mise run download:bun");
+    for (const source of [workflow, ciWorkflow, macWorkflow]) {
       expect(source).toContain("uses: jdx/mise-action@");
       expect(source).not.toContain("oven-sh/setup-bun@");
       expect(source).toContain('run: test "$(bun --version)" = "$(mise current bun)"');

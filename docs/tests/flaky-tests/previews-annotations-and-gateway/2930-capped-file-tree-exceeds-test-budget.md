@@ -245,3 +245,30 @@ case was not rerun alone on that commit.
   message after expanding `build`, a step before the simulated failure. At a load
   above 100 one 30 s wait came within a second of its limit, so a slower host can
   still fail this case at a single step.
+
+## Recurrence and resolution (2026-12-30), the Docker dialog in the phone layout
+
+- **Observed:** `mise run test:agent:browser:isolated` (three shards, one worker
+  each) at `3ea61483e`, base `79769d4c8`, which contains the fixes above, on a
+  host whose user may not use the Docker socket. The case failed after 204.8 s:
+  after the last reload, in the phone layout, neither `Expand project origin` nor
+  the environment's row was visible within 30 s. The page snapshot shows the
+  projects drawer closed. The trace again exceeded the sanitizer's 64 MiB limit.
+  The case was not rerun alone.
+- **Root cause:** a third one, in the test. Without Docker access the app opens a
+  dialog on every load, once its Docker check answers. `openFiles` waits until
+  the button of the projects drawer is visible and then asks `isVisible()`
+  whether to click it. A dialog that opens between the two hides the button from
+  role queries, so the test never opened the drawer. The next wait dismissed the
+  dialog and then looked for a row that only the drawer shows.
+- **Fix:** both reloads of the case now go through `watchDockerCheck`
+  (`e2e/agent-testing/docker-startup-dialog.ts`), which waits for the app's Docker
+  answer and for the dialog to be gone before the sidebar is read. No assertion or
+  time limit changed.
+- **Reproduced:** yes, with a temporary spec that ran the same reload and the same
+  drawer steps, without the 5,100 files, on an isolated profile on that host. With
+  3 s added between the wait and `isVisible()`, the old steps failed 3 of 3 with
+  the drawer closed, and the steps with `watchDockerCheck` passed 3 of 3. Without
+  the pause the old steps passed 5 of 5. Dismissing the dialog over an open drawer
+  left the drawer open, so that is not the cause.
+- **Stress:** none. The whole case was not run with this fix when it was written.

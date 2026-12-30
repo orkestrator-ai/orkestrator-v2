@@ -1906,8 +1906,8 @@ with one vocabulary file per domain (`web-kanban.ts`, `web-sync.ts`, and so on).
   shows what the renderer holds in memory, tokens included, which is why it is opt-in
   and the switch says so. The artifact host and browser previews keep their own rules
   (`artifact-host-session.ts`, `browser-preview-manager.ts`); the menu never targets
-  them. `native-application-menu.yml` qualifies the item on real Electron on Linux,
-  macOS and Windows and in the packaged app on Linux and macOS.
+  them. `native-application-menu.yml` qualifies the item on real Electron on Linux
+  and Windows and in the packaged app on Linux; `macos-checks.yml` does both on macOS.
 - **Safari's Web Inspector in the iOS app.** The app's web view is inspectable from a
   connected Mac only while this switch is on in the page: the renderer reports its state
   at start (`reportWebInspectable`, `debug-log.ts`) through the shell's bridge

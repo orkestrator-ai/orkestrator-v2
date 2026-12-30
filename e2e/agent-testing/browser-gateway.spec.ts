@@ -29,6 +29,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
 import { dismissSidebarTooltip } from "./sidebar-tooltip";
+import { watchDockerCheck } from "./docker-startup-dialog";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { environmentChangeResourceKey } from "@orkestrator/protocol/change-resources";
 import type { BuildPipeline } from "@orkestrator/protocol/build-pipeline";
@@ -41,6 +42,7 @@ import type {
 import { resolveRuntimeProfile } from "../../apps/desktop/electron/runtime-profile";
 import { terminalVisibleText } from "./terminal-visible-text";
 import { invokeRequestBody } from "./invoke-request";
+import { shellQuote } from "./coordinator-slow-remote-support";
 
 type Status = {
   status: string;
@@ -932,6 +934,18 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
         ),
       );
     }
+    // Without Docker access the app opens a dialog on every load, once its check
+    // answers. Let it come and go first: while it is open, `isVisible()` in
+    // `openFiles` finds no projects button, so the phone's drawer stays closed.
+    const reload = async () => {
+      const dockerCheck = watchDockerCheck(page);
+      try {
+        await page.reload();
+        await dockerCheck.settle();
+      } finally {
+        dockerCheck.stop();
+      }
+    };
     const openFiles = async () => {
       const expand = page.getByRole("button", {
         name: `Expand project ${fixture.name}`,
@@ -965,7 +979,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
         await page.keyboard.press("Enter");
       }
     };
-    await page.reload();
+    await reload();
     await openFiles();
     await expandFolder("src");
     await treeExpect(
@@ -1013,7 +1027,7 @@ test("capped file tree loads subtrees, retries failures and refreshes across ina
     await treeExpect(page.getByRole("button", { name: "inactive.o", exact: true })).toBeVisible();
     expect(subtreeReads).toBeGreaterThan(previousReads);
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.reload();
+    await reload();
     await openFiles();
     await expandFolder("build");
     await treeExpect(
@@ -2421,6 +2435,11 @@ test("review validation queues across worktrees and runs while its environment i
   const environments: Environment[] = [];
   let run: ReviewValidationRun | undefined;
   let blocker: ReviewValidationRun | undefined;
+  // The blocker holds both slots until this directory is removed. A blocker that
+  // ends by itself can end before a slow host has read why the second run waits.
+  // The path also makes its command line new in every run: the scheduler would
+  // size a repeated one by the CPU it used before, one slot instead of two.
+  const holdDirectory = await fs.mkdtemp(path.join(tmpdir(), "review-validation-blocker-"));
   try {
     for (const name of ["validation-active", "validation-other"]) {
       const environment = await invoke<Environment>("create_environment", {
@@ -2451,12 +2470,13 @@ test("review validation queues across worktrees and runs while its environment i
       commands: [
         {
           id: "host-capacity",
-          command: "sleep 6",
+          command: `while [ -d ${shellQuote(holdDirectory)} ]; do sleep 0.1; done`,
           cwd: ".",
           dependsOn: [],
           resources: [],
           weight: 2,
-          timeoutMs: 10000,
+          // Only a bound for a test that dies: its own time limit is as long.
+          timeoutMs: 120_000,
         },
       ],
     });
@@ -2521,6 +2541,13 @@ test("review validation queues across worktrees and runs while its environment i
       .toContain("slots");
     await page.mouse.move(1100, 20);
     await page.getByText(other!.name, { exact: true }).first().click();
+    // Still waiting, so all of its commands run while its environment is inactive.
+    run = await invoke<ReviewValidationRun>("status_review_validation", {
+      environmentId: target!.id,
+      run,
+    });
+    expect(run.results[0]!.status).toBe("queued");
+    await fs.rmdir(holdDirectory);
     await expect
       .poll(
         async () => {
@@ -2547,6 +2574,8 @@ test("review validation queues across worktrees and runs while its environment i
     expect(restored).toEqual(completed);
     expect(restored.results.every((result) => result.stdoutSha256?.length === 64)).toBe(true);
   } finally {
+    // First, so that the blocker ends even when the calls below fail.
+    await fs.rm(holdDirectory, { recursive: true, force: true }).catch(() => undefined);
     if (blocker)
       await invoke("cancel_review_validation", {
         environmentId: environments[1]!.id,

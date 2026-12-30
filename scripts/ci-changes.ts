@@ -1,11 +1,11 @@
 /**
  * Path flags for CI's gated jobs (efficiency plan item 2007, finding V-4).
  *
- * Six of CI's job runs check one narrow thing each: the preview worker's
- * staged context and its parity on two other hosts, the mobile shell in two
- * browsers, and Claude's hook-only qualification on Windows. They used to run
- * on every change, documentation included. The `changes` job pipes a pull
- * request's changed paths through this script, and each narrow job runs only
+ * Five of CI's job runs check one narrow thing each: the preview worker's
+ * staged context and its parity on arm64, the mobile shell in two browsers, and
+ * Claude's hook-only qualification on Windows. They used to run on every
+ * change, documentation included. The `changes` job pipes a pull request's
+ * changed paths through this script, and each narrow job runs only
  * when its flag is `true`. The `test` gate job treats a job skipped by its
  * flag as passing, so the one required check still reports on every pull
  * request.
@@ -59,7 +59,7 @@ export const SHARED_PATHS = [
 const LOGGED_TEST_PATHS = ["tests/source-guards/patched-dependencies.ts"] as const;
 
 export const CHANGE_FLAGS = {
-  /** `worker-context` and `worker-context-parity` (three runs). */
+  /** `worker-context` and `worker-context-parity` (two runs). */
   "worker-context": [
     "docker/artifact-preview-worker/**",
     // The staged context is the worker entry's bundle and its pinned

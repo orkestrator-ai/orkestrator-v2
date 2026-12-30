@@ -11,6 +11,7 @@ import {
   thread,
   settle,
 } from "./app-server-engine-test-harness.js";
+import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import { ARTIFACT_TOOL_NAMES } from "@orkestrator/protocol/transcript-artifacts";
 import { RICH_INTERACTION_TOOL_NAMES } from "@orkestrator/protocol/rich-interaction-tools";
@@ -2123,6 +2124,133 @@ describe("interrupt lifecycle", () => {
 
     expect(await waiting).toBe("interrupted");
   });
+
+  // app-server may report the turn's end around its interrupt response, before
+  // the caller has had a chance to wait. Missing it re-interrupted a finished
+  // turn and, when history could not answer, restarted app-server under every
+  // other thread.
+  test("a turn that ended before the wait began is not escalated", async () => {
+    const clock = new ManualClock();
+    const h = harness(
+      {
+        "thread/start": () => ({ thread: thread("t1") }),
+        "turn/start": () => ({ turn: { id: "turn-1" } }),
+        "turn/interrupt": () => {
+          h.child().notify("turn/completed", {
+            threadId: "t1",
+            turn: { id: "turn-1", status: "interrupted" },
+          });
+          return {};
+        },
+      },
+      { interruptTimers: clock },
+    );
+    await h.engine.start();
+    const started = await h.engine.startThread({ config: BUILD });
+    await h.engine.startTurn({
+      handle: started.handle,
+      input: [{ type: "text", text: "x" }],
+      config: BUILD,
+    });
+
+    await h.engine.interruptTurn(started.handle, "turn-1");
+    await h.engine.getSupervisor().notificationQueue.drainAll();
+    const waiting = h.engine.waitForTurnTerminal(started.handle, "turn-1", { allowRestart: true });
+
+    expect(clock.pendingCount()).toBe(0);
+    expect(await waiting).toBe("interrupted");
+    expect(h.child().requests.filter((r) => r.method === "turn/interrupt")).toHaveLength(1);
+    expect(h.children).toHaveLength(1);
+  });
+
+  test("an end reported while persisted history is read prevents the restart", async () => {
+    const clock = new ManualClock();
+    let interrupts = 0;
+    const h = harness(
+      {
+        "thread/start": () => ({ thread: thread("t1") }),
+        "turn/start": () => ({ turn: { id: "turn-1" } }),
+        "turn/interrupt": () => {
+          interrupts += 1;
+          return {};
+        },
+        "thread/read": () => {
+          h.child().notify("turn/completed", {
+            threadId: "t1",
+            turn: { id: "turn-1", status: "interrupted" },
+          });
+          return { thread: thread("t1", { turns: [] }) };
+        },
+      },
+      { interruptTimers: clock },
+    );
+    await h.engine.start();
+    const started = await h.engine.startThread({ config: BUILD });
+    await h.engine.startTurn({
+      handle: started.handle,
+      input: [{ type: "text", text: "x" }],
+      config: BUILD,
+    });
+
+    const waiting = h.engine.waitForTurnTerminal(started.handle, "turn-1", { allowRestart: true });
+    clock.advance(30);
+    // The second wait is armed only after the repeated interrupt is answered.
+    while (clock.pendingCount() === 0) await settle();
+    expect(interrupts).toBe(1);
+    clock.advance(30);
+
+    expect(await waiting).toBe("interrupted");
+    expect(h.children).toHaveLength(1);
+  });
+
+  // Closing the last tab drops the thread's remembered end, and a later turn
+  // replaces it. A Stop already waiting must keep what it saw.
+  test.each(["the last tab closes", "a later turn ends"])(
+    "an end reported while history is read survives when %s",
+    async (then) => {
+      const clock = new ManualClock();
+      let answerHistory!: () => void;
+      const history = new Promise<void>((resolve) => {
+        answerHistory = resolve;
+      });
+      const h = harness(
+        {
+          "thread/start": () => ({ thread: thread("t1") }),
+          "turn/start": () => ({ turn: { id: "turn-1" } }),
+          "turn/interrupt": () => ({}),
+          "thread/unsubscribe": () => ({}),
+          "thread/read": () => history.then(() => ({ thread: thread("t1", { turns: [] }) })),
+        },
+        { interruptTimers: clock },
+      );
+      await h.engine.start();
+      const started = await h.engine.startThread({ config: BUILD });
+      await h.engine.startTurn({
+        handle: started.handle,
+        input: [{ type: "text", text: "x" }],
+        config: BUILD,
+      });
+      const end = (turnId: string, status: string) =>
+        h.child().notify("turn/completed", { threadId: "t1", turn: { id: turnId, status } });
+
+      const waiting = h.engine.waitForTurnTerminal(started.handle, "turn-1", {
+        allowRestart: true,
+      });
+      clock.advance(30);
+      while (clock.pendingCount() === 0) await settle();
+      clock.advance(30);
+      while (!h.child().requests.some((r) => r.method === "thread/read")) await settle();
+
+      end("turn-1", "completed");
+      if (then === "a later turn ends") end("turn-2", "failed");
+      await h.engine.getSupervisor().notificationQueue.drainAll();
+      if (then === "the last tab closes") await h.engine.unsubscribeThread(started.handle);
+      answerHistory();
+
+      expect(await waiting).toBe("completed");
+      expect(h.children).toHaveLength(1);
+    },
+  );
 
   test("re-asks before escalating when no terminal event arrives", async () => {
     const h = harness({

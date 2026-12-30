@@ -2113,8 +2113,8 @@ is in the [manual-test checklist](../todo/manual-test/7568-manual-test-checklist
 `mise run package:mac:unpacked:test`). It turns on the real Settings switch, reads
 Help from Electron's `Menu`, opens DevTools through the item, turns the switch off,
 and separately waits for the running backend's one-minute check to revert raised
-log detail. `.github/workflows/native-application-menu.yml` runs it on Linux and
-macOS. Headless on Linux means the native menu bar itself is not drawn or read.
+log detail. `.github/workflows/native-application-menu.yml` runs it on Linux, and
+`macos-checks.yml` on macOS ([macOS checks in CI](testing-guide.md#macos-checks-in-ci)). Headless on Linux means the native menu bar itself is not drawn or read.
 
 `exit-marker-packaged-electron.spec.ts` runs against the same build, on macOS and
 Linux. It launches the app three times on one disposable profile and checks the
@@ -2211,7 +2211,8 @@ macOS-only window cases. There is no macOS leg; macOS, live providers and
 Docker Desktop stay manual (to-do
 [0031](../todo/cross-cutting/0031-live-provider-and-platform-qualification.md)
 task 8). `native-application-menu.yml` still runs its three menu specs on
-pull requests on Linux, Windows and macOS.
+pull requests on Linux and Windows, and `macos-checks.yml` runs the menu spec
+on macOS nightly.
 
 A development window loads its renderer's modules from Vite, and on Linux
 Chromium aborts them with `net::ERR_NETWORK_CHANGED` when another build's

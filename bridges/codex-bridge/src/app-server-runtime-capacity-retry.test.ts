@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -10,6 +10,8 @@ import {
   waitUntil,
   type Harness,
 } from "./app-server-runtime-test-harness.js";
+import { unrefTimers } from "@orkestrator/protocol/timers";
+import { flushMicrotasks, ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import type { NormalizedPart } from "./messages/types.js";
 import {
   CAPACITY_RETRY_CANCELLED_TEXT,
@@ -17,6 +19,7 @@ import {
   CODEX_POLICY_CAPACITY_UNAVAILABLE_MESSAGE,
   CODEX_SERVER_OVERLOADED_MESSAGE,
 } from "./sessions/capacity-retry.js";
+import { RefusedCellTail } from "./sessions/refused-cell-tail.js";
 
 /** `turn/completed` for a capacity refusal, as codex 0.164.0 reports one. */
 const OVERLOADED = { message: CODEX_SERVER_OVERLOADED_MESSAGE, codexErrorInfo: "serverOverloaded" };
@@ -273,10 +276,9 @@ describe("capacity retry", () => {
       });
       let turns = 0;
       // What app-server has persisted. Stop's escalation reads it when the
-      // terminal event is late (30 ms in this harness, easily exceeded on a
-      // loaded runner): a real app-server reports the interrupted turn there, so
-      // the fake must too, or the escalation restarts the child and its
-      // recovery forgets the request (flake 10138).
+      // terminal event never comes: a real app-server reports the interrupted
+      // turn there, so the fake must too, or the escalation restarts the child
+      // and its recovery forgets the request (flake 10138).
       const persisted = new Map<string, { id: string; status: string }>();
       const h = await harness(
         {
@@ -292,7 +294,12 @@ describe("capacity retry", () => {
           },
           "thread/turns/list": () => ({ data: Array.from(persisted.values()), nextCursor: null }),
         },
-        { capacityRetry: FAST, capacityRetryRandom: () => 1 },
+        {
+          capacityRetry: FAST,
+          capacityRetryRandom: () => 1,
+          // Only the persisted path needs the escalation's waits to expire.
+          ...(settlesThrough === "persisted state" ? { interruptTimers: unrefTimers } : {}),
+        },
       );
       const { sessionId } = h.runtime.createSession({ mode: "build" });
       await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
@@ -446,6 +453,7 @@ describe("capacity retry", () => {
     "deleting the last session cancels a %s retry before unsubscribe",
     async (stage) => {
       const gate = deferredSignal();
+      const interruptTimers = new ManualClock();
       let turns = 0;
       let h!: Harness;
       h = await harness(
@@ -465,6 +473,7 @@ describe("capacity retry", () => {
         {
           capacityRetry: stage === "waiting" ? { baseDelayMs: 60_000 } : FAST,
           capacityRetryRandom: () => 1,
+          interruptTimers,
         },
       );
       const { sessionId } = h.runtime.createSession({ mode: "build" });
@@ -480,6 +489,10 @@ describe("capacity retry", () => {
       }
       expect(await deletion).toBe(true);
       await h.drain();
+      // The turn's end arrived with the interrupt's answer, before Stop waited
+      // for it. A Stop still waiting would go on to restart app-server.
+      expect(interruptTimers.pendingCount()).toBe(0);
+      expect(h.children).toHaveLength(1);
       const methods = h.child().requests.map((r) => r.method);
       if (stage === "starting")
         expect(methods.indexOf("turn/interrupt")).toBeLessThan(
@@ -493,6 +506,74 @@ describe("capacity retry", () => {
       expect(h.runtime.getRegistry().getThread("thread-1")).toBeUndefined();
     },
   );
+
+  test("deleting the last session keeps a continuation's end that waits on a rollout read", async () => {
+    const start = deferredSignal();
+    const read = deferredSignal();
+    const rollout = join(codexHome, "deleted-retry.jsonl");
+    writeFileSync(rollout, "{}\n");
+    let turns = 0;
+    const h = await harness(
+      {
+        "thread/start": () => ({ thread: threadPayload("thread-1", { path: rollout }) }),
+        "turn/start": () =>
+          ++turns === 1
+            ? { turn: { id: "turn-1" } }
+            : start.promise.then(() => ({ turn: { id: "turn-2" } })),
+      },
+      {
+        capacityRetry: FAST,
+        capacityRetryRandom: () => 1,
+        watchRolloutFile: () => ({ close: () => undefined }),
+      },
+    );
+    // The stop inside the continuation and the deletion each wait for the end.
+    const bothAnswered = deferredSignal();
+    let answered = 0;
+    const wait = h.engine.waitForTurnTerminal.bind(h.engine);
+    h.engine.waitForTurnTerminal = async (...args) => {
+      const status = await wait(...args);
+      if (++answered === 2) bothAnswered.resolve();
+      return status;
+    };
+    const { sessionId } = h.runtime.createSession({ mode: "build" });
+    await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
+    const turn = h.runtime.getRegistry().getThread("thread-1")!.activeTurn!;
+    const reads = spyOn(
+      RefusedCellTail.prototype as unknown as { readAppended: () => Promise<void> },
+      "readAppended",
+    ).mockImplementation(() => read.promise);
+    try {
+      failTurn(h, "turn-1");
+      await h.child().waitForRequest("turn/start", 2);
+      const deletion = h.runtime.deleteSession(sessionId);
+      // The whole continuation is reported before `turn/start` is answered.
+      h.child().notify("turn/started", { threadId: "thread-1", turn: { id: "turn-2" } });
+      h.child().notify("item/completed", {
+        threadId: "thread-1",
+        turnId: "turn-2",
+        item: { id: "last", type: "agentMessage", text: "Last words" },
+      });
+      failTurn(h, "turn-2", { message: "The disk is full" });
+      await h.engine.getSupervisor().notificationQueue.drainAll();
+      start.resolve();
+      await bothAnswered.promise;
+      await flushMicrotasks();
+      expect(turn.isTerminal()).toBe(false);
+
+      read.resolve();
+      expect(await deletion).toBe(true);
+      await h.drain();
+      expect(turn.items.has("last")).toBe(true);
+      expect(turn.error?.message).toBe("The disk is full");
+      expect(h.runtime.getJournal().get("req-1")).toMatchObject({ terminalStatus: "failed" });
+      expect(h.children).toHaveLength(1);
+    } finally {
+      start.resolve();
+      read.resolve();
+      reads.mockRestore();
+    }
+  });
 
   test("parent exit really settles a waiting retry as a restart failure", async () => {
     const h = await harness(numberedTurns(), { capacityRetry: { baseDelayMs: 60_000 } });

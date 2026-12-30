@@ -7,13 +7,16 @@ import {
   formerRecordNames,
   guardProjectWorktrees,
   makeFolderLike,
+  newReaderBudget,
   newRecordNames,
+  type ReaderBudget,
   type RecordMove,
   type RecordNames,
   releaseProjectWorktrees,
   removeEmptiedCheckout,
   renameCopiedRecords,
   reopenCheckoutRecords,
+  restoreCheckoutRecords,
   retireCheckoutRecords,
   transferCheckout,
 } from "../environments/index.js";
@@ -299,15 +302,39 @@ async function snapshot(root: string): Promise<Map<string, string>> {
   return entries;
 }
 
-async function unchanged(root: string, before: Map<string, string>): Promise<boolean> {
+/** The part of a {@link snapshot} entry that no change in a folder's contents touches. */
+const inodeAndMode = (entry: string) => entry.split(":", 2).join(":");
+
+/**
+ * `records` is what `.git/worktrees` is called by now. It is given once there was an attempt
+ * to retire that folder, which touches it and `.git`, whether it succeeds or not.
+ */
+async function unchanged(
+  root: string,
+  before: Map<string, string>,
+  records?: string,
+): Promise<boolean> {
   const after = await snapshot(root).catch(() => null);
   if (!after || after.size !== before.size) return false;
-  for (const [name, value] of before) if (after.get(name) !== value) return false;
+  const former = path.join(".git", "worktrees");
+  for (const [name, value] of before) {
+    const inRecords = name === former || name.startsWith(former + path.sep);
+    const now = after.get(
+      records && inRecords ? path.join(".git", records, name.slice(former.length)) : name,
+    );
+    const touched = records && (name === ".git" || name === former);
+    if (touched ? !now || inodeAndMode(now) !== inodeAndMode(value) : now !== value) return false;
+  }
   return true;
 }
 
 /** Moves the original's contents to `copy`. Returns false, with all of it back, across disks. */
-async function takeContents(from: string, copy: string, move: RecordMove): Promise<boolean> {
+async function takeContents(
+  from: string,
+  copy: string,
+  move: RecordMove,
+  budget: ReaderBudget,
+): Promise<boolean> {
   const { moveId, names } = move;
   try {
     await transferCheckout(from, copy, "first", move);
@@ -317,7 +344,7 @@ async function takeContents(from: string, copy: string, move: RecordMove): Promi
   }
   // At once, or at a folder in the checkout that another disk is mounted on.
   await transferCheckout(copy, from, "last", { moveId, names: formerRecordNames(names) });
-  if (!(await removeEmptiedCheckout(copy, moveId))) throw new Error(`${copy} is in use`);
+  if (!(await removeEmptiedCheckout(copy, moveId, budget))) throw new Error(`${copy} is in use`);
   return false;
 }
 
@@ -358,6 +385,7 @@ export async function moveProjectFiles(
   };
   requireReadableRecord(record);
   const journal = async () => options.journal?.(record);
+  const budget = newReaderBudget();
   let staged: string | undefined;
   let backup: string | undefined;
   let checkStaged: (() => void) | undefined;
@@ -391,7 +419,7 @@ export async function moveProjectFiles(
       // while it is still this directory, never a replacement.
       record.copyIdentity = identity(await fs.lstat(copy));
       await journal();
-      if (!(await takeContents(from, copy, { moveId, names }))) {
+      if (!(await takeContents(from, copy, { moveId, names }, budget))) {
         record.mode = "copy";
         record.copyIdentity = undefined;
       }
@@ -436,6 +464,7 @@ export async function moveProjectFiles(
     const problems = await rollback({
       record,
       journal,
+      budget,
       installed,
       checkInstalled,
       checkBackup,
@@ -468,7 +497,7 @@ export async function moveProjectFiles(
   let settled = await released(to, record);
   try {
     recheckSource();
-    if (!(await removeEmptiedCheckout(from, moveId)))
+    if (!(await removeEmptiedCheckout(from, moveId, budget)))
       warnings.push(
         `Moved successfully, but files were written to the original folder during the move. They are still in ${from}.`,
       );
@@ -481,19 +510,35 @@ export async function moveProjectFiles(
   }
   if (backup) {
     const kept = checkoutIn(backup);
-    try {
+    // A file opened before the move can still be written through its handle.
+    const isUnchanged = async (records?: string) => {
       checkBackup?.();
-      // A file opened before the move can still be written through its handle.
-      if (!original || !(await unchanged(kept, original))) {
+      return !!original && (await unchanged(kept, original, records));
+    };
+    try {
+      let remove = await isUnchanged();
+      let retired: string | undefined;
+      if (remove) {
+        let failure: unknown;
+        try {
+          retired = await retireCheckoutRecords(kept, moveId, budget);
+        } catch (error) {
+          failure = error;
+        }
+        // That can have waited for seconds, in which such a write is possible as well.
+        remove = await isUnchanged(retired ?? "worktrees");
+        if (remove && failure) throw failure;
+      }
+      if (remove) {
+        await fs.rm(backup, { recursive: true });
+      } else {
         warnings.push(
           `Moved successfully, but files in the original folder changed after they were ` +
             `copied. The original was kept at ${kept}; copy any changes you need, then delete it.`,
         );
+        if (retired) await restoreCheckoutRecords(kept, retired);
         // Its worktrees belong to the new checkout now.
         settled = (await released(kept, record)) && settled;
-      } else {
-        await retireCheckoutRecords(kept, moveId);
-        await fs.rm(backup, { recursive: true });
       }
     } catch {
       warnings.push(`Moved successfully. A backup could not be fully removed at ${backup}.`);
@@ -580,10 +625,13 @@ async function restoreOriginal(
 }
 
 /** Once the original is restored: removes the emptied folders it was moved back from. */
-async function removeEmptiedFolders(record: ProjectMoveRecord): Promise<string[]> {
+async function removeEmptiedFolders(
+  record: ProjectMoveRecord,
+  budget: ReaderBudget,
+): Promise<string[]> {
   const notes: string[] = [];
   for (const folder of await movedContents(record))
-    if (!(await removeEmptiedCheckout(folder, record.moveId!)))
+    if (!(await removeEmptiedCheckout(folder, record.moveId!, budget)))
       notes.push(`files written to ${folder} during the move are still there`);
   return notes;
 }
@@ -596,12 +644,13 @@ async function removeEmptiedFolders(record: ProjectMoveRecord): Promise<string[]
 async function rollback(state: {
   record: ProjectMoveRecord;
   journal: () => Promise<void>;
+  budget: ReaderBudget;
   installed: boolean;
   checkInstalled: (() => void) | undefined;
   checkBackup: (() => void) | undefined;
   checkStaged: (() => void) | undefined;
 }): Promise<{ restored: boolean; cleaned: boolean; notes: string[] }> {
-  const { record, installed } = state;
+  const { record, budget, installed } = state;
   const { from, to, staged, trees } = record;
   const copied = record.mode === "copy";
   const notes: string[] = [];
@@ -622,7 +671,7 @@ async function rollback(state: {
   const later = "Orkestrator tries again at its next start";
   if (restored) {
     try {
-      notes.push(...(await removeEmptiedFolders(record)));
+      notes.push(...(await removeEmptiedFolders(record, budget)));
     } catch (failure) {
       cleaned = false;
       notes.push(`an emptied folder could not be removed: ${String(failure)}. ${later}`);
@@ -638,7 +687,7 @@ async function rollback(state: {
       notes.push(`the copy at ${to} was kept because the original is not back in place`);
     } else if (current && staged) {
       state.checkStaged?.();
-      await retireCheckoutRecords(to, record.moveId!);
+      await retireCheckoutRecords(to, record.moveId!, budget);
       await fs.rename(to, checkoutIn(staged));
     }
     if (restored && record.emptyTarget && !(await inspect(to)))
@@ -664,6 +713,7 @@ export async function recoverProjectMoveFiles(
   const notes: string[] = [];
   const { from, to, staged, backup } = record;
   const journal = async () => persist?.(record);
+  const budget = newReaderBudget();
   if (committed) {
     const kept = backup && checkoutIn(backup);
     if (kept && (await inspect(kept))) {
@@ -678,7 +728,7 @@ export async function recoverProjectMoveFiles(
     const emptied = await inspect(from);
     // A version that set no locks left no folder there either.
     if (record.moveId && emptied && sameFolder(emptied, record.sourceIdentity)) {
-      if (!(await removeEmptiedCheckout(from, record.moveId)))
+      if (!(await removeEmptiedCheckout(from, record.moveId, budget)))
         notes.push(`Files written during the move are still in ${from}.`);
     }
   } else {
@@ -702,9 +752,9 @@ export async function recoverProjectMoveFiles(
       record.undone = true;
       await journal();
     }
-    notes.push(...(await removeEmptiedFolders(record)));
+    notes.push(...(await removeEmptiedFolders(record, budget)));
     if (record.mode === "copy" && same(await inspect(to), record.copyIdentity)) {
-      await retireCheckoutRecords(to, record.moveId);
+      await retireCheckoutRecords(to, record.moveId, budget);
       const own = staged && same(await inspect(staged), record.stagedIdentity);
       const holder = own ? staged : await fs.mkdtemp(path.join(path.dirname(to), ".ork-move-"));
       await fs.rename(to, checkoutIn(holder));

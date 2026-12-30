@@ -3,7 +3,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import { entriesOf, ignore } from "./project-move-guard.js";
-import { makeRecordsReadable, takeRecordsAway } from "./project-move-readers.js";
+import { makeRecordsReadable, type ReaderBudget, takeRecordsAway } from "./project-move-readers.js";
 
 /**
  * Moves a checkout by moving what is in it, never the folder itself.
@@ -352,7 +352,11 @@ async function deleteEmptiedRecords(records: string): Promise<void> {
  * `worktrees` leaves in one rename and is deleted under a name that Git does not know. Not
  * record by record: prune takes a record that is missing from the folder for dead.
  */
-export async function removeEmptiedCheckout(root: string, moveId: string): Promise<boolean> {
+export async function removeEmptiedCheckout(
+  root: string,
+  moveId: string,
+  budget: ReaderBudget,
+): Promise<boolean> {
   const git = path.join(root, ".git");
   // A checkout, and not what is left of one.
   if (await fs.lstat(path.join(git, "HEAD")).catch(ignore("ENOENT", "ENOTDIR"))) return false;
@@ -365,7 +369,7 @@ export async function removeEmptiedCheckout(root: string, moveId: string): Promi
   // is at the new name: a record that was written to, or somebody else's link.
   const taken = await fs.lstat(emptied).catch(ignore("ENOENT", "ENOTDIR"));
   if (!taken && (await holdsOnlyEmptiedRecords(records))) {
-    await takeRecordsAway(records, emptied);
+    await takeRecordsAway(records, emptied, budget);
     await deleteEmptiedRecords(emptied);
   }
   for (const folder of [git, root]) await removeIfEmpty(folder);
@@ -383,13 +387,25 @@ export async function reopenCheckoutRecords(root: string, moveId: string): Promi
 /**
  * Before a whole checkout that the project no longer uses is deleted: its records leave
  * first, as in {@link removeEmptiedCheckout}, so that no prune finds one half deleted.
+ * Returns the new name of their folder in `.git`, if there was one.
  */
-export async function retireCheckoutRecords(root: string, moveId: string): Promise<void> {
+export async function retireCheckoutRecords(
+  root: string,
+  moveId: string,
+  budget: ReaderBudget,
+): Promise<string | undefined> {
   await reopenCheckoutRecords(root, moveId);
   const git = path.join(root, ".git");
   const records = path.join(git, "worktrees");
-  if (!(await isDirectory(records))) return;
+  if (!(await isDirectory(records))) return undefined;
   // Not a name that an earlier attempt has used.
   const retired = `${emptiedRecords(moveId)}-${randomBytes(4).toString("hex")}`;
-  await takeRecordsAway(records, path.join(git, retired));
+  await takeRecordsAway(records, path.join(git, retired), budget);
+  return retired;
+}
+
+/** Undoes {@link retireCheckoutRecords} when the checkout is to be kept after all. */
+export async function restoreCheckoutRecords(root: string, retired: string): Promise<void> {
+  const git = path.join(root, ".git");
+  await fs.rename(path.join(git, retired), path.join(git, "worktrees"));
 }

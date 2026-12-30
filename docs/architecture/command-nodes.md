@@ -1364,12 +1364,28 @@ So no prune reports or deletes a leftover record. The records of a whole copy th
 deleted, after an undone move across disks or as the backup of a finished one, leave the
 same way first.
 
+The wait for the records of a backup can take seconds. So the backup is checked for changes
+once more after it, however it ended. When a file in it has changed meanwhile, the backup is
+kept with its records in their place, and the user is told, as when it had changed before.
+
 **When a prune does not end within ten seconds**, or `lsof` still fails then, the
 leftovers stay, whole, locked and readable. The move itself is finished or undone all
 the same, and the project can be used. The user is told that the rest is done at the
 next start, and the journal says that only that is left (`committed` or `undone`).
 Another move of the project, also one back to that folder, finishes it first, and is
 refused for as long as Git is still reading there.
+
+The ten seconds are for the whole move: a copy across disks has two folders to clean up,
+which share them. No look is repeated after that, and a repeated `lsof` is stopped at the
+end of them. A folder whose turn comes later is still looked at, for at most five seconds a
+look, and goes when two looks in a row find nobody.
+
+**The backup of a finished copy is the exception to the next start.** When only its
+records cannot be removed, and no file in it has changed, it stays, whole and with its
+locks, and the message names its place. The journal is cleared, and Orkestrator does not
+try again: the user deletes the backup. When something else is left to do as well, the
+next start does that, takes this move's locks off the backup and keeps it. It could no
+longer tell whether a file there has changed since the copy.
 
 **What this cannot see** is a prune of another user or one on another machine that shares
 the disk, and the permission does not stop one that runs as root. Such a prune can find a

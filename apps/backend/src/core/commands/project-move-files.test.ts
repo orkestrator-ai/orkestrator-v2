@@ -3,6 +3,11 @@ import { existsSync, promises as fs, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { projectMoveLockReason } from "../environments/project-move-guard.js";
+import {
+  fakeClock,
+  fakeLsof,
+  restorePlatform,
+} from "../environments/project-move-lsof-test-support.js";
 import { readerWait } from "../environments/project-move-readers.js";
 import * as shell from "../shell.js";
 import { runCommand } from "../shell.js";
@@ -21,11 +26,10 @@ const roots: string[] = [];
 const processes: Bun.Subprocess[] = [];
 
 const { limitMs } = readerWait;
-const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
 afterEach(async () => {
   mock.restore();
-  Object.defineProperty(process, "platform", platform);
+  restorePlatform();
   readerWait.limitMs = limitMs;
   for (const child of processes.splice(0)) {
     child.kill();
@@ -1163,24 +1167,67 @@ test("a late deletion spares a worktree added during a move, also when later mov
   await expectIntact(from, added, "during the move");
 }, 30_000);
 
-/**
- * Looks for readers as on a Mac, on any system. No Git process has the folder open, but each
- * `lsof` for which `fails` returns true fails as on a busy Mac. Returns what each one did.
- */
-function fakeLsof(fails: (look: number) => boolean) {
-  const run = shell.runCommand;
-  const looks: ("failure" | "nobody")[] = [];
-  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
-  spyOn(shell, "runCommand").mockImplementation(async (name, args, options) => {
-    if (name !== "/usr/sbin/lsof") return run(name, args, options);
-    const failure = fails(looks.length);
-    looks.push(failure ? "failure" : "nobody");
-    // It exits with 1 in both cases.
-    const stderr = failure ? "lsof: can't get argument buffer\n" : "";
-    throw new shell.CommandFailedError(stderr || "exit 1", { stderr, exitCode: 1 });
-  });
-  return looks;
+for (const recovers of [true, false]) {
+  test(`a write to the original while lsof is asked again keeps it, ${recovers ? "also" : "and says so"} when lsof ${recovers ? "recovers" : "does not"}`, async () => {
+    const { from, to, tree, records, journal } = await fixture();
+    const handle = await fs.open(path.join(from, "README.md"), "r+");
+    try {
+      fakeClock();
+      // The first two looks are for the old folder, the others for the backup.
+      const looks = fakeLsof(async (look) => {
+        if (look === 3) await handle.write("late", 0);
+        return look === 2 || (look > 2 && !recovers);
+      });
+      const warning = await moveProjectFiles(from, to, async () => undefined, {
+        projectId,
+        forceCopy: true,
+        journal,
+      });
+      expect(looks.slice(0, 3)).toEqual(["nobody", "nobody", "failure"]);
+      if (recovers) expect(looks.slice(3)).toEqual(["nobody", "nobody"]);
+      else expect(looks.slice(3)).not.toContain("nobody");
+      expect(warning).toContain("changed after they were copied");
+      expect(warning).not.toContain("could not be fully removed");
+      const kept = path.join(records.at(-1)!.backup!, "checkout");
+      expect(await fs.readFile(path.join(kept, "README.md"), "utf8")).toBe("lateure");
+      // It is as complete as one that had changed before the wait.
+      expect(await exists(path.join(recordOf(kept, tree), "HEAD"))).toBe(true);
+      expect(await exists(lockOf(kept, tree))).toBe(false);
+      expect((await fs.readdir(path.join(kept, ".git"))).join()).not.toContain("orkestrator-");
+      expect(await exists(from)).toBe(false);
+      await expectRegistered(to, tree);
+    } finally {
+      await handle.close();
+    }
+  }, 30_000);
 }
+
+test("a backup stays for good when lsof keeps failing only there", async () => {
+  const { from, to, tree, records, journal } = await fixture();
+  let cleared = false;
+  const clock = fakeClock();
+  const looks = fakeLsof((look) => look >= 2);
+  const warning = await moveProjectFiles(from, to, async () => undefined, {
+    projectId,
+    forceCopy: true,
+    journal: async (record) => {
+      cleared = !record;
+      await journal(record);
+    },
+  });
+  const backup = records.at(-1)!.backup!;
+  expect(looks.length).toBeGreaterThan(3);
+  expect(clock.elapsed).toBeLessThanOrEqual(limitMs);
+  expect(warning).toContain(`A backup could not be fully removed at ${backup}`);
+  // Nothing is left for the next start, and the user is not told otherwise.
+  expect(warning).not.toContain("tries again");
+  expect(cleared).toBe(true);
+  expect(await exists(from)).toBe(false);
+  const kept = path.join(backup, "checkout");
+  expect(await fs.readFile(path.join(kept, "README.md"), "utf8")).toBe("fixture");
+  expect(await exists(lockOf(kept, tree))).toBe(true);
+  await expectRegistered(to, tree);
+}, 30_000);
 
 for (const forceCopy of [false, true]) {
   const route = forceCopy ? "copy" : "rename";
@@ -1271,7 +1318,6 @@ for (const forceCopy of [false, true]) {
     }, 30_000);
 
     test(`the leftovers of a ${route} that is ${outcome} stay whole while lsof keeps failing`, async () => {
-      readerWait.limitMs = 100;
       const state = await fixture();
       const { from, to, tree, journal, records } = state;
       const [old, home] = outcome === "finished" ? [from, to] : [to, from];
@@ -1282,12 +1328,29 @@ for (const forceCopy of [false, true]) {
           .filter((name) => ["locked", "gitdir"].includes(path.basename(name)))
           .sort();
       let before: string[] = [];
-      const looks = fakeLsof(() => true);
+      const clock = fakeClock();
+      const timeouts: { at: number; timeoutMs: number }[] = [];
+      const looks = fakeLsof((_, timeoutMs) => {
+        timeouts.push({ at: clock.elapsed, timeoutMs });
+        return true;
+      });
       const message = await moveBeside(state, async () => {
         before = await stubs();
       });
       expect(message).toContain("tries again at its next start");
-      expect(looks.length).toBeGreaterThan(1);
+      expect(looks.length).toBeGreaterThan(2);
+      // A copy has two folders to clean up, and both share the one limit.
+      expect(clock.elapsed).toBeLessThanOrEqual(limitMs);
+      const own = timeouts.filter(({ at, timeoutMs }) => at + timeoutMs > limitMs);
+      expect(own.map(({ timeoutMs }) => timeoutMs)).toEqual(forceCopy ? [readerWait.lookMs] : []);
+      const { backup } = records.at(-1)!;
+      expect(!!backup).toBe(forceCopy);
+      if (backup) {
+        const kept = path.join(backup, "checkout", ".git", "worktrees");
+        expect((await fs.stat(kept)).mode & 0o400).toBe(0o400);
+        for (const name of await fs.readdir(kept))
+          expect(await fs.readdir(path.join(kept, name))).toContain("locked");
+      }
       expect(before.some((name) => name.endsWith("locked"))).toBe(true);
       expect(await stubs()).toEqual(before);
       await expectRegistered(home, tree);

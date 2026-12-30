@@ -19,8 +19,18 @@ import { entriesOf, ignore } from "./project-move-guard.js";
  * stop root.
  */
 
-/** How long to wait for a prune, which takes milliseconds unless something suspends it. */
-export const readerWait = { limitMs: 10_000, intervalMs: 20 };
+/**
+ * How long one clean-up waits for a prune, which takes milliseconds unless something suspends
+ * it. `lookMs` is what a folder's own first look may take when nothing is left of that.
+ */
+export const readerWait = { limitMs: 10_000, intervalMs: 20, lookMs: 5_000 };
+
+/**
+ * What is left of {@link readerWait}. All folders that one move cleans up share it, so that
+ * the user is not kept waiting once for each. Only waiting uses it up, not the work between.
+ */
+export type ReaderBudget = { leftMs: number };
+export const newReaderBudget = (): ReaderBudget => ({ leftMs: readerWait.limitMs });
 
 const OWNER_READ = 0o400;
 const OWNER_CHANGE = 0o300;
@@ -43,15 +53,19 @@ async function openInProc({ dev, ino }: BigIntStats): Promise<boolean> {
 }
 
 /** The same with `lsof`, which comes with macOS. */
-async function openInLsof({ dev, ino }: BigIntStats, folder: string): Promise<boolean> {
+async function openInLsof(
+  { dev, ino }: BigIntStats,
+  folder: string,
+  timeoutMs: number,
+): Promise<boolean> {
   // Commands that begin with "git", their numbered files only, one field a line.
   const args = ["-w", "-n", "-P", "-a", "-c", "git", "-d", "0-999999", "-F", "fDin"];
   let listing: string;
   try {
-    listing = (await runCommand("/usr/sbin/lsof", args, { timeoutMs: 30_000 })).stdout;
+    listing = (await runCommand("/usr/sbin/lsof", args, { timeoutMs })).stdout;
   } catch (error) {
-    // It also exits with 1 when there is nothing to list.
-    const none = error instanceof CommandFailedError && error.exitCode === 1;
+    // It also exits with 1 when there is nothing to list. But not when it was stopped.
+    const none = error instanceof CommandFailedError && error.exitCode === 1 && !error.timedOut;
     if (!none || error.stderr.trim()) throw error;
     listing = error.stdout;
   }
@@ -67,27 +81,42 @@ async function openInLsof({ dev, ino }: BigIntStats, folder: string): Promise<bo
 }
 
 /**
- * Throws when Git still has the folder open after {@link readerWait}, or when that could not
- * be found out by then. A look that fails is no answer: `lsof` does so now and then on a busy
- * Mac. So it is repeated, and never counts as one that has found nobody.
+ * Throws when Git still has the folder open and nothing is left of the budget, or when that
+ * could not be found out by then. A look that fails is no answer: `lsof` does so now and then
+ * on a busy Mac. So it is repeated, and never counts as one that has found nobody.
+ *
+ * No look is repeated after the end of the budget. A folder that comes when an earlier one
+ * has used it up is still looked at, and can go when nobody is found there.
  */
-async function waitForReaders(folder: string): Promise<void> {
+async function waitForReaders(folder: string, budget: ReaderBudget): Promise<void> {
   const stat = await fs.stat(folder, { bigint: true });
   const real = await fs.realpath(folder);
-  const isOpen = () => (process.platform === "linux" ? openInProc(stat) : openInLsof(stat, real));
-  const deadline = Date.now() + readerWait.limitMs;
-  // Twice in a row: a process can have been about to open it when the permission went.
-  for (let clear = 0; clear < 2;) {
-    let problem: unknown;
-    try {
-      if (await isOpen()) problem = new Error(`A Git process is still reading ${folder}`);
-    } catch (error) {
-      problem = error;
+  const isOpen = (timeoutMs: number) =>
+    process.platform === "linux" ? openInProc(stat) : openInLsof(stat, real, timeoutMs);
+  const deadline = Date.now() + budget.leftMs;
+  const left = () => deadline - Date.now();
+  let problem: unknown;
+  try {
+    // Twice in a row: a process can have been about to open it when the permission went.
+    for (let clear = 0; clear < 2;) {
+      const earlier = problem;
+      const timeoutMs = earlier ? left() : Math.max(left(), readerWait.lookMs);
+      // The pause can take longer than asked. And a timeout of 0 would be none at all.
+      if (timeoutMs <= 0) throw earlier;
+      problem = undefined;
+      try {
+        if (await isOpen(timeoutMs))
+          problem = new Error(`A Git process is still reading ${folder}`);
+      } catch (error) {
+        // A repeated look that the deadline cuts short says less than the one before it.
+        problem = earlier && left() <= 0 ? earlier : error;
+      }
+      clear = problem ? 0 : clear + 1;
+      if (problem && left() <= readerWait.intervalMs) throw problem;
+      if (clear < 2) await Bun.sleep(readerWait.intervalMs);
     }
-    if (!problem) clear += 1;
-    else if (Date.now() < deadline) clear = 0;
-    else throw problem;
-    if (clear < 2) await Bun.sleep(readerWait.intervalMs);
+  } finally {
+    budget.leftMs = Math.max(0, left());
   }
 }
 
@@ -100,15 +129,19 @@ export async function makeRecordsReadable(records: string): Promise<void> {
 
 /**
  * Renames the folder `records` to `target` when no prune can be at work in it. Throws, with
- * the folder in its place and readable, when one still is after {@link readerWait}, or when
+ * the folder in its place and readable, when one still is at the end of the budget, or when
  * nobody can tell.
  */
-export async function takeRecordsAway(records: string, target: string): Promise<void> {
+export async function takeRecordsAway(
+  records: string,
+  target: string,
+  budget: ReaderBudget,
+): Promise<void> {
   const mode = (await fs.lstat(records)).mode & 0o7777;
   let at = records;
   try {
     await fs.chmod(records, (mode | OWNER_CHANGE) & ~OWNER_READ);
-    await waitForReaders(records);
+    await waitForReaders(records, budget);
     await fs.rename(records, target);
     at = target;
   } finally {

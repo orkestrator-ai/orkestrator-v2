@@ -619,6 +619,37 @@ describe("transcript reading ownership", () => {
     expect(view.controller.wantsFollow).toBe(false);
   });
 
+  test("a hold outlasts a fold that starts too slowly to see and runs past the budget", async () => {
+    const view = harness({ maxFrames: 4, maxMs: 750 });
+    view.controller.navigateTo({ kind: "row", index: 5, key: "k5", offsetPx: 80 }, "find");
+    await frames();
+    expect(view.controller.currentOwner).toBeNull();
+    const group = document.createElement("div");
+    group.className = "tool-group-fold-content";
+    let playState: AnimationPlayState = "running";
+    group.getAnimations = () => [{ playState } as Animation];
+    view.scroller.append(group);
+    // The appended group's mutation delivery lands before the fold starts.
+    await frames();
+    const frame = controlledFrames();
+    view.controller.notifyLayout("tool-group-fold");
+    // The easing's first frames change no height at all.
+    for (let count = 0; count < 6; count += 1) frame();
+    expect(view.controller.currentOwner).toBe("reflow");
+    for (const delta of [-20, -30, -19]) {
+      view.changeHeightAbove(delta);
+      view.controller.notifyLayout("resize");
+      expect(view.row.getBoundingClientRect().top).toBe(80);
+      frame();
+    }
+    expect(view.controller.currentOwner).toBe("reflow");
+    // Settling is still bounded once the fold is over.
+    playState = "finished";
+    for (let count = 0; count < 4; count += 1) frame();
+    expect(view.controller.currentOwner).toBeNull();
+    expect(view.controller.diagnostics().lastOutcome).toBe("converged");
+  });
+
   test("rows mounted above for a focused link do not move a settled reader", async () => {
     const view = harness();
     view.controller.navigateTo({ kind: "row", index: 5, key: "k5", offsetPx: 80 }, "find");

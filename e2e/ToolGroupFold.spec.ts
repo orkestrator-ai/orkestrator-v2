@@ -50,7 +50,8 @@ async function observeGroupBody(page: Page) {
  * it were sampled. A busy host draws WebKit's frames 100 ms or more apart, so
  * the 500 ms fold was over after a handful, most of them read too late to count
  * as painted (`painted-frames.ts`), and a probe took one sample of it or none.
- * The fold runs at a tenth of its speed until then and at its own speed after.
+ * The fold runs at a tenth of its speed (`startRate`) until then and at its own
+ * speed after.
  * The clock still moves it, so each frame is laid out, measured and corrected
  * in the page's own order. The head line grows in while the body folds, and the
  * row's height is the sum of both, so the two animations change speed together.
@@ -61,10 +62,10 @@ const FOLD_FRAMES = 12;
 /** Where each animation of an automatic fold was in one painted frame, in ms. */
 type FoldSample = { body: number; head: number | null };
 
-async function foldAcrossPaintedFrames(page: Page) {
+async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
   await page.evaluate(definePaintedFrames);
   await page.evaluate(
-    ({ selector, frames }) => {
+    ({ selector, frames, startRate }) => {
       const { __eachPaintedFrame: eachPaintedFrame } = window as unknown as {
         __eachPaintedFrame: EachPaintedFrame;
       };
@@ -90,7 +91,7 @@ async function foldAcrossPaintedFrames(page: Page) {
           fold.updatePlaybackRate(rate);
           head?.updatePlaybackRate(rate);
         };
-        setRate(0.1);
+        setRate(startRate);
         let painted = 0;
         const stop = eachPaintedFrame(() => {
           painted += 1;
@@ -107,7 +108,7 @@ async function foldAcrossPaintedFrames(page: Page) {
       };
       document.addEventListener("animationstart", onStart);
     },
-    { selector: contentSelector, frames: FOLD_FRAMES },
+    { selector: contentSelector, frames: FOLD_FRAMES, startRate },
   );
 }
 
@@ -361,9 +362,21 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
   });
 }
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
+// The controller holds the reader's place while a group above them folds. The
+// fold's easing starts under a pixel a frame, which the hold read as settled: it
+// ended there, and the reader moved by what was left of the fold (69.5 px)
+// unless Virtuoso still took the list to be scrolling up. On a busy host that
+// was a few runs in a hundred; a start this slow makes it every run in WebKit
+// and most in Chromium.
+const SLOW_START_RATE = 0.01;
+
+for (const { reducedMotion, slowStart } of [
+  { reducedMotion: "no-preference", slowStart: false },
+  { reducedMotion: "no-preference", slowStart: true },
+  { reducedMotion: "reduce", slowStart: false },
+] as const) {
   for (const position of ["below", "above"] as const) {
-    test(`a live group growing ${position} a released reader preserves their place with ${reducedMotion} motion`, async ({
+    test(`a live group growing ${position} a released reader preserves their place with ${reducedMotion} motion${slowStart ? " and a slow start" : ""}`, async ({
       page,
     }) => {
       await page.emulateMedia({ reducedMotion });
@@ -417,7 +430,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         `css:[data-chat-message-index="${anchorIndex}"]`,
         '[data-chat-message-key="live-fold"] .tool-group-fold-content[data-state="closed"]',
       );
-      await foldAcrossPaintedFrames(page);
+      await foldAcrossPaintedFrames(page, slowStart ? SLOW_START_RATE : undefined);
       await page.getByRole("button", { name: "Grow tool group" }).click();
       await expect(tail.getByRole("button", { name: /^Show 3 tool calls:/ })).toHaveAttribute(
         "aria-expanded",
@@ -650,6 +663,78 @@ for (const interaction of ["focus", "selection"] as const) {
     else expect(selected).toBe("Exec Command\nsuccess");
     expect(await bottomGap(page)).toBeLessThanOrEqual(2);
   });
+}
+
+// The list can grow again before Virtuoso reads the clamp, when its last message
+// streams, and the offset is then no longer at the end. Both engines still
+// replaced the last row, with any selection in it, and an opening list is
+// clamped more than once. Here the row grows in the window's capture phase of the clamp's own
+// `scroll` event, so nothing can come between them however busy the host is.
+for (const clamp of [1, 2]) {
+  for (const interaction of ["nothing", "focus", "selection"] as const) {
+    test(`a last message with ${interaction} taken as a transcript opens keeps its row when it grows at clamp ${clamp}`, async ({
+      page,
+    }) => {
+      await page.addInitScript(
+        ({ scrollerSelector, clamp, interaction }) => {
+          const probe = { row: null as HTMLElement | null, clampedBy: 0, removed: false };
+          (window as unknown as { growthProbe: typeof probe }).growthProbe = probe;
+          let clamps = 0;
+          let offset = 0;
+          const onScroll = (event: Event) => {
+            const scroller = event.target;
+            if (!(scroller instanceof HTMLElement) || !scroller.matches(scrollerSelector)) return;
+            const row = scroller.querySelector<HTMLElement>('[data-chat-message-key="history-79"]');
+            const before = offset;
+            offset = scroller.scrollTop;
+            const end = scroller.scrollHeight - scroller.clientHeight;
+            if (!row || offset >= before || end - offset >= 1) return;
+            clamps += 1;
+            if (clamps < clamp) return;
+            window.removeEventListener("scroll", onScroll, true);
+            probe.row = row;
+            probe.clampedBy = before - offset;
+            new MutationObserver(() => {
+              probe.removed ||= !row.isConnected;
+            }).observe(scroller, { childList: true, subtree: true });
+            if (interaction === "focus") {
+              row.tabIndex = -1;
+              row.focus({ preventScroll: true });
+            } else if (interaction === "selection") {
+              document.getSelection()!.selectAllChildren(row);
+            }
+            row.style.paddingBottom = "400px";
+          };
+          window.addEventListener("scroll", onScroll, true);
+        },
+        { scrollerSelector, clamp, interaction },
+      );
+      await page.goto("/streaming-transcript?long=1");
+      const read = () =>
+        page.evaluate(() => {
+          const { row, clampedBy, removed } = (
+            window as unknown as {
+              growthProbe: { row: HTMLElement | null; clampedBy: number; removed: boolean };
+            }
+          ).growthProbe;
+          const selection = document.getSelection()!;
+          return {
+            grew: row !== null,
+            clampedBy,
+            removed,
+            focused: row !== null && document.activeElement === row,
+            selected: row !== null && row.contains(selection.anchorNode) && !selection.isCollapsed,
+          };
+        });
+      await expect.poll(async () => (await read()).grew).toBe(true);
+      await readerSettled(page.locator(scrollerSelector));
+      const { clampedBy, removed, focused, selected } = await read();
+      expect(clampedBy).toBeGreaterThan(0);
+      expect(removed).toBe(false);
+      if (interaction === "focus") expect(focused).toBe(true);
+      if (interaction === "selection") expect(selected).toBe(true);
+    });
+  }
 }
 
 test("a 1,500-call group opens in a bounded viewport that owns its own scrolling", async ({

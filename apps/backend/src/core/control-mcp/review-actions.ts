@@ -100,10 +100,10 @@ export function reviewSelection(snapshot: object, input: ReviewLaunchInput) {
 }
 
 export const AUTO_ADDRESS_FINDINGS_FIELD_DESCRIPTION =
-  "Optional. Start the Address Findings session automatically when consolidation reports findings, as the button's Auto-address findings does. Omit to use the user's saved Auto-address findings setting; omitted with autoPr: true means on. Set only when the user asks.";
+  "Start the Address Findings session automatically when consolidation reports findings. Omit to use the user's saved setting; omitted with autoPr: true means on. Set only when the user asks.";
 
 export const AUTO_PR_FIELD_DESCRIPTION =
-  "Optional. Start the PR session (push the branch and open the pull request) automatically once Address Findings finishes, or a consolidation found nothing to fix, and the change's tests passed. It never runs while an Address Findings run is pending or running; it never merges. Omit to use the user's saved Auto-PR setting. Set only when the user asks.";
+  "Start the PR session (push the branch and open the pull request) automatically once Address Findings finishes, or a consolidation found nothing to fix, and the change's tests passed. It never runs while an Address Findings run is pending or running; it never merges. Omit to use the user's saved setting. Set only when the user asks.";
 
 /** Shared by both launch tools so they describe auto-address findings and auto-PR identically. */
 export const MULTI_REVIEW_AUTOMATION_DESCRIPTION =
@@ -142,7 +142,7 @@ async function response(
 const nodeId = Schema.optionalKey(
   describe(
     str({ trim: true, min: 1, max: 200 }),
-    "Optional: a nodeId from list_nodes, for a review on that node's copy of this project. Omit for this node.",
+    "A nodeId from list_nodes, for a review on that node's copy of this project. Omit for this node.",
   ),
 );
 
@@ -174,20 +174,14 @@ export function registerControlReviewActions(
           reviewers: Schema.optionalKey(
             describe(
               list(reviewerSelection, { min: 1, max: 32 }),
-              "Optional. Omit to use the user's saved reviewer rows and their saved focus. Set only when the user asks for specific reviewers or a focus (lens) per reviewer.",
+              "Omit to use the user's saved reviewer rows and their saved focus. Set only when the user asks for specific reviewers or a focus (lens) per reviewer.",
             ),
           ),
           reviewModel: Schema.optionalKey(
-            describe(
-              selection,
-              "Optional. Omit to use the user's saved preparation/consolidation model. Set only when the user asks for one.",
-            ),
+            describe(selection, "Omit to use the user's saved preparation/consolidation model."),
           ),
           addressFindingsModel: Schema.optionalKey(
-            describe(
-              selection,
-              "Optional. Omit to use the user's saved Address Findings model. Set only when the user asks for one.",
-            ),
+            describe(selection, "Omit to use the user's saved Address Findings model."),
           ),
           autoAddressFindings: Schema.optionalKey(
             describe(Schema.Boolean, AUTO_ADDRESS_FINDINGS_FIELD_DESCRIPTION),

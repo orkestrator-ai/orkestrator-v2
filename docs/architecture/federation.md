@@ -460,8 +460,15 @@ which runs with the command node's authority.
   (`SUMMARY_READ_CONCURRENCY`), and every connected node is re-read every
   60 s (`SUMMARY_RECONCILE_MS`). A node that becomes unavailable keeps its
   last-known summaries, labelled `stale`; a new link epoch marks it
-  `catching-up` until it is read again. Summaries never carry transcripts or
-  opening prompts (the read sends `omitSettledInitialPrompt`).
+  `catching-up` until it is read again.
+- **What a summary holds.** Names, status, activity, tab references, the PR
+  readiness states and `prRef`: the owner, repository and number of the pull
+  request an environment recorded, which its own node checks and bounds and
+  sends only on a summary read, so an open pull request can
+  [name its environments](github-pull-requests.md#environments-of-an-open-pull-request).
+  A node that predates `prRef` sends none and nothing is inferred for it.
+  Summaries never carry the PR URL, transcripts or opening prompts (the read
+  sends `omitSettledInitialPrompt`).
 - **Conditional reads.** The read of another node sends the digest of each
   project's rows it holds (`get_environment_snapshots` with `knownDigest`);
   a node answers `{ unchanged: true, digest }` when the enriched rows (PR
@@ -847,7 +854,8 @@ mounts. Every other node, and a `summary` or
   the same order (each list by the node's own `order`). What a summary read
   adds to the ordinary records is not in the scope's stores and is kept from
   the summary: the PR monitor health (`prMonitorConfirmed`,
-  `prViewerCanMerge`, `prCheckSummary`), `buildPipeline`, `buildActive`, the
+  `prViewerCanMerge`, `prCheckSummary`, `prRequireChecks`), the recorded pull
+  request's reference (`prRef`), `buildPipeline`, `buildActive`, the
   agent-mail badge, Docker availability (which a row created since the last
   summary takes from the machine's other rows) and a project's
   `defaultBranch`. A project's icon is the scope's, so past the summary's

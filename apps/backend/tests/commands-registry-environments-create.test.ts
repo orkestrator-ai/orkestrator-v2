@@ -2562,6 +2562,7 @@ printf '%s\\n' '{}' > "$out"
       expect(plain[0]).not.toHaveProperty("prMonitorConfirmed");
       expect(plain[0]).not.toHaveProperty("prViewerCanMerge");
       expect(plain[0]).not.toHaveProperty("prRequireChecks");
+      expect(plain[0]).not.toHaveProperty("prRef");
       expect(plain[0]).not.toHaveProperty("prCheckSummary");
       expect(plain[0]).not.toHaveProperty("dockerAvailable");
       // The machine's last `check_docker` answer rides on each summary row.
@@ -2583,6 +2584,7 @@ printf '%s\\n' '{}' > "$out"
         prMonitorConfirmed: true,
         prViewerCanMerge: false,
         prRequireChecks: true,
+        prRef: { owner: "o", repo: "r", number: 1 },
         prCheckSummary: { passed: 0, total: 1, pending: 1 },
         dockerAvailable: false,
       });

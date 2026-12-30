@@ -563,6 +563,9 @@ test("a leaf's PR monitor health hint re-reads that project's summaries with the
         prState: "open",
         hasMergeConflicts: false,
         prMergeability: "clean",
+        ...(args.includePrMonitorHealth === true
+          ? { prRef: { owner: "o", repo: "r", number: 1 } }
+          : {}),
         ...(args.includePrMonitorHealth === true && confirmed ? { prMonitorConfirmed: true } : {}),
       },
     ];
@@ -596,7 +599,8 @@ test("a leaf's PR monitor health hint re-reads that project's summaries with the
     await settle(40);
     expect(snapshotArgs.length).toBeGreaterThan(reads);
     expect((await model.summaries()).nodes[0]!.environments[0]!.prMonitorConfirmed).toBe(true);
-    // The URL stays on the leaf.
+    // Which pull request it is arrives as the leaf's checked reference; the URL stays there.
+    expect(first.prRef).toEqual({ owner: "o", repo: "r", number: 1 });
     expect(JSON.stringify((await model.summaries()).nodes[0])).not.toContain("github.com");
   } finally {
     model.stop();

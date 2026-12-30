@@ -70,6 +70,9 @@ when it is shown: the window's selection remembers that a link chose it
 (`NodeSelection.navigationOnly`), also over a reload, until the user chooses
 something, including the same project in the sidebar.
 
+The pull request header opens the environments it names the same way
+([Environments of an open pull request](github-pull-requests.md#environments-of-an-open-pull-request)).
+
 `openEnvironmentLink` (`apps/web/src/lib/open-environment-link.ts`) looks the IDs
 up in what the window already knows, and opens only an exact match on an
 available machine:

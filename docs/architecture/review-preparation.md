@@ -560,6 +560,7 @@ one self-contained function. It reads:
   Jest and pytest. A command whose output does not account for its failure (a
   type or lint error, a crash, a timeout, a total its listed tests do not
   match) is `unattributed` and is judged from its diagnostics as before.
+  `outsideTests` says that Bun or Playwright reported an error outside any test.
 - **The branch diff and the test's static import graph** (`Bun.Transpiler` and
   `Bun.resolveSync`, which follow tsconfig paths and workspace packages; every
   bunfig `preload` counts as each Bun test's own import). A test that is

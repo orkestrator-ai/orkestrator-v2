@@ -397,10 +397,11 @@ describe("recording a run", () => {
           : undefined,
     );
     expect(blockingChangeTestFailures(state)).toEqual([]);
-    // Their own pass is not certain from a failed command, so the skipped file
-    // runs alone first (`skipped-beside-passes.test.ts`).
+    // Their own pass is not certain from a failed command, so the skipped file and
+    // one that passed run alone first (`skipped-beside-passes.test.ts`).
     expect(entry(state, "src/c.test.ts").status).toBe("pending");
-    expect(entry(state, "src/a.test.ts").status).toBe("unfinished");
+    expect(entry(state, "src/a.test.ts").status).toBe("pending");
+    expect(entry(state, "src/b.test.ts").status).toBe("unfinished");
     expect(requeueUnfinished(state)).toBe(0);
   });
 

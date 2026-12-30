@@ -341,6 +341,14 @@ describe("a change's test state", () => {
       expect(isChangeTestState(state({ skipCheck }))).toBe(true);
       expect(isChangeTestState(state({ skipCheck: { ...skipCheck, exitCode: 0.5 } }))).toBe(false);
       expect(isChangeTestState(state({ skipCheck: { ...skipCheck, runId: "" } }))).toBe(false);
+      expect(isChangeTestState(state({ skipCheck: { ...skipCheck, refused: true } }))).toBe(true);
+      expect(
+        isChangeTestState(state({ skipCheck: { ...skipCheck, refused: false as never } })),
+      ).toBe(false);
+      const besideSkip = { skipped: ["t3"], control: "t1" };
+      expect(isChangeTestState(state({ besideSkip }))).toBe(true);
+      expect(isChangeTestState(state({ besideSkip: { ...besideSkip, skipped: [] } }))).toBe(false);
+      expect(isChangeTestState(state({ besideSkip: { ...besideSkip, control: "" } }))).toBe(false);
       const at = "2026-12-26T10:00:00.000Z";
       const capacityStop: NonNullable<ChangeTestState["capacityStop"]> = {
         reason: "No room.",

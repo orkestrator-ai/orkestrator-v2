@@ -304,6 +304,18 @@ describe("bun output", () => {
     expect(triage.commands[0]).toMatchObject({ failures: [], unattributed: true });
   });
 
+  test.each([
+    ["Bun's count of errors", " 2 pass\n 0 fail\n 1 error\n", true],
+    ["Bun's error between tests", "# Unhandled error between tests\n", true],
+    ["Playwright's", "  1 error was not a part of any test, see above for details\n", true],
+    ["a type error, which is none,", "src/a.ts(3,1): error TS2322: Type 'x'\n", false],
+    ["a run cut short, which is none,", "  1 interrupted\n", false],
+  ])("an error outside any test is named apart from other reasons: %s", (_, output, outside) => {
+    const [command] = classify(fixture({}), { output }).commands;
+    expect(command!.unattributed).toBe(true);
+    expect(command!.outsideTests).toBe(outside ? true : undefined);
+  });
+
   test("an incomplete command is unattributed even when tests are listed", () => {
     const root = fixture(MODULES);
     const triage = classify(root, { output: bunAggregate(root), status: "incomplete" });

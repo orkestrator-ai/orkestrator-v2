@@ -18,6 +18,7 @@ import type { ReviewValidationPlan } from "@orkestrator/protocol/review-workflow
 import { commandRunnerFor, timeLimitFor, type ChangeTestConfig } from "./config.js";
 import { filesCommandFits } from "./command-coverage.js";
 import type { ChangeTestScan } from "./scanner.js";
+import { skipControls } from "./skip-check.js";
 
 /** Commands one plan may hold (the worker's own bound is 32). */
 export const MAX_PLAN_COMMANDS = 30;
@@ -62,6 +63,7 @@ function groupFiles(
   scan: Pick<ChangeTestScan, "files">,
   config: ChangeTestConfig,
   testFilesCommand: string | null,
+  controls: ReadonlySet<string>,
 ): FileGroup[] {
   const described = new Map(scan.files.map((file) => [file.file, file]));
   // A unit test names no target, so its package runs as a whole. That runs the
@@ -93,8 +95,12 @@ function groupFiles(
       run !== undefined && run.byDefault && wholePackages.has(packageOf(item.target) ?? "");
     const unsure = !whole && file?.unsure === true;
     // A runner may fail for a file that skips itself, which would leave the
-    // passes beside it in doubt (`settle.ts`).
-    const apart = item.skipCheck ? `${item.skipCheck.runId} ${item.skipCheck.commandId}` : "";
+    // passes beside it in doubt, and the control shows that the runner succeeds
+    // without one (`skip-check.ts`). A command for a whole package takes both in
+    // any case, so a second one would only repeat it.
+    let apart = "";
+    if (!whole && item.skipCheck) apart = `${item.skipCheck.runId} ${item.skipCheck.commandId}`;
+    else if (!whole && controls.has(item.id)) apart = `control ${item.id}`;
     const key = `${command}\0${cwd}\0${whole}\0${unsure}\0${apart}`;
     let group = groups.get(key);
     if (!group) {
@@ -209,7 +215,13 @@ export function planTestRun(input: {
     });
   }
   const files = items.filter((entry) => entry.kind === "file");
-  const groups = groupFiles(files, scan, config, state.submission?.testFilesCommand ?? null);
+  const groups = groupFiles(
+    files,
+    scan,
+    config,
+    state.submission?.testFilesCommand ?? null,
+    skipControls(state),
+  );
   // A runner that finds no test in one file fails for all of them. Only a long
   // list of doubtful files shares its commands, away from the others.
   const runsAlone = (group: FileGroup): boolean =>

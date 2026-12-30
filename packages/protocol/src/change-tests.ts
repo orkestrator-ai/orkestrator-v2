@@ -386,9 +386,16 @@ export interface ChangeTestItem {
   /**
    * Every test in this file skipped itself in a command that then failed with
    * this exit code, although nothing it reported failed. From then on the file
-   * runs without the others, which shows whether its skip is why.
+   * runs without the others, which shows whether its skip is why. `refused`: it
+   * then failed alone with the same exit code, and with nothing but skipped tests.
    */
-  skipCheck?: { runId: string; commandId: string; exitCode: number };
+  skipCheck?: { runId: string; commandId: string; exitCode: number; refused?: true };
+  /**
+   * It passed in such a command, so its pass is in doubt while it is unfinished.
+   * It counts once these files that skipped themselves are `refused` alone and
+   * `control`, a file that passed beside it, passes alone. All are entry ids.
+   */
+  besideSkip?: { skipped: string[]; control: string };
   /**
    * The change caused a failure of it, and it has not passed since, nor failed
    * for a reason that is not the change's. It cannot become a gap by not
@@ -677,7 +684,18 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
         record(entry) &&
         filled(entry.runId, 200) &&
         filled(entry.commandId, 64) &&
-        Number.isSafeInteger(entry.exitCode),
+        Number.isSafeInteger(entry.exitCode) &&
+        optional(entry.refused, (flag) => flag === true),
+    ) &&
+    optional(
+      value.besideSkip,
+      (entry) =>
+        record(entry) &&
+        filled(entry.control, 64) &&
+        Array.isArray(entry.skipped) &&
+        entry.skipped.length > 0 &&
+        entry.skipped.length <= limits.requestedItems &&
+        entry.skipped.every((id) => filled(id, 64)),
     ) &&
     optional(value.caused, (entry) => entry === true) &&
     optional(

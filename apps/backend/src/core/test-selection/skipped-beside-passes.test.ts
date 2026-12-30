@@ -1,7 +1,7 @@
 /**
  * A command that failed although its report shows no failure, while one of its
  * files skipped itself. A runner that refuses such a file looks the same as a
- * crash, so the file runs alone before the passes beside it count.
+ * crash, so that file and one that passed run alone before the other passes count.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -33,8 +33,12 @@ const PASSES = ["src/a.test.ts", "src/b.test.ts"];
 const SKIPS = "src/live.test.ts";
 const FILES = [...PASSES, SKIPS];
 type Status = "passed" | "failed" | "skipped";
+type Overrides = Parameters<typeof report>[1];
 
-/** A list of the three files, and a runner that says how each command ends. */
+/**
+ * A list of the files, and a runner that says how each command ends. One without an
+ * exit code was cut off and left no report.
+ */
 function change(files = FILES) {
   const scan = scanOf({}, files);
   const { state } = checkTestList({
@@ -46,7 +50,7 @@ function change(files = FILES) {
   const run = (
     exitCode: (held: string[]) => number | null,
     statuses: Record<string, Status> = {},
-    overrides: Parameters<typeof report>[1] = {},
+    overrides: Overrides | ((held: string[]) => Overrides) = {},
   ) => {
     const commands: string[][] = [];
     ran.push(commands);
@@ -62,7 +66,7 @@ function change(files = FILES) {
         const count = (status: Status) => counts.filter((one) => one === status).length;
         return {
           exitCode: code,
-          status: code === 0 ? "passed" : "failed",
+          status: code === null ? "incomplete" : code === 0 ? "passed" : "failed",
           testSummary: {
             passed: count("passed"),
             failed: count("failed"),
@@ -77,11 +81,14 @@ function change(files = FILES) {
           },
         } satisfies Partial<ReviewValidationResult>;
       },
-      (command) =>
-        report(
-          Object.fromEntries(held(command).map((file) => [file, statusOf(file, statuses)])),
-          overrides,
-        ),
+      (command) => {
+        const names = held(command);
+        if (exitCode(names) === null) return undefined;
+        return report(
+          Object.fromEntries(names.map((file) => [file, statusOf(file, statuses)])),
+          typeof overrides === "function" ? overrides(names) : overrides,
+        );
+      },
     );
     requeueUnfinished(state);
     expect(isChangeTestState(state)).toBe(true);
@@ -97,21 +104,22 @@ const statuses = (state: ChangeTestState) => state.items.map((item) => item.stat
 const refusesSkips = (held: string[]) => (held.includes(SKIPS) ? 1 : 0);
 
 describe("a file that skipped itself beside files that passed", () => {
-  test("runs alone once, and its refusal keeps the passes without another run", () => {
+  test("runs alone once, and one pass alone, which keeps the others without another run", () => {
     const { state, run, ran } = change();
     const first = run(refusesSkips);
     // Nothing counts as passed on a guess.
-    expect(statuses(state)).toEqual(["unfinished", "unfinished", "pending"]);
-    expect(runnableItems(state).map((item) => item.target)).toEqual([SKIPS]);
+    expect(statuses(state)).toEqual(["pending", "unfinished", "pending"]);
+    expect(runnableItems(state).map((item) => item.target)).toEqual([PASSES[0]!, SKIPS]);
 
     const second = run(refusesSkips);
-    expect(ran).toEqual([[FILES], [[SKIPS]]]);
+    expect(ran).toEqual([[FILES], [[PASSES[0]!], [SKIPS]]]);
     expect(statuses(state)).toEqual(["passed", "passed", "skipped"]);
     expect(runnableItems(state)).toEqual([]);
-    for (const file of PASSES) {
-      expect(entry(state, file)).toMatchObject({ runId: first.id, attempts: 1, headRef: A });
-      expect(entry(state, file).rerunReason).toBeUndefined();
-    }
+    expect(entry(state, PASSES[0]!)).toMatchObject({ runId: second.id, attempts: 2 });
+    const kept = entry(state, PASSES[1]!);
+    expect(kept).toMatchObject({ runId: first.id, attempts: 1, headRef: A, durationMs: 5 });
+    expect(kept.rerunReason).toBeUndefined();
+    expect(kept.besideSkip).toBeUndefined();
 
     // The skipped file is still named as not tested, once, and nothing else is.
     recordTestGaps(state);
@@ -138,25 +146,51 @@ describe("a file that skipped itself beside files that passed", () => {
     const crashes = (held: string[]) => (held.includes(PASSES[1]!) ? 1 : 0);
     run(crashes);
     run(crashes);
-    expect(statuses(state)).toEqual(["pending", "pending", "skipped"]);
+    expect(statuses(state)).toEqual(["passed", "pending", "skipped"]);
     run(crashes);
-    expect(ran).toEqual([[FILES], [[SKIPS]], [PASSES]]);
-    expect(statuses(state)).toEqual(["failed", "failed", "skipped"]);
-    expect(entry(state, PASSES[0]!).detail).toContain("without naming a failing test");
+    expect(ran).toEqual([[FILES], [[PASSES[0]!], [SKIPS]], [[PASSES[1]!]]]);
+    expect(statuses(state)).toEqual(["passed", "failed", "skipped"]);
+    expect(entry(state, PASSES[1]!).detail).toContain("without naming a failing test");
   });
 
   test("another exit code than the skip alone gives is a failure of its own", () => {
     const { state, run } = change();
     run(() => 5);
+    run(refusesSkips);
+    expect(statuses(state)).toEqual(["passed", "pending", "skipped"]);
+  });
+
+  test("a runner that fails whatever it runs is no refusal of the skip", () => {
+    const { state, run } = change();
+    // Such as a teardown that fails after a complete report.
     run(() => 1);
+    run(() => 1);
+    expect(statuses(state)).toEqual(["failed", "pending", "skipped"]);
+    run(() => 1);
+    expect(statuses(state)).toEqual(["failed", "failed", "skipped"]);
+  });
+
+  test("a command that a signal ended is a crash, so nothing is compared with it", () => {
+    const { state, run } = change();
+    run(() => 134);
+    expect(entry(state, SKIPS).skipCheck).toBeUndefined();
     expect(statuses(state)).toEqual(["pending", "pending", "skipped"]);
+  });
+
+  test("a single pass runs again by itself, which needs no comparison", () => {
+    const { state, run, ran } = change([PASSES[0]!, SKIPS]);
+    run(refusesSkips);
+    expect(statuses(state)).toEqual(["pending", "skipped"]);
+    run(refusesSkips);
+    expect(ran).toEqual([[[PASSES[0]!, SKIPS]], [[PASSES[0]!]]]);
+    expect(statuses(state)).toEqual(["passed", "skipped"]);
   });
 
   test("a command that runs the other files as well proves nothing about the skip", () => {
     const { state, run } = change();
     run(refusesSkips);
     run(refusesSkips, {}, { tests: report({ [PASSES[0]!]: "passed", [SKIPS]: "skipped" }).tests });
-    expect(statuses(state)).toEqual(["pending", "pending", "skipped"]);
+    expect(statuses(state)).toEqual(["passed", "pending", "skipped"]);
   });
 
   test("a file that did not load answers for the failure", () => {
@@ -187,6 +221,42 @@ describe("a file that skipped itself beside files that passed", () => {
     expect(statuses(state)).toEqual(["failed", "failed", "skipped"]);
   });
 
+  test("an error outside every test that only the output names keeps no pass", () => {
+    const { state, run } = change();
+    run(() => 1, {}, { outsideTests: true });
+    expect(statuses(state)).toEqual(["failed", "failed", "skipped"]);
+    expect(entry(state, SKIPS).skipCheck).toBeUndefined();
+  });
+
+  test.each([
+    ["the report shows", "report"],
+    ["only the output names", "output"],
+  ])("an error outside every test that %s stays open when the skip runs alone", (_, where) => {
+    const { state, run } = change();
+    run(refusesSkips);
+    const outside = report({ "unhandled errors": "failed" });
+    run(refusesSkips, {}, (held) =>
+      !held.includes(SKIPS)
+        ? {}
+        : where === "output"
+          ? { outsideTests: true }
+          : {
+              tests: [...report({ [SKIPS]: "skipped" }).tests, ...outside.tests],
+              verdicts: outside.verdicts!,
+              summary: { passed: 0, failed: 1, skipped: 1, source: "junit" },
+            },
+    );
+    expect(statuses(state)).toEqual(["passed", "pending", "failed"]);
+    run(refusesSkips);
+    expect(statuses(state)).toEqual(["passed", "passed", "failed"]);
+    recordTestGaps(state);
+    // It is no gap before a Fix looked at it, and it still says that it skipped itself.
+    expect(openChangeTests(state).map((item) => item.target)).toEqual([SKIPS]);
+    expect(entry(state, SKIPS)).toMatchObject({ verdict: "undetermined" });
+    expect(entry(state, SKIPS).gap).toBeUndefined();
+    expect(entry(state, SKIPS).detail).toContain("Every test in this file skipped itself.");
+  });
+
   test("a report that is not the whole account keeps no pass", () => {
     const cut = { passed: 2, failed: 0, skipped: 1, source: "junit" as const };
     for (const overrides of [
@@ -205,22 +275,111 @@ describe("a file that skipped itself beside files that passed", () => {
   test("a file that no longer skips itself decides nothing for the others", () => {
     const { state, run } = change();
     run(refusesSkips);
-    run(() => 1, { [SKIPS]: "failed" });
-    expect(statuses(state)).toEqual(["pending", "pending", "failed"]);
+    run(refusesSkips, { [SKIPS]: "failed" });
+    expect(statuses(state)).toEqual(["passed", "pending", "failed"]);
     expect(entry(state, SKIPS).skipCheck).toBeUndefined();
   });
 
-  test("the last try still settles the passes, and leaves them open when it cannot", () => {
-    for (const [alone, expected] of [
-      [1, "passed"],
-      [0, "unfinished"],
-    ] as const) {
+  test.each([1, 2])("with %i tries left the check leaves no pass behind", (left) => {
+    for (const alone of [1, 0]) {
       const { state, run } = change();
-      state.attempts = MAX_TEST_RUN_ATTEMPTS - 1;
-      run(() => 1);
-      run(() => alone);
-      expect(statuses(state)).toEqual([expected, expected, "skipped"]);
+      state.attempts = MAX_TEST_RUN_ATTEMPTS - left;
+      run(refusesSkips);
+      run((held) => (held.includes(SKIPS) ? alone : 0));
+      if (alone === 0) {
+        // The check used up the tries, not these files.
+        expect(statuses(state)).toEqual(["passed", "pending", "skipped"]);
+        run(() => 0);
+      }
+      expect(statuses(state)).toEqual(["passed", "passed", "skipped"]);
+      expect(runnableItems(state)).toEqual([]);
     }
+  });
+
+  test("the passes wait while the skip gave no result, and no longer than that", () => {
+    for (const answers of [true, false]) {
+      const { state, run, ran } = change();
+      const first = run(refusesSkips);
+      const cutOff = (held: string[]) => (held.includes(SKIPS) ? null : 0);
+      run(cutOff);
+      expect(statuses(state)).toEqual(["passed", "unfinished", "pending"]);
+      run(answers ? refusesSkips : cutOff);
+      expect(ran[2]).toEqual([[SKIPS]]);
+      if (answers) {
+        expect(statuses(state)).toEqual(["passed", "passed", "skipped"]);
+        expect(entry(state, PASSES[1]!).runId).toBe(first.id);
+      } else {
+        expect(statuses(state)).toEqual(["passed", "pending", "unfinished"]);
+      }
+    }
+  });
+
+  test("two commands of one run are settled each by its own skip", () => {
+    const WEB = ["web/c.test.ts", "web/d.test.ts", "web/live.test.ts"];
+    const { state, run, ran, scan } = change([...FILES, ...WEB]);
+    for (const file of scan.files.filter((one) => WEB.includes(one.file))) {
+      file.run = { command: "web-test {files}", cwd: ".", args: [file.file], byDefault: true };
+    }
+    const skips = { [WEB[2]!]: "skipped" as const };
+    // The first runner refuses the skip; the second fails for something in `d`.
+    const ends = (held: string[]) => (held.includes(SKIPS) || held.includes(WEB[1]!) ? 1 : 0);
+    const first = run(ends, skips);
+    expect(ran[0]).toEqual([FILES, WEB]);
+    expect(first.results.map((result) => result.id)).toEqual(["test-01", "test-02"]);
+    run(ends, skips);
+    expect(ran[1]).toEqual([[PASSES[0]!], [SKIPS], [WEB[0]!], [WEB[2]!]]);
+    expect(statuses(state)).toEqual([
+      "passed",
+      "passed",
+      "skipped",
+      "passed",
+      "pending",
+      "skipped",
+    ]);
+    expect(entry(state, PASSES[1]!)).toMatchObject({ runId: first.id, commandId: "test-01" });
+    run(ends, skips);
+    expect(ran[2]).toEqual([[WEB[1]!]]);
+    expect(entry(state, WEB[1]!).status).toBe("failed");
+  });
+
+  test("a package that only runs as a whole runs once at a time, and proves nothing", () => {
+    const UNITS = ["rust/src/lib.rs", "rust/src/parse.rs"];
+    const API = "rust/tests/api.rs";
+    const files = [...UNITS, API];
+    const { state, scan } = change(files);
+    for (const file of scan.files) {
+      file.runner = "cargo";
+      file.run = {
+        command: "cargo test -p core {files}",
+        cwd: "rust",
+        args: file.file === API ? ["--test", "api"] : [],
+        byDefault: true,
+      };
+    }
+    const commands: string[][] = [];
+    const run = () => {
+      const ran: string[] = [];
+      commands.push(ran);
+      runAll(
+        state,
+        scan,
+        (command) => {
+          ran.push(command);
+          return { status: "failed", exitCode: 1 };
+        },
+        () => report({ [UNITS[0]!]: "passed", [UNITS[1]!]: "passed", [API]: "skipped" }),
+      );
+      requeueUnfinished(state);
+    };
+    run();
+    // The file that skipped itself waits beside a unit test for the same command.
+    expect(entry(state, API)).toMatchObject({ status: "pending", skipCheck: { exitCode: 1 } });
+    expect(statuses(state)).toEqual(["pending", "unfinished", "pending"]);
+    run();
+    expect(statuses(state)).toEqual(["pending", "pending", "skipped"]);
+    run();
+    expect(statuses(state)).toEqual(["failed", "failed", "skipped"]);
+    expect(commands).toEqual(Array.from({ length: 3 }, () => ["cargo test -p core"]));
   });
 
   test("after a repair it runs apart from the start, so one run settles all", () => {

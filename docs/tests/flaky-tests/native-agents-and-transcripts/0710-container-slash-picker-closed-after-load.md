@@ -97,3 +97,11 @@ container variant under load.
 ## Sweep note (2026-12-16)
 
 Base `fc552f5ce`. Inspected the container variant in `slash-command-inactive.spec.ts`, including the inactive refresh and subsequent inventory assertions. The execution marker depends on an actual provider expanding a planted command. Zero live runs because this build excludes provider sign-ins and paid turns. The local worktree path does not exercise container discovery latency. Still open pending an authorized loaded container run comparing local and container discovery times and the catalogue revisions immediately before and after explicit refresh.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+**Not run.** The case needs signed-in providers and paid turns, which were out
+of scope for this sweep. It stays open for that reason only; nothing here says
+whether it still fails.

@@ -16,7 +16,9 @@ import {
   type AdapterEffects,
 } from "../../../tests/conformance/execution-policy/suite.js";
 import { CODEX_TOOL_HISTORY_FEATURES_OFF, codexAppServerConfigOverrides } from "./codex-config.js";
-import { harness, threadPayload } from "./app-server-runtime-test-harness.js";
+import { harness, threadPayload, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 const COORDINATOR_ENV = {
   ORKESTRATOR_BRIDGE_EXECUTION_POLICY: "coordinator-read-only",

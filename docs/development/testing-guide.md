@@ -948,6 +948,9 @@ script already runs `--parallel`, which isolates). A file that needs a
 different budget sets it with `setDefaultTimeout`; `--timeout` on the command
 line is overridden by the preload.
 
+The preloads also set umask 022 (`tests/pin-umask.ts`), so a fixture's file
+modes do not depend on the host: a portable worker runs under 077.
+
 Prefer injecting time. A module that arms a debounce, deadline, retry or poll
 takes an optional timer seam (`TimeoutTimers`, `IntervalTimers` or `Timers`
 from `@orkestrator/protocol/timers`, or its own interface of the same shape)
@@ -995,6 +998,17 @@ says whether one is armed, and `restore()` reports any it drops. The
   the backend writes one `orkestrator-backend-startup` line per startup phase
   before its ready line, so a boot test can fail on no progress instead of on
   one deadline ([backend-runtime.md](../architecture/backend-runtime.md)).
+- A file that exists may still be empty: `writeFileSync` and a shell's `>`
+  create it before they write to it. Read a PID that another process publishes
+  with `waitForPublishedPid` (`tests/helpers/published-pid.ts`). An empty file
+  read as a number is 0, and `process.kill(0, 0)` always succeeds.
+- A browser spec that measures a short animation holds it still first
+  (`e2e/held-time.ts`). On a busy host the animation is over before the test
+  reads it.
+- A shared test harness registers its hooks in a function that each suite
+  calls, not when it is imported. Bun evaluates an imported module once per
+  process, so hooks registered by the import are missing from the later repeats
+  of `--rerun-each`.
 
 The `sleep-before-negative-assertion` source guard
 (`tests/unit/source-guards.test.ts`) refuses a new fixed sleep followed by a

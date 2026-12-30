@@ -64,6 +64,42 @@ test("touch opens the Machine list inside Tools and returns focus on dismissal",
   await expect(toolsButton).toBeVisible();
 });
 
+test("a finger that lifts after the list has closed leaves focus on the Machine switcher", async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== "mobile-chromium", "Touch project tools");
+  await page.goto("/project-navigation?presentation=tools&machines");
+  await page.getByRole("button", { name: "Open tools", exact: true }).tap();
+  const tools = page.getByRole("dialog", { name: "Tools" });
+  const machine = tools.getByRole("combobox", { name: "Machine" });
+  const toolsBox = (await tools.boundingBox())!;
+  await machine.tap();
+  const list = page.getByRole("listbox");
+  await expect(list).toBeVisible();
+
+  // The list closes as the finger lands and returns focus once its closing
+  // animation ends. Lift the finger only then: the tap's mousedown follows,
+  // and it used to move focus to the page (flake 0382).
+  const touch = await page.context().newCDPSession(page);
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [{ x: toolsBox.x + 5, y: toolsBox.y + 16 }],
+  });
+  await expect(list).toBeHidden();
+  await expect(machine).toBeFocused();
+  await page.evaluate(() => {
+    document.addEventListener("pointerup", () => (document.body.dataset.lifted = "true"), {
+      once: true,
+    });
+  });
+  await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect(page.locator("body")).toHaveAttribute("data-lifted", "true");
+  // The browser sends the tap's mouse events after the touch's own.
+  await page.waitForTimeout(100);
+  await expect(machine).toBeFocused();
+  await expect(tools).toBeVisible();
+});
+
 for (const view of ["empty", "worktree"]) {
   test(`Machine is absent from Tools on the ${view} view`, async ({ page }, info) => {
     test.skip(info.project.name !== "mobile-chromium", "Mobile project tools");

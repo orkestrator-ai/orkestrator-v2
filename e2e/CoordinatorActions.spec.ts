@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import path from "node:path";
+import { holdPageTime } from "./held-time";
 
 test("floating actions fit their icon, reopen with keyboard, and navigate", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -250,8 +251,12 @@ for (const viewport of [
     const card = page.getByRole("button", { name: "Question at 5", exact: true });
     // A narrow pane folds the panel to its icon; focus opens it.
     if (viewport.width < 800) await page.getByRole("button", { name: /^Actions/ }).focus();
+    const time = await holdPageTime(page);
     await card.click();
+    await time.advanceUntilPresent(page.locator("[data-conversation-target-glow]"));
     await expect(page.getByTestId("anchor")).toHaveText("row-5");
+    // The jump settles on its row over the next frames.
+    await time.advance(300);
 
     const glow = await measureJumpGlow(page);
     expect(glow.rowKey).toBe("row-5");
@@ -270,12 +275,11 @@ for (const viewport of [
       path: path.resolve(`output/visual-previews/jump-highlight-fixed-${viewport.name}.png`),
     });
 
-    // Sample the real CSS animation at fixed times so slow screenshots cannot
-    // race the hook's cleanup timer. A constant shadow must fail this check.
+    // Sample the real CSS animation at fixed times. A constant shadow must
+    // fail this check.
     const shadowAt = async (time: number) =>
       page.locator("[data-conversation-target-glow]").evaluate((element, time) => {
         const animation = element.getAnimations()[0]!;
-        animation.pause();
         animation.currentTime = time;
         const shadow = getComputedStyle(element).boxShadow;
         return Math.max(
@@ -298,11 +302,16 @@ for (const viewport of [
     // A repeat jump to the same item restarts the glow.
     if (viewport.width < 800) await page.getByRole("button", { name: /^Actions/ }).focus();
     await card.click();
-    await expect.poll(async () => (await measureJumpGlow(page)).phase).not.toBe(glow.phase);
+    await time.advanceUntilPresent(
+      page.locator(
+        `[data-conversation-target-glow]:not([data-conversation-target-glow="${glow.phase}"])`,
+      ),
+    );
     // It is removed once the period ends.
-    await expect(page.locator("[data-conversation-target-glow]")).toHaveCount(0, {
-      timeout: 4_000,
-    });
+    await time.advance(2_400);
+    await expect(page.locator("[data-conversation-target-glow]")).toHaveCount(1);
+    await time.advance(200);
+    await expect(page.locator("[data-conversation-target-glow]")).toHaveCount(0);
     await expect(page.locator("[data-conversation-target]")).toHaveCount(0);
     // The item has the same box with and without the highlight: no reflow.
     const after = await page
@@ -321,32 +330,35 @@ test("with reduced motion the jump glow shows without fading and is removed", as
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/coordinator-actions-transcript");
   await page.getByRole("button", { name: "Read end", exact: true }).click();
+  const time = await holdPageTime(page);
   await page.getByRole("button", { name: "Question at 5", exact: true }).click();
+  await time.advanceUntilPresent(page.locator("[data-conversation-target-glow]"));
   const glow = await measureJumpGlow(page);
   expect(glow.animationName).toBe("none");
   expect(glow.boxShadow).toContain("rgba(56, 189, 248, 0.55)");
-  await page.waitForTimeout(1_500);
+  await time.advance(1_500);
   // Still at full strength part-way through the period.
   expect((await measureJumpGlow(page)).boxShadow).toContain("rgba(56, 189, 248, 0.55)");
   await page.screenshot({
     path: path.resolve("output/visual-previews/jump-highlight-after-reduced-motion.png"),
   });
-  await expect(page.locator("[data-conversation-target-glow]")).toHaveCount(0, {
-    timeout: 4_000,
-  });
+  await time.advance(1_100);
+  await expect(page.locator("[data-conversation-target-glow]")).toHaveCount(0);
 });
 
 test("a jump to a row still growing in shows the glow unclipped", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/coordinator-actions-transcript");
-  // Hold the live-arrival entrance open so the jump deterministically lands in it.
-  await page.addStyleTag({ content: ":root { --transcript-arrival-duration: 30s; }" });
   await page.getByRole("button", { name: "Read end", exact: true }).click();
+  // Hold the live-arrival entrance open so the jump deterministically lands in it.
+  const time = await holdPageTime(page);
   await page.getByRole("button", { name: "Append question", exact: true }).click();
   const arrived = page.locator('[data-chat-message-key="row-50"]');
+  await time.advanceUntilPresent(arrived);
   // The entrance hides the row content's overflow while it runs.
   await expect(arrived).toHaveAttribute("data-transcript-arrival", "");
   await page.getByRole("button", { name: "Question at 50", exact: true }).click();
+  await time.advanceUntilPresent(page.locator("[data-conversation-target-glow]"));
   await expect(page.getByTestId("anchor")).toHaveText("row-50");
 
   const glow = await measureJumpGlow(page);
@@ -395,7 +407,9 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       const { width, height } = element.getBoundingClientRect();
       return { width, height };
     });
+    const time = await holdPageTime(page);
     await page.getByRole("button", { name: "Jump mail", exact: true }).click();
+    await time.advanceUntilPresent(page.locator("[data-conversation-target-glow]"));
     const glow = await measureJumpGlow(page);
     expect(glow.rowKey).toBe("peer-mail-fixture");
     expect(glow.roomLeft).toBeGreaterThanOrEqual(8);
@@ -405,9 +419,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     // At full strength both sides therefore fit the smallest 8px gutter.
     const shadow = await item.evaluate((element, reduced) => {
       if (!reduced) {
-        const animation = element.getAnimations()[0]!;
-        animation.pause();
-        animation.currentTime = 0;
+        element.getAnimations()[0]!.currentTime = 0;
       }
       return getComputedStyle(element).boxShadow;
     }, reducedMotion === "reduce");
@@ -419,7 +431,8 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await page.screenshot({
       path: path.resolve(`output/visual-previews/jump-mail-320-${reducedMotion}.png`),
     });
-    await expect(item).not.toHaveAttribute("data-conversation-target-glow", { timeout: 4000 });
+    await time.advance(2_600);
+    await expect(item).not.toHaveAttribute("data-conversation-target-glow");
     const after = await item.boundingBox();
     expect({ width: after!.width, height: after!.height }).toEqual(before);
   });
@@ -437,13 +450,13 @@ for (const width of [320, 1600]) {
     await page.screenshot({
       path: path.resolve(`output/visual-previews/jump-user-${width}-before.png`),
     });
+    const time = await holdPageTime(page);
     await page.getByRole("button", { name: "Jump user", exact: true }).click();
+    await time.advanceUntilPresent(page.locator("[data-conversation-target-glow]"));
     await expect(item).toHaveAttribute("data-conversation-target-glow");
     for (const time of [0, 1500, 2500]) {
       const shadow = await item.evaluate((element, time) => {
-        const animation = element.getAnimations()[0]!;
-        animation.pause();
-        animation.currentTime = time;
+        element.getAnimations()[0]!.currentTime = time;
         return getComputedStyle(element).boxShadow;
       }, time);
       expect(shadow.endsWith(base)).toBe(true);
@@ -452,7 +465,8 @@ for (const width of [320, 1600]) {
           path: path.resolve(`output/visual-previews/jump-user-${width}-glow.png`),
         });
     }
-    await expect(item).not.toHaveAttribute("data-conversation-target-glow", { timeout: 4000 });
+    await time.advance(2_600);
+    await expect(item).not.toHaveAttribute("data-conversation-target-glow");
     expect(await item.evaluate((element) => getComputedStyle(element).boxShadow)).toBe(base);
     expect(
       await item.evaluate((element) =>

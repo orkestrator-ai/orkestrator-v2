@@ -619,8 +619,10 @@ describe("agent accounts", () => {
     test("keeps successful reauthentication non-fatal when post-login catalogue lookup fails", async () => {
       const accountId = await addActiveClaudeAccount("claude-cache-failure");
       let cacheReads = 0;
+      const lookup = deferred<void>();
       context.storage.getAgentModelCatalogCache = async () => {
         cacheReads += 1;
+        lookup.resolve();
         throw new Error("catalogue storage unavailable");
       };
       const warn = spyOn(console, "warn").mockImplementation(() => undefined);
@@ -636,7 +638,9 @@ describe("agent accounts", () => {
           accountId,
           mode: "reauthenticate",
         });
-        await Promise.resolve();
+        // The lookup is background work the sign-in does not wait for: it reads
+        // the configuration and the last checks from storage first.
+        await lookup.promise;
         expect(cacheReads).toBe(1);
       } finally {
         warn.mockRestore();

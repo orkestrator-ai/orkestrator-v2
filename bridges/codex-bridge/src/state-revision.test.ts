@@ -8,9 +8,11 @@ import {
   BridgeStateRevisions,
   expectStateRevisionMoves,
 } from "@orkestrator/protocol/node/bridge-state-revision";
-import { harness, threadPayload } from "./app-server-runtime-test-harness.js";
+import { harness, threadPayload, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
 import { codexCoordinatorPolicy } from "./codex-config.js";
 import { codexStateRevisionContent, noteEmittedEvent } from "./state-revision.js";
+
+useRuntimeHarness();
 
 async function revisionHarness(session: Record<string, unknown> = {}) {
   const revisions = new BridgeStateRevisions({ generation: "test" });

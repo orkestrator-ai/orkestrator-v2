@@ -16,7 +16,10 @@ import {
   harness,
   threadPayload,
   waitUntil,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 jest.setTimeout(30_000);
 

@@ -51,3 +51,14 @@ No null stop result. The clean-stop assertion now includes the backend PID and s
 mise run test:logged -- --name cli-load --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts --parallel=2 --only-failures; done'
 mise run test:logged -- --name cli-after --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts ./tests/scenario-harness.test.ts --parallel=2 --only-failures; done'
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The owner passed 12 of 12 runs under contention. The job logs of 426 failed CI
+runs from 2026-12-08 to 2026-12-30 were searched, and this case does not
+appear.
+
+**Still open because** `null` means that a signal ended the backend, and no
+record says who sent it. To-do 8316 follows the sender of such signals.

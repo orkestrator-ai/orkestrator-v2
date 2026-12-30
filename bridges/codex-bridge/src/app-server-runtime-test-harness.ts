@@ -7,13 +7,15 @@
  * `mock.module()` Rules" warns against, so it lives here and the suites import
  * what they use.
  *
- * Importing this module also registers the group's shared hooks, so it must be
- * imported before anything that depends on them. It is named `.ts`, not
- * `.test.ts`, so the runner does not collect it as a suite.
+ * Each suite calls {@link useRuntimeHarness} at its top level, right after its
+ * imports. Importing this module registers no hooks: Bun evaluates a module once
+ * per process, but a test file again for every `--rerun-each` repeat (and every
+ * file of a run without `--isolate`), so hooks registered by the import ran in
+ * the first repeat only. Later repeats then shared one Codex home, and read the
+ * dispatch journal an earlier repeat had left there.
  *
- * This assumes `bun test --parallel` (which implies `--isolate`), the mode
- * the testing guide mandates: each test file gets a fresh module registry, so this
- * module is evaluated once per file exactly as the duplicated preambles were.
+ * It is named `.ts`, not `.test.ts`, so the runner does not collect it as a
+ * suite.
  */
 import { afterEach, beforeEach } from "bun:test";
 import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
@@ -52,10 +54,17 @@ import { CODEX_TOOL_HISTORY_FEATURES_OFF } from "./codex-config.js";
  */
 export const NO_RESPONSE = Symbol("no-response");
 
+/**
+ * A hang watchdog, not a speed check: a condition a stalled host is slow to
+ * reach still passes. Shorter than the 60 s test budget and the 30 s of the
+ * suites that set their own, so a hang still fails with the caller's message.
+ */
+export const WAIT_UNTIL_TIMEOUT_MS = 20_000;
+
 export async function waitUntil(
   predicate: () => boolean | Promise<boolean>,
   message: string,
-  timeoutMs = 500,
+  timeoutMs = WAIT_UNTIL_TIMEOUT_MS,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
@@ -253,29 +262,36 @@ export let previousCwd: string | undefined;
 /** Runtimes built for the current test, stopped before its `codexHome` goes. */
 const runtimes = new Set<AppServerRuntime>();
 
-beforeEach(() => {
-  codexHome = mkdtempSync(join(tmpdir(), "ork-runtime-"));
-  // The rollout parser resolves CODEX_HOME/CWD from the environment. Without
-  // this the tests would scan the developer's real ~/.codex — slow, and the
-  // results would depend on their local session history.
-  previousCodexHome = process.env.CODEX_HOME;
-  previousCwd = process.env.CWD;
-  process.env.CODEX_HOME = codexHome;
-  process.env.CWD = "/tmp/ws";
-});
+/**
+ * Gives every test of the calling file its own Codex home, and stops the
+ * runtimes it built. Call it once, at the top level of the test file.
+ */
+export function useRuntimeHarness(): void {
+  beforeEach(() => {
+    codexHome = mkdtempSync(join(tmpdir(), "ork-runtime-"));
+    // The rollout parser resolves CODEX_HOME/CWD from the environment. Without
+    // this the tests would scan the developer's real ~/.codex — slow, and the
+    // results would depend on their local session history.
+    previousCodexHome = process.env.CODEX_HOME;
+    previousCwd = process.env.CWD;
+    process.env.CODEX_HOME = codexHome;
+    process.env.CWD = "/tmp/ws";
+  });
 
-afterEach(async () => {
-  // Journal and session writes land after the test body returns; stopping the
-  // runtime settles them, so none re-creates `codexHome` after its removal.
-  await Promise.allSettled(Array.from(runtimes, (runtime) => runtime.stop()));
-  runtimes.clear();
-  setHydrateMessagesFromPersistedSessionGateForTesting();
-  if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
-  else process.env.CODEX_HOME = previousCodexHome;
-  if (previousCwd === undefined) delete process.env.CWD;
-  else process.env.CWD = previousCwd;
-  if (codexHome) rmSync(codexHome, { recursive: true, force: true });
-});
+  afterEach(async () => {
+    // Journal and session writes land after the test body returns; stopping the
+    // runtime settles them, so none re-creates `codexHome` after its removal.
+    await Promise.allSettled(Array.from(runtimes, (runtime) => runtime.stop()));
+    runtimes.clear();
+    setHydrateMessagesFromPersistedSessionGateForTesting();
+    if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousCodexHome;
+    if (previousCwd === undefined) delete process.env.CWD;
+    else process.env.CWD = previousCwd;
+    if (codexHome) rmSync(codexHome, { recursive: true, force: true });
+    codexHome = "";
+  });
+}
 
 export async function harness(
   handlers: Record<string, (params: Record<string, unknown>) => unknown> = {},
@@ -326,6 +342,9 @@ export async function harness(
     onEmit?: (event: RuntimeSseEvent) => void;
   } = {},
 ): Promise<Harness> {
+  if (!codexHome) {
+    throw new Error("Call useRuntimeHarness() at the top level of this test file first");
+  }
   const merged = { ...BASE_HANDLERS, ...handlers };
   const children: ScriptedChild[] = [];
   let index = 0;

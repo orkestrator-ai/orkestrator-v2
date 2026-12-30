@@ -7,8 +7,11 @@ import {
   harness,
   threadPayload,
   waitUntil,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import type { EngineEvent } from "./engine/types.js";
+
+useRuntimeHarness();
 
 function storeLogin(): void {
   writeFileSync(

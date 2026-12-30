@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/build-pipeline/scheduling.test.ts`.
 
 - **ID:** 0205
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-13
 - **Tests:** `BuildPipelineService keyed scheduling > old and new drivers make the same transitions from one persisted fixture`
   and `BuildPipelineService keyed scheduling > retained history is enumerated only by the safety scan`.
@@ -169,3 +169,29 @@ Neither scheduling case stalled. Background checkpoint errors appeared without a
 ```sh
 mise run test:logged -- --name registry-load --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-registry-terminal.test.ts ./tests/commands-registry-servers.test.ts ./src/core/build-pipeline/scheduling.test.ts ./src/core/storage/resource-events.test.ts --parallel=4 --only-failures; done'
 ```
+
+## Resolution (2026-12-30)
+
+- **Root cause:** two faults in the fixture. `settleKeyedWork` stopped after
+  400 rounds even when a run was still in flight, so on a slow disk the manual
+  clock moved past work that had not finished. The approval case also advanced
+  its manual clock during storage work, while the provider compared
+  `expiresAt` with the real `Date.now()`. A slow host therefore expired the
+  approval or skipped its poll.
+- **Fix:** `settleKeyedWork`
+  (`apps/backend/src/core/recurring/test-support.ts`) waits until the work is
+  quiet and throws, naming what is still running, after a 30 s watchdog. The
+  approval case runs `Date.now` on its manual clock and advances it only when
+  no storage call is in flight.
+- **Reproduced:** yes — with storage calls delayed by 700 ms and journal calls
+  by 40 ms, the approval case failed 6 of 6 with only the settle fix in place.
+  With both fixes it passed 24 of 24 across delays of 700/40, 700/0, 300/300
+  and 0/0 ms. The unchanged file failed 1 of 15 runs under contention without
+  any delay.
+- **Stress:** `bun scripts/test-under-contention.ts --core <n> --burners 4 --
+  bun test <file> --parallel=2 --only-failures` on `scheduling.test.ts` passed
+  12 of 12, then 10 of 10 together with `accounts.test.ts` (host load 57 to
+  100 on 18 cores).
+- **Not covered:** the 110 s macOS stall of 2026-10-26 was not reproduced. A
+  process that is stopped for longer than the 60 s test budget still fails the
+  case.

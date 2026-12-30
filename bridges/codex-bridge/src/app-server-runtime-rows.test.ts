@@ -29,7 +29,10 @@ import {
   threadPayload,
   waitUntil,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 const TURN_STARTED_MS = Date.parse("2026-10-14T10:00:00.000Z");
 

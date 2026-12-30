@@ -401,6 +401,7 @@ describe("attention.list", () => {
       title: "語".repeat(200),
       environmentName: "語".repeat(200),
     });
-    expect(JSON.stringify(largest.page)).not.toContain("xxxx");
+    // Longer than the cursor's base-36 times and revision, which can spell "xxxx".
+    expect(JSON.stringify(largest.page)).not.toContain("x".repeat(32));
   });
 });

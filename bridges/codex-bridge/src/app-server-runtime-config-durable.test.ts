@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import * as fsPromises from "node:fs/promises";
 import { join } from "node:path";
 import { BridgeSessionStore, hashCwd } from "./sessions/persistence.js";
-import { codexHome, harness } from "./app-server-runtime-test-harness.js";
+import { codexHome, harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 /**
  * `getConfig().durable` is answered from the session's own record (BR-2). It

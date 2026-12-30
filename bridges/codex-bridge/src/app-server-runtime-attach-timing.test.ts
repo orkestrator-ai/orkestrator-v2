@@ -8,7 +8,14 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { activeRead } from "@orkestrator/protocol/node/open-timing";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
-import { codexHome, harness, writeRolloutWithTurns } from "./app-server-runtime-test-harness.js";
+import {
+  codexHome,
+  harness,
+  writeRolloutWithTurns,
+  useRuntimeHarness,
+} from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 test("a re-attach logs its phases, rollout size and open ID", async () => {
   const logs = captureLogs();

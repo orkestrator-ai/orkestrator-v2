@@ -44,23 +44,24 @@ async function scrollHalfway(scroller: Locator): Promise<number> {
  * that compensation back to the end before its scroll event arrived, so the
  * tick moved nothing (to-do 7766, retired; `readerMovedUpUnobserved` in
  * transcript-scroll-controller.ts, and transcript-scroll.md, "Reader input"). The single-tick poll proves it does not.
+ * It has the suite's own time limit: on a busy machine one read of the gap has
+ * taken 4.9 s, which a 5 s limit reported as a tick that moved nothing.
  */
 async function wheelUpFromEnd(page: Page, bottomGap: () => Promise<number>): Promise<void> {
   await page.mouse.wheel(0, -600);
-  await expect
-    .poll(bottomGap, { message: "one wheel tick leaves the end", timeout: 5_000 })
-    .toBeGreaterThan(1);
+  await expect.poll(bottomGap, { message: "one wheel tick leaves the end" }).toBeGreaterThan(1);
   await expect(async () => {
     if ((await bottomGap()) <= 100) await page.mouse.wheel(0, -600);
     await expect.poll(bottomGap, { timeout: 1_000 }).toBeGreaterThan(100);
-  }).toPass({ timeout: 10_000 });
+  }).toPass({ timeout: 30_000 });
 }
 
 /**
  * The reader's settled offset: unchanged for `frames` consecutive animation
  * frames. WebKit animates a wheel scroll, and Virtuoso then corrects for rows
  * that measured shorter than estimated, so the offset can still be moving
- * after the gap first passes a threshold (6380).
+ * after the gap first passes a threshold (6380). The limit is a hang watchdog:
+ * a busy machine paints a frame every 400 ms.
  */
 async function settledOffset(scroller: Locator, frames = 5): Promise<number> {
   const settled = await scroller.evaluate(async (element, required) => {
@@ -68,7 +69,7 @@ async function settledOffset(scroller: Locator, frames = 5): Promise<number> {
     let last = element.scrollTop;
     let unchanged = 0;
     const started = performance.now();
-    while (performance.now() - started < 3000) {
+    while (performance.now() - started < 20_000) {
       await nextFrame();
       const top = element.scrollTop;
       unchanged = top === last ? unchanged + 1 : 0;

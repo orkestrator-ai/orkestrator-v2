@@ -11,7 +11,9 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_TRACKED_ASSISTANT_ROWS } from "./app-server-runtime-base.js";
 import type { NormalizedMessage, NormalizedPart } from "./messages/types.js";
-import { harness, type Harness } from "./app-server-runtime-test-harness.js";
+import { harness, type Harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 const TURN_STARTED_MS = Date.parse("2026-11-06T10:00:00.000Z");
 

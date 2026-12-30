@@ -46,3 +46,11 @@ No live runs before or after. The ticket excludes account access and paid
 turns. A live Codex async run with approval and a record of when the reporter
 settled relative to queue drain is needed to distinguish the two outcomes.
 Keep the overlap requirement intact.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+**Not run.** The case needs signed-in providers and paid turns, which were out
+of scope for this sweep. It stays open for that reason only; nothing here says
+whether it still fails.

@@ -186,3 +186,12 @@ env -u NODE_ENV mise run dev:test --profile wui500221 --fixture --no-agent-crede
 export ORKESTRATOR_HOST_REACHABILITY_CHECK=off
 env -u NODE_ENV ORKESTRATOR_AGENT_TEST_PROFILE=wui500221 ORKESTRATOR_AGENT_TEST_RUN_ID=wui500221-b mise run test:logged -- --name wlocal -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts e2e/agent-testing/{cli-ui,graph-designer-editing,graph-designer-mock,graph-run-view}.spec.ts -g 'CLI changes reach|builds the design bake-off|starts a mock run|lists the environment' --workers=1 --retries=0 --output=output/playwright/wlocal --repeat-each=2
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+**Not run.** The case needs the real Electron stack. `mise run dev:test
+--headless` could not start it here: `electron: error while loading shared
+libraries: libgtk-3.so.0`. It stays open because it was not tested; nothing
+here says whether it still fails.

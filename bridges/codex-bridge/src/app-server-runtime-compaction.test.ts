@@ -20,9 +20,12 @@ import {
   waitUntil,
   writeRolloutWithTurns,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import type { NormalizedMessage } from "./messages/types.js";
 import { TurnAccumulator } from "./sessions/turn-accumulator.js";
+
+useRuntimeHarness();
 
 const COMPACT_HANDLERS = { "thread/compact/start": () => ({}) };
 

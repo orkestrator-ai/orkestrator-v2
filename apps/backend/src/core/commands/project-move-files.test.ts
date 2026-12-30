@@ -10,6 +10,7 @@ import {
   recoverProjectMoveFiles,
   type ProjectMoveRecord,
 } from "./project-move-files.js";
+import { canHoldPrune, startHeldPrune } from "./project-move-held-prune-test-support.js";
 
 const roots: string[] = [];
 const processes: Bun.Subprocess[] = [];
@@ -41,18 +42,19 @@ async function commonDir(tree: string) {
   return fs.realpath(path.resolve(tree, stdout.trim()));
 }
 
-/** The record of the worktree, which has another name after each move. */
+/** The record of the worktree, which has another name after each move. The former is reserved. */
 function recordOf(root: string, tree: string) {
   const records = path.join(root, ".git", "worktrees");
   const base = path.basename(tree);
   const names = existsSync(records) ? readdirSync(records) : [];
-  const moved = names.find((name) => name.replace(/-moved-[0-9a-f]{8}$/, "") === base);
+  const moved = names.find(
+    (name) => name !== base && name.replace(/-moved-[0-9a-f]{8}$/, "") === base,
+  );
   return path.join(records, moved ?? base);
 }
 const lockOf = (root: string, tree: string) => path.join(recordOf(root, tree), "locked");
 
-async function addWorktree(from: string, tree: string) {
-  const branch = path.basename(tree);
+async function addWorktree(from: string, tree: string, branch = path.basename(tree)) {
   await runCommand("git", ["-C", from, "worktree", "add", "-q", "-b", branch, tree]);
   return tree;
 }
@@ -65,6 +67,32 @@ async function stage(tree: string, content: string) {
 
 async function stagedContent(tree: string) {
   return (await runCommand("git", ["-C", tree, "show", ":staged.txt"])).stdout;
+}
+
+/** The worktree works, and Git has the file that {@link stage} staged in it. */
+async function expectIntact(root: string, tree: string, content: string) {
+  expect(await commonDir(tree)).toBe(path.join(root, ".git"));
+  await runCommand("git", ["-C", tree, "status", "--porcelain"]);
+  expect(await stagedContent(tree)).toBe(content);
+}
+
+/**
+ * A prune that has decided to delete these records and is suspended before it does. It
+ * was started in a linked worktree, so it deletes them by their absolute path.
+ */
+function suspendDeletion(cwd: string, records: string[]) {
+  const child = Bun.spawn(["sh", "-c", 'read -r go && rm -rf "$@"', "prune", ...records], {
+    cwd,
+    stdin: "pipe",
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  processes.push(child);
+  return async () => {
+    child.stdin.write("go\n");
+    child.stdin.end();
+    expect(await child.exited).toBe(0);
+  };
 }
 
 /** A repository with one linked worktree outside it, and an empty destination parent. */
@@ -816,8 +844,9 @@ for (const forceCopy of [false, true]) {
       if (outcome === "finished") expect(await moving).toBe(undefined);
       else await expect(moving).rejects.toThrow(/publication refused$/);
       mock.restore();
-      // Both or none, and nothing to report.
-      expect(new Set(seen.map(({ records }) => records))).toEqual(new Set([2, 0]));
+      // All or none, and nothing to report. The new place has reserved names as well.
+      const all = outcome === "finished" ? 2 : 4;
+      expect(new Set(seen.map(({ records }) => records))).toEqual(new Set([all, 0]));
       expect(seen.map(({ reported }) => reported).join("")).toBe("");
       expect(await exists(old)).toBe(false);
       await expectRegistered(outcome === "finished" ? to : from, tree);
@@ -842,21 +871,15 @@ for (const forceCopy of [false, true]) {
           // gone. Started in a linked worktree, it deletes them by their absolute path.
           const reused = outcome === "finished" ? from : to;
           const records = path.join(reused, ".git", "worktrees");
-          let suspended!: Bun.Subprocess<"pipe", "ignore", "ignore">;
+          let resume!: () => Promise<void>;
           const start = async () => {
             const names = await fs.readdir(records);
-            expect(names).toHaveLength(trees.length);
-            suspended = Bun.spawn(
-              [
-                "sh",
-                "-c",
-                'read -r go && rm -rf "$@"',
-                "prune",
-                ...names.map((name) => path.join(records, name)),
-              ],
-              { cwd: tree, stdin: "pipe", stdout: "ignore", stderr: "ignore" },
+            // With the two that are reserved at the new place.
+            expect(names).toHaveLength(outcome === "finished" ? 2 : 4);
+            resume = suspendDeletion(
+              tree,
+              names.map((name) => path.join(records, name)),
             );
-            processes.push(suspended);
           };
           const options = { projectId, forceCopy, journal };
           if (outcome === "finished") {
@@ -874,9 +897,12 @@ for (const forceCopy of [false, true]) {
           expect(await moveProjectFiles(now, reused, async () => undefined, options)).toBe(
             undefined,
           );
-          suspended.stdin.write("go\n");
-          suspended.stdin.end();
-          expect(await suspended.exited).toBe(0);
+          // Git would give this one the name that the prune is about to delete.
+          const added = path.join(root, "more", "feature");
+          await addWorktree(reused, added, "second");
+          await stage(added, "after the moves");
+          await resume();
+          await expectIntact(reused, added, "after the moves");
           for (const each of trees) {
             await expectRegistered(reused, each);
             expect(await stagedContent(each)).toBe("before the move");
@@ -884,6 +910,7 @@ for (const forceCopy of [false, true]) {
           // Names do not grow with each move, and a long one still fits.
           expect((await fs.readdir(records)).sort()).toEqual([
             expect.stringMatching(/^feature-moved-[0-9a-f]{8}$/),
+            "feature1",
             expect.stringMatching(/^worktree-moved-[0-9a-f]{8}$/),
           ]);
         },
@@ -940,21 +967,219 @@ test("a file written to an emptied record stays there, and the record with it", 
   await expectRegistered(to, tree);
 });
 
-test("undoing a move keeps a worktree that took the former name of another one", async () => {
-  const { root, from, to, tree, journal } = await fixture();
+for (const outcome of ["finished", "interrupted"]) {
+  test(`a file written to a record that is being deleted keeps that record when the move is ${outcome}`, async () => {
+    const { root, from, to, tree, journal, records } = await fixture();
+    await addWorktree(from, path.join(root, "trees", "other"));
+    const rename = fs.rename.bind(fs);
+    const reached = Promise.withResolvers<string>();
+    spyOn(fs, "rename").mockImplementation(async (source, target) => {
+      await rename(source, target);
+      if (source !== path.join(from, ".git", "worktrees")) return;
+      await fs.writeFile(path.join(String(target), "feature", "note"), "late");
+      reached.resolve(String(target));
+      if (outcome === "interrupted") await new Promise(() => undefined);
+    });
+    const moving = moveProjectFiles(from, to, async () => undefined, { projectId, journal });
+    const emptiedRecords = await reached.promise;
+    if (outcome === "finished") expect(await moving).toContain(from);
+    mock.restore();
+    // Also once more, after either.
+    for (let start = 0; start < 2; start += 1)
+      expect(await recoverProjectMoveFiles(records.at(-1)!, true, journal)).toEqual([
+        expect.stringContaining(from),
+      ]);
+    expect(await fs.readdir(emptiedRecords)).toEqual(["feature"]);
+    const kept = path.join(emptiedRecords, "feature");
+    expect((await fs.readdir(kept)).sort()).toEqual(["gitdir", "locked", "note"]);
+    expect(await fs.readFile(path.join(kept, "gitdir"), "utf8")).toBe(`${tree}/.git\n`);
+    await expectRegistered(to, tree);
+  });
+}
+
+for (const place of ["the folder", "a record"]) {
+  test(`a link in place of ${place} that a move deletes leads to no other repository`, async () => {
+    const { from, to, tree, journal, records } = await fixture();
+    const other = await fixture();
+    await stage(other.tree, "theirs");
+    await fs.writeFile(lockOf(other.from, other.tree), "mine\n");
+    const theirs = path.join(other.from, ".git", "worktrees");
+    const plant = async () => {
+      const id = records[0]!.moveId!;
+      const emptiedRecords = path.join(from, ".git", `orkestrator-emptied-worktrees-${id}`);
+      if (place === "the folder") return fs.symlink(theirs, emptiedRecords);
+      await fs.mkdir(emptiedRecords);
+      await fs.symlink(path.join(theirs, "feature"), path.join(emptiedRecords, "feature"));
+    };
+    expect(await moveProjectFiles(from, to, plant, { projectId, journal })).toContain(from);
+    const notes = await recoverProjectMoveFiles(records.at(-1)!, true, journal);
+    expect(notes).toEqual([expect.stringContaining(from)]);
+    await expectRegistered(to, tree);
+    await expectRegistered(other.from, other.tree, "mine");
+    await expectIntact(other.from, other.tree, "theirs");
+  });
+}
+
+for (const moment of ["before the move", "while it is copied"]) {
+  test(`a record whose link file became a symlink ${moment} stops it, and the target stays as it is`, async () => {
+    const { root, from, to, tree, journal } = await fixture();
+    const outside = path.join(root, "outside");
+    await fs.writeFile(outside, "trees/feature/.git\n");
+    const plant = async () => {
+      const gitdir = path.join(recordOf(from, tree), "gitdir");
+      await fs.rm(gitdir);
+      await fs.symlink(outside, gitdir);
+    };
+    if (moment === "before the move") await plant();
+    const moving = moveProjectFiles(from, to, async () => undefined, {
+      projectId,
+      forceCopy: true,
+      journal,
+      copy: async (source, target) => {
+        if (moment !== "before the move") await plant();
+        await runCommand("cp", ["-Rp", source, target]);
+      },
+    });
+    await expect(moving).rejects.toThrow(/gitdir is not a regular file$/);
+    expect(await fs.readFile(outside, "utf8")).toBe("trees/feature/.git\n");
+    expect(await fs.readFile(path.join(from, "README.md"), "utf8")).toBe("fixture");
+    expect(await exists(lockOf(from, tree))).toBe(false);
+    expect(await exists(to)).toBe(false);
+  });
+}
+
+test("a move whose journal would be too large to recover does not begin", async () => {
+  const { from, to, tree, parent, journal, records } = await fixture();
+  // Of worktrees that are long gone. Both names of each are in the journal.
+  for (let index = 0; index < 3000; index += 1)
+    await fs.mkdir(path.join(from, ".git", "worktrees", `${index}-`.padEnd(200, "x")));
+  await expect(
+    moveProjectFiles(from, to, async () => undefined, { projectId, journal }),
+  ).rejects.toThrow("too many worktree records");
+  expect(records).toEqual([]);
+  expect(await fs.readdir(parent)).toEqual([]);
+  expect(await exists(lockOf(from, tree))).toBe(false);
+  await expectRegistered(from, tree);
+}, 30_000);
+
+test("a worktree that is added while the move begins stops it", async () => {
+  const { root, from, to, tree, parent, journal } = await fixture();
+  const late = path.join(root, "trees", "late");
+  let added = false;
+  const moving = moveProjectFiles(from, to, async () => undefined, {
+    projectId,
+    journal: async (record) => {
+      await journal(record);
+      if (!added) await addWorktree(from, late);
+      added = true;
+    },
+  });
+  await expect(moving).rejects.toThrow(/added the worktree record late meanwhile$/);
+  await expectRegistered(from, tree);
+  await expectRegistered(from, late);
+  expect(await fs.readdir(parent)).toEqual([]);
+});
+
+for (const base of ["feature", "w".repeat(240)]) {
+  for (const outcome of ["undone", "recovered after two crashes"]) {
+    test(`a move that is ${outcome} keeps a worktree added meanwhile, with a name of ${base.length} bytes`, async () => {
+      const { root, from, to, tree, journal, records } = await fixture();
+      const trees = [path.join(root, "trees", base), path.join(root, "trees", "feature-moved")];
+      trees.push(path.join(root, "trees", "feature-added-during-move"));
+      for (const each of trees) {
+        if (each !== tree) await addWorktree(from, each);
+        await stage(each, path.basename(each));
+      }
+      const added = path.join(root, "more", base);
+      const published = Promise.withResolvers<void>();
+      const moving = moveProjectFiles(
+        from,
+        to,
+        async () => {
+          await addWorktree(to, added, "second");
+          await stage(added, "during the move");
+          published.resolve();
+          if (outcome === "undone") throw new Error("publication refused");
+          await new Promise(() => undefined);
+        },
+        { projectId, journal },
+      );
+      if (outcome === "undone") await expect(moving).rejects.toThrow(/publication refused$/);
+      else {
+        await published.promise;
+        const recover = () => recoverProjectMoveFiles(records.at(-1)!, false, journal);
+        const index = path.join(to, ".git", "worktrees", `${base}1`, "index");
+        await stopAtRename(recover, (source) => source === index);
+        expect(await recover()).toEqual([]);
+      }
+      expect(await exists(to)).toBe(false);
+      for (const each of trees) await expectIntact(from, each, path.basename(each));
+      await expectIntact(from, added, "during the move");
+      // The added one has a name that Git gives to nobody, and its former one is reserved.
+      const names = await fs.readdir(path.join(from, ".git", "worktrees"));
+      const others = [...new Set(["feature", ...trees.map((each) => path.basename(each))])];
+      const moved = names.filter((name) => /-moved-[0-9a-f]{8}$/.test(name));
+      expect(moved).toHaveLength(1);
+      expect(names.sort()).toEqual([...others, `${base}1`, ...moved].sort());
+    }, 30_000);
+  }
+}
+
+test("a late deletion spares a worktree added during a move, also when later moves are undone", async () => {
+  const { root, from, to, tree, parent, journal } = await fixture();
   await stage(tree, "before the move");
+  const resume = suspendDeletion(tree, [path.join(from, ".git", "worktrees", "feature")]);
   const added = path.join(root, "more", "feature");
-  const add = async () => {
-    await runCommand("git", ["-C", to, "worktree", "add", "-q", "-b", "second", added]);
-    expect(await exists(path.join(to, ".git", "worktrees", "feature"))).toBe(true);
-    await stage(added, "during the move");
+  const options = { projectId, journal };
+  const refuse = async () => {
     throw new Error("publication refused");
   };
-  await expect(moveProjectFiles(from, to, add, { projectId, journal })).rejects.toThrow(
-    /publication refused$/,
+  await moveProjectFiles(
+    from,
+    to,
+    async () => {
+      await addWorktree(to, added, "second");
+      await stage(added, "during the move");
+    },
+    options,
   );
-  await expectRegistered(from, tree);
-  expect(await stagedContent(tree)).toBe("before the move");
-  expect(await commonDir(added)).toBe(path.join(from, ".git"));
-  expect(await stagedContent(added)).toBe("during the move");
-});
+  await expect(moveProjectFiles(to, from, refuse, options)).rejects.toThrow(/refused$/);
+  await moveProjectFiles(to, from, async () => undefined, options);
+  const third = path.join(parent, "third");
+  await expect(moveProjectFiles(from, third, refuse, options)).rejects.toThrow(/refused$/);
+  await resume();
+  await expectIntact(from, tree, "before the move");
+  await expectIntact(from, added, "during the move");
+}, 30_000);
+
+// What Git reports here is the limit that `removeEmptiedCheckout` describes.
+test.skipIf(!canHoldPrune)(
+  "a real prune held between two looks at a record reports it, and deletes no worktree's",
+  async () => {
+    const { root, from, to, tree, journal } = await fixture();
+    await stage(tree, "before the move");
+    const prune = await startHeldPrune(path.join(root, "hold"), tree);
+    processes.push(prune.child);
+    // It has found the folder of the record, and looks for the lock next.
+    await prune.held("look");
+    const options = { projectId, journal };
+    expect(await moveProjectFiles(from, to, async () => undefined, options)).toBe(undefined);
+    expect(await exists(from)).toBe(false);
+    await prune.release("look");
+    // It has judged the record dead, and deletes it next, by its absolute path.
+    await prune.held("delete");
+    expect(await moveProjectFiles(to, from, async () => undefined, options)).toBe(undefined);
+    const added = path.join(root, "more", "feature");
+    await addWorktree(from, added, "second");
+    await stage(added, "after the moves");
+    const reserved = path.join(from, ".git", "worktrees", "feature");
+    expect(await fs.readdir(reserved)).toEqual(["locked"]);
+    await prune.release("delete");
+    expect(await prune.report()).toMatch(/^Removing worktrees\/feature: /m);
+    expect(await exists(reserved)).toBe(false);
+    await expectRegistered(from, tree);
+    await expectIntact(from, tree, "before the move");
+    await expectIntact(from, added, "after the moves");
+  },
+  30_000,
+);

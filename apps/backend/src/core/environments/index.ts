@@ -81,6 +81,7 @@ export {
   formerRecordNames,
   makeFolderLike,
   newRecordNames,
+  type RecordMove,
   type RecordNames,
   removeEmptiedCheckout,
   renameCopiedRecords,

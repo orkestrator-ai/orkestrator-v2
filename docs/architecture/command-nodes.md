@@ -1304,7 +1304,16 @@ which then gets the new name:
 - Each move gives the records new names, `<name>-moved-<random>`, and undoing it the
   former ones. Only the folder in `.git/worktrees/` is called that: worktree folders,
   branches and what `git worktree list` shows stay as they are. The journal has both
-  names.
+  names. A move whose journal would be too large for recovery to read (more than about
+  2,000 records with very long names) is refused before it touches anything.
+- A former name stays reserved in the checkout, as a folder in `.git/worktrees/` with
+  nothing but a lock. A new worktree of that name gets Git's next one, `<name>1`. Git
+  neither lists nor prunes a reservation. Names of more than 250 bytes are not reserved,
+  because Git could then not add a worktree of that name at all.
+- A worktree that is added to the new place before an undone move ends is kept. Its record
+  gets a name of its own, which each attempt to undo that move works out again.
+- A record that is a link, or whose `gitdir` file is one, stops the move: writing there
+  would change a file outside the checkout.
 - Moving the contents is one rename per entry and copies no project files. Across
   disks, also for a mounted folder inside the project, the move is a verified copy, and
   the original is set aside the same way. A process that still has the old folder as its
@@ -1333,21 +1342,35 @@ worktree. Moving a single environment is protected separately
 
 A prune that was started before the move can still be at work in the old folder when what
 is left there is removed. It reads the names in `.git/worktrees` first, then looks at
-each record, and can be suspended anywhere in between. Two things keep it from doing harm:
+each record, and can be suspended anywhere in between.
+
+**What is guaranteed:** such a prune does not delete the record of a live worktree, with
+the one exception below. **What is not:** that it never reports a leftover record as dead.
+Nothing tells when the last process that has seen the old folder is done, and the folder
+has to go.
 
 - **`worktrees` leaves in one rename**, with every record in it complete and locked, and
-  is deleted as `.git/orkestrator-emptied-worktrees`, where Git does not look. A prune
-  finds all records or no `worktrees` folder, and Git 2.48 and later then stops with
+  is deleted as `.git/orkestrator-emptied-worktrees-<move id>`, where Git does not look. A
+  prune finds all records or no `worktrees` folder, and Git 2.48 and later then stops with
   `Invalid path`. Taking out one record at a time would not do: a record that is missing
   from an existing `worktrees` folder counts as dead. When something else was written to
-  a record, all of them stay where they are, locked.
-- **The new names.** A prune can still decide to delete a record that has just gone: with
-  a Git before 2.48, whenever it had read the names before, and with any Git when the
-  rename falls between two of its looks at one record. `git worktree prune -v` then
-  reports `not a valid directory` or `gitdir file does not exist`. There is nothing left
-  to delete, unless the project returns to the same path first: a prune that was started
-  in a linked worktree deletes by the absolute path. It then deletes a name that no
-  record there has any more.
+  a record, all of them stay where they are, locked. One that it was written to after the
+  rename stays as well, with its lock.
+- **The new and the reserved names.** A prune can still decide to delete a record that has
+  just gone: with a Git before 2.48, whenever it had read the names before, and with any
+  Git when the rename falls between two of its looks at one record. `git worktree prune -v`
+  then reports `not a valid directory` or `gitdir file does not exist`. There is nothing
+  left to delete, unless the project returns to the same path first: a prune that was
+  started in a linked worktree deletes by the absolute path. It then deletes a name that no
+  record there has any more, or the reservation of that name.
+- **The exception:** the first late deletion uses up the reservation. A second prune that
+  was suspended after the same decision can delete a worktree that was added under that
+  name after the first one. The same holds for names of more than 250 bytes, and for a name
+  whose worktree was deleted after an undone move: that name is no longer reserved when the
+  project moves to the refused path later.
+
+The removal deletes only what a move leaves there. It never follows a link, and the random
+id of the move in the folder's name keeps it from taking anything else for its own.
 
 A backend that stops during the removal finishes it at the next start.
 

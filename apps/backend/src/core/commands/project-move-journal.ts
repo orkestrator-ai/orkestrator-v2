@@ -4,12 +4,16 @@ import path from "node:path";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { defaultSessionRelocationHomes, relocateAgentSessionState } from "../environments/move.js";
 import type { CommandContext } from "./context.js";
-import { inspect, recoverProjectMoveFiles, type ProjectMoveRecord } from "./project-move-files.js";
+import {
+  inspect,
+  MAX_PROJECT_MOVE_RECORD_BYTES,
+  recoverProjectMoveFiles,
+  type ProjectMoveRecord,
+} from "./project-move-files.js";
 
 const log = createLogger("environment");
 
 const JOURNAL_DIR = "project-moves";
-const MAX_JOURNAL_BYTES = 1024 * 1024;
 
 function journalDir(dataDir: string): string {
   return path.join(dataDir, JOURNAL_DIR);
@@ -86,7 +90,8 @@ async function settleRecord(context: RecoveryContext, name: string): Promise<voi
   const dataDir = context.storage.getDataDir();
   const file = path.join(journalDir(dataDir), name);
   const stat = await fs.lstat(file);
-  if (!stat.isFile() || stat.size > MAX_JOURNAL_BYTES) throw new Error("Unreadable record.");
+  if (!stat.isFile() || stat.size > MAX_PROJECT_MOVE_RECORD_BYTES)
+    throw new Error("Unreadable record.");
   const record = parseRecord(await fs.readFile(file, "utf8"));
   if (!record || `${record.projectId}.json` !== name) throw new Error("Unreadable record.");
   const project = await context.storage.getProject(record.projectId);

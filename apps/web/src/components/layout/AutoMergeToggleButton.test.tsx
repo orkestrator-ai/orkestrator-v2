@@ -122,6 +122,9 @@ describe("AutoMergeToggleButton", () => {
     fireEvent.click(toggle());
     expect(autoMergeCalls()).toEqual([]);
     const accept = await screen.findByRole("button", { name: "Accept and turn on auto-merge" });
+    expect(
+      screen.getByRole("link", { name: "#7 (opens the pull request on GitHub)" }),
+    ).toBeTruthy();
     expect(autoMergeCalls()).toEqual([]);
     await act(async () => {
       fireEvent.click(accept);

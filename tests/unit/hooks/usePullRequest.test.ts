@@ -500,6 +500,31 @@ describe("usePullRequest", () => {
     expect(result.current.checkSummary).toEqual({ passed: 2, total: 3, pending: 1 });
   });
 
+  test("uses the monitored title only for the environment's own pull request", () => {
+    const prUrl = "https://github.com/org/repo/pull/2";
+    appCommandStore(environmentStore).setState({
+      environments: [createMockEnvironment({ id: "env-1", prUrl, prState: "open" })],
+    });
+    const { result } = renderHookInAppCommandScope(() =>
+      usePullRequest({ environmentId: "env-1" }),
+    );
+    const announce = (overrides: Partial<PrMonitorEnvironmentState>) =>
+      act(() => {
+        appCommandStore(prMonitorStore)
+          .getState()
+          .applyEvent({ environmentId: "env-1", state: monitorState("env-1", overrides) });
+      });
+
+    expect(result.current.prTitle).toBeNull();
+    announce({ prUrl: "https://github.com/org/repo/pull/1", prTitle: "fix: the replaced one" });
+    expect(result.current.prTitle).toBeNull();
+    announce({ prUrl });
+    expect(result.current.prTitle).toBeNull();
+    // The title alone changing reaches the hook.
+    announce({ prUrl, prTitle: "fix: a title" });
+    expect(result.current.prTitle).toBe("fix: a title");
+  });
+
   test("isDetecting is false for an unmonitored environment", () => {
     const { result } = renderHookInAppCommandScope(() =>
       usePullRequest({ environmentId: "env-1" }),

@@ -113,6 +113,10 @@ test.describe("the ticket view", () => {
     const dialog = page.getByRole("alertdialog", { name: "Merge pull request" });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Merge PR" })).toBeEnabled();
+    await expect(
+      dialog.getByRole("link", { name: /^#2113 feat\(tickets\): keep the notes bar in view/ }),
+    ).toBeVisible();
+    await preview(page, testInfo, "merge-window-pull-request");
   });
 
   test("a ticket with no build has Notes disabled with the reason", async ({ page }, testInfo) => {

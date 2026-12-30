@@ -64,6 +64,23 @@ describe("PR attachment detection", () => {
   });
 });
 
+test("both lookups ask for the title and carry it when GitHub returns one", () => {
+  for (const prUrl of [null, own.url]) {
+    const request = getPrMonitorDetectionRequest({
+      ...target,
+      prUrl,
+      prState: prUrl ? "open" : null,
+    });
+    expect(request.args.at(-1)!.split(",")).toContain("title");
+    const read = (entry: Record<string, unknown>) =>
+      parsePrMonitorDetectionResponse(request, JSON.stringify(prUrl ? entry : [entry]));
+    expect(read({ ...own, title: " fix: a title " })?.title).toBe("fix: a title");
+    for (const title of [undefined, null, 7, "  "]) {
+      expect(read({ ...own, title })).not.toHaveProperty("title");
+    }
+  }
+});
+
 test("check rollups must describe the same head as the mergeability observation", () => {
   const head = "a".repeat(40);
   expect(() =>

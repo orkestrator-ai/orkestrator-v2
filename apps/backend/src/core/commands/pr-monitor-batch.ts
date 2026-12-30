@@ -139,6 +139,7 @@ interface GroupState {
 
 const PULL_REQUEST_FIELDS = [
   "url",
+  "title",
   "state",
   "headRefOid",
   "baseRefOid",

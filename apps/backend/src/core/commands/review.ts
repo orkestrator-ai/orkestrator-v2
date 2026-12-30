@@ -69,6 +69,8 @@ export type PrDetectionResult = {
   baseSha?: string | null;
   baseBranch?: string;
   url: string;
+  /** Absent when the lookup did not return one. */
+  title?: string;
   state: PrState;
   hasMergeConflicts: boolean | null;
   /**
@@ -93,6 +95,7 @@ export type GhPrListEntry = {
   baseRefOid?: unknown;
   baseRefName?: unknown;
   url?: unknown;
+  title?: unknown;
   state?: unknown;
   mergeable?: unknown;
   mergeStateStatus?: unknown;
@@ -1868,6 +1871,7 @@ export function buildPrDetectionCandidate(
     throw new Error("GitHub returned an invalid pull request base branch");
   }
   const mergeable = typeof entry.mergeable === "string" ? entry.mergeable.toUpperCase() : null;
+  const title = typeof entry.title === "string" ? entry.title.trim().slice(0, 300) : "";
   return {
     rank: prStateRank(state),
     updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : "",
@@ -1884,6 +1888,7 @@ export function buildPrDetectionCandidate(
           }
         : {}),
       url: entry.url,
+      ...(title ? { title } : {}),
       ...(typeof entry.baseRefName === "string" ? { baseBranch: entry.baseRefName } : {}),
       state,
       hasMergeConflicts:

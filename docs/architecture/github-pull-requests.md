@@ -354,7 +354,13 @@ beside the separate **Auto-merge** toggle. Its label never changes (except
 - **Red**: the PR has merge conflicts.
 
 Hovering, focusing or pressing the Merge PR button warms the dialog's code.
-A click opens the Merge PR dialog (`MergePrDialog`), which offers these actions:
+A click opens the Merge PR dialog (`MergePrDialog`). Under its heading, and in
+the confirmation for a branch that is not the project's target, it names the
+pull request by number and title (`MergePullRequestLink`). That line is a link
+to the pull request's page on GitHub, which always opens in the browser and
+leaves the dialog open. The title comes from the PR monitor (`prTitle`, read by
+the lookup that reads the PR's state, so it costs no extra GitHub request) and
+is left out until the monitor has it. The dialog offers these actions:
 
 - **Merge PR** and **Merge & Cleanup** merge now. Both are disabled, with the
   reason shown, while GitHub is still checking, when the PR has conflicts, while
@@ -480,6 +486,7 @@ can display a leaf's last persisted PR state.
 An unknown `--json` field makes the whole `gh` lookup fail, so every `gh` the
 monitor runs must accept `mergeStateStatus` and `isDraft`, including the one
 inside the container image (Debian's apt `gh`, unpinned; 2.46.0 lists both).
+The same lookup reads `title`, for the Merge PR dialog.
 The `mergeStateStatus` mapping (`mergeabilityFromMergeStateStatus`) is pinned
 by fixture tests. Live GitHub has confirmed `DIRTY` and `UNSTABLE` (with a
 non-required failing check); merged PRs return `UNKNOWN`, which is not ready.

@@ -157,6 +157,8 @@ export interface PrDetection {
   baseSha?: string | null;
   baseBranch?: string;
   url: string;
+  /** Absent when this observation did not read it (a repair). */
+  title?: string;
   state: PrState;
   /** Null means GitHub has not determined mergeability yet. */
   hasMergeConflicts: boolean | null;
@@ -352,6 +354,8 @@ interface PrMonitorEntry {
   lastCheckSummaryAt: number | null;
   /** Merge permission for the open PR's repository; null when unknown. */
   viewerCanMerge: boolean | null;
+  /** The PR's title from the last reading that carried one; null when unknown. */
+  prTitle: string | null;
   /** Last emitted state; suppresses byte-identical events. */
   lastEmitted?: PrMonitorEnvironmentState;
   /** ISO time of the last detection GitHub answered (distinct from `lastCheckAt`). */
@@ -802,6 +806,7 @@ export class PrMonitorService {
       checkSummary: null,
       lastCheckSummaryAt: null,
       viewerCanMerge: null,
+      prTitle: null,
       lastSuccessfulCheckAt: null,
       sighting: null,
       phase: "idle",
@@ -1697,6 +1702,12 @@ export class PrMonitorService {
     if (detection.autoMergeRequested !== undefined) {
       entry.autoMergeRequested = detection.autoMergeRequested;
     }
+    // Announced beside `prUrl`, so it must name that PR: a replacement whose
+    // persist failed leaves the old URL, and with it the old title.
+    if (entry.target.prUrl !== previous.prUrl) entry.prTitle = null;
+    if (detection.title !== undefined && entry.target.prUrl === detection.url) {
+      entry.prTitle = detection.title;
+    }
     entry.baseSha = detection.baseSha ?? null;
     entry.detectedHeadSha = detection.headSha ?? null;
     // Only a head with checks read for that head can authorize unattended merge.
@@ -1745,6 +1756,7 @@ export class PrMonitorService {
       entry.observedPr = null;
       entry.checkSummary = null;
       entry.viewerCanMerge = null;
+      entry.prTitle = null;
       return;
     }
     // After a merge with --delete-branch the environment checks out the base
@@ -1766,6 +1778,7 @@ export class PrMonitorService {
       entry.observedPr = null;
       entry.checkSummary = null;
       entry.viewerCanMerge = null;
+      entry.prTitle = null;
     } catch (error) {
       entry.persistencePending = true;
       entry.consecutiveErrors += 1;
@@ -1957,6 +1970,7 @@ export class PrMonitorService {
       checkSummary: entry.checkSummary,
       lastSuccessfulCheckAt: entry.lastSuccessfulCheckAt,
       viewerCanMerge: entry.viewerCanMerge,
+      ...(entry.prTitle ? { prTitle: entry.prTitle } : {}),
       mergeability: entry.target.prMergeability ?? null,
       baseSha: entry.baseSha,
       detectedHeadSha: entry.detectedHeadSha,
@@ -1974,6 +1988,7 @@ export class PrMonitorService {
     const summaryChanged =
       shouldClearSummary && (entry.checkSummary !== null || entry.viewerCanMerge !== null);
     if (entry.target.prUrl !== target.prUrl) {
+      entry.prTitle = null;
       entry.rollupKnown = false;
       entry.updatedAt = null;
       entry.autoMergeRequested = null;
@@ -2156,6 +2171,7 @@ function isSameObservableState(
     a.prState === b.prState &&
     a.hasMergeConflicts === b.hasMergeConflicts &&
     isSameCheckSummary(a.checkSummary, b.checkSummary) &&
-    (a.viewerCanMerge ?? null) === (b.viewerCanMerge ?? null)
+    (a.viewerCanMerge ?? null) === (b.viewerCanMerge ?? null) &&
+    (a.prTitle ?? null) === (b.prTitle ?? null)
   );
 }

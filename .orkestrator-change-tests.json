@@ -216,6 +216,11 @@
       "reason": "It searches the backend and the image for commands run as root"
     },
     {
+      "when": ["docker/Dockerfile", "docker/tests/{final-image-smoke,login-shell-path-test}.sh"],
+      "files": ["tests/unit/docker-login-shell-path.test.ts"],
+      "reason": "It runs the image's login shell PATH step and the smoke's check of it"
+    },
+    {
       "when": ["apps/backend/src/**/*.ts"],
       "files": [
         "apps/backend/src/core/storage/writer-guards-raw.test.ts",

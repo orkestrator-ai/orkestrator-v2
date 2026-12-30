@@ -172,14 +172,44 @@ Each image carries a manifest at `/usr/local/share/orkestrator/image-manifest.js
 
 `docker/tests/final-image-smoke.sh <image>` runs a built image with no
 network and checks the manifest's versions against the installed CLIs, every
-listed bridge's `/global/health`, Codex's code-mode host and Chromium; CI runs
-it on the native amd64 and arm64 builds, which also pass the contract build
-arguments so the capability label is verified. `docker/build.sh [tag]` builds
-from the repository root with those arguments.
+listed bridge's `/global/health`, Codex's code-mode host,
+[login shells](#tools-in-login-shells) and Chromium; CI runs it on the native
+amd64 and arm64 builds, which also pass the contract build arguments so the
+capability label is verified. `docker/build.sh [tag]` builds from the repository
+root with those arguments.
 
 `get_docker_image_status` reports `missing`, `compatible`, `legacy`,
 `incompatible` or `unavailable` with the missing capabilities and fixed
 remediation text.
+
+### Tools in login shells
+
+The image's tools (the agent CLIs, `playwright`, Node, Bun, mise and the rest
+listed in [docker/AGENTS.md](../../docker/AGENTS.md#image-contents)) are on `PATH`
+for `node` in every shell: `docker exec` commands, and `bash`, `sh` and `zsh`
+login shells, interactive or not.
+
+- **Why it needs a file.** Debian's `/etc/profile` replaces `PATH` in `bash` and
+  `sh` login shells, which drops `claude`, `codex`, `opencode` and `playwright`.
+  The image writes `/etc/profile.d/orkestrator-path.sh` from its own `ENV PATH`;
+  it adds each folder that is missing. `zsh` keeps the `PATH` it inherits, and
+  reads the file through `/etc/zsh/zprofile` for a login that starts without
+  the image's environment. To add a folder for every shell, change `ENV PATH`
+  in `docker/Dockerfile`, above the step that writes the file.
+- **Added folders go last.** `runtime-env.sh` puts mise's shims before the system
+  folders. With `npm-global/bin` ahead of them, the image's `playwright` would
+  hide a project's own version.
+- **Root gets nothing.** Two of the folders are `node`'s to write, so for uid 0 the
+  file does nothing. A root terminal has the root-owned folders only, and so no
+  npm globals (`claude`, `codex`, `playwright`) or OpenCode.
+- **The check.** `docker/tests/login-shell-path-test.sh`, part of the final-image
+  smoke, opens each login shell as `node` and as root. It fails with the shell and
+  the folder it lost, or with a root `PATH` that is not the expected one. The root
+  half starts with the backend's fixed root `PATH`, never the image's.
+  `root-boundary-smoke.sh` runs that half again after `node` has planted its own
+  `bash`, `sh` and `zsh`.
+- **Existing containers** keep the image they were created from, so an environment
+  gets this when it is rebuilt on a newer image.
 
 ## Daemon topology
 

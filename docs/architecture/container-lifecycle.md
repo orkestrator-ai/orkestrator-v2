@@ -1303,10 +1303,18 @@ Test profiles (`dev:test`) on one machine also share one copy of the ranges,
 in `github-ranges-shared/` beside `profiles/` in the development root. A
 profile's hourly refresh takes a copy under an hour old without asking GitHub;
 otherwise one profile asks while the others wait, and its answer becomes the
-copy. When GitHub refuses, a copy under a week old is used with its original
-date, so the firewall still judges its age, and no profile asks again for an
-hour. A copy that is not exactly a seed (damaged, future-dated, over the size
-bound, a link) is refused whole. The launcher names the directory and only an
+copy. A profile that waited in vain for another's fetch does not start its own.
+When the fetch gets no ranges, a copy under a week old is used with its original
+date, so the firewall still judges its age, and a hold (`github-ranges-hold`
+beside the copy) keeps every profile from asking again, with or without such a
+copy: until the hourly limit resets, an hour at most, or for five minutes after
+any other failure. The profile's backend puts the same hold in its seed
+directory, and `init-firewall.sh` then skips its own fetch, uses a seed or
+cached copy under a week old, or refuses with the hold's cause. Without any
+usable copy the containers are told only when GitHub refused (HTTP 4xx); after
+a timeout or a server error their own fetch is still tried. The hold only ever
+removes a source of ranges. A copy that is not exactly a seed (damaged,
+future-dated, over the size bound, a link) is refused whole. The launcher names the directory and only an
 isolated agent-test backend honours it (`agentTestGithubRangesDirectory`), so
 an installation neither reads nor writes it.
 

@@ -51,6 +51,12 @@ const REASONS: readonly (readonly [RegExp, (match: RegExpExecArray) => string])[
     () => "GitHub's answer was not a usable list of address ranges. Retry in a few minutes.",
   ],
   [
+    new RegExp(
+      `(?:${RANGES}: api\\.github\\.com did not resolve$|${VERIFICATION}api\\.github\\.com did not resolve)`,
+    ),
+    () => "api.github.com could not be looked up. Check this machine's DNS, then retry.",
+  ],
+  [
     new RegExp(RANGES),
     () =>
       "GitHub's address ranges could not be fetched. Check this machine's internet connection, then retry.",
@@ -77,12 +83,16 @@ const REASONS: readonly (readonly [RegExp, (match: RegExpExecArray) => string])[
     () => "github.com could not be reached. Check this machine's internet connection, then retry.",
   ],
   [
-    new RegExp(`${VERIFICATION}api\\.github\\.com did not resolve`),
-    () => "api.github.com could not be looked up. Check this machine's DNS, then retry.",
+    // The check gave no answer either way: no evidence that anything got through.
+    new RegExp(
+      `${VERIFICATION}the (?:blocked-host probe did not record a valid status|name-check probe did not finish)$`,
+    ),
+    () => "The firewall's own check did not finish. Retry the start.",
   ],
   [
     new RegExp(VERIFICATION),
-    () => "The firewall's own check found that it was not blocking as it should.",
+    () =>
+      "The firewall's own check found that it was not blocking as it should. Retry the start; if it fails again, rebuild the environment.",
   ],
   [
     /^ERROR: Firewall setup command failed at line \d+$/,

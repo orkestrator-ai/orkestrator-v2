@@ -279,13 +279,20 @@ export class ContainerInitializationError extends Error {
   }
 }
 
-/** A failed boot's error, with the firewall's own reason when that is what failed. */
+/** The code for a container that exited without a boot record of its own. */
+const CONTAINER_EXITED = "container-exited";
+
+/**
+ * A failed boot's error, with the reason the container's log names when its
+ * firewall failed, or when it exited before it opened a boot record: a network
+ * policy that is not valid ends the root entrypoint that early.
+ */
 async function bootFailure(
   containerId: string,
   failureCode: string | null,
   startedAt?: string,
 ): Promise<ContainerInitializationError> {
-  if (failureCode !== "firewall-failed") {
+  if (failureCode !== "firewall-failed" && failureCode !== CONTAINER_EXITED) {
     return new ContainerInitializationError("failed", failureCode);
   }
   const since = startedAt ?? (await containerRunState(containerId)).startedAt;
@@ -351,7 +358,7 @@ export async function waitForContainerBoot(
       const state = await containerRunState(containerId, options.inspectTimeoutMs);
       if (state.running === false) {
         const recorded = await readExitedBootFailure(containerId, state.startedAt);
-        throw await bootFailure(containerId, recorded ?? "container-exited", state.startedAt);
+        throw await bootFailure(containerId, recorded ?? CONTAINER_EXITED, state.startedAt);
       }
     }
     if (now() >= deadline) throw new ContainerInitializationError("timed-out", null);

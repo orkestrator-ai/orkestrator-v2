@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +22,11 @@ import {
   writeStub,
 } from "./firewall-test-support";
 import { firewallFailureReason } from "../../apps/backend/src/core/containers/index.js";
+import {
+  formatGithubRangesSeed,
+  githubRangesSeed,
+  githubRangesSeedDirectory,
+} from "../../apps/backend/src/core/git/github-ranges-cache.js";
 import { gnuToolPath, missingGnuTools, titleWithSkip } from "./gnu-shell-tools";
 
 // Expiry stamps go through GNU `date -d`.
@@ -719,6 +725,29 @@ esac`,
         expect(run1.result.exitCode).toBe(0);
         expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).githubRanges).toBe("seed-stale");
 
+        // Told that GitHub was asked just now: the same seed, without a call.
+        const holdFile = join(dir, "seed", "github-ranges-hold");
+        const holdFor = (seconds: number, cause = "hourly limit used up") =>
+          writeFileSync(holdFile, `# github-ranges-hold ${stamp(-seconds)}\n${cause}\n`);
+        holdFor(1_800);
+        run1 = run();
+        expect(run1.result.exitCode).toBe(0);
+        expect(run1.calls).not.toContain("api.github.com/meta");
+        expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).githubRanges).toBe("seed-stale");
+        // One that has passed, reaches too far or is damaged holds nothing.
+        for (const damage of [
+          () => holdFor(-60),
+          () => holdFor(2 * 86400),
+          () => holdFor(1_800, "$(id)"),
+          () => writeFileSync(holdFile, ""),
+        ]) {
+          damage();
+          run1 = run();
+          expect(run1.result.exitCode).toBe(0);
+          expect(run1.calls).toContain("api.github.com/meta");
+        }
+        rmSync(holdFile);
+
         // Nothing usable: fail closed.
         rmSync(join(dir, "seed", "github-ranges"));
         writeFileSync(
@@ -744,7 +773,16 @@ esac`,
       const resetIso = new Date(reset * 1000).toISOString().replace(".000Z", "Z");
       const limited = (extra: string) =>
         `HTTP/2 403\\r\\nX-RateLimit-Remaining: 0\\r\\n${extra}\\r\\n`;
-      const cases = [
+      const cases: {
+        headers: string;
+        line: string;
+        says: string;
+        /** curl's exit code and output; 22 and nothing, as `-f` gives a refusal, unless set. */
+        exit?: number;
+        body?: string;
+        /** The gateway's own resolver finds no address for api.github.com. */
+        noLookup?: boolean;
+      }[] = [
         {
           headers: limited(`x-ratelimit-reset: ${reset}\\r\\n`),
           line: `hourly limit used up, resets ${resetIso}`,
@@ -767,6 +805,33 @@ esac`,
           says: "HTTP 403",
         },
         { headers: "", line: "GitHub did not answer", says: "internet connection" },
+        {
+          // The last call the allowance held, cut off: the limit is not why.
+          headers: "HTTP/2 200\\r\\nx-ratelimit-remaining: 0\\r\\n\\r\\n",
+          exit: 18,
+          body: '{"web":[',
+          line: "the answer was cut off",
+          says: "not a usable list",
+        },
+        {
+          headers: "HTTP/2 200\\r\\n\\r\\n",
+          exit: 0,
+          body: '{"web":[],"api":[]}',
+          line: "the answer was not a list of address ranges",
+          says: "not a usable list",
+        },
+        {
+          headers: "HTTP/2 200\\r\\n\\r\\n",
+          exit: 0,
+          line: "the answer was not a list of address ranges",
+          says: "not a usable list",
+        },
+        {
+          headers: "",
+          noLookup: true,
+          line: "api.github.com did not resolve",
+          says: "Check this machine's DNS",
+        },
       ];
       const damagedSeeds = [
         "",
@@ -789,13 +854,20 @@ esac`,
           }
           writeStub(bin, "iptables-save", "exit 0");
           writeStub(bin, "ipset", "exit 0");
-          writeStub(bin, "dig", "printf '192.0.2.10\\n'");
-          // Stands in for GitHub: writes the headers curl would, then fails as -f does.
+          writeStub(bin, "dig", entry.noLookup ? "exit 9" : "printf '192.0.2.10\\n'");
+          if (entry.noLookup) {
+            const trusted = join(dir, "policy", "trusted-network");
+            mkdirSync(trusted);
+            writeFileSync(join(trusted, "resolv.conf"), "nameserver 203.0.113.53\n");
+          }
+          // Stands in for GitHub: writes the headers curl would, then its body and exit code.
           writeStub(
             bin,
             "curl",
-            `while [ $# -gt 0 ]; do [ "$1" = -D ] && printf '${entry.headers}' > "$2"; shift; done; exit 22`,
+            `while [ $# -gt 0 ]; do [ "$1" = -D ] && printf '${entry.headers}' > "$2"; shift; done; printf '%s' '${entry.body ?? ""}'; exit ${entry.exit ?? 22}`,
           );
+          // Only an answer that lacks a field gets as far as jq.
+          writeStub(bin, "jq", "cat >/dev/null; exit 1");
           const result = Bun.spawnSync({
             cmd: ["bash", script],
             env: {
@@ -812,10 +884,90 @@ esac`,
             `ERROR: Failed to fetch GitHub IP ranges: ${entry.line}`,
           );
           expect(firewallFailureReason(stdout, result.stderr.toString())).toContain(entry.says);
+          // No earlier line or report may pass for the cause: the backend reads
+          // the log as soon as the report says `failed`.
+          expect(result.stderr.toString()).not.toContain("Firewall setup command failed");
           const calls = readFileSync(join(dir, "calls"), "utf8");
           expect(calls).toContain("iptables -P OUTPUT DROP");
           expect(calls).not.toContain("-P OUTPUT ACCEPT");
         });
+      }
+    },
+  );
+
+  test.skipIf(NO_GNU_DATE !== undefined)(
+    titleWithSkip("one refusal by GitHub is the only call two test profiles make", NO_GNU_DATE),
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "ork-shared-refusal-"));
+      try {
+        for (const copyAgeHours of [undefined, 48]) {
+          const base = join(root, `copy-${copyAgeHours}`);
+          const shared = join(base, "shared");
+          mkdirSync(shared, { recursive: true });
+          if (copyAgeHours !== undefined) {
+            writeFileSync(
+              join(shared, "github-ranges"),
+              formatGithubRangesSeed(["203.0.113.0/24"], Date.now() - copyAgeHours * 3_600_000),
+            );
+          }
+          const reset = Math.floor(Date.now() / 1000) + 1_800;
+          let backendCalls = 0;
+          for (const profile of ["one", "two"]) {
+            const dir = join(base, profile);
+            for (const name of ["", "policy", "bin", "var"]) mkdirSync(join(dir, name));
+            await githubRangesSeed(dir, {
+              token: "",
+              sharedDirectory: shared,
+              fetcher: async () => {
+                backendCalls += 1;
+                return new Response("limit", {
+                  status: 403,
+                  headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) },
+                });
+              },
+            });
+            // The gateway sees the directory the backend wrote through its bind.
+            symlinkSync(githubRangesSeedDirectory(dir), join(dir, "seed"));
+            const script = fixtureScript(dir, "init-firewall.sh");
+            const bin = join(dir, "bin");
+            const calls = join(dir, "calls");
+            writeFileSync(calls, "");
+            writeFileSync(join(dir, "policy", "network-mode"), "restricted\n");
+            writeFileSync(join(dir, "policy", "allowed-domains"), "none\n");
+            for (const name of ["iptables", "ip6tables", "iptables-save", "ipset"]) {
+              writeStub(bin, name, "exit 0");
+            }
+            writeStub(bin, "dig", "printf '192.0.2.10\\n'");
+            writeStub(bin, "ip", "printf 'default via 172.20.0.1 dev eth0\\n'");
+            writeStub(bin, "getent", "exit 2");
+            writeStub(
+              bin,
+              "curl",
+              `printf '%s\\n' "$*" >> "$CALL_LOG"; case "$*" in *https://github.com/*) exit 0 ;; *) exit 22 ;; esac`,
+            );
+            const result = Bun.spawnSync({
+              cmd: ["bash", script],
+              env: { ...process.env, PATH: `${bin}:${gnuToolPath}`, CALL_LOG: calls },
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            expect(readFileSync(calls, "utf8")).not.toContain("api.github.com");
+            if (copyAgeHours === undefined) {
+              expect(result.exitCode).toBe(1);
+              const reason = firewallFailureReason(result.stdout.toString());
+              expect(reason).toContain("hourly limit for calls without a sign-in is used up");
+              expect(reason).toContain("when the limit resets");
+            } else {
+              expect(result.exitCode).toBe(0);
+              expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).githubRanges).toBe(
+                "seed-stale",
+              );
+            }
+          }
+          expect(backendCalls).toBe(1);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
       }
     },
   );

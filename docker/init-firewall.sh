@@ -249,9 +249,11 @@ fi
 # so no temporary ACCEPT policy is required.
 BOOTSTRAP_PORT=""
 if [ "$ORK_TUPLES" = 1 ]; then BOOTSTRAP_PORT=",$ORK_DEFAULT_PORT"; fi
+# A failed lookup is not reported here, where the trap would publish it without
+# its cause: the fetch below names it, and the namespace is closed meanwhile.
 while read -r ip; do
     [ -n "$ip" ] && ipset add -exist allowed-domains "$ip$BOOTSTRAP_PORT" timeout 0
-done < <(ork_dig +short A api.github.com | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/')
+done < <({ ork_dig +short A api.github.com || true; } | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/')
 if [ "$FILTER_STATE" = enforced ]; then
     # UDP entries (`host:port/udp`) carry no name the daemon could check.
     iptables -A OUTPUT -p tcp "${FILTER_MATCH[@]}" -m set --match-set allowed-domains dst,dst -j ACCEPT
@@ -267,7 +269,9 @@ fi
 # api.github.com/meta (cached in this container), or this container's last good
 # copy when under seven days old. The endpoint allows 60 unauthenticated calls
 # an hour per address, so fetching on every boot makes restarts fail closed
-# under load. With nothing valid the firewall still fails.
+# under load. With nothing valid the firewall still fails. A test profile's
+# backend that got no ranges itself can ask boots to skip the live fetch for up
+# to an hour ($ORK_GITHUB_HOLD); that only ever removes a source.
 GITHUB_SEED="$ORK_GITHUB_SEED"
 GITHUB_CACHE="$ORK_GITHUB_CACHE"
 GITHUB_SOURCE=""
@@ -299,6 +303,22 @@ describe_github_refusal() {
     else
         GITHUB_FAILURE="GitHub answered HTTP $status"
     fi
+}
+
+# Whether the backend asked this boot not to fetch, taking its cause as the
+# reason there are no live ranges. The file is checked like the seed; a date
+# outside the next hour (with some room for a slow clock) is no hold.
+github_fetch_held() {
+    local header="" cause="" until now
+    [ -f "$ORK_GITHUB_HOLD" ] && [ ! -L "$ORK_GITHUB_HOLD" ] || return 1
+    { IFS= read -r header && IFS= read -r cause; } < "$ORK_GITHUB_HOLD" || return 1
+    until="${header#\# github-ranges-hold }"
+    [[ "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ && "$cause" =~ ^[A-Za-z0-9\ ,.:-]{1,120}$ ]] || return 1
+    until=$(date -d "$until" +%s 2>/dev/null) || return 1
+    now=$(ork_now)
+    [ "$until" -gt "$now" ] && [ "$until" -le $((now + 3900)) ] || return 1
+    GITHUB_FAILURE="$cause"
+    echo "Not asking GitHub for its IP ranges yet: $cause"
 }
 
 fetch_github_ranges() {
@@ -338,7 +358,7 @@ echo "Processing GitHub IPs..."
 GITHUB_FILE=""
 if ork_ranges_fresh_within "$GITHUB_SEED" 86400 && ork_load_github_ranges allowed-domains "$GITHUB_SEED"; then
     GITHUB_SOURCE=seed GITHUB_FILE="$GITHUB_SEED"
-elif fetch_github_ranges && ork_load_github_ranges allowed-domains "$GITHUB_CACHE"; then
+elif ! github_fetch_held && fetch_github_ranges && ork_load_github_ranges allowed-domains "$GITHUB_CACHE"; then
     GITHUB_SOURCE=live GITHUB_FILE="$GITHUB_CACHE"
 elif ork_ranges_fresh_within "$GITHUB_SEED" 604800 && ork_load_github_ranges allowed-domains "$GITHUB_SEED"; then
     GITHUB_SOURCE=seed-stale GITHUB_FILE="$GITHUB_SEED"

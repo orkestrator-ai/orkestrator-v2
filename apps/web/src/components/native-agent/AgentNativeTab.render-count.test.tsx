@@ -9,6 +9,11 @@
  * prompt cases also pin when its effect re-runs: not on a render that changes
  * none of the send's inputs, but once each refusal that holds it is released.
  */
+// The tab's artifact capability read imports this contract on its first call in
+// a process (`lazy-domain-api.ts`). On a starved worker the import outlived
+// `settle()`, and the read's commit landed in the first test's measurement
+// (flaky case 6561). Loaded up front, the read settles with the mount.
+import "@orkestrator/protocol/contract/domains/transcripts";
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { FloatingNoticeLayer } from "@/components/ui/floating-notice";
 import type { HumanPromptEntry } from "@orkestrator/protocol/human-prompts";

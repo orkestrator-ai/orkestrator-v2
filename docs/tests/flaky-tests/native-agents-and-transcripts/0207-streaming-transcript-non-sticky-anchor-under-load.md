@@ -1,7 +1,7 @@
 # Non-sticky transcript anchor spec: history never scrolled away from the bottom under load (`e2e/StreamingTranscript.spec.ts`)
 
 - **ID:** 0207
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-14
 - **Test:** `[desktop-chromium] › e2e/StreamingTranscript.spec.ts:137 ›
   non-sticky history keeps its anchor while new transcript rows stream`.
@@ -67,3 +67,22 @@ The unchanged owners ran together under contention with no retries (150 passed, 
 `mise run test:logged -- --name native-browser -- env ORKESTRATOR_E2E_PORT=18643 bunx playwright test --config e2e/playwright.config.ts e2e/StreamingTranscript.spec.ts e2e/VirtuosoFollow.spec.ts e2e/RichTranscriptPerf.spec.ts --workers=8 --repeat-each=5 --retries=0 --reporter=dot`
 
 Still open. The earlier failure did not reproduce. On recurrence retain the trace and `orkTranscriptScrollDiagnostics()` around the failed assertion to distinguish a missing row or scroll event from an incorrect follow decision.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** the test released follow while the list was still measuring its
+  rows. The browser's clamp then took the release back, so the distance stayed at
+  0. Eight frames of waiting did not prove that measuring was over. Every sighting
+  (the last on 2026-10-23) also predates the scroll controller (#1212,
+  2026-10-24).
+- **Fix:** the test helper waits until the latest row is shown and the list's size
+  has not changed for eight consecutive frames, then releases (`tailSettled` in
+  `StreamingTranscript.spec.ts`).
+- **Reproduced:** yes — releasing in the list's first frames stuck at 0 in 48 of
+  80 rounds; with the settled condition 0 of 80.
+- **Stress:** `bunx playwright test --config e2e/playwright.config.ts
+  e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
+  e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
+  --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
+  projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
+  none failed. CI does not run this spec in WebKit. macOS was not tested.

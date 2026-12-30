@@ -1,7 +1,7 @@
 # Transcript bottom follow after a viewport reflow
 
 - **ID:** 1601
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-31
 - **Test:** `a follower stays at the latest row through a reflow`, both mobile-chromium and desktop-chromium.
 - **File:** `e2e/StreamingTranscript.spec.ts:351`.
@@ -29,3 +29,29 @@ The unchanged owners ran together under contention with no retries (150 passed, 
 `mise run test:logged -- --name native-browser -- env ORKESTRATOR_E2E_PORT=18643 bunx playwright test --config e2e/playwright.config.ts e2e/StreamingTranscript.spec.ts e2e/VirtuosoFollow.spec.ts e2e/RichTranscriptPerf.spec.ts --workers=8 --repeat-each=5 --retries=0 --reporter=dot`
 
 Still open. The earlier failure did not reproduce. On recurrence retain the trace and `orkTranscriptScrollDiagnostics()` around the failed assertion to distinguish a missing row or scroll event from an incorrect follow decision.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a product fault. A reflow first shrinks the list, and the
+  browser clamps the offset. The rows then re-wrap and the list grows again before
+  the clamp's `scroll` event is delivered. That one event showed an offset above
+  the end with nobody scrolling, so the controller released follow and the list
+  stopped 87 px short (318 px in another capture).
+- **Fix:** `apps/web/src/lib/transcript-scroll/transcript-scroll-controller.ts`
+  remembers the end at the last layout delivery. A movement with no reader input
+  releases follow only when the end has not moved since. Movements are judged on
+  the geometry at the event, before Virtuoso reacts to it.
+  `StreamingTranscript.spec.ts` and the controller's unit tests reproduce the
+  order of events.
+- **Reproduced:** yes — random frame delays broke 2 of 480 rounds on the old build
+  and 0 of 960 after. The new browser test failed 10 of 10 on the old build (249
+  px short) and passed 10 of 10 after. The original test itself failed 2 of 2 in
+  desktop WebKit under load on the old build.
+- **Stress:** `bunx playwright test --config e2e/playwright.config.ts
+  e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
+  e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
+  --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
+  projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
+  none failed. In WebKit the reflow, clamp and reopen tests passed 120 of 120; on
+  the original build 29 of 120 failed. CI does not run this spec in WebKit. macOS
+  was not tested.

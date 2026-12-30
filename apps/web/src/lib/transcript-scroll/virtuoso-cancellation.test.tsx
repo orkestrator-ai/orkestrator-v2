@@ -370,7 +370,7 @@ describe("patched Virtuoso navigation cancellation", () => {
     return list!;
   }
 
-  function restoreFixture() {
+  function restoreFixture(rows = 200) {
     const handle = createRef<VirtuosoHandle>();
     const writes: Writes = { tops: [] };
     let onFirstWrite = () => {};
@@ -378,7 +378,7 @@ describe("patched Virtuoso navigation cancellation", () => {
       onFirstWrite = resolve;
     });
     const snapshot = {
-      ranges: [{ startIndex: 0, endIndex: 199, size: ITEM }],
+      ranges: [{ startIndex: 0, endIndex: rows - 1, size: ITEM }],
       scrollTop: 3000,
     };
     function RestoredVirtuoso({
@@ -391,7 +391,7 @@ describe("patched Virtuoso navigation cancellation", () => {
       const attachScroller = useCallback(
         (element: HTMLElement | Window | null) => {
           if (element instanceof HTMLElement) {
-            instrument(element, () => 200, writes);
+            instrument(element, () => rows, writes);
             const write = element.scrollTo.bind(element);
             element.scrollTo = ((options: ScrollToOptions) => {
               write(options);
@@ -406,7 +406,7 @@ describe("patched Virtuoso navigation cancellation", () => {
         <VirtuosoMockContext.Provider value={{ viewportHeight: VIEWPORT, itemHeight: ITEM }}>
           <Virtuoso
             ref={virtuosoRef}
-            totalCount={200}
+            totalCount={rows}
             restoreStateFrom={snapshot}
             followOutput={false}
             itemContent={(index) => <div style={{ height: ITEM }}>row {index}</div>}
@@ -494,7 +494,9 @@ describe("patched Virtuoso navigation cancellation", () => {
         // restore's unsubscribed fallback timer is still queued.
         maxPending: 2,
       });
-      const fixture = restoreFixture();
+      // A follower's saved offset is the end of its list. With rows below it the
+      // controller pins to the end at once, which already completes the restore.
+      const fixture = restoreFixture((3000 + VIEWPORT) / ITEM);
       let scrollState: ReturnType<typeof useVirtuosoScrollState>;
       function ControllerRestore({
         active,

@@ -311,7 +311,10 @@ function FlowNode({
   errorFace: FlowErrorFace;
 }) {
   const errorId = useId();
+  const [errorTooltipOpen, setErrorTooltipOpen] = useState(false);
   const failure = node.state === "failed" && node.error?.trim() ? node.error : undefined;
+  // A step that restarted closes its error for good, not until it fails again.
+  if (failure === undefined && errorTooltipOpen) setErrorTooltipOpen(false);
   const openHint = node.canOpen
     ? (node.openHint ?? "Double-click or press Enter to open the session")
     : undefined;
@@ -466,11 +469,17 @@ function FlowNode({
   );
   return (
     <ContextMenu>
-      {failure ? (
-        // Radix opens a tooltip on keyboard focus as well as on hover, so the
-        // arrow keys that walk the graph show the whole error too.
-        <Tooltip>
-          <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+      {/* Around every node, failed or not: a step that fails (or restarts) under
+          the reader must keep its button, since a new one would drop the focus
+          and leave Shift+F10 and the arrow keys doing nothing.
+          Radix opens a tooltip on keyboard focus as well as on hover, so the
+          arrow keys that walk the graph show the whole error too. */}
+      <Tooltip
+        open={errorTooltipOpen}
+        onOpenChange={(open) => setErrorTooltipOpen(open && failure !== undefined)}
+      >
+        <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+        {failure ? (
           <TooltipContent
             side="bottom"
             align="start"
@@ -480,10 +489,8 @@ function FlowNode({
             <p className="break-words whitespace-pre-wrap text-failure">{failure}</p>
             {openHint ? <p className="mt-1.5 text-muted-foreground">{openHint}</p> : null}
           </TooltipContent>
-        </Tooltip>
-      ) : (
-        trigger
-      )}
+        ) : null}
+      </Tooltip>
       <ContextMenuContent className="w-44">{node.contextMenu}</ContextMenuContent>
     </ContextMenu>
   );

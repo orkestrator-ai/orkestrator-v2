@@ -265,3 +265,10 @@ The remount-after-reflow test in
 reran the owning file alone with one worker slot and it passed (1.0 s). It also
 passed on a checkout of the merge base. The branch changes nothing under
 `apps/web`. The cause was not investigated.
+
+## Owning case for `useVirtuosoScrollState.return` (2026-12-30)
+
+The restored-row failure recorded above (`lastOutcome` null instead of
+`"converged"`) now has its own case with its cause and fix:
+[10686](../native-agents-and-transcripts/10686-scroll-return-outcome-read-before-settled.md).
+The other owners in this case are unaffected.

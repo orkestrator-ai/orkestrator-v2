@@ -71,7 +71,8 @@ import {
   touchJob,
   type FireResult,
 } from "./model.js";
-import type { ScheduledJobStore } from "./store.js";
+import { finishedToRemove } from "./retention.js";
+import { ScheduleConflictError, type ScheduledJobStore } from "./store.js";
 
 /**
  * The backend's scheduler for scheduled jobs.
@@ -92,6 +93,8 @@ import type { ScheduledJobStore } from "./store.js";
 
 export const SAFETY_TICK_MS = 30_000;
 const MAX_CONCURRENT_FIRES = 4;
+/** Finished schedules removed in one tick, each in its own transaction. */
+const MAX_REMOVALS_PER_TICK = 50;
 
 export type ScheduleActor = ScheduleOwner;
 
@@ -141,7 +144,6 @@ export interface ScheduleListFilter {
 }
 
 export class ScheduleNotFoundError extends Error {}
-export class ScheduleConflictError extends Error {}
 
 export interface ScheduledJobServiceOptions {
   store: ScheduledJobStore;
@@ -173,6 +175,7 @@ export interface ScheduledJobWarning {
   event:
     | "tick.failed"
     | "job.claim-failed"
+    | "job.remove-failed"
     | "job.refresh-failed"
     | "fire.heartbeat-failed"
     | "fire.outcome-record-failed"
@@ -317,6 +320,18 @@ export class ScheduledJobService {
         this.startFire(job.id, claimed);
       } else if (feed) {
         this.seenHead.set(job.id, feed.head);
+      }
+    }
+    this.removeFinished(jobs, now);
+  }
+
+  /** Old finished one-shots leave on their own; what is over the batch waits for the next tick. */
+  private removeFinished(jobs: readonly ScheduledJob[], now: number): void {
+    for (const id of finishedToRemove(jobs, now).slice(0, MAX_REMOVALS_PER_TICK)) {
+      try {
+        this.options.store.removeFinished(id);
+      } catch (error) {
+        this.options.log?.({ event: "job.remove-failed", jobId: id }, error);
       }
     }
   }
@@ -626,7 +641,8 @@ export class ScheduledJobService {
   /**
    * Creates a schedule owned by `owner`. With `requestKey` the creation is
    * idempotent: the same key and intent return the same schedule, the same
-   * key with a different intent is a conflict.
+   * key with a different intent is a conflict, and so is any repeat once the
+   * schedule finished and was removed.
    */
   async create(
     owner: ScheduleOwner,
@@ -658,6 +674,8 @@ export class ScheduledJobService {
     if (requestKey) {
       const prior = this.options.store.get(id);
       if (prior) return this.replay(prior, fingerprint);
+      // Before the time is read: "+2h" would be a new time on a late repeat.
+      this.options.store.assertNotRemoved(id);
     }
     const filled = this.fillTemplate(owner, input);
     const action = normalizeAction(filled.action);
@@ -998,6 +1016,7 @@ export class ScheduledJobService {
         }
       }
     }
+    this.options.store.forgetProject(projectId);
     const paused = this.pauseWhere(
       (job) => scheduleActionProjectId(job.action) === projectId,
       `Project ${projectId} was removed`,

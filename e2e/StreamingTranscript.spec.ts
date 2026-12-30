@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { scrollDiagnostics, startAnchorProbe, stopAnchorProbe } from "./transcript-anchor-probe";
 
 declare global {
@@ -31,10 +31,38 @@ async function distanceFromBottom(page: Page) {
     .evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
 }
 
+/**
+ * Resolves once the list has shown its latest row at an unchanged size for
+ * eight consecutive frames. A list being opened first shows estimated rows and
+ * shrinks as it measures them: a release given then is taken back when the
+ * browser clamps the offset to the shorter list (flakes 0207 and 0631). Eight
+ * frames alone did not say whether that was over.
+ */
+async function tailSettled(scroller: Locator) {
+  await scroller.evaluate(
+    (element) =>
+      new Promise<void>((resolve) => {
+        let height = -1;
+        let quietFrames = 0;
+        const frame = () => {
+          const end = element.scrollHeight - element.clientHeight;
+          const atTail =
+            element.querySelector("[data-chat-message-index]") !== null &&
+            end - element.scrollTop < 2;
+          quietFrames = atTail && element.scrollHeight === height ? quietFrames + 1 : 0;
+          height = element.scrollHeight;
+          if (quietFrames >= 8) resolve();
+          else requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }),
+  );
+}
+
 async function releaseStickyScroll(page: Page) {
   const scroller = page.locator(scrollerSelector);
   await expect(scroller).toBeVisible();
-  await waitForFrames(page, 8);
+  await tailSettled(scroller);
   await scroller.evaluate((element) => {
     // Seed the hook's last observed position before expressing upward user
     // intent; initial bottom-follow can settle without a browser scroll event.
@@ -354,6 +382,118 @@ test("a follower stays at the latest row through a reflow", async ({ page }) => 
   await expect(page.locator(scrollerSelector)).toBeVisible();
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
   await page.setViewportSize({ width: 420, height: 900 });
+  await waitForFrames(page, 12);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+});
+
+// Flake 1601: the browser clamps the offset to a shorter list at once but
+// dispatches the clamp's `scroll` event in the next frame, by when re-wrapped
+// rows have made the list longer again. The regrowth here runs in the resize
+// delivery that reports the shrink: no frame, and so no `scroll` event, can come
+// between the two however loaded the host is. The list either grows from the
+// length just delivered, or first shrinks again to one that is never delivered.
+// A shrink and regrowth in one earlier task would not do for the latter: in
+// Chromium their resize delivery pins the follower before the clamp's event.
+for (const { shorterList, undeliveredShrink } of [
+  { shorterList: "a delivered shorter list", undeliveredShrink: false },
+  { shorterList: "a shorter list never delivered", undeliveredShrink: true },
+]) {
+  test(`a follower stays at the latest row when the list grows from ${shorterList} before the scroll event`, async ({
+    page,
+  }) => {
+    await page.goto("/streaming-transcript?long=1");
+    const scroller = page.locator(scrollerSelector);
+    await expect(page.locator('[data-chat-message-key="history-79"]')).toBeInViewport();
+    await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+    await scroller.evaluate((element) => {
+      // Scroll anchoring would move the offset with the growth below.
+      element.style.overflowAnchor = "none";
+      element.querySelector<HTMLElement>(
+        '[data-chat-message-key="history-79"]',
+      )!.style.paddingBottom = "400px";
+    });
+    await waitForFrames(page, 12);
+    await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+    const { clampedBy, clampedPastDelivered, movedAfterClamp, gapAtScroll } =
+      await scroller.evaluate(async (element, shrinkAgain) => {
+        const row = element.querySelector<HTMLElement>('[data-chat-message-key="history-79"]')!;
+        // What the first `scroll` event after the shrink finds.
+        const firstScroll = new Promise<{ top: number; gap: number }>((resolve) => {
+          const onScroll = (event: Event) => {
+            if (event.target !== element) return;
+            window.removeEventListener("scroll", onScroll, true);
+            const top = element.scrollTop;
+            resolve({ top, gap: element.scrollHeight - element.clientHeight - top });
+          };
+          window.addEventListener("scroll", onScroll, true);
+        });
+        const before = element.scrollTop;
+        let delivered = before;
+        let clamped = before;
+        // Created after the transcript's own observer, so it is called after it.
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          delivered = element.scrollTop;
+          if (shrinkAgain) row.style.paddingBottom = "100px";
+          // Reading the offset lays the list out, which clamps it.
+          clamped = element.scrollTop;
+          row.style.paddingBottom = "240px";
+        });
+        row.style.paddingBottom = "150px";
+        observer.observe(row);
+        const atScroll = await firstScroll;
+        return {
+          clampedBy: before - clamped,
+          clampedPastDelivered: delivered - clamped,
+          movedAfterClamp: atScroll.top - clamped,
+          gapAtScroll: atScroll.gap,
+        };
+      }, undeliveredShrink);
+    expect(clampedBy).toBeGreaterThan(200);
+    if (undeliveredShrink) expect(clampedPastDelivered).toBeGreaterThan(40);
+    else expect(Math.abs(clampedPastDelivered)).toBeLessThan(1);
+    // The event reported the clamp and already saw the regrown list.
+    expect(Math.abs(movedAfterClamp)).toBeLessThan(1);
+    expect(gapAtScroll).toBeGreaterThan(50);
+    await waitForFrames(page, 12);
+    await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+  });
+}
+
+// Flake 10150: after a remount Virtuoso scrolls to the restored offset, and
+// again when rows refresh within 150 ms. That second scroll undid the pin to a
+// transcript that had grown meanwhile and read as the reader leaving, so a
+// transcript reopened while its last message streamed stopped following.
+test("a reopened follower stays at the latest row while its last message grows", async ({
+  page,
+}) => {
+  await page.goto("/streaming-transcript?long=1");
+  await expect(page.locator('[data-chat-message-key="history-79"]')).toBeInViewport();
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+  await page.evaluate(async (selector) => {
+    const button = (name: string) =>
+      Array.from(document.querySelectorAll("button")).find(
+        (element) => element.textContent!.trim() === name,
+      )!;
+    const closing = document.querySelector(selector);
+    button("Save and remount").click();
+    // Grow the message in the first frame that shows the restored offset.
+    await new Promise<void>((resolve) => {
+      const frame = () => {
+        const scroller = document.querySelector(selector);
+        if (scroller && scroller !== closing && scroller.scrollTop > 0) resolve();
+        else requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    button("Update turn").click();
+  }, scrollerSelector);
+  await expect(page.getByTestId("list-generation")).toHaveText("1");
+  await expect(page.getByText("More streamed content in the arriving response.")).toBeVisible();
+  await waitForFrames(page, 12);
+  await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
+  // Still following: the next growth is followed too.
+  await page.getByRole("button", { name: "Update turn" }).click();
   await waitForFrames(page, 12);
   await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
 });

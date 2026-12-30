@@ -8,6 +8,8 @@ const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
 const portalCalls: Array<{ command: string; args: Record<string, unknown> }> = [];
 let snapshot: AgentAccountsSnapshot;
 let usageById: Record<string, PlanUsageSnapshot> = {};
+/** Holds the answer to the next account tick until it resolves. */
+let autoSwitchHeld: Promise<void> | null = null;
 
 function answer(command: string, args: Record<string, unknown> = {}): Promise<unknown> {
   calls.push({ command, args });
@@ -43,8 +45,11 @@ function answer(command: string, args: Record<string, unknown> = {}): Promise<un
         active: { ...snapshot.active, codex: String(args.accountId) },
       };
       return Promise.resolve(snapshot);
-    case "set_agent_account_auto_switch":
-      return Promise.resolve(snapshot);
+    case "set_agent_account_auto_switch": {
+      const held = autoSwitchHeld ?? Promise.resolve();
+      autoSwitchHeld = null;
+      return held.then(() => snapshot);
+    }
     default:
       return Promise.resolve(undefined);
   }
@@ -63,6 +68,7 @@ const { AgentAccountsSection } = await import("./AgentAccountsSection");
 
 beforeEach(() => {
   usageById = {};
+  autoSwitchHeld = null;
   calls.length = 0;
   portalCalls.length = 0;
   snapshot = {
@@ -132,6 +138,8 @@ describe("automatic account switching in Settings", () => {
 
   test("an account's tick goes by email, or by id when it has none", async () => {
     setAutoSwitch({ mode: "automatic", includedAccountIds: ["a"] });
+    const saved = Promise.withResolvers<void>();
+    autoSwitchHeld = saved.promise;
     render(<AgentAccountsSection platform="codex" />);
     fireEvent.click(
       await screen.findByRole("checkbox", {
@@ -143,9 +151,15 @@ describe("automatic account switching in Settings", () => {
         calls.filter((call) => call.command === "set_agent_account_auto_switch").at(-1)?.args,
       ).toEqual({ platform: "codex", email: "a@example.com", included: false }),
     );
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "Include API key in automatic switching" }),
-    );
+    // Every tick is disabled until the change is saved, so a click before the
+    // backend has answered does nothing (flaky case 10568).
+    const keyTick = screen.getByRole("checkbox", {
+      name: "Include API key in automatic switching",
+    });
+    expect(keyTick.hasAttribute("disabled")).toBe(true);
+    saved.resolve();
+    await waitFor(() => expect(keyTick.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(keyTick);
     await waitFor(() =>
       expect(
         calls.filter((call) => call.command === "set_agent_account_auto_switch").at(-1)?.args,

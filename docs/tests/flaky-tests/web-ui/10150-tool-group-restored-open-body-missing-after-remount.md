@@ -1,7 +1,7 @@
 # Tool group fold: restored open group's body missing after the second remount
 
 - **ID:** 10150
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-08
 - **Test:** `short and restored open groups have no mount animation with no-preference motion`
   (`e2e/ToolGroupFold.spec.ts:386` on the sweep branch, line 415 on this
@@ -153,3 +153,28 @@ range (snapshot `scrollTop` or sizes) and away from the expansion store.
 
 - **Status:** still open. Next, compare the saved Virtuoso snapshot's
   `scrollTop` and sizes with the restored ones in a failing run.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a product fault. After a remount Virtuoso repeats its last index
+  navigation when rows refresh within 150 ms. The restored offset was therefore
+  written again after the list had grown and the controller had moved the reader
+  to the new end. That write read as the reader leaving, follow was released, and
+  the next remount restored the short position: rows 66 to 82, 464 px above the
+  end.
+- **Fix:** the controller cancels Virtuoso's pending navigation before it follows
+  growth (`apps/web/src/lib/transcript-scroll/transcript-scroll-controller.ts`,
+  `followGrowth`). `StreamingTranscript.spec.ts` has a test that reopens a
+  follower while its last message grows.
+- **Reproduced:** yes — random frame delays gave the recorded rows and gap on the
+  old build, 22 of 480 rounds bad; the fixed build gave 0 of 480, twice. The new
+  test failed 20 of 20 on the old build without any delay (30 px short) and passed
+  20 of 20 after.
+- **Stress:** `bunx playwright test --config e2e/playwright.config.ts
+  e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
+  e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
+  --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
+  projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
+  none failed. In WebKit, some `ToolGroupFold.spec.ts` cases fail on both the
+  original and the fixed build. CI does not run this spec in WebKit. macOS was not
+  tested.

@@ -1,7 +1,7 @@
 # Streaming transcript selection loses row zero before selection setup
 
 - **ID:** 0631
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-21
 - **Test:** `[desktop-chromium] › a selection in the first row survives clipped overscan up to the protection bound`
 - **File:** `e2e/StreamingTranscript.spec.ts:195`
@@ -45,3 +45,24 @@ The unchanged owners ran together under contention with no retries (150 passed, 
 `mise run test:logged -- --name native-browser -- env ORKESTRATOR_E2E_PORT=18643 bunx playwright test --config e2e/playwright.config.ts e2e/StreamingTranscript.spec.ts e2e/VirtuosoFollow.spec.ts e2e/RichTranscriptPerf.spec.ts --workers=8 --repeat-each=5 --retries=0 --reporter=dot`
 
 Still open. The earlier failure did not reproduce. On recurrence retain the trace and `orkTranscriptScrollDiagnostics()` around the failed assertion to distinguish a missing row or scroll event from an incorrect follow decision.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** inferred from the code of October. Only a wheel or a held
+  pointer released follow then. When the clamp in 0207 took the test's release
+  back, the jump to row 0 did not release it either, and the next growth moved the
+  list to its end and unmounted row 0. The 2026-11-15 sighting is a different
+  failure: the scroller itself was missing, which is a page load. The fixture has
+  been a static build since 2026-11-23.
+- **Fix:** #1300 (`29fbf3589`, 2026-10-26) made any plain movement away from the
+  end release follow, so the failure can no longer happen this way. The test now
+  also waits for a settled list before it releases, as in 0207.
+- **Reproduced:** no — row 0 stayed mounted in 160 of 160 rounds on both the old
+  and the new build, because #1300 is in both. The cause is therefore inferred,
+  not observed.
+- **Stress:** `bunx playwright test --config e2e/playwright.config.ts
+  e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
+  e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
+  --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
+  projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
+  none failed. CI does not run this spec in WebKit. macOS was not tested.

@@ -1,7 +1,7 @@
 # Graph Run: Shift+F10 shows no node menu
 
 - **ID:** 10586
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-24
 - **Base:** `ab6d099b4a171b68457b919dfcaca932f41e8690`.
 - **Observed head:** `environment-commit-lag-caa83d140c40-r1` at `60cc7d999`.
@@ -28,3 +28,26 @@ focus after the previous menu closed.
 
 **Next evidence:** a failing trace that shows which element had focus at the
 press, and whether the menu opened and closed again or never opened.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** two faults. In the test, the step never had focus before its
+  menu opened, so the closing menu gave focus back to the `Graph` toggle. Radix
+  does that in a zero-delay timer, which on a busy host landed between Playwright
+  focusing the step and pressing the key. In the product, a step only got a
+  tooltip wrapper once it had an error, so the update that failed or restarted a
+  step replaced its button and dropped the focus. Shift+F10 then did nothing.
+- **Fix:** `FlowGraph.tsx` always wraps the step, so an update keeps the same
+  button. The test focuses the step first and checks that each closed menu gives
+  the focus back to it. A new browser test and a new unit test
+  (`GraphRunTab.test.tsx`) fail a focused step and open its menu.
+- **Reproduced:** yes — holding the page's zero-delay timers failed the unchanged
+  test 4 of 4 times; the fixed test passed 10 of 10 under the same hold. The new
+  browser test failed 2 of 2 on the old `FlowGraph.tsx`.
+- **Stress:** `e2e/GraphRunFlow.spec.ts` with `--repeat-each` passed 50 of 50 in
+  Chromium and 50 of 50 in WebKit. `bunx playwright test --config
+  e2e/playwright.config.ts e2e/ToolGroupFold.spec.ts
+  e2e/StreamingTranscript.spec.ts e2e/VirtuosoFollow.spec.ts
+  e2e/GraphRunFlow.spec.ts --workers=14 --repeat-each=10 --retries=0` against a
+  prebuilt fixture, both Chromium projects, load average 78 to 137 on 16 cores:
+  860 passed, 20 existing skips, none failed.

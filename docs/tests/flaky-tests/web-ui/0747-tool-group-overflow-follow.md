@@ -1,7 +1,7 @@
 # Tool-group overflow follows an appended call in the aggregate
 
 - **ID:** 0747
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-24
 - **Test:** `a waiting group that fits its cap follows appended calls as it starts overflowing`
 - **Owning file:** `e2e/ToolGroupFold.spec.ts:245` (mobile Chromium).
@@ -463,3 +463,35 @@ Still open. Capture scroll writes around the upward gesture on a miss to disting
 - Desktop Chromium failed at line 673 as on 2026-12-22: 30 seconds without an element for tool-5011, before the first append.
 - The unchanged file passed alone with the default workers: 41 passed, 1 skipped (15.4 s).
 - The branch changes no transcript code. No assertion, deadline or skip changed.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a product fault: the click was lost. Playwright scrolls the
+  button into view (44 px up) and presses before the browser has sent the `scroll`
+  event, so the list still counted the reader as following the end. It then
+  mounted the focus-protected rows during the press instead of after it. The list
+  shrank by 465 px, the browser clamped the offset, the button moved, and the
+  release hit another element. The group therefore never opened, and tool-5011 was
+  never on the page. This matches both sightings of 22 and 23 December, which
+  failed before the first append with no element for tool-5011.
+- **Fix:** the press rule asks whether the list is following *and* at its end
+  (`followsAtEnd` in
+  `apps/web/src/lib/transcript-scroll/transcript-scroll-controller.ts`, used by
+  `VirtualizedMessageList.tsx`). A list that is not at its end waits for the press
+  to finish. `ToolGroupFold.spec.ts` has a test that scrolls and presses in one
+  task.
+- **Reproduced:** yes — a probe logged the pointer targets of one lost click in
+  640 on the old build. The new test failed 20 of 20 on the old build (the button
+  moved 43.5 to 44 px) and passed 20 of 20 after. The click probe then lost 0 of
+  1,280. The older symptom, a scroll offset of 704 instead of zero, was not
+  reproduced; it was repaired on 2026-11-06 and no later sighting records that
+  offset. The 2026-11-13 failure was also a missing element, and the message of
+  2026-12-06 was never read.
+- **Stress:** `bunx playwright test --config e2e/playwright.config.ts
+  e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
+  e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
+  --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
+  projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
+  none failed. In WebKit, some `ToolGroupFold.spec.ts` cases fail on both the
+  original and the fixed build. CI does not run this spec in WebKit. macOS was not
+  tested.

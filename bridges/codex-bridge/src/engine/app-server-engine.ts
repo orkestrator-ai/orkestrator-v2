@@ -23,6 +23,7 @@ import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
  *     against persisted turns rather than retrying blind.
  */
 import type { InteractionDeadlineClock } from "@orkestrator/protocol/agent-interaction-deadline";
+import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import {
   agentSystemInstructions,
@@ -456,6 +457,11 @@ export interface AppServerEngineOptions {
   skillExtraRoots?: readonly string[];
   /** Escalation budget for a turn that will not stop. */
   interruptTimeoutMs?: number;
+  /**
+   * Timers for that budget. Defaults to the runtime's; tests pass a manual
+   * clock, so a stalled host cannot escalate a Stop on its own.
+   */
+  interruptTimers?: TimeoutTimers;
   /** How long a human has to answer an approval before it auto-denies. */
   approvalTimeoutMs?: number;
   /**
@@ -519,9 +525,20 @@ interface ThreadBinding {
   projectSkillsKey?: string;
 }
 
+type TerminalStatus = "completed" | "interrupted" | "failed";
+
+/** Watches for one turn's end for as long as somebody waits for it. */
 interface TerminalWaiter {
-  resolve: (status: "completed" | "interrupted" | "failed") => void;
   turnId: string;
+  /** How the turn ended; kept once known, whatever happens to its thread. */
+  status?: TerminalStatus;
+  /** Ends the timed wait in progress, if there is one. */
+  wake?: () => void;
+}
+
+function settleWaiter(waiter: TerminalWaiter, status: TerminalStatus): void {
+  waiter.status ??= status;
+  waiter.wake?.();
 }
 
 interface RuntimeNotice {
@@ -840,6 +857,8 @@ const DEFAULT_INTERRUPT_TIMEOUT_MS = 15_000;
 const MAX_UNKNOWN_METHODS = 16;
 /** Longest retained method name. Protocol methods are far shorter than this. */
 const MAX_UNKNOWN_METHOD_LENGTH = 128;
+/** Overflow only costs the oldest thread its shortcut past the escalation. */
+const MAX_ENDED_TURNS = 1024;
 /** Bounded metadata only; overflow conservatively stops proving serving. */
 const MAX_ACCOUNT_PROOF_TURNS = 1024;
 const MAX_ACCOUNT_PROOF_ID_LENGTH = 256;
@@ -864,7 +883,14 @@ export class AppServerEngine implements CodexEngine {
   /** Thread id → the rollout file app-server reported for it, while bound. */
   private readonly rolloutPaths = new Map<string, string>();
   private readonly terminalWaiters = new Map<string, TerminalWaiter[]>();
+  /**
+   * The last turn app-server reported ended, per thread. Its end can arrive
+   * before anyone waits for it (while the interrupt is answered, or Stop is
+   * written down), and a waiter that missed it would escalate to a restart.
+   */
+  private readonly endedTurns = new Map<string, { turnId: string; status: TerminalStatus }>();
   private readonly interruptTimeoutMs: number;
+  private readonly interruptTimers: TimeoutTimers;
   private unknownNotificationCount = 0;
   /**
    * The most recent method names the reducer did not recognise.
@@ -951,6 +977,7 @@ export class AppServerEngine implements CodexEngine {
 
   constructor(private readonly options: AppServerEngineOptions) {
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? DEFAULT_INTERRUPT_TIMEOUT_MS;
+    this.interruptTimers = options.interruptTimers ?? unrefTimers;
 
     this.supervisor = new AppServerSupervisor({
       codexPath: options.codexPath,
@@ -1124,6 +1151,7 @@ export class AppServerEngine implements CodexEngine {
     this.forgetSignIn();
     await this.supervisor.stop();
     this.bindings.clear();
+    this.endedTurns.clear();
     this.rejectAllWaiters();
   }
 
@@ -1315,6 +1343,7 @@ export class AppServerEngine implements CodexEngine {
         }
       }
       if (event.kind === "turn.completed") {
+        this.recordEndedTurn(event.threadId, event.turnId, event.status);
         this.resolveTerminalWaiters(event.threadId, event.turnId, event.status);
       }
       if (
@@ -1557,7 +1586,7 @@ export class AppServerEngine implements CodexEngine {
 
   private rejectAllWaiters(): void {
     for (const waiters of this.terminalWaiters.values()) {
-      for (const waiter of waiters) waiter.resolve("failed");
+      for (const waiter of waiters) settleWaiter(waiter, "failed");
     }
     this.terminalWaiters.clear();
   }
@@ -1594,6 +1623,20 @@ export class AppServerEngine implements CodexEngine {
     return undefined;
   }
 
+  private recordEndedTurn(threadId: string | null, turnId: string, status: TerminalStatus): void {
+    if (!threadId) return;
+    this.endedTurns.delete(threadId);
+    this.endedTurns.set(threadId, { turnId, status });
+    if (this.endedTurns.size <= MAX_ENDED_TURNS) return;
+    const oldest = this.endedTurns.keys().next().value;
+    if (oldest !== undefined) this.endedTurns.delete(oldest);
+  }
+
+  private endedStatus(threadId: string, turnId: string): TerminalStatus | undefined {
+    const ended = this.endedTurns.get(threadId);
+    return ended?.turnId === turnId ? ended.status : undefined;
+  }
+
   private resolveTerminalWaiters(
     threadId: string | null,
     turnId: string,
@@ -1604,7 +1647,7 @@ export class AppServerEngine implements CodexEngine {
     if (!waiters) return;
     const remaining = waiters.filter((waiter) => {
       if (waiter.turnId !== turnId) return true;
-      waiter.resolve(status);
+      settleWaiter(waiter, status);
       return false;
     });
     if (remaining.length > 0) this.terminalWaiters.set(threadId, remaining);
@@ -2973,6 +3016,7 @@ export class AppServerEngine implements CodexEngine {
       log.warn("thread.unsubscribe-failed", { error: formatLogError(error, { stack: false }) });
     }
     this.accountProofTurns.delete(threadId);
+    this.endedTurns.delete(threadId);
     this.rolloutPaths.delete(threadId);
     this.bindings.delete(handle);
   }
@@ -3044,6 +3088,10 @@ export class AppServerEngine implements CodexEngine {
    * busy turn), then check persisted state, and only restart the child as a last
    * resort. Never silently return "idle" — that is what would let a new turn
    * overlap one that is still executing.
+   *
+   * One waiter watches throughout, requests between the timed waits included.
+   * `endedTurns` alone cannot answer for those: closing the last tab drops the
+   * thread's entry, and a later turn replaces it.
    */
   async waitForTurnTerminal(
     handle: string,
@@ -3052,23 +3100,44 @@ export class AppServerEngine implements CodexEngine {
   ): Promise<"completed" | "interrupted" | "failed" | "unknown"> {
     const binding = this.bindings.get(handle);
     if (!binding) return "unknown";
+    const waiter: TerminalWaiter = {
+      turnId,
+      status: this.endedStatus(binding.threadId, turnId),
+    };
+    const waiters = this.terminalWaiters.get(binding.threadId) ?? [];
+    this.terminalWaiters.set(binding.threadId, [...waiters, waiter]);
+    try {
+      return await this.escalateUntilTerminal(binding.threadId, waiter, options);
+    } finally {
+      this.releaseTerminalWaiter(binding.threadId, waiter);
+    }
+  }
+
+  private async escalateUntilTerminal(
+    threadId: string,
+    waiter: TerminalWaiter,
+    options: { timeoutMs?: number; allowRestart?: boolean },
+  ): Promise<TerminalStatus | "unknown"> {
+    const { turnId } = waiter;
     const timeoutMs = options.timeoutMs ?? this.interruptTimeoutMs;
 
-    const first = await this.raceTerminal(binding.threadId, turnId, timeoutMs);
+    const first = await this.raceTerminal(waiter, timeoutMs);
     if (first) return first;
 
     // Still running. Ask again before escalating.
     try {
-      await this.supervisor.request("turn/interrupt", { threadId: binding.threadId, turnId });
+      await this.supervisor.request("turn/interrupt", { threadId, turnId });
     } catch {
       // The process may already be gone; the read below settles it either way.
     }
-    const second = await this.raceTerminal(binding.threadId, turnId, timeoutMs);
+    const second = await this.raceTerminal(waiter, timeoutMs);
     if (second) return second;
 
     // Consult persisted state rather than guessing.
-    const persisted = await this.reconcileTurnById(binding.threadId, turnId);
+    const persisted = await this.reconcileTurnById(threadId, turnId);
     if (persisted.result === "terminal") return persisted.status;
+    // The end may have been reported while history was read.
+    if (waiter.status) return waiter.status;
 
     if (options.allowRestart) {
       // Last resort: replacing the child guarantees the turn is not still
@@ -3079,33 +3148,24 @@ export class AppServerEngine implements CodexEngine {
     return "unknown";
   }
 
-  private raceTerminal(
-    threadId: string,
-    turnId: string,
-    timeoutMs: number,
-  ): Promise<"completed" | "interrupted" | "failed" | null> {
+  /** The turn's end, or null once `timeoutMs` passes without one. */
+  private raceTerminal(waiter: TerminalWaiter, timeoutMs: number): Promise<TerminalStatus | null> {
+    if (waiter.status) return Promise.resolve(waiter.status);
     return new Promise((resolve) => {
-      const waiters = this.terminalWaiters.get(threadId) ?? [];
-      const waiter: TerminalWaiter = {
-        turnId,
-        resolve: (status) => {
-          clearTimeout(timer);
-          resolve(status);
-        },
+      const finish = () => {
+        waiter.wake = undefined;
+        this.interruptTimers.clearTimeout(timer);
+        resolve(waiter.status ?? null);
       };
-      waiters.push(waiter);
-      this.terminalWaiters.set(threadId, waiters);
-
-      const timer = setTimeout(() => {
-        const current = this.terminalWaiters.get(threadId) ?? [];
-        this.terminalWaiters.set(
-          threadId,
-          current.filter((entry) => entry !== waiter),
-        );
-        resolve(null);
-      }, timeoutMs);
-      timer.unref?.();
+      const timer = this.interruptTimers.setTimeout(finish, timeoutMs);
+      waiter.wake = finish;
     });
+  }
+
+  private releaseTerminalWaiter(threadId: string, waiter: TerminalWaiter): void {
+    const remaining = this.terminalWaiters.get(threadId)?.filter((entry) => entry !== waiter);
+    if (remaining?.length) this.terminalWaiters.set(threadId, remaining);
+    else this.terminalWaiters.delete(threadId);
   }
 
   async readTurnIndex(threadId: string, targetId?: string) {

@@ -23,8 +23,8 @@ env:
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
 
 jobs:
-  # Path flags for the six narrow job runs (scripts/ci-changes.ts): the preview
-  # worker context and its two parity hosts, the mobile shell in two browsers
+  # Path flags for the five narrow job runs (scripts/ci-changes.ts): the preview
+  # worker context and its arm64 parity host, the mobile shell in two browsers
   # and Claude's Windows hook-only qualification. A pull request runs each only
   # when it touches that job's inputs; a push to main runs them all. The backend
   # and workspace test shards have flags too, false only when no changed path
@@ -141,20 +141,14 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+  # The macOS side of this comparison runs in macos-check-leg.yml.
   worker-context-parity:
-    name: Preview worker staging parity (${{ matrix.runner }})
+    name: Preview worker staging parity (ubuntu-24.04-arm)
     needs: worker-context
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
-    # Let the test gate judge macOS legs using their individual conclusions.
-    # The gate excuses only a capacity cancellation before runner assignment.
-    continue-on-error: ${{ startsWith(matrix.runner, 'macos-') }}
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04-arm, macos-15]
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -716,10 +710,7 @@ jobs:
   # check names (docs/todo/cross-cutting/0030-test-suite-and-ci-health.md). It
   # needs every job and has no path condition of its own, so it reports on
   # every ready pull request: a job its path flag skipped passes, and any other
-  # result than success fails it (efficiency plan item 2007, decision 2). The
-  # one exception is a macOS parity leg GitHub never assigned a runner (no
-  # hosted macOS capacity): it is reported as a warning, not a failure. Every
-  # real failure, and any other cancelled or abandoned job, still fails it.
+  # result than success fails it (efficiency plan item 2007, decision 2).
   test:
     name: Unit and integration tests
     needs:
@@ -736,10 +727,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # `actions: read` lists this run's jobs, the only place a matrix leg's
-    # own conclusion and runner assignment are visible.
     permissions:
-      actions: read
       contents: read
     steps:
       - name: Check out repository
@@ -752,7 +740,6 @@ jobs:
       - name: Require every job to pass or be skipped by its path flag
         env:
           NEEDS: ${{ toJSON(needs) }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
           bun scripts/ci-required-jobs.ts \
             --path-flag worker-context=worker-context \
@@ -760,6 +747,4 @@ jobs:
             --path-flag mobile-shell-browser=mobile-shell \
             --path-flag claude-hook-only-windows=claude-windows \
             --path-flag test-backend=test-backend \
-            --path-flag test-workspace=test-workspace \
-            --macos-job 'worker-context-parity=Preview worker staging parity (ubuntu-24.04-arm)' \
-            --macos-job 'worker-context-parity=Preview worker staging parity (macos-15)'
+            --path-flag test-workspace=test-workspace

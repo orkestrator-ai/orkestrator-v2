@@ -4643,7 +4643,9 @@ published under a line tag (electron-builder 26 publishes under `v26`).
   `docker/Dockerfile`, the base image and Bun link in `docker/portable/Dockerfile`,
   and the `@types/bun` ranges. `version-drift.test.ts`
   enforces them, `mise run docker:check-base` resolves the new base digest,
-  and `.github/workflows/validate-bun-runtime.yml` runs on the change.
+  and `.github/workflows/validate-bun-runtime.yml` runs on the change on Linux.
+  Start [macOS checks](testing-guide.md#macos-checks-in-ci) on the branch for the
+  two Mac builds.
 - **Pins that move together.** The `@tiptap/*` exact pins; the
   `@modelcontextprotocol/client` pins in backend, cursor-bridge and pi-bridge
   (and `node`/`server`, which peer on each other); `@playwright/test`,

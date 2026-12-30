@@ -1,7 +1,7 @@
 # Fake Codex subprocess probe times out under aggregate load
 
 - **ID:** 0210
-- **Status:** open
+- **Status:** resolved
 
 Observed: 2026-10-14
 
@@ -326,3 +326,32 @@ spawn in each fresh process. Keep open for a watchdog report identifying
 which invocation stalled and whether it was still alive, had exited or
 was waiting for a pipe. The separate shell in 10305 is insufficient
 evidence about this child.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** Bun 1.4.4 lost child-process events. When an event-loop tick
+  ran inside another (an awaited `expect(promise).resolves` or `.rejects` did
+  this in `bun test`), the outer tick skipped the rest of its ready events. A
+  child's output pipes, and on macOS its exit, are watched one-shot, so a
+  skipped event never came again and `close` never fired
+  ([upstream notes](../../../upstream-issues/bun-nested-tick-loses-child-process-events.md)).
+  `runOnce` waits for that `close`.
+- **Fix:** Bun 1.5.0, the project's pin since `42d2db26c` (2026-12-19), no
+  longer runs that nested tick. The code of this test did not change now. Its
+  hang report stays, so a new loss would name itself.
+- **Reproduced:** yes, by injection. A scratch test spawned two children at a
+  time exactly as this test does (`spawn(bun, [fake-codex-app-server.mjs, "--version"])` on pipes), then awaited
+  `expect(Bun.sleep(1)).resolves` while they finished. Bun 1.4.4 hung 7 of 60 rounds, with `exit` seen and `close=never`; without the nested tick, 0 of 60. Bun 1.5.0 hung 0 of 1,060.
+  The committed probe (`scripts/lost-child-event/nested-tick.ts`, 500
+  iterations) agrees: 1.4.4 lost 82 of 1,000 closes in `sleep` mode and 75 of
+  1,500 in `resolves`; 1.5.0 lost none. All of this ran on Linux arm64.
+- **Not established:** which work ran the nested tick in the recorded aggregate
+  runs, and nothing was run on macOS, where they happened.
+- **No recurrence since the upgrade:** the last recorded failure predates it,
+  and none of the 45 failed `root-bridges` CI jobs from 2026-12-19 to
+  2026-12-30 lists this test.
+- **Stress:** `mise run test:logged -- --name s-child -- bun
+  scripts/test-under-contention.ts --core 14 --burners 6 -- <loop>` over
+  `runtime-env.test.ts`, `fake-codex-app-server.test.ts` and
+  `child-hang-watchdog.test.ts` in fresh processes: 30 of 30, 24.0 s, Bun
+  1.5.0, base `575588b6d`.

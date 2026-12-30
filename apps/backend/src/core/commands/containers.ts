@@ -662,11 +662,15 @@ export async function createDockerContainer(
   if (project.localPath) {
     const seedNames = projectSeedFiles.accepted.map(({ name }) => name);
     const staged = new Set([...seedNames, ...configuredFilesToCopy]);
+    // Files the command node sent. An accepted one that is not here is one too.
+    const sent = [...seedNames];
+    for (const file of configuredFilesToCopy) {
+      if (await pathExists(path.join(seedRoot, file))) sent.push(file);
+    }
     const copies = await readProjectCopies(
       project.localPath,
       allFilesToCopy.filter((file) => staged.has(file)),
-      // An accepted file that is not here came from the command node.
-      [...seededFiles, ...seedNames],
+      sent,
     );
     args.push(...projectCopiesLabelArguments(copies));
     configuredFilesToCopy = configuredFilesToCopy.filter((file) => !copies.missing.includes(file));

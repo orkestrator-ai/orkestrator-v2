@@ -487,8 +487,18 @@ filter_probe() {
 }
 # Any HTTP answer proves the path is open; the web host is used rather than
 # the API, whose unauthenticated calls count against a 60-an-hour budget per
-# address.
-github_probe() { curl -sS -o /dev/null --connect-timeout 5 --max-time 15 https://github.com/ >/dev/null 2>&1; }
+# address. The arguments are the seconds to connect and the seconds in all.
+github_probe() { curl -sS -o /dev/null --connect-timeout "$1" --max-time "$2" https://github.com/ >/dev/null 2>&1; }
+# One slow or dropped connection must not fail the start, so GitHub gets this
+# many attempts. A retry has as long in all as the first attempt, and longer to
+# connect, so a slow network is not held to a tighter limit the second time. In
+# all they take at most 49 s: 15 for the first, then twice a pause of 2 and an
+# attempt of 15. The backend waits 120 s for a container's boot
+# (BOOT_WAIT_TIMEOUT_MS) and 180 s for a gateway's.
+GITHUB_ATTEMPTS=3
+GITHUB_RETRY_PAUSE=2
+GITHUB_RETRY_CONNECT_SECONDS=8
+GITHUB_RETRY_TOTAL_SECONDS=15
 
 wait_probes() {
     local pid
@@ -502,7 +512,7 @@ if [ -n "$BLOCKED_PROBE" ]; then run_probe blocked blocked_probe; fi
 if [ "$FILTER_STATE" = enforced ]; then
     run_probe filter filter_probe
 else
-    run_probe github github_probe
+    run_probe github github_probe 5 15
 fi
 wait_probes
 
@@ -546,11 +556,20 @@ if [ "$FILTER_STATE" = enforced ]; then
     esac
     echo "Firewall verification passed - names off the allowlist are refused by DNS and at TLS"
     rm -f "$ORK_FILTER_QUIET"
-    run_probe github github_probe
+    run_probe github github_probe 5 15
     wait_probes
 fi
 
-# Verify GitHub is reachable.
+# Verify GitHub is reachable. Only this check is repeated, and only once every
+# check above has passed: those look for a leak, where one connection that gets
+# through is the failure, and must be neither repeated nor held up.
+for ((attempt = 2; attempt <= GITHUB_ATTEMPTS; attempt++)); do
+    if [ "$(probe_status github)" = 0 ]; then break; fi
+    echo "No answer from https://github.com yet; trying again (attempt $attempt of $GITHUB_ATTEMPTS)"
+    sleep "$GITHUB_RETRY_PAUSE"
+    run_probe github github_probe "$GITHUB_RETRY_CONNECT_SECONDS" "$GITHUB_RETRY_TOTAL_SECONDS"
+    wait_probes
+done
 if [ "$(probe_status github)" != 0 ]; then
     echo "ERROR: Firewall verification failed - unable to reach https://github.com"
     exit 1

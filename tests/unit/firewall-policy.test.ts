@@ -635,6 +635,100 @@ esac`,
     },
   );
 
+  test.each([
+    { failures: 0, leak: false, attempts: 1 },
+    { failures: 1, leak: false, attempts: 2 },
+    { failures: 2, leak: false, attempts: 3 },
+    { failures: 3, leak: false, attempts: 3 },
+    // A leak is reported as before, without waiting for GitHub to be retried.
+    { failures: 3, leak: true, attempts: 1 },
+    { failures: 0, leak: true, attempts: 1 },
+  ])(
+    "GitHub timing out $failures times with a leak ($leak) is asked $attempts times",
+    ({ failures, leak, attempts }) => {
+      withDir((dir) => {
+        const script = fixtureScript(dir, "init-firewall.sh");
+        const bin = join(dir, "bin");
+        for (const name of ["policy", "bin"]) mkdirSync(join(dir, name));
+        writeFileSync(join(dir, "policy", "network-mode"), "restricted\n");
+        writeFileSync(join(dir, "policy", "allowed-domains"), "none\n");
+        for (const name of ["iptables", "ip6tables"]) {
+          writeStub(bin, name, `printf '${name} %s\\n' "$*" >> "$CALL_LOG"`);
+        }
+        for (const name of ["iptables-save", "ipset"]) writeStub(bin, name, "exit 0");
+        writeStub(bin, "dig", "printf '192.0.2.10\\n'");
+        writeStub(bin, "ip", "printf 'default via 172.20.0.1 dev eth0\\n'");
+        writeStub(bin, "getent", "exit 2");
+        writeStub(bin, "aggregate", "cat");
+        writeStub(
+          bin,
+          "jq",
+          "cat >/dev/null; case \"$*\" in *'.web and'*) exit 0 ;; *) printf '192.0.2.10/32\\n' ;; esac",
+        );
+        writeStub(bin, "sleep", `printf 'sleep %s\\n' "$*" >> "$CALL_LOG"`);
+        writeStub(
+          bin,
+          "curl",
+          `printf 'curl %s\\n' "$*" >> "$CALL_LOG"
+case "$*" in
+  *api.github.com/meta*) printf '{}\\n' ;;
+  *https://github.com/*) [ "$(grep -c 'https://github.com/' "$CALL_LOG")" -gt ${failures} ] || exit 28 ;;
+  *) exit ${leak ? 0 : 7} ;;
+esac`,
+        );
+        const result = Bun.spawnSync({
+          cmd: ["bash", script],
+          env: { ...process.env, PATH: `${bin}:${gnuToolPath}`, CALL_LOG: join(dir, "calls") },
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const calls = readFileSync(join(dir, "calls"), "utf8").split("\n");
+        const github = calls.filter((line) => line.includes("https://github.com/"));
+        const pauses = calls.filter((line) => line.startsWith("sleep "));
+        expect(github).toHaveLength(attempts);
+        // Never a pause after an answer, nor after the last attempt.
+        expect(pauses).toHaveLength(attempts - 1);
+        // A retry has longer to connect than the first attempt, and as long in all.
+        expect(
+          github.map((line) => /--connect-timeout \d+ --max-time \d+ /.exec(line)?.[0]),
+        ).toEqual(
+          [
+            "--connect-timeout 5 --max-time 15 ",
+            "--connect-timeout 8 --max-time 15 ",
+            "--connect-timeout 8 --max-time 15 ",
+          ].slice(0, attempts),
+        );
+        expect(calls.filter((line) => line.includes("https://example.com"))).toHaveLength(1);
+        // The upper limit container-lifecycle.md states, in seconds.
+        const limit =
+          github.reduce((sum, line) => sum + Number(/--max-time (\d+)/.exec(line)?.[1]), 0) +
+          pauses.reduce((sum, line) => sum + Number(line.slice("sleep ".length)), 0);
+        expect(limit).toBeLessThanOrEqual(49);
+
+        const lastLine = result.stdout.toString().trimEnd().split("\n").at(-1);
+        expect(calls).toContain("iptables -P OUTPUT DROP");
+        expect(calls).not.toContain("iptables -P OUTPUT ACCEPT");
+        if (leak) {
+          expect(result.exitCode).toBe(1);
+          expect(lastLine).toBe(
+            "ERROR: Firewall verification failed - was able to reach https://example.com",
+          );
+          expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).state).toBe("failed");
+        } else if (failures >= attempts) {
+          expect(result.exitCode).toBe(1);
+          expect(lastLine).toBe(
+            "ERROR: Firewall verification failed - unable to reach https://github.com",
+          );
+          // Never reported applied; the entrypoint reports `failed`.
+          expect(() => readFileSync(statusFile(dir), "utf8")).toThrow();
+        } else {
+          expect(result.exitCode).toBe(0);
+          expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).state).toBe("applied");
+        }
+      });
+    },
+  );
+
   test.skipIf(NO_GNU_DATE !== undefined)(
     titleWithSkip(
       "GitHub ranges come from a fresh backend seed, else live, else this container's cache",

@@ -117,6 +117,69 @@ export function runAll(
   return run;
 }
 
+/** One test of a suite: whether it passed, or what the triage says of its failure. */
+export interface SuiteTest {
+  test: string;
+  is: "passed" | "related" | "undetermined" | "unrelated";
+  /** Another file than the suite's one. */
+  file?: string;
+  /** What its error names and the machine lacks. */
+  lacks?: string[];
+  /** What only the rest of its output names. */
+  says?: string[];
+  reasons?: string[];
+}
+
+/**
+ * The per-test results of a suite, as the reader answers them when it is asked
+ * to look for `lookFor` on a machine that has `installed`.
+ */
+export function suiteReport(
+  tests: readonly SuiteTest[],
+  lookFor: readonly string[] = [],
+  installed: readonly string[] = [],
+): ReviewValidationTestReport {
+  const failing = tests.filter((one) => one.is !== "passed");
+  const fileOf = (one: SuiteTest) => one.file ?? "tests/tools.test.ts";
+  return {
+    resultId: "",
+    status: failing.length > 0 ? "failed" : "passed",
+    summary: {
+      passed: tests.length - failing.length,
+      failed: failing.length,
+      skipped: 0,
+      // Printed lines, so the suite stays one entry (`splitSuiteFailure`).
+      source: "output",
+    },
+    tests: tests.map((one) => {
+      const names = (one.says ?? []).filter((name) => lookFor.includes(name));
+      return {
+        file: fileOf(one),
+        groups: ["tools"],
+        name: one.test,
+        status: one.is === "passed" ? ("passed" as const) : ("failed" as const),
+        runner: "bun",
+        ...(one.lacks
+          ? { missing: one.lacks.map((name) => ({ kind: "program" as const, name })) }
+          : {}),
+        ...(names.length > 0 ? { namesMissing: names } : {}),
+      };
+    }),
+    omitted: 0,
+    verdicts: failing.map((one) => ({
+      file: fileOf(one),
+      name: `tools > ${one.test}`,
+      outcome: "failed" as const,
+      verdict: one.is as Exclude<SuiteTest["is"], "passed">,
+      reasons: one.reasons ?? ["not-import-traceable"],
+    })),
+    lookedFor: lookFor.map((name) => ({
+      name,
+      state: installed.includes(name) ? ("installed" as const) : ("missing" as const),
+    })),
+  };
+}
+
 export function report(
   files: Record<string, "passed" | "failed" | "skipped">,
   overrides: Partial<ReviewValidationTestReport> = {},

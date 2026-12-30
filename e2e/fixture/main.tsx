@@ -221,6 +221,9 @@ const PullRequestFailedChecksFixture = lazy(async () => {
   fixture.installPullRequestFailedChecksFixture();
   return { default: fixture.PullRequestFailedChecksFixture };
 });
+const PullRequestEnvironmentsFixture = lazy(async () => ({
+  default: (await import("./PullRequestEnvironmentsFixture")).PullRequestEnvironmentsFixture,
+}));
 const PullRequestNotFoundFixture = lazy(async () => ({
   default: (await import("./PullRequestNotFoundFixture")).PullRequestNotFoundFixture,
 }));
@@ -2812,6 +2815,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <PullRequestNotFoundFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/pull-request-environments") {
+    return (
+      <Suspense fallback={null}>
+        <PullRequestEnvironmentsFixture />
       </Suspense>
     );
   }

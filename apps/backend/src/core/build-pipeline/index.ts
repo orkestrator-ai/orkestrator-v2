@@ -68,6 +68,7 @@ export { observeUnattendedSession } from "./pass-observation.js";
 export {
   currentListSection,
   failedTestRules,
+  refusedClaimsSection,
   FINDING_LINES,
   NO_TESTS_BETWEEN_FIXES,
   pullRequestTestResults,

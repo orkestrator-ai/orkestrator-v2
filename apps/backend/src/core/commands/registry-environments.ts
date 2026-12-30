@@ -1,6 +1,7 @@
 import type { ArgsOf } from "@orkestrator/protocol/contract/command";
 import { registerEnvironmentWork } from "../public-api/index.js";
 import { createCheckFixLauncher } from "../check-fix/index.js";
+import { recordedGitHubPullRequestRef } from "@orkestrator/protocol/github-pull-requests";
 import { fixGitHubPullRequestChecksCommand } from "@orkestrator/protocol/contract/domains/pull-requests";
 import { pullRequestRefArgs } from "./registry-github-pull-requests.js";
 import {
@@ -286,15 +287,19 @@ export function registerEnvironmentCommands(
     // A machine-level fact, stamped on each row so a command node needs no
     // extra read; absent while unknown.
     const dockerAvailable = await runtime.dockerAvailability.forSummary();
-    const rows = environments.map((environment) => ({
-      ...environment,
-      ...(dockerAvailable === undefined ? {} : { dockerAvailable }),
-      ...runtime.prMonitor.relayedHealth(environment, announced),
-      ...(environment.prUrl ? { prRequireChecks: global.autoMergeRequireChecks !== false } : {}),
-      ...(buildEnvironmentIds.has(environment.id) ? { buildPipeline: true as const } : {}),
-      ...(activeBuildEnvironmentIds.has(environment.id) ? { buildActive: true as const } : {}),
-      ...mail.get(environment.id),
-    }));
+    const rows = environments.map((environment) => {
+      const prRef = recordedGitHubPullRequestRef(environment.prUrl);
+      return {
+        ...environment,
+        ...(dockerAvailable === undefined ? {} : { dockerAvailable }),
+        ...runtime.prMonitor.relayedHealth(environment, announced),
+        ...(environment.prUrl ? { prRequireChecks: global.autoMergeRequireChecks !== false } : {}),
+        ...(prRef ? { prRef } : {}),
+        ...(buildEnvironmentIds.has(environment.id) ? { buildPipeline: true as const } : {}),
+        ...(activeBuildEnvironmentIds.has(environment.id) ? { buildActive: true as const } : {}),
+        ...mail.get(environment.id),
+      };
+    });
     return conditionalSnapshot(rows, args.knownDigest);
   });
   // One environment as `get_environment_snapshots` lists it, for a client that

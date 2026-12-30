@@ -18,6 +18,7 @@ import {
   changeTestHoldWords,
   type ChangeTestItem,
   type ChangeTestState,
+  forgetFixAsked,
   isPreExistingChangeTestFailure,
   needsChangeTestPass,
   newChangeTestState,
@@ -40,7 +41,12 @@ import {
   type ChangeTestRunIo,
   type ChangeTestSubject,
 } from "../test-selection/run.js";
-import { nameItems, recordGap, runnableItems } from "../test-selection/index.js";
+import {
+  nameItems,
+  recordGap,
+  recordKnownMachineGaps,
+  runnableItems,
+} from "../test-selection/index.js";
 import { withdrawnRequest } from "./authorization.js";
 import { mergeGapLine, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
 import { MergeLanes } from "./lane.js";
@@ -426,8 +432,10 @@ export class MergeDecisionService {
     delete tests.repair;
     delete tests.listProblem;
     delete tests.handovers;
+    // Checked for the commit they were made at, and nobody looked at this one.
+    delete tests.cannotRunHere;
     // The Fix an entry had was about what it still lacks, not about a new result.
-    for (const item of tests.items) if (!item.gap) delete item.fixAsked;
+    for (const item of tests.items) if (!item.gap) forgetFixAsked(item);
     const at = new Date(this.now()).toISOString();
     const record: MergeCheckRecord = {
       version: MERGE_CHECK_VERSION,
@@ -1014,13 +1022,20 @@ const ranNoTests = (item: ChangeTestItem): boolean => /^Ran no tests\b/.test(ite
 
 /**
  * Records what lacks a pass without a new failure as a test gap: no agent takes
- * part here, so nothing else can settle it. A failure that was a gap already
- * stays one, unless the evidence now places it with the change.
+ * part here, so nothing else can settle it. So is a failure this machine
+ * explains. A failure that was a gap already stays one, unless the evidence now
+ * places it with the change.
  */
 function recordMergeGaps(record: MergeCheckRecord): void {
+  recordKnownMachineGaps(record.tests!);
   for (const item of openChangeTests(record.tests!)) {
     if (item.status === "pending" || needsChangeTestPass(item)) continue;
-    if (item.status !== "failed" || ranNoTests(item) || record.knownGaps.includes(item.id))
+    if (
+      item.status !== "failed" ||
+      item.machineProblem !== undefined ||
+      ranNoTests(item) ||
+      record.knownGaps.includes(item.id)
+    )
       recordGap(item);
   }
 }
@@ -1041,7 +1056,10 @@ export function mergeReport(
   check: Pick<MergeCheckRecord, "settled"> | undefined,
 ): string[] {
   const unreliable = (check?.settled ?? []).filter((entry) => entry.result === "unreliable");
-  const existing = (tests?.items ?? []).filter(isPreExistingChangeTestFailure);
+  // One that is a gap as well is named with the gaps.
+  const existing = (tests?.items ?? []).filter(
+    (item) => !item.gap && isPreExistingChangeTestFailure(item),
+  );
   const gaps = mergeGapLine(tests, MERGE_REPORT_LIMITS.line);
   return [
     ...unreliable.map(

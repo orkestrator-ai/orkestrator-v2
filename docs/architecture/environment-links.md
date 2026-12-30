@@ -70,6 +70,9 @@ when it is shown: the window's selection remembers that a link chose it
 (`NodeSelection.navigationOnly`), also over a reload, until the user chooses
 something, including the same project in the sidebar.
 
+The pull request header opens the environments it names the same way
+([Environments of an open pull request](github-pull-requests.md#environments-of-an-open-pull-request)).
+
 `openEnvironmentLink` (`apps/web/src/lib/open-environment-link.ts`) looks the IDs
 up in what the window already knows, and opens only an exact match on an
 available machine:
@@ -101,6 +104,9 @@ failed read does not hold it up.
 - **It is there.** The environment opens.
 - **It is gone or being deleted.** The window goes back to what it was showing
   and says so.
+- **A caller's own follow-up waits too.** What `openEnvironmentLink` is given as
+  `onOpened` runs only once the environment is on show, and never for a link
+  that is refused or replaced by another navigation.
 - **The machine does not answer.** An environment that an earlier read confirmed
   still opens. Otherwise the window goes back and says "Could not check that
   environment".

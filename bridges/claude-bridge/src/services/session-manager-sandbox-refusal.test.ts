@@ -69,7 +69,7 @@ const nestedRefused: ClaudeLinuxSandboxStatus = {
 
 describe("a read-only turn where the command sandbox cannot run (todo 0190 (retired))", () => {
   for (const [host, status] of [
-    ["without bubblewrap or socat (every container)", missingPrograms],
+    ["without bubblewrap or socat (every container environment)", missingPrograms],
     ["whose bubblewrap cannot nest the CLI's namespace (AppArmor)", nestedRefused],
   ] as const) {
     test(`runs on the hook alone on a Linux host ${host}, and says so`, async () => {

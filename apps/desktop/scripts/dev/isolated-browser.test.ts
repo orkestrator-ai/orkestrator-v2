@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile, readFile, rm, access } from "node:fs/promise
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { testSchedulingPolicy } from "@orkestrator/protocol/node/host-test-scheduler";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
 import { resolveElectronHeadless } from "./lifecycle.js";
@@ -892,12 +893,19 @@ test("the specs that can be named are the ones Playwright's config selects", () 
   expect(browserSuiteSpecs().map((spec) => path.basename(spec))).toEqual(browserConfig().testMatch);
 });
 
+/**
+ * The paths that ask for a suite, read as Orkestrator reads them: it ignores the
+ * whole file when one rule breaks a limit, such as more than 32 patterns.
+ */
+async function onDemandPaths(command: string): Promise<string[]> {
+  const file = path.join(repositoryRoot, ".orkestrator-test-scheduler.json");
+  const { profiles } = testSchedulingPolicy(JSON.parse(await readFile(file, "utf8")));
+  return profiles[command]!.onDemand!.when;
+}
+
 test("a change to shared app test code, the launcher or the config asks for the whole suite", async () => {
-  const config = JSON.parse(
-    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
-  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
   // The command without spec names, so every part runs.
-  const when = config.commandProfiles["mise run test:agent:browser:isolated"]!.onDemand!.when!;
+  const when = await onDemandPaths("mise run test:agent:browser:isolated");
   for (const file of [
     "e2e/agent-testing/browser-test.ts",
     "e2e/agent-testing/playwright.browser.config.ts",
@@ -957,10 +965,7 @@ function sharedSuiteImports(): Map<string, string> {
 }
 
 test("a change to any file the app specs import from outside their folder asks for the whole suite", async () => {
-  const config = JSON.parse(
-    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
-  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
-  const when = config.commandProfiles["mise run test:agent:browser:isolated"]!.onDemand!.when!;
+  const when = await onDemandPaths("mise run test:agent:browser:isolated");
   const imports = sharedSuiteImports();
   expect([...imports.keys()]).toEqual(
     expect.arrayContaining([
@@ -976,7 +981,8 @@ test("a change to any file the app specs import from outside their folder asks f
       "packages/protocol/src/agent-accounts.ts",
     ]),
   );
-  // Add a file listed here to that command's `onDemand.when`.
+  // Cover a file listed here in that command's `onDemand.when`. It takes at most
+  // 32 patterns, so widen or merge one when there is no room for another.
   const missing = [...imports]
     .filter(([file]) => !when.some((pattern) => new Bun.Glob(pattern).match(file)))
     .map(([file, importer]) => `${file} (imported by ${importer})`);
@@ -1452,10 +1458,7 @@ test("cancelling during the Docker image checks stops the checks and the startin
 });
 
 test("a change to this runner selects the Docker fixture validation", async () => {
-  const config = JSON.parse(
-    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
-  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
-  const when = config.commandProfiles["mise run test:agent:docker:isolated"]?.onDemand?.when ?? [];
+  const when = await onDemandPaths("mise run test:agent:docker:isolated");
   expect(
     when.some((pattern) =>
       new Bun.Glob(pattern).match("apps/desktop/scripts/dev/isolated-browser.ts"),

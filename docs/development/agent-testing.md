@@ -90,7 +90,7 @@ profile starts. A named spec skips the same cases as in the whole suite: its
 their own opt-in. The design and Docker tasks take no names. Pipelines and review plans do not choose names
 by themselves: a change under `e2e/agent-testing/`, or to a file outside it that
 the suite loads (the `onDemand.when` rule in `.orkestrator-test-scheduler.json`
-names them), still runs the whole suite there.
+covers them), still runs the whole suite there.
 
 A fixed `--agent-tools-port <n>` can be bound by only one
 backend, so that run keeps every spec in one profile. The design task runs one

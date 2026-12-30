@@ -107,10 +107,13 @@ can affect instead of always running every suite:
   for real-stack qualification, or the change edits the real-stack harness
   itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`) or
   a file outside that folder that the browser suite loads, such as
-  `e2e/transcript-hold.ts`. The browser suite's `onDemand.when` rule names each
+  `e2e/transcript-hold.ts`. The browser suite's `onDemand.when` rule covers each
   of those files, and `apps/desktop/scripts/dev/isolated-browser.test.ts` fails
-  when it misses one. That test follows the relative imports of the specs, the
-  Playwright config and its global setup, teardown and reporter to any depth.
+  when it misses one. A rule takes at most 32 patterns, and Orkestrator ignores
+  the whole scheduler file when one has more, so some patterns cover a group of
+  files and match a few that the suite does not load. That test follows the
+  relative imports of the specs, the Playwright config and its global setup,
+  teardown and reporter to any depth.
   From a workspace package such as `@orkestrator/protocol` it counts only the
   files that code in the folder imports directly, not what those import in turn,
   so most protocol changes do not start the suite.

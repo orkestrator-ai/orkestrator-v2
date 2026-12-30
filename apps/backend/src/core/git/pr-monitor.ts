@@ -1596,6 +1596,9 @@ export class PrMonitorService {
               ? { prMergeability: null }
               : {}),
         };
+        // In the same step as the URL it is announced beside: a pause during a
+        // later await announces whatever the entry holds.
+        if (detection.url !== previous.prUrl) entry.prTitle = detection.title ?? null;
         persisted = true;
         entry.persistencePending = false;
       } catch (error) {
@@ -1702,9 +1705,8 @@ export class PrMonitorService {
     if (detection.autoMergeRequested !== undefined) {
       entry.autoMergeRequested = detection.autoMergeRequested;
     }
-    // Announced beside `prUrl`, so it must name that PR: a replacement whose
-    // persist failed leaves the old URL, and with it the old title.
-    if (entry.target.prUrl !== previous.prUrl) entry.prTitle = null;
+    // A replacement whose persist failed leaves the old URL, and with it the
+    // old title.
     if (detection.title !== undefined && entry.target.prUrl === detection.url) {
       entry.prTitle = detection.title;
     }

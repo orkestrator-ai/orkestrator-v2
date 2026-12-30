@@ -358,7 +358,8 @@ A click opens the Merge PR dialog (`MergePrDialog`). Under its heading, and in
 the confirmation for a branch that is not the project's target, it names the
 pull request by number and title (`MergePullRequestLink`). That line is a link
 to the pull request's page on GitHub, which always opens in the browser and
-leaves the dialog open. The title comes from the PR monitor (`prTitle`, read by
+leaves the dialog open. The link is rebuilt from the parsed URL, and a URL that
+is not a github.com pull request is shown as plain text. The title comes from the PR monitor (`prTitle`, read by
 the lookup that reads the PR's state, so it costs no extra GitHub request) and
 is left out until the monitor has it. The dialog offers these actions:
 

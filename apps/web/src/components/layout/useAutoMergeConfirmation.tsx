@@ -18,7 +18,7 @@ export function useAutoMergeConfirmation(
   prIdentity: string | null,
   destination: EnvironmentPrDestination | null,
   autoMerge: ReturnType<typeof useAutoMergeToggle>,
-  prTitle: string | null = null,
+  prTitle: string | null,
 ) {
   const key = destination && JSON.stringify([prIdentity, destination]);
   const [pending, setPending] = useState<string | null>(null);

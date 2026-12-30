@@ -123,6 +123,7 @@ export function createLifecycleHarness(options: LifecycleHarnessOptions = {}) {
   let maxInFlight = 0;
   let resumeHook: ((environmentId: string) => void | Promise<void>) | null = null;
   let commentGate: Promise<void> | null = null;
+  let taskLookupGate: Promise<void> | null = null;
 
   const defaultDetect: Detector = async (target, detectOptions) => {
     const pr = github.get(target.environmentId) ?? null;
@@ -186,6 +187,11 @@ export function createLifecycleHarness(options: LifecycleHarnessOptions = {}) {
         if (failures.taskLookup > 0) {
           failures.taskLookup -= 1;
           throw new Error("task storage unavailable");
+        }
+        if (taskLookupGate) {
+          const gate = taskLookupGate;
+          taskLookupGate = null;
+          await gate;
         }
         const task = taskFor(environmentId);
         if (!task) return null;
@@ -300,6 +306,13 @@ export function createLifecycleHarness(options: LifecycleHarnessOptions = {}) {
     gateNextComment: () => {
       let release!: () => void;
       commentGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
+    gateNextTaskLookup: () => {
+      let release!: () => void;
+      taskLookupGate = new Promise<void>((resolve) => {
         release = resolve;
       });
       return release;

@@ -1871,7 +1871,9 @@ export function buildPrDetectionCandidate(
     throw new Error("GitHub returned an invalid pull request base branch");
   }
   const mergeable = typeof entry.mergeable === "string" ? entry.mergeable.toUpperCase() : null;
-  const title = typeof entry.title === "string" ? entry.title.trim().slice(0, 300) : "";
+  // Cut by code point, so the limit never splits an emoji.
+  const title =
+    typeof entry.title === "string" ? Array.from(entry.title.trim()).slice(0, 300).join("") : "";
   return {
     rank: prStateRank(state),
     updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : "",

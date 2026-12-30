@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { PULL_REQUEST_TITLES } from "./fixture/pull-request-titles";
 
 /**
  * The action bar's single Merge PR button in a real browser
@@ -110,7 +111,11 @@ for (const title of ["short", "long", "none"] as const) {
     );
     await mergeButton(page).click();
     const dialog = page.getByRole("alertdialog", { name: "Merge pull request" });
-    const link = dialog.getByRole("link", { name: /^#7.*\(opens the pull request on GitHub\)$/ });
+    const label = title === "none" ? "#7" : `#7 ${PULL_REQUEST_TITLES[title]}`;
+    const link = dialog.getByRole("link", {
+      name: `${label} (opens the pull request on GitHub)`,
+      exact: true,
+    });
     await expect(link).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
     const overflow = await dialog.evaluate((element) => element.scrollWidth - element.clientWidth);

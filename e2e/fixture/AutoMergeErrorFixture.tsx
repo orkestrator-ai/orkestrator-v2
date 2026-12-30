@@ -6,6 +6,7 @@ import { usePrMonitorStore } from "../../apps/web/src/stores/prMonitorStore";
 import { useEnvironmentStore, useProjectStore, useUIStore } from "../../apps/web/src/stores";
 import type { Environment } from "../../apps/web/src/types";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
+import { PULL_REQUEST_TITLES } from "./pull-request-titles";
 
 const PROJECT_ID = "auto-merge-project";
 const ENVIRONMENT_ID = "auto-merge-environment";
@@ -17,15 +18,6 @@ const MESSAGES = {
 };
 
 const PR_URL = "https://github.com/fixture/project/pull/7";
-
-const TITLES = {
-  short: "fix(tests): cut timing flakes and name isolated browser specs",
-  // As long as GitHub allows, ending in a word with nowhere to break.
-  long: `${"Keep every merge window readable when a title runs on. ".repeat(3)}${"unbroken".repeat(12)}`.slice(
-    0,
-    256,
-  ),
-};
 
 /** The toolbar renders without its background answers, which stay pending. */
 function installFixture(
@@ -140,7 +132,7 @@ export function AutoMergeErrorFixture() {
       params.get("autoMerge") !== "off",
       params.has("unknownBase") ? null : (params.get("base") ?? "main"),
       params.get("branch"),
-      TITLES[params.get("title") as keyof typeof TITLES],
+      PULL_REQUEST_TITLES[params.get("title") as keyof typeof PULL_REQUEST_TITLES],
     ),
   );
   useEffect(() => {

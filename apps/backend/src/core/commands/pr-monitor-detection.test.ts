@@ -75,6 +75,8 @@ test("both lookups ask for the title and carry it when GitHub returns one", () =
     const read = (entry: Record<string, unknown>) =>
       parsePrMonitorDetectionResponse(request, JSON.stringify(prUrl ? entry : [entry]));
     expect(read({ ...own, title: " fix: a title " })?.title).toBe("fix: a title");
+    // The length limit falls between characters, never inside an emoji.
+    expect(read({ ...own, title: `a${"😀".repeat(400)}` })?.title).toBe(`a${"😀".repeat(299)}`);
     for (const title of [undefined, null, 7, "  "]) {
       expect(read({ ...own, title })).not.toHaveProperty("title");
     }

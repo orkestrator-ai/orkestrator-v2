@@ -78,6 +78,46 @@ describe("the pull request link", () => {
     expect(options().getByRole("button", { name: "Merge PR" })).toBeTruthy();
   });
 
+  test("a middle-click opens GitHub too, and a right-click does not", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async () => undefined);
+    const onOpenChange = mock((_open: boolean) => {});
+    render(<MergePrDialog {...props({ pullRequest, onOpenChange })} />);
+    const press = (button: number) =>
+      fireEvent(link(), new MouseEvent("auxclick", { button, bubbles: true, cancelable: true }));
+    const opened = () => invokeMock.mock.calls.filter(([command]) => command === "open_in_browser");
+    expect(press(2)).toBe(true);
+    expect(press(1)).toBe(false);
+    await waitFor(() => expect(opened()).toEqual([["open_in_browser", { url: pullRequest.url }]]));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(options().getByRole("button", { name: "Merge PR" })).toBeTruthy();
+  });
+
+  test("always leads to the pull request's own page on github.com", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async () => undefined);
+    const url = `${pullRequest.url.replace("github.com", "www.github.com")}/files?w=1#top`;
+    render(<MergePrDialog {...props({ pullRequest: { ...pullRequest, url } })} />);
+    expect(link().getAttribute("href")).toBe(pullRequest.url);
+    fireEvent.click(link());
+    await waitFor(() =>
+      expect(invokeMock.mock.calls).toContainEqual(["open_in_browser", { url: pullRequest.url }]),
+    );
+  });
+
+  test.each([
+    "https://example.invalid/github.com/acme/repo/pull/3100",
+    "https://github.com@example.invalid/acme/repo/pull/3100",
+    "http://github.com/acme/repo/pull/3100",
+    "not a url",
+  ])("offers no link for %s, which is not a GitHub pull request", (url) => {
+    render(<MergePrDialog {...props({ pullRequest: { ...pullRequest, url } })} />);
+    expect(screen.queryByRole("link") === null).toBe(true);
+    expect(screen.queryByTestId("merge-pull-request-link") === null).toBe(true);
+    expect(screen.getByRole("alertdialog").textContent).toContain(pullRequest.title);
+    expect(screen.getByRole("alertdialog").textContent).not.toContain("on GitHub");
+  });
+
   test("shows the number alone while the title is not known", () => {
     const view = render(
       <MergePrDialog {...props({ pullRequest: { url: pullRequest.url, title: null } })} />,

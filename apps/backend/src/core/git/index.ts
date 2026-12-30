@@ -46,6 +46,7 @@ export { GitFetchScheduler } from "./fetch-scheduler.js";
 export { neutralizeGitFilters } from "./filter-config.js";
 export {
   HARDENED_GIT_CONFIG,
+  LOCK_FREE_GIT_READ_ARGS,
   removeLegacyWorktreeFsmonitor,
   retryGitWithoutFsmonitorOnTimeout,
   runGitWithFsmonitorFallback,

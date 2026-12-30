@@ -74,7 +74,8 @@ write.
   other caller that omits a base still fetch at start, exactly as before.
 - **Other preparation stays where it is.** After `git worktree add`, the
   start writes a few per-worktree Git settings and copies the Environment
-  Files and files-to-copy. Those copies are inputs to the setup commands and
+  Files and files-to-copy, except a tracked file that is
+  [left to Git](container-lifecycle.md#files-to-copy-that-git-tracks). Those copies are inputs to the setup commands and
   the first agent turn, so they stay before the environment is marked running;
   the Git settings are local and take milliseconds.
 

@@ -4,7 +4,8 @@
  * Setup copies project files into a new environment (`filesToCopy`, the
  * "Environment Files" setting, a container's `opencode.json`). One of them can
  * be a file the branch has committed with other contents, and then the
- * workspace starts with a change nobody made there.
+ * workspace starts with a change nobody made there. A `filesToCopy` file the
+ * user has not changed is left to Git instead (`listed-project-files.ts`).
  *
  * What setup wrote is told from its contents, never from the path alone:
  *
@@ -55,31 +56,36 @@ async function recordPath(worktreePath: string): Promise<string> {
 
 /**
  * Remembers what setup copied into a new local worktree. Only files that
- * differ from the commit: setup changed nothing about the others. Never
- * throws, because an environment works without its record.
+ * differ from the commit: setup changed nothing about the others. Written even
+ * when nothing was copied, so that a file left to Git is never compared with
+ * the project folder's older copy. Never throws, because an environment works
+ * without its record.
  */
 export async function recordSetupFiles(
   worktreePath: string,
   copied: readonly string[],
 ): Promise<void> {
-  if (copied.length === 0) return;
   try {
-    const { stdout } = await runCommand(
-      "git",
-      [
-        "--no-optional-locks",
-        "--literal-pathspecs",
-        "status",
-        "--porcelain",
-        "-z",
-        "--no-renames",
-        "--untracked-files=all",
-        "--ignored",
-        "--",
-        ...copied,
-      ],
-      { cwd: worktreePath, timeoutMs: 30_000 },
-    );
+    // Without a path, `git status` would scan the whole worktree.
+    const { stdout } =
+      copied.length === 0
+        ? { stdout: "" }
+        : await runCommand(
+            "git",
+            [
+              "--no-optional-locks",
+              "--literal-pathspecs",
+              "status",
+              "--porcelain",
+              "-z",
+              "--no-renames",
+              "--untracked-files=all",
+              "--ignored",
+              "--",
+              ...copied,
+            ],
+            { cwd: worktreePath, timeoutMs: 30_000 },
+          );
     const changed = new Set(stdout.split("\0").map((entry) => entry.slice(3)));
     const files: Record<string, FileVersion> = {};
     for (const file of new Set(copied)) {

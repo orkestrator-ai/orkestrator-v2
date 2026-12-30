@@ -1371,6 +1371,14 @@ describe("RepositorySettings", () => {
   });
 
   describe("files section", () => {
+    test("says the list is for files outside Git and what happens to a tracked one", () => {
+      renderSettings({ section: "files" });
+
+      const text = getSettingsContent().textContent;
+      expect(text).toContain("This list is for files that are not in Git");
+      expect(text).toContain("the environment keeps the version from its own commit");
+    });
+
     test("adds a file row and saves cleaned file paths", async () => {
       renderSettings({ section: "files" });
 

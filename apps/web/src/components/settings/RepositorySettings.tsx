@@ -1086,8 +1086,14 @@ export function RepositorySettings({
         return (
           <div className="space-y-4">
             <p className="text-xs text-muted-foreground">
-              Specify files from your local repository to copy into environments. Use relative paths
+              Files from your project folder to copy into every new environment. Use relative paths
               from the project root.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              This list is for files that are not in Git, such as local configuration and secrets.
+              If a listed file is in Git, the environment keeps the version from its own commit. It
+              gets your copy only when you have changed the file in the project folder and not
+              committed it.
             </p>
             {filesToCopy.map((filePath, index) => (
               <div key={index} className="flex items-center gap-2">

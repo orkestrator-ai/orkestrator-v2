@@ -3,6 +3,7 @@ import {
   genericConfig,
   grokConfig,
   isObject,
+  onlyWhenFileExists,
   provider,
   sessionPayload,
   whenFileExists,
@@ -247,10 +248,11 @@ export function handleSessionMessage(message: JsonObject): boolean {
     // Straight after the answer, as agents do: this lands before the bridge
     // has attached a handler for the session it has only just learned about.
     // It is a second write, so on a busy host it can also land long after; a
-    // test that needs that order holds it with a release file.
+    // test that needs that order holds it with a release file. Nothing but that
+    // file sends the held list, so a release that goes wrong fails the test.
     const commandsReleaseFile = process.env.FAKE_ACP_COMMANDS_RELEASE_FILE;
     if (commandsReleaseFile) {
-      whenFileExists(commandsReleaseFile, () => announceCommands("fake-session"));
+      onlyWhenFileExists(commandsReleaseFile, () => announceCommands("fake-session"));
     } else {
       announceCommands("fake-session");
     }

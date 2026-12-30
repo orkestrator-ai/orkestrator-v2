@@ -627,7 +627,8 @@ describe("ACP provider commands", () => {
     // the list waits here first; one read straight after creation is a race.
     const announced = () =>
       waitFor(catalogue, (value) => value.status === "ready").catch((error: unknown) => {
-        throw new Error(`No command list arrived from the agent: ${String(error)}`, {
+        const held = options.holdCommands ? ` (held until ${commandsReleaseFile} exists)` : "";
+        throw new Error(`No command list arrived from the agent${held}: ${String(error)}`, {
           cause: error,
         });
       });

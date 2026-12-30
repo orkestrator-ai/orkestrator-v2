@@ -30,6 +30,8 @@
 - **Added:** `a list announced after the session was created turns stale into
   ready` holds the announcement with the fake agent's new
   `FAKE_ACP_COMMANDS_RELEASE_FILE`, so the late order is covered on every run.
+  Only that file sends the held list; no timeout does, so a release that goes
+  wrong fails the test.
 - **Reproduced:** yes, in two ways on the unchanged test at `fdc1f5c3e`.
   - Load only: `bun ../../scripts/test-under-contention.ts --core 15 -- bun test
     ./src/acp-http.test.ts -t "enhanced session catalogue" --rerun-each=60` from

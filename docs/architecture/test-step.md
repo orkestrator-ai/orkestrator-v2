@@ -88,6 +88,7 @@ and a `testList`.
 | `fullSuiteRequest` | The sentence of the project's instructions or the ticket that asks for the full suite for this change, word for word; null when none does ([who can ask](#how-long-the-list-gets)) |
 | `notCovered` | Changed behaviour no test covers |
 | `noTestsReason` | Why an empty list is right. Recorded with the results and shown in the pull request. Enough only for a change that edits no code, or in a project without any test |
+| `cannotRunHere` | Failing tests this machine cannot run, each with the name of what is missing, as the test's own output gives it. Only a [claim](#what-a-fix-says-cannot-run-here): it settles nothing unless Orkestrator finds the same |
 
 A list is a claim. An empty list for a change to code opens one Fix session
 that only completes it. A second empty answer passes on only when all of this
@@ -157,7 +158,9 @@ when the list has only one entry for many refused commands.
 **A problem on this machine** is told apart from a failing product: a missing
 tool (`missing-tool.ts`), Docker that cannot be used (`docker-unavailable.ts`),
 a runner that was killed, a run that was cut off. A tool or Docker missing
-halfway through a command counts too, whatever tests passed before it. The entry
+halfway through a command counts too, whatever tests passed before it. A command
+that ran and in which only some tests need something this machine lacks is judged
+[test by test](#a-test-this-machine-cannot-run). Any other such entry
 is tried once more. If the problem remains it is a gap that names the tool or
 the problem, and no Fix is asked for. A time limit, a command that printed
 nothing and a wrong path go to Fix once. A machine that is only busy is no such
@@ -184,6 +187,62 @@ hold, or the failure goes to Fix as any other:
 The step only reports the problem. It never changes Docker or its permissions. A
 client library's own error, such as docker-py's, is not recognised.
 
+### A test this machine cannot run
+
+One failing test counts as a problem of the machine when both of these hold
+(`review/validation-missing-tools.ts`, used by `test-selection/failing-tests.ts`):
+
+- **Its own output names a program or library as missing**, in a form shells,
+  language runtimes, the dynamic loader or Playwright use: `sh: 1: x: not found`,
+  `spawn x ENOENT`, `error while loading shared libraries`, Playwright's list of
+  missing libraries. No tool is listed by name. A free sentence such as "x is not
+  installed" counts only beside a package manager's command that installs `x`,
+  because any program can print it. Source lines, stack frames and the value an
+  assertion expected are not output.
+- **It really is missing on the machine that ran the test.** Programs are looked
+  up in the `PATH` of the process and of a login shell and in the usual folders,
+  libraries with `ldconfig` and in the library folders, packages with
+  `dpkg-query`. What cannot be looked up counts as present. So does a path inside
+  the repository or a temporary folder: those are the project's files.
+
+It stays an ordinary failure, whatever its output says, when
+
+- the test passes on the merge base on this machine;
+- lines the change adds or removes name the program, or the merge base is
+  unknown: the change may have made it necessary, or misspelled it;
+- the change edits the test's file, that file names the program itself, and an
+  assertion failed: a test about a missing program prints the same words.
+
+A command that fails only through such tests, beside ones that fail without the
+change too, is a gap at once: no second try, which would find the same machine,
+and no Fix. It is one gap that names what is missing, also where a suite would
+otherwise be split into its files. When other tests fail as well, or no named
+test explains the failure, the entry stays failed for those alone. Its text says
+how many more cannot run here, and Fix is told that those are settled.
+
+A wrong gap hides a break and a missed one costs a Fix, so everything in doubt is
+an ordinary failure. Windows is not looked at, and neither are macOS's own
+libraries.
+
+### What a Fix says cannot run here
+
+A Fix can hand over `cannotRunHere`. Orkestrator looks for each name in that
+test's own message and printed output, now also in plainer wordings such as "x not
+found on your PATH", and looks it up on the machine as above.
+
+- **It holds** when both agree. The failure is judged again from the results that
+  are there, without another run, and is not sent to Fix any more. If the results
+  cannot be read any more, the entry runs once more. Here a name in the change's
+  own lines is allowed, since an agent looked at the case. A package of the
+  project that the change itself edits is not, and neither is a test that passes
+  without the change.
+- **It does not hold** when the program is installed, the test's output does not
+  name it, it cannot be looked up, or no failing test has that name. Then nothing
+  changes and the next prompt gives the reason (`refusedClaimsSection`).
+
+Claims stay on the list (`cannotRunHere`), so a later run looks for the same
+names. A list for a new check of a merge starts without them.
+
 ## Test gaps
 
 A gap is a required check without a pass that no Fix can settle. The entry keeps
@@ -195,7 +254,8 @@ never as passed.
 | --- | --- |
 | The file skipped every test in it | Nothing |
 | A command of the ticket that cannot run as written, or that an outside issue names and is not plainly a test | Nothing |
-| A missing tool, Docker that cannot be used, a killed runner, a run that was cut off | One more try |
+| Failing tests whose own output names what is [missing on this machine](#a-test-this-machine-cannot-run) | Nothing |
+| A command stopped by a missing tool, Docker that cannot be used, a killed runner, a run that was cut off | One more try |
 | A failure whose cause is unclear, a command that ran no tests, an entry without a result | One Fix |
 | A list that cannot run or names no test for a change to code | One correction |
 
@@ -207,11 +267,20 @@ never as passed.
   without naming one. Two things do make it one, and the reason says that it
   failed before: a problem of the machine that then keeps it from running, and a
   test file of this branch that Fix removed or renamed and names no more.
+- **The change answers for tests, not for suites.** An entry keeps the names of
+  its open failing tests (`failures`), and `caused` stands on those the change
+  broke. Once each of them has passed, what else fails in the suite is judged on
+  its own evidence: with none, it is an unclear failure that gets its one Fix and
+  is then a gap. A test that is not in the results any more has not passed, so the
+  entry still answers for it. The exception is a runner that never names the
+  tests that pass. An entry answers as a whole, as before, when it was recorded
+  without names or more than 100 tests fail (`CHANGE_TEST_LIMITS.failures`).
 - **Gaps use up no fix rounds.** A Fix that is asked for gaps alone is counted in
   `gapRounds` and left out of the round limit (`pipelineRoundsUsed`). Restarting
   an earlier round takes back the gap rounds after it (`gapIterations`). There can
   be no more such rounds than the limit allows, and each entry gets one
   (`fixAsked`). An unclear failure beside a caused one goes along in its Fix.
+  A test that starts to fail later gets its own (`asked`).
 - **A gap holds for its run.** When a later commit affects the entry it runs
   again, and a pass removes the gap.
 - **A gap is no merge condition.** It is not in `pr-merge-readiness.ts`, and a
@@ -814,7 +883,8 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | The machine had no room, or something else kept it from starting | Stays queued. After 12 hours, or 5 such failures in a row, [not completed](#when-the-machine-is-full), and tried again by itself |
 | A failure the change caused | Fix, then Test |
 | A failure the evidence cannot place, no result, or no tests ran | Fix once, then a gap |
-| A problem on this machine, after one more try | A gap |
+| Tests that only lack a program or library this machine really does not have | A gap |
+| Any other problem on this machine, after one more try | A gap |
 | A file that skipped itself, or a command of the ticket that cannot run | A gap |
 | Only gaps are left | Verify, then the pull request |
 | Fix committed nothing and a failure the change caused remains | Pause, naming it |
@@ -981,7 +1051,8 @@ on the machine that runs the review decides.
 | Address Findings ended on its own, was custom, or the user kept talking to it | Test, once the conversation is idle |
 | Address Findings was stopped or failed | Nothing runs |
 
-An Address Findings answer ends with a fenced `orkestrator-test-list` block. A
+An Address Findings answer ends with a fenced `orkestrator-test-list` block,
+which can hold `cannotRunHere` as well. A
 missing or unreadable one never blocks: Orkestrator's own checked list covers
 those changes and the result says so.
 
@@ -994,7 +1065,8 @@ those changes and the result says so.
 | A failure the evidence cannot place, no result, or no tests ran | The same once with automatic fixes on, then a gap. A gap at once with them off |
 | A failure the change caused, automatic fixes off | Blocked, naming the entries. The user can address them or run the tests again |
 | A repair committed nothing, or three repairs were used, and such a failure remains | Blocked |
-| A problem on this machine, after one more try | A gap, without Address Findings |
+| Tests that only lack a program or library this machine really does not have | A gap, without Address Findings |
+| Any other problem on this machine, after one more try | A gap, without Address Findings |
 | The machine had no room, or something else kept it from starting | As in a build: stays queued, then [not completed](#when-the-machine-is-full) and tried again by itself |
 
 - **The rules for [required checks](#required-checks) and [gaps](#test-gaps) are
@@ -1094,6 +1166,26 @@ paused until the user accepted each check.
 - Go on and report each gap (chosen): no build waits, and the pull request, the
   build and the coordinator all name what has no pass. A change can merge with
   one. What the change itself broke still has to pass.
+
+**A test this machine cannot run is told by its own output and a look at the
+machine.**
+- Believe the agent that says so: catches every wording, but an agent can then
+  wave through a failure the change caused.
+- List the known tools: exact, but it fits one project and goes stale.
+- Read the forms in which programs report something missing, and look it up on
+  the machine (chosen). An unusual wording is missed and costs a Fix, in which the
+  agent can name the program for the same check.
+
+**A name in the change's own lines is no automatic problem of the machine.**
+- Accept it: a change that touches a sandbox and its tool gets its gap at once,
+  but one that starts a program nobody has, or misspells it, passes as well.
+- Leave it to Fix (chosen): one round is spent, and its claim is then checked.
+
+**The change answers for each test it broke.**
+- For the whole suite, as before: nothing it broke can be lost, but one repaired
+  test kept a build failing for others it never touched.
+- For the tests by name (chosen). A renamed test counts as not repaired until the
+  suite passes, because nothing shows that it was.
 
 **A test the machine had no room for keeps waiting.**
 - Give up after a while and record a gap, as before: the build always ends, but

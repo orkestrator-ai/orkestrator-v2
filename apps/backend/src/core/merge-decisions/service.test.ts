@@ -11,6 +11,7 @@ import {
 } from "./merge-test-support.js";
 import { lostWorkerNote } from "../review/validation-worker-ends.js";
 import { CAPACITY_RETRY_MS } from "../test-selection/capacity.js";
+import type { SuiteTest } from "../test-selection/test-selection-test-support.js";
 import { REMOTE_REQUEST_MS } from "./authorization.js";
 import {
   MERGE_CHECK_HOLD_MS,
@@ -668,6 +669,34 @@ describe("test gaps and new failures in the check", () => {
       report: [expect.stringContaining("Tests need a look: `src/app.test.ts`")],
     });
     expect(await run(false)).toBe("failed");
+  });
+
+  test("a suite that fails only for a tool the machine lacks is named and does not hold", async () => {
+    const command = "bun run test:slow";
+    const run = async (lacking: Pick<SuiteTest, "is" | "lacks">) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      harness.pipelines = [
+        buildPipelineRecord({
+          changeTests: finishedTests([testItem(command, { kind: "command" })], {
+            rules: "required",
+          }),
+        }),
+      ];
+      harness.repo.suites.set(command, [
+        { test: "src/app.test.ts > adds", is: "passed" },
+        { test: "src/box.test.ts > runs in the box", ...lacking },
+      ]);
+      await harness.decide(sha("b"));
+      return (await harness.finishCheck()).outcome;
+    };
+    expect(await run({ is: "undetermined", lacks: ["bwrap"] })).toBe("passed");
+    expect(await harness.decide(sha("b"))).toEqual({
+      kind: "ready",
+      report: [expect.stringContaining("The tool `bwrap` is missing on this machine")],
+    });
+    // The same failure without that evidence is a new one, and still holds.
+    expect(await run({ is: "undetermined" })).toBe("failed");
   });
 
   test("a gap that now fails because of the change holds the merge", async () => {

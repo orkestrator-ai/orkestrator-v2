@@ -656,6 +656,103 @@ describe("paths named outside a test and its helpers", () => {
  * `related`. Only a changed file within MAX_RELATED_IMPORT_HOPS of the test's
  * own code is; a distant one is `undetermined`, never `unrelated`.
  */
+describe("a root file whose name many files carry", () => {
+  const TEST = "packages/tools/tests/launcher.test.ts";
+  const OUTPUT = [`${TEST}:`, "(fail) the launcher starts", " 0 pass", " 1 fail"].join("\n");
+  /** A failing test, the module it loads and what the change touched. */
+  function verdictOf(
+    files: { test?: string; module?: string },
+    changedFiles = ["AGENTS.md"],
+    more: Record<string, string> = {},
+  ) {
+    const root = fixture({
+      "AGENTS.md": "# Rules\n",
+      "packages/tools/AGENTS.md": "# Rules of the tools\n",
+      "packages/tools/src/launcher.ts": files.module ?? "export const launcher = 1;\n",
+      [TEST]: [
+        'import { test } from "bun:test";',
+        'import { launcher } from "../src/launcher";',
+        files.test ?? "",
+        'test("the launcher starts", () => {});',
+      ].join("\n"),
+      ...more,
+    });
+    return failures(classify(root, { output: OUTPUT, changedFiles }))[0]!;
+  }
+
+  test("a module that only mentions the name does not read the file", () => {
+    for (const module of [
+      'export const launcher = ["AGENTS.md", "CLAUDE.md"];\n',
+      "export const launcher = `Read AGENTS.md first.`;\n",
+      'import { join } from "node:path";\nexport const launcher = (cwd: string) => join(cwd, "AGENTS.md");\n',
+      'import { join } from "node:path";\nexport const launcher = (root: string) => `${root}/AGENTS.md`;\n',
+      'import { readFileSync } from "node:fs";\nexport const launcher = () => readFileSync(new URL("../AGENTS.md", import.meta.url));\n',
+    ]) {
+      const failure = verdictOf({ module });
+      expect([module, failure.verdict]).toEqual([module, "undetermined"]);
+      expect(failure.changedPath).toBeUndefined();
+    }
+  });
+
+  test("a test that writes a file of that name into a folder of its own does not read it", () => {
+    for (const source of [
+      'const workspace = mkdtempSync("/tmp/x-"); writeFileSync(join(workspace, "AGENTS.md"), "");',
+      'const root = await mkdtemp(join(tmpdir(), "x-")); await writeFile(path.join(root, "AGENTS.md"), "");',
+      'const names = ["AGENTS.md"];',
+    ]) {
+      expect([source, verdictOf({ test: source }).verdict]).toEqual([source, "undetermined"]);
+    }
+  });
+
+  test("a file that reads it by its path still depends on it", () => {
+    const read = (path: string) => `const text = readFileSync(${path}, "utf8");`;
+    for (const test of [
+      read('new URL("../../../AGENTS.md", import.meta.url)'),
+      read('join(import.meta.dir, "..", "..", "..", "AGENTS.md")'),
+      read('path.resolve(__dirname, "../../..", "AGENTS.md")'),
+      read('join(dirname(fileURLToPath(import.meta.url)), "../../../AGENTS.md")'),
+      read('join(process.cwd(), "AGENTS.md")'),
+      read('"AGENTS.md"'),
+      'const rules = await Bun.file("./AGENTS.md").text();',
+      `const ROOT = path.resolve(import.meta.dir, "../../..");\n${read('join(ROOT, "AGENTS.md")')}`,
+      `const ROOT = path.resolve(import.meta.dir, "../../..");\n${read("`${ROOT}/AGENTS.md`")}`,
+      `const HERE = import.meta.dir;\nconst TOP = join(HERE, "..", "..", "..");\n${read('TOP + "/AGENTS.md"')}`,
+      `const ROOT = path.resolve(import.meta.dir, "../../..");\nfor (const file of ["AGENTS.md", "README.md"]) readFileSync(join(ROOT, file));`,
+      `import { REPO_ROOT } from "./paths";\n${read('join(REPO_ROOT, "AGENTS.md")')}`,
+    ]) {
+      expect([test, verdictOf({ test })]).toMatchObject([
+        test,
+        { verdict: "related", reasons: ["references-changed-path"], changedPath: "AGENTS.md" },
+      ]);
+    }
+    const module =
+      'import { readFileSync } from "node:fs";\nexport const launcher = readFileSync(new URL("../../../AGENTS.md", import.meta.url), "utf8");\n';
+    expect(verdictOf({ module })).toMatchObject({ verdict: "related", changedPath: "AGENTS.md" });
+  });
+
+  test("the rule asks how many files carry the name, not which name it is", () => {
+    const module = 'export const launcher = "settings.toml";\n';
+    const shared = { "settings.toml": "", "packages/tools/settings.toml": "" };
+    expect(verdictOf({ module }, ["settings.toml"], shared).verdict).toBe("undetermined");
+    expect(verdictOf({ module }, ["settings.toml"], { "settings.toml": "" })).toMatchObject({
+      verdict: "related",
+      changedPath: "settings.toml",
+    });
+  });
+
+  test("a mention leaves the cause open even where nothing else would", () => {
+    const module = 'export const launcher = "index.ts";\n';
+    expect(verdictOf({ module }, ["index.ts"], { "index.ts": "export {};\n" }).verdict).toBe(
+      "undetermined",
+    );
+  });
+
+  test("a nested file of that name still counts by its full path", () => {
+    const module = 'export const launcher = "packages/tools/AGENTS.md";\n';
+    expect(verdictOf({ module }, ["packages/tools/AGENTS.md"]).verdict).toBe("related");
+  });
+});
+
 describe("import distance", () => {
   const OUTPUT = ["src/a.test.ts:", "(fail) loads its module", " 0 pass", " 1 fail"].join("\n");
   /** `src/a.test.ts` imports `src/m1.ts`, which imports `src/m2.ts`, and so on to `src/m<depth>.ts`. */

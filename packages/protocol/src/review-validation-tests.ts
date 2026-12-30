@@ -46,6 +46,28 @@ export const REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES = 16 * 1024 * 1024;
 export const REVIEW_VALIDATION_TEST_SUMMARY_FILES_MAX = 200;
 export const REVIEW_VALIDATION_TEST_SUMMARY_FILES_MAX_BYTES = 8 * 1024;
 
+/**
+ * A program, a shared library or a system package that is missing on the
+ * machine a test ran on. A path is cut to its last two parts.
+ */
+export interface ReviewValidationMissing {
+  kind: "program" | "library" | "package";
+  name: string;
+}
+
+/** What a look on the machine found for a name someone gave as missing. */
+export interface ReviewValidationLookedFor {
+  name: string;
+  /** `unknown` when it could not be checked there. */
+  state: "missing" | "installed" | "unknown";
+  /** The change edits it in a list of the project's packages, so an install provides it. */
+  projectDependency?: true;
+}
+
+export const REVIEW_VALIDATION_MISSING_MAX = 8;
+export const REVIEW_VALIDATION_LOOK_FOR_MAX = 50;
+export const REVIEW_VALIDATION_MISSING_NAME_MAX_LENGTH = 300;
+
 export interface ReviewValidationTestCase {
   /**
    * The test file, or the runner's top-level group when it names no file (a
@@ -64,6 +86,13 @@ export interface ReviewValidationTestCase {
   count?: number;
   /** The start of a failing test's error, as the runner reported it. */
   message?: string;
+  /**
+   * What this failing test's own error says is missing and is: checked on the
+   * machine that ran it. Only for a reader that asked (`lookFor`).
+   */
+  missing?: ReviewValidationMissing[];
+  /** The names in `lookFor` that this failing test's own output says are missing. */
+  namesMissing?: string[];
   /** What reported it: `junit`, or the runner whose output named it. */
   runner: string;
 }
@@ -127,6 +156,10 @@ export interface ReviewValidationTestReport {
   verdicts?: ReviewValidationTestVerdict[];
   /** The triage found that the listed failures do not explain the whole failure. */
   unattributed?: boolean;
+  /** `unattributed` says only that the triage left out failures beyond its bound. */
+  verdictsOmitted?: true;
+  /** One entry for each name in `lookFor`. */
+  lookedFor?: ReviewValidationLookedFor[];
 }
 
 const object = (v: unknown): v is Record<string, unknown> =>
@@ -134,6 +167,11 @@ const object = (v: unknown): v is Record<string, unknown> =>
 const uint = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const bounded = (v: unknown, max: number): v is string =>
   typeof v === "string" && v.length <= max && !v.includes("\0");
+
+const missingName = (v: unknown): v is string =>
+  bounded(v, REVIEW_VALIDATION_MISSING_NAME_MAX_LENGTH) && v.length > 0;
+const listOf = (v: unknown, max: number, check: (entry: unknown) => boolean): boolean =>
+  v === undefined || (Array.isArray(v) && v.length <= max && v.every(check));
 
 export function isReviewValidationTestSummary(
   value: unknown,
@@ -173,6 +211,15 @@ export function isReviewValidationTestCase(value: unknown): value is ReviewValid
     (value.count === undefined || (uint(value.count) && value.count >= 1)) &&
     (value.message === undefined ||
       bounded(value.message, REVIEW_VALIDATION_TEST_MESSAGE_MAX_LENGTH)) &&
+    listOf(
+      value.missing,
+      REVIEW_VALIDATION_MISSING_MAX,
+      (entry) =>
+        object(entry) &&
+        ["program", "library", "package"].includes(String(entry.kind)) &&
+        missingName(entry.name),
+    ) &&
+    listOf(value.namesMissing, REVIEW_VALIDATION_MISSING_MAX, missingName) &&
     bounded(value.runner, REVIEW_VALIDATION_TEST_RUNNER_MAX_LENGTH)
   );
 }
@@ -203,6 +250,16 @@ export function isReviewValidationTestReport(value: unknown): value is ReviewVal
     value.tests.every(isReviewValidationTestCase) &&
     uint(value.omitted) &&
     (value.unattributed === undefined || typeof value.unattributed === "boolean") &&
+    (value.verdictsOmitted === undefined || value.verdictsOmitted === true) &&
+    listOf(
+      value.lookedFor,
+      REVIEW_VALIDATION_LOOK_FOR_MAX,
+      (entry) =>
+        object(entry) &&
+        missingName(entry.name) &&
+        ["missing", "installed", "unknown"].includes(String(entry.state)) &&
+        (entry.projectDependency === undefined || entry.projectDependency === true),
+    ) &&
     (value.verdicts === undefined ||
       (Array.isArray(value.verdicts) &&
         value.verdicts.length <= REVIEW_VALIDATION_TEST_VERDICTS_MAX &&

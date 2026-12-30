@@ -12,6 +12,12 @@ import { quoteShell, resolveBunBinary } from "../commands/agent-support.js";
 import { runCommand } from "../shell.js";
 import { MAX_PERSISTED_REVIEW_PACKAGE_BYTES } from "./package.js";
 import { readValidationArtifact, withValidationArtifact } from "./validation-artifact-read.js";
+import {
+  attachMissingTools,
+  createPresenceCheck,
+  namedAsMissing,
+  printedByFailures,
+} from "./validation-missing-tools.js";
 
 /**
  * Reads one command's saved per-test results (`validation-NN.tests.json`,
@@ -59,6 +65,7 @@ try {
     report.omitted = file.omitted;
   }
 } catch {}
+let mergeBase = null;
 const reference = input.reference;
 if (reference && /^[a-f0-9]{64}$/.test(reference.sha256)) {
   try {
@@ -67,6 +74,7 @@ if (reference && /^[a-f0-9]{64}$/.test(reference.sha256)) {
     if (bytes && bytes.length === reference.bytes &&
         require("node:crypto").createHash("sha256").update(bytes).digest("hex") === reference.sha256) {
       const pkg = JSON.parse(bytes.toString("utf8"));
+      if (pkg.id === input.runId) mergeBase = pkg.failureTriage?.mergeBase ?? null;
       // Preparation lists commands in worker order and seals their output paths.
       // Use the packaged command for triage, including its working directory.
       const validation = pkg.id === input.runId ? pkg.validation?.[index] : null;
@@ -83,8 +91,21 @@ if (reference && /^[a-f0-9]{64}$/.test(reference.sha256)) {
           reasons: failure.reasons.slice(0, 32),
         }));
         if (entry.unattributed === true || entry.omittedFailures > 0) report.unattributed = true;
+        // All that is unexplained is that the triage lists only so many failures.
+        if (report.unattributed && entry.unattributed !== true) report.verdictsOmitted = true;
       }
     }
+  } catch {}
+}
+if (Array.isArray(input.lookFor)) {
+  const printed = () => [result.stdoutPath, result.stderrPath].map(file => {
+    const inside = typeof file === "string" && path.dirname(path.resolve(root, file)) === directory;
+    return inside ? readConfined(path.resolve(root, file), 32 * 1024 * 1024)?.toString("utf8") ?? "" : "";
+  }).join("\n");
+  try {
+    (${attachMissingTools.toString()})(report, {
+      root, headRef: state.run.plan?.headRef ?? null, mergeBase, lookFor: input.lookFor, output: printed,
+    }, require, (${namedAsMissing.toString()}), (${createPresenceCheck.toString()}), (${printedByFailures.toString()}));
   } catch {}
 }
 process.stdout.write(JSON.stringify(report));
@@ -122,13 +143,18 @@ async function findSealedReference(
   return merge?.id === runId ? merge : undefined;
 }
 
-/** `get_review_validation_tests`: one command's per-test results. */
+/**
+ * `get_review_validation_tests`: one command's per-test results. With `lookFor`,
+ * also what each failing test lacks on this machine
+ * (`validation-missing-tools.ts`), and what became of those names.
+ */
 export async function readReviewValidationTests(
   environmentId: string,
   runIdValue: string,
   resultIdValue: string,
   context: CommandContext,
   run: typeof runCommand = runCommand,
+  lookFor?: readonly string[],
 ): Promise<ReviewValidationTestReport> {
   const runId = validationIdentity(runIdValue, "review validation run ID");
   const resultId = validationIdentity(resultIdValue, "review validation result ID");
@@ -154,11 +180,12 @@ export async function readReviewValidationTests(
       maxVerdicts: REVIEW_VALIDATION_TEST_VERDICTS_MAX,
       maxPackageBytes: MAX_PERSISTED_REVIEW_PACKAGE_BYTES,
       reference: reference && { sha256: reference.sha256, bytes: reference.bytes },
+      lookFor,
     }),
   ).toString("base64");
   const args = ["-e", REVIEW_VALIDATION_TESTS_READER, payload];
   const capture = {
-    timeoutMs: 20_000,
+    timeoutMs: lookFor ? 40_000 : 20_000,
     // Each bounded name or path can expand by up to six bytes per code unit
     // when serialized. Leave space for that expansion in the attached verdicts.
     maxOutputBytes: REVIEW_VALIDATION_TESTS_FILE_MAX_BYTES + 2 * 1024 * 1024,

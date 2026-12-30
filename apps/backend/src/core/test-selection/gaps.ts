@@ -14,6 +14,9 @@ import {
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
 
+/** Said of what this machine cannot run although the change broke it earlier. */
+export const FAILED_BEFORE = "Before that it failed in code this change touches.";
+
 /** Whether a Fix is asked for this entry before it becomes a gap. */
 function fixMaySettle(item: ChangeTestItem): boolean {
   return (
@@ -32,8 +35,15 @@ function gapReason(item: ChangeTestItem): string {
   if (isRefusedTicketCheck(item)) parts.push(detail);
   else if (item.machineProblem) {
     parts.push(sentence(item.machineProblem));
+    // Some of its tests ran, so the reader has to know which ones did not. A
+    // file is named by its entry, and files that lack the same share a reason.
+    if (item.status === "failed") {
+      parts.push(item.kind === "file" ? "Its tests that need it fail here." : detail);
+    }
     if (item.machineRetried) parts.push("A second try gave the same.");
-    if (item.caused) parts.push("Before that it failed in code this change touches.");
+    if (item.caused || (item.kind === "file" && detail.includes(FAILED_BEFORE))) {
+      parts.push(FAILED_BEFORE);
+    }
   } else if (isSkippedTestFile(item)) {
     parts.push(detail || "Every test in this file skipped itself.", "Nothing in it was tested.");
   } else {

@@ -570,7 +570,9 @@ export function classifyValidationFailures(
   // changed file's full path in its code, as a module that reads that file at
   // run time does: a directory or a basename there is a description (a doc
   // comment's `apps/web`, a `config.json` read from elsewhere), not evidence
-  // that this test depends on the change. Comments never count.
+  // that this test depends on the change. Comments never count. Neither does the
+  // bare name of a root file that many files carry: it is that file's full path
+  // too, so only code that reads it from the root counts (`readsRootFile`).
   const GENERIC_BASENAMES = new Set([
     "index.ts",
     "index.tsx",
@@ -584,14 +586,18 @@ export function classifyValidationFailures(
   const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // One entry per distinct literal; a cheap `includes` gates each pattern.
   // `path` is what a match reports: the changed file, or the directory named.
-  type PathToken = { path: string; helperOnly: boolean; pattern: RegExp };
+  type PathToken = { path: string; helperOnly: boolean; pattern: RegExp; rootOnly?: boolean };
   const pathTokens = new Map<string, PathToken>();
+  const carriedByMany = (name: string): boolean =>
+    GENERIC_BASENAMES.has(name) ||
+    repositoryFiles.some((file) => file !== name && path.posix.basename(file) === name);
   for (const file of input.changedFiles) {
     if (!pathTokens.has(file)) {
       pathTokens.set(file, {
         path: file,
         helperOnly: false,
         pattern: new RegExp(`(?:^|[^\\w./-])${escapeRegExp(file)}(?![\\w-])`),
+        ...(!file.includes("/") && carriedByMany(file) ? { rootOnly: true } : {}),
       });
     }
     const basename = path.posix.basename(file);
@@ -696,6 +702,129 @@ export function classifyValidationFailures(
     }
   }
 
+  /** The arguments of a call, split at its own commas. Null when it is cut off. */
+  function callArguments(code: string, open: number): string[] | null {
+    const parts: string[] = [];
+    let depth = 0;
+    let start = open + 1;
+    let quote = "";
+    for (let at = open; at < code.length && at < open + 2_000; at += 1) {
+      const character = code[at]!;
+      if (quote) {
+        if (character === "\\") at += 1;
+        else if (character === quote) quote = "";
+      } else if (character === '"' || character === "'" || character === "`") quote = character;
+      else if ("([{".includes(character)) depth += 1;
+      else if (")]}".includes(character)) {
+        depth -= 1;
+        if (depth === 0) {
+          parts.push(code.slice(start, at).trim());
+          return parts;
+        }
+      } else if (character === "," && depth === 1) {
+        parts.push(code.slice(start, at).trim());
+        start = at + 1;
+      }
+    }
+    return null;
+  }
+
+  const PATH_JOIN = /(?:^|[^\w$])(?:path\.|posix\.)*(?:join|resolve)\(/g;
+  const literalOf = (text: string): string | null =>
+    /^(["'`])([^"'`$\\]*)\1$/.exec(text)?.[2] ?? null;
+
+  /**
+   * The repository directory an expression of `file` stands for (`.` is the
+   * root), or null when its text does not say. A parameter or a temporary
+   * folder says nothing, whatever it is called; only an imported name is taken
+   * at its word, because its value is in another module.
+   */
+  function directoryOf(expression: string, file: string, code: string, depth = 0): string | null {
+    const own = path.posix.dirname(file);
+    const text = expression.trim().replace(/^await\s+/, "");
+    if (depth > 6 || text.length === 0 || text.length > 1_000) return null;
+    if (/^(?:import\.meta\.(?:dir|dirname)|__dirname)$/.test(text)) return own;
+    if (/^(?:path\.|posix\.)*dirname\((?:__filename|import\.meta\.(?:path|filename))\)$/.test(text))
+      return own;
+    if (/^(?:path\.|posix\.)*dirname\((?:url\.)?fileURLToPath\(import\.meta\.url\)\)$/.test(text))
+      return own;
+    if (/^(?:globalThis\.)?process\.cwd\(\)$/.test(text)) return ".";
+    if (/["'`]--show-toplevel["'`\s]/.test(text)) return ".";
+    const url =
+      /^(?:(?:url\.)?fileURLToPath\()?new URL\((["'`])([^"'`$]*)\1,\s*import\.meta\.url\)(?:\.pathname|\))?$/.exec(
+        text,
+      );
+    if (url) return path.posix.join(own, url[2]!).replace(/(.)\/$/, "$1");
+    const joined = /^(?:path\.|posix\.)*(?:join|resolve)(?=\()/.exec(text);
+    if (joined) {
+      const parts = callArguments(text, joined[0].length);
+      const base = parts?.length ? directoryOf(parts[0]!, file, code, depth + 1) : null;
+      const rest = (parts ?? []).slice(1).map(literalOf);
+      if (base === null || rest.some((part) => part === null || part.startsWith("/"))) return null;
+      return path.posix.join(base, ...(rest as string[])).replace(/(.)\/$/, "$1");
+    }
+    const name = /^([A-Za-z_$][\w$]*)(?:\(\))?$/.exec(text)?.[1];
+    if (!name) return null;
+    const declared = new RegExp(
+      `(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=\\s*([^;\\n]+(?:\\n[ \\t]+[^;\\n]+)*);?`,
+    ).exec(code);
+    if (declared) return directoryOf(declared[1]!, file, code, depth + 1);
+    const imported = new RegExp(`import[^;]*[{,\\s]${escapeRegExp(name)}[},\\s][^;]*from`).test(
+      code,
+    );
+    return imported && /repo|root/i.test(name) ? "." : null;
+  }
+
+  /**
+   * Whether this code reads a root file from the root: by a path relative to
+   * itself, joined onto a directory that is the root, or by its bare name in a
+   * call that reads files. In a test's own code a list of names beside a read
+   * of `join(ROOT, name)` counts too.
+   */
+  function readsRootFile(name: string, file: string, code: string, helper: boolean): boolean {
+    const escaped = escapeRegExp(name);
+    const isRoot = (expression: string, rest = "."): boolean => {
+      const base = directoryOf(expression, file, code);
+      return base !== null && path.posix.join(base, rest) === ".";
+    };
+    const own = path.posix.dirname(file);
+    for (const match of code.matchAll(new RegExp(`["'\`]((?:\\.{1,2}/)+)${escaped}["'\`]`, "g"))) {
+      // Joined onto a directory it is judged below, as a part of that path.
+      const before = code.slice(Math.max(0, match.index - 2), match.index).trimEnd();
+      if (!before.endsWith(",") && path.posix.join(own, match[1]!).replace(/\/$/, "") === ".")
+        return true;
+    }
+    const direct = `(?:readFile|readFileSync|createReadStream|existsSync|statSync|readText|Bun\\.file)`;
+    if (new RegExp(`(?:^|[^\\w$])${direct}\\(\\s*["'\`](?:\\./)?${escaped}["'\`]`).test(code))
+      return true;
+    for (const match of code.matchAll(
+      new RegExp(`\`\\$\\{([^{}]*)\\}((?:/\\.\\.)*)/${escaped}\``, "g"),
+    )) {
+      if (isRoot(match[1]!, `.${match[2]}`)) return true;
+    }
+    for (const match of code.matchAll(
+      new RegExp(`([\\w$.]+(?:\\(\\))?)\\s*\\+\\s*["'\`]/${escaped}["'\`]`, "g"),
+    )) {
+      if (isRoot(match[1]!)) return true;
+    }
+    const listed = helper && new RegExp(`["'\`]${escaped}["'\`]`).test(code);
+    for (const match of code.matchAll(PATH_JOIN)) {
+      const parts = callArguments(code, match.index + match[0].length - 1);
+      if (!parts || parts.length < 2) continue;
+      const last = literalOf(parts.at(-1)!);
+      const middle = parts.slice(1, -1).map(literalOf);
+      if (middle.some((part) => part === null)) continue;
+      if (last === null) {
+        // `join(ROOT, name)` beside the literal name.
+        if (listed && isRoot(parts[0]!, path.posix.join(".", ...(middle as string[])))) return true;
+      } else if (path.posix.basename(last) === name) {
+        const rest = path.posix.join(".", ...(middle as string[]), path.posix.dirname(last));
+        if (isRoot(parts[0]!, rest)) return true;
+      }
+    }
+    return false;
+  }
+
   const referenceCache = new Map<string, string | null>();
   const unavailableReferences = new Set<string>();
   function referenceIn(file: string, helper: boolean): string | null {
@@ -720,8 +849,15 @@ export function classifyValidationFailures(
         referenceCache.set(cacheKey, null);
         return null;
       }
-      for (const [, token] of candidates) {
-        if (token.pattern.test(code)) {
+      for (const [literal, token] of candidates) {
+        if (token.rootOnly) {
+          if (readsRootFile(literal, file, code, helper)) {
+            found = token.path;
+            break;
+          }
+          // A mention is no evidence of a dependency, nor that there is none.
+          if (token.pattern.test(code)) unavailableReferences.add(file);
+        } else if (token.pattern.test(code)) {
           found = token.path;
           break;
         }

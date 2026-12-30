@@ -18,6 +18,7 @@ import {
   changeTestHoldWords,
   type ChangeTestItem,
   type ChangeTestState,
+  forgetFixAsked,
   isPreExistingChangeTestFailure,
   needsChangeTestPass,
   newChangeTestState,
@@ -409,7 +410,7 @@ export class MergeDecisionService {
     delete tests.listProblem;
     delete tests.handovers;
     // The Fix an entry had was about what it still lacks, not about a new result.
-    for (const item of tests.items) if (!item.gap) delete item.fixAsked;
+    for (const item of tests.items) if (!item.gap) forgetFixAsked(item);
     const at = new Date(this.now()).toISOString();
     const record: MergeCheckRecord = {
       version: MERGE_CHECK_VERSION,
@@ -996,13 +997,19 @@ const ranNoTests = (item: ChangeTestItem): boolean => /^Ran no tests\b/.test(ite
 
 /**
  * Records what lacks a pass without a new failure as a test gap: no agent takes
- * part here, so nothing else can settle it. A failure that was a gap already
- * stays one, unless the evidence now places it with the change.
+ * part here, so nothing else can settle it. So is a failure this machine
+ * explains. A failure that was a gap already stays one, unless the evidence now
+ * places it with the change.
  */
 function recordMergeGaps(record: MergeCheckRecord): void {
   for (const item of openChangeTests(record.tests!)) {
     if (item.status === "pending" || needsChangeTestPass(item)) continue;
-    if (item.status !== "failed" || ranNoTests(item) || record.knownGaps.includes(item.id))
+    if (
+      item.status !== "failed" ||
+      item.machineProblem !== undefined ||
+      ranNoTests(item) ||
+      record.knownGaps.includes(item.id)
+    )
       recordGap(item);
   }
 }

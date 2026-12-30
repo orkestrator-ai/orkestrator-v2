@@ -247,6 +247,8 @@ export interface ReviewValidationRun {
   environmentChanges?: string[];
   /** Count of drifted paths omitted after `environmentChanges` hit its cap. */
   environmentChangesOmitted?: number;
+  /** What the worker has to say about the whole run, whatever its commands' results. */
+  limitations?: string[];
   results: ReviewValidationResult[];
 }
 
@@ -338,6 +340,7 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
     (value.environmentChangesOmitted !== undefined &&
       (!Number.isSafeInteger(value.environmentChangesOmitted) ||
         (value.environmentChangesOmitted as number) < 1)) ||
+    (value.limitations !== undefined && !strings(value.limitations)) ||
     !Array.isArray(value.results) ||
     value.results.length !== value.plan.commands.length
   )

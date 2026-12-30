@@ -632,6 +632,8 @@ blanket trust for the home volume or other projects.
   is installed without granting `bun` passwordless root access.
 - `docker` is the worker's own client and talks to the worker's private engine,
   never to the Docker host.
+- `bubblewrap` (`bwrap`) and `socat` are what Claude's
+  [command sandbox](#command-sandbox) needs.
 
 All of these tools are available in login shells too: in terminals, in the shells
 agents start, in the test commands of a pipeline (`bash -lc`) and in SSH sessions.
@@ -659,6 +661,35 @@ This is a stopgap. The package lives in the container, not on the home volume,
 so it survives a restart but not a new container. An update that replaces the
 container, from `ork-worker update` or the helper, removes it, and so does a
 change of [limits](#worker-limits). Install the package again afterwards.
+
+### Command sandbox
+
+Claude can run its shell commands in a sandbox, which on Linux is
+bubblewrap with a `socat` bridge for its proxy. Orkestrator asks for it on
+read-only turns and where a session's execution policy sets
+`sandbox: "provider"`; other sessions run their commands without it. It starts
+inside a portable worker, and it needs no setting beyond those the worker itself
+runs with:
+
+| Settings of the worker's container | The worker's own check | `bwrap` |
+| --- | --- | --- |
+| Standard: the [documented run command](#limit-access-before-signing-in) under Docker's default seccomp profile | refused, no user namespace | refused, no user namespace |
+| The image's seccomp profile, without `systempaths=unconfined` | refused, its child container cannot mount `/proc` | starts, but cannot mount `/proc` |
+| Relaxed: that profile and `systempaths=unconfined` | passes | starts, with a second user namespace inside it, as Claude's helper needs |
+
+This was seen on 2026-12-30 with Docker 29.9.2 on Linux (amd64, no
+AppArmor): each time both were refused for the same reason, or both passed.
+bubblewrap needs the same namespaces and mounts as the private engine, so a
+host that can run a worker is expected to run the sandbox as well. Where the
+standard sandbox lets a worker run, that should need no exception either, but
+no such host was at hand to confirm it. Do not relax a container further to
+get the sandbox: the backend checks whether it can start
+([how](coordinator.md#claudes-sandbox-on-linux)) and runs read-only turns
+without it where it cannot.
+
+This is about sessions that run on the worker itself. A container environment
+on the worker uses the development image, which has neither program: there
+[the container is the sandbox](coordinator.md#claudes-sandbox-on-linux).
 
 ### GitHub access
 
@@ -946,9 +977,9 @@ call of an update that it runs.
 
 From a checkout with the built image, run
 `mise run test:logged -- --name portable-smoke -- bash docker/portable/smoke.sh ork-worker:local`.
-It uses a disposable container with networking disabled and the standard
-sandbox. It runs a local mise setup offline, checks interactive zsh and
-trust isolation, checks the tools and locale, and launches Chromium as
+It uses disposable containers with networking disabled and, but for the
+command sandbox check below, the standard sandbox. It runs a local mise setup
+offline, checks interactive zsh and trust isolation, checks the tools and locale, and launches Chromium as
 `bun`. It opens `bash`, `sh` and `zsh` login shells, with and without the image's
 environment, and names any folder of the image's `PATH`, or variable its tools
 need, that one of them lost.
@@ -973,7 +1004,21 @@ real launcher reject a release that does not start, and retries that release
 after its files were damaged. One more freezes a step at the moment
 it holds the activation lock, kills it there, makes the lock name PID 1 and
 recovers in new containers. PID 1 is alive in every container, so the ordinary
-reclaim of a dead holder's lock cannot hide a broken recovery. The smoke test
+reclaim of a dead holder's lock cannot hide a broken recovery. After these, one
+container runs the worker's own check and then, where that passes, a small
+[command sandbox](#command-sandbox) under the same settings: it must keep a
+file outside its folder unwritten, nest a second user namespace and reach a
+`socat` socket. If a worker can run and the sandbox cannot, the test fails. On
+a host whose standard sandbox refuses a worker, set `ACCEPT_RELAXED=1` to
+consent to relaxed mode for that container. On a host that refuses a worker in
+every mode tried, `SANDBOX_OPTIONAL=1` reports `NOT CHECKED` instead of failing.
+That takes two signs of a refusal: the worker's own check names denied
+namespaces or a denied `/proc` mount, and plain `unshare` is refused under the
+same settings. Any other failure, such as a timeout, a private engine that does
+not start, a failed image import or a profile that Docker rejects, fails the
+test whatever is set. The publish workflow sets both variables, because a hosted
+runner may refuse nesting, and then shows `NOT CHECKED` as a warning on the
+run's page. The smoke test
 also checks the helper's files, and that the helper refuses to run without
 Docker. A successful nested environment, a live tailnet and an update between
 two published releases still require a suitable test host. So does Tailscale SSH beyond the

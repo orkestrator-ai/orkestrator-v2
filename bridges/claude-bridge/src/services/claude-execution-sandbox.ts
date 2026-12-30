@@ -52,10 +52,10 @@ const READ_ONLY_SANDBOX_UNSUPPORTED =
  * where the CLI runs, the way the backend qualifies a coordinator: macOS's
  * Seatbelt always starts, Linux runs the bubblewrap probe, and anything else
  * has no sandbox. Where it cannot run, asking for it would make the pinned
- * CLI refuse the whole turn (no bubblewrap or socat, every container) or fail
- * every command (a bubblewrap that cannot nest the CLI's namespace), so the
- * turn runs with the sandbox off and the read-only hook and tool allowlist as
- * its boundary, exactly as an `unavailable` coordinator does.
+ * CLI refuse the whole turn (no bubblewrap or socat, as in every container
+ * environment) or fail every command (a bubblewrap that cannot nest the CLI's
+ * namespace), so the turn runs with the sandbox off and the read-only hook and
+ * tool allowlist as its boundary, exactly as an `unavailable` coordinator does.
  * `reason` is the probe's, for the turn's reported policy and Multi Review.
  */
 export function claudeReadOnlyCommandSandbox(

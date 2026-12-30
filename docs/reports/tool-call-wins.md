@@ -223,13 +223,16 @@ otherwise.
 - **What is slow:** `test:agent:browser:isolated` ran 7 times in pipelines for
   1.9 hours, typically 11 minutes, and failed 5 times.
 - **Why:** it starts throwaway copies of the app and runs its specs one at a time
-  in each (`e2e/agent-testing/playwright.browser.config.ts:122`).
-- **What to change:** pass only the specs the change needs. Keep the whole suite
-  for the nightly run.
+  in each (`e2e/agent-testing/playwright.browser.config.ts:122`). It accepts
+  options for the app copies but no spec names
+  (`apps/desktop/scripts/test-agent-browser-isolated.ts:14`).
+- **What to change:** let it take spec names, and pass only those the change
+  needs. Keep the whole suite for the nightly run.
 - **Time after:** 1 to 3 minutes (**estimated**; starting the app stays).
 - **Saved:** up to 2 to 3 hours a week at the pipelines' rate of those four days
   (estimated).
-- **Effort and risk:** small. A break in a spec nobody named shows up a day later.
+- **Effort and risk:** small to medium. A break in a spec nobody named shows up a
+  day later.
 
 ### 6. Spread heavy work over the machines
 

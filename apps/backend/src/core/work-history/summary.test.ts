@@ -112,7 +112,7 @@ describe("a build", () => {
         record: [record.waitedMs, record.machineWaitMs],
       };
     };
-    const both = (...pair: unknown[]) => ({ run: pair, record: pair });
+    const both = (...pair: (number | "unknown" | undefined)[]) => ({ run: pair, record: pair });
     const known = { queuedMs: 240_000, machineWaitMs: 200_000 };
 
     expect(waits(known, { queuedMs: 60_000, machineWaitMs: 50_000 })).toEqual(

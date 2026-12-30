@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { holdPassingEffects } from "./held-time";
 import { definePaintedFrames, type EachPaintedFrame } from "./painted-frames";
 import { startAnchorProbe, stopAnchorProbe } from "./transcript-anchor-probe";
 
@@ -142,6 +143,34 @@ async function openFollowing(page: Page, url: string) {
   await waitForFrames(page, 8);
 }
 
+/**
+ * Steps a held entrance through its keyframes, one sampled paint at a time,
+ * so the probe sees it part-way however few frames the machine paints. The
+ * probe discards late callbacks, so a frame request alone certifies no sample.
+ */
+async function stepHeldEntrance(page: Page, selector: string) {
+  const row = page.locator(`${selector}[data-transcript-arrival]`);
+  await expect(row).toHaveCount(1);
+  await row.evaluate(async (element) => {
+    const animation = element.getAnimations()[0]!;
+    const duration = Number(animation.effect!.getComputedTiming().duration);
+    const samples = window.__arrivalProbe!.samples;
+    for (let step = 1; step <= 6; step++) {
+      // Set inside a frame, ahead of its layout and observers, as the running
+      // animation would be.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => {
+          animation.currentTime = (step * duration) / 7;
+          resolve();
+        }),
+      );
+      const before = samples.length;
+      while (samples.length === before)
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }
+  });
+}
+
 async function paceSampledEntrances(page: Page) {
   // Give the probe time to collect multiple valid paints on a busy worker.
   // The keyframes, easing, and per-frame geometry assertions are the same.
@@ -153,10 +182,11 @@ test("a row arriving for a follower grows in while the transcript stays at its e
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await openFollowing(page, "/streaming-transcript?arrivals");
-  await paceSampledEntrances(page);
+  const release = await holdPassingEffects(page);
   await startArrivalProbe(page, { measureEntrance: true });
   await page.getByRole("button", { name: "Append turn" }).click();
-  await expect(page.locator(arrivingRow)).toBeVisible();
+  await stepHeldEntrance(page, arrivingRow);
+  await release();
   await expect(page.locator("[data-transcript-arrival]")).toHaveCount(0);
   await waitForFrames(page, 4);
   const { samples, added, initialHeight } = await stopArrivalProbe(page);
@@ -262,10 +292,12 @@ test("a live authentication failure grows its notice and recovery card in one tr
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await openFollowing(page, "/streaming-transcript?arrivals");
-  await paceSampledEntrances(page);
+  const release = await holdPassingEffects(page);
   const selector = '[data-chat-message-key^="native-terminal:error:"]';
   await startArrivalProbe(page, { selector, measureEntrance: true });
   await page.getByRole("button", { name: "Append authentication error" }).click();
+  await stepHeldEntrance(page, selector);
+  await release();
   const row = page.locator(selector);
   await expect(row.getByRole("region", { name: "Sign in to Claude", exact: true })).toBeVisible();
   await expect(row).not.toHaveAttribute("data-transcript-arrival");
@@ -418,6 +450,7 @@ for (const scenario of ["crossing", "overflowing", "oversized", "detached"] as c
           '.tool-group-fold-content [data-transcript-part-id="tool-5005"] button { height: 600px; }',
       });
     }
+    const release = await holdPassingEffects(page);
     await startArrivalProbe(page);
     await page
       .getByRole("button", { name: "Append group call", exact: true })
@@ -432,6 +465,7 @@ for (const scenario of ["crossing", "overflowing", "oversized", "detached"] as c
         button.style.height = "160px";
       });
     }
+    await release();
     await expect(page.locator("[data-transcript-arrival]")).toHaveCount(0);
     await waitForFrames(page);
     const { added } = await stopArrivalProbe(page);

@@ -10,6 +10,7 @@ import {
   type ReviewValidationPlan,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
+import type { PackageInstallInput } from "./package-install.js";
 import {
   validationControlRequest,
   REVIEW_VALIDATION_WORKER,
@@ -84,9 +85,10 @@ export async function uncheckedControl(
   workerSource = REVIEW_VALIDATION_WORKER,
   targetRef?: string,
   longCheck = false,
+  install?: PackageInstallInput,
 ) {
   const { args, stdin } = validationControlRequest(
-    { root, run, action, resultId, targetRef, longCheck },
+    { root, run, action, resultId, targetRef, longCheck, install },
     workerSource,
   );
   const child = Bun.spawn([process.execPath, ...args], {

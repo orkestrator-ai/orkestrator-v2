@@ -51,3 +51,15 @@ The throwing listener never escaped the per-subscriber catch. Background checkpo
 ```sh
 mise run test:logged -- --name registry-load --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-registry-terminal.test.ts ./tests/commands-registry-servers.test.ts ./src/core/build-pipeline/scheduling.test.ts ./src/core/storage/resource-events.test.ts --parallel=4 --only-failures; done'
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The owner passed 10 of 10 runs under contention (one core, four busy loops).
+The job logs of 426 failed CI runs from 2026-12-08 to 2026-12-30 were
+searched, and this case does not appear.
+
+**Still open because** the recorded wrong value was never explained, and
+passing runs do not show that its cause is gone. A recurrence needs the value
+the mutation returned and the listener that threw.

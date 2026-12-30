@@ -59,6 +59,8 @@ worker (`review/validation-worker.ts`), the runner review preparation uses
   commands first. The worker runs commands serially, including admission waits,
   and continues after an individual failure. Explicit requests execute the
   named commands even if the review scheduler would skip or substitute them.
+- It never reinstalls [changed packages](test-step.md#changed-packages): the agent
+  that started it is at work in the same checkout and installs them itself.
 - Per-command timeouts, the deadline environment variable
   (`ORKESTRATOR_VALIDATION_DEADLINE_MS`), output bounds and process-group
   cleanup all apply as they do to review validation.

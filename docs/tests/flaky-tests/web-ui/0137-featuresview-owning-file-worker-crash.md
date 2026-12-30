@@ -62,3 +62,14 @@ Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Four own
 ```bash
 mise run test:logged -- --name wroot --show-output -- taskset -c 4,5 bun test tests/unit/components/FeaturesView.test.tsx tests/unit/multi-environment-ui-perf.integration.test.ts --parallel=2 --rerun-each=4 --only-failures
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The owner passed 8 of 8 runs under contention. The job logs of 426 failed CI
+runs from 2026-12-08 to 2026-12-30 were searched, and this case does not
+appear.
+
+**Still open because** the SIGTERM came from outside the test and was not
+attributed. To-do 8316 follows the sender of such signals.

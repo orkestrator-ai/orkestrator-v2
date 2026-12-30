@@ -18,9 +18,12 @@ import {
   threadPayload,
   waitUntil,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import { AppServerTimeoutError } from "./app-server/errors.js";
 import type { NormalizedMessage } from "./messages/types.js";
+
+useRuntimeHarness();
 
 type Handlers = NonNullable<Parameters<typeof harness>[0]>;
 

@@ -159,6 +159,8 @@ export interface ReviewValidationTestReport {
   unattributed?: boolean;
   /** `unattributed` says only that the triage left out failures beyond its bound. */
   verdictsOmitted?: true;
+  /** The output names an error outside any test, which the listed tests need not show. */
+  outsideTests?: true;
   /** One entry for each name in `lookFor`. */
   lookedFor?: ReviewValidationLookedFor[];
 }
@@ -252,6 +254,7 @@ export function isReviewValidationTestReport(value: unknown): value is ReviewVal
     uint(value.omitted) &&
     (value.unattributed === undefined || typeof value.unattributed === "boolean") &&
     (value.verdictsOmitted === undefined || value.verdictsOmitted === true) &&
+    (value.outsideTests === undefined || value.outsideTests === true) &&
     listOf(
       value.lookedFor,
       REVIEW_VALIDATION_LOOK_FOR_MAX,

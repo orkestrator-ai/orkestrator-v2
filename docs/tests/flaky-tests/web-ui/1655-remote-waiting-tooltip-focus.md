@@ -60,3 +60,13 @@ received a mouse-leave between `row.focus()` and the open delay.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Remote waiting passed 8/8 across both layouts.
 
 Still open. A failing trace needs the row identity and focus, blur and pointer events during the tooltip delay to identify what cancelled it.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The case passed 26 of 26 under load and 16 of 16 with CPU throttling.
+
+**Still open because** the missing tooltip was not reproduced. A recurrence
+needs a trace with the row's identity and the focus, blur and pointer events
+during the tooltip's delay.

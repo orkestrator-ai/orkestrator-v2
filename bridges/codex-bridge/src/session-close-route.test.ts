@@ -8,9 +8,12 @@ import {
   threadPayload,
   waitUntil,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import { BridgeSessionStore } from "./sessions/persistence.js";
 import { registerSessionCloseRoute } from "./session-close-route.js";
+
+useRuntimeHarness();
 
 function closeApp(h: Harness): Hono {
   const app = new Hono();

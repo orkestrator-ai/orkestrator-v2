@@ -153,3 +153,26 @@ No empty project-add response. The line-count assertion now includes the client 
 mise run test:logged -- --name cli-load --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts --parallel=2 --only-failures; done'
 mise run test:logged -- --name cli-after --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts ./tests/scenario-harness.test.ts --parallel=2 --only-failures; done'
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The timeout form is fixed. The scenario's stage limit ran from the start of
+the test, so a backend that took 40 to 51 s to start left a command between
+0.4 and 6 s. The stage budget (65 s) and the cleanup budget (80 s) now start
+when the backend is ready, and the test's own limit is their sum (180 s).
+
+- **Reproduced:** yes — with the backend's start held to 62 s, the old budgets
+  failed 4 of 4 and the new ones passed 4 of 4.
+- **Stress:** `bun scripts/test-under-contention.ts --core <n> --burners 3 --
+  bun test <file> --parallel=2 --only-failures` on `cli-client.test.ts` and
+  `fix-command.test.ts` passed 12 of 12. One of four runs in each of two
+  earlier sets failed; those ran across an 80-minute pause of the virtual
+  machine.
+- **CI:** The job logs of 426 failed CI runs from 2026-12-08 to 2026-12-30
+  were searched, and this case does not appear.
+
+**Still open because** the first failure (`printed 0 lines on stdout` after
+2.6 s, 2026-10-26) is neither of the two timeouts and was not reproduced. A
+recurrence needs the command's capture files and exit code.

@@ -16,7 +16,10 @@ import {
   harness,
   waitUntil,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 const change: MeasuredWorkspaceChange = {
   additions: 4,

@@ -202,7 +202,6 @@
     "apps/web/src/components/layout/MobileAppShellLayout.test.tsx": 2,
     "apps/web/src/components/native-agent/AgentNativeTab.parity.test.tsx": 2,
     "apps/web/src/components/native-agent/AgentNativeTab.session-lifecycle.test.tsx": 1,
-    "apps/web/src/components/pane-layout/DraggableTabBar.test.tsx": 1,
     "apps/web/src/components/projects/CoordinatorPanel.test.tsx": 2,
     "apps/web/src/components/projects/useCoordinatorActiveTurn.test.tsx": 1,
     "apps/web/src/components/review/MultiReviewReviewerTab.behavior.test.tsx": 1,

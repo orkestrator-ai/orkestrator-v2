@@ -117,3 +117,13 @@ PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/orkestrator/playwright-browsers-ubuntu24.0
 ```
 
 Still open. Capture per-frame scroll height, offset and list writes on a nonzero gap. All sampled returns here met the end check.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+**Not run.** The failure is specific to WebKit, which was not installed on the
+sweep's host. The same file had a different fault on Chromium, now fixed as
+[10747](10747-inspector-wheel-tick-five-second-limit.md): a 5 s limit on one
+read. That fault cannot explain a gap of 1 to 2 px here, so this case stays
+open.

@@ -9,7 +9,14 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { PolicyWideningRefusedError } from "@orkestrator/protocol/execution-policy-narrowing";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 
-import { harness, type Harness, threadPayload } from "./app-server-runtime-test-harness.js";
+import {
+  harness,
+  type Harness,
+  threadPayload,
+  useRuntimeHarness,
+} from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 // Full network, so the scripted app-server need not confirm a web search mode.
 const askPolicy: NativeAgentExecutionPolicy = {

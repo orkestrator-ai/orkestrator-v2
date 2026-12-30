@@ -64,8 +64,14 @@ export function ChangeTrackingFixture() {
   const imagePath = new URLSearchParams(window.location.search).get("image");
   const { projections } = useToolChangePresentation(scope, "edit");
   const headerOnly = new URLSearchParams(window.location.search).has("header-only");
+  const ownerGeneration = useChangeProjectionStore(
+    (state) => state.projections.get(target.resourceKey)?.ownerGeneration,
+  );
   return (
-    <main className="@container flex h-screen flex-col bg-background text-foreground">
+    <main
+      className="@container flex h-screen flex-col bg-background text-foreground"
+      data-projection-loaded={ownerGeneration !== undefined}
+    >
       <button onClick={() => setActive((value) => !value)}>
         {active ? "Switch away" : "Return"}
       </button>

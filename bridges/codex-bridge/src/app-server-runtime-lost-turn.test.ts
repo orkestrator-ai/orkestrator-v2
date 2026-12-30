@@ -17,6 +17,7 @@ import {
   threadPayload,
   waitUntil,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import { invalidateTranscriptCatalogCache } from "./history/rollout.js";
 import type { NormalizedPart } from "./messages/types.js";
@@ -24,6 +25,8 @@ import { CODEX_SERVER_OVERLOADED_MESSAGE } from "./sessions/capacity-retry.js";
 import { CODEX_RESTARTED_MID_TURN_MESSAGE } from "./sessions/thread-registry.js";
 import { readTurnStops, recordTurnStop, turnStopsPath } from "./sessions/turn-stops.js";
 import { clearTranscriptCache } from "./transcript-cache.js";
+
+useRuntimeHarness();
 
 jest.setTimeout(30_000);
 

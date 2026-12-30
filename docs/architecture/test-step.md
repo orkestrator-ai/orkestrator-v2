@@ -400,6 +400,31 @@ list that held nothing else counts as empty, and its correction is told why.
 - **A file whose every test skipped itself** tested nothing, so it is a
   [gap](#test-gaps). Fix is not asked about it. A `runners` rule with
   `command: null` and a reason reports such a file as not covered instead.
+- **A command that failed only because a file skipped itself** keeps its passes
+  (`skip-check.ts`). Some runners exit with an error for such a file, and the report
+  then looks the same as after a crash that no test shows. When a complete JUnit
+  report holds no failure, shows every file and has one whose tests all skipped, two
+  short commands run: that file by itself (`skipCheck`), and the quickest file that
+  passed by itself, as the control. The other passes wait as not finished
+  (`besideSkip`). They count and do not run again when the skip alone gives the same
+  exit code, again with nothing but skipped tests, and the control passes. If not,
+  they run again without the skipping file, and a failure then is theirs. That run is
+  never refused for want of [tries](#running-it).
+  - From then on the skipping file runs in a command of its own, so one run settles
+    all of them after a repair.
+  - A file that passed as the only one runs again by itself at once: that settles it
+    without a comparison. So do files whose runner takes a whole package (Cargo),
+    after one more run of it: nothing in it can run apart.
+  - An exit code above 128 means that a signal ended the command. That is a crash, so
+    nothing is compared and the passes run again.
+  - What this cannot see is a second problem that comes from a waiting file, leaves no
+    trace in the report or the output, and ends with the same exit code as the skip.
+- **A failure outside the listed files**, such as an error no test caught, is no
+  skip. It may stand in the report, or only in the output, where the
+  [triage](review-preparation.md#failure-triage) finds it (`outsideTests`). The files
+  that passed count as failed with an unclear cause, and the one that skipped itself
+  stays a gap. When every file of the command skipped itself, they fail that way, so
+  the error stays open.
 - **A change cannot waive its own tests.** When it edits the rules, a
   `command: null` runner counts only for files the merge base's rules leave out
   as well (`baseConfig` in the scan). Any other file stays on the list, whether
@@ -688,6 +713,63 @@ is gone or does not answer any more is replaced by itself
   named runs again after any later commit, one that only edits documentation
   included.
 
+### Changed packages
+
+An environment installs its packages once, when it is created. A pipeline's
+branch can take in commits later, through a merge, a rebase or a resolved
+conflict, and those can change what has to be installed. The worker therefore
+checks before a run's first command (`review/package-install.ts`):
+
+- **What counts.** A package manifest, a lock file or a package patch of any
+  common package manager differs from the last install, and a commit from outside
+  the branch changed it. A patch outside a `patches/` folder counts when a
+  manifest names it. The branch's own package changes do not count: the agent that
+  makes them installs them. Git's history answers this (merges, and the rebases,
+  fast-forwards and resets in the checkout's reflog, for when the target's tracking
+  ref is old), so a run without such a commit starts no install.
+- **What runs.** The project's own setup commands, as at creation: `setupLocal` in
+  the user's login shell, or the `setupContainer` steps. No package manager is
+  known by name. Without setup commands nothing runs. A local environment's
+  commands share one shell. Each container step gets its own, which starts in the
+  workspace, as `docker/workspace-setup.sh` does it. `aptPackages` and the root
+  steps of a container do not run again.
+- **Approval stays as it was.** A local environment's commands run only when they
+  are [trusted on this machine](setup-approval.md). Nobody is asked: commands
+  without trust do not run, and the tests are reported as below. An agent that
+  resolves conflicts is told never to run them itself: it installs only with a
+  command the repository's instructions name.
+- **When it fails** no test runs. Each entry says that the packages could not be
+  installed, the number of the setup command that failed and where its output is
+  (`package-install.txt` beside the run's results). The command itself is not
+  shown, because it may hold a token. Setup commands in `orkestrator-ai.json` that
+  cannot be read count as a failure too. That is a problem of the
+  machine: it is tried once more and is then a [gap](#test-gaps), without a Fix.
+- **The checkout is put back as it was.** Every file Git does not ignore, and what
+  is staged, is read into Git's object store before the install and restored after
+  it, whether it succeeded or not. That covers files that already had uncommitted
+  changes, and new files are removed. What an install is for therefore has to be
+  ignored by Git, as `node_modules` is. A submodule stays where the install moved it.
+- **Nothing is lost by that.** Git cannot tell an install's change from one a person
+  saved meanwhile. What the files held is therefore first kept under
+  `refs/orkestrator/package-install/` (the newest 50), in the form of a stash. When
+  more than lock files was put back, the run's limitations name the files and the ref.
+- **A cleanup that fails is a failed install.** The result is read again before the
+  install counts. When the branch moved to another commit meanwhile, nothing is put
+  back and the tests do not run.
+
+The commit of the last install is kept in the checkout's own Git folder, so each
+environment answers for itself, on whatever machine it runs. Until there is one,
+the commit the environment was created from counts. From an install's start until it
+succeeds the record says `unknown`, so a half-finished install is always repeated.
+The state before it is kept under `refs/worktree/orkestrator/` until the cleanup is
+done: when the worker is killed in between, the next run on the same commit puts the
+checkout back first. On a later commit it cannot tell the leftovers from new work and
+leaves them. An install has 30 minutes
+(`ORKESTRATOR_PACKAGE_INSTALL_TIMEOUT_MS`) and holds no place in the machine's test
+queue. It happens only in a build pipeline's own environment, in both test orders.
+[Long checks](pipeline-long-checks.md) never install, because an agent is at work
+beside them, and neither does a Multi Review of any other environment.
+
 ### A test runner that hangs or is gone
 
 A worker writes a sign of life twice a second. When it stops doing so, the step
@@ -900,6 +982,7 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | Tests that only lack a program or library this machine really does not have | A gap |
 | Any other problem on this machine, after one more try | A gap |
 | A file that skipped itself, or a command of the ticket that cannot run | A gap |
+| A command that failed beside a file that skipped itself, with no failure in its report or output | [That file and one that passed run alone](#what-a-result-settles), then their results decide what the other passes are worth |
 | Only gaps are left | Verify, then the pull request |
 | Fix committed nothing and a failure the change caused remains | Pause, naming it |
 | The round limit is reached with such a failure | The build fails, naming it |
@@ -1136,6 +1219,22 @@ the counts, the gaps and any reason no pull request opened
 - Default (chosen): every project gets the shorter build. A project whose tests
   cannot be traced relies on its agents' list and its own rules, and the result
   says so. `before-review` brings the full validation back.
+
+**Changed packages are installed with the project's setup commands.**
+- A package manager's own install command, chosen by lock file: faster where setup
+  also builds, but needs a rule per manager, misses workspaces and patches set up
+  another way, and would be a command nobody approved.
+- The setup commands (chosen): what the environment was created with, under the
+  approval that already exists. They may do more than install.
+
+**What changed in the checkout during an install is put back, with a copy kept.**
+- Leave files in place unless the install surely changed them: a person's edit stays
+  where it was saved, but nothing shows who changed a file, so what setup generates
+  would stay too and could be committed.
+- Install in another checkout: separates the two, but installed packages often hold
+  absolute paths and would not work in the checkout the tests run in.
+- Put back and keep a copy (chosen): the tests see the commit under test and no edit
+  is lost. A person who edits during an install has to fetch the edit from the ref.
 
 **Direct users and nearby tests, not everything that reaches the change.**
 - Everything reachable: catches indirect breaks. In this repository most

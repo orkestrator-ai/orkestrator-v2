@@ -141,29 +141,47 @@ test("an unreachable image stream retries base64 and releases its capability", a
   let reads = 0;
   const releases: string[] = [];
   let opens = 0;
+  // The preview reads the image again when the page's first projection
+  // arrives. A slow projection let the first read finish before it, and the
+  // image was then read twice (flake 6660). Streams are answered only once
+  // the projection is on screen, so each step has one current load.
+  const projectionLoaded = () =>
+    expect(page.locator("main")).toHaveAttribute("data-projection-loaded", "true");
+  // The page does not wait for a release, so the last one can still be on its way.
+  const everyStreamReleased = async () => {
+    await expect.poll(() => opens - releases.length).toBe(0);
+    expect(new Set(releases).size).toBe(opens);
+  };
+  let answerStreams = Promise.withResolvers<void>();
   try {
     await host.invoke("fixture_image", { base64: RED_PNG });
     await page.route("https://unreachable.example.test/**", (route) => route.abort());
-    await page.exposeFunction("changesInvoke", (command: string, args: Record<string, unknown>) => {
+    const invoke = async (command: string, args: Record<string, unknown>) => {
       if (command === "transcript_artifact_capabilities")
         return {
           backendId: "fixture",
           contentOrigin: "https://unreachable.example.test",
         };
-      if (command === "transcript_media_open_stream")
+      if (command === "transcript_media_open_stream") {
+        const streamId = `fixture-stream-${++opens}`;
+        await answerStreams.promise;
         return {
           url: "https://unreachable.example.test/m/image",
           mimeType: "image/png",
-          streamId: `fixture-stream-${++opens}`,
+          streamId,
         };
+      }
       if (command === "transcript_media_close_stream") {
         releases.push(String(args.streamId));
         return null;
       }
       if (command === "read_environment_file_base64") reads++;
       return host.invoke(command, args);
-    });
+    };
+    await page.exposeFunction("changesInvoke", invoke);
     await page.goto("/change-tracking?image=image.png");
+    await projectionLoaded();
+    answerStreams.resolve();
     const image = page.getByRole("img", { name: "image.png", exact: true });
     await expect(image).toHaveAttribute("src", `data:image/png;base64,${RED_PNG}`);
     await expect
@@ -175,21 +193,21 @@ test("an unreachable image stream retries base64 and releases its capability", a
     // StrictMode and the initial projection can retire pending loads. Each
     // capability must still be released exactly once; only the current load
     // is allowed to perform the base64 retry.
-    expect(releases.length).toBe(opens);
-    expect(new Set(releases).size).toBe(opens);
+    await everyStreamReleased();
     await page.screenshot({
       path: `output/visual-previews/image-stream-recovered-${testInfo.project.name}.png`,
     });
     await page.getByRole("button", { name: "Switch away" }).click();
     await page.getByRole("button", { name: "Return", exact: true }).click();
     await expect.poll(() => reads).toBe(2);
-    expect(releases.length).toBe(opens);
-    expect(new Set(releases).size).toBe(opens);
+    await everyStreamReleased();
+    answerStreams = Promise.withResolvers<void>();
     await page.reload();
+    await projectionLoaded();
+    answerStreams.resolve();
     await expect(image).toHaveAttribute("src", `data:image/png;base64,${RED_PNG}`);
     await expect.poll(() => reads).toBe(3);
-    expect(releases.length).toBe(opens);
-    expect(new Set(releases).size).toBe(opens);
+    await everyStreamReleased();
   } finally {
     await host.close();
   }

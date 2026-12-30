@@ -5,8 +5,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { compactionNotes as notesText } from "@orkestrator/protocol/compaction-notes";
 import { Hono } from "hono";
-import { deferredSignal, harness, NO_RESPONSE } from "./app-server-runtime-test-harness.js";
+import {
+  deferredSignal,
+  harness,
+  NO_RESPONSE,
+  useRuntimeHarness,
+} from "./app-server-runtime-test-harness.js";
 import { compactionNotes, registerCompactionNotesRoute } from "./compaction-notes.js";
+
+useRuntimeHarness();
 
 const NOTES = notesText({ content: "Run the linter.", revision: 3 })!;
 const INJECT = "thread/inject_items";

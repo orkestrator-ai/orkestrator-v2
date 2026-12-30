@@ -157,6 +157,11 @@ test("the registered reader joins a real non-root package and recovers from dama
     command("printed", "printf 'a.test.ts:\\n(fail) Group > breaks\\n' >&2; exit 1", {
       cwd: "packages/demo",
     }),
+    command(
+      "outside",
+      "printf 'a.test.ts:\\n(pass) Group > works\\n# Unhandled error between tests\\n' >&2; exit 1",
+      { cwd: "packages/demo" },
+    ),
   ]);
   await mkdir(path.join(root, "packages", "demo"), { recursive: true });
   git("update-ref", "refs/remotes/origin/main", run.plan.headRef);
@@ -203,6 +208,12 @@ test("the registered reader joins a real non-root package and recovers from dama
   const withTests = (await registered(args, context)) as ReviewValidationTestReport;
   expect(withTests.verdicts).toMatchObject([{ name: "Group > breaks", outcome: "failed" }]);
   expect(withTests.tests).toHaveLength(1);
+  // Only the output shows an error between tests, and the reader passes it on.
+  expect(withTests.outsideTests).toBeUndefined();
+  expect(await registered({ ...args, resultId: "outside" }, context)).toMatchObject({
+    unattributed: true,
+    outsideTests: true,
+  });
 
   const saved = path.join(directory, "validation-01.tests.json");
   await chmod(saved, 0o600);

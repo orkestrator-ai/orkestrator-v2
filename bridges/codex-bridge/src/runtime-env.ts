@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import {
   RUNTIME_ENV_REREAD_BACKSTOP_MS,
+  inputsChangedFromOutside,
   runtimeEnvironmentInputs,
   type RuntimeEnvironmentInputs,
 } from "./runtime-env-inputs.js";
@@ -110,7 +111,14 @@ export function applyRuntimeEnvironmentOutput(output: string): string[] {
   return updated;
 }
 
-/** `inputs` is undefined when they could not be read safely in full. */
+/**
+ * How long one refresh may spend looking at the script's inputs, all looks
+ * together. A look is a few dozen `stat` calls, which take a millisecond or so
+ * unless one of them is on a mount that no longer answers.
+ */
+export const RUNTIME_ENV_INPUTS_TIMEOUT_MS = 1_000;
+
+/** `inputs` is undefined when they could not be read safely, in full and in time. */
 interface RuntimeEnvironmentRead {
   inputs: RuntimeEnvironmentInputs | undefined;
   at: number;
@@ -122,6 +130,16 @@ interface RuntimeEnvironmentReads {
   /** The last read, when it was cut off. Never a reason to trust the environment. */
   cutOff?: RuntimeEnvironmentRead;
   running?: { inputs: RuntimeEnvironmentInputs; done: Promise<void> };
+  /** A look at the inputs that ran out of time and still has not returned. */
+  stuckLook?: Promise<unknown>;
+}
+
+export interface RefreshRuntimeEnvironmentOptions {
+  now?: () => number;
+  timeoutMs?: number;
+  /** Replaceable in tests. */
+  lookAtInputs?: typeof runtimeEnvironmentInputs;
+  inputsTimeoutMs?: number;
 }
 
 /** Per executor, so a test's own executor never inherits another's. */
@@ -137,9 +155,12 @@ function sameInputs(
 /**
  * Re-read the managed runtime environment into `process.env`.
  *
- * Runs before every prompt dispatch, and never fails or holds one for longer
- * than `RUNTIME_ENV_READ_TIMEOUT_MS`. The shell spawn is skipped when nothing
- * the script reads or probes has changed (`runtime-env-inputs.ts`) since:
+ * Runs before every prompt dispatch, and never fails one. It holds one for at
+ * most `RUNTIME_ENV_READ_TIMEOUT_MS` for the script (and `runCommand`'s short
+ * kill grace) plus `RUNTIME_ENV_INPUTS_TIMEOUT_MS` for looking at the script's
+ * inputs, or for what is left of a read it joins. The shell spawn is skipped
+ * when nothing the script reads or probes has changed (`runtime-env-inputs.ts`)
+ * since:
  *
  * - the last successful read (efficiency item 2006, B-11), or
  * - a read that was cut off, so a script that keeps hanging does not hold up
@@ -150,7 +171,7 @@ function sameInputs(
  */
 export async function refreshRuntimeEnvironment(
   run: RuntimeEnvironmentShell = runRuntimeEnvironmentShell,
-  options: { now?: () => number; timeoutMs?: number } = {},
+  options: RefreshRuntimeEnvironmentOptions = {},
 ): Promise<void> {
   const now = options.now ?? Date.now;
   const runtimeEnvScript = getRuntimeEnvironmentScriptPath();
@@ -158,13 +179,33 @@ export async function refreshRuntimeEnvironment(
     ...runtimeEnvironmentSnapshot(),
     [RUNTIME_ENV_SCRIPT_ENV]: runtimeEnvScript,
   });
-  // Never throws, but a refresh must not fail a dispatch even if it did.
-  const readInputs = () =>
-    runtimeEnvironmentInputs(runtimeEnvScript, scriptEnv()).catch(() => undefined);
-  const before = await readInputs();
-
   const reads = readsByShell.get(run) ?? {};
   readsByShell.set(run, reads);
+  const lookAtInputs = options.lookAtInputs ?? runtimeEnvironmentInputs;
+  let inputsBudgetMs = options.inputsTimeoutMs ?? RUNTIME_ENV_INPUTS_TIMEOUT_MS;
+  const readInputs = async (): Promise<RuntimeEnvironmentInputs | undefined> => {
+    // A stuck look holds threads that all of the bridge's file access shares,
+    // and another one would stick on the same path.
+    if (reads.stuckLook) return undefined;
+    const startedAt = performance.now();
+    // Never throws, but a refresh must not fail a dispatch even if it did.
+    const look = lookAtInputs(runtimeEnvScript, scriptEnv()).catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<"stuck">((resolve) => {
+      timer = setTimeout(() => resolve("stuck"), inputsBudgetMs);
+    });
+    const inputs = await Promise.race([look, limit]);
+    clearTimeout(timer);
+    inputsBudgetMs = Math.max(0, inputsBudgetMs - (performance.now() - startedAt));
+    if (inputs !== "stuck") return inputs;
+    reads.stuckLook = look;
+    void look.then(() => {
+      if (reads.stuckLook === look) delete reads.stuckLook;
+    });
+    return undefined;
+  };
+  const before = await readInputs();
+
   const isCurrent = (read: RuntimeEnvironmentRead | undefined) =>
     read !== undefined &&
     sameInputs(read.inputs, before) &&
@@ -226,9 +267,15 @@ export async function refreshRuntimeEnvironment(
         timeoutMs,
         retryAfterMs: RUNTIME_ENV_REREAD_BACKSTOP_MS,
       });
-      // As of after the read, so files the script itself touches before it
-      // hangs do not make the next prompt wait for it again.
-      reads.cutOff = { inputs: await readInputs(), at: now() };
+      const after = await readInputs();
+      // What moved while the script hung was not read by it: a rotated
+      // credential or a repaired script is read by the next prompt.
+      if (before && after && inputsChangedFromOutside(before, after)) return;
+      // Otherwise as of after the read, so files the script itself touches
+      // before it hangs do not make the next prompt wait for it again. With
+      // either look missing the inputs are unknown, which matches only prompts
+      // that cannot look at them either.
+      reads.cutOff = { inputs: before && after, at: now() };
     }
   }
 }

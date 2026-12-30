@@ -46,6 +46,28 @@ export interface RuntimeEnvironmentInputs {
   files: string;
   /** The environment the script is started with. */
   env: string;
+  /**
+   * The part of `files` the script only reads, by path: itself, the credential
+   * file and the tool directories. It may write the snapshot and `bash-env.sh`.
+   */
+  readOnly: ReadonlyMap<string, string>;
+}
+
+/**
+ * Whether something other than the script moved its inputs between two looks.
+ * A directory only one look knows of does not count: the snapshot lists them,
+ * and the script may have rewritten that.
+ */
+export function inputsChangedFromOutside(
+  before: RuntimeEnvironmentInputs,
+  after: RuntimeEnvironmentInputs,
+): boolean {
+  if (before.env !== after.env) return true;
+  for (const [path, state] of before.readOnly) {
+    const later = after.readOnly.get(path);
+    if (later !== undefined && later !== state) return true;
+  }
+  return false;
 }
 
 function digest(parts: readonly string[]): string {
@@ -197,18 +219,24 @@ export async function runtimeEnvironmentInputs(
   const lookup = (name: string) => env[name] || snapshot.exports.get(name) || undefined;
   const directories = [...new Set([...commonRuntimeDirectories(lookup), ...snapshot.pathEntries])];
 
-  const files = await Promise.all([
+  const [script, credential, snapshotFile, bashEnv, ...tools] = await Promise.all([
     fileState(scriptPath),
+    fileState(credentialPath),
     fileState(snapshotPath),
     fileState(bashEnvPath),
-    fileState(credentialPath),
     ...directories.map(directoryExists),
   ]);
+  const files = [script, credential, snapshotFile, bashEnv, ...tools];
   const envParts = Object.keys(env)
     .sort()
     .map((name) => `${name}=${env[name] ?? ""}`);
   return {
     files: digest([...files, `snapshot\u0001${digest([snapshotText])}`]),
     env: digest(envParts),
+    readOnly: new Map([
+      ...directories.map((path, index): [string, string] => [path, tools[index]!]),
+      [scriptPath, script],
+      [credentialPath, credential],
+    ]),
   };
 }

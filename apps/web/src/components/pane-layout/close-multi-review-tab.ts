@@ -16,19 +16,23 @@ const log = createLogger("web.pane-layout");
  *
  * Closes of one tab can overlap, from the keyboard, the menu and the tab strip.
  * A failure is reported only while the tab is still open, and the report goes
- * away once another attempt closes the tab. Returns false when this one failed.
+ * away once another attempt closes the tab. Returns false when this one failed,
+ * or when the node's scope has ended and there is no tab left to close.
  */
 export async function closeMultiReviewTab(
   tab: TabInfo,
   environmentId: string,
   scope: NodeScope,
 ): Promise<boolean> {
+  if (scope.disposed) return false;
   const layout = scope.store(paneLayoutStore);
   // Read when asked: the tab may have moved to another pane, or closed, meanwhile.
   const findPane = () => layout.getState().findPaneWithTab(tab.id, environmentId);
+  const failureToastId = `multi-review-close-failed:${tab.id}`;
   const removeTab = () => {
     const pane = findPane();
     if (pane) layout.getState().removeTab(pane.id, tab.id, environmentId);
+    toast.dismiss(failureToastId);
   };
 
   const data = tab.multiReviewTabData;
@@ -40,11 +44,11 @@ export async function closeMultiReviewTab(
     return true;
   }
 
-  const failureToastId = `multi-review-close-failed:${tab.id}`;
   try {
     await backendForScope(scope).deleteMultiReviewWorkflow(data.workflowId);
   } catch (error) {
-    const tabOpen = findPane() !== null;
+    // A disposed scope's layout stays readable here, but nothing shows it.
+    const tabOpen = !scope.disposed && findPane() !== null;
     log.warn("multi-review.close-failed", {
       environmentId,
       tabId: tab.id,
@@ -63,6 +67,5 @@ export async function closeMultiReviewTab(
   if (scope.disposed) return true;
   // In the same step as the delete, so no late failure finds the tab still open.
   removeTab();
-  toast.dismiss(failureToastId);
   return true;
 }

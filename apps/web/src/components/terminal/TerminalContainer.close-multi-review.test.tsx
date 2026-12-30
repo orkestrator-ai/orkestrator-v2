@@ -159,12 +159,16 @@ async function renderReviewTab() {
   });
 }
 
-/** Asks for a close and returns once its delete is held. */
-async function close(source: Source) {
-  const index = attempts.length;
+function requestClose(source: Source) {
   if (source === "menu") act(() => menuCloseTab!());
   else if (source === "shortcut") fireEvent.keyDown(window, { key: "w", metaKey: true });
   else fireEvent.click(within(screen.getAllByRole("tab")[1]!).getByRole("button"));
+}
+
+/** Asks for a close and returns once its delete is held. */
+async function close(source: Source) {
+  const index = attempts.length;
+  requestClose(source);
   await waitFor(() => expect(attempts).toHaveLength(index + 1));
 }
 
@@ -249,6 +253,49 @@ describe("closing a finished Multi Review tab", () => {
 
       await succeed(1);
       expect(mockToastDismiss.mock.calls).toEqual([["multi-review-close-failed:review"]]);
+    },
+  );
+
+  test.each<Source>(["close button", "shortcut", "menu"])(
+    "a message goes away when a retry from the %s only hides the tab, its review being gone",
+    async (source) => {
+      await renderReviewTab();
+      await close(source);
+      await fail(0);
+      expect(mockToastError.mock.calls).toEqual([errorShown(1)]);
+
+      act(() => appCommandStore(multiReviewStore).getState().removeWorkflow("workflow-1"));
+      requestClose(source);
+      await waitFor(() => expect(tabIds()).toEqual(["terminal"]));
+
+      expect(attempts).toHaveLength(1);
+      expect(mockToastDismiss.mock.calls).toEqual([["multi-review-close-failed:review"]]);
+    },
+  );
+
+  describe.each<Source>(["close button", "shortcut", "menu"])(
+    "from the %s, when the tab moves to another pane during its delete",
+    (source) => {
+      async function closeThenMove() {
+        await renderReviewTab();
+        await close(source);
+        const layout = appCommandStore(paneLayoutStore).getState();
+        act(() => layout.splitPane("default", "horizontal", "review", ENVIRONMENT_ID));
+        expect(layout.findPaneWithTab("review", ENVIRONMENT_ID)?.id).not.toBe("default");
+      }
+
+      test("a delete that succeeds closes the tab", async () => {
+        await closeThenMove();
+        await succeed(0);
+        expect(mockToastError).not.toHaveBeenCalled();
+      });
+
+      test("a delete that fails shows the message and keeps the tab", async () => {
+        await closeThenMove();
+        await fail(0);
+        expect(mockToastError.mock.calls).toEqual([errorShown(1)]);
+        expect(tabIds()).toEqual(["terminal", "review"]);
+      });
     },
   );
 });

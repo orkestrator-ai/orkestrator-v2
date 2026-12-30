@@ -230,7 +230,7 @@ export async function decideCoordinatorMerge(
      * decision, which may start tests and push to the branch.
      */
     assertOwned?: (
-      pull: { author: string | null; createdAt: string | null },
+      pull: Pick<ReadyMerge, "author" | "createdAt" | "expectedHeadSha" | "expectedBaseRef">,
       viewer: string,
     ) => void;
   },

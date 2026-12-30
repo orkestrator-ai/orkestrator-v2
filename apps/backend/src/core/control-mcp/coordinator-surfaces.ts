@@ -202,7 +202,7 @@ export function registerCoordinatorSurfaceTools(
     {
       title: "Propose saving decisions to AGENTS.md (## Orkestrator)",
       description:
-        "Propose adding, replacing or removing entries in the ## Orkestrator section of the root AGENTS.md: durable decisions, rules and preferences the user agreed for future workers and conversations. Ask the user first, naming any pattern noticed in repeated steering or an explicit standing preference and quoting the exact entries you suggest. Call only after the user agrees, using any wording they changed, and batch every decision into one call. You write nothing: the user reviews a diff against the base branch, may edit it and approves or declines; only approval opens a PR (never merged). Entries are one plain line each (no headings, lists, fences, HTML or line breaks); only that section changes. Mail brings the outcome and PR URL. If declined, do not re-propose them in this conversation unless the user asks.",
+        "Propose adding, replacing or removing entries in the ## Orkestrator section of the root AGENTS.md: durable decisions, rules and preferences the user agreed for future workers and conversations. Ask the user first, naming any pattern noticed in repeated steering or an explicit standing preference and quoting the exact entries you suggest. Call only after the user agrees, using any wording they changed, and batch every decision into one call. You write nothing: the user may edit a diff against the base branch and approves or declines; only approval opens a PR, which Orkestrator then merges unless the user opts out. Entries are one plain line each (no headings, lists, fences, HTML or line breaks); only that section changes. Mail says if it merged. If declined, do not re-propose them in this conversation unless the user asks.",
       inputSchema: toolInput(
         strictObject({
           requestId,
@@ -256,7 +256,7 @@ export function registerCoordinatorSurfaceTools(
             : {}),
         })),
         delivery: "async",
-        wake: "You will be woken by mail when the user approves or declines, with the pull request URL. Nothing has changed yet.",
+        wake: "You will be woken by mail when the user declined, or once the pull request is merged or could not be, with its URL. Nothing has changed yet.",
         nextStep: COORDINATOR_ASYNC_NEXT_STEP,
       });
     },

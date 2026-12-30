@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:161c4077c048dd3bbe4afb15ed00718e226ffbef1398590d7f38034822d499eb",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "changes": {},
+        "headSha": {
+          "type": "string"
+        },
+        "projectId": {
+          "type": "string"
+        },
+        "requestKey": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": ["projectId", "requestKey", "url"],
+      "type": "object"
+    }
+  }
+}

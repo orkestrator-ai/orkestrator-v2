@@ -750,6 +750,17 @@ export async function listNodeActionRequests(owner?: BackendId): Promise<unknown
   return value;
 }
 
+/** One request as it stands, answered or not: what a lost answer has to be read from. */
+export async function readNodeActionRequest(
+  requestId: string,
+  owner?: BackendId,
+): Promise<(NodeActionRequestView & { approval?: { merge?: boolean } }) | null> {
+  const requests: readonly unknown[] = await actionApi(owner).actionRequests({});
+  return (
+    (requests as NodeActionRequestView[]).find((entry) => entry.requestId === requestId) ?? null
+  );
+}
+
 export async function resolveNodeActionRequest(
   requestId: string,
   decision: "approve" | "reject",
@@ -762,6 +773,8 @@ export async function resolveNodeActionRequest(
     paths?: string[];
     rememberFiles?: boolean;
     changes?: AgentsMdChange[];
+    /** An AGENTS.md request: merge the pull request too, not only open it. */
+    merge?: boolean;
     answers?: AgentInteractionQuestionAnswer[];
   },
   owner?: BackendId,

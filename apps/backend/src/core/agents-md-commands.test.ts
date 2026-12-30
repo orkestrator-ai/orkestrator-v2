@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import * as agentsMdMerge from "./agents-md-merge.js";
 import * as agentsMdPr from "./agents-md-pr.js";
 import { agentsMdBaseBranch } from "./agents-md-commands.js";
 import { agentsMdBranchName, agentsMdRequestKey } from "./agents-md-pr.js";
@@ -266,6 +267,32 @@ describe("AGENTS.md command credential wiring", () => {
       });
     } finally {
       open.mockRestore();
+    }
+  });
+
+  test("merging passes exactly what was approved and the project's base branch", async () => {
+    const answer = { status: "merged" as const, mergeSha: "b".repeat(40) };
+    const merge = spyOn(agentsMdMerge, "mergeAgentsMdPullRequest").mockResolvedValue(answer);
+    const key = agentsMdRequestKey("approved-request");
+    const url = "https://github.com/acme/widgets/pull/9";
+    const headSha = "a".repeat(40);
+    try {
+      const args = { projectId: scope.projectId, requestKey: key, url, headSha };
+      const run = commands.get("merge_project_agents_md_pr")!;
+      expect(await run({ ...args, changes: proposal.changes }, context)).toEqual(answer);
+      expect(merge).toHaveBeenCalledWith(context, {
+        root: path.join(root, "checkout"),
+        baseBranch: "main",
+        key,
+        changes: proposal.changes,
+        url,
+        headSha,
+      });
+      // Without the approved entries there is nothing to compare the commit with.
+      await expect((async () => run(args, context))()).rejects.toThrow();
+      expect(merge).toHaveBeenCalledTimes(1);
+    } finally {
+      merge.mockRestore();
     }
   });
 });

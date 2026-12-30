@@ -1,3 +1,4 @@
+import type { AgentsMdMergeResult } from "../agents-md-merge.js";
 import type { AgentsMdPrResult } from "../agents-md-pr.js";
 import { KeyedSingleFlight } from "../keyed-single-flight.js";
 import { WorkerTabCloseAdmission } from "../worker-tab-close-admission.js";
@@ -6,9 +7,9 @@ const MAX_UNSAVED_RECEIPTS = 256;
 
 /**
  * Coordinator requests in flight in one backend: receipt attempts per
- * coordinator and request id (`withCoordinatorReceipt`), and AGENTS.md pull
- * request runs per request key (`openAgentsMdPullRequest`), and the worker tab
- * close admission (`workerTabs`). Owned by
+ * coordinator and request id (`withCoordinatorReceipt`), AGENTS.md pull
+ * request runs and merge attempts per request key (`openAgentsMdPullRequest`,
+ * `mergeAgentsMdPullRequest`), and the worker tab close admission (`workerTabs`). Owned by
  * `BackendRuntime` as `coordinatorRequests` and reached through
  * `context.runtime` at call time.
  */
@@ -24,6 +25,7 @@ export class CoordinatorRequestFlights {
     { payloadHash: string; result: Record<string, unknown> }
   >();
   private readonly agentsMdPullRequests = new KeyedSingleFlight<AgentsMdPrResult>();
+  private readonly agentsMdMerges = new KeyedSingleFlight<AgentsMdMergeResult>();
   /** Fences a worker tab close against a delegation to that tab being persisted. */
   readonly workerTabs = new WorkerTabCloseAdmission();
 
@@ -70,5 +72,13 @@ export class CoordinatorRequestFlights {
     open: () => Promise<AgentsMdPrResult>,
   ): Promise<AgentsMdPrResult> {
     return this.agentsMdPullRequests.run(key, open);
+  }
+
+  /** Joins the request key's merge attempt, or starts one. */
+  joinAgentsMdMerge(
+    key: string,
+    merge: () => Promise<AgentsMdMergeResult>,
+  ): Promise<AgentsMdMergeResult> {
+    return this.agentsMdMerges.run(key, merge);
   }
 }

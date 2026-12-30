@@ -1129,8 +1129,11 @@ export const nodeMailClient = domainClient(nodeMail, {
   open (`openRecord`): a client decodes them keeping every key, so a
   whole-object save (`save_config`, `update_global_config`) never deletes a
   setting a newer node added. `access` is `admin` for exactly the settings
-  writes the old grant deny-list refused, `internal` for
-  `request_coordinator_agents_md_update`. Critical keys: `cloneOnly` on
+  writes the old grant deny-list refused and for `merge_project_agents_md_pr`
+  (version 2; a machine without it answers `unknown-command`, and the approved
+  pull request stays open), `internal` for
+  `request_coordinator_agents_md_update`. Critical keys: `requestKey`, `changes`
+  and `headSha` on `merge_project_agents_md_pr`, `cloneOnly` on
   `add_project`, `requestKey` on `start_project_clone` and
   `open_project_agents_md_pr`, `preserveInheritedSettings` on
   `update_global_config`, `unset` on both patches, `expectedRevision` on

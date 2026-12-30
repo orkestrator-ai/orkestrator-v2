@@ -19,6 +19,8 @@ import {
 } from "../containers/index.js";
 import { runCommand } from "../shell.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
+import { createProcessOwnerLock } from "@orkestrator/protocol/node/process-owner-lock";
+import { agentTestGithubRangesDirectory } from "../agent-test-fixtures.js";
 import { classifyCommandFailure } from "@orkestrator/protocol/node/command-failure-reason";
 
 const log = createLogger("docker");
@@ -128,6 +130,13 @@ interface SeedOptions {
   token?: string;
   /** How long the fetch may take; 15 s unless a test shortens it. */
   timeoutMs?: number;
+  /**
+   * Where test profiles share one copy; {@link agentTestGithubRangesDirectory}
+   * unless a test passes it. Undefined in every ordinary installation.
+   */
+  sharedDirectory?: string;
+  /** How long to wait for another profile's fetch; a test shortens it. */
+  sharedLockWaitMs?: number;
 }
 
 /** Why a fetch produced no seed: a class, never the answer's body. */
@@ -300,7 +309,141 @@ async function refreshStaleGithubRangesSeed(
   options: SeedOptions,
 ): Promise<string | null> {
   const age = await seedAge(file, options.now ?? Date.now);
-  return age < REFRESH_AFTER_MS ? file : refreshGithubRangesSeed(dataDir, file, age, options);
+  if (age < REFRESH_AFTER_MS) return file;
+  const shared = options.sharedDirectory ?? agentTestGithubRangesDirectory(dataDir);
+  return shared
+    ? refreshThroughSharedCopy(shared, dataDir, file, age, options)
+    : refreshGithubRangesSeed(dataDir, file, age, options);
+}
+
+// ---------------------------------------------------------------------------
+// The copy test profiles share
+// ---------------------------------------------------------------------------
+
+const SHARED_FAILURE_FILENAME = "last-failed-fetch";
+/** Longer than one fetch may take, so a waiter finds what the holder fetched. */
+const SHARED_LOCK_WAIT_MS = 20_000;
+
+interface SharedCopy {
+  contents: string;
+  age: number;
+}
+
+/**
+ * The shared copy, or null unless it is exactly what a backend writes: a
+ * regular file within the size bound, dated in the past week, and nothing but
+ * ranges. A damaged one is refused whole rather than read in part.
+ */
+async function readSharedCopy(directory: string, now: () => number): Promise<SharedCopy | null> {
+  const contents = await readBoundedSeed(path.join(directory, GITHUB_RANGES_SEED_FILENAME));
+  const seed = parseSeed(contents);
+  const fetchedAt = Date.parse(seed?.fetchedAt ?? "");
+  const age = now() - fetchedAt;
+  if (!seed?.ranges.length || !(age >= 0 && age < USABLE_FOR_MS)) return null;
+  return contents === formatGithubRangesSeed(seed.ranges, fetchedAt) ? { contents, age } : null;
+}
+
+/** Writes beside the target and renames, so no reader sees a partial file. */
+async function writeSharedFile(directory: string, name: string, contents: string): Promise<void> {
+  const temporary = path.join(directory, `.${name}.${process.pid}.tmp`);
+  await writeFile(temporary, contents, { mode: 0o600 });
+  await rename(temporary, path.join(directory, name));
+}
+
+async function sharedFetchFailedRecently(directory: string, now: () => number): Promise<boolean> {
+  const text = await readBoundedSeed(path.join(directory, SHARED_FAILURE_FILENAME));
+  const since = now() - Date.parse(text.trim());
+  return since >= 0 && since < REFRESH_AFTER_MS;
+}
+
+/** The lock's release, or null when it stayed busy or cannot be taken. */
+async function lockSharedCopy(directory: string, waitMs: number): Promise<(() => void) | null> {
+  const deadline = Date.now() + waitMs;
+  try {
+    const acquire = createProcessOwnerLock(directory, GITHUB_RANGES_SEED_FILENAME);
+    while (true) {
+      const release = acquire();
+      if (release || Date.now() >= deadline) return release;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Refreshes a test profile's seed through the copy this machine's profiles
+ * share, so that between them they ask GitHub at most once an hour however
+ * many fresh profiles a suite starts. A copy under an hour old is used without
+ * asking. Otherwise one profile asks while the others wait, and its answer
+ * becomes the copy; when GitHub refuses, the older copy is used with its
+ * original date, so the firewall still judges its age, and nobody asks again
+ * for an hour. Without a usable copy it behaves as an installation does.
+ */
+async function refreshThroughSharedCopy(
+  directory: string,
+  dataDir: string,
+  file: string,
+  age: number,
+  options: SeedOptions,
+): Promise<string | null> {
+  const now = options.now ?? Date.now;
+  const release = await lockSharedCopy(directory, options.sharedLockWaitMs ?? SHARED_LOCK_WAIT_MS);
+  try {
+    const shared = await readSharedCopy(directory, now);
+    const adopt = async (copy: SharedCopy): Promise<string | null> => {
+      if (copy.age >= age) return age < USABLE_FOR_MS ? file : null;
+      await writeSeedFile(dataDir, file, copy.contents);
+      log.info("github-ranges.shared-copy-used", { ageMs: copy.age });
+      return file;
+    };
+    if (
+      shared &&
+      (shared.age < REFRESH_AFTER_MS || (await sharedFetchFailedRecently(directory, now)))
+    ) {
+      return await adopt(shared);
+    }
+    const refreshed = await refreshGithubRangesSeed(dataDir, file, age, options);
+    if ((await seedAge(file, now)) < REFRESH_AFTER_MS) {
+      const contents = await readBoundedSeed(file);
+      await writeSharedFile(directory, GITHUB_RANGES_SEED_FILENAME, contents).catch(
+        () => undefined,
+      );
+      return refreshed;
+    }
+    const failedAt = new Date(now()).toISOString();
+    await writeSharedFile(directory, SHARED_FAILURE_FILENAME, `${failedAt}\n`).catch(
+      () => undefined,
+    );
+    return shared ? await adopt(shared) : refreshed;
+  } catch {
+    // The profile's own data directory refused the write.
+    return age < USABLE_FOR_MS ? file : null;
+  } finally {
+    release?.();
+  }
+}
+
+/**
+ * Replaces the seed. Written beside the bound directory, not in it, so a
+ * container never sees a partial file; the rename into it is atomic on one
+ * filesystem. `unless` is asked once the new file is ready to move in.
+ */
+async function writeSeedFile(
+  dataDir: string,
+  file: string,
+  contents: string,
+  unless?: () => Promise<boolean>,
+): Promise<boolean> {
+  const temporary = path.join(dataDir, `.${GITHUB_RANGES_SEED_FILENAME}.${process.pid}.tmp`);
+  await writeFile(temporary, contents, { mode: 0o644 });
+  await chmod(temporary, 0o644);
+  if (await unless?.()) {
+    await rm(temporary, { force: true });
+    return false;
+  }
+  await rename(temporary, file);
+  return true;
 }
 
 async function refreshGithubRangesSeed(
@@ -357,19 +500,18 @@ async function refreshGithubRangesSeed(
       clearTimeout(timer);
     }
     if (!ranges) throw new FetchFailure("malformed");
-    // Written beside the bound directory, not in it, so a container never
-    // sees a partial file; the rename into it is atomic on one filesystem.
-    const temporary = path.join(dataDir, `.${GITHUB_RANGES_SEED_FILENAME}.${process.pid}.tmp`);
     const contents = formatGithubRangesSeed(ranges, now());
     try {
-      await writeFile(temporary, contents, { mode: 0o644 });
-      await chmod(temporary, 0o644);
-      if (unchanged && (await readBoundedSeed(file)) !== validator?.contents) {
-        await rm(temporary, { force: true });
+      const written = await writeSeedFile(
+        dataDir,
+        file,
+        contents,
+        async () => unchanged && (await readBoundedSeed(file)) !== validator?.contents,
+      );
+      if (!written) {
         validators.delete(file);
         return (await seedAge(file, now)) < USABLE_FOR_MS ? file : null;
       }
-      await rename(temporary, file);
     } catch {
       throw new FetchFailure("write-failed");
     }

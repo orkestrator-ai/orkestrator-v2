@@ -17,8 +17,10 @@ import {
   SHELL_FIXTURE_TEST_TIMEOUT_MS,
   statusFile,
   withCallerPath,
+  withDir,
   writeStub,
 } from "./firewall-test-support";
+import { firewallFailureReason } from "../../apps/backend/src/core/containers/index.js";
 import { gnuToolPath, missingGnuTools, titleWithSkip } from "./gnu-shell-tools";
 
 // Expiry stamps go through GNU `date -d`.
@@ -30,7 +32,7 @@ setDefaultTimeout(SHELL_FIXTURE_TEST_TIMEOUT_MS);
 describe("container firewall policy", () => {
   test("installs fail-closed policies before mutating firewall state", () => {
     const script = read("docker/init-firewall.sh");
-    const trap = script.indexOf("trap firewall_fail_closed ERR");
+    const trap = script.indexOf("trap 'firewall_command_failed");
     const outputDrop = script.indexOf("iptables -P OUTPUT DROP", trap);
     const firstFlush = script.indexOf("iptables -F");
 
@@ -728,6 +730,92 @@ esac`,
         expect(run1.calls).toContain("iptables -P OUTPUT DROP");
       } finally {
         rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  test.skipIf(NO_GNU_DATE !== undefined)(
+    titleWithSkip(
+      "a refused or damaged GitHub answer keeps the firewall closed and its log line gives the start error's reason",
+      NO_GNU_DATE,
+    ),
+    () => {
+      const reset = Math.floor(Date.now() / 1000) + 1_800;
+      const resetIso = new Date(reset * 1000).toISOString().replace(".000Z", "Z");
+      const limited = (extra: string) =>
+        `HTTP/2 403\\r\\nX-RateLimit-Remaining: 0\\r\\n${extra}\\r\\n`;
+      const cases = [
+        {
+          headers: limited(`x-ratelimit-reset: ${reset}\\r\\n`),
+          line: `hourly limit used up, resets ${resetIso}`,
+          says: "hourly limit for calls without a sign-in is used up",
+        },
+        {
+          headers: limited(""),
+          line: "hourly limit used up",
+          says: "try again in an hour",
+        },
+        {
+          // A reset that is no time in the next day is left out.
+          headers: limited("x-ratelimit-reset: 99999999999\\r\\n"),
+          line: "hourly limit used up",
+          says: "try again in an hour",
+        },
+        {
+          headers: "HTTP/2 403\\r\\nx-ratelimit-remaining: 12\\r\\n\\r\\n",
+          line: "GitHub answered HTTP 403",
+          says: "HTTP 403",
+        },
+        { headers: "", line: "GitHub did not answer", says: "internet connection" },
+      ];
+      const damagedSeeds = [
+        "",
+        `# github-ranges ${new Date(Date.now() - 8 * 86_400_000).toISOString()}\n203.0.113.0/24\n`,
+        `# github-ranges ${new Date().toISOString()}\n<html>\n`,
+      ];
+      for (const [index, entry] of cases.entries()) {
+        withDir((dir) => {
+          const script = fixtureScript(dir, "init-firewall.sh");
+          const bin = join(dir, "bin");
+          for (const name of ["policy", "bin", "seed", "var"]) mkdirSync(join(dir, name));
+          writeFileSync(join(dir, "policy", "network-mode"), "restricted\n");
+          writeFileSync(join(dir, "policy", "allowed-domains"), "example.org\n");
+          writeFileSync(
+            join(dir, "seed", "github-ranges"),
+            damagedSeeds[index % damagedSeeds.length]!,
+          );
+          for (const name of ["iptables", "ip6tables"]) {
+            writeStub(bin, name, `printf '${name} %s\\n' "$*" >> "$CALL_LOG"`);
+          }
+          writeStub(bin, "iptables-save", "exit 0");
+          writeStub(bin, "ipset", "exit 0");
+          writeStub(bin, "dig", "printf '192.0.2.10\\n'");
+          // Stands in for GitHub: writes the headers curl would, then fails as -f does.
+          writeStub(
+            bin,
+            "curl",
+            `while [ $# -gt 0 ]; do [ "$1" = -D ] && printf '${entry.headers}' > "$2"; shift; done; exit 22`,
+          );
+          const result = Bun.spawnSync({
+            cmd: ["bash", script],
+            env: {
+              ...process.env,
+              PATH: `${bin}:${gnuToolPath}`,
+              CALL_LOG: join(dir, "calls"),
+            },
+            stdout: "pipe",
+            stderr: "pipe",
+          });
+          const stdout = result.stdout.toString();
+          expect(result.exitCode).toBe(1);
+          expect(stdout.trimEnd().split("\n").at(-1)).toBe(
+            `ERROR: Failed to fetch GitHub IP ranges: ${entry.line}`,
+          );
+          expect(firewallFailureReason(stdout, result.stderr.toString())).toContain(entry.says);
+          const calls = readFileSync(join(dir, "calls"), "utf8");
+          expect(calls).toContain("iptables -P OUTPUT DROP");
+          expect(calls).not.toContain("-P OUTPUT ACCEPT");
+        });
       }
     },
   );

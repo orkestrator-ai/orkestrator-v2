@@ -218,6 +218,20 @@ exit 0
         expect(String(failure)).toContain("firewall-failed");
       },
     );
+    // A firewall failure carries the reason its container's log names.
+    await withDockerScript(
+      `#!/bin/sh
+case "$1" in
+  exec) printf '%s\\n5000\\n' '${record({ phase: "failed", failureCode: "firewall-failed" })}' ;;
+  inspect) printf 'true 2026-12-30T13:00:00Z\\n' ;;
+  logs) [ "$3" = 2026-12-30T13:00:00Z ] && printf 'ERROR: Failed to fetch GitHub IP ranges: GitHub answered HTTP 503\\n' ;;
+esac
+`,
+      async () => {
+        const failure = await waitForContainerBoot("container-1", { pollMs: 1 }).catch((e) => e);
+        expect(String(failure)).toContain("(firewall-failed). GitHub answered HTTP 503");
+      },
+    );
     await withDockerScript(
       `#!/bin/sh
 case "$1" in

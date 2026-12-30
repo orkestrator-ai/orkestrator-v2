@@ -33,6 +33,25 @@ export function agentTestTerminalSurvival(
 }
 
 /**
+ * The directory in which this machine's test profiles share one copy of
+ * GitHub's address ranges (`git/github-ranges-cache.ts`), set by `dev:test`.
+ * Honoured only in an isolated agent-test backend whose data directory is not
+ * the default one; `undefined` everywhere else, so an installation never reads
+ * or writes it.
+ */
+export const AGENT_TEST_GITHUB_RANGES_DIR_ENV = "ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR";
+
+export function agentTestGithubRangesDirectory(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (env.ORKESTRATOR_AGENT_TEST_ISOLATED !== "1") return undefined;
+  const directory = env[AGENT_TEST_GITHUB_RANGES_DIR_ENV]?.trim();
+  if (!directory || !path.isAbsolute(directory)) return undefined;
+  return isDefaultDataDir(dataDir, process.platform, env) ? undefined : directory;
+}
+
+/**
  * The loopback origin an agent-test profile's backend reads Claude and Codex
  * plan usage from instead of the providers' hosts (to-do 7542 (retired), task 1), so a
  * two-backend spec can script usage readings for fixture accounts without

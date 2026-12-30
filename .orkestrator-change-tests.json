@@ -216,6 +216,11 @@
       "reason": "It searches the backend and the image for commands run as root"
     },
     {
+      "when": ["docker/init-firewall.sh", "docker/network-policy-entrypoint.sh"],
+      "files": ["apps/backend/src/core/containers/firewall-failure.test.ts"],
+      "reason": "It checks that every line that ends a firewall boot has a reason to show"
+    },
+    {
       "when": ["apps/backend/src/**/*.ts"],
       "files": [
         "apps/backend/src/core/storage/writer-guards-raw.test.ts",

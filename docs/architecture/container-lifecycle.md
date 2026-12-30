@@ -1289,6 +1289,27 @@ A backend fetch that writes no seed logs `github-ranges.fetch-failed` with its
 outcome class (`http-4xx`, `rate-limited`, `timeout`, `malformed`, …), never
 the answer's body or a token.
 
+When the firewall fails, `init-firewall.sh` ends its log with one `ERROR:` line
+that names the cause. For the ranges that is the hourly limit (with the reset
+time when GitHub's `x-ratelimit-reset` gave one within a day), another HTTP
+status, no answer, or an answer that was no list of ranges. The backend reads
+the failed container's log since that start and puts a fixed sentence for the
+line in the start error (`containers/firewall-failure.ts`), because the
+gateway and its log may be removed right after. It never passes on the log's
+own text, and a line it does not know gives the general message. An image
+built before the cause was in the line is read through curl's status.
+
+Test profiles (`dev:test`) on one machine also share one copy of the ranges,
+in `github-ranges-shared/` beside `profiles/` in the development root. A
+profile's hourly refresh takes a copy under an hour old without asking GitHub;
+otherwise one profile asks while the others wait, and its answer becomes the
+copy. When GitHub refuses, a copy under a week old is used with its original
+date, so the firewall still judges its age, and no profile asks again for an
+hour. A copy that is not exactly a seed (damaged, future-dated, over the size
+bound, a link) is refused whole. The launcher names the directory and only an
+isolated agent-test backend honours it (`agentTestGithubRangesDirectory`), so
+an installation neither reads nor writes it.
+
 The seed lives alone in `<data directory>/github-ranges-seed/github-ranges`,
 and whichever container runs the firewall (the egress gateway, or a
 restricted runtime without one) binds that directory read-only at

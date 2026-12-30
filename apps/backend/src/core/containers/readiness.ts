@@ -4,6 +4,7 @@ import {
 } from "@orkestrator/protocol/container-lifecycle";
 import { copyOutBounded, extractSingleTarFile } from "./copy-out.js";
 import { COPY_REFUSED_REMEDY } from "./copy-refusal.js";
+import { readFirewallFailure } from "./firewall-failure.js";
 import type { EnvironmentOperations } from "../environments/index.js";
 import { isDockerDaemonUnreachable } from "./cli-errors.js";
 import { CommandFailedError, runCommand } from "../shell.js";
@@ -259,6 +260,8 @@ export class ContainerInitializationError extends Error {
   constructor(
     readonly reason: "failed" | "timed-out",
     readonly failureCode: string | null,
+    /** Why, as a sentence safe to show, when the container's log names it. */
+    detail: string | null = null,
   ) {
     super(
       formatContainerLifecycleError(
@@ -268,12 +271,29 @@ export class ContainerInitializationError extends Error {
             ? `Container initialization failed, and Docker refused to copy the container's boot record out (${BOOT_RECORD_REFUSED}), so the reason is unknown. Check the container logs. ${COPY_REFUSED_REMEDY}`
             : failureCode === BOOT_STATUS_MISSING
               ? `Container is not ready: its image predates boot status (${BOOT_STATUS_MISSING}). Rebuild the container to use the current image.`
-              : `Container initialization failed (${failureCode ?? "unknown"}). Check the container logs, then retry.`
+              : `Container initialization failed (${failureCode ?? "unknown"}). ${detail ?? "Check the container logs, then retry."}`
           : "Container initialization did not complete in time. Retry once the container is ready.",
       ),
     );
     this.name = "ContainerInitializationError";
   }
+}
+
+/** A failed boot's error, with the firewall's own reason when that is what failed. */
+async function bootFailure(
+  containerId: string,
+  failureCode: string | null,
+  startedAt?: string,
+): Promise<ContainerInitializationError> {
+  if (failureCode !== "firewall-failed") {
+    return new ContainerInitializationError("failed", failureCode);
+  }
+  const since = startedAt ?? (await containerRunState(containerId)).startedAt;
+  return new ContainerInitializationError(
+    "failed",
+    failureCode,
+    await readFirewallFailure(containerId, since),
+  );
 }
 
 /** Default budget for one boot, separate from clone, setup and bridge deadlines. */
@@ -317,7 +337,7 @@ export async function waitForContainerBoot(
     if (observation.kind === "current") {
       if (observation.phase === "ready") return observation.bootId;
       if (observation.phase === "failed") {
-        throw new ContainerInitializationError("failed", observation.failureCode);
+        throw await bootFailure(containerId, observation.failureCode);
       }
     }
     unreachableStreak = observation.kind === "unreachable" ? unreachableStreak + 1 : 0;
@@ -331,7 +351,7 @@ export async function waitForContainerBoot(
       const state = await containerRunState(containerId, options.inspectTimeoutMs);
       if (state.running === false) {
         const recorded = await readExitedBootFailure(containerId, state.startedAt);
-        throw new ContainerInitializationError("failed", recorded ?? "container-exited");
+        throw await bootFailure(containerId, recorded ?? "container-exited", state.startedAt);
       }
     }
     if (now() >= deadline) throw new ContainerInitializationError("timed-out", null);

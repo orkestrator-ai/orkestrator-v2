@@ -10,6 +10,7 @@ import {
   forgetNetworkOwner,
   PROBE_WINDOW_MS,
   probeIterations,
+  readFirewallFailure,
   startDockerContainer,
 } from "./containers/index.js";
 import type { NetworkPolicyVersion } from "./containers/network.js";
@@ -341,7 +342,9 @@ async function gatewayFirewallState(
 
 /**
  * Waits for the gateway's current boot to apply its firewall. A failed or
- * missing report, or a gateway that stopped, refuses the workload's start.
+ * missing report, or a gateway that stopped, refuses the workload's start
+ * and says why when the gateway's log names a known cause: the caller may
+ * remove the gateway, and its log with it, right after.
  * Each read waits inside the gateway for up to a window (`windowMs`), so the
  * report is seen as soon as it is written and an unfinished firewall costs
  * one Docker call per window. The gateway is inspected only when the exec
@@ -363,18 +366,27 @@ export async function waitForEgressGatewayFirewall(
     );
     if (state === "applied") return;
     if (state === "failed") {
+      const failed = await inspectGateway(gatewayId).catch(() => null);
+      const reason =
+        failed && failed !== "missing"
+          ? await readFirewallFailure(gatewayId, failed.startedAt)
+          : null;
       throw lifecycleError(
         "not-ready",
-        "The environment's egress gateway could not apply its network policy, so the container was not started. Check the gateway's logs, then retry.",
+        `The environment's egress gateway could not apply its network policy, so the container was not started. ${reason ?? "Check the gateway's logs, then retry."}`,
       );
     }
     // An inspection failure is a daemon/protocol error, not evidence of a
     // pending policy. Surface it so the caller can retry without a policy timeout.
     const inspection = state === null ? await inspectGateway(gatewayId) : null;
     if (inspection === "missing" || (inspection && !inspection.running)) {
+      const reason =
+        inspection === "missing"
+          ? null
+          : await readFirewallFailure(gatewayId, inspection.startedAt);
       throw lifecycleError(
         "not-ready",
-        "The environment's egress gateway stopped before applying its network policy, so the container was not started. Retry the start.",
+        `The environment's egress gateway stopped before applying its network policy, so the container was not started. ${reason ?? "Retry the start."}`,
       );
     }
     if (Date.now() >= deadline) {

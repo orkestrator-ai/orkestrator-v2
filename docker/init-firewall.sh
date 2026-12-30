@@ -91,7 +91,13 @@ firewall_fail_closed() {
     ip6tables -P OUTPUT DROP 2>/dev/null || true
     write_status "{\"policy\":$NETWORK_POLICY,\"mode\":\"restricted\",\"state\":\"failed\",\"appliedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" 2>/dev/null || true
 }
-trap firewall_fail_closed ERR
+# Says in the log that a command failed, for a failure no line below names. On
+# stderr, because the trap also fires inside command substitutions.
+firewall_command_failed() {
+    echo "ERROR: Firewall setup command failed at line $1" >&2
+    firewall_fail_closed
+}
+trap 'firewall_command_failed "$LINENO"' ERR
 
 # IPv6 is not enforced by the rules below, so it is closed outright: only
 # loopback. A container that has a non-loopback IPv6 address and no working
@@ -265,9 +271,39 @@ fi
 GITHUB_SEED="$ORK_GITHUB_SEED"
 GITHUB_CACHE="$ORK_GITHUB_CACHE"
 GITHUB_SOURCE=""
+# Why the live fetch gave no ranges, for the log line the backend turns into
+# the start error (containers/firewall-failure.ts). Never the answer's body.
+GITHUB_FAILURE=""
+
+# Names a refused fetch from the last response's status and rate-limit headers.
+# GitHub answers a spent allowance with 403 or 429 and no remaining calls.
+describe_github_refusal() {
+    local headers="$1" status remaining reset now
+    IFS=' ' read -r status remaining reset < <(awk '
+        { sub(/\r$/, "") }
+        /^HTTP\// { status = $2; remaining = "-"; reset = "-" }
+        tolower($1) == "x-ratelimit-remaining:" { remaining = $2 }
+        tolower($1) == "x-ratelimit-reset:" { reset = $2 }
+        END { if (status != "") print status, remaining, reset }' "$headers" 2>/dev/null) || true
+    if [[ ! "${status:-}" =~ ^[1-5][0-9][0-9]$ ]]; then
+        GITHUB_FAILURE="GitHub did not answer"
+    elif [[ "$status" =~ ^(403|429)$ ]] && [ "$remaining" = 0 ]; then
+        GITHUB_FAILURE="hourly limit used up"
+        now=$(ork_now)
+        # The allowance is hourly; a reset outside the next day is not one.
+        if [[ "$reset" =~ ^[1-9][0-9]{8,10}$ ]] && [ "$reset" -gt "$now" ] && [ "$reset" -le $((now + 86400)) ]; then
+            GITHUB_FAILURE="$GITHUB_FAILURE, resets $(ork_iso "$reset")"
+        fi
+    elif [ "$status" = 200 ]; then
+        GITHUB_FAILURE="the answer was cut off"
+    else
+        GITHUB_FAILURE="GitHub answered HTTP $status"
+    fi
+}
 
 fetch_github_ranges() {
-    local gh_ranges tmp address
+    local gh_ranges tmp address headers
+    GITHUB_FAILURE="api.github.com did not resolve"
     local resolve_args=()
     if [ -d "$ORK_POLICY_DIR/trusted-network" ]; then
         address=$(ork_dig +short A api.github.com | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { print; exit }')
@@ -275,7 +311,15 @@ fetch_github_ranges() {
         resolve_args=(--resolve "api.github.com:443:$address")
     fi
     echo "Fetching GitHub IP ranges..."
-    gh_ranges=$(curl -fsS --max-time 20 "${resolve_args[@]}" https://api.github.com/meta) || return 1
+    GITHUB_FAILURE="GitHub did not answer"
+    headers=$(mktemp) || return 1
+    if ! gh_ranges=$(curl -fsS -D "$headers" --max-time 20 "${resolve_args[@]}" https://api.github.com/meta); then
+        describe_github_refusal "$headers"
+        rm -f "$headers"
+        return 1
+    fi
+    rm -f "$headers"
+    GITHUB_FAILURE="the answer was not a list of address ranges"
     [ -n "$gh_ranges" ] || return 1
     if ! echo "$gh_ranges" | jq -e '.web and .api and .git' >/dev/null; then
         echo "ERROR: GitHub API response missing required fields"
@@ -301,7 +345,7 @@ elif ork_ranges_fresh_within "$GITHUB_SEED" 604800 && ork_load_github_ranges all
 elif ork_ranges_fresh_within "$GITHUB_CACHE" 604800 && ork_load_github_ranges allowed-domains "$GITHUB_CACHE"; then
     GITHUB_SOURCE=cached GITHUB_FILE="$GITHUB_CACHE"
 else
-    echo "ERROR: Failed to fetch GitHub IP ranges"
+    echo "ERROR: Failed to fetch GitHub IP ranges: $GITHUB_FAILURE"
     exit 1
 fi
 # Refreshes rebuild the set from the ranges this boot accepted.

@@ -50,6 +50,8 @@ async function fakeDaemon(options: {
   /** Polls that find no report before the firewall shows; then the gateway exits if `exitInstead`. */
   pendingPolls?: number;
   exitInstead?: boolean;
+  /** What `docker logs` prints for the gateway. */
+  gatewayLog?: string;
 }): Promise<string> {
   const dir = await tempDir("ork-egress-daemon-");
   cleanup.push(dir);
@@ -83,6 +85,8 @@ case "$*" in
     if [ "${options.exitInstead ?? false}" = true ]; then printf false > ${dir}/gw-running; exit 0; fi
     if [ -e ${dir}/restarted ]; then printf '%s' '${options.firewallAfterRestart ?? options.firewall ?? '{"state":"applied"}'}';
     else printf '%s' '${options.firewall ?? '{"state":"applied"}'}'; fi ;;
+  "logs --since ${options.gatewayStartedAt ?? "2026-10-25T10:00:00Z"} --tail 200 ${GATEWAY}")
+    printf '%s\\n' "${options.gatewayLog ?? ""}" ;;
   "port ${GATEWAY} 4097/tcp") printf '127.0.0.1:49200\\n' ;;
   "port wl 4097/tcp") ;;
 esac
@@ -220,7 +224,11 @@ exec sh -c "$(printf '%s' "$5" | sed 's#/run/orkestrator-firewall#${dir}#g')"
           if (outcome === "applied") await waited;
           else await expect(waited).rejects.toThrow("could not apply its network policy");
           expect(performance.now() - started).toBeLessThan(1_500);
-          expect((await log.read()).trim().split("\n")).toEqual(["exec"]);
+          // Only a failure asks Docker anything more: when the gateway
+          // started, for the log that says why.
+          expect((await log.read()).trim().split("\n")).toEqual(
+            outcome === "applied" ? ["exec"] : ["exec", "inspect"],
+          );
         },
       );
     });
@@ -348,6 +356,50 @@ exec sh -c "$(printf '%s' "$5" | sed 's#/run/orkestrator-firewall#${dir}#g')"
         prepareEgressGatewayForStart("wl", { pollMs: 1, timeoutMs: 20 }),
       ).rejects.toThrow("did not apply its network policy in time");
     });
+  });
+
+  test("a refused start says why when the gateway's log names it", async () => {
+    const start = () => prepareEgressGatewayForStart("wl", { pollMs: 1 }).catch(String);
+    const cases = [
+      {
+        log: "ERROR: Failed to fetch GitHub IP ranges: hourly limit used up, resets 2026-12-30T14:05:00Z",
+        says: "so the container was not started. GitHub's hourly limit for calls without a sign-in is used up, so its address ranges could not be fetched. Try again after 2026-12-30 14:05 UTC",
+      },
+      {
+        log: "ERROR: Firewall verification failed - unable to reach https://github.com",
+        says: "github.com could not be reached",
+      },
+      { log: "ERROR: something new at 203.0.113.9", says: "Check the gateway's logs, then retry." },
+    ];
+    for (const { log, says } of cases) {
+      resetNetworkOwnerCache();
+      await withDockerScript(
+        await fakeDaemon({
+          gatewayRunning: true,
+          firewall: '{"state":"failed"}',
+          gatewayLog: log,
+        }),
+        async (calls) => {
+          const message = await start();
+          expect(message).toContain("could not apply its network policy");
+          expect(message).toContain(says);
+          expect(message).not.toContain("203.0.113.9");
+          expect(await calls.read()).not.toContain("start wl");
+        },
+      );
+    }
+    resetNetworkOwnerCache();
+    await withDockerScript(
+      await fakeDaemon({
+        gatewayRunning: false,
+        pendingPolls: 1,
+        exitInstead: true,
+        gatewayLog: "Invalid network policy version",
+      }),
+      async () => {
+        expect(await start()).toContain("recorded network policy is not valid");
+      },
+    );
   });
 
   test("a new start restarts a failed running gateway once and waits for a fresh report", async () => {

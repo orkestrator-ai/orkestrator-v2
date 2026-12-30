@@ -589,6 +589,7 @@ describe("Electron backend process supervisor", () => {
         ORKESTRATOR_INVOKE_BATCH: "off",
         CURSOR_BRIDGE_MAX_TRANSCRIPT_BYTES: "262144",
         ORKESTRATOR_AGENT_TEST_USAGE_ORIGIN: "http://127.0.0.1:43123",
+        ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR: "/dev-root/github-ranges-shared",
         ORKESTRATOR_AGENT_TEST_ANTHROPIC_ORIGIN: "http://127.0.0.1:43124",
       },
       "2.8.2",
@@ -638,6 +639,10 @@ describe("Electron backend process supervisor", () => {
     expect(isolated.CURSOR_BRIDGE_MAX_TRANSCRIPT_BYTES).toBe("262144");
     // And the loopback usage origin a two-backend account spec scripts.
     expect(isolated.ORKESTRATOR_AGENT_TEST_USAGE_ORIGIN).toBe("http://127.0.0.1:43123");
+    // And where profiles share GitHub's ranges.
+    expect(isolated.ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR).toBe(
+      "/dev-root/github-ranges-shared",
+    );
     expect(isolated.ORKESTRATOR_AGENT_TEST_ANTHROPIC_ORIGIN).toBe("http://127.0.0.1:43124");
     expect(isolated.HOME).toBe("/profiles/qa/credentials/home");
     expect(isolated.ORKESTRATOR_AGENT_TEST_HOST_HOME).toBe("/Users/tester");

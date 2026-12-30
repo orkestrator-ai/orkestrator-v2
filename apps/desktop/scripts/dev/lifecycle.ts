@@ -1253,6 +1253,16 @@ export async function startDevelopment(
         // with one another. Let the OS reserve an isolated control-MCP port;
         // the backend publishes that URL in its descriptor and readiness frame.
         ORKESTRATOR_CONTROL_MCP_PORT: electronEnv.ORKESTRATOR_CONTROL_MCP_PORT ?? "0",
+        // Outside the profile, so a fresh one starts with the ranges an earlier
+        // one fetched instead of asking GitHub again.
+        ...(flavor === "agent-test"
+          ? {
+              ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR: path.join(
+                developmentRootOfProfile(profile.profileRoot),
+                "github-ranges-shared",
+              ),
+            }
+          : {}),
       },
     });
     // Listen for the exit now: Electron can exit while readiness, status

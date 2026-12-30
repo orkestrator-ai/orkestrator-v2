@@ -192,6 +192,11 @@ const AGENT_TEST_SAFE_ENV_NAMES = new Set([
   // A loopback Anthropic origin every Claude bridge of the isolated backend
   // is pointed at (to-do 7542 (retired)), under the same gate (`agentTestAnthropicOrigin`).
   "ORKESTRATOR_AGENT_TEST_ANTHROPIC_ORIGIN",
+  // Where test profiles share one copy of GitHub's published address ranges,
+  // so repeated runs do not spend its hourly limit. A directory of public
+  // data, honoured only in an isolated agent-test profile
+  // (`agentTestGithubRangesDirectory`).
+  "ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR",
   "ORKESTRATOR_CONTROL_MCP_PORT",
   "ORKESTRATOR_GATEWAY_DISABLED",
   // The gateway compression mode (`off`, `body`, `on`), so an isolated profile

@@ -138,6 +138,9 @@ export {
   type FailedCheckReport,
 } from "./github-failed-checks.js";
 export {
+  formatGithubRangesSeed,
+  githubRangesSeed,
+  githubRangesSeedDirectory,
   githubRangesSeedMountArguments,
   prepareGithubRangesSeedBind,
 } from "./github-ranges-cache.js";

@@ -15,7 +15,6 @@ import {
 import { cn } from "@/lib/utils";
 import { FileIcon } from "./FileIcon";
 import { useFilesPanelStore } from "@/stores/filesPanelStore";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import type { FileNode } from "@/lib/backend";
 import {
   ContextMenu,
@@ -90,9 +89,11 @@ function stopContextMenuPropagation(event: { stopPropagation(): void }): void {
   event.stopPropagation();
 }
 
-interface FileTreeNodeProps {
-  item: FileNode;
-  depth: number;
+/** The row's own height is `h-7`; `FILE_TREE_ROW_REM` counts on it. */
+const ROW_CLASS = "flex h-7 min-w-0 items-center";
+
+/** What a row shows and does, the same for every row of one tree. */
+export interface FileTreeRowActions {
   onFileClick?: (path: string, event: MouseEvent<HTMLButtonElement>) => void;
   onReveal?: (path: string) => void;
   changedPaths?: ReadonlySet<string>;
@@ -114,9 +115,26 @@ interface FileTreeNodeProps {
   movePending?: boolean;
 }
 
+interface FileTreeNodeProps extends FileTreeRowActions {
+  item: FileNode;
+  depth: number;
+  /** Whether this folder is open. */
+  isExpanded?: boolean;
+  /** The element holding an open folder's contents. */
+  contentsId?: string;
+}
+
+/** The left padding of a row's content at `depth`. */
+export function fileTreeIndent(depth: number): number {
+  return depth * 12 + 8;
+}
+
+/** One row of the tree: a folder's own row without its contents, or a file. */
 export const FileTreeNode = memo(function FileTreeNode({
   item,
   depth,
+  isExpanded = false,
+  contentsId,
   onFileClick,
   onReveal,
   changedPaths = EMPTY_CHANGED_PATHS,
@@ -133,13 +151,7 @@ export const FileTreeNode = memo(function FileTreeNode({
   onCreateFile,
   movePending = false,
 }: FileTreeNodeProps) {
-  // A boolean per node: selecting the whole array re-rendered every node of
-  // the tree whenever any one folder was expanded or collapsed.
-  const isExpanded = useFilesPanelStore((state) => state.expandedFolders.includes(item.path));
   const setFolderExpanded = useFilesPanelStore((state) => state.setFolderExpanded);
-  const isLoadingContents = useFilesPanelStore((state) => state.loadingFolders.includes(item.path));
-  const failedContents = useFilesPanelStore((state) => state.failedFolders.includes(item.path));
-  const retryFolderLoad = useFilesPanelStore((state) => state.retryFolderLoad);
   const syncAcrossMachines = useFileSyncAcrossMachines();
   const isFolder = item.isDirectory;
   const [isDragOver, setIsDragOver] = useState(false);
@@ -147,184 +159,133 @@ export const FileTreeNode = memo(function FileTreeNode({
   const isSelected = selectedPaths.has(item.path);
   const actionPaths = pathsForFileAction(item.path, selectedPaths);
 
-  const paddingLeft = depth * 12 + 8; // Indentation based on depth
+  const paddingLeft = fileTreeIndent(depth);
 
   if (isFolder) {
     const folderRow = (
-      <CollapsibleTrigger asChild>
-        <button
-          onDragEnter={(event) => {
-            if (
-              movePending ||
-              ((!onMove || !isWorkspaceFileDrag(event)) &&
-                (!onCopyFiles || !isExternalFileDrag(event)))
-            ) {
-              return;
-            }
+      <button
+        type="button"
+        aria-expanded={isExpanded}
+        aria-controls={contentsId}
+        onClick={() => setFolderExpanded(item.path, !isExpanded)}
+        onDragEnter={(event) => {
+          if (
+            movePending ||
+            ((!onMove || !isWorkspaceFileDrag(event)) &&
+              (!onCopyFiles || !isExternalFileDrag(event)))
+          ) {
+            return;
+          }
+          event.preventDefault();
+          setIsDragOver(true);
+        }}
+        onDragOver={(event) => {
+          const workspaceDrag = Boolean(onMove) && isWorkspaceFileDrag(event);
+          const externalDrag = Boolean(onCopyFiles) && isExternalFileDrag(event);
+          if (movePending || (!workspaceDrag && !externalDrag)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = externalDrag ? "copy" : "move";
+          setIsDragOver(true);
+        }}
+        onDragLeave={(event) => {
+          if (
+            event.relatedTarget instanceof Node &&
+            event.currentTarget.contains(event.relatedTarget)
+          ) {
+            return;
+          }
+          setIsDragOver(false);
+        }}
+        onDrop={(event) => {
+          setIsDragOver(false);
+          if (movePending) return;
+          if (onMove && isWorkspaceFileDrag(event)) {
+            const sourcePaths = decodeWorkspaceFileDrag(
+              event.dataTransfer.getData(FILE_DRAG_TYPE),
+            ).filter((sourcePath) => workspaceParentDirectory(sourcePath) !== item.path);
+            if (sourcePaths.length === 0) return;
             event.preventDefault();
-            setIsDragOver(true);
-          }}
-          onDragOver={(event) => {
-            const workspaceDrag = Boolean(onMove) && isWorkspaceFileDrag(event);
-            const externalDrag = Boolean(onCopyFiles) && isExternalFileDrag(event);
-            if (movePending || (!workspaceDrag && !externalDrag)) return;
+            setFolderExpanded(item.path, true);
+            onMove(sourcePaths, item.path);
+            return;
+          }
+          if (onCopyFiles && isExternalFileDrag(event)) {
+            const drop = externalFilesFromDataTransfer(event.dataTransfer);
+            if (drop.files.length === 0 && drop.folders.length === 0) return;
             event.preventDefault();
-            event.dataTransfer.dropEffect = externalDrag ? "copy" : "move";
-            setIsDragOver(true);
-          }}
-          onDragLeave={(event) => {
-            if (
-              event.relatedTarget instanceof Node &&
-              event.currentTarget.contains(event.relatedTarget)
-            ) {
-              return;
-            }
-            setIsDragOver(false);
-          }}
-          onDrop={(event) => {
-            setIsDragOver(false);
-            if (movePending) return;
-            if (onMove && isWorkspaceFileDrag(event)) {
-              const sourcePaths = decodeWorkspaceFileDrag(
-                event.dataTransfer.getData(FILE_DRAG_TYPE),
-              ).filter((sourcePath) => workspaceParentDirectory(sourcePath) !== item.path);
-              if (sourcePaths.length === 0) return;
-              event.preventDefault();
-              setFolderExpanded(item.path, true);
-              onMove(sourcePaths, item.path);
-              return;
-            }
-            if (onCopyFiles && isExternalFileDrag(event)) {
-              const drop = externalFilesFromDataTransfer(event.dataTransfer);
-              if (drop.files.length === 0 && drop.folders.length === 0) return;
-              event.preventDefault();
-              setFolderExpanded(item.path, true);
-              onCopyFiles(drop, item.path);
-            }
-          }}
+            setFolderExpanded(item.path, true);
+            onCopyFiles(drop, item.path);
+          }
+        }}
+        className={cn(
+          "flex h-7 w-full items-center gap-1.5 rounded-sm py-1 text-sm text-foreground transition-colors",
+          isDragOver ? "bg-primary/15 ring-1 ring-inset ring-primary/60" : "hover:bg-hover",
+        )}
+        style={{ paddingLeft }}
+      >
+        <ChevronRight
           className={cn(
-            "flex w-full items-center gap-1.5 rounded-sm py-1 text-sm text-foreground transition-colors",
-            isDragOver ? "bg-primary/15 ring-1 ring-inset ring-primary/60" : "hover:bg-hover",
+            "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
+            isExpanded && "rotate-90",
           )}
-          style={{ paddingLeft }}
-        >
-          <ChevronRight
-            className={cn(
-              "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-200",
-              isExpanded && "rotate-90",
-            )}
-          />
-          {isExpanded ? (
-            <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
-          ) : (
-            <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
-          )}
-          <span className="truncate">{item.name}</span>
-        </button>
-      </CollapsibleTrigger>
+        />
+        {isExpanded ? (
+          <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+        ) : (
+          <Folder className="h-4 w-4 shrink-0 text-muted-foreground" />
+        )}
+        <span className="truncate">{item.name}</span>
+      </button>
     );
 
+    if (!onCreateFile && !onCreateFolder && !onDeleteFolder && !onRequestRename) return folderRow;
     return (
-      <Collapsible open={isExpanded} onOpenChange={(open) => setFolderExpanded(item.path, open)}>
-        {onCreateFile || onCreateFolder || onDeleteFolder || onRequestRename ? (
-          <ContextMenu>
-            <ContextMenuTrigger
-              asChild
-              onPointerDown={stopContextMenuPropagation}
-              onContextMenu={stopContextMenuPropagation}
-            >
-              <div>{folderRow}</div>
-            </ContextMenuTrigger>
-            <ContextMenuContent>
-              {onCreateFile && (
-                <ContextMenuItem disabled={movePending} onSelect={() => onCreateFile(item.path)}>
-                  <FilePlus />
-                  New file
-                </ContextMenuItem>
-              )}
-              {onCreateFolder && (
-                <ContextMenuItem disabled={movePending} onSelect={() => onCreateFolder(item.path)}>
-                  <FolderPlus />
-                  New folder
-                </ContextMenuItem>
-              )}
-              <ContextMenuItem onSelect={() => void copyFilePath(item.path)}>
-                <Copy />
-                Copy path
-              </ContextMenuItem>
-              {onRequestRename && (
-                <ContextMenuItem
-                  disabled={movePending}
-                  onSelect={() => onRequestRename(item.path, true)}
-                >
-                  <Pencil />
-                  Rename…
-                </ContextMenuItem>
-              )}
-              {onDeleteFolder && (
-                <ContextMenuItem
-                  variant="destructive"
-                  disabled={movePending}
-                  onSelect={() => onDeleteFolder(item.path)}
-                >
-                  <Trash2 />
-                  Delete folder
-                </ContextMenuItem>
-              )}
-            </ContextMenuContent>
-          </ContextMenu>
-        ) : (
-          folderRow
-        )}
-        <CollapsibleContent>
-          {(item.truncated || isLoadingContents || failedContents) && (
-            <p
-              className="py-1 pr-2 text-xs text-muted-foreground"
-              style={{ paddingLeft: paddingLeft + 12 }}
-            >
-              {isLoadingContents ? (
-                "Loading folder…"
-              ) : failedContents ? (
-                <>
-                  <span role="status">Could not load folder.</span>{" "}
-                  <button
-                    type="button"
-                    aria-label={`Retry loading ${item.path}`}
-                    className="rounded text-foreground underline underline-offset-2 hover:text-primary focus-hairline focus-hairline-outset"
-                    onClick={() => retryFolderLoad(item.path)}
-                  >
-                    Retry
-                  </button>
-                </>
-              ) : (
-                "Some folder contents are not shown."
-              )}
-            </p>
+      <ContextMenu>
+        <ContextMenuTrigger
+          asChild
+          onPointerDown={stopContextMenuPropagation}
+          onContextMenu={stopContextMenuPropagation}
+        >
+          <div>{folderRow}</div>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          {onCreateFile && (
+            <ContextMenuItem disabled={movePending} onSelect={() => onCreateFile(item.path)}>
+              <FilePlus />
+              New file
+            </ContextMenuItem>
           )}
-          {item.children?.map((child) => (
-            <FileTreeNode
-              key={child.path}
-              item={child}
-              depth={depth + 1}
-              onFileClick={onFileClick}
-              onReveal={onReveal}
-              changedPaths={changedPaths}
-              selectedPaths={selectedPaths}
-              onContextSelect={onContextSelect}
-              onRevert={onRevert}
-              onDelete={onDelete}
-              onDeleteFolder={onDeleteFolder}
-              onMove={onMove}
-              onCopyFiles={onCopyFiles}
-              onRequestMove={onRequestMove}
-              onRequestRename={onRequestRename}
-              onCreateFolder={onCreateFolder}
-              onCreateFile={onCreateFile}
-              movePending={movePending}
-            />
-          ))}
-        </CollapsibleContent>
-      </Collapsible>
+          {onCreateFolder && (
+            <ContextMenuItem disabled={movePending} onSelect={() => onCreateFolder(item.path)}>
+              <FolderPlus />
+              New folder
+            </ContextMenuItem>
+          )}
+          <ContextMenuItem onSelect={() => void copyFilePath(item.path)}>
+            <Copy />
+            Copy path
+          </ContextMenuItem>
+          {onRequestRename && (
+            <ContextMenuItem
+              disabled={movePending}
+              onSelect={() => onRequestRename(item.path, true)}
+            >
+              <Pencil />
+              Rename…
+            </ContextMenuItem>
+          )}
+          {onDeleteFolder && (
+            <ContextMenuItem
+              variant="destructive"
+              disabled={movePending}
+              onSelect={() => onDeleteFolder(item.path)}
+            >
+              <Trash2 />
+              Delete folder
+            </ContextMenuItem>
+          )}
+        </ContextMenuContent>
+      </ContextMenu>
     );
   }
 
@@ -336,7 +297,7 @@ export const FileTreeNode = memo(function FileTreeNode({
 
   // File node
   const fileRow = (
-    <div className="group flex min-w-0 items-center">
+    <div className={cn("group", ROW_CLASS)}>
       <button
         aria-pressed={isSelected}
         onClick={(event) => onFileClick?.(item.path, event)}

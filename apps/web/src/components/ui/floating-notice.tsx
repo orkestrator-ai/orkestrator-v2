@@ -395,6 +395,7 @@ export function FloatingNotice({
   summary,
   pill,
   icon,
+  openFor,
   actions,
   onDismiss,
   dismissLabel,
@@ -412,6 +413,11 @@ export function FloatingNotice({
   /** What the pill shows beside its icon; the label when absent. */
   pill?: ReactNode;
   icon?: LucideIcon;
+  /**
+   * What the card is open for at once, even where it would start as a pill: for
+   * something that cannot wait to be found. Folding it holds until this changes.
+   */
+  openFor?: string;
   actions?: ReactNode;
   onDismiss?: () => void;
   dismissLabel?: string;
@@ -447,11 +453,17 @@ export function FloatingNotice({
   const quiet = shown.quiet === announcement;
   // A choice applies to the placement it was made in; a resize across the
   // breakpoint starts the new placement in its default state.
-  const [choice, setChoice] = useState<{ placement: FloatingNoticePlacement; open: boolean }>();
+  const [choice, setChoice] = useState<{
+    placement: FloatingNoticePlacement;
+    openFor: string | undefined;
+    open: boolean;
+  }>();
   const open =
     placement === "beside" ||
-    (choice?.placement === placement ? choice.open : placement === "over");
-  const setOpen = (next: boolean) => setChoice({ placement, open: next });
+    (choice?.placement === placement && choice.openFor === openFor
+      ? choice.open
+      : placement === "over" || openFor !== undefined);
+  const setOpen = (next: boolean) => setChoice({ placement, openFor, open: next });
   // The pill and the card replace each other, so focus follows the one shown:
   // opening moves it into the card, closing from inside returns it to the pill.
   const cardRef = useRef<HTMLDivElement>(null);
@@ -466,12 +478,12 @@ export function FloatingNotice({
     if (placement !== "pill" || !open) return;
     const onPointerDown = (event: PointerEvent) => {
       if (!noticeRef.current?.contains(event.target as Node)) {
-        setChoice({ placement: "pill", open: false });
+        setChoice({ placement: "pill", openFor, open: false });
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [placement, open]);
+  }, [placement, open, openFor]);
 
   const Icon = icon ?? TONE_ICON[tone];
   const dot = <NoticeToneDot tone={tone} />;

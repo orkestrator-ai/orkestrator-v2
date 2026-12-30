@@ -326,6 +326,12 @@ export const COORDINATOR_WORKER_NO_PR_INSTRUCTION =
 export const COORDINATOR_WORKER_VALIDATION_INSTRUCTION =
   "Run the focused checks your changes need and report them. When the prompt below says review follows, leave the required full test suite, typecheck, lint and build passes to review preparation unless it explicitly asks you to run them. When no review follows or the prompt does not say, follow the repository's validation requirements before handoff. Report any required full validation you did not run; do not assume a later review will run it.";
 /**
+ * Told to every delegated worker: when to mark a message for the user. "If it
+ * offers" because a worker on an older node has the instruction but not the mark.
+ */
+export const COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION =
+  "When only the user can act, such as on an approval link or a sign-in, send that message with needsUser true if send_message offers it, so the user sees it at once.";
+/**
  * Told to every delegated worker, whatever the coordinator's prompt says.
  * Workers marked tests passed in PR bodies and reports before running them and
  * reworded a listed report item that no longer fit; verifiers ran nothing and
@@ -333,8 +339,8 @@ export const COORDINATOR_WORKER_VALIDATION_INSTRUCTION =
  */
 export const COORDINATOR_WORKER_EVIDENCE_INSTRUCTION =
   "Report checks only as they ran: mark a check passed only when you ran its command in this session and saw it pass, and run every check the prompt or ticket lists or report it as not run with the reason, never as out of scope. Copy any items the prompt asks you to list word for word; if one no longer applies, keep it and add a note after it. When asked to verify work, rerun at least the tests that cover the changed files yourself: another agent's recorded results are not your evidence.";
-export const COORDINATOR_JOB_DELEGATION_INSTRUCTION = `This is a server-attested same-project worker delegation. Work only inside this disposable environment under its normal sandbox and approval policy, then report meaningful completion, failure, or blocking details through Orkestrator mail. ${COORDINATOR_WORKER_NO_PR_INSTRUCTION} ${COORDINATOR_WORKER_VALIDATION_INSTRUCTION} ${COORDINATOR_WORKER_EVIDENCE_INSTRUCTION}`;
-export const COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION = `This is a server-attested same-project worker delegation. Perform it inside this disposable worker under its normal sandbox and approval policy, then report meaningful completion, failure, or blocking details through Orkestrator mail. ${COORDINATOR_WORKER_NO_PR_INSTRUCTION} ${COORDINATOR_WORKER_VALIDATION_INSTRUCTION} ${COORDINATOR_WORKER_EVIDENCE_INSTRUCTION}`;
+export const COORDINATOR_JOB_DELEGATION_INSTRUCTION = `This is a server-attested same-project worker delegation. Work only inside this disposable environment under its normal sandbox and approval policy, then report meaningful completion, failure, or blocking details through Orkestrator mail. ${COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION} ${COORDINATOR_WORKER_NO_PR_INSTRUCTION} ${COORDINATOR_WORKER_VALIDATION_INSTRUCTION} ${COORDINATOR_WORKER_EVIDENCE_INSTRUCTION}`;
+export const COORDINATOR_ENVIRONMENT_DELEGATION_INSTRUCTION = `This is a server-attested same-project worker delegation. Perform it inside this disposable worker under its normal sandbox and approval policy, then report meaningful completion, failure, or blocking details through Orkestrator mail. ${COORDINATOR_WORKER_NEEDS_USER_INSTRUCTION} ${COORDINATOR_WORKER_NO_PR_INSTRUCTION} ${COORDINATOR_WORKER_VALIDATION_INSTRUCTION} ${COORDINATOR_WORKER_EVIDENCE_INSTRUCTION}`;
 
 export type UserPromptPresentationKind = typeof COORDINATOR_DELEGATION_PRESENTATION;
 

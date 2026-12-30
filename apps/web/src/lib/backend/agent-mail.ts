@@ -76,6 +76,24 @@ export function createAgentMailApi(client: BackendClient) {
     });
   }
 
+  /** One message with its body, which the mailbox snapshots leave out. */
+  function getAgentMailMessage(
+    environmentId: string,
+    tabId: string,
+    messageId: string,
+  ): Promise<AgentMailMessage> {
+    return mail().get_agent_mail_message({ environmentId, tabId, messageId });
+  }
+
+  /** The user has seen this message; the agent's own receipt is separate. */
+  function markAgentMailSeen(
+    environmentId: string,
+    tabId: string,
+    messageId: string,
+  ): Promise<AgentMailMessage> {
+    return mail().mark_agent_mail_seen({ environmentId, tabId, messageId });
+  }
+
   /** Every pair that has exchanged mail, or only one participant's. */
   function listAgentMailConversations(participant?: string): Promise<AgentMailConversationList> {
     return mail().list_agent_mail_conversations(participant ? { participant } : {});
@@ -164,6 +182,8 @@ export function createAgentMailApi(client: BackendClient) {
     getAgentMailMailboxes,
     getAgentMailInboxSnapshot,
     getAgentMailMailbox,
+    getAgentMailMessage,
+    markAgentMailSeen,
     listAgentMailConversations,
     getAgentMailConversation,
     markAgentMailConversationSeen,
@@ -185,6 +205,8 @@ export const {
   getAgentMailMailboxes,
   getAgentMailInboxSnapshot,
   getAgentMailMailbox,
+  getAgentMailMessage,
+  markAgentMailSeen,
   listAgentMailConversations,
   getAgentMailConversation,
   markAgentMailConversationSeen,

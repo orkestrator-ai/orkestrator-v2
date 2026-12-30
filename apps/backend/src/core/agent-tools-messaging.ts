@@ -5,6 +5,7 @@ import {
   AGENT_MAIL_LOOP_BUDGET_REASON,
   refusedForRoom,
   type AgentMailIdentity,
+  type AgentMailMessage,
 } from "@orkestrator/protocol/agent-mail";
 import {
   COMMAND_NODE_COORDINATOR_MAIL_ADDRESS,
@@ -14,7 +15,7 @@ import {
 } from "@orkestrator/protocol/coordinator";
 import { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
-import { int, refine, str, toolInput, withDefault } from "./tool-schema.js";
+import { describe as described, int, refine, str, toolInput, withDefault } from "./tool-schema.js";
 import { keepRefusedReport, refusedReportIsKept } from "./coordinator/index.js";
 import type { StorageService } from "./storage/index.js";
 
@@ -231,6 +232,28 @@ export type AgentMessagingScopeResolver =
       resolve(mailCapability: string): Promise<AgentMessagingToolScope>;
     };
 
+const NEEDS_USER_DESCRIPTION =
+  "True only when the user must act now, such as on an approval link: shown to them at once. Only for your project coordinator.";
+
+/** What the sender is told about a mark it asked for; empty when it asked for none. */
+function needsUserHint(
+  asked: boolean | undefined,
+  message: Pick<AgentMailMessage, "needsUser" | "placement">,
+): string {
+  if (!asked) return "";
+  if (!message.needsUser)
+    return "; needsUser had no effect, as only mail to your project coordinator is shown to the user";
+  // Such a message is in no mailbox, and the user is shown what is in one.
+  return message.placement === "bounced" || message.placement === "undeliverable"
+    ? "; the user was not shown it, so reach them another way"
+    : "; the user sees it now in the coordinator conversation";
+}
+
+/** The same for mail another machine has still to collect, which may predate the mark. */
+function queuedNeedsUserHint(asked: boolean | undefined): string {
+  return asked ? "; the user is shown it there then, unless that machine needs an update" : "";
+}
+
 const WORKER_CAPABILITY_HINT =
   " A build pipeline step whose instructions give it a mailCapability passes it instead, on every mail call.";
 
@@ -341,7 +364,7 @@ export function registerAgentMessagingTools(
     {
       title: "Send an agent message",
       description: describe(
-        `Durably send bounded Markdown text to one other tab. Idle delivery can start a turn that edits files; use a stable requestId when retrying. To reach your project coordinator set toEnvironmentId to "${COORDINATOR_MAIL_ADDRESS}" and omit toTabId: it reaches the coordinator that most recently launched, delegated to or messaged this environment, on this machine or on a command node; on a machine controlled by a command node, with no such contact, it reaches the command node's coordinator. The result names which. Only when the user asks for the coordinator on this machine, set toEnvironmentId to "${LOCAL_COORDINATOR_MAIL_ADDRESS}"; only when they ask for the command node's while another coordinator is working with you, set it to "${COMMAND_NODE_COORDINATOR_MAIL_ADDRESS}". To answer a specific message use reply_message, which always goes back to that message's sender. For an environment with one agent tab, toTabId may be omitted. Subagents share their parent tab's mailbox, so this cannot reach the session that launched you.`,
+        `Durably send Markdown text to one other tab. Idle delivery can start a turn that edits files; reuse the requestId when retrying. To reach your project coordinator set toEnvironmentId to "${COORDINATOR_MAIL_ADDRESS}" and omit toTabId: it reaches the one that last launched, delegated to or messaged this environment, here or on a command node, else the command node's if one controls this machine. The result names which. Only when the user asks, set it to "${LOCAL_COORDINATOR_MAIL_ADDRESS}" for the coordinator on this machine or, while another coordinator works with you, to "${COMMAND_NODE_COORDINATOR_MAIL_ADDRESS}" for the command node's. To answer a message use reply_message, which goes back to its sender. For an environment with one agent tab, toTabId may be omitted. Subagents share their parent tab's mailbox, so this cannot reach the session that launched you.`,
       ),
       inputSchema: toolInput(
         Schema.Struct({
@@ -358,6 +381,7 @@ export function registerAgentMessagingTools(
             ),
           ),
           replyToMessageId: Schema.optionalKey(str({ trim: true, min: 1, max: 256 })),
+          needsUser: Schema.optionalKey(described(Schema.Boolean, NEEDS_USER_DESCRIPTION)),
         }),
       ),
       annotations: {
@@ -370,6 +394,7 @@ export function registerAgentMessagingTools(
     async (args) => {
       const { fromTabId, requestId, toEnvironmentId, toTabId, subject, body, replyToMessageId } =
         args;
+      const marked = args.needsUser ? { needsUser: true as const } : {};
       const input = {
         requestId,
         toEnvironmentId,
@@ -377,6 +402,7 @@ export function registerAgentMessagingTools(
         ...(toTabId !== undefined ? { toTabId } : {}),
         ...(subject !== undefined ? { subject } : {}),
         ...(replyToMessageId !== undefined ? { replyToMessageId } : {}),
+        ...marked,
       };
       const scope = await scopeFor(args);
       consumeRateLimit("send");
@@ -398,6 +424,7 @@ export function registerAgentMessagingTools(
             fromTabId: identity.tabId,
             ...(input.subject ? { subject: input.subject } : {}),
             body: input.body,
+            ...marked,
             ...(input.toEnvironmentId === COMMAND_NODE_COORDINATOR_MAIL_ADDRESS
               ? { allowLocalFallback: false as const }
               : {}),
@@ -407,7 +434,7 @@ export function registerAgentMessagingTools(
             message: { outboxSeq: queued.seq, toEnvironmentId: input.toEnvironmentId },
             placement: "node-outbox",
             coordinator: `command node ${remote.controllerName ?? remote.controllerId}`,
-            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}; delivered when it collects its mail`,
+            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}; delivered when it collects its mail${queuedNeedsUserHint(args.needsUser)}`,
           });
         }
         // Named by the sender, so it never takes the command node route above.
@@ -443,12 +470,13 @@ export function registerAgentMessagingTools(
             : {}),
           placement: message.placement,
           presence: recipient.descriptor.presence,
-          deliveryHint: deliveryHint(
-            message.placement,
-            message.placementReason,
-            recipient.descriptor.injectPolicy,
-            recipient.descriptor.capabilities.canPull,
-          ),
+          deliveryHint:
+            deliveryHint(
+              message.placement,
+              message.placementReason,
+              recipient.descriptor.injectPolicy,
+              recipient.descriptor.capabilities.canPull,
+            ) + needsUserHint(args.needsUser, message),
         });
       } catch (error) {
         return errorText(error);
@@ -547,7 +575,7 @@ export function registerAgentMessagingTools(
     {
       title: "Acknowledge an agent message",
       description: describe(
-        "Explicitly acknowledge one received message separately from the human seen receipt.",
+        "Acknowledge one received message, separately from the human seen receipt.",
       ),
       inputSchema: toolInput(
         Schema.Struct({
@@ -608,6 +636,8 @@ export function registerAgentMessagingTools(
               "body must be at most 32 KiB UTF-8",
             ),
           ),
+          // Described once, on send_message: the published list is bounded.
+          needsUser: Schema.optionalKey(Schema.Boolean),
         }),
       ),
       annotations: {
@@ -619,12 +649,13 @@ export function registerAgentMessagingTools(
     },
     async (input) => {
       const { fromTabId, messageId, requestId, body, subject } = input;
+      const marked = input.needsUser ? { needsUser: true as const } : {};
       const scope = await scopeFor(input);
       consumeRateLimit("send");
       try {
         const { identity } = await assertCallerMailbox(storage, scope, fromTabId);
         // Asked first: the message it answers may be gone by the time it is retried.
-        const repeated = { requestId, body, subject, replyToMessageId: messageId };
+        const repeated = { requestId, body, subject, replyToMessageId: messageId, ...marked };
         if (
           await refusedReportIsKept(
             storage,
@@ -654,13 +685,14 @@ export function registerAgentMessagingTools(
             fromTabId: identity.tabId,
             ...(subject ? { subject } : {}),
             body,
+            ...marked,
           });
           await storage.ackAgentMail(scope.environmentId, identity.tabId, messageId);
           return result({
             identity,
             message: { outboxSeq: queued.seq, replyToMessageId: messageId },
             placement: "node-outbox",
-            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}`,
+            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}; delivered when it collects its mail${queuedNeedsUserHint(input.needsUser)}`,
           });
         }
         const sender = {
@@ -670,7 +702,7 @@ export function registerAgentMessagingTools(
           tabId: identity.tabId,
         };
         const message = await storage
-          .replyAgentMail(sender, messageId, requestId, body, subject)
+          .replyAgentMail(sender, messageId, requestId, body, subject, marked.needsUser)
           .catch(async (error: unknown) => {
             if (!refusedForRoom(error)) throw error;
             const { from } = await storage.getAgentMailMessage(
@@ -686,6 +718,7 @@ export function registerAgentMessagingTools(
               body,
               ...(subject !== undefined ? { subject } : {}),
               replyToMessageId: messageId,
+              ...marked,
             };
             return keptForRoom(storage, sender, outgoing, error);
           });
@@ -694,7 +727,13 @@ export function registerAgentMessagingTools(
           return result({ identity, ...message.kept });
         }
         await storage.ackAgentMail(scope.environmentId, identity.tabId, messageId);
-        return result({ identity, message: { ...message, body: undefined } });
+        return result({
+          identity,
+          message: { ...message, body: undefined },
+          ...(input.needsUser
+            ? { deliveryHint: message.placement + needsUserHint(input.needsUser, message) }
+            : {}),
+        });
       } catch (error) {
         return errorText(error);
       }

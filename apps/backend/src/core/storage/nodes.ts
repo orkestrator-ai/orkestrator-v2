@@ -116,6 +116,8 @@ export interface NodeMailRouter {
       allowLocalFallback?: false;
       subject?: string;
       body: string;
+      /** See `AgentMailMessage.needsUser`. */
+      needsUser?: true;
     },
   ): Promise<{ seq: number }>;
 }

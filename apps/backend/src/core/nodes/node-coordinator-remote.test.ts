@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { nodeWorkerTurnChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { RESOURCE_CHANGED_EVENT } from "@orkestrator/protocol/resource-events";
 
@@ -339,9 +340,10 @@ describe("bridgeRemoteCoordinatorEvents", () => {
       },
       settleRemoteWorker: async (nodeId, environmentId) => {
         settled.push(`${nodeId}/${environmentId}`);
+        return undefined;
       },
       noteRemoteWorkflowChange: (nodeId, kind, id) => workflows.push(`${nodeId}/${kind}/${id}`),
-      timers: { setTimeout: (callback) => due.push(callback) },
+      timers: { setTimeout: (callback) => due.push(callback), clearTimeout: () => undefined },
     });
     const emit = (payload: unknown) => listener!(RESOURCE_CHANGED_EVENT, payload, "bk_leaf");
 
@@ -360,6 +362,89 @@ describe("bridgeRemoteCoordinatorEvents", () => {
     expect(due).toHaveLength(1);
   });
 
+  // A turn that ends beside background work changes no environment record.
+  test("settles on a worker's turn change, folded into the same burst", () => {
+    let listener: ((event: string, payload: unknown, nodeId: string) => void) | null = null;
+    const settled: string[] = [];
+    const completed: string[][] = [];
+    const due: Array<() => void> = [];
+    bridgeRemoteCoordinatorEvents({
+      onNodeEvent: (next) => {
+        listener = next;
+        return () => undefined;
+      },
+      settleRemoteWorker: async (nodeId, environmentId, completedTurns) => {
+        settled.push(`${nodeId}/${environmentId}`);
+        completed.push(Array.from(completedTurns.keys()));
+        return undefined;
+      },
+      noteRemoteWorkflowChange: () => undefined,
+      timers: { setTimeout: (callback) => due.push(callback), clearTimeout: () => undefined },
+    });
+
+    const turn = (payload: unknown) =>
+      listener!(nodeWorkerTurnChangedEvent.name, payload, "bk_leaf");
+    turn({ environmentId: "e1", completedTabId: "tab-1" });
+    // It resumed within the burst, which does not undo the turn it completed.
+    turn({ environmentId: "e1" });
+    turn({ environmentId: "e1", completedTabId: "tab-2" });
+    turn({});
+    listener!(RESOURCE_CHANGED_EVENT, { resource: "environment", id: "e1" }, "bk_leaf");
+    expect(due).toHaveLength(1);
+    due.shift()!();
+    expect(settled).toEqual(["bk_leaf/e1"]);
+    // Handed on once: the next burst starts with none.
+    turn({ environmentId: "e1" });
+    due.shift()!();
+    expect(completed).toEqual([["tab-1", "tab-2"], []]);
+  });
+
+  test("looks once more when asked to, and does nothing after it is stopped", async () => {
+    let listener: ((event: string, payload: unknown, nodeId: string) => void) | null = null;
+    let settled = 0;
+    let unsubscribed = 0;
+    const cleared: unknown[] = [];
+    const due: Array<{ callback: () => void; ms: number }> = [];
+    const stop = bridgeRemoteCoordinatorEvents({
+      onNodeEvent: (next) => {
+        listener = next;
+        return () => (unsubscribed += 1);
+      },
+      settleRemoteWorker: async () => {
+        settled += 1;
+        return 4_000;
+      },
+      noteRemoteWorkflowChange: () => undefined,
+      timers: {
+        setTimeout: (callback, ms) => {
+          const timer = { callback, ms };
+          due.push(timer);
+          return timer;
+        },
+        clearTimeout: (timer) => cleared.push(timer),
+      },
+    });
+    const change = () =>
+      listener!(RESOURCE_CHANGED_EVENT, { resource: "environment", id: "e1" }, "bk_leaf");
+    change();
+    due.shift()!.callback();
+    await Promise.resolve();
+    // One more look per worker, however often it changes meanwhile.
+    change();
+    const [again, debounced] = due.splice(0);
+    expect(again!.ms).toBe(4_000);
+    debounced!.callback();
+    await Promise.resolve();
+    expect(due).toHaveLength(0);
+    expect(settled).toBe(2);
+
+    stop();
+    expect(unsubscribed).toBe(1);
+    expect(cleared).toEqual([again]);
+    again!.callback();
+    expect(settled).toBe(2);
+  });
+
   test("forwards deletions at once, and only deletions", () => {
     let listener: ((event: string, payload: unknown, nodeId: string) => void) | null = null;
     const deleted: string[] = [];
@@ -371,7 +456,7 @@ describe("bridgeRemoteCoordinatorEvents", () => {
       settleRemoteWorker: async () => undefined,
       noteRemoteWorkflowChange: () => undefined,
       noteRemoteWorkDeleted: (nodeId, work) => deleted.push(`${nodeId}/${work.kind}/${work.id}`),
-      timers: { setTimeout: () => undefined },
+      timers: { setTimeout: () => undefined, clearTimeout: () => undefined },
     });
     const emit = (payload: unknown) => listener!(RESOURCE_CHANGED_EVENT, payload, "bk_leaf");
 

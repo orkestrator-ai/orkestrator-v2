@@ -9,12 +9,15 @@ import { openCoordinatorWorkTarget } from "@/lib/coordinator-work-navigation";
 import { workerTabTarget } from "@/lib/coordinator-work-items";
 import { portalStore } from "@/lib/portal/portal-store";
 import { useEnvironmentStore } from "@/stores/environmentStore";
+import { agentMailSenderLabel } from "@/lib/chat/client-only-messages";
+import { CoordinatorUserMessage, useCoordinatorUserMessages } from "./CoordinatorUserMessage";
 import { CoordinatorWorkflowStoreBanner } from "./CoordinatorPanelNotices";
 
 /**
- * The workflow-store notice and the workers' prompts banner.
+ * The workflow-store notice, and one notice for everything of the workers' that
+ * waits on the user: their commands' prompts and the messages they marked.
  *
- * These read app-wide stores (environments and nodes), so they own those
+ * These read app-wide stores (environments, nodes and agent mail), so they own those
  * subscriptions here, beside the conversations rather than above them: a write
  * anywhere then renders this component and not the conversation groups.
  */
@@ -88,11 +91,51 @@ export function CoordinatorWorkerPrompts({ snapshot }: { snapshot: CoordinatorSn
       { environments, nodes },
     );
 
+  const { shown, hiddenCount } = useCoordinatorUserMessages(snapshot);
+  const messages = shown.map((message, index) => {
+    const { from } = message;
+    const worker = from.kind === "tab" || from.kind === "node" ? from : null;
+    const sender = agentMailSenderLabel(
+      from,
+      environments.find((item) => item.id === worker?.environmentId)?.name,
+    );
+    const target =
+      worker &&
+      workerTabTarget(
+        {
+          environmentId: worker.environmentId,
+          tabId: worker.tabId,
+          ...(worker.kind === "node" ? { nodeId: worker.nodeId } : {}),
+          title: sender,
+        },
+        { environments, nodes },
+      );
+    return {
+      id: message.id,
+      summary: `Message from ${sender}${message.subject ? `: ${message.subject}` : ""}`,
+      row: (
+        <>
+          <CoordinatorUserMessage
+            message={message}
+            sender={sender}
+            {...(target ? { onOpen: () => openCoordinatorWorkTarget(target) } : {})}
+          />
+          {hiddenCount > 0 && index === shown.length - 1 ? (
+            <p className="mt-2 text-muted-foreground">
+              {hiddenCount} older {hiddenCount === 1 ? "message" : "messages"} after these
+            </p>
+          ) : null}
+        </>
+      ),
+    };
+  });
+
   return (
     <>
       <CoordinatorWorkflowStoreBanner state={snapshot.workflowStore} />
       <HumanPromptBanner
         prompts={workerPrompts}
+        messages={messages}
         label={promptLabel}
         canOpen={(entry) => promptTarget(entry) !== null}
         onOpen={(entry) => {

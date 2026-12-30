@@ -14,6 +14,7 @@ import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
  * | Any other, with a request not yet delivered | stay open: this turn cannot be its answer |
  * | Turn end, stopped | close `stopped` |
  * | Environment stopped | close `stopped` (remote: after the rule below) |
+ * | Turn running or waiting again after one that completed (remote), with a report held | close `completed` |
  * | Turn running, waiting, unreadable, or environment creating | stay open |
  * | Idle, inside the grace period, never seen working | stay open: it may not have started |
  * | Idle, with a goal running | stay open: that idle is the loop's, not the worker's answer |
@@ -29,9 +30,14 @@ import type { AgentTabState } from "@orkestrator/protocol/agent-registry";
  *   proof the turn ended, and its callers have settled the goal question: the
  *   activity edge skips settling while a goal holds the turn, and the goal's own
  *   release and an acknowledged `stop_worker_turn` are ends that should settle.
- * - **Only the remote path has seen-working.** A remote turn end has no edge here,
- *   so idle after working stands in for one. Locally it is always false, and the
+ * - **Only the remote path has seen-working.** A remote worker is read, so idle
+ *   after working stands in for the edge. A turn its node reported as completed
+ *   since the request counts as working seen. Locally it is always false, and the
  *   edge covers that case.
+ * - **Only the remote path has a completed turn beside a running one.** The node's
+ *   event is read after a debounce, and the worker's own background work may have
+ *   resumed it by then. The local edge would have released a held report before
+ *   that, so this does too; without a report the turn end was a pause that is over.
  * - **Only a remote stopped environment waits for grace.** A worker launched
  *   moments ago can still read as stopped on its node, and a node may not report
  *   the pending startup prompt. Locally that prompt counts as undelivered.
@@ -57,6 +63,8 @@ export type DelegationEvidence =
        * (`pipeline-worker-runs.ts`): nothing still queued for it can be answered.
        */
       workerEnded?: DelegationOutcome;
+      /** Remote only: its node reported a completed turn since it was last asked. */
+      turnCompleted?: boolean;
     };
 
 /** What the delegation itself remembers. */
@@ -65,7 +73,7 @@ export interface DelegationDecisionState {
   askedAt: number;
   /** The coordinator stopped this turn (`stop_worker_turn`): the end is the answer. */
   stopRequested: boolean;
-  /** Remote only: seen working or waiting since it was last asked. */
+  /** Remote only: seen working, waiting or done with a turn since it was last asked. */
   seenWorking: boolean;
   /** When this request's current background hold began, if one has. */
   backgroundHoldSince?: number;
@@ -128,6 +136,17 @@ function decideEndedTurn(
       };
 }
 
+/** The worker completed a turn and is in the next one: only a report it sent settles that. */
+function decideResumedTurn(
+  state: DelegationDecisionState,
+  observations: DelegationObservations,
+): DelegationDecision | null {
+  if (observations.undeliveredRequest || observations.goalRunning) return null;
+  if (state.stopRequested) return close("completed");
+  if (!observations.backgroundWork) return { action: "check-background" };
+  return observations.backgroundWork.reportHeld ? close("completed") : null;
+}
+
 export function decideDelegation(
   state: DelegationDecisionState,
   observations: DelegationObservations,
@@ -154,6 +173,10 @@ export function decideDelegation(
       if (evidence.source === "remote" && !started) return stay("not-started");
       return close("stopped");
     case "running":
+      if (evidence.turnCompleted && (evidence.turn === "working" || evidence.turn === "waiting")) {
+        const resumed = decideResumedTurn(state, observations);
+        if (resumed) return resumed;
+      }
       if (evidence.turn === "working") {
         return { action: "stay-open", reason: "turn-running", resetBackgroundHold: true };
       }

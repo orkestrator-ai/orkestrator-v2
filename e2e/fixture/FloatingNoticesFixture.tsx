@@ -167,7 +167,7 @@ const transcript: Message[] = [
   })),
 ];
 
-function Transcript() {
+export function Transcript() {
   // The real chat column moves left the same way when a panel docks beside it.
   const columnShift = useChatColumnShiftStyle();
   return (
@@ -187,7 +187,7 @@ function Transcript() {
   );
 }
 
-function TabBar({ title }: { title: string }) {
+export function TabBar({ title }: { title: string }) {
   return (
     <div className="flex h-8 shrink-0 items-end border-b border-border px-2 text-xs">
       <span className="border-b-2 border-primary px-3 pb-1.5 text-foreground">{title}</span>

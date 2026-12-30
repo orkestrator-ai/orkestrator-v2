@@ -63,6 +63,7 @@ export interface CollectorDeps {
     repositoryHint?: string;
     subject?: string;
     body: string;
+    needsUser?: true;
     nodePrefix?: string;
     nodeParent?: { id: string; threadId: string; hopCount: number };
     requestId: string;
@@ -362,6 +363,7 @@ export class NodeMailCollector {
             ...(item.repositoryHint ? { repositoryHint: item.repositoryHint } : {}),
             ...(item.subject ? { subject: item.subject } : {}),
             body: item.fromCoordinator ? item.body : describeLeafMail(item, { nodeId, name }),
+            ...(item.needsUser === true && !item.fromCoordinator ? { needsUser: true } : {}),
             ...(item.fromCoordinator
               ? {
                   nodePrefix: describeLeafCoordinatorMail({ ...item, body: "" }, { nodeId, name }),

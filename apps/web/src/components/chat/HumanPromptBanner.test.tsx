@@ -28,6 +28,19 @@ describe("HumanPromptBanner", () => {
     expect(onOpen).toHaveBeenCalledWith(waiting);
   });
 
+  test("a caller's messages share the notice and its count, above the commands", () => {
+    render(
+      <HumanPromptBanner
+        prompts={[waiting]}
+        messages={[{ id: "m", summary: "Message from api-fix", row: <p>Approve it</p> }]}
+      />,
+    );
+    expect(screen.getAllByLabelText("Waiting for you")).toHaveLength(1);
+    const text = screen.getByLabelText("Waiting for you").textContent!;
+    expect(text.indexOf("Approve it")).toBeLessThan(text.indexOf("Waiting for a password"));
+    expect(text.indexOf("Approve it")).toBeGreaterThan(-1);
+  });
+
   test("an entry with nowhere to go has no Open, beside one that does", () => {
     const other = { ...waiting, id: "tool-2", environmentId: "env-2" };
     render(

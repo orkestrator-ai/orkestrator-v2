@@ -1182,6 +1182,8 @@ for (const forceCopy of [false, true]) {
     };
 
     test(`removing the leftovers of a ${route} that is ${outcome} waits for a Git process that reads them`, async () => {
+      // Only the reader's end may end the wait, however slow the host is.
+      readerWait.limitMs = 60_000;
       const state = await fixture();
       const { from, to, tree, journal, records } = state;
       const [old, home] = outcome === "finished" ? [from, to] : [to, from];
@@ -1195,14 +1197,21 @@ for (const forceCopy of [false, true]) {
         await chmod(file, mode);
         if (file === leftovers && !(Number(mode) & 0o400)) closed.resolve();
       });
+      // It pauses after each look for readers but the last. Two that find none end the wait.
+      const sleep = Bun.sleep.bind(Bun);
+      const lookedThrice = Promise.withResolvers<void>();
+      let looks = 0;
+      spyOn(Bun, "sleep").mockImplementation((duration) => {
+        if (duration === readerWait.intervalMs && ++looks === 3) lookedThrice.resolve();
+        return sleep(duration);
+      });
       const moving = moveBeside(state, async () => {
         reader = await startReader(tree, leftovers);
         processes.push(reader.child);
         locks = readdirSync(leftovers).map((name) => path.join(leftovers, name, "locked"));
       }).finally(() => (ended = true));
-      await closed.promise;
-      // Longer than it takes to look for readers twice.
-      await Bun.sleep(500);
+      await Promise.race([closed.promise, moving]);
+      await Promise.race([lookedThrice.promise, moving]);
       expect(ended).toBe(false);
       expect(((await fs.stat(leftovers)).mode & 0o700).toString(8)).toBe("300");
       expect(locks.length).toBeGreaterThan(0);
@@ -1256,8 +1265,9 @@ for (const forceCopy of [false, true]) {
         const { root, from, to, tree, journal, records } = state;
         await stage(tree, "before the move");
         const [old, home] = outcome === "finished" ? [from, to] : [to, from];
-        // Started in the worktree, it would delete the record by its absolute path. It has found the folder of the record, and looks for the lock next. While the
-        // new path is being published, the worktree leads to the new place.
+        // Started in the worktree, it would delete the record by its absolute path. It has
+        // found the folder of the record, and looks for the lock next. While the new path is
+        // being published, the worktree leads to the new place.
         const start = () =>
           startHeldPrune(path.join(root, "hold"), tree, path.basename(recordOf(old, tree)));
         let prune!: Awaited<ReturnType<typeof startHeldPrune>>;

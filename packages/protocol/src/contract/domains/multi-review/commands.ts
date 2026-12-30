@@ -148,6 +148,11 @@ export const getReviewValidationTestsCommand = defineCommand({
     environmentId: Schema.String,
     runId: Schema.String,
     resultId: Schema.String,
+    /**
+     * Also says what each failing test lacks on this machine, and looks for
+     * these names. Only the Test step asks for it.
+     */
+    lookFor: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   result: ReviewValidationTestReportSchema,
   critical: [],

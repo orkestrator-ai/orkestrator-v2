@@ -5,6 +5,7 @@
  */
 import {
   CHANGE_TEST_LIMITS,
+  isPreExistingChangeTestFailure,
   isRefusedTicketCheck,
   isSkippedTestFile,
   needsChangeTestPass,
@@ -13,6 +14,9 @@ import {
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+
+/** Said of what this machine cannot run although the change broke it earlier. */
+export const FAILED_BEFORE = "Before that it failed in code this change touches.";
 
 /** Whether a Fix is asked for this entry before it becomes a gap. */
 function fixMaySettle(item: ChangeTestItem): boolean {
@@ -32,8 +36,15 @@ function gapReason(item: ChangeTestItem): string {
   if (isRefusedTicketCheck(item)) parts.push(detail);
   else if (item.machineProblem) {
     parts.push(sentence(item.machineProblem));
+    // Some of its tests ran, so the reader has to know which ones did not. A
+    // file is named by its entry, and files that lack the same share a reason.
+    if (item.status === "failed") {
+      parts.push(item.kind === "file" ? "Its tests that need it fail here." : detail);
+    }
     if (item.machineRetried) parts.push("A second try gave the same.");
-    if (item.caused) parts.push("Before that it failed in code this change touches.");
+    if (item.caused || (item.kind === "file" && detail.includes(FAILED_BEFORE))) {
+      parts.push(FAILED_BEFORE);
+    }
   } else if (isSkippedTestFile(item)) {
     parts.push(detail || "Every test in this file skipped itself.", "Nothing in it was tested.");
   } else {
@@ -77,6 +88,18 @@ export function recordWaitingTestsAsGaps(state: ChangeTestState): void {
 }
 
 /**
+ * Records as a gap what fails without the change too because this machine lacks
+ * something: nobody has to repair it, but nothing in it was tested here either.
+ */
+export function recordKnownMachineGaps(state: ChangeTestState): void {
+  for (const item of state.items) {
+    if (!item.gap && item.machineProblem !== undefined && isPreExistingChangeTestFailure(item)) {
+      recordGap(item);
+    }
+  }
+}
+
+/**
  * Records every open entry that no Fix settles as a gap: a file that skipped
  * itself, a command that may not run, a problem of the machine, and what one
  * Fix left open. `final` also records what no Fix was asked for, once the
@@ -84,6 +107,7 @@ export function recordWaitingTestsAsGaps(state: ChangeTestState): void {
  */
 export function recordTestGaps(state: ChangeTestState, final = false): void {
   if (!requiresChangeTests(state)) return;
+  recordKnownMachineGaps(state);
   for (const item of openChangeTests(state)) {
     if (needsChangeTestPass(item) || item.status === "pending") continue;
     if (final || !fixMaySettle(item)) recordGap(item);

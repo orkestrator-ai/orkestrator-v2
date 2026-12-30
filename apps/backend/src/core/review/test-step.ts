@@ -15,6 +15,7 @@
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import { MAX_PIPELINE_VALIDATION_HISTORY } from "@orkestrator/protocol/build-pipeline";
 import {
+  askFixFor,
   blockingChangeTestFailures,
   handOverTests,
   needsChangeTestPass,
@@ -541,7 +542,7 @@ export class MultiReviewTestStep {
 /** The failures a repair is asked for, so the same commit is not sent round again. */
 function recordRepair(state: ChangeTestState, items: ChangeTestItem[]): void {
   if (requiresChangeTests(state)) {
-    for (const item of items) if (!item.alreadyBroken) item.fixAsked = true;
+    askFixFor(items);
   }
   state.repair = {
     headRef: state.headRef!,

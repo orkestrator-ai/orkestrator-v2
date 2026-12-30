@@ -1668,11 +1668,12 @@ export class NativeAgentPromptDispatch {
     mailInject = false,
     recovery = false,
   ): Promise<PersistedNativeAgentSession> {
-    const submittedAt = this.host.now();
+    // Admission comes first: a refused prompt reads and changes nothing.
     const releaseBridge = this.host.beginBridgeWork(input);
     let releaseAgentWork: (() => void) | undefined;
     try {
       releaseAgentWork = this.host.environmentFence.beginAgentWork(input.environmentId);
+      const submittedAt = this.host.now();
       // A restart that begins after admission retires this generation: the
       // prompt must not wait it out and reach the replacement on its own.
       const runtimeGeneration = this.runtimeGeneration(input.environmentId);

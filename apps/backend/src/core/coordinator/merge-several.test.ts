@@ -3,7 +3,7 @@
  * is admitted by the native agent service, the stored permission is checked by
  * the merge, and GitHub, the agent and the merge decision are fakes.
  */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -565,6 +565,43 @@ test.each(SOURCES)("%s grants and extends nothing", async (_source, turn) => {
     expect.stringContaining("direct user"),
     expect.stringContaining("direct user"),
   ]);
+});
+
+test("a prompt refused while the bridge is replaced makes, ends and replaces no request", async () => {
+  decisions.set(8, TESTING);
+  await user("Merge PR #7 and #8");
+  await mergeEach(7, 8);
+  await user("Merge PR #9");
+  // One that waits and one of the turn that runs now.
+  const before = await requests();
+  expect(before.map((request) => request.url).toSorted()).toEqual([url(8), url(9)]);
+  const looking = Promise.withResolvers<boolean>();
+  const lookup = spyOn(service, "hasObservedLiveWork").mockReturnValue(looking.promise);
+  const replacement = (
+    service as unknown as { replaceBridgeForWiderPolicy(input: object): Promise<void> }
+  ).replaceBridgeForWiderPolicy({
+    environmentId: RUNTIME,
+    agent: "codex",
+    logicalSessionKey: "coordinator-coord:main",
+  });
+  const sends = provider.send.mock.calls.length;
+  const read = mock(async () => undefined);
+  during.read = read;
+  for (const prompt of ["Merge PR #7", "Merge PR #8", "What is next?"])
+    await expect(user(prompt)).rejects.toThrow("replacement in progress");
+  expect(read).not.toHaveBeenCalled();
+  expect(provider.send.mock.calls.length).toBe(sends);
+  expect(await requests()).toEqual(before);
+  // The running turn keeps what its own message asked for.
+  expect(await mergeEach(9)).toEqual(["merged"]);
+  looking.resolve(true);
+  await expect(replacement).rejects.toThrow("turn is running");
+  lookup.mockRestore();
+  // Once it is over, a new message is admitted and counts again.
+  pulls.get(7)!.state = "open";
+  await user("Merge PR #7");
+  expect(read).toHaveBeenCalled();
+  expect((await requests()).map((request) => request.url)).toContain(url(7));
 });
 
 test("a restart grants nothing to the turn it interrupts or to an older record", async () => {

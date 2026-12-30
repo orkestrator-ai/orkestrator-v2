@@ -473,7 +473,13 @@ test("startup recovery keeps its record until every worktree is unlocked", async
   const names = ["one", "two"];
   for (const name of names)
     await runCommand("git", [
-      ...["-C", projectPath, "worktree", "add", "-q", "-b", name],
+      "-C",
+      projectPath,
+      "worktree",
+      "add",
+      "-q",
+      "-b",
+      name,
       path.join(root, "extra", name),
     ]);
   const locks = names.map((name) => path.join(dest, ".git", "worktrees", name, "locked"));
@@ -518,7 +524,11 @@ test("startup recovery keeps its record until every worktree is unlocked", async
   failing.mockRestore();
   await moveProject(again, context);
   const { stdout } = await runCommand("git", [
-    ...["-C", path.join(input.parent, "again"), "worktree", "list", "--porcelain"],
+    "-C",
+    path.join(input.parent, "again"),
+    "worktree",
+    "list",
+    "--porcelain",
   ]);
   expect(stdout.match(/^worktree /gm)).toHaveLength(3);
   expect(stdout).not.toMatch(/^(locked|prunable)/m);

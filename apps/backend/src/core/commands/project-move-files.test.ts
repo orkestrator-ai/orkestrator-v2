@@ -265,13 +265,24 @@ function pruneBesideMove({ from, to, tree }: Awaited<ReturnType<typeof fixture>>
   };
   const prune = async () => {
     const link = (await fs.readFile(path.join(tree, ".git"), "utf8")).replace("gitdir: ", "");
-    const linked = path.resolve(tree, link.trim(), "..", "..");
-    for (const [folder, git] of [
-      [from, path.join(from, ".git")],
-      [to, path.join(to, ".git")],
-      [tree, linked],
+    const linked = path.resolve(tree, link.trim());
+    const repository = (git: string) =>
+      ["HEAD", "objects", "refs"].map((name) => path.join(git, name));
+    for (const [folder, needed] of [
+      [from, repository(path.join(from, ".git"))],
+      [to, repository(path.join(to, ".git"))],
+      [
+        tree,
+        [
+          path.join(linked, "HEAD"),
+          path.join(linked, "commondir"),
+          ...repository(path.resolve(linked, "..", "..")),
+        ],
+      ],
     ] as const) {
-      if (!(await exists(path.join(git, "HEAD")))) continue; // No repository there now.
+      // Git opens a repository only with all of these (`is_git_directory`), and the move
+      // takes them one by one.
+      if ((await Promise.all(needed.map(exists))).includes(false)) continue;
       for (const expire of ["now", "3.months.ago"])
         await run("git", ["-C", folder, "worktree", "prune", "--expire", expire]);
       counts.prunes += 1;
@@ -445,7 +456,8 @@ for (const forceCopy of [false, true]) {
     ["the first file", (source: string) => source.endsWith(path.join("app", ".git", "HEAD"))],
     [
       "a worktree's record",
-      (source: string) => /app\/\.git\/worktrees\/feature\/index$/.test(source),
+      (source: string) =>
+        source.endsWith(path.join("app", ".git", "worktrees", "feature", "index")),
     ],
     [
       "the files of the project",

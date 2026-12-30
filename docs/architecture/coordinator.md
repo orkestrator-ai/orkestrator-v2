@@ -1841,8 +1841,11 @@ seccomp profile bubblewrap cannot create its user namespace (the CLI's own
 availability check fails too), and without seccomp it cannot mount `/proc`
 over Docker's masked one. The container is the sandbox there. A
 [portable worker](portable-worker.md#command-sandbox) is a container too, but
-its image ships both programs and the settings it runs with allow them, so a
-session on the worker itself is sandboxed.
+its image ships both programs, and the probe is expected to pass under the
+settings it runs with. Read-only turns, and sessions whose execution policy sets
+`sandbox: "provider"`, can then use the sandbox on the worker itself. The probe
+still decides on each host, and other sessions there run their commands without
+the sandbox.
 
 Three consumers use it:
 

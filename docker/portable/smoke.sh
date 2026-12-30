@@ -3,7 +3,8 @@
 # mounts. Only the command sandbox check nests. It needs a host that can run a
 # worker. ACCEPT_RELAXED=1 consents to relaxed mode for that one container where
 # the standard sandbox refuses a worker. SANDBOX_OPTIONAL=1 reports a host that
-# can run no worker instead of failing.
+# refuses the namespaces or mounts of a worker instead of failing. A worker that
+# fails for any other reason always fails the test.
 set -euo pipefail
 image=${1:?usage: bash docker/portable/smoke.sh IMAGE}
 session_id=${SESSION_ID:-$(openssl rand -hex 16)}
@@ -724,6 +725,8 @@ empty_checks() {
 # user namespace. Its proxy comes in through socat. bubblewrap needs the same
 # namespaces and mounts as the private engine, so wherever a worker can run, this
 # must work too. The worker's own check decides that, under its own settings.
+# Only a refusal by the host may skip this: the worker's check names one, and the
+# kernel also refuses plain unshare, which needs none of the worker's programs.
 sandbox_checks() {
   local profile=$1 mode result
   local settings=(--device=/dev/net/tun)
@@ -737,7 +740,15 @@ sandbox_checks() {
     result=0
     docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never "${settings[@]}" \
       --mount type=volume,dst=/home/bun -i "$image" bash -seu <<'CONTAINER' || result=$?
-start --check </dev/null || exit 3
+check=$(mktemp)
+if ! start --check </dev/null >"$check" 2>&1; then
+  cat "$check"
+  grep -Eq -e 'Rootless namespaces\. (Namespace creation|Operation) denied\.' \
+    -e 'Child container\. Nested /proc mount failed\.' "$check" || exit 4
+  if unshare --user --map-root-user --pid --mount --fork --mount-proc true; then exit 4; fi
+  exit 3
+fi
+cat "$check"
 work=$(mktemp -d)
 sandbox=(bwrap --new-session --die-with-parent --unshare-user --unshare-pid --unshare-net
   --ro-bind / / --bind "$work" "$work" --dev /dev --proc /proc --)
@@ -751,11 +762,17 @@ test "$("${sandbox[@]}" socat -u "UNIX-CONNECT:$work/proxy" -)" = through
 CONTAINER
     case $result in
       0) echo "A command sandbox started where a worker can run ($mode mode)"; return 0 ;;
-      3|125) echo "No worker can run here in $mode mode" ;;
+      3) echo "This host refuses a worker in $mode mode" ;;
+      4) echo "The worker's own check failed in $mode mode, and not because this host refuses it"; return 1 ;;
+      125) echo "Docker could not start the container for the $mode mode"; return 1 ;;
       *) echo "A worker can run here in $mode mode, but a command sandbox cannot"; return 1 ;;
     esac
   done
   echo 'NOT CHECKED: whether a command sandbox starts. This needs a host that can run a worker.'
+  # GitHub shows this on the run's page, where a passing job's log goes unread.
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    echo "::warning title=Command sandbox not checked::This runner refuses a worker, so nothing shows that a command sandbox starts in $image."
+  fi
   [[ ${SANDBOX_OPTIONAL:-} == 1 ]] ||
     { echo 'Set ACCEPT_RELAXED=1 to consent to relaxed mode, or SANDBOX_OPTIONAL=1 to go on without it.'; return 1; }
 }
@@ -793,7 +810,7 @@ chown bun:bun {root-install,root-cache}/.bun root-cache/.bun/install
 chown -R 1234:1234 foreign/.bun
 CONTAINER
 kept=$(docker volume create --label "orkestrator.agent-session=$session_id")
-# The checks are independent, so run them side by side.
+# These checks are independent, so run them side by side.
 logs=$(mktemp -d)
 locked=$(docker volume create --label "orkestrator.agent-session=$session_id")
 trap 'rm -rf -- "$logs"; docker volume rm "$affected" "$kept" "$locked" >/dev/null' EXIT
@@ -807,14 +824,15 @@ update_checks > "$logs/update" 2>&1 &
 update=$!
 (set -e; lock_checks "$locked"; empty_checks) > "$logs/lock" 2>&1 &
 lock=$!
-(set -e; sandbox_checks "$logs/seccomp.json") > "$logs/sandbox" 2>&1 &
-sandbox=$!
 status=0
 wait "$fresh" || { status=1; echo 'FAILED on a fresh home volume'; }
 wait "$other" || { status=1; echo 'FAILED on an affected home volume'; }
 wait "$identity" || { status=1; echo 'FAILED on saved access'; }
 wait "$update" || { status=1; echo 'FAILED on activating a release'; }
 wait "$lock" || { status=1; echo 'FAILED on recovering from a killed step'; }
-wait "$sandbox" || { status=1; echo 'FAILED on the command sandbox'; }
+# The worker's own check has time limits, and exceeding one fails the test. So
+# it runs once the others no longer use the machine.
+(set -e; sandbox_checks "$logs/seccomp.json") > "$logs/sandbox" 2>&1 &
+wait "$!" || { status=1; echo 'FAILED on the command sandbox'; }
 cat "$logs/fresh" "$logs/affected" "$logs/identity" "$logs/update" "$logs/lock" "$logs/sandbox"
 exit "$status"

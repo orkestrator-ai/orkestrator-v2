@@ -665,8 +665,11 @@ change of [limits](#worker-limits). Install the package again afterwards.
 ### Command sandbox
 
 Claude can run its shell commands in a sandbox, which on Linux is
-bubblewrap with a `socat` bridge for its proxy. It starts inside a portable
-worker, and it needs no setting beyond those the worker itself runs with:
+bubblewrap with a `socat` bridge for its proxy. Orkestrator asks for it on
+read-only turns and where a session's execution policy sets
+`sandbox: "provider"`; other sessions run their commands without it. It starts
+inside a portable worker, and it needs no setting beyond those the worker itself
+runs with:
 
 | Settings of the worker's container | The worker's own check | `bwrap` |
 | --- | --- | --- |
@@ -1001,15 +1004,21 @@ real launcher reject a release that does not start, and retries that release
 after its files were damaged. One more freezes a step at the moment
 it holds the activation lock, kills it there, makes the lock name PID 1 and
 recovers in new containers. PID 1 is alive in every container, so the ordinary
-reclaim of a dead holder's lock cannot hide a broken recovery. One container
-runs the worker's own check and then, where that passes, a small
+reclaim of a dead holder's lock cannot hide a broken recovery. After these, one
+container runs the worker's own check and then, where that passes, a small
 [command sandbox](#command-sandbox) under the same settings: it must keep a
 file outside its folder unwritten, nest a second user namespace and reach a
 `socat` socket. If a worker can run and the sandbox cannot, the test fails. On
 a host whose standard sandbox refuses a worker, set `ACCEPT_RELAXED=1` to
-consent to relaxed mode for that container. On a host that can run no worker,
-`SANDBOX_OPTIONAL=1` reports `NOT CHECKED` instead of failing. The publish
-workflow sets both, because a hosted runner may refuse nesting. The smoke test
+consent to relaxed mode for that container. On a host that refuses a worker in
+every mode tried, `SANDBOX_OPTIONAL=1` reports `NOT CHECKED` instead of failing.
+That takes two signs of a refusal: the worker's own check names denied
+namespaces or a denied `/proc` mount, and plain `unshare` is refused under the
+same settings. Any other failure, such as a timeout, a private engine that does
+not start, a failed image import or a profile that Docker rejects, fails the
+test whatever is set. The publish workflow sets both variables, because a hosted
+runner may refuse nesting, and then shows `NOT CHECKED` as a warning on the
+run's page. The smoke test
 also checks the helper's files, and that the helper refuses to run without
 Docker. A successful nested environment, a live tailnet and an update between
 two published releases still require a suitable test host. So does Tailscale SSH beyond the

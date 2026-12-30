@@ -93,7 +93,8 @@ jobs:
           DIGEST: ${{ steps.build.outputs.digest }}
           ARCH: ${{ matrix.arch }}
           # Check a command sandbox under the worker's relaxed settings on this
-          # disposable runner, and report it if the runner can run no worker.
+          # disposable runner. A runner that refuses a worker's namespaces or
+          # mounts gives a warning. Any other failure stops the publication.
           ACCEPT_RELAXED: "1"
           SANDBOX_OPTIONAL: "1"
         run: |

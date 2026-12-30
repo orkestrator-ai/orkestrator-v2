@@ -17,6 +17,7 @@ import type {
   ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 
+import { shownToolName } from "../review/validation-missing-tools.js";
 import { FAILED_BEFORE } from "./gaps.js";
 
 type Verdict = NonNullable<ReviewValidationTestReport["verdicts"]>[number];
@@ -108,7 +109,7 @@ export function failingTests(
       .filter((claim) => isAbout(claim, entry) && bornOut(claim, entry.test, report))
       .map((claim) => ({
         kind: /\.so(?:\.|$)|\.dylib$/.test(claim.missing) ? "library" : "program",
-        name: claim.missing,
+        name: shownToolName(claim.missing),
       }));
   };
   // One the runner passed on a retry is no failure of the command.
@@ -194,7 +195,8 @@ export interface SeenTests {
 /**
  * Whether a run shows that a test which failed because of the change no longer
  * does. One the run says nothing about was perhaps taken away or renamed, so it
- * still has to pass, unless the runner names no test that passed.
+ * still has to pass, unless the runner prints only how many tests passed. A
+ * JUnit report names them all, and a run in which none passed shows no repair.
  */
 function isRepaired(failure: ChangeTestFailure, { report }: SeenTests): boolean {
   const known = { file: failure.file ?? null, title: failure.test };
@@ -203,7 +205,12 @@ function isRepaired(failure: ChangeTestFailure, { report }: SeenTests): boolean 
   );
   if (own.length > 0) return own.every((test) => test.status === "passed");
   const namesPasses = report.tests.some((test) => test.status === "passed" && !test.count);
-  return !namesPasses && report.summary !== undefined && testsExplainFailure(report);
+  return (
+    !namesPasses &&
+    report.summary?.source === "output" &&
+    report.summary.passed > 0 &&
+    testsExplainFailure(report)
+  );
 }
 
 /** The tests that failed because of the change before and that this run does not show at all. */
@@ -308,30 +315,35 @@ export function seenTests(
  * Judges a failed entry some of whose tests cannot run on this machine. When
  * that is all that is wrong with it, it is a problem of the machine. Otherwise
  * only the rest counts, so that no Fix is asked for what it cannot repair.
- * `cutShort` says in words what of the command never ran.
+ * `cutShort` says in words what of the command never ran. What fails without the
+ * change too stays `unrelated`, and is named when it lacks something as well.
  */
 export function judgeWithMachine(
   seen: SeenTests | undefined,
   before: readonly ChangeTestFailure[] | undefined,
   cutShort?: string,
 ): MachineJudgement | undefined {
-  if (!seen || seen.lacking.length === 0) return undefined;
+  if (!seen) return undefined;
   const { failing, lacking, report } = seen;
-  const missing = missingSentence(lacking);
+  const known = failing.filter(
+    (test) => test.verdict?.verdict === "unrelated" && test.lacks.length > 0,
+  );
+  if (lacking.length === 0 && known.length === 0) return undefined;
   const open = failing.filter((test) => test.verdict?.verdict !== "unrelated");
   const vanished = vanishedFailures(before, seen);
   const explained = testsExplainFailure(report);
   const names = (tests: readonly { title: string }[]): string[] => tests.map((test) => test.title);
   if (open.length === 0 && vanished.length === 0 && explained && !cutShort) {
-    const others = failing.length;
+    const own = lacking.length > 0 ? lacking : known;
+    const others = failing.length - (lacking.length > 0 ? 0 : known.length);
     const earlier = (before ?? []).some(
       (failure) => failure.caused && lacking.some((test) => keyOf(test) === failureKey(failure)),
     );
     return {
-      verdict: "undetermined",
-      machineProblem: missing,
+      verdict: lacking.length > 0 ? "undetermined" : "unrelated",
+      machineProblem: missingSentence([...lacking, ...known]),
       detail: [
-        `${failingNames(names(lacking), "Cannot run here")}.`,
+        `${failingNames(names(own), lacking.length > 0 ? "Cannot run here" : "Cannot run here, with or without the change")}.`,
         others > 0
           ? `${others} more ${others === 1 ? "fails" : "fail"} without the change too.`
           : "",
@@ -341,6 +353,7 @@ export function judgeWithMachine(
         .join(" "),
     };
   }
+  if (lacking.length === 0) return undefined;
   const own =
     open.length > 0
       ? failingNames(names(open))
@@ -355,7 +368,7 @@ export function judgeWithMachine(
     detail: [
       `${own}.`,
       cutShort ? `${cutShort.replace(/\.$/, "")}.` : "",
-      `${lacking.length} more cannot run here: ${missing}`,
+      `${lacking.length} more cannot run here: ${missingSentence(lacking)}`,
     ]
       .filter(Boolean)
       .join(" "),

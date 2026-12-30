@@ -198,27 +198,38 @@ One failing test counts as a problem of the machine when both of these hold
   missing libraries. No tool is listed by name. A free sentence such as "x is not
   installed" counts only beside a package manager's command that installs `x`,
   because any program can print it. Source lines, stack frames and the value an
-  assertion expected are not output.
+  assertion expected are not output. Beside the test's own error, what Bun printed
+  for that test counts, but only when no other test can have printed it and the
+  test failed because a program did: a failing exit code, or for an assertion a
+  received 127, which shells answer for a missing program.
 - **It really is missing on the machine that ran the test.** Programs are looked
   up in the `PATH` of the process and of a login shell and in the usual folders,
   libraries with `ldconfig` and in the library folders, packages with
-  `dpkg-query`. What cannot be looked up counts as present. So does a path inside
-  the repository or a temporary folder: those are the project's files.
+  `dpkg-query`. What cannot be looked up counts as present, such as a package whose
+  database cannot be read. So does a path inside the repository or a temporary
+  folder: those are the project's files. The answer always comes from this look,
+  never from the saved results. A path is recorded without the home folder of a
+  user.
 
 It stays an ordinary failure, whatever its output says, when
 
 - the test passes on the merge base on this machine;
 - lines the change adds or removes name the program, or the merge base is
   unknown: the change may have made it necessary, or misspelled it;
-- the change edits the test's file, that file names the program itself, and an
-  assertion failed: a test about a missing program prints the same words.
+- an assertion failed and the test's file names the program itself, or cannot be
+  read: a test about a missing program prints the same words. That holds whether or
+  not the change edits the file, unless the test is known to fail without the
+  change too.
 
 A command that fails only through such tests, beside ones that fail without the
 change too, is a gap at once: no second try, which would find the same machine,
 and no Fix. It is one gap that names what is missing, also where a suite would
-otherwise be split into its files. When other tests fail as well, or no named
-test explains the failure, the entry stays failed for those alone. Its text says
-how many more cannot run here, and Fix is told that those are settled.
+otherwise be split into its files. A test that fails without the change as well
+stays a failure nobody has to repair, and when it lacks something here its entry
+is named as a gap all the same (`recordKnownMachineGaps`). When other tests fail
+as well, or no named test explains the failure, the entry stays failed for those
+alone. Its text says how many more cannot run here, and Fix is told that those
+are settled.
 
 A wrong gap hides a break and a missed one costs a Fix, so everything in doubt is
 an ordinary failure. Windows is not looked at, and neither are macOS's own
@@ -228,7 +239,8 @@ libraries.
 
 A Fix can hand over `cannotRunHere`. Orkestrator looks for each name in that
 test's own message and printed output, now also in plainer wordings such as "x not
-found on your PATH", and looks it up on the machine as above.
+found on your PATH", and looks it up on the machine as above. The name has to be
+spelled as the test prints it: `GIT` is another program than `git`.
 
 - **It holds** when both agree. The failure is judged again from the results that
   are there, without another run, and is not sent to Fix any more. If the results
@@ -272,8 +284,10 @@ never as passed.
   broke. Once each of them has passed, what else fails in the suite is judged on
   its own evidence: with none, it is an unclear failure that gets its one Fix and
   is then a gap. A test that is not in the results any more has not passed, so the
-  entry still answers for it. The exception is a runner that never names the
-  tests that pass. An entry answers as a whole, as before, when it was recorded
+  entry still answers for it, and a suite is not split into files that could not take
+  that over. The exception is a runner that only counts the tests that pass: there
+  the test counts as repaired when others passed and every failure is named. A JUnit
+  report names them all. An entry answers as a whole, as before, when it was recorded
   without names or more than 100 tests fail (`CHANGE_TEST_LIMITS.failures`).
 - **Gaps use up no fix rounds.** A Fix that is asked for gaps alone is counted in
   `gapRounds` and left out of the round limit (`pipelineRoundsUsed`). Restarting

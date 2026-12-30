@@ -88,6 +88,15 @@ function judged(verdicts: readonly Verdict[]): Pick<ChangeTestItem, "verdict" | 
   return { verdict, ...(alreadyBroken ? { alreadyBroken: true as const } : {}) };
 }
 
+/** Writes an outcome's words onto an entry, cut to what a record may hold. */
+function noteWords(
+  item: ChangeTestItem,
+  { detail, machineProblem }: Pick<ChangeTestItem, "detail" | "machineProblem">,
+): void {
+  if (detail) item.detail = clip(detail, CHANGE_TEST_LIMITS.note);
+  if (machineProblem) item.machineProblem = clip(machineProblem, CHANGE_TEST_LIMITS.note);
+}
+
 function settle(
   item: ChangeTestItem,
   result: ReviewValidationResult,
@@ -130,10 +139,7 @@ function settle(
   delete item.unstarted;
   if (!TIMED_OUT.test(result.limitation?.trim() ?? "")) delete item.timedOut;
   if (outcome.alreadyBroken) item.alreadyBroken = true;
-  if (outcome.detail) item.detail = clip(outcome.detail, CHANGE_TEST_LIMITS.note);
-  if (outcome.machineProblem) {
-    item.machineProblem = clip(outcome.machineProblem, CHANGE_TEST_LIMITS.note);
-  }
+  noteWords(item, outcome);
 }
 
 /** Why a command gave no result that lies with the command, a stop by a person or the commit. */
@@ -380,12 +386,14 @@ function settleCommand(
         item.failures,
         missedGroups(result) ? limitation : undefined,
       );
-      if (machine) {
+      // Where a part of the command never ran, more is wrong than what fails anyway.
+      if (machine && !(machine.verdict === "unrelated" && missing)) {
         // Another part of the command ended for a tool of its own.
         const also = strict ? lackingOnMachine(limitation) : undefined;
         const field = machine.machineProblem ? "machineProblem" : "detail";
         if (also && !machine[field]?.includes(also)) machine[field] += ` ${also}`;
-        settle(item, result, run, { status: "failed", ...machine }, seen);
+        const known = machine.verdict === "unrelated" ? judgement : {};
+        settle(item, result, run, { status: "failed", ...known, ...machine }, seen);
         continue;
       }
       const named = verdicts.map((entry) => entry.name);
@@ -512,14 +520,15 @@ function settleFailedFile(
   const failing = (report?.tests ?? []).filter(
     (test) => test.status === "failed" && samePath(test.file, item.target),
   );
+  const machine = judgeWithMachine(seen, before);
   settle(
     item,
     result,
     run,
     {
       status: "failed",
-      ...(judgeWithMachine(seen, before) ?? {
-        ...judged(own),
+      ...(!machine || machine.verdict === "unrelated" ? judged(own) : {}),
+      ...(machine ?? {
         detail: failingNames([...own, ...failing].map((entry) => entry.name)),
       }),
       durationMs,
@@ -554,7 +563,8 @@ function suiteFailures(report: ReviewValidationTestReport | undefined): Set<stri
  * A failed suite whose named files explain the whole failure is replaced by
  * those files, so a repair repeats them and not the suite. The suite entry
  * stays as run, with a note of what failed in it. Any other failed suite stays
- * failed and runs again after the repair.
+ * failed and runs again after the repair, also one that answers for a test which
+ * is gone while no file is left to answer for it.
  */
 function splitSuiteFailure(
   state: ChangeTestState,
@@ -568,6 +578,8 @@ function splitSuiteFailure(
   const failures = suite.machineProblem ? null : suiteFailures(report);
   if (!failures) return;
   const claims = state.cannotRunHere;
+  const seen = strict ? seenTests(report, claims) : undefined;
+  if (seen && losesGone(suite, seen)) return;
   let nextId = Math.max(0, ...state.items.map((item) => Number(item.id.slice(1)) || 0));
   const files: ChangeTestItem[] = [];
   for (const file of failures) {
@@ -602,7 +614,6 @@ function splitSuiteFailure(
   // The suite failed because of the change before, and nothing shows that these
   // are other failures: they answer for it now, unless one of them already does.
   // Where its tests are known by name, that is only so for one that is gone.
-  const seen = strict ? seenTests(report, claims) : undefined;
   const owed = suite.caused && (!seen || !suite.failures || hasGone(suite, seen, files));
   if (owed && !files.some((item) => item.verdict === "related")) {
     for (const item of files) if (item.verdict === "undetermined") item.caused = true;
@@ -621,6 +632,17 @@ function splitSuiteFailure(
 const hasGone = (suite: ChangeTestItem, seen: SeenTests, files: ChangeTestItem[]): boolean =>
   vanishedFailures(suite.failures, seen).some(
     (failure) => !files.some((item) => item.caused && item.target === failure.file),
+  );
+
+/**
+ * Whether splitting this suite would lose a test it answers for. That one is
+ * gone, and a file takes it over only with a failure that is still open, or as
+ * the file it was in: one that only lacks something here answers for nothing.
+ */
+const losesGone = (suite: ChangeTestItem, seen: SeenTests): boolean =>
+  seen.failing.every((test) => test.verdict?.verdict === "unrelated") &&
+  vanishedFailures(suite.failures, seen).some(
+    (failure) => !seen.lacking.some((test) => test.file !== null && test.file === failure.file),
   );
 
 /** Finds a file's cases in a suite's report, which may hold thousands of files. */
@@ -720,8 +742,11 @@ export function judgeAgain(
     : undefined;
   const machine = judgeWithMachine(seen, item.failures, cutShort);
   if (!seen || !machine) return;
+  // Something else in the command keeps it from being the target branch's own failure.
+  if (machine.verdict === "unrelated" && item.verdict !== "unrelated") return;
   delete item.machineProblem;
-  Object.assign(item, machine);
+  item.verdict = machine.verdict;
+  noteWords(item, machine);
   noteFailures(item, seen);
 }
 
@@ -969,7 +994,8 @@ export function requeueForRetry(state: ChangeTestState): number {
     (item) =>
       (item.status === "unfinished" && item.runId !== undefined) ||
       isSkippedTestFile(item) ||
-      (item.status === "failed" && !isPreExistingChangeTestFailure(item)),
+      (item.status === "failed" &&
+        (item.gap !== undefined || !isPreExistingChangeTestFailure(item))),
   );
   for (const item of items) {
     delete item.machineRetried;

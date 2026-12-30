@@ -664,6 +664,7 @@ describe("a root file whose name many files carry", () => {
     files: { test?: string; module?: string },
     changedFiles = ["AGENTS.md"],
     more: Record<string, string> = {},
+    output = OUTPUT,
   ) {
     const root = fixture({
       "AGENTS.md": "# Rules\n",
@@ -677,8 +678,10 @@ describe("a root file whose name many files carry", () => {
       ].join("\n"),
       ...more,
     });
-    return failures(classify(root, { output: OUTPUT, changedFiles }))[0]!;
+    return failures(classify(root, { output, changedFiles }))[0]!;
   }
+  /** The same failure as Bun prints it when it runs inside the package. */
+  const IN_PACKAGE = OUTPUT.replace("packages/tools/", "");
 
   test("a module that only mentions the name does not read the file", () => {
     for (const module of [
@@ -699,6 +702,13 @@ describe("a root file whose name many files carry", () => {
       'const workspace = mkdtempSync("/tmp/x-"); writeFileSync(join(workspace, "AGENTS.md"), "");',
       'const root = await mkdtemp(join(tmpdir(), "x-")); await writeFile(path.join(root, "AGENTS.md"), "");',
       'const names = ["AGENTS.md"];',
+      // The path that is read is made from something else than the name.
+      'const names = ["AGENTS.md"];\nreadFileSync(join(process.cwd(), otherName));',
+      'const names = ["AGENTS.md"];\nfor (const name of ["notes.md"]) readFileSync(join(process.cwd(), name));',
+      'for (const name of ["AGENTS.md"]) seen(name);\nfor (const name of others) readFileSync(join(process.cwd(), name));',
+      // Nothing is read.
+      '["AGENTS.md"].forEach((name) => expect(join(process.cwd(), name)).toBeTruthy());',
+      'const name = await Promise.resolve("AGENTS.md");',
     ]) {
       expect([source, verdictOf({ test: source }).verdict]).toEqual([source, "undetermined"]);
     }
@@ -719,6 +729,12 @@ describe("a root file whose name many files carry", () => {
       `const HERE = import.meta.dir;\nconst TOP = join(HERE, "..", "..", "..");\n${read('TOP + "/AGENTS.md"')}`,
       `const ROOT = path.resolve(import.meta.dir, "../../..");\nfor (const file of ["AGENTS.md", "README.md"]) readFileSync(join(ROOT, file));`,
       `import { REPO_ROOT } from "./paths";\n${read('join(REPO_ROOT, "AGENTS.md")')}`,
+      read('path.resolve("AGENTS.md")'),
+      read('path.resolve("./AGENTS.md")'),
+      `import { resolve } from "node:path";\n${read('resolve("AGENTS.md")')}`,
+      `const name = "AGENTS.md";\n${read("join(process.cwd(), name)")}`,
+      'const NAMES = ["AGENTS.md", "README.md"];\nNAMES.forEach((name) => readFileSync(join(process.cwd(), name)));',
+      'test.each(["AGENTS.md"])("reads %s", async (name) => {\n  const file = join(process.cwd(), name);\n  await readFile(file);\n});',
     ]) {
       expect([test, verdictOf({ test })]).toMatchObject([
         test,
@@ -728,6 +744,57 @@ describe("a root file whose name many files carry", () => {
     const module =
       'import { readFileSync } from "node:fs";\nexport const launcher = readFileSync(new URL("../../../AGENTS.md", import.meta.url), "utf8");\n';
     expect(verdictOf({ module })).toMatchObject({ verdict: "related", changedPath: "AGENTS.md" });
+  });
+
+  test("a path from the working directory is judged by where the test ran", () => {
+    const atRoot = [
+      'readFileSync("AGENTS.md");',
+      'readFileSync(join(process.cwd(), "AGENTS.md"));',
+      'readFileSync(path.resolve("AGENTS.md"));',
+    ];
+    const above = [
+      'readFileSync("../../AGENTS.md");',
+      'readFileSync(path.resolve("../..", "AGENTS.md"));',
+    ];
+    for (const [sources, fromRoot, fromPackage] of [
+      [atRoot, "related", "undetermined"],
+      [above, "undetermined", "related"],
+    ] as const) {
+      for (const test of sources) {
+        expect([test, verdictOf({ test }).verdict]).toEqual([test, fromRoot]);
+        const inPackage = verdictOf({ test }, ["AGENTS.md"], {}, IN_PACKAGE);
+        expect(inPackage.file).toBe(TEST);
+        expect([test, inPackage.verdict]).toEqual([test, fromPackage]);
+      }
+    }
+    // Without a printed file nothing shows where it ran.
+    const unknown = OUTPUT.split("\n").slice(1).join("\n");
+    expect(verdictOf({ test: atRoot[1]! }, ["AGENTS.md"], {}, unknown).verdict).toBe(
+      "undetermined",
+    );
+  });
+
+  test("two commands that run one test in different folders are judged apart", () => {
+    const root = fixture({
+      "AGENTS.md": "",
+      "packages/tools/AGENTS.md": "",
+      [TEST]:
+        'import { test } from "bun:test";\nreadFileSync("AGENTS.md");\ntest("the launcher starts", () => {});\n',
+      "package.txt": IN_PACKAGE,
+      "root.txt": OUTPUT,
+    });
+    const command = (cwd: string, stdoutPath: string) => ({
+      command: `bun test ${stdoutPath}`,
+      cwd,
+      status: "failed" as const,
+      stdoutPath,
+      stderrPath: null,
+    });
+    const triage = classify(root, {
+      changedFiles: ["AGENTS.md"],
+      commands: [command("packages/tools", "package.txt"), command(".", "root.txt")],
+    });
+    expect(failures(triage).map((failure) => failure.verdict)).toEqual(["undetermined", "related"]);
   });
 
   test("the rule asks how many files carry the name, not which name it is", () => {

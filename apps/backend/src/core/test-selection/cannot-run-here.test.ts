@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   CHANGE_TEST_LIMITS,
+  countChangeTests,
   isChangeTestState,
   needsChangeTestPass,
   newChangeTestState,
@@ -16,6 +17,7 @@ import type {
 import { testGapSection } from "@orkestrator/protocol/test-gaps";
 import { checkTestList } from "./checker.js";
 import { recordTestGaps } from "./gaps.js";
+import { judgeAgain } from "./settle.js";
 import {
   entry,
   handed,
@@ -116,6 +118,49 @@ describe("a suite some of whose tests need what this machine lacks", () => {
     expect(needsChangeTestPass(item)).toBe(false);
     expect(item.gap).toStartWith("The tools `bwrap` and `socat` are missing on this machine.");
     expect(item.gap).not.toContain("adds");
+  });
+
+  test("is named as a gap when it fails without the change too, and stays pre-existing", () => {
+    const known = { ...sandbox("refuses", "unrelated"), reasons: ["failed-on-merge-base"] };
+    const { state, item } = suiteOf([{ test: "adds", is: "passed" }, known]);
+    expect(item).toMatchObject({ status: "failed", verdict: "unrelated", alreadyBroken: true });
+    expect(needsChangeTestPass(item)).toBe(false);
+    expect(testGapSection(state)).toContain(
+      "The tools `bwrap` and `socat` are missing on this machine. Cannot run here, with or without the change: tools > refuses.",
+    );
+    // One entry is counted once.
+    expect(countChangeTests(state)).toMatchObject({ preExisting: 0, gaps: 1 });
+    // Beside one the change reaches, the gap names what either lacks.
+    const both = suiteOf([
+      { test: "opens", is: "related", lacks: ["zork"] },
+      { ...known, lacks: ["bwrap"] },
+    ]);
+    expect(both.item.gap).toStartWith("The tools `zork` and `bwrap` are missing");
+    // Without anything missing it is only the target branch's failure, as before.
+    const { lacks: _lacks, ...plain } = known;
+    expect(suiteOf([plain]).item.gap).toBeUndefined();
+  });
+
+  test("a file that fails without the change too is named the same way", () => {
+    const found = suiteReport([
+      { ...sandbox("refuses", "unrelated"), file: FILE, reasons: ["failed-on-merge-base"] },
+    ]);
+    const { state } = checkTestList({
+      state: handed(list([FILE], { checks: [] }), "build", newChangeTestState("required")),
+      scan: scanOf({}, [FILE]),
+    });
+    runAll(
+      state,
+      scanOf({}, [FILE]),
+      () => ({ status: "failed", exitCode: 1 }),
+      () => found,
+    );
+    recordTestGaps(state);
+    expect(entry(state, FILE)).toMatchObject({
+      verdict: "unrelated",
+      alreadyBroken: true,
+      gap: "The tools `bwrap` and `socat` are missing on this machine. Its tests that need it fail here.",
+    });
   });
 
   test("a failure no test explains keeps it from being a gap of the machine", () => {
@@ -255,10 +300,29 @@ describe("what a change answers for in a suite", () => {
     expect(needsChangeTestPass(item)).toBe(true);
   });
 
-  test("a runner that names no passed test shows a repair by leaving the test out", () => {
+  test("a runner that only counts its passes shows a repair by leaving the test out", () => {
+    const { run, item } = suiteOf([caused, slow]);
+    const found = suiteReport([slow]);
+    run({ ...found, summary: { ...found.summary!, passed: 1 } });
+    expect(needsChangeTestPass(item)).toBe(false);
+  });
+
+  test("a run in which nothing passed repairs nothing", () => {
     const { run, item } = suiteOf([caused, slow]);
     run([slow]);
-    expect(needsChangeTestPass(item)).toBe(false);
+    expect(needsChangeTestPass(item)).toBe(true);
+    run([sandbox("refuses")]);
+    expect(needsChangeTestPass(item)).toBe(true);
+    expect(item.gap).toBeUndefined();
+  });
+
+  test("a JUnit report names every pass, so one that names none repairs nothing", () => {
+    for (const passed of [0, 3]) {
+      const { state, run } = suiteOf([caused, slow]);
+      const found = suiteReport([sandbox("refuses")]);
+      run({ ...found, summary: { ...found.summary!, source: "junit", passed } });
+      expect([passed, state.items.some(needsChangeTestPass)]).toEqual([passed, true]);
+    }
   });
 
   test("a record that does not say which test it was answers as a whole until it passes", () => {
@@ -306,6 +370,34 @@ describe("what a change answers for in a suite", () => {
     const gone = suiteOf(first, split([{ ...b, test: "new", is: "passed" }, b])).state;
     expect(needsChangeTestPass(entry(gone, b.file))).toBe(true);
   });
+
+  test("a suite is not split while no file is left to answer for a test that is gone", () => {
+    const junit = (tests: SuiteTest[]) => {
+      const found = suiteReport(tests);
+      found.summary!.source = "junit";
+      return found;
+    };
+    const a = { file: "src/a.test.ts", test: "adds" };
+    const b = { ...sandbox("refuses"), file: "src/b.test.ts" };
+    const other: SuiteTest = { file: "src/c.test.ts", test: "other", is: "passed" };
+    const { state, run, item } = suiteOf(
+      suiteReport([{ ...a, is: "related" }, b]),
+      junit([other, b]),
+    );
+    expect(targets(state)).toEqual([]);
+    expect(item).toMatchObject({ status: "failed", caused: true });
+    expect(needsChangeTestPass(item)).toBe(true);
+    expect(item.detail).toContain("Failed before, and not in the results any more: tools > adds.");
+    run(junit([{ ...a, is: "passed" }, b]));
+    expect(state.items.some(needsChangeTestPass)).toBe(false);
+    expect(item.gap).toStartWith("The tools `bwrap` and `socat` are missing on this machine.");
+    // The file it was in takes it over, though all that is left there lacks a tool.
+    const same = suiteOf(
+      suiteReport([{ ...a, is: "related" }, b]),
+      junit([other, { ...b, file: a.file }]),
+    ).state;
+    expect(needsChangeTestPass(entry(same, a.file))).toBe(true);
+  });
 });
 
 describe("what a Fix says cannot run here", () => {
@@ -322,6 +414,33 @@ describe("what a Fix says cannot run here", () => {
     run([failing]);
     expect(item.gap).toStartWith("The tool `bwrap` is missing on this machine.");
     expect(said(state)).toEqual([{ test: "tools > refuses", missing: "bwrap", holds: true }]);
+  });
+
+  test("settles recorded results of tests with long names within what a record holds", () => {
+    const failing = ["a", "b", "c"].map((letter): SuiteTest => ({
+      test: letter.repeat(250),
+      is: "related",
+      says: ["bwrap"],
+    }));
+    const { state, item } = suiteOf(failing);
+    handOver(
+      state,
+      failing.flatMap(({ test }) => claim("bwrap", test)),
+    );
+    judgeAgain(state, item, suiteReport(failing, ["bwrap"]));
+    expect(item.machineProblem).toBe("The tool `bwrap` is missing on this machine.");
+    expect(item.detail).toHaveLength(CHANGE_TEST_LIMITS.note);
+    expect(isChangeTestState(JSON.parse(JSON.stringify(state)))).toBe(true);
+  });
+
+  test("a path it gives is shown without the folder that names a user", () => {
+    const missing = "/home/alice/zork";
+    const failing: SuiteTest = { test: "refuses", is: "related", says: [missing] };
+    const { state, run, item } = suiteOf([failing]);
+    handOver(state, claim(missing));
+    run([failing]);
+    expect(item.gap).toStartWith("The tool `~/zork` is missing on this machine.");
+    expect(testGapSection(state)).not.toContain("alice");
   });
 
   test.each<[string, string, SuiteTest, string]>([

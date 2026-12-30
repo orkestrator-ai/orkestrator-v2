@@ -130,6 +130,19 @@ export function classifyValidationFailures(
     return bySuffix(cleaned);
   }
 
+  /**
+   * The repository directory a runner ran in, told by a test file it printed
+   * relative to that. A task runner starts each package's tests in that package,
+   * so the command's own directory does not say.
+   */
+  function runDirectory(printed: string, bases: string[]): string | null {
+    const cleaned = printed.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+    if (/^(?:\/|[A-Za-z]:|\.\.\/)/.test(cleaned)) return null;
+    const file = toRepositoryPath(cleaned, bases);
+    if (file === cleaned) return ".";
+    return file?.endsWith(`/${cleaned}`) ? file.slice(0, -cleaned.length - 1) : null;
+  }
+
   function leafTitle(name: string): string {
     const parts = normalizeName(name).split(/ > | › /);
     return parts[parts.length - 1]!.trim();
@@ -168,6 +181,8 @@ export function classifyValidationFailures(
     name: string;
     outcome: "failed" | "flaky";
     fingerprint?: string;
+    /** The repository directory the test ran in; null or absent when nothing shows it. */
+    directory?: string | null;
   };
   type ParsedOutput = { failures: ParsedFailure[]; unattributed: string | null };
 
@@ -350,6 +365,7 @@ export function classifyValidationFailures(
         failures.push({
           runner: "vitest",
           file: toRepositoryPath(vitest[1]!, [cwd]),
+          directory: runDirectory(vitest[1]!, [cwd]),
           name: vitest[2]!,
           outcome: "failed",
         });
@@ -374,6 +390,7 @@ export function classifyValidationFailures(
           failures.push({
             runner: "jest",
             file: toRepositoryPath(jestFile, [cwd]),
+            directory: runDirectory(jestFile, [cwd]),
             name: jestEntry[1]!,
             outcome: "failed",
           });
@@ -420,6 +437,9 @@ export function classifyValidationFailures(
         }
         const labeledFile = file;
         file ??= findByTitle(fail.name);
+        // Interleaved output can hold another package's header.
+        const directory = fail.header ? runDirectory(fail.header, bases) : null;
+        const ranThere = directory === "." || file?.startsWith(`${directory}/`) === true;
         failures.push({
           runner: "bun",
           file,
@@ -427,6 +447,7 @@ export function classifyValidationFailures(
           outcome: "failed",
           // A title-only search is enough to classify, but not to attribute diagnostics.
           fingerprint: labeledFile ? fail.fingerprint : undefined,
+          directory: ranThere ? directory : null,
         });
         keys.add(keyOf("bun", file, fail.name));
       }
@@ -732,14 +753,92 @@ export function classifyValidationFailures(
   const PATH_JOIN = /(?:^|[^\w$])(?:path\.|posix\.)*(?:join|resolve)\(/g;
   const literalOf = (text: string): string | null =>
     /^(["'`])([^"'`$\\]*)\1$/.exec(text)?.[2] ?? null;
+  const READS =
+    "(?:readFile|readFileSync|createReadStream|existsSync|statSync|readText|Bun\\.file)";
+  /** A call whose relative path starts where the command runs, not at the file. */
+  const FROM_CWD = new RegExp(`(?<!require\\.|import\\.meta\\.)\\b(?:${READS}|join|resolve)\\($`);
+
+  /** Whether the value at `at` is a list with this name in it, or a variable that is. */
+  function holdsName(code: string, at: number, name: string, depth = 0): boolean {
+    const start = at + /^\s*/.exec(code.slice(at, at + 200))![0].length;
+    if (code[start] === "[") {
+      return (callArguments(code, start) ?? []).some((part) => literalOf(part) === name);
+    }
+    const word = /^[A-Za-z_$][\w$]*/.exec(code.slice(start, start + 200))?.[0];
+    if (!word || depth >= 3) return false;
+    const declared = new RegExp(`(?:const|let|var)\\s+${escapeRegExp(word)}\\s*=\\s*`).exec(code);
+    return (
+      declared !== null && holdsName(code, declared.index + declared[0].length, name, depth + 1)
+    );
+  }
+
+  /**
+   * Whether a variable stands for this name where it is used (`before`): it was
+   * last bound to the name itself, or to each entry of a list that holds it, by a
+   * loop, by a list's own method or by a runner's `each`.
+   */
+  function standsForName(variable: string, before: number, code: string, name: string): boolean {
+    if (!/^[A-Za-z_$][\w$]*$/.test(variable)) return false;
+    const word = escapeRegExp(variable);
+    const inside = new RegExp(`(?:^|[\\s,{[])${word}(?=$|[\\s,=:}\\]])`);
+    const bindings = new RegExp(
+      `(?:const|let|var)\\s+${word}\\s*(=|of)\\s*` +
+        `|(?:const|let|var)\\s*[{[][^=;]*?\\b${word}\\b[^=;]*?[}\\]]\\s*(?:=|of)` +
+        `|(?<!\\b(?:if|while|for|switch)\\s*)\\((?!\\s*(?:const|let|var)\\b)([^()]*)\\)\\s*(?:=>|\\{)`,
+      "g",
+    );
+    let last: RegExpExecArray | null = null;
+    for (const found of code.slice(0, before).matchAll(bindings)) {
+      if (found[2] === undefined || inside.test(found[2])) last = found;
+    }
+    if (!last) return false;
+    const end = last.index + last[0].length;
+    if (last[1] === "of") return holdsName(code, end, name);
+    if (last[1] === "=") return literalOf(code.slice(end, end + name.length + 2)) === name;
+    if (last[2]?.split(",")[0]!.trim() !== variable) return false;
+    const call = code
+      .slice(0, last.index)
+      .replace(/\basync\s*$/, "")
+      .trimEnd();
+    const method = /\.(?:map|flatMap|forEach|filter|some|every|find)\($/.exec(call);
+    if (method) {
+      const list = call.slice(0, method.index);
+      if (list.endsWith("]")) return holdsName(code, list.lastIndexOf("["), name);
+      const named = /(?<![\w$.])[A-Za-z_$][\w$]*$/.exec(list);
+      return named !== null && holdsName(code, named.index, name);
+    }
+    const each = /\.each\([^()]*\)\(\s*(["'`])[^\n]*\1,$/.exec(call);
+    return each !== null && holdsName(code, each.index + ".each(".length, name);
+  }
+
+  /** Whether the path joined by the call that opens at `open` is read, at once or by name. */
+  function isRead(open: number, code: string): boolean {
+    const head = code.slice(Math.max(0, open - 200), open + 1);
+    const call = "(?:path\\.|posix\\.)*(?:join|resolve)\\($";
+    if (new RegExp(`(?:^|[^\\w$])${READS}\\(\\s*${call}`).test(head)) return true;
+    const kept = new RegExp(`(?:const|let|var)\\s+([\\w$]+)\\s*=\\s*${call}`).exec(head)?.[1];
+    return (
+      kept !== undefined &&
+      new RegExp(`(?:^|[^\\w$])${READS}\\(\\s*${escapeRegExp(kept)}(?![\\w$])`).test(
+        code.slice(open),
+      )
+    );
+  }
 
   /**
    * The repository directory an expression of `file` stands for (`.` is the
    * root), or null when its text does not say. A parameter or a temporary
    * folder says nothing, whatever it is called; only an imported name is taken
-   * at its word, because its value is in another module.
+   * at its word, because its value is in another module. `cwd` is where the test
+   * ran, or null when that is not known.
    */
-  function directoryOf(expression: string, file: string, code: string, depth = 0): string | null {
+  function directoryOf(
+    expression: string,
+    file: string,
+    code: string,
+    cwd: string | null,
+    depth = 0,
+  ): string | null {
     const own = path.posix.dirname(file);
     const text = expression.trim().replace(/^await\s+/, "");
     if (depth > 6 || text.length === 0 || text.length > 1_000) return null;
@@ -748,7 +847,7 @@ export function classifyValidationFailures(
       return own;
     if (/^(?:path\.|posix\.)*dirname\((?:url\.)?fileURLToPath\(import\.meta\.url\)\)$/.test(text))
       return own;
-    if (/^(?:globalThis\.)?process\.cwd\(\)$/.test(text)) return ".";
+    if (/^(?:globalThis\.)?process\.cwd\(\)$/.test(text)) return cwd;
     if (/["'`]--show-toplevel["'`\s]/.test(text)) return ".";
     const url =
       /^(?:(?:url\.)?fileURLToPath\()?new URL\((["'`])([^"'`$]*)\1,\s*import\.meta\.url\)(?:\.pathname|\))?$/.exec(
@@ -758,7 +857,7 @@ export function classifyValidationFailures(
     const joined = /^(?:path\.|posix\.)*(?:join|resolve)(?=\()/.exec(text);
     if (joined) {
       const parts = callArguments(text, joined[0].length);
-      const base = parts?.length ? directoryOf(parts[0]!, file, code, depth + 1) : null;
+      const base = parts?.length ? startOf(parts[0]!, file, code, cwd, depth + 1) : null;
       const rest = (parts ?? []).slice(1).map(literalOf);
       if (base === null || rest.some((part) => part === null || part.startsWith("/"))) return null;
       return path.posix.join(base, ...(rest as string[])).replace(/(.)\/$/, "$1");
@@ -768,34 +867,53 @@ export function classifyValidationFailures(
     const declared = new RegExp(
       `(?:const|let|var)\\s+${escapeRegExp(name)}\\s*=\\s*([^;\\n]+(?:\\n[ \\t]+[^;\\n]+)*);?`,
     ).exec(code);
-    if (declared) return directoryOf(declared[1]!, file, code, depth + 1);
+    if (declared) return directoryOf(declared[1]!, file, code, cwd, depth + 1);
     const imported = new RegExp(`import[^;]*[{,\\s]${escapeRegExp(name)}[},\\s][^;]*from`).test(
       code,
     );
     return imported && /repo|root/i.test(name) ? "." : null;
   }
 
+  /** The directory a path starts in that is joined from this first part. */
+  function startOf(
+    expression: string,
+    file: string,
+    code: string,
+    cwd: string | null,
+    depth = 0,
+  ): string | null {
+    const literal = literalOf(expression.trim());
+    if (literal === null) return directoryOf(expression, file, code, cwd, depth);
+    return cwd === null || literal.startsWith("/") ? null : path.posix.join(cwd, literal);
+  }
+
   /**
    * Whether this code reads a root file from the root: by a path relative to
-   * itself, joined onto a directory that is the root, or by its bare name in a
-   * call that reads files. In a test's own code a list of names beside a read
-   * of `join(ROOT, name)` counts too.
+   * itself, joined onto a directory that is the root, or by its bare name where
+   * the test ran in the root. In a test's own code a read of `join(ROOT, name)`
+   * counts too when `name` comes from a list that holds it.
    */
-  function readsRootFile(name: string, file: string, code: string, helper: boolean): boolean {
+  function readsRootFile(
+    name: string,
+    file: string,
+    code: string,
+    helper: boolean,
+    cwd: string | null,
+  ): boolean {
     const escaped = escapeRegExp(name);
     const isRoot = (expression: string, rest = "."): boolean => {
-      const base = directoryOf(expression, file, code);
+      const base = startOf(expression, file, code, cwd);
       return base !== null && path.posix.join(base, rest) === ".";
     };
     const own = path.posix.dirname(file);
     for (const match of code.matchAll(new RegExp(`["'\`]((?:\\.{1,2}/)+)${escaped}["'\`]`, "g"))) {
       // Joined onto a directory it is judged below, as a part of that path.
-      const before = code.slice(Math.max(0, match.index - 2), match.index).trimEnd();
-      if (!before.endsWith(",") && path.posix.join(own, match[1]!).replace(/\/$/, "") === ".")
-        return true;
+      const before = code.slice(Math.max(0, match.index - 60), match.index).trimEnd();
+      if (before.endsWith(",")) continue;
+      const from = FROM_CWD.test(before) ? cwd : own;
+      if (from !== null && path.posix.join(from, match[1]!).replace(/\/$/, "") === ".") return true;
     }
-    const direct = `(?:readFile|readFileSync|createReadStream|existsSync|statSync|readText|Bun\\.file)`;
-    if (new RegExp(`(?:^|[^\\w$])${direct}\\(\\s*["'\`](?:\\./)?${escaped}["'\`]`).test(code))
+    if (cwd === "." && new RegExp(`(?:^|[^\\w$])${READS}\\(\\s*["'\`]${escaped}["'\`]`).test(code))
       return true;
     for (const match of code.matchAll(
       new RegExp(`\`\\$\\{([^{}]*)\\}((?:/\\.\\.)*)/${escaped}\``, "g"),
@@ -808,15 +926,31 @@ export function classifyValidationFailures(
       if (isRoot(match[1]!)) return true;
     }
     const listed = helper && new RegExp(`["'\`]${escaped}["'\`]`).test(code);
+    // A promise has a `resolve` as well.
+    const importsResolve =
+      /import\s*\{[^}]*\bresolve\b[^}]*\}\s*from\s*["'](?:node:)?path(?:\/posix)?["']/.test(code);
     for (const match of code.matchAll(PATH_JOIN)) {
-      const parts = callArguments(code, match.index + match[0].length - 1);
+      const open = match.index + match[0].length - 1;
+      const parts = callArguments(code, open);
+      if (parts?.length === 1 && literalOf(parts[0]!) === name) {
+        // `resolve("AGENTS.md")` starts where the test ran.
+        const ofPath =
+          /(?:path|posix)\.resolve\($/.test(match[0]) ||
+          (importsResolve && /^[^.]?resolve\($/.test(match[0]));
+        if (cwd === "." && ofPath) return true;
+      }
       if (!parts || parts.length < 2) continue;
       const last = literalOf(parts.at(-1)!);
       const middle = parts.slice(1, -1).map(literalOf);
       if (middle.some((part) => part === null)) continue;
       if (last === null) {
-        // `join(ROOT, name)` beside the literal name.
-        if (listed && isRoot(parts[0]!, path.posix.join(".", ...(middle as string[])))) return true;
+        if (
+          listed &&
+          isRead(open, code) &&
+          standsForName(parts.at(-1)!, match.index, code, name) &&
+          isRoot(parts[0]!, path.posix.join(".", ...(middle as string[])))
+        )
+          return true;
       } else if (path.posix.basename(last) === name) {
         const rest = path.posix.join(".", ...(middle as string[]), path.posix.dirname(last));
         if (isRoot(parts[0]!, rest)) return true;
@@ -826,9 +960,11 @@ export function classifyValidationFailures(
   }
 
   const referenceCache = new Map<string, string | null>();
+  // Both depend on where the test ran (`cwd`), as a relative read does.
   const unavailableReferences = new Set<string>();
-  function referenceIn(file: string, helper: boolean): string | null {
-    const cacheKey = `${helper ? "helper" : "module"}:${file}`;
+  const unavailableKey = (file: string, cwd: string | null): string => `${cwd ?? "?"}:${file}`;
+  function referenceIn(file: string, helper: boolean, cwd: string | null): string | null {
+    const cacheKey = `${helper ? "helper" : "module"}:${unavailableKey(file, cwd)}`;
     if (referenceCache.has(cacheKey)) return referenceCache.get(cacheKey)!;
     let found: string | null = null;
     const text = textCache.get(file) ?? readRepositoryText(file);
@@ -844,19 +980,19 @@ export function classifyValidationFailures(
         // leaves uncertainty only when a complete raw pattern could match;
         // raw text still never supplies positive path evidence.
         if (candidates.some(([, token]) => token.pattern.test(text))) {
-          unavailableReferences.add(file);
+          unavailableReferences.add(unavailableKey(file, cwd));
         }
         referenceCache.set(cacheKey, null);
         return null;
       }
       for (const [literal, token] of candidates) {
         if (token.rootOnly) {
-          if (readsRootFile(literal, file, code, helper)) {
+          if (readsRootFile(literal, file, code, helper, cwd)) {
             found = token.path;
             break;
           }
           // A mention is no evidence of a dependency, nor that there is none.
-          if (token.pattern.test(code)) unavailableReferences.add(file);
+          if (token.pattern.test(code)) unavailableReferences.add(unavailableKey(file, cwd));
         } else if (token.pattern.test(code)) {
           found = token.path;
           break;
@@ -882,11 +1018,11 @@ export function classifyValidationFailures(
     return new Set([testFile, ...[...reached].filter(isHelperFile)]);
   }
 
-  function referencedChange(testFile: string, files: string[]): string | null {
+  function referencedChange(testFile: string, files: string[], cwd: string | null): string | null {
     const helpers = helpersOf(testFile, files);
     for (const file of files) {
       if (outOfTime()) return null;
-      const found = referenceIn(file, helpers.has(file));
+      const found = referenceIn(file, helpers.has(file), cwd);
       if (found) return found;
     }
     return null;
@@ -1070,6 +1206,7 @@ export function classifyValidationFailures(
     const reasons: string[] = [];
     let changedPath: string | undefined;
     let changedPathHops: number | undefined;
+    const cwd = failure.directory ?? null;
     if (failure.outcome === "flaky") reasons.push("passed-on-retry");
     if (inFlakeRegistry(failure)) reasons.push("known-flaky");
     const traceable =
@@ -1086,7 +1223,7 @@ export function classifyValidationFailures(
           closure.changedHit !== null && (closure.changedHops ?? 0) <= MAX_RELATED_IMPORT_HOPS;
         // A distant import still lets path references across the bounded
         // closure decide, including references in non-helper modules.
-        const referenced = close ? null : referencedChange(failure.file, closure.files);
+        const referenced = close ? null : referencedChange(failure.file, closure.files, cwd);
         if (close) {
           reasons.push("imports-changed-file");
           changedPath = closure.changedHit!;
@@ -1104,7 +1241,7 @@ export function classifyValidationFailures(
           changedPath ??= globalChanges[0];
         } else if (
           closure.incomplete ||
-          closure.files.some((file) => unavailableReferences.has(file)) ||
+          closure.files.some((file) => unavailableReferences.has(unavailableKey(file, cwd))) ||
           input.changedFiles.some((file) => !isCodeFile(file) && !/^docs\/.*\.md$/.test(file))
         ) {
           reasons.push("dependency-graph-incomplete");

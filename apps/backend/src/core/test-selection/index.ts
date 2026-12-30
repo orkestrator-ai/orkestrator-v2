@@ -25,7 +25,12 @@ export {
 } from "./checker.js";
 export { parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
 export { createDockerUnavailableScanner } from "./docker-unavailable.js";
-export { recordGap, recordTestGaps, recordWaitingTestsAsGaps } from "./gaps.js";
+export {
+  recordGap,
+  recordKnownMachineGaps,
+  recordTestGaps,
+  recordWaitingTestsAsGaps,
+} from "./gaps.js";
 export {
   MISSED_GROUPS_LIMITATION,
   MISSING_TOOL_LIMITATION,

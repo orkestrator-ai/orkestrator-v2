@@ -17,6 +17,7 @@ import {
   createPresenceCheck,
   namedAsMissing,
   printedByFailures,
+  shownToolName,
 } from "./validation-missing-tools.js";
 
 /**
@@ -60,8 +61,10 @@ try {
   const saved = readConfined(path.join(directory, "validation-" + ordinal + ".tests.json"), input.maxBytes);
   const file = saved === null ? null : JSON.parse(saved.toString("utf8"));
   if (file && file.version === 1 && Array.isArray(file.tests)) {
+    // What a test lacks is only ever found below, never taken from the saved file.
+    const tests = file.tests.map(({ missing, namesMissing, ...test }) => test);
     report.summary = file.summary;
-    report.tests = file.tests;
+    report.tests = tests;
     report.omitted = file.omitted;
   }
 } catch {}
@@ -105,7 +108,7 @@ if (Array.isArray(input.lookFor)) {
   try {
     (${attachMissingTools.toString()})(report, {
       root, headRef: state.run.plan?.headRef ?? null, mergeBase, lookFor: input.lookFor, output: printed,
-    }, require, (${namedAsMissing.toString()}), (${createPresenceCheck.toString()}), (${printedByFailures.toString()}));
+    }, require, (${namedAsMissing.toString()}), (${createPresenceCheck.toString()}), (${printedByFailures.toString()}), (${shownToolName.toString()}));
   } catch {}
 }
 process.stdout.write(JSON.stringify(report));

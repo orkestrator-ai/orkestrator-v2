@@ -699,6 +699,54 @@ describe("test gaps and new failures in the check", () => {
     expect(await run({ is: "undetermined" })).toBe("failed");
   });
 
+  test("what a Fix of the build said cannot run excuses nothing in the check", async () => {
+    const command = "bun run test:slow";
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests([testItem(command, { kind: "command" })], {
+          rules: "required",
+          cannotRunHere: [{ test: "runs in the box", missing: "bwrap", holds: true }],
+        }),
+      }),
+    ];
+    // Only that claim would explain it.
+    harness.repo.suites.set(command, [
+      { test: "adds", is: "passed" },
+      { test: "runs in the box", is: "undetermined", says: ["bwrap"] },
+    ]);
+    const lookedFor: unknown[] = [];
+    const { intercept } = harness.repo;
+    harness.repo.intercept = (name, args) => {
+      if (name === "get_review_validation_tests") lookedFor.push(args.lookFor);
+      return intercept(name, args);
+    };
+    await harness.decide(sha("b"));
+    const record = await harness.finishCheck();
+    expect(record.outcome).toBe("failed");
+    expect(record.tests!.cannotRunHere).toBeUndefined();
+    expect(lookedFor.length).toBeGreaterThan(0);
+    expect(lookedFor.flat()).toEqual([]);
+  });
+
+  test("a suite that lacks a tool on the target branch too is named once", async () => {
+    const command = "bun run test:slow";
+    harness.pipelines = [
+      buildPipelineRecord({
+        changeTests: finishedTests([testItem(command, { kind: "command" })], { rules: "required" }),
+      }),
+    ];
+    harness.repo.suites.set(command, [
+      { test: "adds", is: "passed" },
+      { test: "runs in the box", is: "unrelated", lacks: ["bwrap"] },
+    ]);
+    await harness.decide(sha("b"));
+    expect((await harness.finishCheck()).outcome).toBe("passed");
+    expect(await harness.decide(sha("b"))).toEqual({
+      kind: "ready",
+      report: [expect.stringContaining("The tool `bwrap` is missing on this machine")],
+    });
+  });
+
   test("a gap that now fails because of the change holds the merge", async () => {
     harness.pipelines = [
       buildPipelineRecord({

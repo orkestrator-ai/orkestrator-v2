@@ -575,7 +575,11 @@ one self-contained function. It reads:
   `package.json`) has no longer path than its name, so naming it proves
   nothing. It counts only where the code reads it from the root: by a relative
   path that leads there, joined onto the root folder, or by its bare name in a
-  call that reads files. A mere mention leaves the test `undetermined`, never
+  call that reads files. A name that comes from a list counts where that same
+  variable is joined onto the root and read. A path that starts in the working
+  directory (`process.cwd()`, a bare name, `path.resolve("x")`) is judged by the
+  folder the test ran in, which is read from the file name the runner printed; when
+  nothing shows it, the path proves nothing. A mere mention leaves the test `undetermined`, never
   `unrelated`. Comments never count: each file is read without them (Bun's
   transpiler). A directory match reports that directory as `changedPath`.
   Before this rule, a doc comment naming `apps/web` in a protocol module that
@@ -645,7 +649,7 @@ tests on the merge base itself (`validation-merge-base-rerun.ts`):
 - **Evidence.** A completed single-file run must name the test explicitly and
   account for its results. Diagnostics match by a fingerprint of the error and
   what it received (`validation-bun-diagnostics.ts`), also when the error holds
-  another one inside it. A failure with matching diagnostics adds
+  another one inside it, and whatever line of the file it is on. A failure with matching diagnostics adds
   `failed-on-merge-base` and the report labels it `pre-existing`. An explicit
   pass adds `passed-on-merge-base` as context and is excluded from shared
   pre-existing evidence unless independent evidence confirms a base failure.

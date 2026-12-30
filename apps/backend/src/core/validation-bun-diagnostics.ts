@@ -25,8 +25,12 @@ export function bunFailureFingerprint(
   // An error printed inside another one (a cause, or an error as the received
   // value) says what went wrong only below the first stack, so all of it counts.
   const nested = block.slice(1).some((line) => /^error: \S/.test(line));
+  // Its source excerpt carries line numbers, and a caret placed after them, which
+  // move with every line the branch adds above.
   const kept = nested
-    ? block.filter((line) => !isStack(line))
+    ? block
+        .filter((line) => !isStack(line))
+        .map((line) => line.replace(/^([A-Z]\w*: )?\s*\d+ \|/, "$1|").replace(/^\s+\^\s*$/, "^"))
     : stack < 0
       ? block
       : block.slice(0, stack);

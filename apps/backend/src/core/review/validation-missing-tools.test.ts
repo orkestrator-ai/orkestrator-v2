@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -15,6 +15,7 @@ import {
   createPresenceCheck,
   namedAsMissing,
   printedByFailures,
+  shownToolName,
 } from "./validation-missing-tools.js";
 import { REVIEW_VALIDATION_TESTS_READER } from "./validation-tests-read.js";
 import {
@@ -119,6 +120,12 @@ describe("what a test's output says is missing", () => {
     expect(names("The binary `zork` was not found", ["other"])).toEqual([]);
   });
 
+  test("a claim counts only in the spelling the test printed", () => {
+    expect(names("Program git is missing", ["git"])).toEqual(["program git"]);
+    expect(names("Program git is missing", ["GIT"])).toEqual([]);
+    expect(names("git is not installed", ["GIT"])).toEqual([]);
+  });
+
   test("leaves out what is no tool of the machine, or not what the test got", () => {
     for (const output of [
       "sh: 1: ./scripts/zork.sh: not found",
@@ -152,6 +159,37 @@ test("a lookup finds what is installed, and says when it cannot know", () => {
     expect(look("library", "libc.so.6")).toBe("installed");
     expect(look("library", "libzork-is-not-here.so.1")).toBe("missing");
   } else expect(look("library", "@rpath/libzork.dylib")).toBe("unknown");
+});
+
+test("a package is missing only when dpkg-query answers that it is", () => {
+  const lookUp = (answer: { status: number | null; stdout?: string; error?: Error }) =>
+    createPresenceCheck("/work/project", (id) =>
+      id === "node:child_process" ? { spawnSync: () => ({ stdout: "", ...answer }) } : require(id),
+    )("package", "libzork1");
+  expect(lookUp({ status: 0, stdout: "installed\n" })).toBe("installed");
+  expect(lookUp({ status: 0, stdout: "not-installed\ninstalled\n" })).toBe("installed");
+  expect(lookUp({ status: 0, stdout: "config-files\n" })).toBe("missing");
+  expect(lookUp({ status: 1 })).toBe("missing");
+  // A database it cannot read, an answer nobody knows, and no dpkg-query at all.
+  expect(lookUp({ status: 2 })).toBe("unknown");
+  expect(lookUp({ status: 0, stdout: "" })).toBe("unknown");
+  expect(lookUp({ status: 0, stdout: "half-installed\n" })).toBe("unknown");
+  expect(lookUp({ status: null })).toBe("unknown");
+  expect(lookUp({ status: null, error: new Error("ENOENT") })).toBe("unknown");
+});
+
+test("a shown path never names the user whose home folder it is in", () => {
+  for (const [name, home, shown] of [
+    ["ffmpeg", "/home/alice", "ffmpeg"],
+    ["/opt/browsers/webkit-1/pw_run.sh", "/home/alice", "webkit-1/pw_run.sh"],
+    ["/home/alice/ffmpeg", "/home/alice", "~/ffmpeg"],
+    ["/home/alice/ffmpeg", "", "~/ffmpeg"],
+    ["/Users/alice/tools/bin/ffmpeg", "", "bin/ffmpeg"],
+    ["/srv/people/alice/ffmpeg", "/srv/people/alice/", "~/ffmpeg"],
+    ["/srv/alice-tools/ffmpeg", "/srv/alice", "alice-tools/ffmpeg"],
+  ] as const) {
+    expect([name, shownToolName(name, home)]).toEqual([name, shown]);
+  }
 });
 
 test("what a failing test's programs printed is found before its own line", () => {
@@ -204,6 +242,87 @@ function read(
   expect(isReviewValidationTestReport(report)).toBe(true);
   return report as ReviewValidationTestReport;
 }
+
+/** Seals the package the reader finds beside the results of a run. */
+async function seal(root: string, run: ReviewValidationRun, mergeBase: string | null) {
+  const [result] = run.results;
+  const contents = JSON.stringify({
+    id: run.id,
+    validation: [
+      { command: "tests", stdoutPath: result!.stdoutPath, stderrPath: result!.stderrPath },
+    ],
+    failureTriage: { mergeBase, commands: [{ command: "tests", failures: [] }] },
+  });
+  const sha256 = createHash("sha256").update(contents).digest("hex");
+  await writeFile(
+    path.join(root, ".orkestrator/review-artifacts", run.id, `review-package-${sha256}.json`),
+    contents,
+    { mode: 0o600 },
+  );
+  return { sha256, bytes: Buffer.byteLength(contents) };
+}
+const lacks = (report: ReviewValidationTestReport) =>
+  Object.fromEntries(
+    report.tests.flatMap((entry) =>
+      entry.missing ? [[entry.name, entry.missing.map((one) => one.name)]] : [],
+    ),
+  );
+
+test("the first read finds what a test's programs printed, and believes no saved answer", async () => {
+  const { root, run, git } = await fixture([
+    command(
+      "tests",
+      'bun test ./tools.test.ts --reporter=junit --reporter-outfile="$ORKESTRATOR_TEST_REPORT_DIR/bun.xml"',
+    ),
+  ]);
+  await writeFile(
+    path.join(root, "tools.test.ts"),
+    [
+      'import { $ } from "bun";',
+      'import { expect, test } from "bun:test";',
+      'import { spawnSync } from "node:child_process";',
+      'const tool = (name: string) => ["zork", name].join("-");',
+      'test("shell", async () => { await $`zork-from-shell`; });',
+      'test("script", () => {',
+      '  const done = spawnSync("sh", ["-c", tool("from-script")], { stdio: "inherit" });',
+      "  expect(done.status).toBe(0);",
+      "});",
+      'test("noise", () => {',
+      '  spawnSync("sh", ["-c", tool("noise")], { stdio: "inherit" });',
+      "  expect(1).toBe(2);",
+      "});",
+    ].join("\n"),
+  );
+  git("add", ".");
+  git("commit", "-m", "tests");
+  const base = git("rev-parse", "HEAD");
+  run.plan.headRef = base;
+  const done = await completed(root, run);
+  const reference = await seal(root, done, base);
+  // Neither message names a program: Bun gives an exit code. What `noise` printed
+  // is not why it failed.
+  const found = { shell: ["zork-from-shell"], script: ["zork-from-script"] };
+  expect(lacks(read(root, done, [], reference))).toEqual(found);
+
+  const saved = path.join(
+    root,
+    ".orkestrator/review-artifacts",
+    done.id,
+    "validation-01.tests.json",
+  );
+  const file = JSON.parse(await readFile(saved, "utf8"));
+  for (const entry of file.tests) {
+    entry.missing = [{ kind: "program", name: "sh" }];
+    entry.namesMissing = ["sh"];
+  }
+  await writeFile(saved, JSON.stringify(file));
+  for (const lookFor of [undefined, [], ["sh"]]) {
+    const report = read(root, done, lookFor, reference);
+    expect(report.tests).toHaveLength(3);
+    expect(lacks(report)).toEqual(lookFor ? found : {});
+    expect(report.tests.some((entry) => entry.namesMissing)).toBe(false);
+  }
+});
 
 test("the reader looks on the machine only when asked, and says what it found", async () => {
   const { root, run } = await fixture([
@@ -268,45 +387,21 @@ test("what the change itself names is left for a Fix session to say", async () =
   git("commit", "-m", "change");
   run.plan.headRef = git("rev-parse", "HEAD");
   const done = await completed(root, run);
-  const [result] = done.results;
-
-  /** The package the reader finds beside the results. */
-  const seal = async (base: string | null) => {
-    const contents = JSON.stringify({
-      id: run.id,
-      validation: [
-        { command: "tests", stdoutPath: result!.stdoutPath, stderrPath: result!.stderrPath },
-      ],
-      failureTriage: { mergeBase: base, commands: [{ command: "tests", failures: [] }] },
-    });
-    const sha256 = createHash("sha256").update(contents).digest("hex");
-    await writeFile(
-      path.join(root, ".orkestrator/review-artifacts", run.id, `review-package-${sha256}.json`),
-      contents,
-      { mode: 0o600 },
-    );
-    return { sha256, bytes: Buffer.byteLength(contents) };
-  };
-  const lacks = (report: ReviewValidationTestReport) =>
-    Object.fromEntries(
-      report.tests.flatMap((entry) =>
-        entry.missing ? [[entry.name, entry.missing.map((one) => one.name)]] : [],
-      ),
-    );
-  const sealed = read(root, done, ["zork-new", "zork-package"], await seal(mergeBase));
+  const sealed = read(root, done, ["zork-new", "zork-package"], await seal(root, done, mergeBase));
   expect(lacks(sealed)).toEqual({ untouched: ["zork-untouched"], pretend: ["zork-pretend"] });
   expect(sealed.lookedFor).toEqual([
     { name: "zork-new", state: "missing" },
     { name: "zork-package", state: "missing", projectDependency: true },
   ]);
   // Without the commit the change started from nothing says what it touched.
-  expect(lacks(read(root, done, [], await seal(null)))).toEqual({});
+  expect(lacks(read(root, done, [], await seal(root, done, null)))).toEqual({});
 });
 
-test("an edited test that names a missing program in its own assertion needs a Fix's word", () => {
+test("a test that names a missing program in its own assertion needs a Fix's word", () => {
   const root = mkdtempSync(path.join(tmpdir(), "missing-tools-"));
   try {
     writeFileSync(path.join(root, "tools.test.ts"), 'expect(run("zork-pretend")).toBe(0);');
+    writeFileSync(path.join(root, "other.test.ts"), "expect(run(tool)).toBe(0);");
     const git = (...args: string[]) =>
       execFileSync(
         "git",
@@ -319,42 +414,61 @@ test("an edited test that names a missing program in its own assertion needs a F
     git("add", ".");
     git("commit", "-qm", "base");
     const head = git("rev-parse", "HEAD");
-    const attach = (reasons: string[], message: string) => {
+    const attach = (
+      reasons: string[],
+      message: string,
+      { file = "tools.test.ts", lookFor = [] as string[] } = {},
+    ) => {
       const report: ReviewValidationTestReport = {
         resultId: "tests",
         status: "failed",
-        tests: [
-          {
-            file: "tools.test.ts",
-            groups: [],
-            name: "a",
-            status: "failed",
-            message,
-            runner: "bun",
-          },
-        ],
+        tests: [{ file, groups: [], name: "a", status: "failed", message, runner: "bun" }],
         omitted: 0,
-        verdicts: [
-          { file: "tools.test.ts", name: "a", outcome: "failed", verdict: "related", reasons },
-        ],
+        verdicts: [{ file, name: "a", outcome: "failed", verdict: "related", reasons }],
       };
       attachMissingTools(
         report,
-        { root, headRef: head, mergeBase: head, lookFor: [], output: () => "" },
+        { root, headRef: head, mergeBase: head, lookFor, output: () => "" },
         require,
         namedAsMissing,
         createPresenceCheck,
         printedByFailures,
+        shownToolName,
       );
-      return report.tests[0]!.missing?.map((one) => one.name);
+      return report.tests[0]!;
     };
+    const lacking = (...args: Parameters<typeof attach>) =>
+      attach(...args).missing?.map((one) => one.name);
     const received =
       'error: expect(received).toBe(expected)\n\nReceived: "sh: 1: zork-pretend: not found"';
-    expect(attach(["test-file-changed"], received)).toBeUndefined();
-    expect(attach(["imports-changed-file"], received)).toEqual(["zork-pretend"]);
-    expect(attach(["test-file-changed"], "sh: 1: zork-pretend: not found")).toEqual([
+    // Whether or not the change edits the file, and in Vitest's words as well.
+    expect(lacking(["test-file-changed"], received)).toBeUndefined();
+    expect(lacking(["imports-changed-file"], received)).toBeUndefined();
+    expect(
+      lacking(
+        ["imports-changed-file"],
+        "AssertionError: expected 'spawn zork-pretend ENOENT' to be 'Install it'",
+      ),
+    ).toBeUndefined();
+    // A Fix's word is still checked, and it fails without the change too.
+    expect(
+      attach(["imports-changed-file"], received, { lookFor: ["zork-pretend"] }).namesMissing,
+    ).toEqual(["zork-pretend"]);
+    expect(lacking(["imports-changed-file", "failed-on-merge-base"], received)).toEqual([
       "zork-pretend",
     ]);
+    // A file that does not name it is about something else; one that is gone may be.
+    const other = { file: "other.test.ts" };
+    expect(lacking(["imports-changed-file"], received, other)).toEqual(["zork-pretend"]);
+    expect(lacking(["imports-changed-file"], received, { file: "gone.test.ts" })).toBeUndefined();
+    expect(lacking(["test-file-changed"], "sh: 1: zork-pretend: not found")).toEqual([
+      "zork-pretend",
+    ]);
+    // The spelling the machine is asked for is the one the test printed.
+    const cased = attach(["imports-changed-file"], "program sh is missing", { lookFor: ["SH"] });
+    expect(cased.missing).toBeUndefined();
+    expect(cased.namesMissing).toBeUndefined();
+    expect(lacking([], "Error: spawn /home/alice/zork-tool ENOENT")).toEqual(["~/zork-tool"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

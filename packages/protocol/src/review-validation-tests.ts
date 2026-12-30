@@ -48,7 +48,8 @@ export const REVIEW_VALIDATION_TEST_SUMMARY_FILES_MAX_BYTES = 8 * 1024;
 
 /**
  * A program, a shared library or a system package that is missing on the
- * machine a test ran on. A path is cut to its last two parts.
+ * machine a test ran on. A path is cut to its last two parts, without a user's
+ * home folder.
  */
 export interface ReviewValidationMissing {
   kind: "program" | "library" | "package";

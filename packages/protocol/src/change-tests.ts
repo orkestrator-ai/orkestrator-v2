@@ -955,6 +955,7 @@ export interface ChangeTestCounts {
   /** Without a suite one of whose files is still open: that file is counted. */
   passed: number;
   failed: number;
+  /** Not caused by the change. One that is a gap as well is counted there. */
   preExisting: number;
   /** Suites the project's rules leave out for this change. */
   skipped: number;
@@ -973,7 +974,7 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
     checks: count((item) => item.kind === "check"),
     passed: count((item) => suitePassedWhole(state, item)),
     failed: blockingChangeTestFailures(state).length,
-    preExisting: count(isPreExistingChangeTestFailure),
+    preExisting: count((item) => !item.gap && isPreExistingChangeTestFailure(item)),
     skipped: count((item) => item.status === "skipped" && !isSkippedTestFile(item)),
     unsettled: unsettledChangeTests(state).length,
     gaps: count((item) => item.gap !== undefined),

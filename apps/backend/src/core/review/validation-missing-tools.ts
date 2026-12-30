@@ -126,7 +126,9 @@ export function namedAsMissing(output: string, claimed: readonly string[] = []):
   }
   for (const name of claimed) {
     if (found.has(name) || !/^[\w.+-]+$/.test(name)) continue;
-    const word = "[\"'`]?" + name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&") + "[\"'`]?";
+    // The wording may be in any case, the name not: `GIT` is another program than
+    // `git`, and only the name the test printed says anything about the machine.
+    const word = "[\"'`]?(" + name.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&") + ")[\"'`]?";
     const said = new RegExp(
       "(?:^|[^\\w.+-])(?:" +
         [
@@ -140,9 +142,9 @@ export function namedAsMissing(output: string, claimed: readonly string[] = []):
           "install " + word + " (?:first|to )",
         ].join("|") +
         ")\\b",
-      "i",
+      "gi",
     );
-    if (said.test(text)) {
+    if ([...text.matchAll(said)].some((match) => match.slice(1).includes(name))) {
       add(/\.so(?:\.|$)|\.dylib$/.test(name) ? "library" : "program", name, true);
     }
   }
@@ -248,11 +250,20 @@ export function createPresenceCheck(
       return names === null ? "unknown" : names.has(name) ? "installed" : "missing";
     }
     if (kind === "package") {
-      const state = run("dpkg-query", ["-W", "-f", "${db:Status-Status}", name]);
-      if (state.error || state.status === null) return "unknown";
-      return state.status === 0 && String(state.stdout).trim() === "installed"
-        ? "installed"
-        : "missing";
+      const state = run("dpkg-query", ["-W", "-f", "${db:Status-Status}\\n", name]);
+      if (state.error) return "unknown";
+      const said = String(state.stdout ?? "").trim();
+      // 1 means that no package has this name. Any other failure, such as 2 for a
+      // database it cannot read, says nothing about the package.
+      if (state.status === 1 && said === "") return "missing";
+      if (state.status !== 0) return "unknown";
+      // One line for each architecture it is known for.
+      const states = said.split(/\s+/);
+      if (states.some((one) => /^(?:installed|triggers-(?:awaited|pending))$/.test(one)))
+        return "installed";
+      return states.every((one) => /^(?:not-installed|config-files)$/.test(one))
+        ? "missing"
+        : "unknown";
     }
     if (!/^[\w@.+-]+$/.test(name)) return "unknown";
     return programFolders().some((folder) => fs.existsSync(path.join(folder, name)))
@@ -301,6 +312,23 @@ export function printedByFailures(
   return tests;
 }
 
+/**
+ * A tool's name as it is stored and shown: a path is cut to its last two parts,
+ * without the folder that names a person (`/home/<user>`).
+ */
+export function shownToolName(name: string, home = ""): string {
+  if (!name.startsWith("/")) return name;
+  const parts = (value: string): string[] => value.split("/").filter(Boolean);
+  const own = home.replace(/\/+$/, "");
+  const personal =
+    own !== "" && (name + "/").startsWith(own + "/")
+      ? own
+      : (/^(?:\/var)?\/(?:home|Users)\/[^/]+/.exec(name)?.[0] ?? "");
+  const rest = parts(name).slice(parts(personal).length).slice(-2);
+  // Cut to one part it would read as a program that is looked up by name.
+  return personal && rest.length < 2 ? ["~", ...rest].join("/") : rest.join("/");
+}
+
 export interface MissingToolsInput {
   root: string;
   /** The commit the tests ran at, and where the change left its target branch. */
@@ -308,7 +336,7 @@ export interface MissingToolsInput {
   mergeBase: string | null;
   /** What Fix sessions said is missing here. */
   lookFor: string[];
-  /** The command's printed output, read only when `lookFor` names something. */
+  /** The command's printed output, which holds what a test's programs said. */
   output: () => string;
 }
 
@@ -323,6 +351,7 @@ export function attachMissingTools(
   named: typeof namedAsMissing,
   presenceCheck: typeof createPresenceCheck,
   printed: typeof printedByFailures,
+  shownName: typeof shownToolName,
 ): void {
   const fs = req("node:fs");
   const path = req("node:path");
@@ -396,48 +425,70 @@ export function attachMissingTools(
     const [left, right] = [one, other].map((file) => file.replace(/^(?:\.{1,2}\/)+/, ""));
     return left === right || left!.endsWith("/" + right) || right!.endsWith("/" + left);
   };
-  const excerpts = lookFor.length > 0 ? printed(input.output()) : [];
-  // A path under the home folder would name this machine's user.
-  const shown = (name: string): string =>
-    path.isAbsolute(name) ? name.split("/").filter(Boolean).slice(-2).join("/") : name;
+  let excerpts: ReturnType<typeof printed> = [];
+  try {
+    excerpts = printed(input.output());
+  } catch {}
+  const home: string = req("node:os").homedir();
+  const shown = (name: string): string => shownName(name, home);
+  const titleOf = (test: (typeof failing)[number]): string =>
+    [...test.groups, test.name].join(" > ");
+  const isFrom = (entry: (typeof excerpts)[number], test: (typeof failing)[number]): boolean =>
+    (entry.title === test.name || entry.title === titleOf(test)) && same(entry.file, test.file);
 
   for (const test of failing) {
-    const title = [...test.groups, test.name].join(" > ");
+    const title = titleOf(test);
+    const own = excerpts.filter((entry) => isFrom(entry, test));
+    // Two tests of one name cannot be told apart, so neither speaks for both.
+    const printedText =
+      own.length === 1 && failing.filter((other) => isFrom(own[0]!, other)).length === 1
+        ? own[0]!.text
+        : "";
     const message = test.message ?? "";
-    // The test's own file, when the change edits it and it names the tool itself:
-    // an assertion about a program that is meant to be missing looks the same.
-    const edited = (report.verdicts ?? []).find(
+    // What the test itself failed with, wherever it is told.
+    const failure = message || (/^(?:error|[A-Za-z]*Error): [\s\S]*/m.exec(printedText)?.[0] ?? "");
+    const asserted =
+      /\bexpect\(|\bAssertionError\b|\bassert\b|\bexpected\b[^\n]*\bto\b|^\s*(?:Expected|Received)\b/im.test(
+        failure,
+      );
+    // A program a test started can complain and the test fail for another reason.
+    // So what was only printed counts when the test failed because a program did:
+    // an assertion only when it got 127, which shells answer for a missing one.
+    const programFailed = asserted
+      ? /^\s*Received:\s+127\s*$|\bexpected 127 to\b/m.test(failure)
+      : /\bexit(?:ed|Code)?\b[^\n]{0,30}?\b[1-9]\d*\b|\bCommand failed\b/i.test(failure);
+    const verdicts = (report.verdicts ?? []).filter(
       (entry) =>
-        entry.reasons.includes("test-file-changed") &&
-        entry.file !== null &&
+        entry.outcome === "failed" &&
         same(entry.file, test.file) &&
         (entry.name === title || entry.name.endsWith(test.name)),
-    )?.file;
-    const source = (): string => {
+    );
+    const failsOnBase =
+      verdicts.length > 0 &&
+      verdicts.every((entry) => entry.reasons.some((reason) => reason.startsWith("failed-on-")));
+    // An assertion about a program that is meant to be missing prints the same
+    // words. The test's own file then names it, and one that cannot be read may.
+    const isItsSubject = (name: string): boolean => {
+      if (!asserted || failsOnBase) return false;
+      const file = verdicts.find((entry) => entry.file !== null)?.file ?? test.file;
       try {
-        return edited ? fs.readFileSync(path.join(input.root, edited), "utf8") : "";
+        return fs
+          .readFileSync(path.resolve(input.root, file ?? ""), "utf8")
+          .includes(path.basename(name));
       } catch {
-        return "";
+        return true;
       }
     };
     const missing: ReviewValidationMissing[] = [];
-    for (const one of named(message)) {
+    for (const one of [...named(message), ...(programFailed ? named(printedText) : [])]) {
       if (one.claimedOnly || lookUp(one.kind, one.name) !== "missing") continue;
-      if (changedBy(one.name) !== "no") continue;
-      if (edited && /\bexpect\(/.test(message) && source().includes(path.basename(one.name)))
-        continue;
+      if (changedBy(one.name) !== "no" || isItsSubject(one.name)) continue;
       const entry = { kind: one.kind, name: shown(one.name) };
       if (!missing.some((other) => other.name === entry.name)) missing.push(entry);
     }
     if (missing.length > 0) test.missing = missing.slice(0, 8);
     if (lookFor.length === 0) continue;
-    const own = excerpts.filter(
-      (entry) =>
-        same(entry.file, test.file) && (entry.title === title || entry.title === test.name),
-    );
-    // Two tests of one name cannot be told apart, so neither speaks for both.
-    const text = message + "\n" + (own.length === 1 ? own[0]!.text : "");
-    const names = named(text, lookFor)
+    const names = named(message + "\n" + printedText, lookFor)
       .filter((one) => lookFor.includes(one.name) || lookFor.includes(shown(one.name)))
       .map((one) => {
         lookUp(one.kind, one.name);

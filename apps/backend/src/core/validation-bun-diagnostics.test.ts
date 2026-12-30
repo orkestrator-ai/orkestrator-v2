@@ -6,11 +6,12 @@ const print = (...lines: string[]) => bunFailureFingerprint(lines, hash);
 const at = (checkout: string) => `      at run (/work/${checkout}/src/launcher.ts:4:21)`;
 
 /** What Bun prints when a matcher without an argument received an error. */
-const received = (checkout: string, reason: string) => [
+const received = (checkout: string, reason: string, line = 12) => [
   "error: expect(received).toBeUndefined()",
   "",
-  "Received: 12 |   start(options);",
-  "",
+  `Received: ${line - 1} | const options = {};`,
+  `${line} |   start(options);`,
+  `${" ".repeat(String(line).length)}     ^`,
   `error: The launcher failed: ${reason}`,
   ' errorClass: "launch"',
   "",
@@ -29,6 +30,14 @@ describe("bunFailureFingerprint", () => {
     expect(here).not.toContain("/work/");
     expect(print(...received("base", "bubblewrap is not installed"))).toBe(here);
     expect(print(...received("base", "no room left"))).not.toBe(here);
+  });
+
+  test("lines the branch adds above the error do not make it another one", () => {
+    const here = print(...received("branch", "bubblewrap is not installed", 12));
+    expect(print(...received("base", "bubblewrap is not installed", 13))).toBe(here);
+    // One digit more moves the rest of the excerpt as well.
+    expect(print(...received("base", "bubblewrap is not installed", 101))).toBe(here);
+    expect(print(...received("base", "no room left", 13))).not.toBe(here);
   });
 
   test("a matcher without an argument names what it expected", () => {

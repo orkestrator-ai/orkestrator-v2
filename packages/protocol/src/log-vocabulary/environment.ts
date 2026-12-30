@@ -97,6 +97,8 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
         "An interrupted project folder move could not be settled; its record stays for the next start.",
       "project-move.recovery-orphaned":
         "The record of an interrupted project folder move named a project that no longer exists.",
+      "project-move.release-failed":
+        "Git's locks on a moved project's worktrees could not all be taken away; the project's next move or an environment's deletion tries again. Project id and error only.",
       "stop.settle-activity-failed": "Agent activity could not be settled after a runtime stopped.",
       ...THROTTLE_LOG_EVENTS,
     },

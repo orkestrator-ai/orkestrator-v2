@@ -19,6 +19,7 @@ import {
   type CleanupCommandRunner,
 } from "./cleanup.js";
 import { lockWorktreeForMove } from "./move-lock.js";
+import { guardProjectWorktrees } from "./project-move-guard.js";
 import { environmentStateDirectories } from "./state-paths.js";
 import type { Environment } from "../models.js";
 import * as macosMounts from "../macos-mounts.js";
@@ -450,15 +451,23 @@ describe("environment cleanup steps", () => {
     expect(await environmentCleanupLedger(dataDir).get(ENV_ID)).toBeNull();
   });
 
-  for (const folder of ["present", "missing"]) {
-    test(`removes a worktree a move left locked (its folder ${folder})`, async () => {
+  for (const [move, folder] of [
+    ["a move", "present"],
+    ["a move", "missing"],
+    ["a move of the project", "present"],
+    ["a move of the project", "missing"],
+  ]) {
+    test(`removes a worktree ${move} left locked (its folder ${folder})`, async () => {
       const { context, dataDir, worktreeDir } = await cleanupContext();
       const { projectPath, base } = await project();
       const worktreePath = path.join(worktreeDir, "project-feature");
       await git(projectPath, "worktree", "add", "-q", "-b", BRANCH, worktreePath, base);
-      await lockWorktreeForMove(projectPath, ENV_ID, worktreePath, `${worktreePath}-moved`);
+      if (move === "a move")
+        await lockWorktreeForMove(projectPath, ENV_ID, worktreePath, `${worktreePath}-moved`);
+      else await guardProjectWorktrees(projectPath, "p1");
       if (folder === "missing") await fs.rm(worktreePath, { recursive: true });
       const cleanup = entry({
+        projectId: "p1",
         projectPath,
         worktreePath,
         branch: BRANCH,

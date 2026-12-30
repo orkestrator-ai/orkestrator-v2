@@ -453,7 +453,10 @@ test("startup recovery restores a move the backend stopped during publication", 
   );
   await stopped;
   expect(await exists(projectPath)).toBe(false);
+  const locked = path.join(".git", "worktrees", path.basename(env.worktreePath!), "locked");
+  expect(await exists(path.join(dest, locked))).toBe(true);
   await recoverInterruptedProjectMoves(context);
+  expect(await exists(path.join(projectPath, locked))).toBe(false);
   expect(await fs.readFile(path.join(projectPath, "README.md"), "utf8")).toBe("fixture");
   expect(await commonDir(env.worktreePath!)).toBe(path.join(projectPath, ".git"));
   expect(await exists(dest)).toBe(false);

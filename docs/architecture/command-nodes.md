@@ -1113,6 +1113,8 @@ when an affected leaf cannot supply enough evidence. The model is in
   first and only reclaims a destination that is still its own copy. A journal
   under `project-moves/` in the data directory records each destructive step,
   and startup restores (or, if the commit landed, keeps) an interrupted move.
+  Every linked worktree stays registered
+  ([below](#worktrees-during-a-project-move)).
   The status read keeps the latest outcome under its request key, so a
   refusal because the location changed is shown, and a start whose reply was
   lost is matched with its job. For older nodes it reads the path with
@@ -1264,6 +1266,42 @@ when an affected leaf cannot supply enough evidence. The model is in
   them; the approval panel can record it on every machine with the project
   ([setup-approval.md](setup-approval.md#several-machines)).
 - File contents are never written to logs, receipts or transcripts.
+
+### Worktrees during a project move
+
+A `git worktree prune` deletes Git's record of a worktree (its index, HEAD and refs)
+when the record looks dead. Orkestrator prunes when it deletes an environment, and
+since Git 2.5x the maintenance that any `git fetch` starts prunes in the background.
+Beside a project move, a prune could do that to a healthy environment:
+
+| Step of the move | Can a prune remove a worktree's record? |
+| --- | --- |
+| Copying to another disk, and before the folder moves | No |
+| The instant the project folder is renamed | Yes, even a locked one: prune looks for the record at its absolute path, which has just gone, and deletes it by a path relative to its working directory, which moved along |
+| Folder moved, record not yet repaired | Only with relative links (`worktree.useRelativePaths`), which then point nowhere |
+| `git worktree repair` writes the record | Yes: Git empties the `gitdir` file before it writes the path |
+| Record repaired, new path being published | No |
+| Undoing the move, or recovering it after a crash | As for the move itself: the same rename and repair |
+
+A prune started from the old path, or from a worktree, cannot run once the folder is
+gone. Worktrees inside the project folder are not affected: such a move is refused.
+
+`environments/project-move-guard.ts` therefore protects every linked worktree, also
+those that are no environment, from before the folder moves until the new path is
+published or the move is undone:
+
+- It sets Git's own lock (`.git/worktrees/<name>/locked`), which prune respects. A lock
+  that somebody else has set is left as it is, during the move and afterwards.
+- For the instant of the rename it keeps a spare copy of the records in
+  `.git/orkestrator-project-move`, made of hard links where the disk supports them. It
+  moves along with the folder, and a record that went missing is put back whole.
+
+The journal is written before the first lock, so a start after a crash finds the
+locks. Recovery puts missing records back, repairs them, and only then takes the
+locks and the spare copy away. A move that can be neither finished nor undone keeps
+both until a later start has repaired it. Deleting an environment also takes away the
+lock a project move left on its worktree. Moving a single environment is protected
+separately ([disk-usage.md](../development/disk-usage.md)).
 
 ### Comparing and updating project files across leaves
 

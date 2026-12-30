@@ -7,6 +7,7 @@ import { canonicalWorktreePath } from "@orkestrator/protocol/node/worktree-paths
 
 import { runCommand } from "../shell.js";
 import { resolveWorktreeGitPaths } from "../worktrees/index.js";
+import { projectMoveLockReason } from "./project-move-guard.js";
 
 /**
  * Git's own lock on a worktree, held while the worktree is moved.
@@ -153,16 +154,22 @@ export async function assertWorktreePathUnclaimed(
 
 /**
  * Takes this environment's lock away, wherever its worktree is now. Best effort:
- * a lock that stays is taken away at the next start or by the deletion.
+ * a lock that stays is taken away at the next start or by the deletion, which also
+ * names the worktree it deletes: a move of the project folder may have locked it.
  */
 export async function unlockMovedWorktree(
   projectPath: string,
   environmentId: string,
   run: GitRunner = runCommand,
+  deleted?: { projectId: string; worktreePath: string },
 ): Promise<void> {
   try {
-    for (const worktree of await listWorktrees(projectPath, run)) {
-      if (worktree.lockReason !== reasonFor(environmentId)) continue;
+    const listed = await listWorktrees(projectPath, run);
+    const own = deleted && worktreeAt(listed, deleted.worktreePath);
+    for (const worktree of listed) {
+      const lockedByProjectMove =
+        worktree === own && worktree.lockReason === projectMoveLockReason(deleted!.projectId);
+      if (worktree.lockReason !== reasonFor(environmentId) && !lockedByProjectMove) continue;
       await run("git", ["-C", projectPath, "worktree", "unlock", worktree.path], {
         timeoutMs: GIT_TIMEOUT_MS,
       });

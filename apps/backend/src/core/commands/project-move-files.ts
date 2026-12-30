@@ -1,6 +1,11 @@
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
 import { captureWorktreePathIdentity } from "@orkestrator/protocol/node/worktree-paths";
+import {
+  guardProjectWorktrees,
+  releaseProjectWorktrees,
+  restoreProjectWorktrees,
+} from "../environments/index.js";
 import { listLinkedSubmodules, relinkSubmodules } from "../environments/move.js";
 import type { WorktreeMoveSubmodule } from "../models.js";
 import { comparableProjectPath } from "./projects.js";
@@ -150,8 +155,30 @@ export async function worktrees(root: string) {
 
 export type LinkedTree = { tree: string; modules: WorktreeMoveSubmodule[] };
 
-export async function repair(root: string, trees: LinkedTree[]) {
+/**
+ * Connects the worktrees with the checkout at `root`, where it was just renamed to.
+ * A prune the rename overtook may still be deleting Git's record of one.
+ */
+async function repair(root: string, trees: LinkedTree[]) {
+  for (let attempt = 1; ; attempt += 1) {
+    await restoreProjectWorktrees(root);
+    const failure = await reconnect(root, trees).then(
+      () => null,
+      (error: unknown) => ({ error }),
+    );
+    if (!(await restoreProjectWorktrees(root))) {
+      if (failure) throw failure.error;
+      return;
+    }
+    if (attempt === 3) throw new Error(`Git keeps removing the worktrees of ${root}`);
+  }
+}
+
+async function reconnect(root: string, trees: LinkedTree[]) {
   await git(root, "worktree", "repair");
+  // By name as well: Git finds a worktree by its record, and that one is wrong when it
+  // is relative to the old place, or empty because Git was stopped while writing it.
+  if (trees.length) await git(root, "worktree", "repair", ...trees.map(({ tree }) => tree));
   for (const { tree, modules } of [{ tree: root, modules: [] }, ...trees]) {
     await relinkSubmodules(
       tree,
@@ -241,10 +268,10 @@ export async function moveProjectFiles(
   to: string,
   publish: () => Promise<void>,
   options: MoveFileOptions & {
-    projectId?: string;
+    projectId: string;
     expectedPath?: string;
     sessionOwners?: string[];
-  } = {},
+  },
 ): Promise<string | undefined> {
   const recheckSource = captureWorktreePathIdentity(from);
   const recheckParent = captureWorktreePathIdentity(path.dirname(to));
@@ -254,7 +281,7 @@ export async function moveProjectFiles(
   const empty = await inspect(to);
   const record: ProjectMoveRecord = {
     version: 1,
-    projectId: options.projectId ?? "",
+    projectId: options.projectId,
     expectedPath: options.expectedPath ?? from,
     from,
     to,
@@ -283,8 +310,10 @@ export async function moveProjectFiles(
   };
   try {
     await check();
+    // Before the locks, so that a start after a crash finds and releases them.
+    await journal();
+    await guardProjectWorktrees(from, record.projectId);
     if (!options.forceCopy) {
-      await journal();
       try {
         await fs.rename(from, to);
         renamed = installed = true;
@@ -320,6 +349,7 @@ export async function moveProjectFiles(
       recheckSource();
       await fs.rename(from, path.join(backup, "checkout"));
       checkBackup = captureWorktreePathIdentity(path.join(backup, "checkout"));
+      await restoreProjectWorktrees(path.join(backup, "checkout"));
       original = await snapshot(path.join(backup, "checkout"));
       // Catch edits to early files that landed while later files were being checked.
       await verifyProjectCopy(path.join(backup, "checkout"), to);
@@ -332,6 +362,7 @@ export async function moveProjectFiles(
       throw new Error("The destination changed during the move.");
     checkBackup?.();
     await publish();
+    await releaseProjectWorktrees(to, record.projectId);
   } catch (error) {
     const problems = await rollback({
       error,
@@ -342,7 +373,11 @@ export async function moveProjectFiles(
       checkBackup,
       checkStaged,
     });
-    if (problems.restored) await options.journal?.(null).catch(() => undefined);
+    // Otherwise the worktrees stay protected until recovery has repaired them.
+    if (problems.restored) {
+      await releaseProjectWorktrees(from, record.projectId);
+      await options.journal?.(null).catch(() => undefined);
+    }
     if (problems.notes.length)
       throw new Error(`${String(error)}. Recovery needs attention: ${problems.notes.join("; ")}`);
     throw error;
@@ -447,12 +482,19 @@ export async function recoverProjectMoveFiles(
   if (committed) {
     if (kept && (await inspect(kept)))
       notes.push(`The move finished, and the original was kept at ${kept}.`);
+    await releaseProjectWorktrees(to, record.projectId);
   } else {
-    if (!(await inspect(from))) {
-      if (kept && (await inspect(kept))) await fs.rename(kept, from);
-      else if (record.mode === "rename" && (await inspect(to))) await fs.rename(to, from);
-      else throw new Error(`The original checkout for ${from} could not be found.`);
-    }
+    const original = (await inspect(from))
+      ? from
+      : kept && (await inspect(kept))
+        ? kept
+        : record.mode === "rename" && (await inspect(to))
+          ? to
+          : null;
+    if (!original) throw new Error(`The original checkout for ${from} could not be found.`);
+    await restoreProjectWorktrees(original);
+    await guardProjectWorktrees(original, record.projectId);
+    if (original !== from) await fs.rename(original, from);
     if (record.mode === "copy" && same(await inspect(to), record.copyIdentity)) {
       const own = staged && same(await inspect(staged), record.stagedIdentity);
       const holder = own ? staged : await fs.mkdtemp(path.join(path.dirname(to), ".ork-move-"));
@@ -462,6 +504,7 @@ export async function recoverProjectMoveFiles(
     if (record.emptyTarget && !(await inspect(to)))
       await fs.mkdir(to, { mode: record.emptyTarget.mode });
     await repair(from, record.trees);
+    await releaseProjectWorktrees(from, record.projectId);
   }
   if (staged && same(await inspect(staged), record.stagedIdentity))
     await fs.rm(staged, { recursive: true, force: true });

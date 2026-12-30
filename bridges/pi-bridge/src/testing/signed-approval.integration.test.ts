@@ -37,10 +37,13 @@ test("launcher snapshot reaches Pi and only a signed answer releases a pending t
   );
   writeFileSync(
     wrapper,
-    `import { writeFileSync } from "node:fs";
+    `import { renameSync, writeFileSync } from "node:fs";
 await import(${JSON.stringify(entry)});
 const { server } = await import(${JSON.stringify(server)});
-writeFileSync(${JSON.stringify(address)}, String(server.address().port));`,
+// Renamed into place: the test polls for this path, and a plain write shows it
+// an empty file first, which reads as port 80 and is refused (flake 10650).
+writeFileSync(${JSON.stringify(`${address}.partial`)}, String(server.address().port));
+renameSync(${JSON.stringify(`${address}.partial`)}, ${JSON.stringify(address)});`,
   );
   const child = Bun.spawn([process.execPath, "--no-env-file", wrapper], {
     cwd: directory,

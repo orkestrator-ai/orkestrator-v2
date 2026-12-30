@@ -50,3 +50,47 @@ Even giving the shell a head start did not recreate the lost events.
 Keep open for a failing fresh worker with the lifecycle report and a trace
 of when its first child and pipes were registered and drained. A test
 that synthesized the events could not establish what the runtime lost.
+
+## Investigation (2026-12-30) — left open
+
+**A Bun 1.4.4 fault is the likely cause, but it has not been shown to produce
+the recorded state.** Bun 1.4.4 lost child-process events: when an event-loop
+tick ran inside another (an awaited `expect(promise).resolves` or `.rejects`
+did this in `bun test`), the outer tick skipped the rest of its ready events. A
+child's output pipes, and on macOS its exit, are watched one-shot, so a skipped
+event never came again and `close` never fired
+([upstream notes](../../../upstream-issues/bun-nested-tick-loses-child-process-events.md)).
+Bun 1.5.0, the project's pin since `42d2db26c` (2026-12-19), no longer runs
+that nested tick. The same fault resolved [0093](0093-runtime-environment-refresh-sources-configured-r.md)
+and [0210](0210-fake-codex-process-timeout.md).
+
+| Evidence | Child | `exit` event | `close` event |
+| --- | --- | --- | --- |
+| This case, macOS, Bun 1.4.4 | reaped, `exitCode=0` | never | never |
+| Injected loss, Linux arm64, Bun 1.4.4 | reaped | seen | never |
+| Lost exits in the upstream macOS probe, Bun 1.4.4 | unreaped zombie | never | never |
+
+No reproduction shows a child that was reaped, with its exit code known, and no
+`exit` event. A second fault, which the upgrade may not have fixed, is not ruled
+out.
+
+- **Injection:** a scratch test spawned two children at a time as this test
+  does (`spawn("/bin/sh", ["-c", "printf …"])` on pipes), then awaited
+  `expect(Bun.sleep(1)).resolves` while they finished. Bun 1.4.4 hung 2 of 60
+  and 39 of 250 rounds; without the nested tick, 0 of 60. Bun 1.5.0 hung 0 of
+  1,060. The committed probe (`scripts/lost-child-event/nested-tick.ts`, 500
+  iterations) agrees: 1.4.4 lost 82 of 1,000 closes in `sleep` mode and 75 of
+  1,500 in `resolves`; 1.5.0 lost none. All of this ran on Linux arm64.
+- **No recorded recurrence since the upgrade:** none of the 45 failed
+  `root-bridges` CI jobs from 2026-12-19 to 2026-12-30 lists this test.
+- **Stress:** `mise run test:logged -- --name s-child -- bun
+  scripts/test-under-contention.ts --core 14 --burners 6 -- <loop>` over
+  `runtime-env.test.ts`, `fake-codex-app-server.test.ts` and
+  `child-hang-watchdog.test.ts` in fresh processes: 30 of 30, 24.0 s, Bun
+  1.5.0, base `575588b6d`.
+
+To close this case, run the injection on macOS with Bun 1.4.4 until the watchdog
+reports the recorded state (`alive=reaped exit=never close=never exitCode=0`),
+then show that the same run on the current pin does not; or explain from Bun's
+source how the nested tick leads to that state. A recurrence on Bun 1.5.0 or
+later rules the nested tick out.

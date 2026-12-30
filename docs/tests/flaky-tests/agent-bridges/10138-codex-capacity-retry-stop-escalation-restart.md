@@ -79,5 +79,8 @@ runs use fresh processes.
 
 - The sibling test `deleting the last session cancels a starting retry before
   unsubscribe` in the same file has its scripted `turn/interrupt` notify
-  `turn/completed`, and its `thread/read` also reports no turns. It has not
-  been seen to fail and was not changed here.
+  `turn/completed`, and its `thread/read` also reports no turns. It failed on
+  2026-12-29 through a fault in the bridge:
+  [10633](10633-codex-stop-misses-an-early-turn-end.md).
+- The harness no longer runs Stop's escalation on real time
+  ([10642](10642-codex-steer-cancelling-escalation-restart.md)).

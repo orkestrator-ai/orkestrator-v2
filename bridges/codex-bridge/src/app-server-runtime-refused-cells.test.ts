@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { flushMicrotasks } from "@orkestrator/protocol/testing/manual-clock";
 import type { CodexRuntimeLifecycle } from "./app-server-runtime-lifecycle.js";
 import { TurnAccumulator } from "./sessions/turn-accumulator.js";
 import type { CodexRuntimeContext } from "./app-server-runtime-context.js";
@@ -484,6 +485,45 @@ describe("refused code-mode cells", () => {
       }
     },
   );
+
+  test("Stop keeps the last message and error of a turn whose end waits on a read", async () => {
+    const { h, sessionId, cleanup } = await startTurn();
+    const gate = deferredSignal();
+    try {
+      const { context } = internals(h);
+      const turn = context.registry.getThread("thread-1")!.activeTurn!;
+      const tail = context.threadState.get("thread-1")!.refusedCellTail!.tail;
+      const reader = tail as unknown as { readAppended: () => Promise<void> };
+      reader.readAppended = () => gate.promise;
+      notifyItem(h, "item/completed", { id: "last", type: "agentMessage", text: "Last words" });
+      h.child().notify("turn/completed", {
+        threadId: "thread-1",
+        turn: { id: "turn-1", status: "failed", error: { message: "The disk is full" } },
+      });
+      // The engine has seen the end; the runtime still holds both events.
+      await h.engine.getSupervisor().notificationQueue.drainAll();
+      expect(turn.items.has("last")).toBe(false);
+
+      await h.runtime.abort(sessionId);
+      await flushMicrotasks();
+      expect(turn.isTerminal()).toBe(false);
+
+      gate.resolve();
+      await h.drain();
+      expect(turn.error?.message).toBe("The disk is full");
+      expect(
+        (await assistantRows(h, sessionId))
+          .flatMap((row) => row.parts)
+          .some((part) => part.type === "text" && part.content === "Last words"),
+      ).toBe(true);
+      expect(context.registry.getThread("thread-1")!.activeTurn).toBeNull();
+      expect(h.children).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      await cleanup();
+    }
+  });
+
   test("disk backpressure keeps authoritative events and tells inactive readers to reconcile", async () => {
     const { h, sessionId, cleanup } = await startTurn();
     const gate = deferredSignal();

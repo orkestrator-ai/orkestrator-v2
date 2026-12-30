@@ -125,6 +125,7 @@ export class CodexRuntimeTail {
       const status = await this.ctx.options.engine.waitForTurnTerminal(handle, turnId, {
         allowRestart: true,
       });
+      await this.lifecycle.settleHeldEvents(context, turn);
       // A terminal event normally finalizes via the event path. This covers the
       // case where escalation resolved it without one.
       if (context.activeTurn === turn && !turn.isTerminal()) {

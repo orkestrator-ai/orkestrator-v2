@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { unrefTimers } from "@orkestrator/protocol/timers";
 import {
   codexHome,
   deferredSignal,
@@ -364,11 +365,14 @@ describe("a turn the user stopped", () => {
   );
 
   test("a slow end of the stop does not replace what the restart it caused found", async () => {
-    const { h, sessionId } = await runningTurn({
-      "turn/interrupt": () => {
-        throw new Error("interrupt transport failed");
+    const { h, sessionId } = await runningTurn(
+      {
+        "turn/interrupt": () => {
+          throw new Error("interrupt transport failed");
+        },
       },
-    });
+      { interruptTimers: unrefTimers },
+    );
     const settling = deferredSignal();
     const release = deferredSignal();
     const journal = h.runtime.getJournal();

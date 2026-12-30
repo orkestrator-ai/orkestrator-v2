@@ -1,18 +1,23 @@
 #!/bin/bash
-# Login shells and the image's PATH. Runs inside a container of the image, whose
-# environment holds the image's own PATH; final-image-smoke.sh pipes it in once
-# as each user.
+# Login shells and the image's PATH. Runs inside a container of the image;
+# final-image-smoke.sh pipes it in once as each user, and root-boundary-smoke.sh
+# again as root after node planted its own shells.
 #
-#   login-shell-path-test.sh node   every login shell has each folder of PATH
+#   login-shell-path-test.sh node   every login shell has each folder of PATH,
+#                                   which must be the image's own
 #   login-shell-path-test.sh root   every login shell has the PATH it had without
 #                                   the image's /etc/profile.d file, so none of
 #                                   the folders node can write
+#
+# Start it for root by absolute path (/bin/bash) and with the backend's fixed root
+# PATH. This script finds the shells, `sed` and `env` through the PATH it is given,
+# and node can write the first folders of the image's.
 #
 # A failure names the shell and the folder.
 set -euo pipefail
 
 user="${1:?usage: login-shell-path-test.sh <node|root>}"
-image_path="$PATH"
+given_path="$PATH"
 # What Debian's /etc/profile gives uid 0.
 debian_root_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -31,7 +36,7 @@ check_node() {
     local label="$1" found folder folders
     shift
     found="$(login_path "$@")" || fail "$label did not start"
-    IFS=: read -r -a folders <<<"$image_path"
+    IFS=: read -r -a folders <<<"$given_path"
     for folder in "${folders[@]}"; do
         case ":$found:" in
             *":$folder:"*) ;;
@@ -71,8 +76,9 @@ case "$user" in
         done
         ;;
     root)
-        # With the PATH the backend gives root, and with the image's.
-        for inherited in /usr/sbin:/usr/bin:/sbin:/bin "$image_path"; do
+        # With the PATH the backend gives root, and with another one of root-owned
+        # folders, which shows that zsh keeps what it inherits.
+        for inherited in "$given_path" /usr/local/bin:/usr/bin:/bin; do
             for login in "${logins[@]}"; do
                 resolve "$login"
                 # zsh does not read /etc/profile: it keeps what it inherits.

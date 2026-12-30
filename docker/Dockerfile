@@ -537,12 +537,14 @@ RUN printf '%s\n' 'source /etc/orkestrator/zshrc' >> /etc/zsh/zshrc \
 #   write, and a root shell keeps root-owned folders only.
 # zsh does not read /etc/profile and keeps the PATH it inherits; it reads the file
 # too, for a login that starts without the image's environment.
+# This step runs as root with npm-global and ~/.opencode/bin first on PATH, and its
+# output is a system profile: name its commands by absolute path.
 RUN printf '%s\n' \
     '# Written from ENV PATH by docker/Dockerfile. Do not edit.' \
     'case "$(/usr/bin/id -u 2>/dev/null)" in' \
     '  "" | 0) ;;' \
     '  *)' \
-    "    for orkestrator_folder in $(printf '%s' "$PATH" | tr ':' ' '); do" \
+    "    for orkestrator_folder in $(printf '%s' "$PATH" | /usr/bin/tr ':' ' '); do" \
     '      case ":${PATH:-}:" in' \
     '        *":$orkestrator_folder:"*) ;;' \
     '        *) PATH="${PATH:+$PATH:}$orkestrator_folder" ;;' \
@@ -552,7 +554,7 @@ RUN printf '%s\n' \
     '    export PATH' \
     '    ;;' \
     'esac' > /etc/profile.d/orkestrator-path.sh \
-  && chmod 644 /etc/profile.d/orkestrator-path.sh \
+  && /bin/chmod 644 /etc/profile.d/orkestrator-path.sh \
   && printf '%s\n' '. /etc/profile.d/orkestrator-path.sh' >> /etc/zsh/zprofile
 
 USER node

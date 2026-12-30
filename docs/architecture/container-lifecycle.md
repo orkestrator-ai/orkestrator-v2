@@ -204,7 +204,10 @@ login shells, interactive or not.
   npm globals (`claude`, `codex`, `playwright`) or OpenCode.
 - **The check.** `docker/tests/login-shell-path-test.sh`, part of the final-image
   smoke, opens each login shell as `node` and as root. It fails with the shell and
-  the folder it lost, or with a root `PATH` that is not the expected one.
+  the folder it lost, or with a root `PATH` that is not the expected one. The root
+  half starts with the backend's fixed root `PATH`, never the image's.
+  `root-boundary-smoke.sh` runs that half again after `node` has planted its own
+  `bash`, `sh` and `zsh`.
 - **Existing containers** keep the image they were created from, so an environment
   gets this when it is rebuilt on a newer image.
 

@@ -28,6 +28,8 @@ IMAGE="${1:?usage: final-image-smoke.sh <image>}"
 RUN="ork-image-smoke-$$-${RANDOM}"
 TOKEN="smoke-${RANDOM}${RANDOM}${RANDOM}"
 MANIFEST=/usr/local/share/orkestrator/image-manifest.json
+# CONTAINER_ROOT_PATH in apps/backend/src/core/containers/scripts.ts.
+ROOT_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
 cleanup() { docker rm -f "$RUN" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -180,11 +182,13 @@ BUN_CHECK
 done
 
 # Login shells: Debian's /etc/profile replaces PATH. The check names the shell and
-# the folder it lost.
-for user in node root; do
-    docker exec -i -u "$user" "$RUN" bash -s -- "$user" \
-        <"$(dirname "$0")/login-shell-path-test.sh" || fail "login shell PATH checks failed ($user)"
-done
+# the folder it lost. Root's run gets the PATH the backend gives root and a shell
+# by absolute path: the image's PATH starts with folders node can write, and a
+# `bash` or `sed` left there would run as root in place of the check.
+docker exec -i -u node "$RUN" bash -s -- node \
+    <"$(dirname "$0")/login-shell-path-test.sh" || fail "login shell PATH checks failed (node)"
+docker exec -i --env PATH="$ROOT_PATH" -u root "$RUN" /bin/bash -s -- root \
+    <"$(dirname "$0")/login-shell-path-test.sh" || fail "login shell PATH checks failed (root)"
 
 # Versions: the manifest must name what is installed.
 for entry in claude codex opencode2 grok pi playwright; do

@@ -24,6 +24,8 @@ async function withBackend(
     announced: unknown[];
     holdGoal: (value: boolean) => void;
     controlledByNode: (value: boolean) => void;
+    /** Whether a coordinator request for the tab still waits for a turn. */
+    requestPending: (value: boolean) => void;
   }) => Promise<void>,
 ): Promise<void> {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worker-turn-edge-"));
@@ -53,11 +55,13 @@ async function withBackend(
       storage: {
         recordNativeAgentActivityTurn: () => Promise<void>;
         recordEnvironmentSessionCompletion: () => Promise<void>;
+        hasUndeliveredCoordinatorRequest: () => Promise<boolean>;
       };
     };
   };
   const calls: string[] = [];
   let controlled = false;
+  let pending = false;
   const spies = [
     spyOn(internal.coordinators, "settleWorkerDelegations").mockImplementation(async (input) => {
       calls.push(`settle:${input.tabId}`);
@@ -74,6 +78,9 @@ async function withBackend(
     spyOn(internal.context.storage, "recordNativeAgentActivityTurn").mockResolvedValue(undefined),
     spyOn(internal.context.storage, "recordEnvironmentSessionCompletion").mockResolvedValue(
       undefined,
+    ),
+    spyOn(internal.context.storage, "hasUndeliveredCoordinatorRequest").mockImplementation(
+      async () => pending,
     ),
   ];
   let goal = false;
@@ -109,6 +116,7 @@ async function withBackend(
       announced,
       holdGoal: (value) => (goal = value),
       controlledByNode: (value) => (controlled = value),
+      requestPending: (value) => (pending = value),
     });
   } finally {
     for (const spy of [...spies, goals]) spy.mockRestore();
@@ -118,6 +126,12 @@ async function withBackend(
       await fs.rm(dataDir, { recursive: true, force: true });
     }
   }
+}
+
+/** A completed turn is announced once the store has been read. */
+async function waitForCount(items: unknown[], count: number): Promise<void> {
+  for (let waited = 0; items.length < count && waited < 2_000; waited += 5) await Bun.sleep(5);
+  expect(items).toHaveLength(count);
 }
 
 const ENDED = ["ran:tab-1", "settle:tab-1", "drain"];
@@ -190,7 +204,30 @@ test("the command nodes that control this one are told of the turn change, and n
     expect(announced).toEqual([]);
     controlledByNode(true);
     await read({ state: "working" });
+    expect(announced).toEqual([{ environmentId: "env-1" }]);
     await read({ state: "working", ready: true });
-    expect(announced).toEqual([{ environmentId: "env-1" }, { environmentId: "env-1" }]);
+    await waitForCount(announced, 2);
+    expect(announced[1]).toEqual({ environmentId: "env-1", completedTabId: "tab-1" });
+    // An ordinary turn end says so too.
+    await read({ state: "working" });
+    await read({ state: "idle" });
+    await waitForCount(announced, 4);
+    expect(announced[3]).toEqual({ environmentId: "env-1", completedTabId: "tab-1" });
+  });
+});
+
+test("command nodes are not told a turn completed while a request or a goal still follows it", async () => {
+  await withBackend(async ({ read, announced, controlledByNode, holdGoal, requestPending }) => {
+    controlledByNode(true);
+    requestPending(true);
+    await read({ state: "working" });
+    await read({ state: "working", ready: true });
+    await waitForCount(announced, 1);
+    requestPending(false);
+    holdGoal(true);
+    await read({ state: "working" });
+    await read({ state: "working", ready: true });
+    await waitForCount(announced, 3);
+    expect(announced).toEqual(Array.from({ length: 3 }, () => ({ environmentId: "env-1" })));
   });
 });

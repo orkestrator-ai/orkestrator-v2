@@ -56,6 +56,7 @@ function message(id: string, overrides: Partial<AgentMailMessage> = {}): AgentMa
 
 let stored: AgentMailMessage[];
 let mailboxReads: number;
+let revision: number;
 const spies: Array<{ mockRestore(): void }> = [];
 
 /** The mailbox as the backend holds it now, announced as a change of the summary. */
@@ -70,6 +71,7 @@ function announce(messages: AgentMailMessage[]) {
             mailboxId,
             environmentId,
             tabId: conversation.tabId,
+            revision,
             attentionCount: messages.filter((item) => item.needsUser && !item.userSeenAt).length,
           } as AgentMailSummaryEntry,
         ],
@@ -84,11 +86,12 @@ const mailbox = () =>
     total: stored.length,
     offset: 0,
     limit: 100,
-    revision: 1,
+    revision,
   }) as unknown as AgentMailMailboxSnapshot;
 
 beforeEach(() => {
   mailboxReads = 0;
+  revision = 1;
   spies.push(
     spyOn(backend, "getAgentMailMailboxes").mockImplementation(async () => {
       mailboxReads += 1;
@@ -126,6 +129,25 @@ describe("messages a worker marked for the user", () => {
     await waitFor(() => expect(open).toHaveBeenCalledWith("https://example.invalid/a"));
   });
 
+  test("one that arrives while the mailbox is first read shows without another event", async () => {
+    let answer!: () => void;
+    const read = spyOn(backend, "getAgentMailMailboxes").mockImplementationOnce(() => {
+      const older = mailbox();
+      return new Promise<never>((resolve) => {
+        answer = () => resolve({ mailboxes: [older] } as never);
+      });
+    });
+    spies.push(read);
+    renderInAppCommandScope(<CoordinatorWorkerPrompts snapshot={snapshot} />);
+    announce([message("a")]);
+    await waitFor(() => expect(answer).toBeDefined());
+    revision = 2;
+    announce([message("a"), message("bb")]);
+    await act(async () => answer());
+    expect(await screen.findByRole("link", { name: "https://example.invalid/bb" })).toBeTruthy();
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+  });
+
   test("an ordinary mailbox is not even read", async () => {
     renderInAppCommandScope(<CoordinatorWorkerPrompts snapshot={snapshot} />);
     announce([message("a", { needsUser: undefined })]);
@@ -145,6 +167,18 @@ describe("messages a worker marked for the user", () => {
     ]);
     expect(await screen.findByText("(https://other.invalid/x)")).toBeTruthy();
     expect(document.querySelector("img") === null).toBe(true);
+  });
+
+  test("an address is not repeated beside a link that already shows it, however it is styled", async () => {
+    renderInAppCommandScope(<CoordinatorWorkerPrompts snapshot={snapshot} />);
+    const address = "https://example.invalid/x";
+    announce([
+      message("a", {
+        body: `[\`${address}\`](${address}) and [**${address}**](${address}), or [**Approve**](${address}/y)`,
+      }),
+    ]);
+    expect(await screen.findByText(`(${address}/y)`)).toBeTruthy();
+    expect(screen.queryByText(`(${address})`) === null).toBe(true);
   });
 
   test("a worker on another machine is named with it, without the coordinator's framing", async () => {

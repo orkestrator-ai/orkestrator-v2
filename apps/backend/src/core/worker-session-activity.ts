@@ -31,6 +31,26 @@ export async function workerSessionActivity(
   };
 }
 
+/**
+ * What a command node asks before it takes a tab's turn end as its answer:
+ * whether coordinator work for the tab has still to reach a turn, and whether
+ * work goes on beside an ended one.
+ */
+export async function workerRequestState(
+  storage: StorageService,
+  nativeAgents: Parameters<typeof workerSessionActivity>[1],
+  environmentId: string,
+  tabId: string,
+): Promise<{ backgroundWorkPending: boolean; requestPending: boolean }> {
+  const activity = await workerSessionActivity(storage, nativeAgents, environmentId, tabId);
+  return {
+    backgroundWorkPending: activity.backgroundWorkPending,
+    requestPending:
+      activity.requestPending === true ||
+      (await storage.hasUndeliveredCoordinatorRequest(environmentId, tabId)),
+  };
+}
+
 /** The goal on a worker tab's session record. Durable, so it holds across a restart. */
 export async function workerSessionGoal(
   storage: Pick<StorageService, "listNativeAgentSessions">,

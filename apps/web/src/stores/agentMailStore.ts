@@ -205,6 +205,11 @@ export const agentMailStore = defineScopedStore<AgentMailState>(
           const generation = mailboxGeneration;
           void get()
             .refreshMailboxes(batch)
+            // Changes to a mailbox that is not loaded yet are skipped, so one that
+            // arrived during this read is only in the summary: catch up with it.
+            .then(() =>
+              generation === mailboxGeneration ? get().refreshObservedMailboxes() : undefined,
+            )
             .catch(() => {
               if (generation !== mailboxGeneration) return;
               for (const address of batch)

@@ -938,7 +938,7 @@ Tools (always the same set; enforcement is at call time):
 | `check_inbox` | Metadata page, default unread |
 | `read_message` | One body, no ack |
 | `ack_message` | Agent receipt |
-| `reply_message` | Derived destination; acks the parent; `needsUser` as above |
+| `reply_message` | Derived destination; acks the parent; `needsUser` as above, and the result says whether the user is shown it |
 | `get_message_status` | Placement and receipts for mail this tab sent |
 | `ask_agents` | Ask other agents; the answers come back as mail ([suborks.md](suborks.md)) |
 | `create_schedule`, `list_schedules`, `cancel_schedule` | Mail (or a reminder to this tab) sent later by the backend, as this tab; see [scheduled-jobs.md](scheduled-jobs.md) |

@@ -70,6 +70,14 @@ export function useCoordinatorUserMessages(snapshot: CoordinatorSnapshot): {
   }, [addresses, mailboxes]);
 }
 
+type LinkNode = { type: string; value?: string; children?: readonly LinkNode[] };
+
+/** A link's words as they read, whatever they are wrapped in (code, emphasis). */
+function linkWords(node: LinkNode): string {
+  if (node.type === "text") return node.value ?? "";
+  return (node.children ?? []).map(linkWords).join("");
+}
+
 /**
  * Mail's link policy, and the address beside any link whose words are not it:
  * the user is asked to act on this link, on an agent's word alone.
@@ -79,9 +87,7 @@ const messageComponents: Components = {
   a: (props) => {
     const { href, node } = props;
     const Link = mailMarkdownComponents.a as (link: typeof props) => React.ReactNode;
-    const words = (node?.children ?? [])
-      .map((child) => (child.type === "text" ? child.value : ""))
-      .join("");
+    const words = node ? linkWords(node) : "";
     return (
       <>
         <Link {...props} />

@@ -5,6 +5,7 @@ import {
   AGENT_MAIL_LOOP_BUDGET_REASON,
   refusedForRoom,
   type AgentMailIdentity,
+  type AgentMailMessage,
 } from "@orkestrator/protocol/agent-mail";
 import {
   COMMAND_NODE_COORDINATOR_MAIL_ADDRESS,
@@ -235,11 +236,22 @@ const NEEDS_USER_DESCRIPTION =
   "True only when the user must act now, such as on an approval link: shown to them at once. Only for your project coordinator.";
 
 /** What the sender is told about a mark it asked for; empty when it asked for none. */
-function needsUserHint(asked: boolean | undefined, message: { needsUser?: true }): string {
+function needsUserHint(
+  asked: boolean | undefined,
+  message: Pick<AgentMailMessage, "needsUser" | "placement">,
+): string {
   if (!asked) return "";
-  return message.needsUser
-    ? "; the user sees it now in the coordinator conversation"
-    : "; needsUser had no effect, as only mail to your project coordinator is shown to the user";
+  if (!message.needsUser)
+    return "; needsUser had no effect, as only mail to your project coordinator is shown to the user";
+  // Such a message is in no mailbox, and the user is shown what is in one.
+  return message.placement === "bounced" || message.placement === "undeliverable"
+    ? "; the user was not shown it, so reach them another way"
+    : "; the user sees it now in the coordinator conversation";
+}
+
+/** The same for mail another machine has still to collect, which may predate the mark. */
+function queuedNeedsUserHint(asked: boolean | undefined): string {
+  return asked ? "; the user is shown it there then, unless that machine needs an update" : "";
 }
 
 const WORKER_CAPABILITY_HINT =
@@ -422,7 +434,7 @@ export function registerAgentMessagingTools(
             message: { outboxSeq: queued.seq, toEnvironmentId: input.toEnvironmentId },
             placement: "node-outbox",
             coordinator: `command node ${remote.controllerName ?? remote.controllerId}`,
-            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}; delivered when it collects its mail`,
+            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}; delivered when it collects its mail${queuedNeedsUserHint(args.needsUser)}`,
           });
         }
         // Named by the sender, so it never takes the command node route above.
@@ -680,7 +692,7 @@ export function registerAgentMessagingTools(
             identity,
             message: { outboxSeq: queued.seq, replyToMessageId: messageId },
             placement: "node-outbox",
-            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}`,
+            deliveryHint: `queued for the coordinator on ${remote.controllerName ?? "the command node"}; delivered when it collects its mail${queuedNeedsUserHint(input.needsUser)}`,
           });
         }
         const sender = {
@@ -715,7 +727,13 @@ export function registerAgentMessagingTools(
           return result({ identity, ...message.kept });
         }
         await storage.ackAgentMail(scope.environmentId, identity.tabId, messageId);
-        return result({ identity, message: { ...message, body: undefined } });
+        return result({
+          identity,
+          message: { ...message, body: undefined },
+          ...(input.needsUser
+            ? { deliveryHint: message.placement + needsUserHint(input.needsUser, message) }
+            : {}),
+        });
       } catch (error) {
         return errorText(error);
       }

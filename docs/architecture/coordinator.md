@@ -3802,7 +3802,12 @@ worker resumes by itself), which settles the delegation and drains mail as an
 ordinary turn end does. On a node with command nodes attached, both kinds of turn end
 and the resume also emit `node-worker-turn-changed`, because the environment's
 own record need not change; the command node then reads that worker within a few
-seconds. The 60-second sweep, which reads the same turn view, catches an edge that
+seconds. A turn end that no goal follows up and no undelivered coordinator request
+waits behind is announced as completed (`completedTabId`). Heard after the command
+node's latest request, it is proof of an answer: the start grace no longer applies,
+and a report already held is released even when the worker has resumed by the time it
+is read. An idle worker read inside that 15-second grace without such proof is read
+once more when the grace ends. The 60-second sweep, which reads the same turn view, catches an edge that
 was missed, and is what serves a leaf that predates the event. A worker that
 ended its turn **without** a report while that background work (a shell,
 sub-agents) still runs is paused, not finished: its delegation stays open until
@@ -3881,7 +3886,8 @@ node, whose tools lack the argument, sends the message without it.
   nothing opens by itself, images are not fetched, and a link whose words are not
   its address shows the address beside it.
 - **The mark is kept only on mail from an agent to its own project's coordinator**;
-  on other mail it is dropped and the sender is told. A report kept because agent
+  on other mail it is dropped. The sender is told that, and also when a muted
+  coordinator refused the message, so that nobody was shown it. A report kept because agent
   mail is full (`refusedReports`) keeps the mark but is shown only once it can be
   sent.
 - **From another node** it crosses in the outbox item, and shows as soon as the

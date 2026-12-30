@@ -136,12 +136,13 @@ describe("a worker's message marked for the user", () => {
     const main = await world.main();
     const asked = await world.delegate(main, worker, "publish it");
     const call = await agentTools(world, worker);
-    await call("reply_message", {
+    const replied = await call("reply_message", {
       requestId: "answer",
       messageId: asked.id,
       body: LINK,
       needsUser: true,
     });
+    expect(replied.deliveryHint).toContain("the user sees it now");
     expect(await inbox(world, main)).toMatchObject([
       { needsUser: true, replyToMessageId: asked.id },
     ]);
@@ -178,6 +179,43 @@ describe("a worker's message marked for the user", () => {
     });
     expect(sent.deliveryHint).toContain("needsUser had no effect");
     expect((await inbox(world, other))[0]).not.toHaveProperty("needsUser");
+
+    const reply = await agentTools(world, other);
+    const replied = await reply("reply_message", {
+      requestId: "answer",
+      messageId: sent.message.id,
+      body: LINK,
+      needsUser: true,
+    });
+    expect(replied.deliveryHint).toContain("needsUser had no effect");
+    const stored = (await inbox(world, peer)).find((item) => item.id === replied.message.id);
+    expect(stored).toBeDefined();
+    expect(stored).not.toHaveProperty("needsUser");
+  });
+
+  test("a coordinator that takes no mail shows the user nothing, and the sender is told", async () => {
+    const world = await create();
+    const worker = await world.addEnvironment("worker");
+    const main = await world.main();
+    const asked = await world.delegate(main, worker, "publish it");
+    await world.storage.updateAgentMailboxPolicy(main.environmentId, main.tabId, {
+      mutedInbound: true,
+    });
+    const call = await agentTools(world, worker);
+    const marked = { body: LINK, needsUser: true };
+    for (const answer of [
+      await call("send_message", {
+        requestId: "link",
+        toEnvironmentId: "coordinator",
+        ...marked,
+      }),
+      await call("reply_message", { requestId: "answer", messageId: asked.id, ...marked }),
+    ]) {
+      expect(answer.message.placement).toBe("bounced");
+      expect(answer.deliveryHint).toContain("the user was not shown it");
+      expect(answer.deliveryHint).not.toContain("sees it now");
+    }
+    expect(await inbox(world, main)).toEqual([]);
   });
 
   test("keeps the mark while the mail store has no room for it", async () => {
@@ -317,12 +355,13 @@ describe("a worker on another node", () => {
       emit: () => undefined,
     });
     const call = await agentTools(world, worker);
-    await call("send_message", {
+    const queued = await call("send_message", {
       requestId: "link",
       toEnvironmentId: "coordinator",
       body: LINK,
       needsUser: true,
     });
+    expect(queued.deliveryHint).toContain("the user is shown it there");
     const { items } = await instance.leafMail.collect("bk_cmd" as never, 0);
     expect(items).toMatchObject([{ needsUser: true, body: LINK }]);
     await instance.returnOutboxMail("bk_cmd" as never, items[0]!.seq);

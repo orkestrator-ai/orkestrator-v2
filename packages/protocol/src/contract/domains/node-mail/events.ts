@@ -15,11 +15,18 @@ export const nodeOutboxReadyEvent = defineEvent({
  * work. The environment may read `working` throughout (that work, or another
  * tab), so no resource change says it. A command node whose coordinator waits
  * on the agent looks at it now; one that predates the event does on its sweep.
+ *
+ * `completedTabId` is proof rather than a hint: that tab's turn ended with every
+ * coordinator request delivered to it, and no goal follows it up. By the time
+ * the command node reads the tab it may be working again.
  */
 export const nodeWorkerTurnChangedEvent = defineEvent({
   domain: nodeMailDomain,
   name: "node-worker-turn-changed",
-  payload: Schema.Struct({ environmentId: Schema.String }),
+  payload: Schema.Struct({
+    environmentId: Schema.String,
+    completedTabId: Schema.optionalKey(Schema.String),
+  }),
 });
 
 /** The node action requests changed; `pending` counts the open ones. */

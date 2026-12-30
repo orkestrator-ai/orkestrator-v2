@@ -699,27 +699,47 @@ checks before a run's first command (`review/package-install.ts`):
   common package manager differs from the last install, and a commit from outside
   the branch changed it. A patch outside a `patches/` folder counts when a
   manifest names it. The branch's own package changes do not count: the agent that
-  makes them installs them. Git's history answers this, so a run without such a
-  commit starts no install.
+  makes them installs them. Git's history answers this (merges, and the rebases,
+  fast-forwards and resets in the checkout's reflog, for when the target's tracking
+  ref is old), so a run without such a commit starts no install.
 - **What runs.** The project's own setup commands, as at creation: `setupLocal` in
   the user's login shell, or the `setupContainer` steps. No package manager is
-  known by name. Without setup commands nothing runs. `aptPackages` and the root
+  known by name. Without setup commands nothing runs. A local environment's
+  commands share one shell. Each container step gets its own, which starts in the
+  workspace, as `docker/workspace-setup.sh` does it. `aptPackages` and the root
   steps of a container do not run again.
 - **Approval stays as it was.** A local environment's commands run only when they
   are [trusted on this machine](setup-approval.md). Nobody is asked: commands
-  without trust do not run, and the tests are reported as below.
+  without trust do not run, and the tests are reported as below. An agent that
+  resolves conflicts is told never to run them itself: it installs only with a
+  command the repository's instructions name.
 - **When it fails** no test runs. Each entry says that the packages could not be
-  installed, which setup command failed and where its output is
-  (`package-install.txt` beside the run's results). That is a problem of the
+  installed, the number of the setup command that failed and where its output is
+  (`package-install.txt` beside the run's results). The command itself is not
+  shown, because it may hold a token. Setup commands in `orkestrator-ai.json` that
+  cannot be read count as a failure too. That is a problem of the
   machine: it is tried once more and is then a [gap](#test-gaps), without a Fix.
-- **What it changes is taken back.** Tracked files that were clean before the
-  install are restored, and lock files it created are removed. A file that already
-  had uncommitted changes is left as it is. Any other new file stays, because tests
-  may need it, and is listed as changed since the snapshot.
+- **The checkout is put back as it was.** Every file Git does not ignore, and what
+  is staged, is read into Git's object store before the install and restored after
+  it, whether it succeeded or not. That covers files that already had uncommitted
+  changes, and new files are removed. What an install is for therefore has to be
+  ignored by Git, as `node_modules` is. A submodule stays where the install moved it.
+- **Nothing is lost by that.** Git cannot tell an install's change from one a person
+  saved meanwhile. What the files held is therefore first kept under
+  `refs/orkestrator/package-install/` (the newest 50), in the form of a stash. When
+  more than lock files was put back, the run's limitations name the files and the ref.
+- **A cleanup that fails is a failed install.** The result is read again before the
+  install counts. When the branch moved to another commit meanwhile, nothing is put
+  back and the tests do not run.
 
 The commit of the last install is kept in the checkout's own Git folder, so each
 environment answers for itself, on whatever machine it runs. Until there is one,
-the commit the environment was created from counts. An install has 30 minutes
+the commit the environment was created from counts. From an install's start until it
+succeeds the record says `unknown`, so a half-finished install is always repeated.
+The state before it is kept under `refs/worktree/orkestrator/` until the cleanup is
+done: when the worker is killed in between, the next run on the same commit puts the
+checkout back first. On a later commit it cannot tell the leftovers from new work and
+leaves them. An install has 30 minutes
 (`ORKESTRATOR_PACKAGE_INSTALL_TIMEOUT_MS`) and holds no place in the machine's test
 queue. It happens only in a build pipeline's own environment, in both test orders.
 [Long checks](pipeline-long-checks.md) never install, because an agent is at work
@@ -1180,6 +1200,15 @@ the counts, the gaps and any reason no pull request opened
   another way, and would be a command nobody approved.
 - The setup commands (chosen): what the environment was created with, under the
   approval that already exists. They may do more than install.
+
+**What changed in the checkout during an install is put back, with a copy kept.**
+- Leave files in place unless the install surely changed them: a person's edit stays
+  where it was saved, but nothing shows who changed a file, so what setup generates
+  would stay too and could be committed.
+- Install in another checkout: separates the two, but installed packages often hold
+  absolute paths and would not work in the checkout the tests run in.
+- Put back and keep a copy (chosen): the tests see the commit under test and no edit
+  is lost. A person who edits during an install has to fetch the edit from the ref.
 
 **Direct users and nearby tests, not everything that reaches the change.**
 - Everything reachable: catches indirect breaks. In this repository most

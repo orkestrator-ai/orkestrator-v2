@@ -472,6 +472,7 @@ export function validationPreparation(
     })),
     limitations: [
       ...run.plan.limitations,
+      ...(run.limitations ?? []),
       ...(stoppedEarly
         ? ["Validation was stopped before every command completed; partial results were preserved."]
         : []),

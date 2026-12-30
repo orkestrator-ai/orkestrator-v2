@@ -38,10 +38,13 @@ import {
   workerLeftNothing,
 } from "./validation-worker-ends.js";
 import {
+  BEFORE_INSTALL_REF,
   createPackageInstaller,
+  describeDuration,
   INSTALLED_PACKAGES_FILE,
   isLockFile,
   isPackageManifest,
+  KEPT_INSTALL_CHANGES_REFS,
   PACKAGES_NOT_INSTALLED,
   type PackageInstallInput,
 } from "./package-install.js";
@@ -364,7 +367,7 @@ function worktreeStatus() {
   }
   return status;
 }
-function worktreeEntries() {
+function worktreePaths() {
   const status = worktreeStatus();
   if (status.status !== 0) return null;
   const fields = status.stdout.split("\0");
@@ -374,17 +377,14 @@ function worktreeEntries() {
     const entry = fields[index++];
     if (!entry || entry.length < 4 || entry[2] !== " ") return null;
     const statusCode = entry.slice(0, 2);
-    files.push({ code: statusCode, file: entry.slice(3) });
+    files.push(entry.slice(3));
     if (statusCode.includes("R") || statusCode.includes("C")) {
       const destination = fields[index++];
       if (!destination) return null;
-      files.push({ code: statusCode, file: destination });
+      files.push(destination);
     }
   }
   return files;
-}
-function worktreePaths() {
-  return worktreeEntries()?.map(entry => entry.file) ?? null;
 }
 const seenDriftPaths = new Set();
 function recordEnvironmentChanges(files) {
@@ -453,11 +453,39 @@ const INSTALL_TIMEOUT_MS = Math.max(1000, Math.min(7200000, Number(process.env.O
 const MAX_INSTALL_LOG_BYTES = 8 * 1024 * 1024;
 const isLockFile = (${isLockFile.toString()});
 const isPackageManifest = (${isPackageManifest.toString()});
+const describeDuration = (${describeDuration.toString()});
+// Opens the install's output and the file its steps report to. Neither may exist
+// yet: opening an existing one would follow a link to anywhere. The second has no
+// name from here on, so nothing can put another file in its place.
+function openInstallFiles(log) {
+  const fd = fs.openSync(log, "wx", 0o600);
+  try {
+    const progress = log + ".step";
+    const progressFd = fs.openSync(progress, "wx+", 0o600);
+    fs.unlinkSync(progress);
+    return { fd, progressFd };
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+function reportedStep(progressFd) {
+  try {
+    const { size } = fs.fstatSync(progressFd);
+    const tail = Buffer.alloc(Math.min(size, 64));
+    const read = fs.readSync(progressFd, tail, 0, tail.length, size - tail.length);
+    const step = Number(tail.toString("utf8", 0, read).trim().split("\n").pop());
+    return Number.isSafeInteger(step) && step > 0 ? step : undefined;
+  } catch { return undefined; }
+}
 function executeInstall(argv, env, log) {
+  let files;
+  try { files = openInstallFiles(log); }
+  catch { return Promise.resolve({ code: null, stopped: "did not start, because its output file could not be created" }); }
+  const { fd, progressFd } = files;
   return new Promise(resolve => {
-    const fd = fs.openSync(log, "w", 0o600);
     endIfFenced();
-    const child = spawn("bash", ["-c", "${LOW_PRIORITY_SHELL_PREFIX}" + COMMAND_GUARD + "if __orkestrator_abandoned \"$2\" \"$4\"; then exit 75; fi; unset -f __orkestrator_abandoned; shift 4; \"$@\"", "package-install", "", String(process.pid), "", fencePath(directory), ...argv], { cwd: root, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("bash", ["-c", "${LOW_PRIORITY_SHELL_PREFIX}" + COMMAND_GUARD + "if __orkestrator_abandoned \"$2\" \"$4\"; then exit 75; fi; unset -f __orkestrator_abandoned; shift 4; \"$@\"", "package-install", "", String(process.pid), "", fencePath(directory), ...argv], { cwd: root, env, detached: true, stdio: ["ignore", "pipe", "pipe", progressFd] });
     children.add(child);
     if (child.pid) {
       groups.set(child.pid, { pid: child.pid, identity: workerIdentity(require, child.pid) });
@@ -472,7 +500,7 @@ function executeInstall(argv, env, log) {
     };
     // The run's stop ends every active job, and this is one.
     active.set("\0package-install", { cmd: {}, stop: () => end("was stopped"), weight: 0 });
-    const timeout = setTimeout(() => end("did not finish within " + Math.max(1, Math.round(INSTALL_TIMEOUT_MS / 60000)) + " minutes"), INSTALL_TIMEOUT_MS);
+    const timeout = setTimeout(() => end("did not finish within " + describeDuration(INSTALL_TIMEOUT_MS)), INSTALL_TIMEOUT_MS);
     for (const source of [child.stdout, child.stderr]) source.on("data", chunk => {
       const kept = chunk.subarray(0, Math.max(0, MAX_INSTALL_LOG_BYTES - bytes));
       bytes += kept.length;
@@ -485,11 +513,12 @@ function executeInstall(argv, env, log) {
       for (const timer of [timeout, forceKill, drain]) clearTimeout(timer);
       child.stdout?.destroy();
       child.stderr?.destroy();
-      try { fs.closeSync(fd); } catch {}
+      const step = reportedStep(progressFd);
+      for (const open of [fd, progressFd]) try { fs.closeSync(open); } catch {}
       active.delete("\0package-install");
       children.delete(child);
       if (groups.delete(child.pid)) recordWorker();
-      resolve({ code, stopped });
+      resolve({ code, stopped, step });
     };
     child.on("error", () => { stopped ??= "could not start"; settle(null); });
     child.on("exit", code => {
@@ -506,14 +535,17 @@ async function installChangedPackages() {
   const failed = await (${createPackageInstaller.toString()})(require, {
     root, directory, headRef: run.plan.headRef, targetRef: input.targetRef, install: input.install, isLockFile,
     isPackageFile: file => isLockFile(file) || isPackageManifest(file),
-    git: args => {
-      const result = spawnSync("git", ["-c", "core.quotepath=false", ...args], { ...gitOptions(), timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
+    // No hook of the project runs here, and a hung fsmonitor holds nothing up.
+    git: (args, index) => {
+      const options = gitOptions();
+      if (index) options.env.GIT_INDEX_FILE = index;
+      const result = spawnSync("git", ["-c", "core.quotepath=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false", ...args], { ...options, timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
       return result.status === 0 ? result.stdout : null;
     },
-    worktree: worktreeEntries,
     announce: reason => { run.queueReason = reason; persist(); },
+    note: text => { run.limitations = [...(run.limitations ?? []), text.slice(0, 1024)].slice(0, 8); },
     execute: executeInstall,
-  }, { notInstalled: ${JSON.stringify(PACKAGES_NOT_INSTALLED)}, markerFile: ${JSON.stringify(INSTALLED_PACKAGES_FILE)} }).ensure();
+  }, { notInstalled: ${JSON.stringify(PACKAGES_NOT_INSTALLED)}, markerFile: ${JSON.stringify(INSTALLED_PACKAGES_FILE)}, beforeRef: ${JSON.stringify(BEFORE_INSTALL_REF)}, keptRefs: ${JSON.stringify(KEPT_INSTALL_CHANGES_REFS)} }).ensure();
   delete run.queueReason;
   return stopping ? undefined : failed;
 }

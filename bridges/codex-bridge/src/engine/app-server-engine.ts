@@ -23,6 +23,7 @@ import { BUG_REPORT_WORKSPACE_ENV } from "@orkestrator/protocol/bug-report";
  *     against persisted turns rather than retrying blind.
  */
 import type { InteractionDeadlineClock } from "@orkestrator/protocol/agent-interaction-deadline";
+import { unrefTimers, type TimeoutTimers } from "@orkestrator/protocol/timers";
 import { AGENT_MAIL_TOOL_NAMES } from "@orkestrator/protocol/agent-mail";
 import {
   agentSystemInstructions,
@@ -456,6 +457,11 @@ export interface AppServerEngineOptions {
   skillExtraRoots?: readonly string[];
   /** Escalation budget for a turn that will not stop. */
   interruptTimeoutMs?: number;
+  /**
+   * Timers for that budget. Defaults to the runtime's; tests pass a manual
+   * clock, so a stalled host cannot escalate a Stop on its own.
+   */
+  interruptTimers?: TimeoutTimers;
   /** How long a human has to answer an approval before it auto-denies. */
   approvalTimeoutMs?: number;
   /**
@@ -519,8 +525,10 @@ interface ThreadBinding {
   projectSkillsKey?: string;
 }
 
+type TerminalStatus = "completed" | "interrupted" | "failed";
+
 interface TerminalWaiter {
-  resolve: (status: "completed" | "interrupted" | "failed") => void;
+  resolve: (status: TerminalStatus) => void;
   turnId: string;
 }
 
@@ -840,6 +848,8 @@ const DEFAULT_INTERRUPT_TIMEOUT_MS = 15_000;
 const MAX_UNKNOWN_METHODS = 16;
 /** Longest retained method name. Protocol methods are far shorter than this. */
 const MAX_UNKNOWN_METHOD_LENGTH = 128;
+/** Overflow only costs the oldest thread its shortcut past the escalation. */
+const MAX_ENDED_TURNS = 1024;
 /** Bounded metadata only; overflow conservatively stops proving serving. */
 const MAX_ACCOUNT_PROOF_TURNS = 1024;
 const MAX_ACCOUNT_PROOF_ID_LENGTH = 256;
@@ -864,7 +874,14 @@ export class AppServerEngine implements CodexEngine {
   /** Thread id → the rollout file app-server reported for it, while bound. */
   private readonly rolloutPaths = new Map<string, string>();
   private readonly terminalWaiters = new Map<string, TerminalWaiter[]>();
+  /**
+   * The last turn app-server reported ended, per thread. Its end can arrive
+   * before anyone waits for it (while the interrupt is answered, or Stop is
+   * written down), and a waiter that missed it would escalate to a restart.
+   */
+  private readonly endedTurns = new Map<string, { turnId: string; status: TerminalStatus }>();
   private readonly interruptTimeoutMs: number;
+  private readonly interruptTimers: TimeoutTimers;
   private unknownNotificationCount = 0;
   /**
    * The most recent method names the reducer did not recognise.
@@ -951,6 +968,7 @@ export class AppServerEngine implements CodexEngine {
 
   constructor(private readonly options: AppServerEngineOptions) {
     this.interruptTimeoutMs = options.interruptTimeoutMs ?? DEFAULT_INTERRUPT_TIMEOUT_MS;
+    this.interruptTimers = options.interruptTimers ?? unrefTimers;
 
     this.supervisor = new AppServerSupervisor({
       codexPath: options.codexPath,
@@ -1124,6 +1142,7 @@ export class AppServerEngine implements CodexEngine {
     this.forgetSignIn();
     await this.supervisor.stop();
     this.bindings.clear();
+    this.endedTurns.clear();
     this.rejectAllWaiters();
   }
 
@@ -1315,6 +1334,7 @@ export class AppServerEngine implements CodexEngine {
         }
       }
       if (event.kind === "turn.completed") {
+        this.recordEndedTurn(event.threadId, event.turnId, event.status);
         this.resolveTerminalWaiters(event.threadId, event.turnId, event.status);
       }
       if (
@@ -1592,6 +1612,20 @@ export class AppServerEngine implements CodexEngine {
       }
     }
     return undefined;
+  }
+
+  private recordEndedTurn(threadId: string | null, turnId: string, status: TerminalStatus): void {
+    if (!threadId) return;
+    this.endedTurns.delete(threadId);
+    this.endedTurns.set(threadId, { turnId, status });
+    if (this.endedTurns.size <= MAX_ENDED_TURNS) return;
+    const oldest = this.endedTurns.keys().next().value;
+    if (oldest !== undefined) this.endedTurns.delete(oldest);
+  }
+
+  private endedStatus(threadId: string, turnId: string): TerminalStatus | undefined {
+    const ended = this.endedTurns.get(threadId);
+    return ended?.turnId === turnId ? ended.status : undefined;
   }
 
   private resolveTerminalWaiters(
@@ -2973,6 +3007,7 @@ export class AppServerEngine implements CodexEngine {
       log.warn("thread.unsubscribe-failed", { error: formatLogError(error, { stack: false }) });
     }
     this.accountProofTurns.delete(threadId);
+    this.endedTurns.delete(threadId);
     this.rolloutPaths.delete(threadId);
     this.bindings.delete(handle);
   }
@@ -3069,6 +3104,9 @@ export class AppServerEngine implements CodexEngine {
     // Consult persisted state rather than guessing.
     const persisted = await this.reconcileTurnById(binding.threadId, turnId);
     if (persisted.result === "terminal") return persisted.status;
+    // The end may have been reported while history was read.
+    const ended = this.endedStatus(binding.threadId, turnId);
+    if (ended) return ended;
 
     if (options.allowRestart) {
       // Last resort: replacing the child guarantees the turn is not still
@@ -3083,20 +3121,22 @@ export class AppServerEngine implements CodexEngine {
     threadId: string,
     turnId: string,
     timeoutMs: number,
-  ): Promise<"completed" | "interrupted" | "failed" | null> {
+  ): Promise<TerminalStatus | null> {
+    const ended = this.endedStatus(threadId, turnId);
+    if (ended) return Promise.resolve(ended);
     return new Promise((resolve) => {
       const waiters = this.terminalWaiters.get(threadId) ?? [];
       const waiter: TerminalWaiter = {
         turnId,
         resolve: (status) => {
-          clearTimeout(timer);
+          this.interruptTimers.clearTimeout(timer);
           resolve(status);
         },
       };
       waiters.push(waiter);
       this.terminalWaiters.set(threadId, waiters);
 
-      const timer = setTimeout(() => {
+      const timer = this.interruptTimers.setTimeout(() => {
         const current = this.terminalWaiters.get(threadId) ?? [];
         this.terminalWaiters.set(
           threadId,
@@ -3104,7 +3144,6 @@ export class AppServerEngine implements CodexEngine {
         );
         resolve(null);
       }, timeoutMs);
-      timer.unref?.();
     });
   }
 

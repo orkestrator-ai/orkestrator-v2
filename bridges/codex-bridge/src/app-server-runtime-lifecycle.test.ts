@@ -1,3 +1,4 @@
+import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import { withEnvironmentInteraction } from "@orkestrator/protocol/environment-interaction";
 import { describe, expect, spyOn, test } from "bun:test";
 import {
@@ -3100,6 +3101,41 @@ describe("interrupt lifecycle", () => {
       phase: "cancelling",
     });
     expect(h.child().requests.some((r) => r.method === "turn/interrupt")).toBe(true);
+  });
+
+  // Stop writes itself down before it waits, so app-server's report of the end
+  // can come first. Stop used to miss it, interrupt the finished turn
+  // again and, when history could not answer, restart app-server under every
+  // other thread.
+  test("a turn that ends while Stop is written down leaves nothing to escalate", async () => {
+    const interruptTimers = new ManualClock();
+    const h: Harness = await harness(
+      {
+        "turn/interrupt": () => {
+          queueMicrotask(() =>
+            h.child().notify("turn/completed", {
+              threadId: "thread-1",
+              turn: { id: "turn-1", status: "interrupted" },
+            }),
+          );
+          return {};
+        },
+        "thread/read": () => {
+          throw new Error("history read failed");
+        },
+      },
+      { interruptTimers },
+    );
+    const { sessionId } = h.runtime.createSession({ mode: "build" });
+    await h.runtime.prompt(sessionId, { prompt: "x", requestId: "req-1", attachments: [] });
+
+    await h.runtime.abort(sessionId);
+    await h.drain();
+
+    expect(h.runtime.getStatus(sessionId)).toMatchObject({ status: "idle", phase: "idle" });
+    expect(interruptTimers.pendingCount()).toBe(0);
+    expect(h.child().requests.filter((r) => r.method === "turn/interrupt")).toHaveLength(1);
+    expect(h.children).toHaveLength(1);
   });
 
   test("a new prompt is rejected while cancelling", async () => {

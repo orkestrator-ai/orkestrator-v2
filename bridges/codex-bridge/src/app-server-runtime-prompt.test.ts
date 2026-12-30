@@ -4,6 +4,7 @@ import { type BridgeSessionStore, hashCwd } from "./sessions/persistence.js";
 import { MAX_LOCAL_MESSAGES, phaseToExternalStatus } from "./sessions/thread-registry.js";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { unrefTimers } from "@orkestrator/protocol/timers";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import {
   AGENT_INTERACTION_DEFAULT_TIMEOUT_MS,
@@ -2067,11 +2068,14 @@ describe("interactive approvals", () => {
   });
 
   test("a failed interrupt after cancelling an approval surfaces a terminal error", async () => {
-    const h = await harness({
-      "turn/interrupt": () => {
-        throw new Error("interrupt transport failed");
+    const h = await harness(
+      {
+        "turn/interrupt": () => {
+          throw new Error("interrupt transport failed");
+        },
       },
-    });
+      { interruptTimers: unrefTimers },
+    );
     const { sessionId } = h.runtime.createSession({ mode: "build" });
     await h.runtime.prompt(sessionId, {
       prompt: "go",

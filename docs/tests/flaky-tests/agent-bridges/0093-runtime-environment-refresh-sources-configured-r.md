@@ -1,7 +1,7 @@
 # `runtime environment refresh > sources configured runtime helper and applies refreshed shell environment` (`bridges/codex-bridge/src/runtime-env.test.ts:179`)
 
 - **ID:** 0093
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-08-11
 - **Original command:** `bun test bridges --parallel`
 - **Worker configuration:** Bun's parallel bridge-suite worker pool
@@ -345,3 +345,32 @@ distinguished an input read from a stalled shell or an undelivered close.
 Keep open until a failing aggregate captures the runtime-env shell's spawn,
 exit and stream report. Replacing the production executor with a stub
 would remove the behavior this test exercises.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** Bun 1.4.4 lost child-process events. When an event-loop tick
+  ran inside another (an awaited `expect(promise).resolves` or `.rejects` did
+  this in `bun test`), the outer tick skipped the rest of its ready events. A
+  child's output pipes, and on macOS its exit, are watched one-shot, so a
+  skipped event never came again and `close` never fired
+  ([upstream notes](../../../upstream-issues/bun-nested-tick-loses-child-process-events.md)).
+  The production executor waits for that `close`, so the refresh never settled.
+- **Fix:** Bun 1.5.0, the project's pin since `42d2db26c` (2026-12-19), no
+  longer runs that nested tick. The code of this test did not change now. Its
+  hang report stays, so a new loss would name itself.
+- **Reproduced:** yes, by injection. A scratch test spawned two children at a
+  time exactly as this test does (`execFile("/bin/sh", ["-c", …])`), then awaited
+  `expect(Bun.sleep(1)).resolves` while they finished. Bun 1.4.4 hung 3 of 60 rounds, with `exit` seen and `close=never`; without the nested tick, 0 of 60. Bun 1.5.0 hung 0 of 1,060.
+  The committed probe (`scripts/lost-child-event/nested-tick.ts`, 500
+  iterations) agrees: 1.4.4 lost 82 of 1,000 closes in `sleep` mode and 75 of
+  1,500 in `resolves`; 1.5.0 lost none. All of this ran on Linux arm64.
+- **Not established:** which work ran the nested tick in the recorded aggregate
+  runs, and nothing was run on macOS, where they happened.
+- **No recurrence since the upgrade:** the last recorded failure predates it,
+  and none of the 45 failed `root-bridges` CI jobs from 2026-12-19 to
+  2026-12-30 lists this test.
+- **Stress:** `mise run test:logged -- --name s-child -- bun
+  scripts/test-under-contention.ts --core 14 --burners 6 -- <loop>` over
+  `runtime-env.test.ts`, `fake-codex-app-server.test.ts` and
+  `child-hang-watchdog.test.ts` in fresh processes: 30 of 30, 24.0 s, Bun
+  1.5.0, base `575588b6d`.

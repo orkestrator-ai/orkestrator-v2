@@ -1,12 +1,13 @@
 /**
  * Hang evidence for tests that wait on a short-lived child process.
  *
- * Flakes 0093 and 0210 (`docs/tests/flaky-tests/agent-bridges/`) are tests
- * that wait for a one-shot child (`/bin/sh -c …`, `fake-codex-app-server.mjs
- * --version`) and, only in the aggregate suite, reach the whole 60 s test
- * budget. Neither has been reproduced, and both registry entries ask the next
- * recurrence to say whether the child was still alive and whether `exit`
- * fired without `close`. A plain timeout says neither.
+ * Flakes 0093 and 0210 (`docs/tests/flaky-tests/agent-bridges/`) were tests
+ * that waited for a one-shot child (`/bin/sh -c …`, `fake-codex-app-server.mjs
+ * --version`) and, only in the aggregate suite, reached the whole 60 s test
+ * budget: Bun 1.4.4 could lose a child's pipe end or exit, so `close` never
+ * fired. Bun 1.5.0 fixed that. The report stays for a recurrence, which must
+ * say whether the child was still alive and whether `exit` fired without
+ * `close`. A plain timeout says neither.
  *
  * `watchChildProcess` records the child's lifecycle as it happens, and
  * `withChildHangReport` rejects before the test's own budget with that record,

@@ -10,6 +10,8 @@ import {
   waitUntil,
   type Harness,
 } from "./app-server-runtime-test-harness.js";
+import { unrefTimers } from "@orkestrator/protocol/timers";
+import { ManualClock } from "@orkestrator/protocol/testing/manual-clock";
 import type { NormalizedPart } from "./messages/types.js";
 import {
   CAPACITY_RETRY_CANCELLED_TEXT,
@@ -273,10 +275,9 @@ describe("capacity retry", () => {
       });
       let turns = 0;
       // What app-server has persisted. Stop's escalation reads it when the
-      // terminal event is late (30 ms in this harness, easily exceeded on a
-      // loaded runner): a real app-server reports the interrupted turn there, so
-      // the fake must too, or the escalation restarts the child and its
-      // recovery forgets the request (flake 10138).
+      // terminal event never comes: a real app-server reports the interrupted
+      // turn there, so the fake must too, or the escalation restarts the child
+      // and its recovery forgets the request (flake 10138).
       const persisted = new Map<string, { id: string; status: string }>();
       const h = await harness(
         {
@@ -292,7 +293,12 @@ describe("capacity retry", () => {
           },
           "thread/turns/list": () => ({ data: Array.from(persisted.values()), nextCursor: null }),
         },
-        { capacityRetry: FAST, capacityRetryRandom: () => 1 },
+        {
+          capacityRetry: FAST,
+          capacityRetryRandom: () => 1,
+          // Only the persisted path needs the escalation's waits to expire.
+          ...(settlesThrough === "persisted state" ? { interruptTimers: unrefTimers } : {}),
+        },
       );
       const { sessionId } = h.runtime.createSession({ mode: "build" });
       await h.runtime.prompt(sessionId, { prompt: "go", requestId: "req-1", attachments: [] });
@@ -446,6 +452,7 @@ describe("capacity retry", () => {
     "deleting the last session cancels a %s retry before unsubscribe",
     async (stage) => {
       const gate = deferredSignal();
+      const interruptTimers = new ManualClock();
       let turns = 0;
       let h!: Harness;
       h = await harness(
@@ -465,6 +472,7 @@ describe("capacity retry", () => {
         {
           capacityRetry: stage === "waiting" ? { baseDelayMs: 60_000 } : FAST,
           capacityRetryRandom: () => 1,
+          interruptTimers,
         },
       );
       const { sessionId } = h.runtime.createSession({ mode: "build" });
@@ -480,6 +488,10 @@ describe("capacity retry", () => {
       }
       expect(await deletion).toBe(true);
       await h.drain();
+      // The turn's end arrived with the interrupt's answer, before Stop waited
+      // for it. A Stop still waiting would go on to restart app-server.
+      expect(interruptTimers.pendingCount()).toBe(0);
+      expect(h.children).toHaveLength(1);
       const methods = h.child().requests.map((r) => r.method);
       if (stage === "starting")
         expect(methods.indexOf("turn/interrupt")).toBeLessThan(

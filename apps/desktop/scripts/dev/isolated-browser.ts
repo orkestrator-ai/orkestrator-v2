@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { resolveRuntimeProfile, type RuntimeToolDownload } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
@@ -107,6 +107,12 @@ const PROFILE_OPTIONS = new Set([
   "--fixture-environments",
 ]);
 
+function unsupportedProfileOption(argument: string): Error {
+  return new Error(
+    `Unsupported isolated profile option ${argument}; accepted: ${[...PROFILE_OPTIONS, ...PROFILE_FLAGS].join(", ")}`,
+  );
+}
+
 /**
  * The disposable profile's `dev:test` arguments: a credential-free Codex
  * fixture unless the caller chooses credential sources or platforms, for
@@ -136,11 +142,7 @@ export function isolatedProfileArguments(input: readonly string[] = []): string[
   for (let index = 0; index < extra.length; index += 1) {
     const argument = extra[index]!;
     if (PROFILE_OPTIONS.has(argument)) index += 1;
-    else if (!PROFILE_FLAGS.has(argument)) {
-      throw new Error(
-        `Unsupported isolated profile option ${argument}; accepted: ${[...PROFILE_OPTIONS, ...PROFILE_FLAGS].join(", ")}`,
-      );
-    }
+    else if (!PROFILE_FLAGS.has(argument)) throw unsupportedProfileOption(argument);
   }
   const credentials = extra.some(
     (argument) => argument === "--credential-source" || argument === "--no-agent-credentials",
@@ -271,7 +273,9 @@ export function browserSuiteSpecs(root = repositoryRoot): string[] {
 /**
  * The specs `names` stand for, each once: a file name or its path, with or
  * without `.spec.ts`. Throws for a name the browser suite does not run, since
- * Playwright would only say "No tests found" once the profiles are up.
+ * Playwright would only say "No tests found" once the profiles are up. Throws
+ * too for a listed spec whose file is gone: Playwright would run the others
+ * named with it and pass.
  */
 export function resolveBrowserSpecs(names: readonly string[], root = repositoryRoot): string[] {
   if (names.length === 0) return [];
@@ -284,8 +288,11 @@ export function resolveBrowserSpecs(names: readonly string[], root = repositoryR
       .relative(root, path.resolve(root, file.includes("/") ? "." : BROWSER_SPEC_DIRECTORY, file))
       .split(path.sep)
       .join("/");
-    if (suite.has(spec)) resolved.add(spec);
-    else if (existsSync(path.join(root, spec)))
+    const isFile = statSync(path.join(root, spec), { throwIfNoEntry: false })?.isFile() === true;
+    if (suite.has(spec)) {
+      if (isFile) resolved.add(spec);
+      else problems.push(`The browser suite lists ${name}, but there is no file ${spec}.`);
+    } else if (isFile)
       problems.push(`${name} is not in the browser suite, so another task runs it.`);
     else problems.push(`There is no app spec ${name}.`);
   }
@@ -296,7 +303,11 @@ export function resolveBrowserSpecs(names: readonly string[], root = repositoryR
   return [...resolved];
 }
 
-/** Splits the command line into spec names and the profile's `dev:test` flags. */
+/**
+ * Splits the command line into spec names and the profile's `dev:test` flags.
+ * Throws for a flag the profile does not take, whose value would otherwise be
+ * read as a spec name.
+ */
 export function splitSpecArguments(args: readonly string[]): {
   specs: string[];
   profileArgs: string[];
@@ -309,8 +320,10 @@ export function splitSpecArguments(args: readonly string[]): {
       specs.push(argument);
       continue;
     }
+    const takesValue = PROFILE_OPTIONS.has(argument);
+    if (!takesValue && !PROFILE_FLAGS.has(argument)) throw unsupportedProfileOption(argument);
     profileArgs.push(argument);
-    if (PROFILE_OPTIONS.has(argument) && index + 1 < args.length) profileArgs.push(args[++index]!);
+    if (takesValue && index + 1 < args.length) profileArgs.push(args[++index]!);
   }
   return { specs, profileArgs };
 }
@@ -491,11 +504,11 @@ export interface IsolatedBrowserOptions {
 export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): Promise<number> {
   if (options.specs?.length && (options.docker || options.design || options.suite))
     throw new Error("Only the browser agent suite takes spec names");
-  const specs = resolveBrowserSpecs(options.specs ?? []);
+  const root = options.root ?? repositoryRoot;
+  const specs = resolveBrowserSpecs(options.specs ?? [], root);
   const isolatedArgs = isolatedProfileArguments(options.profileArgs);
   const profileArgs = options.docker ? dockerProfileArguments(isolatedArgs) : isolatedArgs;
   const profile = options.profile ?? `qa-browser-${randomUUID().slice(0, 12)}`;
-  const root = options.root ?? repositoryRoot;
   const companions = [...(options.companionProfiles ?? [])];
   if (new Set([profile, ...companions]).size !== companions.length + 1)
     throw new Error("Companion profiles must be distinct from each other and the main profile");

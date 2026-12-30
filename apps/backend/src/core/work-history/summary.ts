@@ -86,6 +86,21 @@ function sum(values: readonly (Count | undefined)[]): Count {
   return known.length ? known.reduce<number>((total, value) => total + value, 0) : UNKNOWN;
 }
 
+/**
+ * The machine's part of the waiting, added up. Unknown as soon as one part that
+ * did wait does not know its own: `waitedMs` beside it counts that wait, so a
+ * partial total would show it as the run's own waiting.
+ */
+function machineWait(
+  parts: readonly { readonly waitedMs: Count; readonly machineWaitMs?: Count }[],
+): Count {
+  const unmeasured = parts.some(
+    ({ waitedMs, machineWaitMs = UNKNOWN }) =>
+      machineWaitMs === UNKNOWN && waitedMs !== UNKNOWN && waitedMs > 0,
+  );
+  return unmeasured ? UNKNOWN : sum(parts.map((part) => part.machineWaitMs));
+}
+
 function list(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
@@ -157,7 +172,7 @@ function testRun(
     endedAt,
     elapsedMs: elapsed(startedAt, endedAt),
     waitedMs: sum(results.map((command) => command.waitedMs)),
-    machineWaitMs: sum(results.map((command) => command.machineWaitMs)),
+    machineWaitMs: machineWait(results),
     ranMs: sum(results.map((command) => command.ranMs)),
     result,
     commands: results.slice(0, WORK_HISTORY_LIMITS.commands),
@@ -533,7 +548,7 @@ export function summarizeBuild(
     testOrder: testsRunAfterFixes(pipeline) ? "after-fixes" : "before-review",
     change: changeSize(context, pipeline.reviewPackage),
     waitedMs: sum(runs.map((run) => run.waitedMs)),
-    machineWaitMs: sum(runs.map((run) => run.machineWaitMs)),
+    machineWaitMs: machineWait(runs),
     steps: ordered,
     tests: { runs, ...(selected ? { selected } : {}) },
     pullRequest: pullRequest(pipeline.shippedPullRequestUrl, context.environment),
@@ -816,7 +831,7 @@ export function summarizeReview(
     testOrder: testing ? testing.order : "before-review",
     change: changeSize(context, workflow.reviewPackage),
     waitedMs: sum(runs.map((run) => run.waitedMs)),
-    machineWaitMs: sum(runs.map((run) => run.machineWaitMs)),
+    machineWaitMs: machineWait(runs),
     steps,
     tests: { runs, ...(selected ? { selected } : {}) },
     pullRequest: pullRequest(undefined, context.environment),

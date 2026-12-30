@@ -40,10 +40,12 @@ Rules for the format:
 - **The machine's wait is shown apart.** `waitedMs` is all of a command's
   waiting. `machineWaitMs` is the part it spent in the machine's test queue; the
   rest is its own run's: the command budget, a resource another of its commands
-  holds, and earlier commands. A run and the whole record add both up the same
-  way. The validation worker measures it (`ReviewValidationResult.machineWaitMs`)
-  and keeps it once the command starts, unlike `capacityWaitMs`, which only says
-  that a command still waits or never ran. A cooperative command such as
+  holds, and earlier commands. A run and the whole record add up both, but their
+  `machineWaitMs` is `unknown` when any command that waited has an unknown one:
+  a partial total would show that wait as the run's own. The validation worker
+  measures it (`ReviewValidationResult.machineWaitMs`) and keeps it once the
+  command starts, unlike `capacityWaitMs`, which only says that a command still
+  waits or never ran. A cooperative command such as
   `mise run test` reports its own queue wait, in which time counts only while
   none of its groups runs. The value is `unknown`, never zero, for a command
   whose runner never reported, and in records made before it was measured: those

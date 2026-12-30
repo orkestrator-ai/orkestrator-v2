@@ -17,10 +17,12 @@ const docker = args[0] === "--docker";
 // The names of specs to run, for the browser suite only. Every flag is forwarded
 // to the profile's `dev:test`. Both are validated up front, so a typo fails
 // before a profile is created.
-const { specs, profileArgs } = splitSpecArguments(
-  args.slice(design || docker ? 1 : 0).filter((argument) => argument !== "--"),
-);
+let specs: string[];
+let profileArgs: string[];
 try {
+  ({ specs, profileArgs } = splitSpecArguments(
+    args.slice(design || docker ? 1 : 0).filter((argument) => argument !== "--"),
+  ));
   if (specs.length > 0 && (design || docker))
     throw new Error(`Only the browser suite takes spec names; got ${specs.join(", ")}`);
   resolveBrowserSpecs(specs);

@@ -84,10 +84,10 @@ mise run test:agent:browser:isolated cli-ui.spec.ts graph-run-view.spec.ts
 
 Only the parts that hold a named spec start, each in its own profile with just
 those specs, and every profile is removed afterwards as usual. A name that is
-not in `playwright.browser.config.ts` fails before any profile starts. A named
-spec skips the same cases as in the whole suite: its `Docker fixture` cases need
-`test:agent:docker:isolated`, and its live cases their own opt-in. The design
-and Docker tasks take no names. Pipelines and review plans do not choose names
+not in `playwright.browser.config.ts`, or whose file is gone, fails before any
+profile starts. A named spec skips the same cases as in the whole suite: its
+`Docker fixture` cases need `test:agent:docker:isolated`, and its live cases
+their own opt-in. The design and Docker tasks take no names. Pipelines and review plans do not choose names
 by themselves: a change under `e2e/agent-testing/` still runs the whole suite
 there.
 

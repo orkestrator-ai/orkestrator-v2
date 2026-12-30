@@ -114,7 +114,7 @@ const TestRunSchema = Schema.Struct({
   elapsedMs: count,
   /** Added up over its commands, so commands that wait side by side count twice. */
   waitedMs: count,
-  /** The machine's part of `waitedMs`, added up the same way. */
+  /** The machine's part of `waitedMs`; unknown when a command that waited has no known part. */
   machineWaitMs: Schema.optionalKey(count),
   /** Added up over its commands, like `waitedMs`. */
   ranMs: count,
@@ -175,7 +175,7 @@ export const WorkRecordSchema = Schema.Struct({
   change: Schema.Struct({ files: count, additions: count, deletions: count }),
   /** Waiting of every test run, added up like a run's own; unknown when no run measured any. */
   waitedMs: count,
-  /** The machine's part of `waitedMs`, added up the same way. */
+  /** The machine's part of `waitedMs`; unknown when a run that waited has no known part. */
   machineWaitMs: Schema.optionalKey(count),
   steps: Schema.Array(StepSchema),
   tests: Schema.Struct({

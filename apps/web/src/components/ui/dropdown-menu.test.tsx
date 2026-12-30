@@ -83,7 +83,7 @@ test.each([
     new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }),
   );
   expect(outside).toBe(1);
-  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.queryByRole("menu") === null).toBe(true);
   // A modal menu returns focus to its trigger; a non-modal one leaves it to the touch.
   expect(fireEvent.mouseDown(document.body)).toBe(mayMoveFocus);
 });

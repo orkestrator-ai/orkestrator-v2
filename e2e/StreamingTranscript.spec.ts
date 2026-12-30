@@ -388,11 +388,17 @@ test("a follower stays at the latest row through a reflow", async ({ page }) => 
 
 // Flake 1601: the browser clamps the offset to a shorter list at once but
 // dispatches the clamp's `scroll` event in the next frame, by when re-wrapped
-// rows have made the list longer again. The regrowth here runs in the same task
-// as the shrink, or in the resize delivery that reports it: no frame, and so no
-// `scroll` event, can come between the two however loaded the host is.
-for (const order of ["before", "after"] as const) {
-  test(`a follower stays at the latest row when the list shrinks, then grows before the scroll event, ${order} the shorter list is delivered`, async ({
+// rows have made the list longer again. The regrowth here runs in the resize
+// delivery that reports the shrink: no frame, and so no `scroll` event, can come
+// between the two however loaded the host is. The list either grows from the
+// length just delivered, or first shrinks again to one that is never delivered.
+// A shrink and regrowth in one earlier task would not do for the latter: in
+// Chromium their resize delivery pins the follower before the clamp's event.
+for (const { shorterList, undeliveredShrink } of [
+  { shorterList: "a delivered shorter list", undeliveredShrink: false },
+  { shorterList: "a shorter list never delivered", undeliveredShrink: true },
+]) {
+  test(`a follower stays at the latest row when the list grows from ${shorterList} before the scroll event`, async ({
     page,
   }) => {
     await page.goto("/streaming-transcript?long=1");
@@ -408,8 +414,8 @@ for (const order of ["before", "after"] as const) {
     });
     await waitForFrames(page, 12);
     await expect.poll(() => distanceFromBottom(page)).toBeLessThan(2);
-    const { clampedBy, movedAfterClamp, gapAtScroll } = await scroller.evaluate(
-      async (element, regrowWhen) => {
+    const { clampedBy, clampedPastDelivered, movedAfterClamp, gapAtScroll } =
+      await scroller.evaluate(async (element, shrinkAgain) => {
         const row = element.querySelector<HTMLElement>('[data-chat-message-key="history-79"]')!;
         // What the first `scroll` event after the shrink finds.
         const firstScroll = new Promise<{ top: number; gap: number }>((resolve) => {
@@ -422,32 +428,30 @@ for (const order of ["before", "after"] as const) {
           window.addEventListener("scroll", onScroll, true);
         });
         const before = element.scrollTop;
+        let delivered = before;
         let clamped = before;
-        const regrow = () => {
+        // Created after the transcript's own observer, so it is called after it.
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          delivered = element.scrollTop;
+          if (shrinkAgain) row.style.paddingBottom = "100px";
+          // Reading the offset lays the list out, which clamps it.
           clamped = element.scrollTop;
           row.style.paddingBottom = "240px";
-        };
+        });
         row.style.paddingBottom = "150px";
-        if (regrowWhen === "before") {
-          regrow();
-        } else {
-          // Created after the transcript's own observer, so it is called after it.
-          const observer = new ResizeObserver(() => {
-            observer.disconnect();
-            regrow();
-          });
-          observer.observe(row);
-        }
+        observer.observe(row);
         const atScroll = await firstScroll;
         return {
           clampedBy: before - clamped,
+          clampedPastDelivered: delivered - clamped,
           movedAfterClamp: atScroll.top - clamped,
           gapAtScroll: atScroll.gap,
         };
-      },
-      order,
-    );
+      }, undeliveredShrink);
     expect(clampedBy).toBeGreaterThan(200);
+    if (undeliveredShrink) expect(clampedPastDelivered).toBeGreaterThan(40);
+    else expect(Math.abs(clampedPastDelivered)).toBeLessThan(1);
     // The event reported the clamp and already saw the regrown list.
     expect(Math.abs(movedAfterClamp)).toBeLessThan(1);
     expect(gapAtScroll).toBeGreaterThan(50);

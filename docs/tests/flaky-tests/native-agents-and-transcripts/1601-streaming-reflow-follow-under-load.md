@@ -46,10 +46,17 @@ Still open. The earlier failure did not reproduce. On recurrence retain the trac
   order of events.
 - **Reproduced:** yes — random frame delays broke 2 of 480 rounds on the old build
   and 0 of 960 after. The new browser test failed 10 of 10 on the old build (249
-  px short) and passed 10 of 10 after; review then replaced it with two tests
-  whose order of events a loaded host cannot change, which these counts do not
-  cover. The original test itself failed 2 of 2 in
-  desktop WebKit under load on the old build.
+  px short) and passed 10 of 10 after. Two tests whose order of events a loaded
+  host cannot change have since replaced it: the list grows from a shorter length
+  that was delivered, or from one that never was. With the check removed both
+  fail in both Chromium projects; with only the one-viewport rule removed the
+  second fails in both. With the fix they passed 80 of 80
+  (`mise run test:browser:files -- e2e/StreamingTranscript.spec.ts -g "before the
+  scroll event" --workers=8 --repeat-each=20 --retries=0`, load average 52
+  before these runs and 103 after them, on 16 cores). A first version of the second test shrank and regrew the list
+  in one task and failed every time in Chromium, with the follower at the end:
+  that frame's resize delivery pins it before the clamp's event. The original
+  test itself failed 2 of 2 in desktop WebKit under load on the old build.
 - **Stress:** `bunx playwright test --config e2e/playwright.config.ts
   e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
   e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14

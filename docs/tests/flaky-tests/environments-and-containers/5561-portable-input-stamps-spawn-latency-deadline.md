@@ -47,6 +47,14 @@ The file spends its time on real processes, which is what `scripts/test-tiers.ts
 - **Isolated rerun:** at `3e87668f4` (branch head, test and entrypoint unchanged), `mise run test:logged -- --name stamps-owner -- bun --cwd=apps/backend test tests/portable-inputs-stamps.test.ts --parallel=2 --only-failures` passed (exit 0) in 157.4 s between 02:07:40 and 02:10:18 GMT. Spawning `/usr/bin/true`, sampled every 30 s, took 2.1–3.5 ms. The 1-minute load average fell from 24.7 to 15.1, and the 15-minute average from 43.8 to 39.3.
 - **Conclusion:** the same deadline against host spawn time. No code or test change.
 
+## Recurrence on the project move branch (2026-12-30)
+
+- **Branch and base:** `preserve-moved-environments-bfa3d2e817ec-r1` at `9b366b987`, base `5c9e4680c`, macOS arm64, Bun 1.5.0, 18 CPUs. `mise run flaky:recurrence -- 5561 --base 5c9e4680c` answered `environmental`.
+- **Failure:** `logins > every provider: a rotation and then a sign-out reach the home`, `^ this test timed out after 60000ms`, then `entrypoint failed:` with empty stderr, in the build pipeline's Test step: `mise run test:files` with twelve files, eight of them in the backend group, default workers. Spawn time was not sampled then. The step's own run of the file on the merge base timed out as well.
+- **Why triage linked it to the branch:** the file reaches the changed `apps/backend/src/core/environments/index.ts` only through imports. It never moves a project, and the branch changes neither the entrypoint nor the portable inputs.
+- **Isolated rerun:** the case alone passed in 17.5 s, Bun's start-up included, at a 1-minute load average of 44–46. Spawning `/usr/bin/true` took 3.1 ms (median of 30, just before). The whole file was not rerun.
+- **Conclusion:** matched by its symptoms to the deadline above. No code or test change.
+
 
 ## Owner moved to the slow tier and consolidated (2026-11-10)
 

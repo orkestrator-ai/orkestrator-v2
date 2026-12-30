@@ -1113,6 +1113,8 @@ when an affected leaf cannot supply enough evidence. The model is in
   first and only reclaims a destination that is still its own copy. A journal
   under `project-moves/` in the data directory records each destructive step,
   and startup restores (or, if the commit landed, keeps) an interrupted move.
+  Every linked worktree stays registered
+  ([below](#worktrees-during-a-project-move)).
   The status read keeps the latest outcome under its request key, so a
   refusal because the location changed is shown, and a start whose reply was
   lost is matched with its job. For older nodes it reads the path with
@@ -1264,6 +1266,63 @@ when an affected leaf cannot supply enough evidence. The model is in
   them; the approval panel can record it on every machine with the project
   ([setup-approval.md](setup-approval.md#several-machines)).
 - File contents are never written to logs, receipts or transcripts.
+
+### Worktrees during a project move
+
+A `git worktree prune` deletes Git's record of a worktree (its index, HEAD and refs)
+when the record looks dead. Orkestrator prunes when it deletes an environment, and
+since Git 2.5x the maintenance that any `git fetch` starts prunes in the background.
+Beside a move of the project folder, a prune could do that to a healthy environment:
+
+| Step of the move | Can a prune remove a worktree's record? |
+| --- | --- |
+| Copying to another disk, and before the folder moves | No |
+| The instant the project folder is renamed | Yes, even a locked one: prune looks for the record at its absolute path, which has just gone, and deletes it by a path relative to its working directory, which moved along |
+| Folder moved, record not yet repaired | Only with relative links (`worktree.useRelativePaths`), which then point nowhere |
+| `git worktree repair` writes the record | Yes: Git empties the `gitdir` file before it writes the path |
+| Record repaired, new path being published | No |
+| Undoing the move, or recovering it after a crash | As for the move itself: the same rename and repair |
+
+Those are the answers for a move that renames the folder. A prune can also be
+suspended between finding a record dead and deleting it, for longer than the move
+takes, so nothing done after the rename can make up for it. Worktrees inside the
+project folder are not affected: such a move is refused.
+
+A project move therefore never renames the project folder
+(`environments/project-move-transfer.ts`). It moves what is in it to a new folder,
+which then gets the new name:
+
+- The old folder stays where it is until the new path is published. In it stays a stub
+  of each worktree's record, with the two files prune decides by: `gitdir`, which names
+  the worktree, and Git's own lock. A prune always finds a valid, locked record there,
+  so it never decides to delete one, and no late deletion can hit a move that was
+  undone. Undoing moves the contents back.
+- After publication the live records are in a folder that no earlier process has as its
+  working directory. What is left of the old folder is removed. A file that something
+  has written there meanwhile is kept, and the move reports it.
+- Moving the contents is one rename per entry and copies no project files. Across
+  disks, also for a mounted folder inside the project, the move is a verified copy, and
+  the original is set aside the same way. A process that still has the old folder as its
+  working directory does not follow the move, as with a copy. The new folder has the
+  permissions of the old one, but not its extended attributes or access control list.
+
+`environments/project-move-guard.ts` sets Git's lock (`.git/worktrees/<name>/locked`),
+which prune respects, on every linked worktree, also those that are no environment. It
+protects the records at the new place until they are repaired:
+
+- The reason names the project and a random id of this move, which the journal keeps. A
+  lock is taken away only when it has that id. One that somebody else has set is left as
+  it is, during the move and afterwards.
+- A lock appears together with its reason, so a crash leaves none that nobody can place.
+
+The journal is written before the first lock, so a start after a crash finds the locks
+and wherever the contents are. Recovery puts the contents back (or, if the commit landed,
+leaves them), repairs the records, and only then takes the locks away. The journal stays
+until all of that is done, also when the new disk is offline or one lock could not be
+removed, and the next start tries again. Another move of the project finishes the earlier
+one first. Deleting an environment also takes away the lock a project move left on its
+worktree. Moving a single environment is protected separately
+([disk-usage.md](../development/disk-usage.md)).
 
 ### Comparing and updating project files across leaves
 

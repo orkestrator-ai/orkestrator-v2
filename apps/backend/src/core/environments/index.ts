@@ -78,8 +78,15 @@ export {
 } from "./name.js";
 export { guardProjectWorktrees, releaseProjectWorktrees } from "./project-move-guard.js";
 export {
+  formerRecordNames,
   makeFolderLike,
+  newRecordNames,
+  type RecordMove,
+  type RecordNames,
   removeEmptiedCheckout,
+  renameCopiedRecords,
+  reopenCheckoutRecords,
+  retireCheckoutRecords,
   transferCheckout,
 } from "./project-move-transfer.js";
 export {

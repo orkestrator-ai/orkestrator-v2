@@ -67,6 +67,9 @@ export function summarizeValidationRun(
       ...(result.queuedMs === undefined
         ? {}
         : { queuedMs: Math.max(0, Math.round(result.queuedMs)) }),
+      ...(result.machineWaitMs === undefined
+        ? {}
+        : { machineWaitMs: Math.max(0, Math.round(result.machineWaitMs)) }),
       ...(result.testsRun === undefined ? {} : { testsRun: result.testsRun }),
       ...(result.testSummary === undefined ? {} : { testSummary: result.testSummary }),
     })),

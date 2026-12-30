@@ -6719,7 +6719,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:a318744fd5ce41c00880404ea976918060f2fb4355f983e90301ab530c641524",
-      "resultDigest": "sha256:2d14c2819ea8ffdd85be21604f414781feb61dc292d5d22f1a8a0c91d85be136"
+      "resultDigest": "sha256:439b6d699fbe6619df929316e13b94878f9bb7be9e72ad5ec3d979e140cd5502"
     },
     "list_recovery_copies": {
       "domain": "environments",

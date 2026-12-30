@@ -126,6 +126,41 @@ describe("the work history", () => {
     });
   });
 
+  test("a record made before the machine wait was measured reads as unknown, not as zero", async () => {
+    await withProject(async (storage) => {
+      await save(storage, finished());
+      const { context } = storageInternals(storage);
+      const file = context.file("work-history.json");
+      const old = structuredClone(
+        context.loadStoreRow(file, "build:pipeline-1"),
+      ) as unknown as WorkRecord;
+      // As an older version stored it: without the field anywhere.
+      const without = JSON.parse(
+        JSON.stringify(old, (key, value) => (key === "machineWaitMs" ? undefined : value)),
+      ) as WorkRecord;
+      expect(JSON.stringify(old)).toContain("machineWaitMs");
+      context.updateStoreRow<void>(file, "build:pipeline-1", () => ({
+        result: undefined,
+        value: without,
+      }));
+
+      expect(await list(storage)).toMatchObject([
+        {
+          waitedMs: 240_000,
+          machineWaitMs: "unknown",
+          tests: {
+            runs: [
+              {
+                machineWaitMs: "unknown",
+                commands: [{ waitedMs: 240_000, machineWaitMs: "unknown" }],
+              },
+            ],
+          },
+        },
+      ]);
+    });
+  });
+
   test("an unfinished build deleted with its environment is listed as stopped", async () => {
     await withProject(async (storage) => {
       await save(storage, finished({ phase: "reviewing" }));

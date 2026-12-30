@@ -40,6 +40,92 @@ const times = (steps: readonly { step: string; startedAt: string; endedAt: strin
   steps.map(({ step, startedAt, endedAt }) => [step, startedAt, endedAt]);
 
 describe("a build", () => {
+  test("shows each command's wait for the machine apart from its other waiting", () => {
+    const record = summary(
+      build({
+        iteration: 1,
+        // Kept by a version that did not measure the machine's part.
+        validationHistory: [
+          {
+            runId: "run-1",
+            iteration: 0,
+            status: "completed",
+            headRef: "a".repeat(40),
+            startedAt: minute(15),
+            completedAt: minute(21),
+            commands: [
+              {
+                id: "test",
+                command: "mise run test",
+                status: "passed",
+                exitCode: 0,
+                durationMs: 120_000,
+                queuedMs: 180_000,
+              },
+            ],
+          },
+        ],
+        validationRun: testRun("run-2", 40, 50, [
+          {
+            command: "mise run test",
+            durationMs: 300_000,
+            queuedMs: 240_000,
+            machineWaitMs: 200_000,
+          },
+          { command: "mise run lint", durationMs: 20_000, queuedMs: 30_000, machineWaitMs: 0 },
+        ]),
+      }),
+    );
+    const waits = record.tests.runs.map((run) => ({
+      run: [run.waitedMs, run.machineWaitMs],
+      commands: run.commands.map((command) => [command.waitedMs, command.machineWaitMs]),
+    }));
+    expect(waits).toEqual([
+      { run: [180_000, "unknown"], commands: [[180_000, "unknown"]] },
+      {
+        run: [270_000, 200_000],
+        commands: [
+          [240_000, 200_000],
+          [30_000, 0],
+        ],
+      },
+    ]);
+    // The older run's 180 s has an unknown machine part, so the whole has too.
+    expect([record.waitedMs, record.machineWaitMs]).toEqual([450_000, "unknown"]);
+  });
+
+  test("adds up the machine's wait only when every command that waited has one", () => {
+    const waits = (...commands: Record<string, unknown>[]) => {
+      const record = summary(
+        build({
+          validationRun: testRun(
+            "run-1",
+            40,
+            50,
+            commands.map((command) => ({ command: "mise run test", ...command })),
+          ),
+        }),
+      );
+      const [run] = record.tests.runs;
+      return {
+        run: [run!.waitedMs, run!.machineWaitMs],
+        record: [record.waitedMs, record.machineWaitMs],
+      };
+    };
+    const both = (...pair: (number | "unknown" | undefined)[]) => ({ run: pair, record: pair });
+    const known = { queuedMs: 240_000, machineWaitMs: 200_000 };
+
+    expect(waits(known, { queuedMs: 60_000, machineWaitMs: 50_000 })).toEqual(
+      both(300_000, 250_000),
+    );
+    expect(waits({ queuedMs: 180_000 }, { queuedMs: 0, machineWaitMs: 0 })).toEqual(
+      both(180_000, "unknown"),
+    );
+    expect(waits({ queuedMs: 180_000 }, known)).toEqual(both(420_000, "unknown"));
+    // A command that never waited, or whose wait nobody recorded, hides nothing.
+    expect(waits({ queuedMs: 0 }, {}, known)).toEqual(both(240_000, 200_000));
+  });
+
   test("that validates before every review keeps each round's steps, waits and tests", () => {
     const record = summary(
       build({
@@ -146,6 +232,7 @@ describe("a build", () => {
       result: "passed",
       exitCode: 0,
       waitedMs: 240_000,
+      machineWaitMs: "unknown",
       ranMs: 300_000,
       tests: { ran: 40, passed: 39, failed: 0, skipped: 1 },
     });
@@ -694,6 +781,35 @@ describe("a Multi Review", () => {
         // The full run, not its summary, which counts no tests.
         expect(record.tests.runs[1]!.commands[0]!.tests).toMatchObject({ ran: 12 });
       }
+    });
+
+    test("adds up the machine's wait of every round, apart from all waiting", () => {
+      const first = (machineWaitMs?: number) =>
+        summarizeValidationRun(
+          testRun("run-1", 6, 9, [
+            { command: "mise run test", status: "failed", queuedMs: 30_000, machineWaitMs },
+          ]),
+          0,
+          false,
+        )!;
+      const validationRun = testRun("run-2", 31, 40, [
+        { command: "mise run test", queuedMs: 120_000, machineWaitMs: 70_000 },
+      ]);
+      const waits = (history: ReturnType<typeof first>[]) => {
+        const { record } = tested({ history }, { validationRun });
+        return {
+          runs: record.tests.runs.map((entry) => entry.machineWaitMs),
+          record: [record.waitedMs, record.machineWaitMs],
+        };
+      };
+      expect(waits([first(10_000)])).toEqual({
+        runs: [10_000, 70_000],
+        record: [150_000, 80_000],
+      });
+      expect(waits([first()])).toEqual({
+        runs: ["unknown", 70_000],
+        record: [150_000, "unknown"],
+      });
     });
 
     describe("lists its Address Findings turns", () => {

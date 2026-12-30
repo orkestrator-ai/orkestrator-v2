@@ -9,12 +9,15 @@ import {
   BACKEND_WORKERS_ENV,
   buildConcurrentGroups,
   createTestLogDirectory,
+  BROWSER_SUITE_TIMEOUT_MS,
   DEFAULT_TEST_GROUP_TIMEOUT_MS,
   DEFAULT_TEST_NO_PROGRESS_TIMEOUT_MS,
   defaultRunGroup,
+  loggedCommandGroup,
   FAILURE_REPORT_CONTEXT_LINES,
   FailureReportCollector,
   finalizeTestLogs,
+  GROUP_CPU_SAMPLE_INTERVAL_MS,
   formatTestCounts,
   headAndTailOutput,
   sampleGroupCpuMs,
@@ -63,6 +66,7 @@ import {
   type TestGroup,
 } from "../../scripts/test-all";
 import { SLOW_TESTS, TEST_TIER_ENV } from "../../scripts/test-tiers";
+import { checkGroupLimit } from "../../scripts/test-wait-state";
 import { ROOT_NODE_TEST_FILES } from "../../scripts/root-test-sets";
 
 test("real Turbo invalidates both stamp-consuming builds and restores the matching cached artifacts", async () => {
@@ -1619,6 +1623,42 @@ describe("scripts/test-all.ts", () => {
     }
   });
 
+  test("gives only the full browser suite 90 minutes when it is logged", () => {
+    const limit = (...command: string[]) =>
+      loggedCommandGroup("logged", command[0]!, command.slice(1)).timeoutMs;
+    expect(limit("mise", "run", "test:browser")).toBe(90 * 60 * 1_000);
+    // Everything else keeps the shared default, which stays implicit.
+    expect(limit("mise", "run", "test:browser:files", "--", "e2e/a.spec.ts")).toBeUndefined();
+    expect(limit("mise", "run", "test:agent:browser:isolated")).toBeUndefined();
+    expect(limit("mise", "run", "test")).toBeUndefined();
+    expect(limit("bun", "run", "test:browser")).toBeUndefined();
+
+    const after = (minutes: number) =>
+      checkGroupLimit({
+        elapsedMs: minutes * 60_000,
+        waitedMs: 0,
+        runningLimitMs: BROWSER_SUITE_TIMEOUT_MS,
+        waitingLimitMs: 2 * 60 * 60_000,
+      }).state;
+    expect([after(31), after(89), after(90)]).toEqual(["within", "within", "running-exceeded"]);
+  });
+
+  test("a browser suite that goes quiet is stopped long before its deadline", async () => {
+    const { timeoutMs } = loggedCommandGroup("browser", "mise", ["run", "test:browser"]);
+    const result = await defaultRunGroup(
+      {
+        name: "quiet browser suite",
+        command: process.execPath,
+        args: ["-e", "setInterval(() => {}, 1000)"],
+        timeoutMs,
+      },
+      isolatedRunnerEnvironment({ [TEST_NO_PROGRESS_TIMEOUT_MS_ENV]: "150" }),
+    );
+    expect(result.timeoutReason).toBe("no-progress");
+    expect(result.status).toBe(1);
+    if (result.logPath) await rm(path.dirname(result.logPath), { recursive: true, force: true });
+  });
+
   test("honours a per-group deadline and lets the environment override it", async () => {
     const busyFixture = {
       name: "per-group deadline fixture",
@@ -2278,40 +2318,62 @@ describe("group CPU observation", () => {
   });
 
   test("measureCpu reports the CPU a real busy group used, descendants included; without it nothing is measured", async () => {
+    // Burns a fixed amount of CPU rather than of time, because a loaded host decides how
+    // long that takes (flake 10696). It reports what it used, then idles for several
+    // sampling intervals so that the final total is read before it exits.
     const busy = `
-      const end = Date.now() + 1_800;
-      while (Date.now() < end) {}
+      const usedMs = () => {
+        const { user, system } = process.cpuUsage();
+        return (user + system) / 1_000;
+      };
+      while (usedMs() < 600) {}
+      console.log("cpu-used-ms=" + usedMs());
+      setTimeout(() => {}, ${GROUP_CPU_SAMPLE_INTERVAL_MS * 4});
     `;
-    const measured = await defaultRunGroup(
-      { name: "cpu fixture", command: process.execPath, args: ["-e", busy], measureCpu: true },
-      isolatedRunnerEnvironment(),
-    );
     // The leader only waits; the spinning is done by a descendant in its process group,
     // which is what a group's Bun or Turbo workers are.
     const tree = `
-      const worker = Bun.spawn([process.execPath, "-e", ${JSON.stringify(busy)}]);
+      const worker = Bun.spawn([process.execPath, "-e", ${JSON.stringify(busy)}], {
+        stdout: "inherit",
+      });
       process.exitCode = await worker.exited;
     `;
-    const measuredTree = await defaultRunGroup(
-      { name: "cpu fixture tree", command: process.execPath, args: ["-e", tree], measureCpu: true },
-      isolatedRunnerEnvironment(),
-    );
-    const unmeasured = await defaultRunGroup(
-      { name: "cpu fixture off", command: process.execPath, args: ["-e", busy] },
-      isolatedRunnerEnvironment(),
-    );
+    const startedAt = performance.now();
+    const [measured, measuredTree, unmeasured] = await Promise.all([
+      defaultRunGroup(
+        { name: "cpu fixture", command: process.execPath, args: ["-e", busy], measureCpu: true },
+        isolatedRunnerEnvironment(),
+      ),
+      defaultRunGroup(
+        {
+          name: "cpu fixture tree",
+          command: process.execPath,
+          args: ["-e", tree],
+          measureCpu: true,
+        },
+        isolatedRunnerEnvironment(),
+      ),
+      defaultRunGroup(
+        { name: "cpu fixture off", command: process.execPath, args: ["-e", busy] },
+        isolatedRunnerEnvironment(),
+      ),
+    ]);
+    const wallMs = performance.now() - startedAt;
     try {
       expect(measured.status).toBe(0);
       expect(measuredTree.status).toBe(0);
       expect(unmeasured.status).toBe(0);
       expect(unmeasured.cpu).toBeUndefined();
       if (process.platform === "linux") {
-        // A single spinning thread: roughly one core, far from zero or from many,
-        // even if a loaded host steals some of it.
         for (const result of [measured, measuredTree]) {
           expect(result.cpu).toBeDefined();
+          const usedMs = Number(/cpu-used-ms=([\d.]+)/.exec(result.output ?? "")?.[1]);
+          expect(usedMs).toBeGreaterThanOrEqual(600);
+          // All of it was seen, give or take the 10 ms ticks `/proc` counts in.
+          expect(result.cpu!.ms).toBeGreaterThan(usedMs - 50);
+          expect(result.cpu!.spanMs).toBeLessThanOrEqual(wallMs);
+          // One spinning thread cannot look like many cores.
           const cores = result.cpu!.ms / result.cpu!.spanMs;
-          expect(cores).toBeGreaterThan(0.2);
           expect(cores).toBeLessThan(2.5);
         }
       } else {

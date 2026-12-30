@@ -129,7 +129,15 @@ export interface ReviewValidationResult {
   status: "pending" | "queued" | "running" | "passed" | "failed" | "skipped" | "incomplete";
   /** Actual command when the scheduler replaced the sealed command. */
   executedCommand?: string;
+  /** Everything it waited before it ran: {@link machineWaitMs} and its own run's waits. */
   queuedMs?: number;
+  /**
+   * The part of {@link queuedMs} spent in this machine's test queue. The rest
+   * is its own run's: the command budget, resources and earlier commands. Kept
+   * once it started and when it ended. Absent when nobody measured it: an older
+   * worker, or a cooperative runner that never reported.
+   */
+  machineWaitMs?: number;
   /** Bounded scheduler explanation, persisted for inactive views. */
   queueReason?: string;
   /** The same as facts, for a view that words them: what it waits for and who holds the slots. */
@@ -137,7 +145,7 @@ export interface ReviewValidationResult {
   /**
    * How long it has waited for the machine, or did before it gave up without
    * starting. Unlike `queuedMs` it leaves out the wait for its own run's other
-   * commands. Absent once it started.
+   * commands. Absent once it started; `machineWaitMs` stays.
    */
   capacityWaitMs?: number;
   /** Authoritative execution clock, excluding pauses for host capacity. */
@@ -351,6 +359,7 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
       uint(r.stderrBytes) &&
       uint(r.durationMs) &&
       (r.queuedMs === undefined || uint(r.queuedMs)) &&
+      (r.machineWaitMs === undefined || uint(r.machineWaitMs)) &&
       (r.cpuMs === undefined || uint(r.cpuMs)) &&
       (r.testsRun === undefined || uint(r.testsRun)) &&
       (r.testSummary === undefined || isReviewValidationTestSummary(r.testSummary)) &&

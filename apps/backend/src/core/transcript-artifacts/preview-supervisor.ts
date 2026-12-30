@@ -587,7 +587,9 @@ export function superviseWorker(
   let readySeen = false;
   let renderTimer: ReturnType<typeof setTimeout> | undefined;
   const decoder = new StringDecoder("utf8");
-  let buffered = "";
+  // The unfinished line, in the pieces it arrived in. Joining or searching it
+  // again for each chunk would make a long line cost its length squared.
+  let unfinished: string[] = [];
   let received = 0;
   spawned.stdout?.on("data", (chunk: Buffer) => {
     received += chunk.byteLength;
@@ -596,11 +598,11 @@ export function superviseWorker(
       spawned.stdout?.destroy();
       return;
     }
-    buffered += decoder.write(chunk);
-    let newline: number;
-    while ((newline = buffered.indexOf("\n")) >= 0) {
-      const line = buffered.slice(0, newline);
-      buffered = buffered.slice(newline + 1);
+    const pieces = decoder.write(chunk).split("\n");
+    const rest = pieces.pop()!;
+    for (const piece of pieces) {
+      const line = unfinished.join("") + piece;
+      unfinished = [];
       if (!line.trim()) continue;
       let event: WorkerEvent;
       try {
@@ -633,6 +635,7 @@ export function superviseWorker(
         void terminate(deadlines.cleanupGraceMs);
       }
     }
+    if (rest) unfinished.push(rest);
   });
   // `close` fires after stdout is drained, so a final result line is never lost.
   spawned.on("close", () => {

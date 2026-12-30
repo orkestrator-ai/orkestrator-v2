@@ -1,8 +1,8 @@
 # Work history
 
 A finished build or Multi Review leaves one small record behind: how long each
-step took, how long its tests waited for the machine and ran, how it ended and
-its pull request. The record outlives the environment, so "how long do builds
+step took, how long its tests waited (for the machine and for their own run) and
+ran, how it ended and its pull request. The record outlives the environment, so "how long do builds
 take, and why" can be answered after the environments are deleted.
 
 - Format: `packages/protocol/src/work-history.ts` (`WorkRecord`)
@@ -24,7 +24,7 @@ What its tests printed and gave is kept beside it, in a store of its own: see
 | `reachedStep`, `failureKind` | The step it was on when it ended, never a long check running beside it, and the kind of failure |
 | `rounds`, `testOrder`, `change` | Rounds (of a Multi Review, of its tests and Address Findings turns), when its tests ran, and files, additions and deletions |
 | `steps` | Every step of every round with its start, end and result. Reviewers of one pass are one step with a count. A step a restart replaced is `superseded` |
-| `tests.runs` | Each test run with its commands: result, exit code, running time, waiting time, test counts |
+| `tests.runs` | Each test run with its commands: result, exit code, running time, waiting time and the machine's part of it, test counts |
 | `tests.selected` | In work that tests after the fixes, how many tests were chosen and how they ended |
 | `pullRequest` | Address and state |
 
@@ -37,6 +37,20 @@ Rules for the format:
   its commands, so commands that wait side by side both count and the sum can
   exceed the run's `elapsedMs`. Only test steps measure waiting; it is `unknown`
   for agent steps.
+- **The machine's wait is shown apart.** `waitedMs` is all of a command's
+  waiting. `machineWaitMs` is the part it spent in the machine's test queue; the
+  rest is its own run's: the command budget, a resource another of its commands
+  holds, and earlier commands. A run and the whole record add up both, but their
+  `machineWaitMs` is `unknown` when any command that waited has an unknown one:
+  a partial total would show that wait as the run's own. The validation worker
+  measures it (`ReviewValidationResult.machineWaitMs`) and keeps it once the
+  command starts, unlike `capacityWaitMs`, which only says that a command still
+  waits or never ran. A cooperative command such as
+  `mise run test` reports its own queue wait, in which time counts only while
+  none of its groups runs. The value is `unknown`, never zero, for a command
+  whose runner never reported, and in records made before it was measured: those
+  lack the field in the store, and every read fills it in (`withMachineWaits`),
+  also for records from a connected machine with an older version.
 - **No content.** No prompts, code, file contents, test output, error text or
   secrets. The end of a test command's output is kept only in the store
   [below](#kept-test-output), never in this record. A command keeps what is known to be harmless, not whatever does not

@@ -67,7 +67,7 @@ const StepSchema = Schema.Struct({
   startedAt: text,
   endedAt: text,
   elapsedMs: count,
-  /** Time waiting for the machine. Only test steps measure it. */
+  /** Time its tests waited, for the machine and for their own run. Only test steps measure it. */
   waitedMs: count,
   result: Schema.Literals(WORK_STEP_RESULTS),
   /** Reviewers that worked side by side in this step. */
@@ -91,7 +91,14 @@ const TestCommandSchema = Schema.Struct({
   command: text,
   result: Schema.Literals(WORK_STEP_RESULTS),
   exitCode: count,
+  /** Everything it waited: for the machine, and for its own run's budget, resources and commands. */
   waitedMs: count,
+  /**
+   * The part of `waitedMs` spent in the machine's test queue. Optional only
+   * because records written before it was measured lack it: every read gives
+   * those `unknown` ({@link withMachineWaits}).
+   */
+  machineWaitMs: Schema.optionalKey(count),
   ranMs: count,
   tests: known(TestCountsSchema),
 });
@@ -107,6 +114,8 @@ const TestRunSchema = Schema.Struct({
   elapsedMs: count,
   /** Added up over its commands, so commands that wait side by side count twice. */
   waitedMs: count,
+  /** The machine's part of `waitedMs`; unknown when a command that waited has no known part. */
+  machineWaitMs: Schema.optionalKey(count),
   /** Added up over its commands, like `waitedMs`. */
   ranMs: count,
   result: Schema.Literals(WORK_STEP_RESULTS),
@@ -166,6 +175,8 @@ export const WorkRecordSchema = Schema.Struct({
   change: Schema.Struct({ files: count, additions: count, deletions: count }),
   /** Waiting of every test run, added up like a run's own; unknown when no run measured any. */
   waitedMs: count,
+  /** The machine's part of `waitedMs`; unknown when a run that waited has no known part. */
+  machineWaitMs: Schema.optionalKey(count),
   steps: Schema.Array(StepSchema),
   tests: Schema.Struct({
     runs: Schema.Array(TestRunSchema),
@@ -190,3 +201,26 @@ export const ListRecentWorkResultSchema = Schema.Struct({
 export type ListRecentWorkResult = typeof ListRecentWorkResultSchema.Type;
 
 export const isWorkRecord = Schema.is(WorkRecordSchema);
+
+/**
+ * A record as readers get it: one written before the machine's wait was
+ * measured, here or on a connected machine with an older version, says
+ * `unknown` for it, so that nobody takes the missing value for no wait.
+ */
+export function withMachineWaits(record: WorkRecord): WorkRecord {
+  return {
+    ...record,
+    machineWaitMs: record.machineWaitMs ?? UNKNOWN,
+    tests: {
+      ...record.tests,
+      runs: record.tests.runs.map((run) => ({
+        ...run,
+        machineWaitMs: run.machineWaitMs ?? UNKNOWN,
+        commands: run.commands.map((command) => ({
+          ...command,
+          machineWaitMs: command.machineWaitMs ?? UNKNOWN,
+        })),
+      })),
+    },
+  };
+}

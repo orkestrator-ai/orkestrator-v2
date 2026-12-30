@@ -59,8 +59,10 @@ export interface PipelineValidationCommandSummary {
   exitCode: number | null;
   /** Running time; {@link queuedMs} is not in it. */
   durationMs: number;
-  /** Time it waited for the machine; absent when the run recorded none. */
+  /** Time it waited, for the machine and for its own run; absent when the run recorded none. */
   queuedMs?: number;
+  /** The part of {@link queuedMs} spent in the machine's test queue; absent when not recorded. */
+  machineWaitMs?: number;
   /** Tests the output reported running (`ReviewValidationResult.testsRun`). */
   testsRun?: number;
   /** Its test counts. Absent when the output gave none, or an older version kept the summary. */
@@ -119,6 +121,7 @@ function isPipelineValidationCommandSummary(
     (value.exitCode === null || Number.isSafeInteger(value.exitCode)) &&
     isNonNegativeInteger(value.durationMs) &&
     (value.queuedMs === undefined || isNonNegativeInteger(value.queuedMs)) &&
+    (value.machineWaitMs === undefined || isNonNegativeInteger(value.machineWaitMs)) &&
     (value.testsRun === undefined || isNonNegativeInteger(value.testsRun)) &&
     (value.testSummary === undefined || isReviewValidationTestSummary(value.testSummary))
   );

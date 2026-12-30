@@ -122,14 +122,16 @@ for changing that bound.
   watching for Git, and the worktree it was stopped for kept it.
 - **Fix:** after a stop that timed out, `stopGitFsmonitorDaemon` removes the daemon's
   socket. Git finds no daemon from then on, and the daemon ends by itself: once a
-  minute it checks that the socket is still its own. The 5 s are unchanged.
+  minute it checks that the socket is still its own. The socket is looked at before
+  the stop, and one that another daemon has bound since stays. The 5 s are unchanged.
 - **Reproduced:** yes, with a real daemon of Git 2.56.0 on Linux that was held with
   `SIGSTOP`: the stop ran into its 5 s and `status` still said "is watching" with
   exit 0, as recorded. After the socket was removed `status` exited 1, and the
   daemon was gone 60 s after it was let go. Why a daemon needs
   more than 5 s on the Mac with the external volume was not examined.
-- **Tests:** `a stop that times out takes the daemon's socket away`, and one that shows
-  that a stop that failed for another reason leaves it.
+- **Tests:** `a stop that times out takes the daemon's socket away`, one that shows
+  that a stop that failed for another reason leaves it, and one that shows that the
+  socket of a daemon that came after it stays.
 - **Not covered:** a checkout on a network disk keeps the socket elsewhere
   (`fsmonitor.socketDir`), and there it stays.
 - **Stress:** the whole file, real-daemon tests included, passed 15 of 15 times with Git

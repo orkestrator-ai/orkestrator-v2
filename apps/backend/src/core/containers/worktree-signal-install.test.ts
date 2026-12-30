@@ -347,6 +347,12 @@ describe("orkestrator-worktree-signal", () => {
         async (dir, run) => {
           writeFileSync(join(dir, "config"), 'url = "http://127.0.0.1:9/worktree-signal"\n');
           expect(await run("watch")).toBe(0);
+          // The times below are of decisions. Each one has to have sent its request.
+          expect(rings(dir)).toEqual(
+            ringTimes(dir)
+              .map((event) => event.reason as string)
+              .sort(),
+          );
           // Without the end of the watcher: an intentional exit sends lost.
           const times = ringTimes(dir).filter((event) => event.reason !== "lost");
           const origin = times[0]!.at;

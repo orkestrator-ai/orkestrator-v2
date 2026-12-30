@@ -22,7 +22,8 @@
   0.9 s. The fake `inotifywait` waits for the ring that has to come first
   instead of for a time. The maximum-wait test sets a quiet window longer
   than the test, so only the maximum wait can explain its ring. The soak
-  compares its last ring with its last write and has 90 s, because its work is
+  compares its last ring with its last write, checks that every ring in the trace
+  also sent its request, and has 90 s, because its work is
   fixed and nothing it checks depends on that limit.
 - **Reproduced:** yes, for two of them. With the first `change` request 0.25 s late,
   the old gap test received 748 ms. With each `sleep` 0.12 s longer, the old soak

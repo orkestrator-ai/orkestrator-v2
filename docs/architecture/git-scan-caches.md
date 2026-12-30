@@ -558,8 +558,10 @@ A daemon that does not stop in those 5 s still accepts connections, so Git goes
 on calling it "watching" and `git status` with fsmonitor on waits for it. Its
 socket (`fsmonitor--daemon.ipc` in the worktree's Git directory) is then removed.
 Git finds no daemon from that moment, and the daemon ends by itself: every minute
-it checks that the socket is still its own. A checkout on a network disk keeps
-the socket elsewhere (`fsmonitor.socketDir`), so there the daemon is left.
+it checks that the socket is still its own. The socket is identified before the
+stop, so one that another daemon has bound since then stays. A checkout on a
+network disk keeps the socket elsewhere (`fsmonitor.socketDir`), so there the
+daemon is left.
 
 ### Daemons left by older versions
 

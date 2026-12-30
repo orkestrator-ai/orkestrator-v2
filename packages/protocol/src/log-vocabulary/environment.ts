@@ -89,6 +89,8 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
         "A merge cleanup interrupted by a restart could not be resumed.",
       "move.sessions-not-moved": "A provider's sessions could not follow a moved environment.",
       "move.recovery-failed": "Recovering an interrupted environment move failed.",
+      "move.unlock-failed":
+        "Git's lock on a moved environment's worktree could not be taken away; the next start or the deletion tries again. Environment id and reason only.",
       "project-move.recovered":
         "A project folder move a previous backend left unfinished was settled at startup: kept at the destination when it had committed, otherwise restored to its original path. Project id and outcome only.",
       "project-move.recovery-failed":

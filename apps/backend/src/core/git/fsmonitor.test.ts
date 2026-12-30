@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, mock, spyOn, setDefaultTimeout } from "bun:test";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../../tests/default-test-timeout.js";
 import { promises as fs } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { reconcileContainerDelegationBase } from "../commands/environment.js";
@@ -532,6 +532,38 @@ describe("git fsmonitor", () => {
       }
     });
   }
+
+  test("a stop that times out leaves the socket of the daemon that came after", async () => {
+    const { worktree } = await createRepositoryWithWorktree();
+    const short = await fs.mkdtemp("/tmp/ork-fsm-");
+    tempDirectories.push(short);
+    const linked = path.join(short, "git");
+    await fs.symlink(await git(worktree, ["rev-parse", "--absolute-git-dir"]), linked);
+    const socket = path.join(linked, "fsmonitor--daemon.ipc");
+    const listen = async () => {
+      const server = createServer((connection) => connection.end());
+      await new Promise<void>((resolve) => server.listen(socket, resolve));
+      return server;
+    };
+    const servers = [await listen()];
+    try {
+      await stopGitFsmonitorDaemon(worktree, async () => {
+        // Moved aside, not removed, so that the new socket cannot get its inode.
+        await fs.rename(socket, path.join(linked, "old.ipc"));
+        servers.push(await listen());
+        throw new CommandFailedError("stop", { timedOut: true });
+      });
+      await new Promise<void>((resolve, reject) => {
+        const client = connect(socket, () => {
+          client.destroy();
+          resolve();
+        });
+        client.on("error", reject);
+      });
+    } finally {
+      for (const server of servers) await new Promise((resolve) => server.close(resolve));
+    }
+  });
 
   test("retries a timed-out read once without fsmonitor", async () => {
     const calls: string[][] = [];

@@ -111,14 +111,21 @@ failure. There is no evidence here to justify a repair or prune.
   `tests/isolate-git-config.ts`), so this trigger was gone already. **In the app** it
   was not: a moved environment could lose its index, HEAD and branch.
 - **Fix:** `environments/move-lock.ts`. A move holds Git's own lock on the worktree,
-  which prune respects, from before the first Git command to the end of the move
-  or its rollback. Recovery after a restart takes the lock away.
+  which prune respects, from before anything is moved until Git's record names the
+  folder the worktree is in. A move that cannot take the lock stops before it
+  changes anything. One that can be neither finished nor undone keeps the lock for
+  recovery after a restart. A lock that outlived its move is taken away at the next
+  start or by the environment's deletion. A move is undone by renaming the folder
+  back and `git worktree repair`, not by Git's forced move, and only while nothing
+  else is at the old path.
 - **Reproduced:** yes, with Git 2.56.0 built from source and four loops of `git
   maintenance run --auto` beside repeated moves and their reverse: 5 of 7,430 moves
   lost the registration, one of them with exit 0 from both moves. With `git worktree
   prune --expire 3.months.ago` instead, 168 of 6,206 did, 68 of them with exit 0
   from both. With the lock, none of 8,860 and none of 4,960.
 - **Tests:** `a prune beside … does not unregister the worktree` (four cases) puts
-  the prune into that moment. All four fail without the lock.
-- **Stress:** the whole file passed 6 of 6 times. The load was 24 busy loops on the
+  the prune into that moment. All four fail without the lock. Others cover a lock
+  that cannot be taken, a prune before and after a failed recovery, a lock left
+  behind, and another worktree at the old path.
+- **Stress** (before the lock was also kept for recovery): the whole file passed 6 of 6 times. The load was 24 busy loops on the
   same four cores as the test (`taskset`), on Linux arm64 with 18 cores.

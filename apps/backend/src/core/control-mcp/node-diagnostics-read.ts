@@ -27,6 +27,10 @@ const REASONS = {
     "that machine runs an Orkestrator version without this read. Update it; list_nodes shows its version.",
   "not-connected":
     "that machine is not connected. Try again once list_nodes shows it as available.",
+  "needs-update":
+    "its Orkestrator version and this one cannot connect. Update Orkestrator on that machine, and here if this one is older.",
+  credential:
+    "this command node has no gateway token that machine accepts. Trying again will not help: ask the user to enter its current token in Settings → Machines.",
   "connection-lost":
     "the connection to that machine was lost before it answered. Try again once list_nodes shows it as available.",
   filters: `that machine refused the filters. since is an ISO time with a zone; filter is one line of up to ${NODE_LOG_LIMITS.filter} characters; with regex, only literals, ^, $, ., .* and | are allowed.`,
@@ -55,9 +59,11 @@ function reasonOf(error: unknown): Reason {
   if (error instanceof WorkTimeoutError) return "timeout";
   if (incompatibility(error, COMMAND)) return "too-old";
   if (isInvalidNodeResponse(error)) return "bad-answer";
-  switch ((error as { code?: unknown } | null)?.code) {
+  const { code, reason } = (error ?? {}) as { code?: unknown; reason?: unknown };
+  switch (code) {
     case "node-unavailable":
-      return "not-connected";
+      if (reason === "needs-update") return "needs-update";
+      return reason === "credential-rejected" ? "credential" : "not-connected";
     case "outcome-unknown":
       return "connection-lost";
     case "node-diagnostics-filters":

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "digest": "sha256:3ae501b108d519ff3ba1ea791b2f86e9b7063fe6388a8aaae554992f39bcaef5",
+  "document": {
+    "definitions": {},
+    "dialect": "draft-2020-12",
+    "schema": {
+      "additionalProperties": true,
+      "properties": {
+        "controllerId": {},
+        "displayName": {},
+        "linkDigest": {},
+        "portalOrigins": {}
+      },
+      "type": "object"
+    }
+  }
+}

@@ -19,6 +19,11 @@ export interface DiagnosticsLink {
   redactGateway: (text: string) => string;
 }
 
+/** What a leaf stores of a proof, and a command node signs when it attaches with one. */
+export function linkProofDigest(proof: string): string {
+  return createHash("sha256").update(proof).digest("hex");
+}
+
 export function diagnosticsLink(
   controllerId: string,
   proof: unknown,
@@ -28,7 +33,7 @@ export function diagnosticsLink(
   if (typeof proof !== "string" || !/^orklink_[\w-]{43}$/.test(proof)) return;
   return {
     controllerId,
-    digest: createHash("sha256").update(proof).digest("hex"),
+    digest: linkProofDigest(proof),
     ...(stable === "1" ? { stable: true as const } : {}),
     redactGateway,
   };

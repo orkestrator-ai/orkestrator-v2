@@ -153,6 +153,8 @@ export const attachControllerCommand = defineCommand({
     controllerId: optionalUnknown,
     displayName: optionalUnknown,
     portalOrigins: optionalUnknown,
+    /** SHA-256 of the link proof sent with it, so that a signature covers the proof. */
+    linkDigest: optionalUnknown,
   }),
   result: AttachControllerResultSchema,
   critical: [],

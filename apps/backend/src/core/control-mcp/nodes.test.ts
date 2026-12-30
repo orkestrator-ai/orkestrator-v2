@@ -5,7 +5,11 @@ import { COORDINATOR_CONTEXT_CLOSE_TAG } from "@orkestrator/protocol/coordinator
 
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 
-import { NodeInvalidResponseError, NodeOutcomeUnknownError } from "../nodes/index.js";
+import {
+  NodeInvalidResponseError,
+  NodeOutcomeUnknownError,
+  NodeUnavailableError,
+} from "../nodes/index.js";
 import { NODE_TOOL_CAPABILITIES, registerNodeTools } from "./nodes.js";
 import { coordinatorNodeContext } from "../nodes/node-context.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
@@ -267,6 +271,8 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
       [unknownCommand("get_node_diagnostics"), /without this read/],
       [new Error("Unknown backend command: get_node_diagnostics"), /without this read/],
       [coded("node-unavailable"), /is not connected/],
+      [new NodeUnavailableError("/home/someone", "needs-update"), /Update Orkestrator on that/],
+      [new NodeUnavailableError("/home/someone", "credential-rejected"), /its current token/],
       [coded("outcome-unknown"), /connection to that machine was lost/],
       [coded("node-diagnostics-filters"), /refused the filters/],
       [coded("node-diagnostics-link"), /does not recognise this command node's link/],

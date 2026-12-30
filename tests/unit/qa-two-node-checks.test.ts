@@ -14,6 +14,7 @@ import { heldGoal, waitForFileCheck } from "../../scripts/qa-remote-goal-hold";
 import {
   bindFixtureListener,
   FORBIDDEN_PORTS,
+  freePorts,
   gatewayInvoker,
   InvokeError,
 } from "../../scripts/two-node/harness";
@@ -54,6 +55,25 @@ test("the fixture listener skips reserved ports before attempting a bind", () =>
   );
   expect(bound).toBe(51001);
   expect(attempted).toEqual([51000, 51001]);
+});
+
+test("a fixture's ports skip reserved and taken ones before binding, and all differ", async () => {
+  const offered = [...FORBIDDEN_PORTS, 51000, 51001, 51001, 51002, 51003].values();
+  const probed: number[] = [];
+  const taken = new Set([51000]);
+  const ports = await freePorts(
+    2,
+    taken,
+    () => offered.next().value!,
+    async (port) => {
+      probed.push(port);
+      return port !== 51002;
+    },
+  );
+  expect([...FORBIDDEN_PORTS].sort()).toEqual([34121, 34122, 45507]);
+  expect(ports).toEqual([51001, 51003]);
+  expect(probed).toEqual([51001, 51002, 51003]);
+  expect(taken).toEqual(new Set([51000, 51001, 51003]));
 });
 
 describe("the gateway invoker", () => {

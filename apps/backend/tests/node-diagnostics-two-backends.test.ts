@@ -17,6 +17,7 @@ import {
 import type { NodeDiagnostics } from "@orkestrator/protocol/contract/domains/nodes";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 
+import { freePorts } from "../../../scripts/two-node/harness.js";
 import { requestUrl, startGateway } from "./gateway-test-harness.js";
 import type { CommandContext } from "../src/core/commands/context.js";
 import { registerNodeTools } from "../src/core/control-mcp/nodes.js";
@@ -86,7 +87,12 @@ async function pair() {
   const leaf = backend(leafDir);
   let command = backend(commandDir);
   await Promise.all([leaf.init(), command.init()]);
+  // Chosen before they are bound, so neither is one the production app uses.
+  const [port, controlPort] = await freePorts(2);
   const remote = await startGateway({
+    port,
+    strictPort: true,
+    controlPort,
     backend: leaf,
     backendHello: () => leaf.backendHelloIdentity(),
     nodeHooks: leaf.nodeGateway(),
@@ -94,6 +100,9 @@ async function pair() {
   await command.invoke("set_command_node_enabled", { enabled: true });
   const logs = path.join(leafDir, "backend", "logs");
   await mkdir(logs, { recursive: true });
+  const routes = [
+    { id: "primary", kind: "https", enabled: true, origin: new URL(remote.info.url).origin },
+  ];
   return {
     leaf,
     remote,
@@ -101,13 +110,20 @@ async function pair() {
     writeLog: (text: string) => writeFile(path.join(logs, "node.log"), text),
     attach: async () => {
       const { nodeId } = await command.invoke<NodeView>("add_node", {
-        routes: [
-          { id: "primary", kind: "https", enabled: true, origin: new URL(remote.info.url).origin },
-        ],
+        routes,
         token: remote.info.token,
       });
       await connected(command);
       return nodeId;
+    },
+    /** A machine the desktop saved without ever verifying who it is. */
+    importUnverified: async () => {
+      const { token } = remote.info;
+      await command.invoke("import_desktop_connections", {
+        entries: [{ importedFrom: "saved-1", fallbackName: "Leaf", routes, token }],
+      });
+      await connected(command);
+      return (await command.invoke<{ nodes: NodeView[] }>("list_nodes")).nodes[0]!.nodeId;
     },
     /** A new process over the same data; its gateway binds after the link is up. */
     restartCommand: async () => {
@@ -153,7 +169,22 @@ test("a coordinator reads a leaf's diagnostics, also after links that opened bef
   }
 }, 30_000);
 
-test("a leaf bound to an older command node's lost proof recovers on the next attachment", async () => {
+test("an imported machine that adopted its identity still answers after the command node restarts", async () => {
+  const nodes = await pair();
+  try {
+    gatewayBound(nodes.command());
+    const nodeId = await nodes.importUnverified();
+    expect(nodeId).not.toStartWith("provisional:");
+    const expected = expect.objectContaining({ nodeId });
+    expect(await answer(nodes.command(), { nodeId })).toEqual(expected);
+    await nodes.restartCommand();
+    expect(await answer(nodes.command(), { nodeId })).toEqual(expected);
+  } finally {
+    await nodes.stop();
+  }
+}, 30_000);
+
+test("a leaf bound to an older command node's lost proof says so, and answers once added again", async () => {
   const nodes = await pair();
   try {
     const { nodeId: controllerId } = await nodes
@@ -178,7 +209,14 @@ test("a leaf bound to an older command node's lost proof recovers on the next at
     );
     expect(bound.status).toBe(200);
     gatewayBound(nodes.command());
+    // No key of this command node is trusted there, so nothing shows that the
+    // new proof comes from the same one. The user has to add the machine again.
     const nodeId = await nodes.attach();
+    expect(await answer(nodes.command(), { nodeId })).toContain(
+      "forget the machine in Settings → Machines and add it again",
+    );
+    await nodes.command().invoke("forget_node", { nodeId });
+    await nodes.attach();
     expect(await answer(nodes.command(), { nodeId })).toEqual(expect.objectContaining({ nodeId }));
   } finally {
     await nodes.stop();
@@ -214,12 +252,12 @@ test("long logs and many failures are cut and marked; a failed read names its re
     // Refused by the leaf's own rules, across the wire.
     await expect(read({ nodeId, since: "monday" })).rejects.toThrow("refused the filters");
 
-    let reply: () => Promise<unknown> = async () => {
+    let reply: (signal?: AbortSignal) => Promise<unknown> = async () => {
       throw unknownCommand(COMMAND);
     };
     const override = spyOn(leaf, "invoke").mockImplementation((async (
       ...args: Parameters<typeof real>
-    ) => (args[0] === COMMAND ? reply() : real(...args))) as typeof leaf.invoke);
+    ) => (args[0] === COMMAND ? reply(args[2]?.signal) : real(...args))) as typeof leaf.invoke);
     await expect(read({ nodeId })).rejects.toThrow("without this read");
 
     reply = async () => {
@@ -229,12 +267,16 @@ test("long logs and many failures are cut and marked; a failed read names its re
     expect(hidden).toStartWith("Could not read diagnostics: ");
     expect(hidden).not.toMatch(/ENOENT|someone|hunter2/);
 
-    let release = () => {};
-    reply = () => new Promise<void>((resolve) => (release = resolve));
+    // The leaf's own call is told to stop too, rather than running on unread.
+    const stopped = Promise.withResolvers<void>();
+    reply = async (signal) => {
+      signal!.addEventListener("abort", () => stopped.resolve(), { once: true });
+      await stopped.promise;
+    };
     await expect(diagnosticsTool(nodes.command(), 100)({ nodeId })).rejects.toThrow(
       "did not answer within 0.1 seconds",
     );
-    release();
+    await stopped.promise;
     override.mockRestore();
 
     await nodes.command().invoke("update_node", { nodeId, enabled: false });

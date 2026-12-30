@@ -3,13 +3,14 @@
  * (docs/architecture/command-nodes.md, "Read a machine's logs and diagnostics").
  *
  * Starts two isolated backends from source, each with a temporary data
- * directory and HOME, a loopback listener on a free port and a private random
+ * directory and HOME, loopback listeners on free ports and a private random
  * gateway token (never printed). The command node attaches the leaf, and the
  * coordinator's own `get_node_diagnostics` tool reads it: at once, after the
  * command node restarts and after the leaf restarts. A restarted command node
  * opens its links before its gateway holds the token the link proof comes
  * from, which is what once made every read fail. Only processes this script
- * started are stopped.
+ * started are stopped. A failed read prints the tool's own fixed wording,
+ * never what the leaf said: that can hold paths or secrets.
  *
  * Run: bun scripts/qa-node-diagnostics.ts
  */
@@ -30,7 +31,7 @@ import {
   start,
   stop,
   until,
-  type Node,
+  type QaRun,
 } from "./qa-command-nodes-support.js";
 
 const { check, results, log } = qaRun("node-diagnostics-qa");
@@ -41,16 +42,35 @@ type Tool = (input: Record<string, unknown>) => Promise<{
   structuredContent: Record<string, unknown>;
 }>;
 
-/** The coordinator tool, calling the command node over its gateway. */
-function diagnosticsTool(command: Node): Tool {
+/** The coordinator tool over `call`, the command node's invoker. */
+export function diagnosticsTool(call: ControlMcpInvoker): Tool {
   const tools = new Map<string, Tool>();
   const server = {
     registerTool: (name: string, _config: unknown, handler: Tool) => tools.set(name, handler),
   };
-  const call: ControlMcpInvoker = (name, args) => invoke(command, name, args);
   const scope: NodeToolScope = { projectId: "p", coordinatorId: "c", conversationId: "v" };
   registerNodeTools(server as never, call, scope);
   return tools.get("get_node_diagnostics")!;
+}
+
+/** One read through the tool: a check that passes on a snapshot. */
+export async function checkRead(
+  check: QaRun["check"],
+  tool: Tool,
+  nodeId: string,
+  when: string,
+): Promise<void> {
+  let ok = false;
+  let detail = "the answer is not a snapshot";
+  try {
+    const { structuredContent } = await tool({ nodeId, lines: 5 });
+    ok = Array.isArray(structuredContent.logs) && "version" in structuredContent;
+  } catch (error) {
+    // Only the tool's fixed wording is printed; any other text may be a peer's.
+    const message = error instanceof Error ? error.message : "";
+    detail = message.startsWith("Could not read diagnostics: ") ? message : "the tool failed";
+  }
+  check("ND-01", `the tool reads the leaf ${when}`, ok, detail);
 }
 
 async function main() {
@@ -68,24 +88,8 @@ async function main() {
           )
         ).nodes.find((node) => node.nodeId === nodeId)?.connection.state;
       await until("the link", connected, (state) => state === "connected", 15_000);
-      const raw = await invoke(desk, "invoke_on_node", {
-        nodeId,
-        command: "get_node_diagnostics",
-        args: { lines: 5 },
-      }).then(
-        () => "answered",
-        (error: unknown) => String(error),
-      );
-      const answer = await diagnosticsTool(desk)({ nodeId, lines: 5 }).then(
-        ({ structuredContent }) => structuredContent,
-        (error: unknown) => ({ error: String(error) }),
-      );
-      check(
-        "ND-01",
-        `the tool reads the leaf ${when}`,
-        Array.isArray((answer as { logs?: unknown }).logs) && "version" in answer,
-        `tool: ${JSON.stringify(answer).slice(0, 300)}; routed command: ${raw}`,
-      );
+      const tool = diagnosticsTool((name, args) => invoke(desk, name, args));
+      await checkRead(check, tool, nodeId, when);
     };
     await read("right after it was attached");
     await stop(desk);
@@ -103,8 +107,10 @@ async function main() {
   }
 }
 
-main().catch((error: unknown) => {
-  log("failed:", error instanceof Error ? error.message : error);
-  for (const child of children) if (child.exitCode === null) child.kill("SIGKILL");
-  process.exitCode = 1;
-});
+if (import.meta.main) {
+  main().catch((error: unknown) => {
+    log("failed:", error instanceof Error ? error.message : error);
+    for (const child of children) if (child.exitCode === null) child.kill("SIGKILL");
+    process.exitCode = 1;
+  });
+}

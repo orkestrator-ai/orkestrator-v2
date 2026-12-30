@@ -5,7 +5,7 @@ import {
   type BridgeAuthorityKeyPair,
 } from "@orkestrator/protocol/node/bridge-authority";
 import { SHELL_TARGET } from "./remote-access-authority.js";
-import { LINK_HEADER, LINK_STABLE_HEADER } from "./diagnostics-link.js";
+import { LINK_HEADER, LINK_STABLE_HEADER, linkProofDigest } from "./diagnostics-link.js";
 import { WorkerGitHubSync } from "./worker-github.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
 import {
@@ -123,9 +123,15 @@ export function contractEnvelopeFor<C extends AnyCommandDef>(
   return critical ? { domain, version, critical } : { domain, version };
 }
 
+/** Why a node is unavailable, when waiting for it to reconnect will not help. */
+export type NodeUnavailableReason = "needs-update" | "credential-rejected";
+
 export class NodeUnavailableError extends Error {
   readonly code = "node-unavailable";
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly reason?: NodeUnavailableReason,
+  ) {
     super(message);
     this.name = "NodeUnavailableError";
   }
@@ -173,8 +179,9 @@ export interface NodeLinkDeps {
   /**
    * This command node's attachment proof for the leaf (`orklink_` and 43
    * base64url characters), stable across restarts. `undefined` while it is
-   * not known yet: the link then attaches without a proof, because the leaf
-   * binds the first one it sees, and offers it later (`offerProof`).
+   * not known yet, or the leaf's identity is still provisional: the link then
+   * attaches without a proof, because the leaf binds the first one it sees,
+   * and offers it later (`offerProof`).
    */
   linkProof?: () => Promise<string | undefined>;
   shellSigner?: BridgeAuthorityKeyPair;
@@ -273,6 +280,8 @@ export class NodeLink {
 
   adoptIdentity(nodeId: BackendId): void {
     this.record = { ...this.record, nodeId };
+    // The proof names the leaf, so one made for the old identity is not its proof.
+    this.knownLinkProof = undefined;
   }
 
   get nodeId(): BackendId {
@@ -292,6 +301,12 @@ export class NodeLink {
 
   get connected(): boolean {
     return this.state === "connected" && this.active !== null;
+  }
+
+  /** Why this link cannot connect by itself, when the user has to act first. */
+  get unavailableReason(): NodeUnavailableReason | undefined {
+    if (this.state === "needs-update") return "needs-update";
+    return this.state === "needs-credential" ? "credential-rejected" : undefined;
   }
 
   /** The hello of the active route, when connected. */
@@ -387,11 +402,7 @@ export class NodeLink {
     args: Record<string, unknown> = {},
     options: { timeoutMs?: number; signal?: AbortSignal; envelope?: ContractEnvelope } = {},
   ): Promise<T> {
-    const active = this.active;
-    const token = this.record.credential?.token;
-    if (!active || !token || this.state !== "connected") {
-      throw new NodeUnavailableError(`${this.label()} is not connected.`);
-    }
+    const { active, token } = this.liveRoute();
     if (
       command === "begin_node_file_write" &&
       Object.hasOwn(args, "expectedSha256") &&
@@ -403,7 +414,17 @@ export class NodeLink {
     return this.request<T>(active.opened.baseUrl, token, command, args, {
       ...options,
       codedBodies: hasBackendCapability(active.hello, BACKEND_CAPABILITIES.codedInvokeBodies),
+      active,
     });
+  }
+
+  private liveRoute(): { active: ActiveRoute; token: string } {
+    const active = this.active;
+    const token = this.record.credential?.token;
+    if (!active || !token || this.state !== "connected") {
+      throw new NodeUnavailableError(`${this.label()} is not connected.`, this.unavailableReason);
+    }
+    return { active, token };
   }
 
   /**
@@ -421,20 +442,17 @@ export class NodeLink {
     args: EncodedArgsOf<C>,
     options: { timeoutMs?: number; signal?: AbortSignal; envelope?: ContractEnvelope } = {},
   ): Promise<EncodedResultOf<C>> {
-    const active = this.active;
-    const token = this.record.credential?.token;
-    if (!active || !token || this.state !== "connected") {
-      throw new NodeUnavailableError(`${this.label()} is not connected.`);
-    }
+    const { active, token } = this.liveRoute();
     const { envelope: picked, ...rest } = options;
     const envelope = "envelope" in options ? picked : contractEnvelopeFor(active.hello, def, args);
     const codedBodies = hasBackendCapability(active.hello, BACKEND_CAPABILITIES.codedInvokeBodies);
+    if (LINK_PROOF_COMMANDS.has(def.name)) await this.offerProof();
     return this.request<EncodedResultOf<C>>(
       active.opened.baseUrl,
       token,
       def.name,
       args as Record<string, unknown>,
-      envelope ? { ...rest, envelope, codedBodies } : { ...rest, codedBodies },
+      { ...rest, ...(envelope ? { envelope } : {}), codedBodies, active },
     );
   }
 
@@ -681,6 +699,7 @@ export class NodeLink {
     token: string,
   ): Promise<{ state: NodeAttachmentState; mode?: NodeMode; message?: string }> {
     const info = await this.deps.attachInfo();
+    const proof = await this.linkProof();
     try {
       const result = await this.request<AttachControllerResult>(
         baseUrl,
@@ -690,7 +709,10 @@ export class NodeLink {
           controllerId: this.deps.selfId,
           displayName: info.displayName,
           portalOrigins: info.portalOrigins,
+          // In the signed body, so a trusted key vouches for this proof only.
+          ...(proof ? { linkDigest: linkProofDigest(proof) } : {}),
         },
+        { proof },
       );
       return {
         state: {
@@ -731,6 +753,10 @@ export class NodeLink {
       envelope?: ContractEnvelope;
       /** The node's hello advertises `coded-invoke-bodies`. */
       codedBodies?: boolean;
+      /** The proof an attachment offers; other commands use the known one. */
+      proof?: string;
+      /** Send only while this is still the live route and `token` its credential. */
+      active?: ActiveRoute;
     } = {},
   ): Promise<T> {
     // Nothing has been sent yet, so a caller that already gave up gets its
@@ -742,9 +768,7 @@ export class NodeLink {
     );
     const coded = options.codedBodies ? await codedInvokeBody(json) : null;
     const proof =
-      command === "attach_controller" || LINK_PROOF_COMMANDS.has(command)
-        ? await this.linkProof()
-        : undefined;
+      options.proof ?? (LINK_PROOF_COMMANDS.has(command) ? await this.linkProof() : undefined);
     const signer = proof && command !== "get_node_diagnostics" ? this.deps.shellSigner : undefined;
     const signature = signer
       ? signBridgeRequest(signer.privateKey, {
@@ -754,6 +778,15 @@ export class NodeLink {
         })
       : undefined;
     options.signal?.throwIfAborted();
+    // Offering the proof and coding the body wait. The link may have been
+    // disabled, or given another route or credential, in the meantime.
+    if (options.active) {
+      const live = this.liveRoute();
+      if (live.active !== options.active || live.token !== token)
+        throw new NodeUnavailableError(
+          `The connection to ${this.label()} changed before the command was sent.`,
+        );
+    }
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(),
@@ -817,7 +850,10 @@ export class NodeLink {
         if (response.ok) throw new NodeInvalidResponseError("The node returned malformed JSON.");
       }
       if (response.status === 401) {
-        throw new NodeUnavailableError(`${this.label()} rejected its gateway token.`);
+        throw new NodeUnavailableError(
+          `${this.label()} rejected its gateway token.`,
+          "credential-rejected",
+        );
       }
       if (!response.ok) {
         const message =

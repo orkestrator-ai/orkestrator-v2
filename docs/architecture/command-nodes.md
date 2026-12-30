@@ -1024,6 +1024,9 @@ When the coordinator's read fails, `readNodeDiagnosticsFrom`
 
 - the machine's version has no such read;
 - the machine is not connected, or the connection was lost before it answered;
+- its version and this one cannot connect, so one of them needs an update;
+- it rejected the saved gateway token, or none is saved
+  (`NodeUnavailableError.reason` carries this one and the one above);
 - it did not answer within 20 seconds;
 - it refused the filters;
 - it does not recognise this command node's link (below);
@@ -1085,20 +1088,33 @@ under the same controller ID with a different proof does not replace it, so
 another client holding the leaf's gateway bearer cannot take over or lock out
 the binding. The gateway token is known only once the gateway has bound, which
 is after the node links open. A link that connects before then attaches
-without a proof and attaches again with it as soon as it is known. Detaching, by the user on the leaf or by forgetting the node on
-the command node, clears it; attach again to re-pair, for example after
-rotating the command node's gateway token. Only a gateway bearer can establish
-a binding. Each controller has a separate binding.
+without a proof and attaches again with it as soon as it is known. The same
+holds for an imported machine whose identity is still provisional: the proof
+names the leaf, so it is made only from the identity the leaf proved. A command
+that needs the proof waits for that attachment, and is not sent when the link
+was disabled or changed its route or token meanwhile. Detaching, by the user on
+the leaf or by forgetting the node on the command node, clears the binding;
+attach again to re-pair, for example after rotating the command node's gateway
+token. Only a gateway bearer can establish a binding. Each controller has a separate binding.
 
 Command nodes before 2026-12-30 made up a proof for the life of their process
 when a link connected before the gateway had bound. The leaf kept that proof,
 so every read after the next restart was refused. A command node now says that
 its proof is stable (`x-orkestrator-node-link-stable`), and the leaf records it
-(`linkStable`). The first stable proof replaces a binding without that mark,
-once, when the link next connects (within about 30 seconds of the leaf's restart). This gives a holder of the leaf's gateway bearer nothing new: it could
-already detach the controller and attach in its place. A signing key trusted for
-shells stays trusted and is still required. A leaf that has not been updated
-keeps its old binding: update it, or forget the machine and add it again.
+(`linkStable`). A binding without that mark may be a lost proof or a working
+one, and the leaf cannot tell which. So a stable proof replaces it, once, only
+when the attachment is signed with the
+[controller key](remote-access.md#controller-keys) the leaf's user trusted for
+that command node. The signed arguments carry the proof's digest
+(`linkDigest`), so the signature vouches for no other proof. This happens when
+the link next connects, within about 30 seconds of the leaf's restart, and the
+key stays trusted.
+
+A leaf without a trusted key for the command node, or one that has not been
+updated, keeps its binding. If that proof is lost, forget the machine and add
+it again. A holder of the leaf's gateway bearer alone cannot replace a binding
+under an attached controller. It can still detach that controller, which also
+clears the trusted key.
 
 Portable workers keep their separate
 [GitHub trust rules](portable-worker.md#github-access).

@@ -454,8 +454,10 @@ export class NodeService {
   /**
    * The attachment's stored link digest must match. It is bound when the
    * controller attaches without one. Once the bound proof is a stable one
-   * (`linkStable`) it is never replaced while the controller stays attached: a second client holding the same gateway bearer can claim
-   * the public controller ID, but not the link's proof. The digest is kept with
+   * (`linkStable`) it is never replaced while the controller stays attached,
+   * and before that only by a proof signed with the controller's trusted key
+   * (`attachController`): a second client holding the same gateway bearer can
+   * claim the public controller ID, but not the link's proof. The digest is kept with
    * the attachment, so a leaf restart does not reopen it, and detaching (the
    * user, or the command node forgetting this node) clears it for re-pairing.
    */
@@ -573,9 +575,16 @@ export class NodeService {
       const offered = link && link.controllerId === parsed.controllerId ? link.digest : undefined;
       // A binding not known to be stable may be a proof that ended with an
       // earlier process of this command node, which no request can present
-      // again. The first stable proof replaces it, once.
+      // again. A stable proof replaces it, once, when the key this node's user
+      // trusted for that command node signed it. The bearer and the public
+      // controller ID alone never do: the binding may be a working one.
       const rebind =
-        !!existing?.linkDigest && !existing.linkStable && offered !== undefined && !!link?.stable;
+        !!existing?.linkDigest &&
+        !existing.linkStable &&
+        !!link?.stable &&
+        offer !== undefined &&
+        offer.fingerprint === existing.shellSignerDigest &&
+        args.linkDigest === offer.digest;
       if (existing?.linkDigest && offered && offered !== existing.linkDigest && !rebind) {
         // Keep the bound link usable; the new client gets no diagnostics.
         log.warn("controller.link-replacement-refused", { controllerId: parsed.controllerId });
@@ -1886,6 +1895,9 @@ export class NodeService {
    * gateway has bound: the links start before it (`linkProofAvailable`).
    */
   private async linkProofFor(nodeId: BackendId): Promise<string | undefined> {
+    // An imported machine has a temporary identity until its hello proves the
+    // real one. The leaf would keep a proof made from it after that.
+    if (isProvisionalBackendId(nodeId)) return undefined;
     const access = await this.options.selfAccess?.().catch(() => null);
     if (!access?.token || !this.selfId) return undefined;
     return (
@@ -1900,7 +1912,8 @@ export class NodeService {
     const nodeId = record.nodeId;
     const link = new NodeLink(record, {
       selfId: this.selfId!,
-      linkProof: () => this.linkProofFor(nodeId),
+      // The link's identity now: an imported machine adopts its own while connecting.
+      linkProof: () => this.linkProofFor(link.nodeId),
       shellSigner: this.shellSigner,
       attachInfo: async () => ({
         displayName: (await this.storage.previewServices.getBackendProfile()).displayName,

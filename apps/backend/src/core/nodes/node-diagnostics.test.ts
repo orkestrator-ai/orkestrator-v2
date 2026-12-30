@@ -3,9 +3,16 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CONTROLLER_HEADER } from "@orkestrator/protocol/command-nodes";
+import {
+  mintBridgeAuthorityKeyPair,
+  signBridgeRequest,
+  type BridgeAuthorityKeyPair,
+} from "@orkestrator/protocol/node/bridge-authority";
 import { createLogger } from "@orkestrator/protocol/logger";
 import { emptyContainerLifecycle } from "@orkestrator/protocol/container-lifecycle";
 import { OrkestratorGateway } from "../../gateway.js";
+import { readNodeDiagnosticsFrom } from "../control-mcp/node-diagnostics-read.js";
+import type { ControlMcpInvoker } from "../control-shared-actions.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { registerNodeCommands } from "../commands/registry-nodes.js";
 import type { CommandContext, CommandHandler } from "../commands/context.js";
@@ -21,6 +28,8 @@ import { diagnosticsLink, LINK_HEADER } from "./diagnostics-link.js";
 import { parseLogEvent, readNodeDiagnostics, setupOutput } from "./node-diagnostics.js";
 import { installNodeLog, renderNodeLogLine, scrubDiagnostic } from "./node-log.js";
 import { stopTestNodeNetworks, TestNodeNetwork } from "./node-network-test-support.js";
+import { SHELL_TARGET } from "./remote-access-authority.js";
+import { trust } from "./remote-access-test-support.js";
 import { leavePortableWorker } from "../portable-worker-test-support.js";
 import { probePortable } from "./portable-diagnostics.js";
 
@@ -616,25 +625,62 @@ test("a controller's link binding survives a leaf restart and is replaced only b
   expect(leaf.service.admitsDiagnostics(link)).toBe(false);
 });
 
-test("a stable proof replaces a binding that may have ended with its process, once and for good", async () => {
+type Link = NonNullable<ReturnType<typeof diagnosticsLink>>;
+const stable = (fill: string) =>
+  diagnosticsLink(controllerId, "orklink_" + fill.repeat(43), exact, "1")!;
+
+/** An attachment under `to`, signed with `key` for the proof whose digest is `linkDigest`. */
+function attachSigned(
+  service: NodeService,
+  to: Link,
+  key: BridgeAuthorityKeyPair,
+  linkDigest = to.digest,
+) {
+  const args = { controllerId, displayName: "Desk", linkDigest };
+  const signed = {
+    method: "POST",
+    url: SHELL_TARGET,
+    body: Buffer.from(JSON.stringify({ command: "attach_controller", args })),
+  };
+  return service.attachController(args, to, {
+    ...signed,
+    publicKey: key.publicKey,
+    header: signBridgeRequest(key.privateKey, signed),
+  });
+}
+
+test("only a stable proof signed with the trusted key replaces an unmarked binding, once and for good", async () => {
   const { leaf } = await fixture();
-  const attach = (as: NonNullable<ReturnType<typeof diagnosticsLink>>) =>
-    leaf.service.attachController({ controllerId, displayName: "Desk" }, as);
-  const proven = (fill: string) =>
-    diagnosticsLink(controllerId, "orklink_" + fill.repeat(43), exact, "1")!;
-  // `fixture` attached with a proof nobody vouched for, as older command nodes do.
-  await attach(proven("B"));
-  expect(leaf.service.admitsDiagnostics(proven("B"))).toBe(true);
-  expect(leaf.service.admitsDiagnostics(link)).toBe(false);
+  const key = mintBridgeAuthorityKeyPair();
+  const next = stable("B");
+  const bound = (service: NodeService, to: Link, not: Link) => {
+    expect(service.admitsDiagnostics(to)).toBe(true);
+    expect(service.admitsDiagnostics(not)).toBe(false);
+  };
+  // `fixture` attached with a proof nobody vouched for, as older command nodes
+  // do. It may be a working one, so a claim to be stable is not enough, nor is
+  // a signature by a key the user has not trusted yet.
+  await leaf.service.attachController({ controllerId, displayName: "Desk" }, next);
+  await attachSigned(leaf.service, next, key);
+  bound(leaf.service, link, next);
+  await attachSigned(leaf.service, link, key);
+  await trust(leaf.service, controllerId);
+  await leaf.service.attachController({ controllerId, displayName: "Desk" }, next);
+  await attachSigned(leaf.service, next, mintBridgeAuthorityKeyPair());
+  // The trusted key's signature for another proof does not vouch for this one.
+  await attachSigned(leaf.service, next, key, stable("C").digest);
+  bound(leaf.service, link, next);
+
+  await attachSigned(leaf.service, next, key);
+  bound(leaf.service, next, link);
   // Neither another stable proof nor an unvouched one replaces it, also after a restart.
   const restarted = new NodeService({ storage: leaf.storage, emit: () => {} });
   await restarted.start();
   try {
-    for (const other of [proven("C"), link]) {
-      await restarted.attachController({ controllerId, displayName: "Desk" }, other);
-      expect(restarted.admitsDiagnostics(other)).toBe(false);
+    for (const other of [stable("C"), link]) {
+      await attachSigned(restarted, other, key);
+      bound(restarted, next, other);
     }
-    expect(restarted.admitsDiagnostics(proven("B"))).toBe(true);
   } finally {
     await restarted.stop();
   }
@@ -642,12 +688,52 @@ test("a stable proof replaces a binding that may have ended with its process, on
 
 test("a binding whose own proof turns out to be stable can no longer be replaced", async () => {
   const { leaf } = await fixture();
-  const same = diagnosticsLink(controllerId, proof, exact, "1")!;
-  const other = diagnosticsLink(controllerId, "orklink_" + "B".repeat(43), exact, "1")!;
-  for (const as of [same, other])
-    await leaf.service.attachController({ controllerId, displayName: "Desk" }, as);
+  const key = mintBridgeAuthorityKeyPair();
+  await attachSigned(leaf.service, diagnosticsLink(controllerId, proof, exact, "1")!, key);
+  await trust(leaf.service, controllerId);
+  await attachSigned(leaf.service, stable("B"), key);
   expect(leaf.service.admitsDiagnostics(link)).toBe(true);
-  expect(leaf.service.admitsDiagnostics(other)).toBe(false);
+  expect(leaf.service.admitsDiagnostics(stable("B"))).toBe(false);
+});
+
+test("a read names an outdated machine, a refused token and a disabled machine apart", async () => {
+  const network = new TestNodeNetwork();
+  const desk = await network.add("desk", { forceRegistration: true });
+  const leaf = await network.add("leaf");
+  const { nodeId } = await desk.service.addNode({
+    routes: [{ id: "route", kind: "https", enabled: true, origin: leaf.origin }],
+    token: leaf.token,
+  });
+  const failure = () =>
+    readNodeDiagnosticsFrom(
+      (async (_command, args, options) =>
+        desk.portal.invokeOnNode(args!, options)) as ControlMcpInvoker,
+      nodeId,
+      {},
+    ).then(
+      () => "answered",
+      (error: Error) => error.message,
+    );
+  const state = () => desk.service.link(nodeId)!.view.state;
+
+  // Refused on the read itself, while the link still counts as connected.
+  const { token } = leaf;
+  leaf.token = "rotated";
+  expect(state()).toBe("connected");
+  expect(await failure()).toContain("no gateway token that machine accepts");
+  // And once the link has found out for itself.
+  await desk.service.reconnectNode(nodeId);
+  expect(state()).toBe("needs-credential");
+  expect(await failure()).toContain("no gateway token that machine accepts");
+  leaf.token = token;
+
+  leaf.helloOverrides = { capabilities: { "backend-profile": 1 } };
+  await desk.service.reconnectNode(nodeId);
+  expect(state()).toBe("needs-update");
+  expect(await failure()).toContain("Update Orkestrator on that machine");
+
+  await desk.service.updateNode({ nodeId, enabled: false });
+  expect(await failure()).toContain("is not connected");
 });
 
 test("more than ten failures are cut to the newest ten and marked", async () => {

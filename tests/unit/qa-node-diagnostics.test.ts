@@ -1,0 +1,45 @@
+/**
+ * What `scripts/qa-node-diagnostics.ts` prints when a read fails. The script
+ * itself needs two backends; its check runs here over a stand-in invoker.
+ */
+import { afterEach, expect, spyOn, test } from "bun:test";
+
+import type { ControlMcpInvoker } from "../../apps/backend/src/core/control-shared-actions";
+import { qaRun } from "../../scripts/qa-command-nodes-support";
+import { checkRead, diagnosticsTool } from "../../scripts/qa-node-diagnostics";
+
+let restore = () => {};
+afterEach(() => restore());
+
+/** Runs one check over a command node that answers the read with `read`. */
+async function printed(read: () => unknown): Promise<string> {
+  const lines: string[] = [];
+  const spy = spyOn(console, "log").mockImplementation((...args) => {
+    lines.push(args.join(" "));
+  });
+  restore = () => spy.mockRestore();
+  const call = (async (command: string) =>
+    command === "get_node_status"
+      ? { nodeId: "bk_desk", mode: "command" }
+      : read()) as ControlMcpInvoker;
+  const { check } = qaRun("test");
+  await checkRead(check, diagnosticsTool(call), "bk_leaf", "now").catch((error: Error) =>
+    lines.push(error.message),
+  );
+  return lines.join("\n");
+}
+
+test("a failed read prints the tool's reason and nothing the leaf said", async () => {
+  const output = await printed(() => {
+    throw new Error("Desk invoke_on_node: EACCES /home/someone/.secret token=hunter2");
+  });
+  expect(output).toContain("FAIL ND-01 the tool reads the leaf now");
+  expect(output).toContain("Could not read diagnostics: ");
+  expect(output).not.toMatch(/EACCES|someone|hunter2/);
+});
+
+test("an answer that is not a snapshot is not printed either", async () => {
+  const output = await printed(() => ({ outcome: "ok", result: { logs: "/home/someone" } }));
+  expect(output).toContain("FAIL ND-01");
+  expect(output).not.toContain("someone");
+});

@@ -14,7 +14,7 @@ import { isPublicActionName } from "@orkestrator/protocol/public-api";
 import type { InvokeBatchAnswer } from "@orkestrator/protocol/invoke-batch";
 import { caller, pair, policy, request, shells, stopPairs } from "./remote-access-test-support.js";
 import { readStoredNodeAttachments } from "./node-store-format.js";
-import { LINK_HEADER } from "./diagnostics-link.js";
+import { LINK_HEADER, LINK_STABLE_HEADER, linkProofDigest } from "./diagnostics-link.js";
 import { RemoteAccessAuthority, SHELL_TARGET } from "./remote-access-authority.js";
 
 afterEach(stopPairs);
@@ -80,6 +80,7 @@ function controllerCaller(
       {
         [CONTROLLER_HEADER]: id,
         [LINK_HEADER]: proof,
+        [LINK_STABLE_HEADER]: "1",
         [SHELL_KEY_HEADER]: signer.publicKey,
         [BRIDGE_AUTHORITY_HEADER]: signBridgeRequest(signer.privateKey, {
           method: "POST",
@@ -334,6 +335,52 @@ test("a token holder cannot enroll a new controller, replace a pinned signer or 
   expect((await target.view()).revision).toBe(before.revision);
   expect(await link.invoke(approval.command, approval.args)).toMatchObject({ state: "open" });
 });
+
+test("a bearer that calls its proof stable cannot take an unmarked binding; the trusted key can", async () => {
+  const { destinationGateway: leaf, network, restartSource, signer } = await pair();
+  const id = "bk_desk";
+  const old = "orklink_" + "W".repeat(43);
+  const stolen = "orklink_" + "S".repeat(43);
+  // As a command node from before the mark left it.
+  const { storage } = network.nodes.get("leaf")!;
+  const attached = {
+    ...storage.attachments.controllers[0]!,
+    linkDigest: linkProofDigest(old),
+  };
+  delete attached.linkStable;
+  storage.attachments.controllers = [attached];
+  const attach = (linkDigest: string) => ({
+    command: "attach_controller",
+    args: { controllerId: id, displayName: "Desk", linkDigest },
+  });
+  const reads = async (proof: string) =>
+    (await controllerCaller(leaf, id, signer, proof)({ command: "get_node_diagnostics", args: {} }))
+      .result !== undefined;
+  const digest = linkProofDigest(stolen);
+  for (const attempt of [
+    // Unsigned, signed by another key, and the trusted key's signature for another proof.
+    () =>
+      invoke(
+        leaf,
+        attach(digest),
+        { [CONTROLLER_HEADER]: id, [LINK_HEADER]: stolen, [LINK_STABLE_HEADER]: "1" },
+        "browser",
+      ),
+    () => controllerCaller(leaf, id, mintBridgeAuthorityKeyPair(), stolen)(attach(digest)),
+    () => controllerCaller(leaf, id, signer, stolen)(attach(linkProofDigest(old))),
+  ]) {
+    expect((await attempt()).result).toBeDefined();
+    expect(await reads(stolen)).toBe(false);
+    expect(await reads(old)).toBe(true);
+  }
+  // The command node itself, updated and restarted with its saved key.
+  const { portal } = await restartSource();
+  expect(
+    await portal.invokeOnNode({ nodeId: "bk_leaf", command: "get_node_diagnostics" }),
+  ).toMatchObject({ outcome: "ok" });
+  expect(await reads(old)).toBe(false);
+  expect(storage.attachments.controllers[0]).toMatchObject({ linkStable: true });
+}, 15000);
 
 test("portable pairing pins only the paired signer, a restart restores only the fingerprint, and reconnect cannot reset replay protection", () => {
   const authority = new RemoteAccessAuthority();

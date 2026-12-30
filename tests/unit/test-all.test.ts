@@ -17,6 +17,7 @@ import {
   FAILURE_REPORT_CONTEXT_LINES,
   FailureReportCollector,
   finalizeTestLogs,
+  GROUP_CPU_SAMPLE_INTERVAL_MS,
   formatTestCounts,
   headAndTailOutput,
   sampleGroupCpuMs,
@@ -2317,40 +2318,62 @@ describe("group CPU observation", () => {
   });
 
   test("measureCpu reports the CPU a real busy group used, descendants included; without it nothing is measured", async () => {
+    // Burns a fixed amount of CPU rather than of time, because a loaded host decides how
+    // long that takes (flake 10696). It reports what it used, then idles for several
+    // sampling intervals so that the final total is read before it exits.
     const busy = `
-      const end = Date.now() + 1_800;
-      while (Date.now() < end) {}
+      const usedMs = () => {
+        const { user, system } = process.cpuUsage();
+        return (user + system) / 1_000;
+      };
+      while (usedMs() < 600) {}
+      console.log("cpu-used-ms=" + usedMs());
+      setTimeout(() => {}, ${GROUP_CPU_SAMPLE_INTERVAL_MS * 4});
     `;
-    const measured = await defaultRunGroup(
-      { name: "cpu fixture", command: process.execPath, args: ["-e", busy], measureCpu: true },
-      isolatedRunnerEnvironment(),
-    );
     // The leader only waits; the spinning is done by a descendant in its process group,
     // which is what a group's Bun or Turbo workers are.
     const tree = `
-      const worker = Bun.spawn([process.execPath, "-e", ${JSON.stringify(busy)}]);
+      const worker = Bun.spawn([process.execPath, "-e", ${JSON.stringify(busy)}], {
+        stdout: "inherit",
+      });
       process.exitCode = await worker.exited;
     `;
-    const measuredTree = await defaultRunGroup(
-      { name: "cpu fixture tree", command: process.execPath, args: ["-e", tree], measureCpu: true },
-      isolatedRunnerEnvironment(),
-    );
-    const unmeasured = await defaultRunGroup(
-      { name: "cpu fixture off", command: process.execPath, args: ["-e", busy] },
-      isolatedRunnerEnvironment(),
-    );
+    const startedAt = performance.now();
+    const [measured, measuredTree, unmeasured] = await Promise.all([
+      defaultRunGroup(
+        { name: "cpu fixture", command: process.execPath, args: ["-e", busy], measureCpu: true },
+        isolatedRunnerEnvironment(),
+      ),
+      defaultRunGroup(
+        {
+          name: "cpu fixture tree",
+          command: process.execPath,
+          args: ["-e", tree],
+          measureCpu: true,
+        },
+        isolatedRunnerEnvironment(),
+      ),
+      defaultRunGroup(
+        { name: "cpu fixture off", command: process.execPath, args: ["-e", busy] },
+        isolatedRunnerEnvironment(),
+      ),
+    ]);
+    const wallMs = performance.now() - startedAt;
     try {
       expect(measured.status).toBe(0);
       expect(measuredTree.status).toBe(0);
       expect(unmeasured.status).toBe(0);
       expect(unmeasured.cpu).toBeUndefined();
       if (process.platform === "linux") {
-        // A single spinning thread: roughly one core, far from zero or from many,
-        // even if a loaded host steals some of it.
         for (const result of [measured, measuredTree]) {
           expect(result.cpu).toBeDefined();
+          const usedMs = Number(/cpu-used-ms=([\d.]+)/.exec(result.output ?? "")?.[1]);
+          expect(usedMs).toBeGreaterThanOrEqual(600);
+          // All of it was seen, give or take the 10 ms ticks `/proc` counts in.
+          expect(result.cpu!.ms).toBeGreaterThan(usedMs - 50);
+          expect(result.cpu!.spanMs).toBeLessThanOrEqual(wallMs);
+          // One spinning thread cannot look like many cores.
           const cores = result.cpu!.ms / result.cpu!.spanMs;
-          expect(cores).toBeGreaterThan(0.2);
           expect(cores).toBeLessThan(2.5);
         }
       } else {

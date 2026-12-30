@@ -52,6 +52,20 @@ function advanced(run: GraphRun): GraphRun {
   };
 }
 
+/** The advanced run once its running step failed. */
+function failed(run: GraphRun): GraphRun {
+  const next = advanced(run);
+  return {
+    ...next,
+    revision: next.revision + 1,
+    activations: next.activations.map((activation) =>
+      activation.nodeId === "consolidate"
+        ? { ...activation, state: "failed" as const, error: "The provider session ended" }
+        : activation,
+    ),
+  };
+}
+
 /**
  * Real run view and renderer; only snapshot transport is replaced.
  * `?longTranscript` gives the running node a transcript that overflows its inspector.
@@ -125,6 +139,13 @@ export function GraphRunFlowFixture() {
           }
         >
           Advance graph run
+        </button>
+        <button
+          onClick={() =>
+            appCommandStore(useGraphRunStore.def).getState().applyRun(failed(initialRun))
+          }
+        >
+          Fail running step
         </button>
         {longTranscript ? (
           <button

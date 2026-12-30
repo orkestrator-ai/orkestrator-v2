@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -21,11 +21,20 @@ import { diagnosticsLink, LINK_HEADER } from "./diagnostics-link.js";
 import { parseLogEvent, readNodeDiagnostics, setupOutput } from "./node-diagnostics.js";
 import { installNodeLog, renderNodeLogLine, scrubDiagnostic } from "./node-log.js";
 import { stopTestNodeNetworks, TestNodeNetwork } from "./node-network-test-support.js";
+import { leavePortableWorker } from "../portable-worker-test-support.js";
 import { probePortable } from "./portable-diagnostics.js";
 
 const dirs: string[] = [];
 let sink: ReturnType<typeof installNodeLog> | undefined;
 let gateway: OrkestratorGateway | undefined;
+// The host running the suite may be a portable worker, which adds its own probe
+// to a snapshot and pairs only over Tailscale. These tests are about an
+// ordinary backend; the portable probe's own test passes its environment in.
+let restorePortableWorker = () => {};
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
+afterEach(() => restorePortableWorker());
 afterEach(async () => {
   await sink?.stop();
   sink = undefined;

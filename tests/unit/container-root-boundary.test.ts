@@ -206,7 +206,10 @@ describe("image", () => {
   });
 
   test("the final image smoke plants files as node and checks root ran none", () => {
-    expect(read("docker/tests/final-image-smoke.sh")).toContain("root-boundary-smoke.sh");
+    const imageSmoke = read("docker/tests/final-image-smoke.sh");
+    expect(imageSmoke).toContain("root-boundary-smoke.sh");
+    // Root's login shell check starts with the backend's PATH for root.
+    expect(imageSmoke).toMatch(new RegExp(`^ROOT_PATH=${CONTAINER_ROOT_PATH}$`, "m"));
     const smoke = read("docker/tests/root-boundary-smoke.sh");
     expect(smoke).toContain(`ROOT_PATH=${CONTAINER_ROOT_PATH}`);
     // The smoke runs the backend's exact root terminal launch and close.

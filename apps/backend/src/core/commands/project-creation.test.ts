@@ -1,4 +1,4 @@
-import { describe, expect, jest, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,6 +18,7 @@ import type { Project } from "../models.js";
 import { CommandFailedError, runCommand as shellRunCommand } from "../shell.js";
 import { createProject, StorageService } from "../storage/service.js";
 import { BackendRuntime } from "../backend-runtime.js";
+import { leavePortableWorker } from "../portable-worker-test-support.js";
 
 const processCannotEnforceDirectoryModes =
   process.platform === "win32" || process.getuid?.() === 0 || process.geteuid?.() === 0;
@@ -27,6 +28,14 @@ type Run = typeof shellRunCommand;
 // These cases create real Git repositories and can cross Bun's generic
 // five-second deadline when the aggregate suite is spawning other processes.
 jest.setTimeout(30_000);
+
+// The host running the suite may be a portable worker, whose clone failures
+// name its command node instead of the SSH key.
+let restorePortableWorker = () => {};
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
+afterEach(() => restorePortableWorker());
 
 async function withProjectCreation<T>(
   runCommand: Run,

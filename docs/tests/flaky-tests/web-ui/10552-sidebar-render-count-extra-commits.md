@@ -1,7 +1,7 @@
 # Sidebar render count: extra commits under aggregate load
 
 - **ID:** 10552
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-22
 - **Base:** `27af89592f8991677eaad066eafa124a015a9544`.
 - **Observed head:** `database-rollback-853b47ae3c68-r1` at `4a396923d`. The
@@ -27,3 +27,19 @@ baseline. No row rendered again, so the extra commits came from elsewhere in the
 sidebar.
 
 **Next evidence:** which component the two extra commits belong to.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** the test's backend mock answered `get_environment_diff_stats`
+  with `undefined`. The sidebar's bounded hydration treats that as a failed read
+  and asks again 0.5 to 1 s later, and each retry commits. A slow host let the
+  retries land inside the measurement. No product fault.
+- **Fix:** the mock answers with a valid empty result, so nothing is left to retry
+  (`HierarchicalSidebar.render-count.test.tsx`). The exact commit count still
+  applies.
+- **Reproduced:** yes — waiting 1 s before the assertion gave 3 commits, the
+  recorded number, in both modes; with the fix the same wait passes.
+- **Stress:** `bun scripts/test-under-contention.ts --core N --burners 3 -- bun
+  test src/components/sidebar/HierarchicalSidebar.render-count.test.tsx` in
+  `apps/web`, in 12 fresh processes on one pinned core, beside eight other files
+  stressed the same way: 12 of 12 passed.

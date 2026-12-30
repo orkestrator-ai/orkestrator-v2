@@ -154,6 +154,10 @@ the file is exactly as setup left it, contents and executable bit
 | Local, from before that record | The project folder's copies of the files to copy, `.env` and `.env.local`, as they are now |
 | Container, old or new | The copies its setup read, which stay in the container (`/project-files`, `/project-env`, `/opencode-project-json`) |
 
+A file to copy that the user has not changed in the project folder is
+[left to Git](container-lifecycle.md#files-to-copy-that-git-tracks), so it never
+starts as a change.
+
 Setup's version is never committed or pushed. When a commit that comes in
 changed, added or deleted the same file, the branch gets the commit's version
 and the workspace keeps setup's: Orkestrator makes that merge beside the

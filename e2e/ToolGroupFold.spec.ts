@@ -561,12 +561,8 @@ test("a 1,500-call group opens in a bounded viewport that owns its own scrolling
 // stopped following just above the end, measuring the rows that mounted
 // clamped the list and moved the button before pointerup, so the one click
 // landed elsewhere and the group never opened (mobile lost it 12 of 12 times
-// at 60 px before the fix). Desktop pulls a reader this close back to the
-// end, so only the phone layout reaches the released state.
-test("a reader released just above the end opens a long group with one click", async ({
-  page,
-}, testInfo) => {
-  test.skip(testInfo.project.name !== "mobile-chromium", "desktop re-follows at this gap");
+// at 60 px before the fix).
+test("a reader released just above the end opens a long group with one click", async ({ page }) => {
   await page.goto("/streaming-transcript?long=1&bigGroup=1500");
   const scroller = page.locator(scrollerSelector);
   const show = page.getByRole("button", { name: /^Show 1500 tool calls:/ });
@@ -590,6 +586,40 @@ test("a reader released just above the end opens a long group with one click", a
   await expect
     .poll(() => viewport.locator("[data-tool-group-entry-index]").count())
     .toBeGreaterThan(2);
+});
+
+// Flakes 9980 and 0747: a click first scrolls its button into view, and on a
+// busy page the press arrives before that movement's `scroll` event. The list
+// still counted the reader as following, mounted the protected rows at once,
+// and the clamp moved the button away before the release, which lost the click.
+test("a button scrolled into view for a press stays under the pointer until release", async ({
+  page,
+}) => {
+  await page.goto("/streaming-transcript?long=1&bigGroup=1500");
+  const scroller = page.locator(scrollerSelector);
+  const show = page.getByRole("button", { name: /^Show 1500 tool calls:/ });
+  await expect(show).toBeVisible();
+  await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(2);
+  await scrollQuiet(scroller);
+  // One task scrolls and presses, so no `scroll` event comes between them.
+  const { pressed, released } = await show.evaluate(async (button, selector) => {
+    const scroller = document.querySelector<HTMLElement>(selector)!;
+    const pointer = (type: string) =>
+      button.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, isPrimary: true }));
+    scroller.scrollTop -= 44;
+    const pressed = button.getBoundingClientRect().top;
+    pointer("pointerdown");
+    (button as HTMLElement).focus({ preventScroll: true });
+    for (let frame = 0; frame < 6; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    const released = button.getBoundingClientRect().top;
+    pointer("pointerup");
+    (button as HTMLElement).click();
+    return { pressed, released };
+  }, scrollerSelector);
+  expect(Math.abs(released - pressed)).toBeLessThanOrEqual(1);
+  await expect(page.locator("[data-transcript-inner-viewport]")).toBeVisible();
 });
 
 test("a selection inside a long group's viewport survives nearby inner scrolling", async ({

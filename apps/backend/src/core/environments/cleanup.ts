@@ -375,9 +375,12 @@ async function cleanupWorktree(
     }
   };
   // A move that did not finish leaves its lock, and Git neither removes nor
-  // prunes a locked worktree. Only this environment's own lock is taken away.
+  // prunes a locked worktree. Only the locks of Orkestrator's moves are taken away.
   const releaseMoveLock = async (): Promise<void> => {
-    if (projectPath) await unlockMovedWorktree(projectPath, entry.environmentId, run);
+    if (!projectPath) return;
+    const { environmentId, projectId } = entry;
+    const deleted = projectId ? { projectId, worktreePath } : undefined;
+    await unlockMovedWorktree(projectPath, environmentId, run, deleted);
   };
   // One lookup for all of this: git must not run on a folder that came back after
   // the check for mounts was skipped. Such a folder is left to the removal below.

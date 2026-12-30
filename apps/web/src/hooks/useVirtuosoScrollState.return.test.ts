@@ -100,7 +100,10 @@ function handle() {
 }
 
 describe("returning a detached reader to their semantic place", () => {
-  test("a remount after a reflow restores the persisted row at its viewport offset", async () => {
+  test("a remount after a reflow restores the persisted row at its viewport offset", () => {
+    // The navigation writes the position some frames before it settles, so
+    // waiting for the position alone read `lastOutcome` too early on a busy host.
+    frames = controlFrames();
     let rowTop = 2000;
     const first = renderHook(
       ({ isActive }) => useVirtuosoScrollState({ isActive, persistKey: "return-key" }),
@@ -129,7 +132,8 @@ describe("returning a detached reader to their semantic place", () => {
     second.result.current.virtuosoRef.current = handle() as never;
     const secondScroller = scrollerWithRow(() => rowTop);
     act(() => second.result.current.scrollProps.scrollerRef(secondScroller));
-    await waitFor(() => expect(secondScroller.scrollTop).toBe(2220));
+    frames.drain();
+    expect(secondScroller.scrollTop).toBe(2220);
     expect(second.result.current.scrollProps.followOutput(true)).toBe(false);
     expect(second.result.current.getScrollDiagnostics().lastOutcome).toBe("converged");
     secondScroller.remove();

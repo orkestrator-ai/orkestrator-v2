@@ -129,3 +129,6 @@ failure. There is no evidence here to justify a repair or prune.
   behind, and another worktree at the old path.
 - **Stress** (before the lock was also kept for recovery): the whole file passed 6 of 6 times. The load was 24 busy loops on the
   same four cores as the test (`taskset`), on Linux arm64 with 18 cores.
+- **Moves of the project folder** had the same fault and one more, which the lock does
+  not cover; see
+  [Worktrees during a project move](../../../architecture/command-nodes.md#worktrees-during-a-project-move).

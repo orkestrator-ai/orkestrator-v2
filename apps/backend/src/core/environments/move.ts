@@ -880,8 +880,10 @@ export async function releaseStrandedMoveLocks(
       context.environmentLifecycleTasks,
       async () => {
         const current = await storage.getEnvironment(id);
-        // A move that still waits for recovery needs its lock.
-        if (current && !current.worktreeMove) await unlockMovedWorktree(projectPath, id);
+        // A move that still waits for recovery needs its lock, and so does a move of
+        // the project folder, which leaves a lock it finds as it is.
+        if (current && !current.worktreeMove && !runtime.environments.fence.isBeingMoved(id))
+          await unlockMovedWorktree(projectPath, id);
       },
     );
   }

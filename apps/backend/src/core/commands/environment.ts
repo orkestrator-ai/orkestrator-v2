@@ -74,8 +74,9 @@ import {
   type ProjectSeedRefusal,
   readProjectSeedFiles,
   readProjectSeedRefusals,
-  rememberWorktreeSeedRefusals,
-  takeWorktreeSeedRefusals,
+  rememberWorktreeFileNotices,
+  stagedProjectFileTarget,
+  takeWorktreeFileNotices,
   writeProjectSeedFilesToWorktree,
 } from "../containers/project-seed-files.js";
 import { quiesceRuntime, replaceRuntimePreservingState } from "../containers/replacement.js";
@@ -141,6 +142,13 @@ import {
   SETUP_APPROVAL_MESSAGE,
 } from "../setup-approval.js";
 import { readSeedManifest, seedFilesDir } from "../nodes/index.js";
+import {
+  type ContainerFileDecision,
+  decideWorktreeFiles,
+  formatListedFileDecision,
+  leaveContainerFilesToGit,
+  type ListedFileDecision,
+} from "../listed-project-files.js";
 import { recordSetupFiles } from "../setup-files.js";
 import {
   isProjectHomeEnvironment,
@@ -615,7 +623,7 @@ export function formatSetupPreparationIntro(environment: Environment): string {
 
 /**
  * The setup terminal of a local environment with no setup commands, opened
- * only to show what the worktree's creation refused to copy.
+ * only to show what the worktree's creation refused to copy or left to Git.
  */
 export function formatSetupNoticeIntro(
   environment: Environment,
@@ -632,19 +640,20 @@ export function formatSetupNoticeIntro(
 }
 
 /**
- * A local worktree's refused Environment Files matches are normally shown by
+ * What a local worktree's creation has to say about project files (refused
+ * Environment Files matches, listed files left to Git) is normally shown by
  * its setup terminal (`spawnSetupTerminal`). With no setup commands there is
  * no such terminal, so they go to the preparation session when one is open,
  * or to a setup session opened for them; setup completion then closes it.
  * Taking them here also frees the pending entry.
  */
-export async function showWorktreeSeedRefusalsWithoutSetup(
+export async function showWorktreeFileNoticesWithoutSetup(
   environment: Environment,
   context: CommandContext,
   preparationSessionId: string | undefined,
 ): Promise<void> {
   if (environment.environmentType !== "local") return;
-  const notices = formatProjectSeedRefusals(takeWorktreeSeedRefusals(environment.id), "worktree");
+  const notices = takeWorktreeFileNotices(environment.id);
   if (notices.length === 0) return;
   if (preparationSessionId) {
     context.runtime.terminals.emitOutput(
@@ -712,7 +721,7 @@ export async function spawnSetupTerminal(
   environment: Environment,
   commands: string[],
   context: CommandContext,
-  options: { continuesPreparationSession?: boolean } = {},
+  options: { continuesPreparationSession?: boolean; notices?: readonly string[] } = {},
 ): Promise<{
   sessionId: string;
   completion: Promise<boolean>;
@@ -781,9 +790,7 @@ export async function spawnSetupTerminal(
     const setupEnvironment = withEnvironmentIsolation(envWithManagedBinaries(context), isolation);
     introNotices.push(formatEnvironmentIsolationNotice(isolation));
     // Held in memory from the worktree's creation and shown once.
-    introNotices.push(
-      ...formatProjectSeedRefusals(takeWorktreeSeedRefusals(environment.id), "worktree"),
-    );
+    introNotices.push(...takeWorktreeFileNotices(environment.id));
     terminals.rememberSession(sessionId, {
       kind: "local",
       environmentId: environment.id,
@@ -820,6 +827,7 @@ export async function spawnSetupTerminal(
     // would otherwise just not mention a file the backend refused to copy.
     introNotices.push(
       ...formatProjectSeedRefusals(await readProjectSeedRefusals(environment.containerId)),
+      ...(options.notices ?? []),
     );
     // Docker keeps an exec running after its client is gone, so the shell is
     // marked with a per-PTY token and records its PID the way a container
@@ -1221,7 +1229,7 @@ export async function startEnvironmentSetupAfterPreparation(
       worktreePath: current.worktreePath ?? null,
       containerId: current.containerId ?? null,
     });
-    await showWorktreeSeedRefusalsWithoutSetup(current, context, preparationSessionId);
+    await showWorktreeFileNoticesWithoutSetup(current, context, preparationSessionId);
     const updated = await completeEnvironmentSetup(current, context);
     return {
       setupStarted: false,
@@ -1272,6 +1280,12 @@ export async function startEnvironmentSetupAfterPreparation(
     }
   }
 
+  // The clone exists and nothing has copied into it yet, whether this is the
+  // first setup, a retry or a rebuilt container.
+  const notices =
+    current.environmentType === "containerized" && current.containerId
+      ? await leaveListedContainerFilesToGit(current.id, current.containerId)
+      : [];
   await publishSetupTab(current.id, context);
   const { sessionId, completion, failureReason, failedCommand } = await spawnSetupTerminal(
     current,
@@ -1279,6 +1293,7 @@ export async function startEnvironmentSetupAfterPreparation(
     context,
     {
       continuesPreparationSession: preparationSessionId !== undefined,
+      notices,
     },
   );
   const task = context.runtime.environments.trackSetupTask(
@@ -1302,6 +1317,38 @@ export async function startEnvironmentSetupAfterPreparation(
     setupSessionId: sessionId,
     environment: current,
   };
+}
+
+async function leaveListedContainerFilesToGit(
+  environmentId: string,
+  containerId: string,
+): Promise<string[]> {
+  const decision = await leaveContainerFilesToGit(containerId, stagedProjectFileTarget);
+  if (decision.error) {
+    log.warn("project-files.git-unavailable", { environmentId, error: decision.error });
+  }
+  logListedFileDecision(environmentId, decision);
+  return formatListedFileDecision(decision);
+}
+
+/** Counts only: the setup log names the files. */
+function logListedFileDecision(
+  environmentId: string,
+  {
+    leftToGit,
+    userVersion,
+    unknown,
+    notDropped = [],
+  }: ListedFileDecision & Partial<Pick<ContainerFileDecision, "notDropped">>,
+): void {
+  if (leftToGit.length + userVersion.length + unknown.length + notDropped.length === 0) return;
+  log.info("project-files.decided", {
+    environmentId,
+    leftToGit: leftToGit.length,
+    userVersion: userVersion.length,
+    unknown: unknown.length,
+    notDropped: notDropped.length,
+  });
 }
 
 export function startEnvironmentSetup(
@@ -1908,7 +1955,12 @@ export async function startEnvironmentOnce(
         { storage, gitHubCli: context.runtime.gitHubCli },
       );
       const durationMs = Math.round(performance.now() - worktreeStartedAt);
-      rememberWorktreeSeedRefusals(environment.id, worktree.envFileRefusals);
+      rememberWorktreeFileNotices(
+        environment.id,
+        worktree.envFileRefusals,
+        formatListedFileDecision(worktree.listedFiles),
+      );
+      logListedFileDecision(environment.id, worktree.listedFiles);
       // Seed files are copied once; the staging copy is not kept.
       await fs.rm(seedRoot, { recursive: true, force: true }).catch(() => undefined);
       unpersistedWorktree = {
@@ -2564,6 +2616,8 @@ export async function createLocalWorktree(
   createdFromCommit: string;
   /** Matches refused under the seed-file rules, for the setup terminal. */
   envFileRefusals: ProjectSeedRefusal[];
+  /** Which files-to-copy entries the commit tracks, and whose version was used. */
+  listedFiles: ListedFileDecision;
   /**
    * How the start point was found: a commit pinned before the start (no
    * network on this path), or a fetch of the base branch from the remote.
@@ -2655,6 +2709,7 @@ export async function createLocalWorktree(
     const configuredFiles = normalizeConfiguredProjectFiles(filesToCopy);
     const seededFiles = seedRoot ? await readSeedManifest(seedRoot) : [];
     const allFiles = [...new Set([...configuredFiles, ...seededFiles])];
+    const listedFiles = await decideWorktreeFiles(projectPath, worktreePath, allFiles, seededFiles);
     const plan = projectSeedReadPlan(envFilePatterns, configuredFiles, seededFiles);
     // A worktree's opencode.json is its checkout's, unless files-to-copy or
     // the seed manifest names one: that copy then goes through the generic
@@ -2671,26 +2726,37 @@ export async function createLocalWorktree(
       fallbackNames: [...new Set([...allFiles, ...PROJECT_ENV_DIRECT_NAMES])],
       ...seedOptions,
     });
-    const envFileRefusals = [
-      ...envFiles.refused,
-      ...(await writeProjectSeedFilesToWorktree(worktreePath, envFiles.accepted)),
-    ];
+    const unwritten = await writeProjectSeedFilesToWorktree(worktreePath, envFiles.accepted, [
+      ...listedFiles.userVersion,
+      ...listedFiles.unknown,
+    ]);
+    const envFileRefusals = [...envFiles.refused, ...unwritten];
     for (const { name, reason } of envFileRefusals) {
       log.warn("project-seed.refused", { worktree: true, file: name, reason });
     }
 
-    const copiedFiles = filesLeftForConfiguredCopy(allFiles, envFiles, seedOptions);
+    const copiedFiles = filesLeftForConfiguredCopy(allFiles, envFiles, seedOptions).filter(
+      (file) => !listedFiles.leftToGit.includes(file),
+    );
     await copyConfiguredProjectFilesToDirectory(projectPath, worktreePath, copiedFiles, seedRoot);
     await recordSetupFiles(worktreePath, [
       ...envFiles.accepted.map(({ name }) => name),
       ...copiedFiles,
     ]);
+    // A listed `.env` can also be absent or refused: then nothing was copied.
+    const used = new Set([...envFiles.accepted.map(({ name }) => name), ...copiedFiles]);
+    for (const { name } of unwritten) used.delete(name);
 
     return {
       path: worktreePath,
       branch: finalBranch,
       createdFromCommit,
       envFileRefusals,
+      listedFiles: {
+        leftToGit: listedFiles.leftToGit,
+        userVersion: listedFiles.userVersion.filter((file) => used.has(file)),
+        unknown: listedFiles.unknown.filter((file) => used.has(file)),
+      },
       startPointSource,
       startPointResolveMs,
     };

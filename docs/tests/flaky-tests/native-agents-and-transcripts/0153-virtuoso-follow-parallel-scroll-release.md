@@ -1,7 +1,7 @@
 # Live transcript follow releases on scroll-up (e2e/VirtuosoFollow.spec.ts)
 
 - **ID:** 0153
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-09-21
 - **Original command:** `mise run test:logged -- --name browser -- mise run test:browser`
 - **Worker configuration:** Playwright full browser suite with 9 workers across the mobile and desktop Chromium projects
@@ -243,3 +243,21 @@ The unchanged owners ran together under contention with no retries (150 passed, 
 `mise run test:logged -- --name native-browser -- env ORKESTRATOR_E2E_PORT=18643 bunx playwright test --config e2e/playwright.config.ts e2e/StreamingTranscript.spec.ts e2e/VirtuosoFollow.spec.ts e2e/RichTranscriptPerf.spec.ts --workers=8 --repeat-each=5 --retries=0 --reporter=dot`
 
 Still open. The earlier failure did not reproduce. On recurrence retain the trace and `orkTranscriptScrollDiagnostics()` around the failed assertion to distinguish a missing row or scroll event from an incorrect follow decision.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** the test wheeled before the list was shown. An empty list is
+  also at its end, so the first check passed at once, and Virtuoso placed the list
+  at its latest row after the wheel. The distance then stayed at 0. The
+  re-engagement failures were repaired on 2026-11-06, and the first release
+  sighting (2026-09-21) predates the scroll controller (#1212).
+- **Fix:** both tests wait until the last message is visible inside the list
+  before they scroll (`expectOpenedAtLastMessage` in `VirtuosoFollow.spec.ts`).
+- **Reproduced:** yes — random frame delays failed the same assertion in 22 of 480
+  rounds; with the new condition 0 of 480, twice.
+- **Stress:** `bunx playwright test --config e2e/playwright.config.ts
+  e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts
+  e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
+  --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
+  projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
+  none failed. CI does not run this spec in WebKit. macOS was not tested.

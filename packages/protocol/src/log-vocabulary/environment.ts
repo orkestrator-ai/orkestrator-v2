@@ -14,6 +14,10 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
         "No host port block could be reserved for a local environment; its processes start without the port variables. Environment id and error only.",
       "project-seed.refused":
         "A project file the Environment Files setting matched was not copied into a new local worktree: a link, not a regular file, outside the project, too large, behind a link in the worktree, or over the match bounds. Path and reason only, never contents.",
+      "project-files.decided":
+        "A new environment's commit tracks files from the project's files-to-copy list. Counts of those left to Git, copied because the user changed them, copied because Git could not answer, and (container only) meant for Git but with a staged copy that could not be removed. The setup log names the files.",
+      "project-files.git-unavailable":
+        "A container's files-to-copy entries could not all be left to Git: its labels or its commit could not be read, or a staged copy could not be removed. The setup log says what was copied. Environment id and error only.",
       "create.persisted":
         "The node stored a new environment. Timings cover preparation, branch allocation, saving the repository preference and inserting the environment. Compare durationMs with web.environment create.completed for the same environment id.",
       "worktree.created":
@@ -97,6 +101,8 @@ export const ENVIRONMENT_LOG_AREAS = defineLogAreas({
         "An interrupted project folder move could not be settled; its record stays for the next start.",
       "project-move.recovery-orphaned":
         "The record of an interrupted project folder move named a project that no longer exists.",
+      "project-move.release-failed":
+        "Part of the cleanup after a project folder move failed, such as taking Git's locks off its worktrees; its record stays, and the next start or the project's next move tries again. Project id and error only.",
       "stop.settle-activity-failed": "Agent activity could not be settled after a runtime stopped.",
       ...THROTTLE_LOG_EVENTS,
     },

@@ -10,14 +10,8 @@ import {
   SHARD_IGNORED_PATHS,
   type ShardFlag,
 } from "../../scripts/ci-changes";
-import {
-  evaluateGate,
-  jobsNeedingLegs,
-  neverAcquiredMacosLeg,
-  parseGateArgs,
-  type NeedsContext,
-  type RunJob,
-} from "../../scripts/ci-required-jobs";
+import { gateFailures, parseGateArgs } from "../../scripts/ci-required-jobs";
+import { LEG_WORKFLOW, MACOS_CHECKS } from "../../scripts/macos-checks";
 import { pruneTurboCache, summaryTaskHashes } from "../../scripts/ci-turbo-cache-prune";
 import {
   buildConcurrentGroups,
@@ -27,11 +21,7 @@ import {
   TEST_GROUP_KEYS,
 } from "../../scripts/test-all";
 import { TEST_CONTENTIONS } from "../../scripts/test-tiers";
-import { nativeWebPlatform } from "../register-dom";
 import { ignoredShardInputs } from "./ci-shard-inputs";
-
-// The root preload installs Happy DOM's Response, which `Bun.serve` rejects.
-const NativeResponse = nativeWebPlatform.Response;
 
 const read = (relativePath: string) =>
   readFileSync(join(import.meta.dir, "..", "..", relativePath), "utf8");
@@ -393,18 +383,19 @@ describe("CI workflow contracts", () => {
     );
   });
 
-  test("CI compares independently installed worker contexts across hosts", () => {
-    const jobs = workflow("ci").jobs;
+  test.each([
+    ["ci", "worker-context-parity", "ubuntu-24.04-arm"],
+    ["macos-check-leg", "preview-worker-parity", "macos-15"],
+  ])("%s compares independently installed worker contexts across hosts", (file, id, runner) => {
+    const jobs = workflow(file).jobs;
     const baseline = jobs["worker-context"]!;
-    const parity = jobs["worker-context-parity"]!;
+    const parity = jobs[id]!;
     expect(baseline["runs-on"]).toBe("ubuntu-24.04");
     expect(baseline.outputs?.digest).toBe("${{ steps.context.outputs.digest }}");
     expect(parity.needs).toBe("worker-context");
-    expect(parity["runs-on"]).toBe("${{ matrix.runner }}");
-    expect(parity.strategy?.matrix.runner).toEqual(["ubuntu-24.04-arm", "macos-15"]);
+    expect(parity["runs-on"]).toBe(runner);
     for (const job of [baseline, parity]) {
       expect(job.permissions).toEqual({ contents: "read" });
-      expect(job.steps?.some((step) => step.id === "bun-cache-restore")).toBe(true);
       const stage = job.steps?.find((step) =>
         step.run?.includes("bun docker/artifact-preview-worker/stage-context.ts"),
       );
@@ -622,7 +613,7 @@ describe("CI workflow contracts", () => {
   });
 });
 
-/** The six narrow job runs (efficiency plan item 2007, finding V-4) and their flags. */
+/** The five narrow job runs (efficiency plan item 2007, finding V-4) and their flags. */
 const NARROW_JOBS: Record<string, ChangeFlag> = {
   "worker-context": "worker-context",
   "mobile-shell-browser": "mobile-shell",
@@ -654,7 +645,7 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     expect(flags.run).toContain("bun scripts/ci-changes.ts --all");
   });
 
-  test("each of the six narrow job runs is gated on its own flag", () => {
+  test("each of the five narrow job runs is gated on its own flag", () => {
     let runs = 0;
     for (const [id, flag] of Object.entries(NARROW_JOBS)) {
       const job = jobs[id]!;
@@ -669,8 +660,8 @@ describe("CI path gating (efficiency item 2007, V-4)", () => {
     const parity = jobs["worker-context-parity"]!;
     expect(parity.needs).toBe("worker-context");
     expect(parity.if).toBeUndefined();
-    runs += parity.strategy!.matrix.runner!.length;
-    expect(runs).toBe(6);
+    runs += 1;
+    expect(runs).toBe(5);
     for (const [id, flag] of Object.entries(GATED_SHARDS)) {
       expect({ id, needs: jobs[id]!.needs, if: jobs[id]!.if }).toEqual({
         id,
@@ -1135,451 +1126,234 @@ describe("CI caches (efficiency item 2007, V-3)", () => {
   });
 });
 
-describe("macOS runner capacity (a leg GitHub never starts)", () => {
-  type Needs = Record<string, { result: string; outputs: Record<string, string> }>;
-  type Leg = RunJob & { conclusion: string };
-
-  const success = (name: string, label: string): Leg => ({
-    name,
-    status: "completed",
-    conclusion: "success",
-    labels: [label],
-    runner_id: 42,
-    runner_name: "GitHub Actions 42",
-    steps: [{ name: "Set up job" }],
-  });
-  // The shape of run 48656106209's never-acquired leg, as the jobs API lists it.
-  const neverAcquired = (name: string, label: string): Leg => ({
-    name,
-    status: "completed",
-    conclusion: "cancelled",
-    labels: [label],
-    runner_id: 0,
-    runner_name: "",
-    steps: [],
-  });
-  const failed = (name: string, label: string): Leg => ({
-    ...success(name, label),
-    conclusion: "failure",
-  });
-
-  /** Runs a gate step's command against a fake jobs API and returns what it did. */
-  async function runGate(
-    command: string,
-    needs: Needs,
-    fixture: RunJob[] | { status: number } | ((url: URL, requestNumber: number) => Response),
-  ): Promise<{
-    code: number;
-    stdout: string;
-    stderr: string;
-    summary: string;
-    requests: string[];
-  }> {
-    const requests: string[] = [];
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch(request) {
-        const url = new URL(request.url);
-        // Never put an unexpected credential in an assertion diff.
-        const authorized = request.headers.get("authorization") === "Bearer test-token";
-        requests.push(`${url.pathname}${url.search} ${authorized ? "authorized" : "unauthorized"}`);
-        if (typeof fixture === "function") return fixture(url, requests.length);
-        if (!Array.isArray(fixture)) return new NativeResponse("{}", { status: fixture.status });
-        return NativeResponse.json({ jobs: fixture });
-      },
-    });
-    const dir = mkdtempSync(join(tmpdir(), "ci-required-jobs-"));
-    const summaryFile = join(dir, "summary.md");
-    writeFileSync(summaryFile, "");
-    try {
-      const child = Bun.spawn(["bash", "-c", command], {
-        cwd: repoRoot,
-        env: {
-          ...gateEnv(),
-          NEEDS: JSON.stringify(needs),
-          GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
-          GITHUB_REPOSITORY: "owner/repo",
-          GITHUB_RUN_ID: "7",
-          GITHUB_RUN_ATTEMPT: "2",
-          GITHUB_TOKEN: "test-token",
-          GITHUB_STEP_SUMMARY: summaryFile,
-          CI_GATE_RETRY_DELAY_MS: "1",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      return { code, stdout, stderr, summary: readFileSync(summaryFile, "utf8"), requests };
-    } finally {
-      await server.stop(true);
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-
-  describe("CI's required gate", () => {
-    const jobs = workflow("ci").jobs;
-    const gate = jobs.test!;
-    const step = gate.steps!.find((candidate) => candidate.env?.NEEDS)!;
-    const arm = "Preview worker staging parity (ubuntu-24.04-arm)";
-    const mac = "Preview worker staging parity (macos-15)";
-
-    // A push to main: every flag on, every job ran.
-    const allRan = (): Needs => {
-      const needs: Needs = {
-        changes: { result: "success", outputs: formatFlagsRecord(allFlags()) },
-      };
-      for (const id of Object.keys(jobs).filter((id) => id !== "test" && id !== "changes")) {
-        needs[id] = { result: "success", outputs: {} };
-      }
-      return needs;
-    };
-    const parityAbandoned = (): Needs => {
-      const needs = allRan();
-      needs["worker-context-parity"]!.result = "abandoned";
-      return needs;
-    };
-
-    test("a macOS parity leg no runner started passes the gate with a warning naming it", async () => {
-      const outcome = await runGate(step.run!, parityAbandoned(), [
-        success(arm, "ubuntu-24.04-arm"),
-        neverAcquired(mac, "macos-15"),
-        success("Typecheck", "ubuntu-latest"),
-      ]);
-      expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(outcome.stdout).toContain(`::warning title=macOS job did not run::${mac} did not run`);
-      expect(outcome.stdout).toContain("runner capacity");
-      expect(outcome.summary).toContain(mac);
-      // It read this attempt's job list with the job token.
-      expect(outcome.requests).toEqual([
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 authorized",
-      ]);
-    });
-
-    test("a gate-only rerun reuses passing parity legs from the first attempt", async () => {
-      const outcome = await runGate(step.run!, allRan(), (url) =>
-        NativeResponse.json({
-          jobs: url.pathname.endsWith("/attempts/2/jobs")
-            ? [success(gate.name, "ubuntu-latest")]
-            : [success(arm, "ubuntu-24.04-arm"), success(mac, "macos-15")],
-        }),
-      );
-      expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(outcome.requests).toEqual([
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 authorized",
-        "/repos/owner/repo/actions/runs/7/attempts/1/jobs?per_page=100&page=1 authorized",
-      ]);
-    });
-
-    test("a partial rerun keeps an earlier masked macOS failure and uses the new Linux result", async () => {
-      const outcome = await runGate(step.run!, allRan(), (url) =>
-        NativeResponse.json({
-          jobs: url.pathname.endsWith("/attempts/2/jobs")
-            ? [success(arm, "ubuntu-24.04-arm")]
-            : [failed(arm, "ubuntu-24.04-arm"), failed(mac, "macos-15")],
-        }),
-      );
-      expect(outcome.code).toBe(1);
-      expect(outcome.stderr.trim()).toBe(`worker-context-parity: ${mac}: failure`);
-    });
-
-    test("an expected parity leg missing from every attempt fails the gate", async () => {
-      const outcome = await runGate(step.run!, allRan(), [success(arm, "ubuntu-24.04-arm")]);
-      expect(outcome.code).toBe(1);
-      expect(outcome.stderr).toContain(`missing result for "${mac}"`);
-      expect(outcome.requests).toHaveLength(2);
-    });
-
-    test("the gate finds a matrix leg beyond the first 100 jobs", async () => {
-      const firstPage = Array.from({ length: 99 }, (_, index) =>
-        success(`Unrelated job ${index}`, "ubuntu-latest"),
-      );
-      firstPage.push(success(arm, "ubuntu-24.04-arm"));
-      const outcome = await runGate(step.run!, allRan(), (url) =>
-        NativeResponse.json({
-          jobs: url.searchParams.get("page") === "1" ? firstPage : [success(mac, "macos-15")],
-        }),
-      );
-      expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(outcome.requests).toEqual([
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=1 authorized",
-        "/repos/owner/repo/actions/runs/7/attempts/2/jobs?per_page=100&page=2 authorized",
-      ]);
-    });
-
-    test("the gate retries GitHub server errors and rate limits", async () => {
-      const outcome = await runGate(step.run!, allRan(), (_url, requestNumber) => {
-        if (requestNumber === 1) return new NativeResponse("{}", { status: 503 });
-        if (requestNumber === 2) return new NativeResponse("{}", { status: 429 });
-        return NativeResponse.json({
-          jobs: [success(arm, "ubuntu-24.04-arm"), success(mac, "macos-15")],
-        });
-      });
-      expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(outcome.requests).toHaveLength(3);
-      expect(new Set(outcome.requests).size).toBe(1);
-    });
-
-    test("a macOS parity leg that ran and failed fails the gate", async () => {
-      const needs = allRan();
-      needs["worker-context-parity"]!.result = "failure";
-      const reported = await runGate(step.run!, needs, [
-        success(arm, "ubuntu-24.04-arm"),
-        failed(mac, "macos-15"),
-      ]);
-      expect(reported.code).toBe(1);
-      expect(reported.stderr).toContain("worker-context-parity: failure");
-      expect(reported.stdout).not.toContain("::warning");
-
-      // continue-on-error may report the failed leg as a success in `needs`;
-      // the leg's own conclusion still fails the gate.
-      const masked = await runGate(step.run!, allRan(), [
-        success(arm, "ubuntu-24.04-arm"),
-        failed(mac, "macos-15"),
-      ]);
-      expect(masked.code).toBe(1);
-      expect(masked.stderr).toContain(`worker-context-parity: ${mac}: failure`);
-    });
-
-    test("a macOS leg cancelled after a runner took it is not excused", async () => {
-      const outcome = await runGate(step.run!, parityAbandoned(), [
-        success(arm, "ubuntu-24.04-arm"),
-        { ...success(mac, "macos-15"), conclusion: "cancelled" },
-      ]);
-      expect(outcome.code).toBe(1);
-      expect(outcome.stderr).toContain(`${mac}: cancelled`);
-    });
-
-    test("a non-macOS leg or job that is abandoned or cancelled still fails the gate", async () => {
-      const armUnstarted = await runGate(step.run!, parityAbandoned(), [
-        neverAcquired(arm, "ubuntu-24.04-arm"),
-        success(mac, "macos-15"),
-      ]);
-      expect(armUnstarted.code).toBe(1);
-      expect(armUnstarted.stderr).toContain(`${arm}: cancelled`);
-
-      for (const id of [
-        "oxc",
-        "typecheck",
-        ...SHARD_JOBS,
-        "mobile-shell-browser",
-        "worker-context",
-      ]) {
-        for (const result of ["abandoned", "cancelled"]) {
-          const needs = allRan();
-          needs[id]!.result = result;
-          const outcome = await runGate(step.run!, needs, []);
-          expect({ id, result, code: outcome.code }).toEqual({ id, result, code: 1 });
-          expect(outcome.stderr).toContain(`${id}: ${result}`);
-        }
-      }
-    });
-
-    test("an unreadable job list fails the gate rather than excusing the leg", async () => {
-      const outcome = await runGate(step.run!, parityAbandoned(), { status: 403 });
-      expect(outcome.code).toBe(1);
-      expect(outcome.stderr).toContain("could not be read");
-      // A parity job reported as passing is still checked leg by leg, since
-      // continue-on-error can hide a failed macOS leg from `needs`.
-      const plain = await runGate(step.run!, allRan(), { status: 403 });
-      expect(plain.code).toBe(1);
-      expect(plain.stderr).toContain("worker-context-parity: success (the run's job list");
-      // With the parity job skipped by its path flag there is nothing to look up.
-      const docsOnly = allRan();
-      docsOnly.changes!.outputs["worker-context"] = "false";
-      docsOnly["worker-context"]!.result = "skipped";
-      docsOnly["worker-context-parity"]!.result = "skipped";
-      const skipped = await runGate(step.run!, docsOnly, { status: 403 });
-      expect({ code: skipped.code, requests: skipped.requests }).toEqual({ code: 0, requests: [] });
-    });
-
-    test("only the macOS leg may continue on error, and the gate can read the job list", () => {
-      const parity = jobs["worker-context-parity"]!;
-      expect(parity["continue-on-error"]).toBe("${{ startsWith(matrix.runner, 'macos-') }}");
-      for (const [id, job] of Object.entries(jobs)) {
-        if (id === "worker-context-parity") continue;
-        expect({ id, continueOnError: job["continue-on-error"] }).toEqual({
-          id,
-          continueOnError: undefined,
-        });
-      }
-      expect(gate.permissions).toEqual({ actions: "read", contents: "read" });
-      expect(step.env?.GITHUB_TOKEN).toBe("${{ github.token }}");
-      expect(gate.steps!.some((candidate) => candidate.uses?.startsWith("actions/checkout@"))).toBe(
-        true,
-      );
-    });
-  });
-
-  describe("Validate Bun runtime's result job", () => {
-    const jobs = workflow("validate-bun-runtime").jobs;
-    const result = jobs.result!;
-    const step = result.steps!.find((candidate) => candidate.env?.NEEDS)!;
-    const legs = jobs["bundled-bun"]!.strategy!.matrix.include!.map((entry) => ({
-      name: `Bundled Bun (${entry.name})`,
-      label: entry.runner!,
-    }));
-    const allSucceeded = (): Needs => ({
-      "bundled-bun": { result: "success", outputs: {} },
-      container: { result: "success", outputs: {} },
-    });
-    const withLeg = (name: string, make: (name: string, label: string) => Leg) =>
-      legs.map((leg) =>
-        leg.name === name ? make(leg.name, leg.label) : success(leg.name, leg.label),
-      );
-
-    test("needs every other job, judges the run unless it was cancelled, and reads the job list", () => {
-      const others = Object.keys(jobs).filter((id) => id !== "result");
-      expect([...(result.needs as string[])].sort()).toEqual(others.sort());
-      expect(result.if).toBe(
-        "${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
-      );
-      expect(result.permissions).toEqual({ actions: "read", contents: "read" });
-      expect(jobs["bundled-bun"]!["continue-on-error"]).toBe(
-        "${{ startsWith(matrix.runner, 'macos-') }}",
-      );
-      expect(jobs.container!["continue-on-error"]).toBeUndefined();
-      expect(legs.filter((leg) => leg.label.startsWith("macos-")).map((leg) => leg.name)).toEqual([
-        "Bundled Bun (macos-x64)",
-        "Bundled Bun (macos-arm64)",
-      ]);
-    });
-
-    test("a macOS arm64 leg no runner started passes the result gate with a warning", async () => {
-      const needs = allSucceeded();
-      needs["bundled-bun"]!.result = "abandoned";
-      const outcome = await runGate(
-        step.run!,
-        needs,
-        withLeg("Bundled Bun (macos-arm64)", neverAcquired),
-      );
-      expect({ code: outcome.code, stderr: outcome.stderr }).toEqual({ code: 0, stderr: "" });
-      expect(outcome.stdout).toContain(
-        "::warning title=macOS job did not run::Bundled Bun (macos-arm64)",
-      );
-      expect(outcome.summary).toContain("Bundled Bun (macos-arm64)");
-    });
-
-    test("a failed leg, macOS included, or an unstarted Linux leg fails the result gate", async () => {
-      const macFailure = await runGate(
-        step.run!,
-        allSucceeded(),
-        withLeg("Bundled Bun (macos-x64)", failed),
-      );
-      expect(macFailure.code).toBe(1);
-      expect(macFailure.stderr).toContain("bundled-bun: Bundled Bun (macos-x64): failure");
-
-      const needs = allSucceeded();
-      needs["bundled-bun"]!.result = "abandoned";
-      const linuxUnstarted = await runGate(
-        step.run!,
-        needs,
-        withLeg("Bundled Bun (linux-arm64)", neverAcquired),
-      );
-      expect(linuxUnstarted.code).toBe(1);
-      expect(linuxUnstarted.stderr).toContain("Bundled Bun (linux-arm64): cancelled");
-
-      const container = allSucceeded();
-      container.container!.result = "cancelled";
-      expect(
-        (
-          await runGate(
-            step.run!,
-            container,
-            legs.map((leg) => success(leg.name, leg.label)),
-          )
-        ).code,
-      ).toBe(1);
-    });
-  });
-
-  test("each gate names every leg of every job with a macOS runner", () => {
+describe("the summary gates", () => {
+  test("each needs every other job, judges any uncancelled run, and hides no failure", () => {
     for (const [file, gateId] of [
       ["ci", "test"],
       ["validate-bun-runtime", "result"],
     ] as const) {
       const jobs = workflow(file).jobs;
-      const command = jobs[gateId]!.steps!.find((step) => step.env?.NEEDS)!.run!;
-      const configuredLegs = [...command.matchAll(/--macos-job '([^']+)'/g)].map(
-        (match) => match[1]!,
+      const gate = jobs[gateId]!;
+      const others = Object.keys(jobs).filter((id) => id !== gateId);
+      expect([...(gate.needs as string[])].sort()).toEqual(others.sort());
+      expect(gate.if).toBe(
+        "${{ !cancelled() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
       );
-      const expectedLegs = Object.entries(jobs).flatMap(([id, job]) => {
-        const matrix = job.strategy?.matrix;
-        const runners = [
-          job["runs-on"],
-          ...(matrix?.runner ?? []),
-          ...(matrix?.include ?? []).map((entry) => entry.runner),
-        ];
-        if (!runners.some((runner) => runner?.startsWith("macos-"))) return [];
-        if (matrix?.runner) {
-          return matrix.runner.map(
-            (runner) => `${id}=${job.name.replace("${{ matrix.runner }}", runner)}`,
-          );
-        }
-        if (matrix?.include) {
-          return matrix.include.map(
-            ({ name }) => `${id}=${job.name.replace("${{ matrix.name }}", name!)}`,
-          );
-        }
-        return [`${id}=${job.name}`];
-      });
-      expect(configuredLegs.sort()).toEqual(expectedLegs.sort());
+      expect(gate.permissions).toEqual({ contents: "read" });
+      // A job-level continue-on-error reports a failed job as a success in `needs`.
+      for (const [id, job] of Object.entries(jobs)) {
+        expect({ id, continueOnError: job["continue-on-error"] }).toEqual({
+          id,
+          continueOnError: undefined,
+        });
+      }
     }
   });
 
-  test("a never-acquired leg is recognised only on a macOS label with no runner and no steps", () => {
-    const mac = neverAcquired("Job (macos-15)", "macos-15");
-    expect(neverAcquiredMacosLeg(mac)).toBe(true);
-    expect(neverAcquiredMacosLeg({ ...mac, runner_id: null, runner_name: null, steps: null })).toBe(
-      true,
-    );
-    expect(neverAcquiredMacosLeg({ ...mac, labels: ["ubuntu-24.04-arm"] })).toBe(false);
-    expect(neverAcquiredMacosLeg({ ...mac, runner_name: "GitHub Actions 3" })).toBe(false);
-    expect(neverAcquiredMacosLeg({ ...mac, runner_id: 3 })).toBe(false);
-    expect(neverAcquiredMacosLeg({ ...mac, steps: [{}] })).toBe(false);
-    expect(neverAcquiredMacosLeg({ ...mac, conclusion: "failure" })).toBe(false);
-    expect(neverAcquiredMacosLeg({ ...mac, conclusion: "timed_out" })).toBe(false);
+  test("Validate Bun runtime's gate fails for any leg that did not succeed", () => {
+    const step = workflow("validate-bun-runtime").jobs.result!.steps!.find(
+      (candidate) => candidate.env?.NEEDS,
+    )!;
+    const run = (bundledBun: string, container: string) =>
+      Bun.spawnSync(["bash", "-c", step.run!], {
+        cwd: repoRoot,
+        env: {
+          ...gateEnv(),
+          NEEDS: JSON.stringify({
+            "bundled-bun": { result: bundledBun, outputs: {} },
+            container: { result: container, outputs: {} },
+          }),
+        },
+      });
+    expect(run("success", "success").exitCode).toBe(0);
+    const failed = run("failure", "success");
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr.toString().trim()).toBe("bundled-bun: failure");
+    expect(run("success", "cancelled").exitCode).toBe(1);
   });
 
-  test("the gate's pure verdict and its arguments", () => {
-    const name = "Mac job (macos-15)";
-    const config = parseGateArgs(["--path-flag", "narrow=flag", "--macos-job", `mac=${name}`]);
-    expect(config).toEqual({ pathFlags: { narrow: "flag" }, macosJobs: { mac: [name] } });
-    expect(() => parseGateArgs(["--macos-job", "mac"])).toThrow();
+  test("only a skip the job's path flag asked for is excused", () => {
+    const pathFlags = parseGateArgs(["--path-flag", "narrow=flag"]);
+    expect(pathFlags).toEqual({ narrow: "flag" });
+    expect(() => parseGateArgs(["--path-flag", "narrow"])).toThrow();
     expect(() => parseGateArgs(["--other", "a=b"])).toThrow();
+    expect(gateFailures({}, pathFlags)).toEqual(["no jobs to check"]);
+    const judge = (result: string, flag = "false") =>
+      gateFailures(
+        { changes: { result: "success", outputs: { flag } }, narrow: { result } },
+        pathFlags,
+      );
+    expect(judge("success")).toEqual([]);
+    expect(judge("skipped")).toEqual([]);
+    expect(judge("skipped", "true")).toEqual(["narrow: skipped"]);
+    for (const result of ["failure", "cancelled", "abandoned"]) {
+      expect(judge(result)).toEqual([`narrow: ${result}`]);
+    }
+  });
+});
 
-    expect(evaluateGate({}, config, new Map())).toEqual({
-      failures: ["no jobs to check"],
-      warnings: [],
+describe("hosted macOS runners", () => {
+  type Parsed = { on: unknown; jobs: Record<string, Record<string, unknown>> };
+
+  /** Every string a job's runner can come from: anything but its steps and names. */
+  function strings(value: unknown): string[] {
+    if (typeof value === "string") return [value];
+    if (value === null || typeof value !== "object") return [];
+    return Object.entries(value).flatMap(([key, child]) =>
+      key === "steps" || key === "name" ? [] : strings(child),
+    );
+  }
+
+  /** Workflows that ask for a hosted Mac and can start without the supervising job. */
+  function unprotectedMacJobs(workflows: Record<string, string>): string[] {
+    return Object.entries(workflows).flatMap(([file, source]) => {
+      const { on, jobs } = Bun.YAML.parse(source) as Parsed;
+      const triggers =
+        typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on as object);
+      const onlyByHand = triggers.length === 1 && triggers[0] === "workflow_dispatch";
+      if (file === LEG_WORKFLOW && onlyByHand) return [];
+      // A dispatch input or reusable-workflow input can name the runner too.
+      const inputs = strings(
+        ["workflow_dispatch", "workflow_call"].map(
+          (event) => (on as Record<string, unknown>)[event],
+        ),
+      );
+      return Object.entries(jobs)
+        .filter(([, job]) =>
+          [...strings(job), ...inputs].some((text) => /\bmacos-(?:\d|latest)/i.test(text)),
+        )
+        .map(
+          ([id]) =>
+            `${file}: job "${id}" asks for a GitHub-hosted Mac (triggers: ${triggers.join(", ")}). ` +
+            "When GitHub has no Mac to give, it fails the whole run and turns the commit red. " +
+            `Move the job to .github/workflows/${LEG_WORKFLOW}, whose only trigger is ` +
+            "workflow_dispatch, and add it to MACOS_CHECKS in scripts/macos-checks.ts and to the " +
+            "`check` options of macos-checks.yml (docs/development/testing-guide.md, " +
+            '"macOS checks in CI").',
+        );
     });
-    const needs = (mac: string): NeedsContext => ({
-      changes: { result: "success", outputs: { flag: "false" } },
-      narrow: { result: "skipped" },
-      mac: { result: mac },
-    });
-    expect(jobsNeedingLegs(needs("failure"), config)).toEqual([]);
-    expect(jobsNeedingLegs(needs("skipped"), config)).toEqual([]);
-    expect(jobsNeedingLegs(needs("success"), config)).toEqual(["mac"]);
-    expect(evaluateGate(needs("abandoned"), config, undefined).failures).toEqual([
-      "mac: abandoned (the run's job list could not be read to check its legs)",
-    ]);
-    // A similarly named job is not one of its legs.
-    const other = success("Mac job (macos-15-intel)", "macos-15-intel");
+  }
+
+  test("no pull request, push or schedule asks for one directly", () => {
+    const directory = join(repoRoot, ".github/workflows");
+    const files = readdirSync(directory).filter((name) => /\.ya?ml$/.test(name));
+    expect(files).toContain(LEG_WORKFLOW);
     expect(
-      evaluateGate(needs("abandoned"), config, new Map([[other.name, other]])).failures,
-    ).toEqual([`mac: missing result for "${name}"`]);
+      unprotectedMacJobs(
+        Object.fromEntries(files.map((name) => [name, read(`.github/workflows/${name}`)])),
+      ),
+    ).toEqual([]);
+  });
+
+  test("the guard finds a Mac job however it names its runner, and says what to do", () => {
+    const steps = "steps: [{ run: echo macos-15 }]";
+    const found = (on: string, job: string, file = "new.yml") =>
+      unprotectedMacJobs({ [file]: `on: ${on}\njobs:\n  mac: { ${job}, ${steps} }\n` });
+    const [message] = found("[push]", "runs-on: macos-15");
+    expect(message).toContain('new.yml: job "mac" asks for a GitHub-hosted Mac (triggers: push)');
+    expect(message).toContain(`Move the job to .github/workflows/${LEG_WORKFLOW}`);
+    for (const job of [
+      "runs-on: macos-latest",
+      "runs-on: [macos-15-xlarge]",
+      'runs-on: "${{ matrix.os }}", strategy: { matrix: { os: [ubuntu-latest, macos-15] } }',
+      'runs-on: "${{ matrix.r }}", strategy: { matrix: { include: [{ name: a, r: macos-26 }] } }',
+      "runs-on: \"${{ github.ref == 'x' && 'macos-15' || 'ubuntu-latest' }}\"",
+      "uses: ./.github/workflows/x.yml, with: { runner: macos-15 }",
+    ]) {
+      expect(found("{ pull_request: {} }", job), job).toHaveLength(1);
+    }
+    expect(found("{ schedule: [{ cron: '1 1 * * *' }] }", "runs-on: macos-15")).toHaveLength(1);
     expect(
-      evaluateGate(needs("abandoned"), config, new Map([[name, neverAcquired(name, "macos-15")]])),
-    ).toEqual({
-      failures: [],
-      warnings: [
-        "Mac job (macos-15) did not run: GitHub assigned it no hosted macOS runner (runner capacity), " +
-          "so its checks were not performed in this run.",
-      ],
-    });
+      found(
+        "{ workflow_call: { inputs: { os: { default: macos-15 } } } }",
+        'runs-on: "${{ inputs.os }}"',
+      ),
+    ).toHaveLength(1);
+    // Even the leg workflow may not gain another trigger.
+    expect(found("[workflow_dispatch, push]", "runs-on: macos-15", LEG_WORKFLOW)).toHaveLength(1);
+    expect(found("[workflow_dispatch]", "runs-on: macos-15", LEG_WORKFLOW)).toEqual([]);
+    expect(found("[push]", "runs-on: ubuntu-latest")).toEqual([]);
+  });
+
+  test("every check runs nightly and by hand, and has one Mac job", () => {
+    const ids = Object.keys(MACOS_CHECKS);
+    type Inputs = { workflow_dispatch: { inputs: { check: { options: string[] } } } };
+    const supervisor = Bun.YAML.parse(read(".github/workflows/macos-checks.yml")) as Workflow & {
+      on: Inputs & { schedule: { cron: string }[] };
+    };
+    const leg = Bun.YAML.parse(read(`.github/workflows/${LEG_WORKFLOW}`)) as Workflow & {
+      on: Inputs;
+    };
+    // Every day: the last three cron fields are unrestricted.
+    expect(supervisor.on.schedule).toHaveLength(1);
+    expect(supervisor.on.schedule[0]!.cron).toMatch(/^\d+ \d+ \* \* \*$/);
+    expect(supervisor.on.workflow_dispatch.inputs.check.options).toEqual(["all", ...ids]);
+    expect(leg.on.workflow_dispatch.inputs.check.options).toEqual(ids);
+
+    const [job, ...rest] = Object.values(supervisor.jobs);
+    expect(rest).toEqual([]);
+    expect(job!["runs-on"]).toBe("ubuntu-latest");
+    expect(job!.permissions).toEqual({ actions: "write", contents: "read" });
+    const run = job!.steps!.find((step) => step.run?.includes("scripts/macos-checks.ts"))!;
+    // A schedule has no inputs, so it runs everything.
+    expect(run.env?.CHECK).toBe("${{ inputs.check || 'all' }}");
+
+    for (const [id, name] of Object.entries(MACOS_CHECKS)) {
+      const bundled = id.startsWith("bundled-bun-");
+      const legJob = leg.jobs[bundled ? "bundled-bun" : id]!;
+      if (bundled) {
+        expect(legJob.if).toContain(`inputs.check == '${id}'`);
+        expect(legJob.name).toContain(name.match(/\((.+)\)/)![1]!);
+      } else {
+        expect(legJob.name).toBe(name);
+        expect(legJob["runs-on"]).toBe("macos-15");
+        // Parity follows the Linux job it needs, which carries its condition.
+        const condition = id === "preview-worker-parity" ? leg.jobs["worker-context"]! : legJob;
+        expect(condition.if).toBe(`\${{ inputs.check == '${id}' }}`);
+      }
+      expect(legJob["continue-on-error"]).toBeUndefined();
+      expect(legJob.permissions).toEqual({ contents: "read" });
+    }
+    expect(leg.jobs["bundled-bun"]!["runs-on"]).toBe(
+      "${{ inputs.check == 'bundled-bun-x64' && 'macos-15-intel' || 'macos-15' }}",
+    );
+    expect(Object.keys(leg.jobs)).toHaveLength(5);
+  });
+
+  test("the Mac jobs keep the steps of the Linux jobs they were split from", () => {
+    const leg = workflow("macos-check-leg").jobs;
+    // Steps only Linux needs, and those whose command differs on a Mac.
+    const linuxOnly = [
+      "Install and validate the unpacked Linux application",
+      "Install isolated Linux desktop tools",
+      "Install Linux desktop libraries",
+    ];
+    const macCommand: Record<string, string> = {
+      "Build an unpacked Electron application": "bunx electron-builder --dir --publish never",
+      "Qualify native application menu":
+        "playwright.electron.config.ts application-menu-electron.spec.ts --repeat-each=5 --retries=0",
+      "Build the packaged test app, installing nothing": "mise run package:mac:unpacked:test",
+    };
+    for (const [file, linuxId, macId] of [
+      ["validate-bun-runtime", "bundled-bun", "bundled-bun"],
+      ["native-application-menu", "menu", "native-menu"],
+      ["native-application-menu", "packaged-log-controls", "packaged-log-controls"],
+    ] as const) {
+      const macSteps = leg[macId]!.steps!;
+      for (const step of workflow(file).jobs[linuxId]!.steps!) {
+        if (linuxOnly.includes(step.name ?? "")) continue;
+        const same = macSteps.find((candidate) =>
+          step.name
+            ? candidate.name === step.name
+            : candidate.uses === step.uses && candidate.run === step.run,
+        );
+        const label = `${macId}: ${step.name ?? step.uses ?? step.run}`;
+        expect(same, label).toBeDefined();
+        expect(same!.uses, label).toBe(step.uses);
+        const command = macCommand[step.name ?? ""];
+        if (command) expect(same!.run, label).toContain(command);
+        else expect(same!.run, label).toBe(step.run);
+      }
+    }
   });
 });

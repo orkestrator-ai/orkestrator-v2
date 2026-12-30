@@ -121,16 +121,19 @@ evidence. This file only points at it.
   about any model.
 - CI (`.github/workflows/`, as of `17d28238c`):
   - `ci.yml` (every push and pull request): format, lint, typecheck and the
-    default suite on Linux, plus preview-worker staging parity on arm64 Linux
-    and macOS;
+    default suite on Linux, plus preview-worker staging parity on arm64 Linux;
   - `container-live-qualification.yml`: the opt-in live Docker suites against
     a real Linux Engine on both architectures, weekly, on demand and on pull
     requests that touch them;
   - `native-application-menu.yml`: three Electron specs under `xvfb-run` on
-    Linux and on Windows and macOS runners, and the packaged log controls on
-    Linux and macOS, only on pull requests that touch its paths and on demand;
+    Linux and on a Windows runner, and the packaged log controls on Linux, only
+    on pull requests that touch its paths and on demand;
   - `validate-bun-runtime.yml`: the packaged desktop app and the image,
-    nightly and on Bun, dependency or packaging changes, with macOS runners;
+    nightly and on Bun, dependency or packaging changes, on Linux;
+  - `macos-checks.yml` (added 2026-12-30): the macOS side of the three above
+    (staging parity, both Mac builds, the native menu and the packaged log
+    controls), nightly and on demand, reporting a check no hosted Mac took as
+    not run ([macOS checks in CI](../../development/testing-guide.md#macos-checks-in-ci));
   - `claude-apparmor-qualification.yml` (Claude's Linux sandbox on Ubuntu
     24.04 against a scripted endpoint) and `mixed-version-qualification.yml`,
     weekly and on demand;
@@ -142,8 +145,8 @@ evidence. This file only points at it.
     demand and on pull requests that change it or the suite's membership,
     with no secrets.
 
-  No workflow runs a live provider, Docker Desktop, iOS or Electron on
-  macOS. `mixed-version-qualification.yml` retires with the
+  No workflow runs a live provider, Docker Desktop, iOS or the whole Electron
+  suite on macOS. `mixed-version-qualification.yml` retires with the
   legacy-retirement sweep (8108 (retired) task 4).
 - Almost all recorded evidence is from Linux amd64 with Docker Engine 29.7.2,
   taken before the SQLite storage migration (#969) and the October agent

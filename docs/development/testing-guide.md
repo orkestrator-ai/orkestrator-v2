@@ -718,7 +718,7 @@ its own. `tests/unit/ci-workflows.test.ts` checks that the shards run every
 group and both backend classes once and that the gate reports on every pull request.
 
 GitHub Actions runs on the organisation's Free plan: at most 20 jobs at once,
-5 of them on macOS. When every merge kept its own full run and the packaged
+5 of them on macOS (see [macOS checks in CI](#macos-checks-in-ci)). When every merge kept its own full run and the packaged
 build validation ran on almost every change, demand passed that cap and jobs
 queued for over an hour (2026-11-10: 218 queued, 14 running). So:
 
@@ -726,8 +726,8 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   older run of CI. A regression on `main` shows on the next completed run.
 - Draft pull requests run no jobs; marking one ready for review starts them.
 - A first `changes` job lists what a pull request's merge commit changes and
-  `scripts/ci-changes.ts` turns the NUL-delimited paths into flags. The six
-  narrow job runs (the preview worker context and its two parity hosts, the
+  `scripts/ci-changes.ts` turns the NUL-delimited paths into flags. The five
+  narrow job runs (the preview worker context and its arm64 parity host, the
   mobile shell in two browsers, Claude's Windows hook-only qualification) run
   only when their flag is set, so a documentation-only pull request skips them. Lint,
   typecheck and the `root-bridges` shard always run, and a push to `main` runs every
@@ -758,12 +758,13 @@ queued for over an hour (2026-11-10: 218 queued, 14 running). So:
   failed test can still leave reusable build entries. Test tasks are
   `"cache": false`, so every test still runs.
 - `validate-bun-runtime.yml` (packaged desktop app and container image, on
-  four platforms including two macOS runners) runs on pull requests and merges
+  Linux x64 and arm64) runs on pull requests and merges
   only when Bun, dependencies, Docker or packaging inputs change, and nightly
   on `main` for everything else.
 - `electron-qualification.yml` runs the whole `mise run test:agent:electron`
   suite under `xvfb-run` on one Linux runner weekly and on demand, not on
   every change ([agent-testing.md](agent-testing.md#electron-specs-and-their-display)).
+- No pull request, push or schedule asks for a hosted Mac directly.
 
 The runner reports each group as soon as it finishes, but prints detailed
 failure sections in a stable order. It waits for every group, so one failure
@@ -789,6 +790,42 @@ The Playwright component suite and the real-stack agent suites are deliberately
 not part of `mise run test`; they require different fixtures and, for agent
 testing, an isolated running application profile. Select them using the table
 above and [agent-testing.md](agent-testing.md).
+
+### macOS checks in CI
+
+`macos-checks.yml` runs every check that needs a GitHub-hosted Mac, nightly on
+`main` and on demand: preview worker staging parity, the bundled Bun and packaged
+app on Apple silicon and Intel, the native menu, and the packaged log controls.
+A pull request runs only the Linux and Windows sides, so a macOS regression shows
+the next night. To check a branch before merging, start "macOS checks" on it from
+the Actions page, or run
+`gh workflow run macos-checks.yml --ref <branch> -f check=<check or all>`. Do
+that for a change to macOS packaging, the native menu or the pinned Bun.
+
+GitHub often has no Mac to give. It then cancels the job after 15 minutes or more
+and ends the whole workflow run as failed, whatever `continue-on-error` or a
+summary job says. So `macos-checks.yml` is one Linux job
+(`scripts/macos-checks.ts`) that starts each check in a run of its own
+(`macos-check-leg.yml`) and watches it. It cancels a leg no Mac has taken after
+ten minutes, which ends that run as cancelled and not as failed, and tries it up
+to four times with ten-minute pauses.
+
+What the "macOS checks" run shows, in its summary table and annotations:
+
+| Result | Meaning | The run |
+| --- | --- | --- |
+| Passed | The check ran on a Mac and passed | Green |
+| Failed | A job failed, was cancelled after it started, or could not be followed. The line names the check, the failing step and the leg's run | Red |
+| Did not run | No Mac came in any attempt. **Nothing was checked**, so this is no evidence about macOS. A warning says so, and the empty leg run is deleted, because its cancelled job would mark the commit as failed | Green, unless another check failed |
+
+Start a leg only through "macOS checks": one started directly ends red when no Mac
+comes. Cancelling a "macOS checks" run leaves its legs unwatched, so cancel their
+runs too.
+
+To add a check that needs a Mac, add its job to `macos-check-leg.yml`, its id to
+`MACOS_CHECKS` in the script and to the `check` options of both workflows.
+`tests/unit/ci-workflows.test.ts` fails when any other workflow asks for a hosted
+Mac, and when a Mac job drifts from the Linux job it shares steps with.
 
 ### Guards
 

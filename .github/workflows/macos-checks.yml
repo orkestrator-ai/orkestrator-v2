@@ -1,0 +1,47 @@
+name: macOS checks
+
+# Every check that needs a GitHub-hosted Mac, nightly and on demand. Pull
+# requests and pushes ask for no Mac: GitHub ends a run whose Mac job got no
+# runner as failed, although nothing was tested. This Linux job starts each
+# check in a run of its own (macos-check-leg.yml), retries one that gets no Mac,
+# and reports it as passed, failed or not run (scripts/macos-checks.ts,
+# docs/development/testing-guide.md, "macOS checks in CI").
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      check:
+        description: The check to run
+        type: choice
+        default: all
+        options:
+          - all
+          - preview-worker-parity
+          - bundled-bun-arm64
+          - bundled-bun-x64
+          - native-menu
+          - packaged-log-controls
+
+jobs:
+  checks:
+    name: macOS checks
+    runs-on: ubuntu-latest
+    # Four attempts of ten minutes with ten-minute pauses, then a 30-minute leg.
+    timeout-minutes: 180
+    # `actions: write` starts, cancels, reruns and deletes the legs' runs.
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up mise toolchain
+        uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+        with:
+          cache: "false"
+      - name: Run the checks and report each one
+        env:
+          CHECK: ${{ inputs.check || 'all' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun scripts/macos-checks.ts "$CHECK"

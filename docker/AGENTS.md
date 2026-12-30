@@ -423,15 +423,15 @@ else is rejected outright. `full` mode skips the firewall entirely.
     client-first text protocol on a named port must end its first command
     with `\n`; a live test must send whole lines, never a bare word.
   - An address an answer opened is safe only through the name check. Keep it
-    out of `allowed-domains` (which also relays nameless protocols), relay
-    nothing there before an allowed name is read, and never open one that is
-    not public or where the checks are not enforced.
-  - It does not see a name hidden inside TLS (an encrypted ClientHello,
-    domain fronting), checks only the first request of a kept-alive HTTP
-    connection, and leaves UDP entries and other protocols to the address
-    rules; an allowed service still accepts whatever it is sent. A closed
-    upstream port reads as a reset, not a refusal. Never describe it as
-    preventing exfiltration.
+    out of `allowed-domains`, relay nothing there before an allowed name is
+    read, check every HTTP request, trust `%answers` over the kernel's set,
+    and never open one that is not public or where checks are off.
+  - It does not see a name hidden inside TLS (ECH, domain fronting), checks
+    only the first request of a kept-alive HTTP connection to an
+    `allowed-domains` address, and leaves UDP and other protocols to the
+    address rules; an allowed service still accepts what it is sent. A
+    closed upstream port reads as a reset. Never describe it as preventing
+    exfiltration.
 - The one host port a restricted container may call is the backend's
   agent-tools server, at `host.docker.internal:<port>`
   (`host-service-ports`). That server listens on every host interface but

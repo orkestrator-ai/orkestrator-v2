@@ -581,9 +581,15 @@ ork_prefix_mask() {
 # Deletes tracked connections to entries that left the set; a policy 3 tuple
 # revokes only its own protocol and port. Sets ORK_REVOKED_ENTRIES and
 # ORK_REVOCATION ("conntrack" or "unavailable").
+#
+# With name checks an address can also be open because a DNS answer gave it
+# (ORK_ANSWER_SET). A connection made that way does not depend on this set, so
+# only those redirected to the daemon's port for this set are cut: the reply
+# port tells the two apart. The daemon ends a connection whose name left.
 ork_revoke() {
     local old="$1" new="$2" entry address count=0
-    local -a port=()
+    local -a port=() path=()
+    if [ "$(ork_filter_state)" = enforced ]; then path=(--reply-port-src "$ORK_FILTER_PROXY_PORT"); fi
     ORK_REVOKED_ENTRIES=0
     if ! command -v conntrack >/dev/null 2>&1; then
         ORK_REVOCATION=unavailable
@@ -599,6 +605,8 @@ ork_revoke() {
         if [[ "$entry" =~ $ORK_TUPLE ]]; then
             address="${BASH_REMATCH[1]}"
             port=(-p "${BASH_REMATCH[2]}" --dport "${BASH_REMATCH[3]}")
+            # UDP is not redirected.
+            if [ "${BASH_REMATCH[2]}" = tcp ]; then port+=("${path[@]}"); fi
         fi
         if [[ "$address" =~ $ORK_CIDR ]]; then
             conntrack -D "${port[@]}" -d "${address%/*}" --mask-dst "$(ork_prefix_mask "${address#*/}")" >/dev/null 2>&1 || true

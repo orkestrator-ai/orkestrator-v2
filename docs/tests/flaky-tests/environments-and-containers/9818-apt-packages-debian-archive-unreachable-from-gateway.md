@@ -172,3 +172,8 @@ check against origin/main reported open.
   x64. "Container live qualification" runs them on the pull request. The CDN's
   own rotation was not waited for.
 - **Stress:** none. The condition was forced, not raced.
+- **After review (2026-12-30):** the rules for such an address were tightened
+  (every HTTP request is checked, shared addresses and failures are handled
+  per name). The real-container results above are from before that and were
+  not repeated; the unit tests cover it, and the live case was extended for
+  the next qualification run.

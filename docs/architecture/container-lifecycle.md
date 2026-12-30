@@ -1623,7 +1623,10 @@ both the boot and every later change:
   records the set's members (`/var/lib/orkestrator/allowed-entries`), and the
   next refresh revokes what that record has and the new set lacks, at most
   one refresh interval (30 minutes) after the expiry. New connections to it
-  are refused from the moment it expires.
+  are refused from the moment it expires. With name checks, only connections
+  that went to the daemon through this set are cut (`--reply-port-src 31443`);
+  one made through an [answer address](#answer-addresses) goes on, even when
+  this set held the same tuple for a while.
 - **Edits.** `update-firewall.sh --set-domains <list>` (root, via `docker
   exec`) applies a list and then stores it in `/etc/orkestrator/allowed-domains`,
   so a restart boots with it; `--add`/`--remove` edit the stored list the same
@@ -1817,7 +1820,8 @@ mute counting for long).
 
 What it does not stop: a name hidden inside TLS (an encrypted ClientHello
 whose outer name is allowed, domain fronting), a second request with another
-Host on a kept-alive HTTP connection, an HTTP/2 connection a client reuses
+Host on a kept-alive HTTP connection to an address the firewall looked up
+itself, an HTTP/2 connection a client reuses
 for another name, UDP entries (QUIC), protocols other than TLS and HTTP on a
 named port, and anything an allowed service accepts, such as a push to an
 attacker's GitHub repository or a call with an attacker's API key. A
@@ -1832,10 +1836,12 @@ These limits were decided, not overlooked (to-do 6102, retired 2026-11-11):
   and hands the gateway every byte. Refusing any ClientHello that carries
   the ECH extension is not an option either: Chrome and Playwright send a
   GREASE ECH extension on every connection.
-- Only the first request on a plain HTTP connection is checked. Checking
-  every one needs body framing (chunked, `Content-Length`, upgrades) on the
-  data path, for plain HTTP on a named port, which is rare and was answered
-  by the same server.
+- Only the first request on a plain HTTP connection to an address in
+  `allowed-domains` is checked. Checking every one needs body framing
+  (chunked, `Content-Length`, upgrades) on the data path, for plain HTTP on a
+  named port, which is rare and was answered by the same server. A connection
+  to an [answer address](#answer-addresses) does get that check, because the
+  name is all that keeps such an address to the allowed site.
 - UDP entries and other protocols stay address-only. They are opt-in per
   port, and reading a QUIC Initial's SNI needs QUIC decryption in the daemon.
 - A refused upstream stays a reset. Keeping it a refusal needs TPROXY with
@@ -1877,18 +1883,49 @@ What an answer opens:
   passes nothing from the server to the client first. Another site at the
   same address is therefore refused by name, and an SSH or database entry
   still works only at addresses the firewall itself looked up. The limits
-  above on what a name check can see apply here as well.
+  above on what a name check can see apply here as well, except that every
+  plain HTTP request is checked.
+
+Every request on a plain HTTP connection there must ask for the site the
+connection was opened for. The daemon follows the framing (`Content-Length`,
+chunked) to find where each request starts, and accepts only framing no server
+could read differently: no bare CR or LF, folded or malformed field, second
+length, or chunk extension or trailer. A first request that fails gets the
+403. After one was relayed, the connection ends instead: the server gets
+nothing more, and the client gets the answers still due and then the end. A
+connection that switches protocols (`Upgrade`, so also a plain `ws://` one)
+ends at the first bytes that are not such a request.
+
+A client of a protocol without a name (SSH, a database) could connect to such
+an address but never use it. The daemon refuses it at its first bytes, or
+after 5 s when it waits for the server to speak, and then stops opening that
+port for the names that led there for six hours and closes what they had open.
+From then on the client is rejected at once at a new address and can go on to
+one the firewall looked up. The first attempt still fails late. A port where a
+client has asked for the site over TLS or HTTP, and port 443, are never closed
+this way.
 
 An address stays open for its record's TTL, but at least one hour and at most
-six, after the last answer that held it, by a kernel timeout. Up to 32 addresses
-of one answer are opened, 512 tuples per name and 4096 in all; at a bound the
-tuple that would expire first is closed. Running out closes an address to new
-connections only: a connection in use goes on, and a refresh, which rebuilds
-`allowed-domains`, leaves this set alone. An address that `allowed-domains` holds
-too is matched there first and keeps that set's rules, revocation after its
-expiry included. Removing a name closes its addresses and its open connections.
-A restarted daemon starts from an empty set, which the next answers fill. If
-`ipset` fails, the answer is still relayed and the address stays closed.
+six, after the last answer that held it, by a kernel timeout. Each name has its
+own deadline for an address it shares: the address closes when the last one
+passes or its name is removed. A repeated answer is not written to the kernel
+at once; the daemon renews the timeout in its last five minutes, so the
+address lasts as long as the latest answer said. Up to 32 addresses of one
+answer are opened, 512 tuples per name and 4096 in all. A name at its bound
+gives up its hold on the tuple it would lose first, which stays open for
+another name that has it; at the bound of the set that tuple is closed. Running
+out closes an address to new connections only: a connection in use goes on,
+and a refresh, which rebuilds `allowed-domains`, leaves this set and its
+connections alone. An address that `allowed-domains` holds too is matched there
+first and keeps that set's rules, revocation after its expiry included.
+Removing a name closes its addresses and its open connections.
+
+The daemon relays a new connection only to an address it has on record, not to
+whatever the kernel's set holds. A restarted daemon has none and empties the
+set; the next answers fill it. If `ipset` fails or takes longer than a second,
+the answer is still relayed, the record is dropped, every address in the set is
+refused, and the daemon retries emptying it every ten seconds. While it cannot
+read the gateway's own networks, answers open nothing.
 `update-firewall.sh --list` prints both sets.
 
 Without enforced name checks nothing is opened this way, because there would be

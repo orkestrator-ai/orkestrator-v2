@@ -157,7 +157,8 @@ async function restart(containerId: string): Promise<void> {
 // body, and a server-first TCP service (a banner, then echo).
 const FIXTURE_SERVER = `
 let requests = 0;
-Bun.serve({ hostname: "0.0.0.0", port: 8080, async fetch(request) {
+// 31444 is also a port number of the gateway's own daemon.
+for (const port of [8080, 31444]) Bun.serve({ hostname: "0.0.0.0", port, async fetch(request) {
   if (new URL(request.url).pathname === "/count") return new Response(String(requests));
   requests++;
   const body = new Uint8Array(await request.arrayBuffer());
@@ -860,7 +861,13 @@ describe("M12 name checks at the egress gateway", () => {
       // Not private, and routed nowhere but to the fixture (startFixture).
       const [first, second] = ["11.22.33.44", "11.22.33.55"];
       const { environment, context, containerId, gateway } = await createRuntime("answers", {
-        domains: ["registry.npmjs.org", `${site}:8080`, `${site}:2525`, `${site}:2526/udp`],
+        domains: [
+          "registry.npmjs.org",
+          `${site}:8080`,
+          `${site}:31444`,
+          `${site}:2525`,
+          `${site}:2526/udp`,
+        ],
       });
       await startRuntime(containerId);
       const fixture = await startFixture(gateway, "answers", [first, second]);
@@ -959,8 +966,28 @@ describe("M12 name checks at the egress gateway", () => {
       );
       expect(await opened("allowed-domains")).not.toContain(`${first},tcp:8080`);
       // The entry's TCP ports and no other; nothing for its UDP port.
-      expect(await opened("allowed-answers")).toEqual([`${first},tcp:2525`, `${first},tcp:8080`]);
+      expect(await opened("allowed-answers")).toEqual([
+        `${first},tcp:2525`,
+        `${first},tcp:31444`,
+        `${first},tcp:8080`,
+      ]);
       expect(await fetchCode(`http://${first}:2526/`)).toMatch(/rc=7$/);
+      // A remote port that is also one of the daemon's own numbers works, by
+      // way of an answer and of the firewall's own set; the daemon's port
+      // itself still takes no direct connection.
+      expect(await fetchCode(`http://${site}:31444/`)).toMatch(/^200\nrc=0$/);
+      const remote = `${first},tcp:31444`;
+      await inGateway(gateway, "ipset", "add", "allowed-domains", remote, "timeout", "600");
+      expect(await fetchCode(`http://${site}:31444/`)).toMatch(/^200\nrc=0$/);
+      await inGateway(gateway, "ipset", "del", "allowed-domains", remote);
+      const own = await inGateway(
+        gateway,
+        "sh",
+        "-c",
+        "ip -4 route get 192.0.2.1 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'",
+      );
+      expect(own).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+      expect(await fetchCode(`-H 'Host: ${site}' http://${own}:31444/`)).toMatch(/rc=(?:52|56)$/);
 
       // Another site at the same address is refused by name, and its lookup too.
       const before = await fixtureRequests(fixture);
@@ -969,6 +996,25 @@ describe("M12 name checks at the egress gateway", () => {
       );
       expect(await dig(containerId, `tenant.${RUN}.invalid A`)).toContain("status: REFUSED");
       expect(await fixtureRequests(fixture)).toBe(before);
+      // Nor does it reach the server as a later request on a connection opened
+      // for the allowed site: pipelined, then after a response.
+      expect(
+        await inRuntime(
+          containerId,
+          `perl -MIO::Socket::INET -e '$SIG{PIPE} = "IGNORE"; alarm 60;
+            my ($address, @hosts) = @ARGV;
+            for my $wait (0, 1) {
+              my $s = IO::Socket::INET->new(PeerAddr => $address, PeerPort => 8080, Timeout => 5) or die "connect";
+              $s->autoflush(1);
+              my ($first, $second) = map { "GET / HTTP/1.1\\r\\nHost: $_\\r\\n\\r\\n" } @hosts;
+              if ($wait) { print {$s} $first; sysread($s, my $head, 4096) or die "no response"; print {$s} $second; }
+              else { print {$s} $first . $second; }
+              1 while sysread($s, my $rest, 4096);
+              print "ended;";
+            }' ${first} ${site}:8080 tenant.${RUN}.invalid`,
+        ),
+      ).toMatch(/^ended;ended;\nrc=0$/);
+      expect(await fixtureRequests(fixture)).toBe(before + 2);
       // A protocol that carries no name gets nothing there: no banner from the
       // server, and no byte to it.
       expect(
@@ -977,6 +1023,10 @@ describe("M12 name checks at the egress gateway", () => {
           `timeout 5 bash -c 'exec 3<>/dev/tcp/${first}/2525; printf "EHLO mail.test\\r\\n" >&3; cat <&3'`,
         ),
       ).not.toMatch(/220|EHLO/);
+      // Such a client is better rejected at once: the port is closed to
+      // answers from here on, also for the next address.
+      expect(await opened("allowed-answers")).toEqual([`${first},tcp:31444`, `${first},tcp:8080`]);
+      expect(await fetchCode(`http://${first}:2525/`)).toMatch(/rc=7$/);
 
       // A connection opened now is used again after each change below.
       await docker([
@@ -1020,15 +1070,25 @@ describe("M12 name checks at the egress gateway", () => {
       await answerWith(second, fixtureAddress, "127.0.0.1", "169.254.169.254", "168.63.129.16");
       expect(await fetchCode(`http://${site}:8080/`)).toMatch(/^200\nrc=0$/);
       expect(await opened("allowed-answers")).toEqual([
-        `${first},tcp:2525`,
+        `${first},tcp:31444`,
         `${first},tcp:8080`,
-        `${second},tcp:2525`,
+        `${second},tcp:31444`,
         `${second},tcp:8080`,
       ]);
 
       // The first address runs out: new connections are refused, the open one
-      // goes on, and a refresh of the firewall's own set changes neither.
+      // goes on, and a refresh of the firewall's own set changes neither, even
+      // when that set held the first address too and loses it now.
       await answerWith(second);
+      await inGateway(
+        gateway,
+        "ipset",
+        "add",
+        "allowed-domains",
+        `${first},tcp:8080`,
+        "timeout",
+        "600",
+      );
       await inGateway(
         gateway,
         "sh",
@@ -1037,6 +1097,7 @@ describe("M12 name checks at the egress gateway", () => {
       );
       await Bun.sleep(2_500);
       await inGateway(gateway, "/usr/local/bin/update-firewall.sh", "--refresh");
+      expect(await opened("allowed-domains")).not.toContain(`${first},tcp:8080`);
       expect(await fetchCode(`-H 'Host: ${site}' http://${first}:8080/`)).toMatch(/rc=7$/);
       expect(await held(2)).toMatch(/^answered\nrc=0$/);
       expect(await opened("allowed-answers")).toContain(`${second},tcp:8080`);

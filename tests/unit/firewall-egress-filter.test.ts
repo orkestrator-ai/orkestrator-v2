@@ -383,7 +383,7 @@ esac`;
       "dig",
       `perl '${join(dir, "check-connections.pl")}' >> '${join(dir, "connections")}' 2> '${join(dir, "connection-errors")}' || exit 1; printf '%s: %s\\n' "\${@: -1}" "$(tr '\\n' ';' < "${join(dir, "run-firewall", "egress-names")}")" >> "${join(dir, "lookups")}"; echo "\${@: -1}. 60 IN A 198.51.100.7"`,
     );
-    writeStub(bin, "conntrack", "exit 0");
+    writeStub(bin, "conntrack", `printf '%s\\n' "$*" >> '${join(dir, "revoked")}'`);
     writeStub(bin, "chown", "exit 0");
     return Bun.spawnSync({
       cmd: ["bash", script, "--set-domains", "b.example,b.example:8080"],
@@ -408,6 +408,11 @@ esac`;
         );
         expect(readFileSync(join(dir, "run-firewall", "egress-names"), "utf8")).toBe(
           "b.example tcp:443\nb.example tcp:8080\n",
+        );
+        // The address that left: only connections redirected to the port for
+        // the firewall's own set, never one an answer's address carries.
+        expect(readFileSync(join(dir, "revoked"), "utf8")).toBe(
+          "-D -p tcp --dport 443 --reply-port-src 31443 -d 192.0.2.10\n",
         );
       });
     },

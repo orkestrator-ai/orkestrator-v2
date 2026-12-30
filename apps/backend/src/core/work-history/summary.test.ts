@@ -40,6 +40,59 @@ const times = (steps: readonly { step: string; startedAt: string; endedAt: strin
   steps.map(({ step, startedAt, endedAt }) => [step, startedAt, endedAt]);
 
 describe("a build", () => {
+  test("shows each command's wait for the machine apart from its other waiting", () => {
+    const record = summary(
+      build({
+        iteration: 1,
+        // Kept by a version that did not measure the machine's part.
+        validationHistory: [
+          {
+            runId: "run-1",
+            iteration: 0,
+            status: "completed",
+            headRef: "a".repeat(40),
+            startedAt: minute(15),
+            completedAt: minute(21),
+            commands: [
+              {
+                id: "test",
+                command: "mise run test",
+                status: "passed",
+                exitCode: 0,
+                durationMs: 120_000,
+                queuedMs: 180_000,
+              },
+            ],
+          },
+        ],
+        validationRun: testRun("run-2", 40, 50, [
+          {
+            command: "mise run test",
+            durationMs: 300_000,
+            queuedMs: 240_000,
+            machineWaitMs: 200_000,
+          },
+          { command: "mise run lint", durationMs: 20_000, queuedMs: 30_000, machineWaitMs: 0 },
+        ]),
+      }),
+    );
+    const waits = record.tests.runs.map((run) => ({
+      run: [run.waitedMs, run.machineWaitMs],
+      commands: run.commands.map((command) => [command.waitedMs, command.machineWaitMs]),
+    }));
+    expect(waits).toEqual([
+      { run: [180_000, "unknown"], commands: [[180_000, "unknown"]] },
+      {
+        run: [270_000, 200_000],
+        commands: [
+          [240_000, 200_000],
+          [30_000, 0],
+        ],
+      },
+    ]);
+    expect([record.waitedMs, record.machineWaitMs]).toEqual([450_000, 200_000]);
+  });
+
   test("that validates before every review keeps each round's steps, waits and tests", () => {
     const record = summary(
       build({
@@ -146,6 +199,7 @@ describe("a build", () => {
       result: "passed",
       exitCode: 0,
       waitedMs: 240_000,
+      machineWaitMs: "unknown",
       ranMs: 300_000,
       tests: { ran: 40, passed: 39, failed: 0, skipped: 1 },
     });

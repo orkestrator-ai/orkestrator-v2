@@ -73,7 +73,25 @@ another, because each startup compiles into the same checkout.
 `BROWSER_SUITE_PARTS` (`apps/desktop/scripts/dev/isolated-browser.ts`) lists the
 heavy specs per part, balanced by measured run time; one more part runs every
 other spec in the config, so a new spec needs no list. Specs must therefore not
-rely on what an earlier file left in the profile. A fixed `--agent-tools-port <n>` can be bound by only one
+rely on what an earlier file left in the profile.
+
+**Name specs to run only those.** Names may be given with or without their path
+and `.spec.ts`, beside any profile flags:
+
+```bash
+mise run test:agent:browser:isolated cli-ui.spec.ts graph-run-view.spec.ts
+```
+
+Only the parts that hold a named spec start, each in its own profile with just
+those specs, and every profile is removed afterwards as usual. A name that is
+not in `playwright.browser.config.ts` fails before any profile starts. A named
+spec skips the same cases as in the whole suite: its `Docker fixture` cases need
+`test:agent:docker:isolated`, and its live cases their own opt-in. The design
+and Docker tasks take no names. Pipelines and review plans do not choose names
+by themselves: a change under `e2e/agent-testing/` still runs the whole suite
+there.
+
+A fixed `--agent-tools-port <n>` can be bound by only one
 backend, so that run keeps every spec in one profile. The design task runs one
 profile.
 

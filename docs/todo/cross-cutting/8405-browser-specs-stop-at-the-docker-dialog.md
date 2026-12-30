@@ -16,6 +16,8 @@ Analysed 2026-12-29 against `main` at `c18ccd245`. Found by the Test step of ork
 
 **Investigation.** `continueWithoutDocker` (`e2e/agent-testing/sidebar-project.ts`) already dismisses the dialog for `cli-ui`, `graph-designer-editing`, `graph-designer-mock` and `graph-run-view`, and `browser-gateway.spec.ts` has its own handler. These specs have neither: `agent-accounts`, `container-rebuild-cycle`, `design-canvas`, `external-folder-drop`, `file-save-conflicts`, `graph-designer`, `lazy-startup-dialogs`, `native-draft-attachments`, `pull-request-pane`, `terminal-input-resume` and `web-annotations-gateway`. `mise run test:agent:docker:isolated` needs the daemon to build its image, so it cannot run there at all and is not part of this task.
 
+**Since then (2026-12-30).** #3066 took the second option below: the shared fixture `e2e/agent-testing/browser-test.ts` dismisses the dialog on every page (`docker-startup-dialog.ts`), and all 11 specs named above import their `test` from it. What is left is the run under Needs verification. ork-1229 did not do it: its build ran on beelink, where Docker works, so the dialog never opens there.
+
 **Decisions.**
 
 - **Where should the dialog be dismissed?**
@@ -33,7 +35,7 @@ Analysed 2026-12-29 against `main` at `c18ccd245`. Found by the Test step of ork
 
 ## Needs verification
 
-- On a host where `docker info` is refused, run `mise run test:agent:design:isolated` and `mise run test:agent:browser:isolated`. No failed case's page snapshot should show the dialog.
+- On a host where `docker info` is refused, run `mise run test:agent:design:isolated` and `mise run test:agent:browser:isolated`. No failed case's page snapshot should show the dialog. Then this to-do can close. For a first look, name a few of the specs above, for example `mise run test:agent:browser:isolated file-save-conflicts.spec.ts pull-request-pane.spec.ts`.
 
 ## Related
 

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolveRuntimeProfile, type RuntimeToolDownload } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
@@ -249,6 +250,80 @@ export const BROWSER_SUITE_PARTS: readonly (readonly string[])[] = [
     "e2e/agent-testing/graph-run-view.spec.ts",
   ],
 ];
+const BROWSER_SUITE_CONFIG = "e2e/agent-testing/playwright.browser.config.ts";
+const BROWSER_SPEC_DIRECTORY = "e2e/agent-testing";
+
+/**
+ * The specs the browser suite runs, by path from the repository root. Read from
+ * the config's text: importing the config would move this process to the
+ * suite's private temporary directory.
+ */
+export function browserSuiteSpecs(root = repositoryRoot): string[] {
+  const source = readFileSync(path.join(root, BROWSER_SUITE_CONFIG), "utf8");
+  const list = /testMatch: \[([^\]]*)\]/.exec(source)?.[1] ?? "";
+  const specs = [...list.matchAll(/"([^"]+\.spec\.ts)"/g)].map(
+    (match) => `${BROWSER_SPEC_DIRECTORY}/${match[1]}`,
+  );
+  if (specs.length === 0) throw new Error(`No specs found in ${BROWSER_SUITE_CONFIG}`);
+  return specs;
+}
+
+/**
+ * The specs `names` stand for, each once: a file name or its path, with or
+ * without `.spec.ts`. Throws for a name the browser suite does not run, since
+ * Playwright would only say "No tests found" once the profiles are up.
+ */
+export function resolveBrowserSpecs(names: readonly string[], root = repositoryRoot): string[] {
+  if (names.length === 0) return [];
+  const suite = new Set(browserSuiteSpecs(root));
+  const resolved = new Set<string>();
+  const problems: string[] = [];
+  for (const name of names) {
+    const file = name.endsWith(".spec.ts") ? name : `${name}.spec.ts`;
+    const spec = path
+      .relative(root, path.resolve(root, file.includes("/") ? "." : BROWSER_SPEC_DIRECTORY, file))
+      .split(path.sep)
+      .join("/");
+    if (suite.has(spec)) resolved.add(spec);
+    else if (existsSync(path.join(root, spec)))
+      problems.push(`${name} is not in the browser suite, so another task runs it.`);
+    else problems.push(`There is no app spec ${name}.`);
+  }
+  if (problems.length > 0)
+    throw new Error(
+      `${problems.join("\n")}\nNo profile was started. ${BROWSER_SUITE_CONFIG} lists the specs you can name.`,
+    );
+  return [...resolved];
+}
+
+/** Splits the command line into spec names and the profile's `dev:test` flags. */
+export function splitSpecArguments(args: readonly string[]): {
+  specs: string[];
+  profileArgs: string[];
+} {
+  const specs: string[] = [];
+  const profileArgs: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index]!;
+    if (!argument.startsWith("-")) {
+      specs.push(argument);
+      continue;
+    }
+    profileArgs.push(argument);
+    if (PROFILE_OPTIONS.has(argument) && index + 1 < args.length) profileArgs.push(args[++index]!);
+  }
+  return { specs, profileArgs };
+}
+
+/** The parts of {@link BROWSER_SUITE_PARTS} that hold `specs`, each with only those. */
+function partsOf(specs: readonly string[]): string[][] {
+  const listed = new Set(BROWSER_SUITE_PARTS.flat());
+  return [
+    ...BROWSER_SUITE_PARTS.map((part) => part.filter((spec) => specs.includes(spec))),
+    specs.filter((spec) => !listed.has(spec)),
+  ].filter((part) => part.length > 0);
+}
+
 /** Read by `playwright.browser.config.ts`: comma-separated spec names another part runs. */
 export const BROWSER_SUITE_ELSEWHERE_ENV = "ORKESTRATOR_AGENT_TEST_SPECS_ELSEWHERE";
 
@@ -379,6 +454,11 @@ export interface IsolatedBrowserOptions {
   /** Runs this suite instead of the browser agent suite. */
   suite?: IsolatedSuite;
   /**
+   * Runs only these specs of the browser agent suite, named as for
+   * {@link resolveBrowserSpecs}, in the parts that hold them. Empty runs all.
+   */
+  specs?: readonly string[];
+  /**
    * The disposable profile's name; generated when absent. Further shard
    * profiles are named after it (`<profile>-2`, …).
    */
@@ -409,6 +489,9 @@ export interface IsolatedBrowserOptions {
 
 /** A foreground launcher is started concurrently, never awaited as a setup command. */
 export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): Promise<number> {
+  if (options.specs?.length && (options.docker || options.design || options.suite))
+    throw new Error("Only the browser agent suite takes spec names");
+  const specs = resolveBrowserSpecs(options.specs ?? []);
   const isolatedArgs = isolatedProfileArguments(options.profileArgs);
   const profileArgs = options.docker ? dockerProfileArguments(isolatedArgs) : isolatedArgs;
   const profile = options.profile ?? `qa-browser-${randomUUID().slice(0, 12)}`;
@@ -420,7 +503,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     throw new Error("Docker qualification runs its own shard profiles, not companion profiles");
   // One Playwright run per entry, each in its own profile: the spec files it
   // selects. An entry with no files runs everything the config selects, less
-  // what the other entries name.
+  // what the other entries name. Named specs start only the parts they are in.
   // A fixed agent tools port can be bound by one backend only, so it keeps the
   // whole suite in one profile.
   const wholeSuite = !options.docker && !options.design && !options.suite;
@@ -429,8 +512,10 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   const shards: ReadonlyArray<readonly string[]> = options.docker
     ? dockerFixtureShards(profileArgs)
     : split
-      ? [...BROWSER_SUITE_PARTS, []]
-      : [[]];
+      ? specs.length > 0
+        ? partsOf(specs)
+        : [...BROWSER_SUITE_PARTS, []]
+      : [specs];
   const runProfiles = shards.map((_, index) => (index === 0 ? profile : `${profile}-${index + 1}`));
   // The runner is usually started by an agent inside the production app; its
   // launchers and Playwright runs must not inherit that app's addresses and
@@ -680,7 +765,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
           "playwright",
           "test",
           "--config",
-          options.suite?.config ?? "e2e/agent-testing/playwright.browser.config.ts",
+          options.suite?.config ?? BROWSER_SUITE_CONFIG,
           ...(options.design && !options.suite ? ["e2e/agent-testing/design-canvas.spec.ts"] : []),
           ...files,
           ...(options.docker ? ["--grep", "Docker fixture"] : []),

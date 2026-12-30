@@ -81,8 +81,8 @@ function elapsed(startedAt: string, endedAt: string): Count {
 }
 
 /** The sum of the known values; unknown when there are none. */
-function sum(values: readonly Count[]): Count {
-  const known = values.filter((value) => value !== UNKNOWN);
+function sum(values: readonly (Count | undefined)[]): Count {
+  const known = values.filter((value) => value !== undefined && value !== UNKNOWN);
   return known.length ? known.reduce<number>((total, value) => total + value, 0) : UNKNOWN;
 }
 
@@ -114,6 +114,7 @@ function testCommand(result: Record<string, unknown>): WorkTestCommand {
     result: commandResult(result.status),
     exitCode: Number.isSafeInteger(result.exitCode) ? (result.exitCode as number) : UNKNOWN,
     waitedMs: count(result.queuedMs),
+    machineWaitMs: count(result.machineWaitMs),
     ranMs: count(result.durationMs),
     tests:
       summary || ran !== UNKNOWN
@@ -156,6 +157,7 @@ function testRun(
     endedAt,
     elapsedMs: elapsed(startedAt, endedAt),
     waitedMs: sum(results.map((command) => command.waitedMs)),
+    machineWaitMs: sum(results.map((command) => command.machineWaitMs)),
     ranMs: sum(results.map((command) => command.ranMs)),
     result,
     commands: results.slice(0, WORK_HISTORY_LIMITS.commands),
@@ -531,6 +533,7 @@ export function summarizeBuild(
     testOrder: testsRunAfterFixes(pipeline) ? "after-fixes" : "before-review",
     change: changeSize(context, pipeline.reviewPackage),
     waitedMs: sum(runs.map((run) => run.waitedMs)),
+    machineWaitMs: sum(runs.map((run) => run.machineWaitMs)),
     steps: ordered,
     tests: { runs, ...(selected ? { selected } : {}) },
     pullRequest: pullRequest(pipeline.shippedPullRequestUrl, context.environment),
@@ -813,6 +816,7 @@ export function summarizeReview(
     testOrder: testing ? testing.order : "before-review",
     change: changeSize(context, workflow.reviewPackage),
     waitedMs: sum(runs.map((run) => run.waitedMs)),
+    machineWaitMs: sum(runs.map((run) => run.machineWaitMs)),
     steps,
     tests: { runs, ...(selected ? { selected } : {}) },
     pullRequest: pullRequest(undefined, context.environment),

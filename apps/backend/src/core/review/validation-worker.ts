@@ -444,7 +444,15 @@ async function execute(cmd, index, readyAt) {
   let grantedWorkers;
   const queuedAt = readyAt ?? Date.now();
   result.status = "queued";
-  result.queuedMs = Date.now() - queuedAt;
+  // From here an ordinary command waits only for the machine. What it waited
+  // before was its own run's: the command budget, a resource, earlier commands.
+  const machineSince = Date.now();
+  const noteWait = () => {
+    const now = Date.now();
+    result.machineWaitMs = now - machineSince;
+    result.queuedMs = now - queuedAt;
+  };
+  noteWait();
   const cooperative = cmd.cwd === "." && policy.cooperativeCommands.includes(cmd.command);
   const profile = cmd.cwd === "." ? policy.profiles[cmd.command] ?? {} : {};
   // Occupy this command's local slot even while it waits on the host. Otherwise
@@ -475,7 +483,7 @@ async function execute(cmd, index, readyAt) {
         const reason = queueRetryReason(error);
         if (reason === undefined) throw error;
         result.queueReason = reason;
-        result.queuedMs = Date.now() - queuedAt;
+        noteWait();
         result.capacityWaitMs = Date.now() - (openingSince ??= Date.now());
         persist();
         if (stopping) throw new Error("Validation was cancelled while queued");
@@ -513,7 +521,7 @@ async function execute(cmd, index, readyAt) {
         if (reason === undefined) throw error;
         result.queueReason = reason;
         delete result.queueWait;
-        result.queuedMs = Date.now() - queuedAt;
+        noteWait();
         result.capacityWaitMs = Date.now() - hostQueuedAt;
         persist();
         if (stopping) throw new Error("Validation was cancelled while queued");
@@ -560,7 +568,7 @@ async function execute(cmd, index, readyAt) {
           grantedWorkers = status.selfStarted ? status.workers : Math.max(status.workers, Math.floor(wanted * status.workers / workers));
           break;
         }
-        result.queuedMs = Date.now() - queuedAt;
+        noteWait();
         result.capacityWaitMs = Date.now() - hostQueuedAt;
         if (stopping) throw new Error("Validation was cancelled while queued");
         if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
@@ -568,9 +576,11 @@ async function execute(cmd, index, readyAt) {
         await delay(100);
       }
     }
-    result.queuedMs = Date.now() - queuedAt;
-    // A cooperative runner reports only its own host wait; keep the local wait.
+    noteWait();
+    // A cooperative runner reports only its own host wait; keep the local wait
+    // and what opening the queue took.
     const localQueuedMs = result.queuedMs;
+    const openingWaitMs = result.machineWaitMs;
     if (stopping) throw new Error("Validation was cancelled before execution");
     if (stoppedCommands.has(cmd.id)) throw new Error(STOPPED_BEFORE_START);
   let cwd;
@@ -670,6 +680,8 @@ async function execute(cmd, index, readyAt) {
     endIfFenced();
     const child = spawn("bash", ["-lc", shell, "review-validation", cmd.command, String(process.pid), cpuPath, fencePath(directory)], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     spawned = child.pid !== undefined;
+    // Its runner measures the rest. Until it reports, nobody knows that wait.
+    if (cooperative && spawned) delete result.machineWaitMs;
     children.add(child);
     if (child.pid) {
       groups.set(child.pid, { pid: child.pid, identity: workerIdentity(require, child.pid) });
@@ -733,6 +745,7 @@ async function execute(cmd, index, readyAt) {
         result.status = value.state === "queued" ? "queued" : "running";
         result.durationMs = value.executionMs;
         result.queuedMs = localQueuedMs + value.queuedMs;
+        result.machineWaitMs = openingWaitMs + value.queuedMs;
         result.executionUpdatedAt = new Date(value.heartbeat).toISOString();
         result.queueReason = typeof value.queueReason === "string" && value.queueReason.length > 0 && value.queueReason.length <= 1024 ? value.queueReason : undefined;
         result.queueWait = value.state === "queued" && isQueueWait(value.queueWait) ? value.queueWait : undefined;
@@ -962,7 +975,7 @@ async function main() {
       if (!ownsLock) {
         run.queueReason = "Waiting for another validation in this workspace";
         if (Date.now() - queuedAt > QUEUE_TIMEOUT_MS) {
-          for (const result of run.results) Object.assign(result, { status: "incomplete", queuedMs: Date.now() - queuedAt, capacityWaitMs: Date.now() - queuedAt, limitation: "Workspace capacity wait expired; command did not run" });
+          for (const result of run.results) Object.assign(result, { status: "incomplete", queuedMs: Date.now() - queuedAt, machineWaitMs: 0, capacityWaitMs: Date.now() - queuedAt, limitation: "Workspace capacity wait expired; command did not run" });
           run.status = "completed";
           return;
         }
@@ -1127,6 +1140,7 @@ async function main() {
           const result = run.results[index];
           result.status = "queued";
           result.queuedMs = Date.now() - readyAt.get(index);
+          result.machineWaitMs = 0;
           result.queueReason = blockers.length
             ? "Waiting for " + blockers.join(", ") + " to release a shared workspace resource"
             : "Waiting for this review's local command budget";

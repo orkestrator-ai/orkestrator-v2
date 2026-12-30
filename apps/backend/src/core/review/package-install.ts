@@ -190,7 +190,7 @@ export function createPackageInstaller(
       const before = moves[index + 1]?.commit;
       const arrived =
         /\(start\): checkout |: Fast-forward\b/.test(did) ||
-        (/^reset: moving to /.test(did) &&
+        (did.startsWith("reset: moving to ") &&
           !moves.slice(index + 1).some((earlier) => earlier.commit === commit));
       return arrived &&
         before !== undefined &&

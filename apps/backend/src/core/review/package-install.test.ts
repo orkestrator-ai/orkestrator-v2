@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -111,6 +111,10 @@ function installerFor(
 ) {
   const reasons: string[] = [];
   const notes: string[] = [];
+  // The folder's name becomes part of a ref, so it has the form of a run's id:
+  // Git refuses a name that starts with a dot.
+  const directory = path.join(root, ".orkestrator", "test-run");
+  mkdirSync(directory, { recursive: true });
   const realGit: PackageInstallerDependencies["git"] = (args, index) => {
     const result = spawnSync("git", args, {
       cwd: root,
@@ -124,7 +128,7 @@ function installerFor(
       createRequire(import.meta.url),
       {
         root,
-        directory: path.join(root, ".orkestrator"),
+        directory,
         headRef,
         targetRef: "main",
         install,
@@ -501,6 +505,7 @@ test.each([
     expect(git("status", "--porcelain")).toBe("");
     expect(await recorded(root)).toBe(git("rev-parse", "HEAD"));
     expect(git("for-each-ref", BEFORE_INSTALL_REF)).toBe("");
+    expect(git("show", `${KEPT_INSTALL_CHANGES_REFS}/test-run-1:bun.lock`)).toBe("changed");
   },
   30_000,
 );

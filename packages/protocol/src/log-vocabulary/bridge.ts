@@ -316,6 +316,8 @@ export const BRIDGE_LOG_AREAS = defineLogAreas({
       "rollout.hydrate-failed": "A rollout could not be read to hydrate a thread.",
       "runtime-env.refresh-failed":
         "Refreshing the runtime environment failed; the last values stay.",
+      "runtime-env.refresh-timed-out":
+        "Refreshing the runtime environment took too long and was stopped; the last values stay.",
       "runtime-env.refreshed": "Runtime environment variables changed; names only, never values.",
       "server-request.answer-failed": "Answering a server request failed.",
       "server-request.flush-timeout": "An answer to a server request did not flush in time.",

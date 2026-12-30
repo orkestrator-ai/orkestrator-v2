@@ -1,7 +1,9 @@
 # Tool call wins: where agents wait, and what to speed up
 
 Date: 2026-12-30, against `main` at `e08e6a906`. Session history of this project
-from seven machines. Nothing proposed here has been built.
+from seven machines. Nothing proposed here has been built. The same day the user
+went through every proposal; the [decisions](#what-was-decided) and the checks made
+for them are included.
 
 Each figure says how it is known:
 
@@ -24,15 +26,9 @@ Each figure says how it is known:
   typically takes 3.1 seconds and one `mise run test` command 6.5 minutes. These
   are times per command for different amounts of testing. A change usually needs
   several commands, so this is not how much faster a whole change is checked.
-- **Worth doing next:**
-  1. Measure whether the new test queue shortens the long waits. It was merged
-     on 29 December, too late for these figures.
-  2. Get the isolated app suite in pipelines to pass, and let it run only the
-     specs a change needs. It failed in 34 of 36 runs.
-  3. Decide whether every release needs a person's approval.
-  4. Find out why a quarter of the browser suite runs last about 30 minutes, and
-     stop those that are clearly failing early.
-  5. Have agents ask for several look-ups at once.
+- **Next:** record how long a test waits for the machine, let the app suite run only
+  the specs a change needs, and give the full browser suite more than 30 minutes.
+  Then count again. See [What was decided](#what-was-decided).
 - **Most tool calls are already fast.** Reading a file, a Git command or one of
   Orkestrator's own tools typically takes under a fifth of a second. Making
   those 10 times faster would change nothing you could notice.
@@ -40,9 +36,9 @@ Each figure says how it is known:
 | Win | Saved per week | How sure | Effort | Really 10x? |
 | --- | ---: | --- | --- | --- |
 | [1. Test queue](#1-end-the-long-waits-in-the-test-queue) | Not known, at most 28 h | Upper bound, calculated from five days | Small to check, medium if more is needed | Not known |
-| [2. App suites in pipelines](#2-fix-the-app-suites-in-pipelines-and-name-their-specs) | about 11 h of command time, effect on builds not known | Cost measured, saving estimated | Small to medium | No, about 7x |
-| [3. Release approval](#3-take-the-approval-wait-out-of-releases) | at most 3.3 h, agent only idle | Calculated scenario | Medium, not verified, your decision | Likely for the releases that wait, not shown |
-| [4. Stop failing browser suites](#4-stop-a-failing-browser-suite-early) | Not known, the runs in question cost 4.5 h | Cost calculated, cause not known | Small to check | Not known |
+| [2. App suites in pipelines](#2-fix-the-app-suites-in-pipelines-and-name-their-specs) | about 7 h of command time, effect on builds not known | Cost measured, saving estimated | Small to medium | No, about 4 to 5x |
+| [3. Release approval](#3-take-the-approval-wait-out-of-releases) | at most 3.3 h, agent only idle | Calculated scenario, waits measured | Medium, not verified | Only for the few long waits |
+| [4. Browser suites cut off at 30 minutes](#4-let-the-browser-suite-run-past-30-minutes) | Not known, the runs in question cost 4.5 h | Cost calculated, cause measured on A | Small | No |
 | [5. Several look-ups at once](#5-ask-for-several-look-ups-at-once) | at most about 6 h | Estimated from a sample | Small to medium | No |
 | [6. Spread the work](#6-spread-heavy-work-over-the-machines) | Not known | Only historical medians | Medium | No, under 4x |
 
@@ -50,6 +46,18 @@ The savings overlap, so do not add them up. Wins 1 and 2 shorten test runs in
 builds and Multi Reviews and are not part of the 61 hours that agents wait. The
 order is a judgement of likely value, certainty and effort. It is not an order by
 hours, because the hours mix measured costs, estimates and upper bounds.
+
+## What was decided
+
+| Proposal | Decision, 30 December 2026 |
+| --- | --- |
+| 1. Test queue | Record the wait for the machine apart from a run's own waits (ork-1229), then count again after a normal week (ork-1230). No tuning yet |
+| 2. App suites | Add the isolated app suite to the existing nightly run, then let it take spec names (ork-1229) |
+| 3. Release approval | Leave as it is |
+| 4. Browser suite | Raise its limit from 30 to 90 minutes (ork-1229), instead of stopping after a number of failures |
+| 5. Several look-ups | One sentence in `AGENTS.md` (ork-1229), then measure (ork-1230). No new tool |
+| 6. Spread the work | One line in the project notes: use the favoured machine with the lowest load. No automatic choice |
+| 7. Small ones | `git grep` or `rg` goes into the same sentence (ork-1229). The other two are dropped |
 
 ## Where the time goes
 
@@ -221,7 +229,9 @@ but the merged file does not keep their names.
   (calculated: 35.0 minus 25.1). The records give one wait per command and do not
   split it into the machine's queue and the run's own waits. The longest recorded
   wait of each run adds up to 22.8 hours, more than the held time, because such a
-  wait can overlap the run's longest command.
+  wait can overlap the run's longest command. The test runner does measure the wait
+  for the machine, but deletes it when the command starts
+  (`apps/backend/src/core/review/validation-worker.ts:613`).
 - **Why:** each command reserves processor slots and memory before it starts
   (`apps/backend/src/core/review/validation-worker.ts:496`). The reservation is
   an estimate, and a few long suites can hold most slots. Whether the machines were
@@ -267,15 +277,24 @@ the ones above.
   [to-do 8405](../todo/cross-cutting/8405-browser-specs-stop-at-the-docker-dialog.md)
   covers machines without Docker access. How many failures had this cause was not
   counted.
-- **What to change:** get the suite to pass on every machine that builds. Then
-  let it take spec names, and pass only those a change needs. **First add the whole
-  suite to a regular run, such as a nightly one.** It does not seem to be in one
-  today: `mise run test:full` has no app suite, and no agent session on any machine
-  ran this one from 10 to 28 December. Without that, the specs nobody names might
+- **Since then:** #3076 also fixed the file tree test, the only failure named in the
+  results of #3066 and #3076. The [flaky test registry](../tests/flaky-tests/previews-annotations-and-gateway/2930-capped-file-tree-exceeds-test-budget.md)
+  records a full pass on a Linux machine with these fixes: 99 passed, 159 skipped.
+  [#3089](https://github.com/orkestrator-ai/orkestrator-v2/pull/3089) (open) and
+  ork-1225 cover further unreliable tests.
+  [#3054](https://github.com/orkestrator-ai/orkestrator-v2/pull/3054) split the suite
+  into three parts that run side by side. On A its runs went from 25 or 26 minutes to
+  8 to 11 (measured, few runs).
+- **What to change:** let the suite take spec names, and pass only those a change
+  needs. A change to shared test code still runs everything. **First add the whole
+  suite to a regular run.** A runs `mise run test:full` and `mise run test:browser`
+  every night at 03:00, but neither contains this suite, and no agent session on any
+  machine ran it from 10 to 28 December. Without that, the specs nobody names might
   not run at all.
 - **Time after:** about 2 minutes (**estimated**, because starting the app stays).
-- **Saved:** about 11 hours of command time a week (estimated: 9.1 hours less 2
-  minutes for each of the 36 runs, at a weekly rate). How much sooner builds would end
+- **Saved:** about 7 hours of command time a week (estimated: 36 runs of about 10
+  minutes less 2 minutes each, at a weekly rate, if the split made the other machines
+  as fast as A). At the 14 minutes typical before, it would be 11 hours. How much sooner builds would end
   is not known. The suite needs the workspace to itself
   (`.orkestrator-test-scheduler.json:33`), so other commands of the same run normally
   wait for it. The app copies it starts side by side all belong to the suite itself. It is
@@ -290,18 +309,24 @@ the ones above.
   hours. No wait is counted twice: summed and counted once give the same figure.
   10 runs of more than 24 minutes make up 13.5 hours of it. That is their whole
   length, including the work that has to happen anyway. How long each one waited for
-  the approval, and which channel it published, is not in the audit.
+  the approval is not in the audit, so it was read from GitHub (next point).
+- **How long the approval took** (measured on GitHub, 28 published releases from 2 to
+  30 December, 27 of them Beta): typically about 5 minutes. 6 waited more than 20
+  minutes, the longest 8.9 hours. Together they waited 13.9 hours, or 5.0 without the
+  longest. The publish job then took 1 to 2 minutes.
 - **Why:** publishing is held until a person approves it on GitHub
   (`.github/workflows/publish-npm.yml:45`), and the command waits up to two hours
   for that (`scripts/release-desktop.ts:498`). The publish job itself took 73 to
   116 seconds in the ten runs checked on GitHub (measured).
-- **What to change:** this is your decision.
+- **What to change:** nothing (**decided**). The usual wait is short, and the release
+  instructions already have agents publish in the background. The approval is also the
+  last step where a person decides, and a version on npm cannot be replaced. The
+  options were:
   - *Approve only Stable releases, and let Beta and Unstable publish by
-    themselves (recommended, if the setup below can be changed safely).* They come
-    out sooner. A bad one would go out without a person looking.
+    themselves.* They come out sooner. A bad one would go out without a person looking.
   - *Keep the approval, and have the agent end its turn and resume later.* The
     release is not ready any sooner.
-  - *Leave it.* Since `e08e6a906` agents send the approval link at once, which
+  - *Leave it (chosen).* Since `e08e6a906` agents send the approval link at once, which
     may already shorten the wait.
 - **What stands in the way of the first option:** all channels publish through one
   protected GitHub environment, `npm-publish`. npm trusts one publisher per package,
@@ -322,30 +347,33 @@ the ones above.
 - **Effort and risk:** medium, not verified, because of the publishing setup. The risk
   is the lost check.
 
-### 4. Stop a failing browser suite early
+### 4. Let the browser suite run past 30 minutes
 
 - **What is slow:** 36 of 135 runs of `test:browser` in four weeks lasted between about
   29 and 30.5 minutes, roughly 18 hours in all (whole run time). D and E are the
   slowest: the typical run on D takes 30 minutes, and 4 of 5 runs on E are in this
   group.
-- **Why:** not known. The lengths alone do not show a timeout or a failing suite. On D,
-  10 of 28 runs are in the group, but only 2 of the 28 are marked as failed, so the
-  suite may just be slow there. Failures of background commands may be missing from
-  the data. One possible cause is `mise run test:logged`: it stops what it runs after
-  30 minutes by default (`scripts/run-logged.ts:31`, `scripts/test-all.ts:440`).
-  `test:browser` itself starts Playwright directly and has no such limit, and 13 runs
-  lasted 34 minutes or more. Review runs set their own deadline. The audit did not
-  record which way each run was started. No Playwright configuration here sets a limit
-  on failures.
-- **What to change:** first read the results of a sample of these runs and count the
-  failed tests. If many fail early, stop after a set number of failures, for example
-  10, when an agent runs the suite. That does not shorten a slow run that passes, so do
-  not run the whole browser suite on D and E.
-- **Time after:** not known. It depends on how many runs fail, and how soon.
+- **Why:** on A, time limits cut off runs that were still working (measured, from the
+  recorded output). 12 full runs there ended at almost exactly 30 minutes:
+  - 7 were stopped by `mise run test:logged`, which ends what it runs after 30 minutes
+    by default (`scripts/test-all.ts:440`). Their output says "Exceeded the 1800000ms
+    group deadline".
+  - 1 was stopped by the agent's own limit for background commands, also 30 minutes.
+  - For 4 the history does not show the reason.
+
+  One of these runs had passed test 2,344 of 2,414. Another had 2 failed tests and
+  1,161 that never ran. The nightly run on A takes 11 to 20 minutes for the same suite,
+  so other work probably slowed the ones that were cut off (inferred). The output from
+  the other machines was not read. D and E may hit the same limit.
+- **What to change:** give this suite 90 minutes in `test:logged`, and have agents give
+  their background command a limit to match. A run without progress for 5 minutes is
+  still stopped. The first version of this report proposed to stop after a number of
+  failures. That does not help a run that is cut off while it works.
+- **Time after:** a slow run takes as long as it needs, but gives a result.
 - **Saved:** not known. The group costs about 4.5 hours a week at the four-week rate
-  (calculated), and only part of that could go. Agents now rarely run the whole suite:
-  since 24 December all its runs together take 1.7 hours a week.
-- **Effort and risk:** small. A shortened run does not list every failure.
+  (calculated), and a run that is cut off has to be repeated. Agents now rarely run the
+  whole suite: since 24 December all its runs together take 1.7 hours a week.
+- **Effort and risk:** small. A slow run can hold the machine for longer.
 
 ### 5. Ask for several look-ups at once
 
@@ -373,9 +401,11 @@ the ones above.
   is thinking that would remain. The last column assumes that a joined look-up saves
   its gap, counted as no longer than the typical one, less at least 1 second for
   writing the extra call.
-- **What to change:** offer one look-up tool that takes several searches and files.
-  Asking for it in the prompts is cheaper, but Claude is already told to do this
-  and still often does not.
+- **What to change:** ask for it in one sentence in `AGENTS.md`, which had no such
+  instruction, and measure again. That costs almost nothing, but may change little:
+  Claude is already told to do this and still often does not. A look-up tool that takes
+  several searches and files was not chosen. Agents may ignore it, and its description
+  costs tokens in every session.
 - **Saved:** at most about 6 hours a week (**estimated**, by using A's shares for every
   machine and every candidate gap). About 2 of these hours are Codex's. They are the
   least certain, because the check on A looked only at real look-ups.
@@ -397,8 +427,12 @@ the ones above.
   | F | 339 s | too few | too few |
   | G | 339 s | 339 s | too few |
 
-- **What to change:** start new environments on the machine with the most room.
-  Which machine that usually is has to be measured first. Processor load is known
+- **What exists already:** coordinators see each connected machine's load over the last
+  5 minutes, hour and day
+  ([Choosing a machine](../architecture/coordinator.md#choosing-a-machine)). 49 of the 51
+  builds ran on four machines: 17, 13, 11 and 8 (measured).
+- **What to change:** start new environments on the favoured machine with the most room,
+  as the project notes now say. Which machine that usually is has to be measured first. Processor load is known
   only for A and only for the last day: a median of 61%, and below half in 36 of 93
   samples.
 - **What it would really save:** not known. In these medians the default suite took
@@ -452,14 +486,15 @@ covering the rest. They do not say how much faster a whole change is checked: in
 pipelines, 140 test runs used 981 `test:files` commands, typically 9.2 s each, beside
 other checks. The gain per change was not measured.
 
-**10x likely, not shown**
+**10x only in a few cases**
 
-- Releases that wait for an approval: up to 2 hours down to about 2 minutes. The
-  agent's work does not get faster.
+- Releases that wait long for an approval: 6 of 28 waited more than 20 minutes, against
+  about 2 minutes without one. The typical wait is 5 minutes, and the agent's work does
+  not get faster.
 
 **Useful, but less than 10x**
 
-- Naming the app specs: about 7 times (estimated).
+- Naming the app specs: about 4 to 5 times (estimated, against 8 to 11 minutes).
 - Spreading the load: under 4 times, for the default suite on a busy A.
 - Several look-ups at once: 10 to 22% less time between look-ups.
 
@@ -468,7 +503,7 @@ other checks. The gain per change was not measured.
 - The test queue. Even if every command of a run could start at once, all test runs
   together would be at most 2.3 times faster. The worst waits may shrink by more, but
   no run with the new queue was measured.
-- Stopping a failing browser suite early.
+- A longer limit for the browser suite.
 - Being told that a command ended instead of sleeping.
 
 ### What the change on 23 December already shows
@@ -536,9 +571,9 @@ the app's own speed and is not repeated here.
 
 - Whether #3069 shortened the queue.
 - How much of the held time in test runs was the machine's queue.
-- Whether the browser suite runs of about 30 minutes were stopped, failed or just slow.
+- Why the browser suite runs of about 30 minutes on machines other than A ended.
 - How much of a slow run was due to other projects on the machine.
-- Why the isolated app suites failed.
+- Why each isolated app suite run failed. Only the known causes in win 2 were found.
 
 **How the count was checked:** a second program read 22 sessions on A directly.
 The number of calls agreed in all 22 and the time in 18. In four Claude sessions

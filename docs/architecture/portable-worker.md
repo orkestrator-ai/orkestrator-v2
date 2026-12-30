@@ -637,10 +637,13 @@ All of these tools are available in login shells too: in terminals, in the shell
 agents start, in the test commands of a pipeline (`bash -lc`) and in SSH sessions.
 Debian's `/etc/profile` replaces `PATH` in every `sh` and `bash` login shell, which
 would drop `/opt/engine` (Docker), `/usr/sbin` and `/sbin`. The image therefore
-writes its own `PATH` to `/etc/profile.d/ork-worker.sh`, which also sets
-`DOCKER_HOST` where it is missing. A `zsh` login shell keeps the `PATH` it inherits
-and reads that file only when `/opt/engine` is not in it. To add a folder for the
-whole worker, change `ENV PATH` in the
+writes its own `PATH` to `/etc/profile.d/ork-worker.sh`. An SSH session starts without
+the image's environment, so the file also sets, where they are missing, the other
+variables these tools need: `DOCKER_HOST`, `PLAYWRIGHT_BROWSERS_PATH`,
+`STARSHIP_CONFIG`, `MISE_SELF_UPDATE_AVAILABLE` and the locale. A `zsh` login shell
+reads the file too, but keeps the `PATH` it inherits when that has every folder of
+the image. Otherwise it gets the image's `PATH`, after any other entries it inherited.
+To add a folder for the whole worker, change `ENV PATH` in the
 [Dockerfile](../../docker/portable/Dockerfile): the file is generated from it.
 
 `bun` cannot install system packages. When a project needs one that the image
@@ -947,7 +950,8 @@ It uses a disposable container with networking disabled and the standard
 sandbox. It runs a local mise setup offline, checks interactive zsh and
 trust isolation, checks the tools and locale, and launches Chromium as
 `bun`. It opens `bash`, `sh` and `zsh` login shells, with and without the image's
-environment, and names any folder of the image's `PATH` that one of them lost.
+environment, and names any folder of the image's `PATH`, or variable its tools
+need, that one of them lost.
 It compiles, links and runs small C, C++ and OpenSSL programs, and names
 a build tool that is missing. It also checks the profile against its baseline,
 probe diagnostics, refusal before setup, offline Tailscale and its SSH switch, pairing and replay,

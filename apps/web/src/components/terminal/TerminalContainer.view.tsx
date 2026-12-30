@@ -4,6 +4,7 @@ import { createUuid } from "@/lib/uuid";
 import { resolveClaudeTmuxLaunchOptions } from "@/lib/claude-tmux-launch-options";
 import { loadOpenEnvironmentSeed } from "@/lib/lazy-view-loaders";
 import { closeAgentTabGroup, presentedActiveTab } from "@/components/pane-layout/close-agent-tab";
+import { closeMultiReviewTab } from "@/components/pane-layout/close-multi-review-tab";
 import { findEmbeddedTab } from "@/lib/pane-layout-embedded";
 import { linkBrowserTarget, serviceLinkTarget } from "@/lib/preview-service-entry";
 import {
@@ -16,7 +17,6 @@ import {
   type MouseEvent,
 } from "react";
 import type { BrowserPreviewOpenLinkEvent } from "@orkestrator/protocol/browser-preview";
-import { isMultiReviewTerminalPhase } from "@orkestrator/protocol/multi-review";
 import { isAgentPlatform, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { countTabsTowardLimit, hasRoomForTab } from "@orkestrator/protocol/pane-layout";
 import {
@@ -2032,23 +2032,9 @@ export function TerminalContainer({
         );
         return;
       }
-      const reviewData = activeTab.multiReviewTabData;
-      if (activeTab?.type === "multi-review" && reviewData && !reviewData.reviewerId) {
-        const multiReviews = multiReviewScope.store(multiReviewStore);
-        const phase = multiReviews.getState().workflows.get(reviewData.workflowId)?.phase;
-        if (phase && isMultiReviewTerminalPhase(phase)) {
-          try {
-            await backendForScope(multiReviewScope).deleteMultiReviewWorkflow(
-              reviewData.workflowId,
-            );
-            multiReviews.getState().removeWorkflow(reviewData.workflowId);
-          } catch (error) {
-            toast.error("Could not close Multi Review", {
-              description: error instanceof Error ? error.message : String(error),
-            });
-            return;
-          }
-        }
+      if (activeTab.type === "multi-review") {
+        await closeMultiReviewTab(activeTab, environmentId, multiReviewScope);
+        return;
       }
       removeTab(activePane.id, activeTab.id, environmentId);
     }

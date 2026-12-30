@@ -11,8 +11,13 @@ An agent cutting a release runs both desktop builds itself and does not hand
 either to the maintainer: `mise run release:desktop` on a Mac, and the Linux
 build from the same Mac with `mise run release:linux -- build`, which runs it
 on the configured Linux builder over SSH. Check the builder first with
-`mise run release:linux -- check`, and pass any sign-in link it prints to the
-user at once.
+`mise run release:linux -- check`, run as a background task so that a Tailscale
+link it prints stays valid while the user approves it.
+
+Give the user every link that needs them as soon as it exists. An agent working
+for an Orkestrator coordinator posts it both to the coordinator and in its own
+reply; the `release` skill (`.claude/skills/release/SKILL.md`, "Reaching the
+user") has the exact steps.
 
 The npm package is published by GitHub, not from a workstation: run
 `mise run release:publish` (no `--npm-local`). It dispatches the "Publish npm
@@ -106,8 +111,7 @@ Updates → Channel**, then updates as usual.
    requires every manifest to already match.
 2. **On the Mac** (Apple Silicon), check out `main` at the merge commit.
    For an agent release, check the [builder route](#linux-build-from-the-mac)
-   with `mise run release:linux -- check --unattended` before starting either
-   desktop build:
+   with `mise run release:linux -- check` before starting either desktop build:
 
    ```bash
    mise run release:desktop
@@ -122,7 +126,7 @@ Updates → Channel**, then updates as usual.
 
    It runs `release:desktop` on the builder over SSH; see
    [Linux build from the Mac](#linux-build-from-the-mac). An agent runs the
-   build itself with `--unattended` after the preflight passes.
+   build itself after the preflight passes.
 
 4. From either machine, once both builds have finished, publish from the tagged
    checkout:
@@ -333,9 +337,8 @@ the Mac:
   (the `EXIT=` line is the status: a background task reports success even when
   the publish failed);
 - use a bounded poll for `workflow: waiting|EXIT=`, and send the workflow run
-  address to the user as soon as the deployment is waiting for approval. A
-  worker under an Orkestrator coordinator sends it to the coordinator and ends
-  its turn so the coordinator receives the mail promptly;
+  address to the user as soon as the deployment is waiting for approval, as
+  [the rules above](#rules-for-an-agent-cutting-a-release) say;
 - check `EXIT=` to confirm the outcome.
 
 Do not request the `npm publish token` credential for a normal release. Only
@@ -634,14 +637,13 @@ How it reaches things, so no one has to work them out again:
   policy that permits that source, destination and account without a per-release
   browser check. The maintainer owns the tailnet policy. Verify the route from a
   cold SSH authentication state, with any cached Tailscale check expired.
-  At release time run `mise run release:linux -- check --unattended`, then
-  use `--unattended` for `build` and any `attach`. This uses SSH batch mode
-  without connection reuse and stops if Tailscale asks for approval. If it
-  does, pass the Tailscale link to the user and retry once they approve it; an
-  approved check lets the following connections through.
-  For interactive maintenance, the helper without `--unattended` can notify
-  and wait for a Tailscale browser check. SSH exits 255 both when it cannot
-  connect and when an established session drops. If the builder already
+  With such a route, pass `--unattended` to `check`, `build` and any `attach`.
+  This uses SSH batch mode without connection reuse and closes the connection
+  as soon as Tailscale asks for approval, so the link it printed is no longer
+  waiting for anyone: do not send that one to the user. When the user may have
+  to approve, run the helper without `--unattended`, as a background task: it
+  notifies and waits for the Tailscale browser check. SSH exits 255 both when
+  it cannot connect and when an established session drops. If the builder already
   printed `started the Linux release build`, the build carries on; use
   `attach` to follow it.
 - **Git.** An SSH session from the Mac carries no GitHub SSH key, so the

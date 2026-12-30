@@ -51,17 +51,38 @@ They can run commands themselves with a `!` prefix, e.g. `! bunx npm login`.
 
 **Running as a worker under an Orkestrator coordinator** (your initial prompt
 starts with `<orkestrator-coordinator-delegation>` or the coordinator sent the
-task by agent mail): the user is in the coordinator's session, not yours.
-`send_message` the request or URL to `toEnvironmentId: "coordinator"`, then end
-the turn straight away - mail sent mid-turn is held until the turn ends.
-You resume on the coordinator's reply or
-when a background task exits. Ask the coordinator to relay commands the user must
-run in their own terminal (e.g. `bunx npm login`) rather than with `!`.
+task by agent mail): the user may be looking at the coordinator's conversation or
+at yours, and must find every link in both. Do these three things in this order,
+with nothing in between:
+
+1. `send_message` the request or URL to `toEnvironmentId: "coordinator"`.
+2. Write the same request, with the same full URL, in the text of your own reply.
+3. End the turn. Mail sent mid-turn is held until the turn ends.
+
+Both texts give the full address, what to click, and when it expires (or that it
+doesn't). You resume on the coordinator's reply or when a background task exits.
+Ask the coordinator to relay commands the user must run in their own terminal
+(e.g. `bunx npm login`) rather than with `!`.
 
 If you can't tell which applies, treat it as a direct run.
 
+**Either way:**
+
+- This covers everything that needs the user: every Tailscale approval link
+  (each new one), pull request links, the `npm-publish` approval link, sign-in
+  links, and the link to the finished release.
+- Send a link as soon as it exists. Never keep one back to send with a later one:
+  a pull request link does not wait for a Tailscale link, or the other way round.
+  Work that doesn't need the user goes on in background tasks or after your next
+  wake.
+- A desktop notification, a browser tab, a log line or a collapsed mail tile does
+  not count as posted in either conversation.
+
 **Coordinators briefing a release worker:** let the worker open the bump PR.
-Relay the PR URL and merge request to the user. Don't ask for the branch back.
+Don't ask for the branch back. When a worker's message with a link or request
+arrives, put the full link in your own reply first, with what to click and when it
+expires, before any other check or tool call; if it expires within minutes, end
+the turn right after. This holds for every link listed above, not only the PR.
 Create PR opens only one PR per environment, and a reused release environment
 already has one, even if it was merged. When the user says they merged it (or a
 PR watch reports it merged), send that to the same release worker with
@@ -78,7 +99,9 @@ or any ad-hoc `ssh omarchy-hp` - do this:
 
 1. Run the ssh/`release:linux` command as a **background task** writing to a log with
    `EXIT=` (never in the foreground): the link is only valid while that ssh attempt
-   is still connected and waiting.
+   is still connected and waiting. A link printed by a foreground or `timeout`
+   command dies with it: don't post that one, get a live one from a background
+   `check`.
 
    ```bash
    F=~/.cache/orkestrator-release-notes/linux-<mode>.log
@@ -92,10 +115,10 @@ or any ad-hoc `ssh omarchy-hp` - do this:
    grep -oE 'https://login\.tailscale\.com/a/[A-Za-z0-9._~-]+' "$F" | tail -1
    ```
 
-3. **Paste the full URL in your reply (worker: `send_message` it to the
-   coordinator), say it expires in about two to three minutes, and end the turn
-   immediately.** Do not keep polling after posting it: text written mid-turn may
-   not reach the user until the turn ends, by which point the link has expired.
+3. **Post the full URL as "Reaching the user" says, with its expiry of about two
+   to three minutes, and end the turn immediately.** Do not keep polling after
+   posting it: text written mid-turn may not reach the user until the turn ends,
+   by which point the link has expired.
    This happened on 2.39.1-beta: the link was posted, then a five-minute poll in
    the same turn outlived it twice.
 4. You are re-invoked when the background task exits, or when the user replies.
@@ -104,8 +127,12 @@ or any ad-hoc `ssh omarchy-hp` - do this:
    expire with no reply, stop making new ones and ask the user to say when they
    are ready. When the user says they approved a link (even one that had already
    timed out), just retry: on 2.39.1-beta a late approval of an expired link
-   still let the next connection through without a new check. After a passing
-   `check`, start `build` straight away and post any new link it prints.
+   still let the next connection through without a new check.
+5. After a passing `check` in the preflight, go back to section 1 (the bump PR)
+   and never start a Linux build: it would build the commit before the bump. Only
+   in section 3, once the Mac run has pushed the tag and created the draft and no
+   Linux build is running yet, does a passing `check` lead straight to the build;
+   post any new link that prints.
 
 ## 0. Preflight (before the bump PR)
 
@@ -115,8 +142,15 @@ merges rather than blocking the end:
 ```bash
 gh auth status | head -3                          # dispatching the npm workflow needs write access
 tailscale status | head -1                        # "Tailscale is stopped" after a network change
-timeout 25 ssh -A -o BatchMode=yes -o ConnectTimeout=15 omarchy-hp 'echo reachable'
 ```
+
+Then check the Linux builder with `mise run release:linux -- check`, as a
+background task with the log and link poll from "Tailscale SSH approval links"
+above. Never run it in the foreground or under a short `timeout`, which ends the
+connection, and the link with it, before the user can approve. `EXIT=0` means the
+builder is ready: go on to section 1. The check does not hold up the bump PR: if
+two links in a row expire, do section 1 next, say in the PR request that the Linux
+approval is still open, and start a new check when the user next replies.
 
 - npm needs no login on this path: the "Publish npm package" GitHub workflow
   publishes with trusted publishing (section 6). Run `bunx npm whoami` (logins
@@ -134,12 +168,10 @@ timeout 25 ssh -A -o BatchMode=yes -o ConnectTimeout=15 omarchy-hp 'echo reachab
 - `tailscale status` says stopped, or `beelink`, `beelink2` or `omarchy-hp` doesn't resolve: **ask the user**
   to turn Tailscale on.
 - ssh prints `# Tailscale SSH requires an additional check` and a
-  `https://login.tailscale.com/a/...` URL: post that exact URL in the conversation
-  and end the turn, following "Tailscale SSH approval links" above. Each new
-  connection can ask again; an approval for an earlier attempt doesn't cover the
-  next, so re-test after they approve. Always wrap ssh in `timeout` (or run it as
-  a background task): without it an unapproved check blocks the call until the
-  tool timeout.
+  `https://login.tailscale.com/a/...` URL: post that exact URL and end the turn,
+  following "Tailscale SSH approval links" above. Once the user approves, the
+  waiting check carries on by itself and its exit wakes you. Each later connection
+  can ask again.
 
 ## 1. Set the version (Mac)
 
@@ -182,8 +214,8 @@ gh pr create --base main --title "chore(release): bump version to <version>" --b
   `packages/protocol/contracts/`. Anything else: unstage it and find out why.
 
 Do not wait on CI for this PR: no `gh pr checks --watch` or any other open-ended
-wait. Only once the PR exists, **ask the user** to merge it. Send the PR URL and
-that request directly to the user or, as a worker, to the coordinator to relay.
+wait. As soon as the PR exists, **ask the user** to merge it, giving the PR URL
+("Reaching the user" says where it goes).
 
 When they say it is merged, check it and move the checkout onto the merge commit,
 detached (again, no local `main`):
@@ -269,8 +301,8 @@ for i in $(seq 1 60); do grep -q 'EXIT=' mac-release.log && break; sleep 5; done
 timeout 30 ssh -o BatchMode=yes omarchy-hp 'grep -nE "retrying|EXIT=" ~/linux-release-<version>.log; tail -3 ~/linux-release-<version>.log'
 ```
 
-If ssh prints a Tailscale SSH login/auth URL, post it in the conversation and end the
-turn, following "Tailscale SSH approval links" above.
+If ssh prints a Tailscale SSH login/auth URL, follow "Tailscale SSH approval links"
+above.
 
 ## 4. Release notes
 
@@ -381,7 +413,9 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    `release:publish` says so rather than failing. The npm page for the version
    should show the provenance badge (the first CI release is a checklist item in
    `docs/todo/manual-test/7568-manual-test-checklist.md`; ask the user to record the
-   result).
+   result). Then report the release as finished with its link,
+   `https://github.com/orkestrator-ai/orkestrator-v2/releases/tag/v<version>`,
+   posted as "Reaching the user" says.
 5. If the run fails, `release:publish` leaves the draft alone and names the run.
    Read it with `gh run view <id> --repo orkestrator-ai/orkestrator-v2 --log-failed`.
    An identity-token or 404 error at the publish step means the trusted publisher's

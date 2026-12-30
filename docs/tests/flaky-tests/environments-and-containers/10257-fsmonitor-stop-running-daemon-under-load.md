@@ -134,6 +134,6 @@ for changing that bound.
   socket of a daemon that came after it stays.
 - **Not covered:** a checkout on a network disk keeps the socket elsewhere
   (`fsmonitor.socketDir`), and there it stays.
-- **Stress:** the whole file, real-daemon tests included, passed 15 of 15 times with Git
-  2.56.0. The load was 24 busy loops on the
+- **Stress** (before the socket was also compared with the one seen before the stop):
+  the whole file, real-daemon tests included, passed 15 of 15 times with Git 2.56.0. The load was 24 busy loops on the
   same four cores as the test (`taskset`), on Linux arm64 with 18 cores. macOS was not tested.

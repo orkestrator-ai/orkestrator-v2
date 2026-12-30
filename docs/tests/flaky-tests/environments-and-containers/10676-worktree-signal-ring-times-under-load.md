@@ -29,5 +29,6 @@
   the old gap test received 748 ms. With each `sleep` 0.12 s longer, the old soak
   ended at 30.1 s. The new tests passed with both. The lost ring in `rings
   ready, one ring per burst` was not reproduced; its waits were replaced all the same.
-- **Stress:** the whole file passed 8 of 8 times. The load was 24 busy loops on the
+- **Stress** (before the soak also compared its requests with its rings): the whole
+  file passed 8 of 8 times. The load was 24 busy loops on the
   same four cores as the test (`taskset`), on Linux arm64 with 18 cores.

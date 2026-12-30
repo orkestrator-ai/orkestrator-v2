@@ -33,6 +33,21 @@ async function open(page: Page, query = "") {
 const scrolledToEnd = (area: Locator) =>
   area.evaluate((element) => element.scrollHeight - element.clientHeight - element.scrollTop);
 
+/**
+ * The cursor sits at the start or the end of the text with nothing selected, so
+ * typing goes there: scrolling alone does not show where the cursor is.
+ */
+async function expectCursorAt(page: Page, end: "start" | "end") {
+  await expect
+    .poll(() =>
+      editor(page).evaluate((element: HTMLTextAreaElement, where) => {
+        const place = where === "start" ? 0 : element.value.length;
+        return [element.selectionStart - place, element.selectionEnd - place];
+      }, end),
+    )
+    .toEqual([0, 0]);
+}
+
 /** Nothing on the page is wider than its place, so nothing scrolls sideways. */
 async function expectNoSidewaysScroll(page: Page, area: Locator) {
   expect(await area.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThan(
@@ -132,6 +147,7 @@ for (const view of ["Read", "Edit"] as const) {
       // The cursor on the last line leaves the editor's bottom padding (24px) and half a line gap below it.
       await expect.poll(() => scrolledToEnd(area)).toBeLessThanOrEqual(view === "Read" ? 1 : 30);
       if (view === "Read") await expect(area.getByText(LAST_LINE)).toBeInViewport();
+      else await expectCursorAt(page, "end");
       await expect(saveButton(page)).toBeInViewport();
       await expectNoSidewaysScroll(page, area);
       await page.keyboard.press(toStart!);
@@ -139,6 +155,7 @@ for (const view of ["Read", "Edit"] as const) {
       await expect
         .poll(() => area.evaluate((element) => element.scrollTop))
         .toBeLessThanOrEqual(view === "Read" ? 1 : 30);
+      if (view === "Edit") await expectCursorAt(page, "start");
     }
   });
 }

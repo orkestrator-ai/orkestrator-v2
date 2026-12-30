@@ -12,10 +12,10 @@
  * (`toNodeProjectSummary`, `toNodeEnvironmentSummary`), with the same bounds
  * and the same order, so a row drawn from either source is the same row
  * (`scope-overlay.test.ts`, `sidebar-parity.test.tsx`). Only the fields a
- * summary read adds to the ordinary records (PR monitor health, pipeline
- * markers, agent mail, Docker availability, a project's default branch and
- * coordinator prompt time) are
- * not in the scope's stores; they are kept from the summary.
+ * summary read adds to the ordinary records (PR monitor health, the recorded
+ * pull request's reference, pipeline markers, agent mail, Docker availability,
+ * a project's default branch and coordinator prompt time) are not in the
+ * scope's stores; they are kept from the summary.
  *
  * The scope is used only once its stores hold the node's authoritative
  * projects and environments (not a snapshot, plan item 4003) and while its
@@ -64,6 +64,7 @@ const SUMMARY_ONLY_ENVIRONMENT_FIELDS = [
   "prViewerCanMerge",
   "prCheckSummary",
   "prRequireChecks",
+  "prRef",
 ] as const satisfies ReadonlyArray<keyof NodeEnvironmentSummary>;
 
 /** Whether `scope`'s stores may stand in for its node's summary rows. */

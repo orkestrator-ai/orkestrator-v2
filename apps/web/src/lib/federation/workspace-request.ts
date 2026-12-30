@@ -84,6 +84,11 @@ export type WorkspaceWorkTarget =
 export interface WorkspaceLinkOrigin {
   /** What the window showed when the link was clicked. */
   previous: NodeSelection | null;
+  /**
+   * Run once the machine confirmed the environment and it is on show. Never
+   * run when the link is refused or another navigation replaces it.
+   */
+  onOpened?: () => void;
 }
 
 /** What the window asks another node's workspace to show. */

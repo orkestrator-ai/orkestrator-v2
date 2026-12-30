@@ -3992,7 +3992,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:051fba0f0f01e9e87274e678c76c73fa59dbba59fa39a47df21dd6d444cbd511",
-      "resultDigest": "sha256:861b68b7823512fe54d041b87b1b66a2fb2d0c31b2f31570a79446f2a4d09e66"
+      "resultDigest": "sha256:80e472922fc21578cb08ca29858f5d04749f445601bb41a9101897ad76531641"
     },
     "get_environment_status": {
       "domain": "environments",

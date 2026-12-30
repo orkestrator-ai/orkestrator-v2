@@ -138,6 +138,29 @@ describe("PullRequestView", () => {
     expect(callsFor("get_github_pull_request_files")).toHaveLength(0);
   });
 
+  test("names the environment that recorded it, also when GitHub does not answer", async () => {
+    const recorded = { id: "env-1", projectId: "p", name: "usage-tab", branch: "x" };
+    appCommandStore(environmentStore).setState({
+      environments: [{ ...recorded, prUrl: makeDetail().htmlUrl } as Environment],
+      authoritativeProjectIds: new Set(["p"]),
+    });
+    renderView(makeDetail());
+    expect(screen.getByRole("link", { name: "Environment usage-tab" })).toBeTruthy();
+    await screen.findByText("feat: add usage history tab");
+    expect(callsFor("get_github_pull_request")).toHaveLength(1);
+    cleanup();
+
+    resetPullRequestsStore();
+    installBackend({
+      get_github_pull_request: () => {
+        throw new Error("offline");
+      },
+    });
+    renderInAppCommandScope(<PullRequestView pullRequest={prRef} layout="sidebar" />);
+    await screen.findByRole("alert");
+    expect(screen.getByRole("link", { name: "Environment usage-tab" })).toBeTruthy();
+  });
+
   test("loads the timeline and files only when their tabs open", async () => {
     renderView(makeDetail());
     await screen.findByText("feat: add usage history tab");

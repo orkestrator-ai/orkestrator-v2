@@ -228,25 +228,40 @@ describe("init-firewall.sh with name checks", () => {
     },
   );
 
-  test.skipIf(Boolean(NO_GNU_DATE))(
+  test.skipIf(Boolean(NO_GNU_DATE)).each([
+    { failures: 1, attempts: 2, state: "applied" },
+    { failures: 3, attempts: 3, state: "failed" },
+  ])(
     titleWithSkip(
-      "a dropped connection to GitHub is tried again without repeating the leak checks",
+      "GitHub dropping $failures connections is asked $attempts times without repeating the leak checks, and the start is $state",
       NO_GNU_DATE,
     ),
-    () => {
+    ({ failures, attempts, state }) => {
       withDir((dir) => {
-        const result = bootFixture(dir, "ready", 1);
-        expect(result.exitCode).toBe(0);
+        const result = bootFixture(dir, "ready", failures);
         const calls = readFileSync(join(dir, "calls"), "utf8").split("\n");
         const asked = (text: string) => calls.filter((line) => line.includes(text));
-        expect(asked("https://github.com/")).toEqual([
-          expect.stringMatching(/^counted /),
-          expect.stringMatching(/^counted /),
-        ]);
+        expect(asked("https://github.com/")).toEqual(
+          [
+            expect.stringMatching(/^counted .*--connect-timeout 5 --max-time 15 /),
+            expect.stringMatching(/^counted .*--connect-timeout 8 --max-time 15 /),
+            expect.stringMatching(/^counted .*--connect-timeout 8 --max-time 15 /),
+          ].slice(0, attempts),
+        );
         expect(asked("https://example.com")).toHaveLength(1);
         expect(asked("https://orkestrator-sni-probe.invalid")).toHaveLength(1);
         expect(asked("orkestrator-dns-probe.invalid")).toHaveLength(1);
-        expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).state).toBe("applied");
+        if (state === "applied") {
+          expect(result.exitCode).toBe(0);
+          expect(JSON.parse(readFileSync(statusFile(dir), "utf8")).state).toBe("applied");
+        } else {
+          expect(result.exitCode).toBe(1);
+          expect(result.stdout.toString().trimEnd().split("\n").at(-1)).toBe(
+            "ERROR: Firewall verification failed - unable to reach https://github.com",
+          );
+          // Never reported applied; the gateway entrypoint reports `failed`.
+          expect(() => readFileSync(statusFile(dir), "utf8")).toThrow();
+        }
       });
     },
   );

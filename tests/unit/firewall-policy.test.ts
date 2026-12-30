@@ -688,13 +688,22 @@ esac`,
         expect(github).toHaveLength(attempts);
         // Never a pause after an answer, nor after the last attempt.
         expect(pauses).toHaveLength(attempts - 1);
-        expect(github[0]).toContain("--connect-timeout 5 --max-time 15 ");
+        // A retry has longer to connect than the first attempt, and as long in all.
+        expect(
+          github.map((line) => /--connect-timeout \d+ --max-time \d+ /.exec(line)?.[0]),
+        ).toEqual(
+          [
+            "--connect-timeout 5 --max-time 15 ",
+            "--connect-timeout 8 --max-time 15 ",
+            "--connect-timeout 8 --max-time 15 ",
+          ].slice(0, attempts),
+        );
         expect(calls.filter((line) => line.includes("https://example.com"))).toHaveLength(1);
         // The upper limit container-lifecycle.md states, in seconds.
         const limit =
           github.reduce((sum, line) => sum + Number(/--max-time (\d+)/.exec(line)?.[1]), 0) +
           pauses.reduce((sum, line) => sum + Number(line.slice("sleep ".length)), 0);
-        expect(limit).toBeLessThanOrEqual(35);
+        expect(limit).toBeLessThanOrEqual(49);
 
         const lastLine = result.stdout.toString().trimEnd().split("\n").at(-1);
         expect(calls).toContain("iptables -P OUTPUT DROP");

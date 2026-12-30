@@ -184,7 +184,12 @@ export function classifyValidationFailures(
     /** The repository directory the test ran in; null or absent when nothing shows it. */
     directory?: string | null;
   };
-  type ParsedOutput = { failures: ParsedFailure[]; unattributed: string | null };
+  type ParsedOutput = {
+    failures: ParsedFailure[];
+    unattributed: string | null;
+    /** The runner named an error outside any test. */
+    outsideTests: boolean;
+  };
 
   function readArtifact(relative: string | null): string {
     if (!relative) return "";
@@ -241,6 +246,7 @@ export function classifyValidationFailures(
     };
     const streams = new Map<string, BunStream>();
     let unhandled = false;
+    let outsideTests = false;
     // Playwright's closing summary.
     let playwrightSection: "failed" | "flaky" | null = null;
     const playwrightCounts = { failed: 0, flaky: 0 };
@@ -355,7 +361,10 @@ export function classifyValidationFailures(
         }
         playwrightSection = null;
       }
-      if (/errors? (?:was|were) not a part of any test/i.test(line)) playwrightInterrupted = true;
+      if (/errors? (?:was|were) not a part of any test/i.test(line)) {
+        playwrightInterrupted = true;
+        outsideTests = true;
+      }
 
       // --- Vitest ----------------------------------------------------------
       const vitest = /^\s*(?:FAIL|×|✗)\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+>\s+(.+?)\s*$/.exec(
@@ -460,14 +469,20 @@ export function classifyValidationFailures(
           `Bun counted ${state.failTotal} failing tests but the output names ${keys.size}`,
         );
       }
-      if (state.errors > 0) problems.push("Bun reported errors outside any test");
+      if (state.errors > 0) {
+        problems.push("Bun reported errors outside any test");
+        outsideTests = true;
+      }
       if (state.exited && state.failTotal === null && state.fails.length === 0) {
         problems.push(
           `${stream || "A command"} exited with an error without reporting a failing test`,
         );
       }
     }
-    if (unhandled) problems.push("Bun reported an unhandled error between tests");
+    if (unhandled) {
+      problems.push("Bun reported an unhandled error between tests");
+      outsideTests = true;
+    }
     if (playwrightCounts.failed !== playwrightListed.failed) {
       problems.push(
         `Playwright counted ${playwrightCounts.failed} failed tests but listed ${playwrightListed.failed}`,
@@ -498,7 +513,11 @@ export function classifyValidationFailures(
       );
     }
     if (suiteLevelFailure) problems.push("A test file failed to load, so its tests never ran");
-    return { failures, unattributed: problems.length > 0 ? problems.join("; ") : null };
+    return {
+      failures,
+      unattributed: problems.length > 0 ? problems.join("; ") : null,
+      outsideTests,
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -1315,6 +1334,7 @@ export function classifyValidationFailures(
       omittedFailures: all.length - listed.length,
       unattributed: unattributed !== null,
       ...(unattributed ? { unattributedReason: clip(unattributed) } : {}),
+      ...(parsed.outsideTests ? { outsideTests: true } : {}),
     });
   }
 

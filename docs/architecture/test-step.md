@@ -400,6 +400,31 @@ list that held nothing else counts as empty, and its correction is told why.
 - **A file whose every test skipped itself** tested nothing, so it is a
   [gap](#test-gaps). Fix is not asked about it. A `runners` rule with
   `command: null` and a reason reports such a file as not covered instead.
+- **A command that failed only because a file skipped itself** keeps its passes
+  (`skip-check.ts`). Some runners exit with an error for such a file, and the report
+  then looks the same as after a crash that no test shows. When a complete JUnit
+  report holds no failure, shows every file and has one whose tests all skipped, two
+  short commands run: that file by itself (`skipCheck`), and the quickest file that
+  passed by itself, as the control. The other passes wait as not finished
+  (`besideSkip`). They count and do not run again when the skip alone gives the same
+  exit code, again with nothing but skipped tests, and the control passes. If not,
+  they run again without the skipping file, and a failure then is theirs. That run is
+  never refused for want of [tries](#running-it).
+  - From then on the skipping file runs in a command of its own, so one run settles
+    all of them after a repair.
+  - A file that passed as the only one runs again by itself at once: that settles it
+    without a comparison. So do files whose runner takes a whole package (Cargo),
+    after one more run of it: nothing in it can run apart.
+  - An exit code above 128 means that a signal ended the command. That is a crash, so
+    nothing is compared and the passes run again.
+  - What this cannot see is a second problem that comes from a waiting file, leaves no
+    trace in the report or the output, and ends with the same exit code as the skip.
+- **A failure outside the listed files**, such as an error no test caught, is no
+  skip. It may stand in the report, or only in the output, where the
+  [triage](review-preparation.md#failure-triage) finds it (`outsideTests`). The files
+  that passed count as failed with an unclear cause, and the one that skipped itself
+  stays a gap. When every file of the command skipped itself, they fail that way, so
+  the error stays open.
 - **A change cannot waive its own tests.** When it edits the rules, a
   `command: null` runner counts only for files the merge base's rules leave out
   as well (`baseConfig` in the scan). Any other file stays on the list, whether
@@ -900,6 +925,7 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | Tests that only lack a program or library this machine really does not have | A gap |
 | Any other problem on this machine, after one more try | A gap |
 | A file that skipped itself, or a command of the ticket that cannot run | A gap |
+| A command that failed beside a file that skipped itself, with no failure in its report or output | [That file and one that passed run alone](#what-a-result-settles), then their results decide what the other passes are worth |
 | Only gaps are left | Verify, then the pull request |
 | Fix committed nothing and a failure the change caused remains | Pause, naming it |
 | The round limit is reached with such a failure | The build fails, naming it |

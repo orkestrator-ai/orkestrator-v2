@@ -40,7 +40,11 @@
   file tab passed throughout. Five of the new tests fail on the old app. In
   Chromium, a real click on the close button after Delete moved focus to
   "Terminal 1" on the old app for both kinds of tab, and does not on the fixed one.
-- **Stress:** `bun scripts/test-under-contention.ts --core N --burners 2 -- bun
-  test src/components/pane-layout/DraggableTabBar.test.tsx` in `apps/web`, in 60
-  fresh processes, six at a time on six pinned cores, beside the type check, lint
-  and other work on an 18-core host (load average 59 to 77): 60 of 60 passed.
+- **Stress:** 60 of 60 passed, in fresh processes, six at a time on six pinned
+  cores, beside the type check, lint and other work on an 18-core host (load
+  average 59 to 77). These runs came before the last edit of the tests, which
+  makes two cases settle every discard they hold. To repeat them:
+
+  ```bash
+  cd apps/web && seq 0 59 | xargs -P 6 -I{} sh -c 'exec bun ../../scripts/test-under-contention.ts --core $(($(nproc) - 1 - {} % 6)) --burners 2 -- bun test src/components/pane-layout/DraggableTabBar.test.tsx'
+  ```

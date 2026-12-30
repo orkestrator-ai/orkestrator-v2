@@ -11,6 +11,7 @@ import { defineCommand } from "@orkestrator/protocol/contract/command";
 import { defineDomain } from "@orkestrator/protocol/contract/domain";
 import * as Schema from "effect/Schema";
 import { nodeMailClient } from "@orkestrator/protocol/contract/domains/node-mail";
+import { LINK_HEADER, LINK_STABLE_HEADER } from "./diagnostics-link.js";
 import {
   contractEnvelopeFor,
   isInvalidNodeResponse,
@@ -302,6 +303,44 @@ test("a typed incompatibility keeps its code and details through the link (plan 
   expect((unknown as { code?: string }).code).toBe("unknown-command");
   expect((unknown as Error).message).toBe(unknownBackendCommandMessage("not_registered"));
   expect(incompatibility(unknown, "not_registered")?.command).toBe("not_registered");
+  link.stop();
+});
+
+test("a link without its proof yet attaches without one, then offers the real one", async () => {
+  const proof = "orklink_" + "P".repeat(43);
+  let known: string | undefined;
+  const sent: Array<[string, string | null, string | null]> = [];
+  const { leaf, record, network } = await setup();
+  const link = new NodeLink(record, {
+    selfId: "bk_cmd" as never,
+    linkProof: async () => known,
+    ssh: null,
+    timers: network.timers,
+    onChange: () => {},
+    onVerified: () => {},
+    attachInfo: async () => ({ displayName: "Command", portalOrigins: [] }),
+    fetchImpl: (async (input, init) => {
+      if (String(input).endsWith("/invoke")) {
+        const headers = new Headers(init?.headers);
+        const { command } = JSON.parse(String(init?.body)) as { command: string };
+        sent.push([command, headers.get(LINK_HEADER), headers.get(LINK_STABLE_HEADER)]);
+      }
+      return network.fetch(input, init);
+    }) as typeof fetch,
+  });
+  leaf.commands.set("get_node_diagnostics", () => ({}));
+  await link.start();
+  await settle();
+  // Never a made-up proof: the leaf would bind it and refuse the real one.
+  expect(sent).toEqual([["attach_controller", null, null]]);
+  known = proof;
+  await link.invoke("get_node_diagnostics", {});
+  expect(sent.slice(1)).toEqual([
+    ["attach_controller", proof, "1"],
+    ["get_node_diagnostics", proof, null],
+  ]);
+  await link.offerProof();
+  expect(sent).toHaveLength(3);
   link.stop();
 });
 

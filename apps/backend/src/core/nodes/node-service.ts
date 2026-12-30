@@ -403,6 +403,15 @@ export class NodeService {
     for (const link of this.links.values()) void link.reattach();
   }
 
+  /**
+   * `selfAccess` can now name this node's gateway token, which the link proofs
+   * come from. Links that connected first attached without a proof; they send
+   * it now.
+   */
+  linkProofAvailable(): void {
+    for (const link of this.links.values()) void link.offerProof();
+  }
+
   /** Start or suspend links after any change to attachments or the registry. */
   private applyMode(): void {
     if (!this.started) return;
@@ -444,8 +453,8 @@ export class NodeService {
 
   /**
    * The attachment's stored link digest must match. It is bound when the
-   * controller attaches without one and is never replaced while the controller
-   * stays attached: a second client holding the same gateway bearer can claim
+   * controller attaches without one. Once the bound proof is a stable one
+   * (`linkStable`) it is never replaced while the controller stays attached: a second client holding the same gateway bearer can claim
    * the public controller ID, but not the link's proof. The digest is kept with
    * the attachment, so a leaf restart does not reopen it, and detaching (the
    * user, or the command node forgetting this node) clears it for re-pairing.
@@ -562,11 +571,22 @@ export class NodeService {
         );
       }
       const offered = link && link.controllerId === parsed.controllerId ? link.digest : undefined;
-      if (existing?.linkDigest && offered && offered !== existing.linkDigest) {
+      // A binding not known to be stable may be a proof that ended with an
+      // earlier process of this command node, which no request can present
+      // again. The first stable proof replaces it, once.
+      const rebind =
+        !!existing?.linkDigest && !existing.linkStable && offered !== undefined && !!link?.stable;
+      if (existing?.linkDigest && offered && offered !== existing.linkDigest && !rebind) {
         // Keep the bound link usable; the new client gets no diagnostics.
         log.warn("controller.link-replacement-refused", { controllerId: parsed.controllerId });
       }
-      const linkDigest = existing?.linkDigest ?? offered;
+      const linkDigest = rebind ? offered : (existing?.linkDigest ?? offered);
+      const binding = linkDigest
+        ? {
+            linkDigest,
+            ...(link?.stable && offered === linkDigest ? { linkStable: true as const } : {}),
+          }
+        : {};
       paired =
         offered && offered === linkDigest
           ? this.shellAuthority.pairedFingerprint(offer, proof)
@@ -579,7 +599,7 @@ export class NodeService {
                   displayName: parsed.displayName,
                   portalOrigins: parsed.portalOrigins,
                   lastContactAt: timestamp,
-                  ...(linkDigest ? { linkDigest } : {}),
+                  ...binding,
                   ...(paired ? { shellSignerDigest: paired } : {}),
                 }
               : controller,
@@ -592,7 +612,7 @@ export class NodeService {
               portalOrigins: parsed.portalOrigins,
               attachedAt: timestamp,
               lastContactAt: timestamp,
-              ...(linkDigest ? { linkDigest } : {}),
+              ...binding,
               ...(paired ? { shellSignerDigest: paired } : {}),
             },
           ];
@@ -1862,7 +1882,8 @@ export class NodeService {
    * token, stable across restarts. Another holder of that token can derive
    * the same proof, so Remote access also requires a separately pinned signer.
    * Rotating the token changes every proof. A leaf keeps the old binding
-   * until the node is detached and attached again.
+   * until the node is detached and attached again. `undefined` until the
+   * gateway has bound: the links start before it (`linkProofAvailable`).
    */
   private async linkProofFor(nodeId: BackendId): Promise<string | undefined> {
     const access = await this.options.selfAccess?.().catch(() => null);

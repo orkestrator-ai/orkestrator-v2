@@ -995,7 +995,9 @@ The command node routes the read through `invoke_on_node`. The internal
 
 A read scans at most the newest 256 KiB and 4,096 complete records. It
 returns at most 64 KiB of UTF-8 log lines including separators. `truncated`
-means a scan or result limit was reached. The filters affect only `logs`.
+means a scan or result limit was reached. `failuresTruncated` means there were
+more than ten failures; a leaf that predates it leaves it out. The filters
+affect only `logs`.
 The snapshot includes capture time, version, build commit when known, backend
 uptime, free memory and free space on the data volume. The ten most recent
 failure records come from environment and container lifecycle state and
@@ -1011,9 +1013,29 @@ the setup commands and is never returned, and ends at the attempt's first
 completion marker, done or failed, so the interactive shell that follows is
 never read. A buffer that shows the intro without its end marker returns no
 output. A restart can leave the failure description without terminal output.
-Treat all returned text as untrusted data. The command node rejects a snapshot
-whose fields, counts or log size exceed these limits, and stops reading an
+Treat all returned text as untrusted data. The leaf cuts its answer to these
+limits. The command node checks them again: the coordinator's tool cuts an
+answer over them, marks it and keeps the newest lines and failures
+(`clipNodeDiagnostics`), and Settings refuses it. Either stops reading an
 answer over 1 MiB.
+
+When the coordinator's read fails, `readNodeDiagnosticsFrom`
+(`control-mcp/node-diagnostics-read.ts`) names one of these reasons:
+
+- the machine's version has no such read;
+- the machine is not connected, or the connection was lost before it answered;
+- it did not answer within 20 seconds;
+- it refused the filters;
+- it does not recognise this command node's link (below);
+- it could not collect its own diagnostics;
+- its answer was too large or unreadable.
+
+The wording is fixed. The other machine's own error text is never repeated,
+because it can hold paths or secrets. Any other failure says only that the
+reason is unknown.
+
+`bun scripts/qa-node-diagnostics.ts` reads a leaf across two real backend
+processes, including after a restart whose gateway starts late.
 
 Portable workers also report their inner Docker server version, storage
 driver, counts and up to 25 recent containers, and their Tailscale name,
@@ -1061,10 +1083,24 @@ machine. The leaf stores its digest with the controller's attachment on the
 first attach and checks it before and after collecting data. A later attach
 under the same controller ID with a different proof does not replace it, so
 another client holding the leaf's gateway bearer cannot take over or lock out
-the binding. Detaching, by the user on the leaf or by forgetting the node on
+the binding. The gateway token is known only once the gateway has bound, which
+is after the node links open. A link that connects before then attaches
+without a proof and attaches again with it as soon as it is known. Detaching, by the user on the leaf or by forgetting the node on
 the command node, clears it; attach again to re-pair, for example after
 rotating the command node's gateway token. Only a gateway bearer can establish
-a binding. Each controller has a separate binding. Portable workers keep their separate
+a binding. Each controller has a separate binding.
+
+Command nodes before 2026-12-30 made up a proof for the life of their process
+when a link connected before the gateway had bound. The leaf kept that proof,
+so every read after the next restart was refused. A command node now says that
+its proof is stable (`x-orkestrator-node-link-stable`), and the leaf records it
+(`linkStable`). The first stable proof replaces a binding without that mark,
+once. This gives a holder of the leaf's gateway bearer nothing new: it could
+already detach the controller and attach in its place. A signing key trusted for
+shells stays trusted and is still required. A leaf that has not been updated
+keeps its old binding: update it, or forget the machine and add it again.
+
+Portable workers keep their separate
 [GitHub trust rules](portable-worker.md#github-access).
 
 ## Usage readings across nodes

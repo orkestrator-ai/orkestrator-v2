@@ -3,6 +3,9 @@ import { describe, expect, test } from "bun:test";
 import type { NodeStatus } from "@orkestrator/protocol/command-nodes";
 import { COORDINATOR_CONTEXT_CLOSE_TAG } from "@orkestrator/protocol/coordinator";
 
+import { unknownCommand } from "@orkestrator/protocol/contract/errors";
+
+import { NodeInvalidResponseError, NodeOutcomeUnknownError } from "../nodes/index.js";
 import { NODE_TOOL_CAPABILITIES, registerNodeTools } from "./nodes.js";
 import { coordinatorNodeContext } from "../nodes/node-context.js";
 import { NodeMailCollector } from "../nodes/node-mail-collector.js";
@@ -25,6 +28,7 @@ function harness(
     status?: NodeStatus;
     leafProjects?: Array<Record<string, unknown>>;
     diagnostics?: Record<string, unknown>;
+    diagnosticsError?: unknown;
   } = {},
 ) {
   const tools = new Map<string, Handler>();
@@ -95,6 +99,7 @@ function harness(
           args: args.args as Record<string, unknown>,
         };
         routed.push(inner);
+        if (options.diagnosticsError !== undefined) throw options.diagnosticsError;
         const answers: Record<string, unknown> = {
           get_node_diagnostics: options.diagnostics ?? {
             version: "2.42",
@@ -207,54 +212,90 @@ describe("CO-02/CO-06 interrogating and creating on connected nodes", () => {
     );
   });
 
-  test("an oversized snapshot from a peer is refused before it reaches the coordinator", async () => {
-    const valid = {
-      version: "2.42",
-      buildCommit: null,
-      capturedAt: "2026-12-18T00:00:00.000Z",
-      freeDiskBytes: 10,
-      freeMemoryBytes: 20,
-      uptimeSeconds: 30,
-      logs: ["line"],
-      failures: [],
-      truncated: false,
-    };
+  const snapshot = {
+    version: "2.42",
+    buildCommit: null,
+    capturedAt: "2026-12-18T00:00:00.000Z",
+    freeDiskBytes: 10,
+    freeMemoryBytes: 20,
+    uptimeSeconds: 30,
+    logs: ["line"],
+    failures: [],
+    truncated: false,
+  };
+
+  test("only the filters given are routed", async () => {
+    const { call, routed } = harness();
+    await call("get_node_diagnostics", { nodeId: "bk_leaf", lines: 5 });
+    expect(Object.keys(routed[0]!.args)).toEqual(["lines"]);
+  });
+
+  test("an oversized snapshot from a peer is cut to its limits and marked", async () => {
     const failure = {
       environmentId: "e1",
       name: "box",
-      at: valid.capturedAt,
+      at: snapshot.capturedAt,
       step: "setup",
       exitCode: null,
-      message: "failed",
-      output: [],
+      message: "m".repeat(513),
+      output: Array.from({ length: 7 }, (_, i) => `o${i}`),
     };
-    for (const diagnostics of [
-      { ...valid, logs: ["x".repeat(1024 * 1024)] },
-      { ...valid, logs: Array.from({ length: 501 }, () => "x") },
-      // Within the line count, over the byte budget once encoded as UTF-8.
-      { ...valid, logs: Array.from({ length: 400 }, () => "🙂".repeat(50)) },
-      { ...valid, failures: Array.from({ length: 11 }, () => failure) },
-      { ...valid, failures: [{ ...failure, message: "m".repeat(513) }] },
-      { ...valid, failures: [{ ...failure, output: Array.from({ length: 7 }, () => "o") }] },
-      { ...valid, version: "v".repeat(129) },
-      {
-        ...valid,
-        portable: {
-          docker: null,
-          containers: Array.from({ length: 26 }, () => ({ id: "c", name: "n", state: "up" })),
-          tailscale: { name: null, state: null, serve: "disabled" },
-        },
+    const { call } = harness({
+      diagnostics: {
+        ...snapshot,
+        // Within the line count, over the byte budget once encoded as UTF-8.
+        logs: Array.from({ length: 400 }, (_, i) => `${i} ` + "🙂".repeat(50)),
+        failures: Array.from({ length: 11 }, () => failure),
       },
-    ]) {
-      const { call } = harness({ diagnostics });
-      await expect(call("get_node_diagnostics", { nodeId: "bk_leaf" })).rejects.toThrow(
-        "Could not read diagnostics",
-      );
-    }
-    const { call } = harness({ diagnostics: valid });
-    expect(await call("get_node_diagnostics", { nodeId: "bk_leaf" })).toMatchObject({
-      logs: ["line"],
     });
+    const cut = (await call("get_node_diagnostics", { nodeId: "bk_leaf" })) as {
+      logs: string[];
+      failures: Array<{ message: string; output: string[] }>;
+    };
+    expect(cut).toMatchObject({ truncated: true, failuresTruncated: true });
+    expect(Buffer.byteLength(cut.logs.join("\n"))).toBeLessThanOrEqual(64 * 1024);
+    expect(cut.logs.at(-1)).toStartWith("399 ");
+    expect(cut.failures).toHaveLength(10);
+    expect(cut.failures[0]!.message).toHaveLength(512);
+    expect(cut.failures[0]!.output).toEqual(["o1", "o2", "o3", "o4", "o5", "o6"]);
+  });
+
+  test("a failed read names its reason and none of the peer's own words", async () => {
+    const coded = (code: string, message = "/home/someone/.secret token=hunter2") =>
+      Object.assign(new Error(message), { code });
+    const reasons: Array<[unknown, RegExp]> = [
+      [unknownCommand("get_node_diagnostics"), /without this read/],
+      [new Error("Unknown backend command: get_node_diagnostics"), /without this read/],
+      [coded("node-unavailable"), /is not connected/],
+      [coded("outcome-unknown"), /connection to that machine was lost/],
+      [coded("node-diagnostics-filters"), /refused the filters/],
+      [coded("node-diagnostics-link"), /does not recognise this command node's link/],
+      // Leaves from before the codes answer with these exact words only.
+      [new Error("Expected since to be an ISO timestamp with a time zone."), /refused the filters/],
+      [new Error("Diagnostics require an attached command node."), /does not recognise/],
+      [new Error("The node could not provide diagnostics."), /could not collect/],
+      [
+        new NodeOutcomeUnknownError("/home/someone", {
+          cause: new NodeInvalidResponseError("The node's response was too large."),
+        }),
+        /too large or not in a form/,
+      ],
+      [new Error("EACCES /home/someone/.secret token=hunter2"), /does not know/],
+    ];
+    for (const [diagnosticsError, expected] of reasons) {
+      const { call } = harness({ diagnosticsError });
+      const error = await call("get_node_diagnostics", { nodeId: "bk_leaf" }).then(
+        () => new Error("The read succeeded."),
+        (thrown: Error) => thrown,
+      );
+      expect(error.message).toMatch(expected);
+      expect(error.message).toStartWith("Could not read diagnostics: ");
+      expect(error.message).not.toMatch(/someone|hunter2|EACCES/);
+      expect(error.cause).toBeUndefined();
+    }
+    const { call } = harness({ diagnostics: { ...snapshot, logs: "/home/someone" } });
+    const unreadable = call("get_node_diagnostics", { nodeId: "bk_leaf" });
+    await expect(unreadable).rejects.toThrow(/^(?!.*someone).*not in a form/);
   });
 
   test("a node without this project refuses and points at asking the user", async () => {

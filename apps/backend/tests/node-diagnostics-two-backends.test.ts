@@ -1,0 +1,239 @@
+/**
+ * The coordinator's `get_node_diagnostics` across two real backends: each is a
+ * whole `OrkestratorBackend` with its own store, the leaf behind a real
+ * gateway on loopback, linked by the real `NodeService`/`NodeLink`.
+ *
+ * `scripts/qa-node-diagnostics.ts` runs the same read across two processes.
+ */
+import { expect, spyOn, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { CONTROLLER_HEADER, type NodeView } from "@orkestrator/protocol/command-nodes";
+import type { NodeDiagnostics } from "@orkestrator/protocol/contract/domains/nodes";
+import { unknownCommand } from "@orkestrator/protocol/contract/errors";
+
+import { requestUrl, startGateway } from "./gateway-test-harness.js";
+import type { CommandContext } from "../src/core/commands/context.js";
+import { registerNodeTools } from "../src/core/control-mcp/nodes.js";
+import { OrkestratorBackend } from "../src/core/index.js";
+
+const COMMAND = "get_node_diagnostics";
+const STAMP = "2026-12-01T12:00:00.000Z";
+
+function backend(dataDir: string) {
+  return new OrkestratorBackend({
+    dataDir,
+    toolchainBinDir: "",
+    appRoot: "",
+    resourceRoot: "",
+    runtimeFlavor: "agent-test",
+    emit: () => undefined,
+    agentTools: {
+      start: async () => undefined,
+      stop: async () => undefined,
+      connection: () => ({ url: "http://127.0.0.1:43210/mcp", token: "test-token" }),
+      revokeEnvironment: () => undefined,
+    },
+    startupReapers: { localServers: async () => [], claudeTmuxRuntimes: async () => [] },
+  });
+}
+
+/** `main.ts` does this once the gateway has bound, after `init()` opened the links. */
+function gatewayBound(command: OrkestratorBackend) {
+  command.setSelfAccessSource(async () => ({ token: "command-gateway-fixture", origins: [] }));
+}
+
+type Input = Record<string, unknown>;
+type Handler = (input: Input) => Promise<{ structuredContent: NodeDiagnostics }>;
+
+/** The registered coordinator tool itself, over the command node's own `invoke`. */
+function diagnosticsTool(command: OrkestratorBackend, timeoutMs?: number) {
+  const tools = new Map<string, Handler>();
+  registerNodeTools(
+    { registerTool: (name: string, _: unknown, run: Handler) => tools.set(name, run) } as never,
+    (name, args, options) => command.invoke(name, args, options),
+    { projectId: "p", coordinatorId: "c", conversationId: "v" },
+    { diagnosticsTimeoutMs: timeoutMs },
+  );
+  return async (input: Input) => (await tools.get(COMMAND)!(input)).structuredContent;
+}
+
+async function connected(command: OrkestratorBackend) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const { nodes } = await command.invoke<{ nodes: NodeView[] }>("list_nodes");
+    if (nodes[0]?.connection.state === "connected") return;
+    if (Date.now() > deadline) throw new Error("The leaf did not connect.");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function pair() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ork-node-diagnostics-"));
+  const commandDir = path.join(dir, "command");
+  const leafDir = path.join(dir, "leaf");
+  const leaf = backend(leafDir);
+  let command = backend(commandDir);
+  await Promise.all([leaf.init(), command.init()]);
+  const remote = await startGateway({
+    backend: leaf,
+    backendHello: () => leaf.backendHelloIdentity(),
+    nodeHooks: leaf.nodeGateway(),
+  });
+  await command.invoke("set_command_node_enabled", { enabled: true });
+  const logs = path.join(leafDir, "backend", "logs");
+  await mkdir(logs, { recursive: true });
+  return {
+    leaf,
+    remote,
+    command: () => command,
+    writeLog: (text: string) => writeFile(path.join(logs, "node.log"), text),
+    attach: async () =>
+      (
+        await command.invoke<NodeView>("add_node", {
+          routes: [
+            {
+              id: "primary",
+              kind: "https",
+              enabled: true,
+              origin: new URL(remote.info.url).origin,
+            },
+          ],
+          token: remote.info.token,
+        })
+      ).nodeId,
+    /** A new process over the same data; its gateway binds after the link is up. */
+    restartCommand: async () => {
+      await command.shutdown();
+      command = backend(commandDir);
+      await command.init();
+      await connected(command);
+      gatewayBound(command);
+    },
+    stop: async () => {
+      await command.shutdown();
+      await leaf.shutdown();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test("a coordinator reads a leaf's diagnostics, also after links that opened before the gateway", async () => {
+  const nodes = await pair();
+  try {
+    await nodes.writeLog(`${STAMP} info [backend] one\n${STAMP} info [backend] two\n`);
+    // The leaf is first attached before the command node's gateway token is known.
+    const nodeId = await nodes.attach();
+    gatewayBound(nodes.command());
+    const expected = {
+      nodeId,
+      version: expect.any(String),
+      freeDiskBytes: expect.any(Number),
+      freeMemoryBytes: expect.any(Number),
+      failures: [],
+      logs: [`${STAMP} info [backend] one`, `${STAMP} info [backend] two`],
+      truncated: false,
+    };
+    expect(await diagnosticsTool(nodes.command())({ nodeId, lines: 5 })).toEqual(
+      expect.objectContaining(expected),
+    );
+    await nodes.restartCommand();
+    expect(await diagnosticsTool(nodes.command())({ nodeId, lines: 5 })).toEqual(
+      expect.objectContaining(expected),
+    );
+  } finally {
+    await nodes.stop();
+  }
+}, 30_000);
+
+test("a leaf bound to an older command node's lost proof recovers on the next attachment", async () => {
+  const nodes = await pair();
+  try {
+    const { nodeId: controllerId } = await nodes
+      .command()
+      .invoke<{ nodeId: string }>("get_node_status");
+    // What a command node before the fix sent when its links won the race.
+    const bound = await requestUrl(
+      new URL("/__orkestrator/invoke", nodes.remote.info.url).toString(),
+      {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${nodes.remote.info.token}`,
+          "content-type": "application/json",
+          [CONTROLLER_HEADER]: controllerId,
+          "x-orkestrator-node-link": "orklink_" + "R".repeat(43),
+        },
+        body: JSON.stringify({
+          command: "attach_controller",
+          args: { controllerId, displayName: "Desk", portalOrigins: [] },
+        }),
+      },
+    );
+    expect(bound.status).toBe(200);
+    gatewayBound(nodes.command());
+    const nodeId = await nodes.attach();
+    expect((await diagnosticsTool(nodes.command())({ nodeId })).version).toBeTruthy();
+  } finally {
+    await nodes.stop();
+  }
+}, 30_000);
+
+test("long logs and many failures are cut and marked; a failed read names its reason", async () => {
+  const nodes = await pair();
+  const { leaf } = nodes;
+  const real = leaf.invoke.bind(leaf);
+  try {
+    gatewayBound(nodes.command());
+    const nodeId = await nodes.attach();
+    const read = diagnosticsTool(nodes.command());
+
+    await nodes.writeLog(`${STAMP} info [backend] ${"é".repeat(1_000)}\n`.repeat(1_000));
+    const { storage } = (leaf as unknown as { context: CommandContext }).context;
+    const environments = spyOn(storage, "readEnvironmentsSnapshot").mockResolvedValue(
+      Array.from({ length: 30 }, (_, i) => ({
+        id: `env-${i}`,
+        name: `Box ${i}`,
+        createdAt: STAMP,
+        deletionError: "Failed",
+      })) as never,
+    );
+    const cut = await read({ nodeId, lines: 500 });
+    environments.mockRestore();
+    expect(cut).toMatchObject({ truncated: true, failuresTruncated: true });
+    expect(cut.logs.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(cut.logs.join("\n"))).toBeLessThanOrEqual(64 * 1024);
+    expect(cut.failures).toHaveLength(10);
+
+    // Refused by the leaf's own rules, across the wire.
+    await expect(read({ nodeId, since: "monday" })).rejects.toThrow("refused the filters");
+
+    let answer: () => Promise<unknown> = async () => {
+      throw unknownCommand(COMMAND);
+    };
+    const override = spyOn(leaf, "invoke").mockImplementation((async (
+      ...args: Parameters<typeof real>
+    ) => (args[0] === COMMAND ? answer() : real(...args))) as typeof leaf.invoke);
+    await expect(read({ nodeId })).rejects.toThrow("without this read");
+
+    answer = async () => {
+      throw new Error("ENOENT: /home/someone/.config/token=hunter2");
+    };
+    const hidden = await read({ nodeId }).catch((error: Error) => error.message);
+    expect(hidden).toStartWith("Could not read diagnostics: ");
+    expect(hidden).not.toMatch(/ENOENT|someone|hunter2/);
+
+    let release = () => {};
+    answer = () => new Promise<void>((resolve) => (release = resolve));
+    await expect(diagnosticsTool(nodes.command(), 100)({ nodeId })).rejects.toThrow(
+      "did not answer within 0.1 seconds",
+    );
+    release();
+    override.mockRestore();
+
+    await nodes.command().invoke("update_node", { nodeId, enabled: false });
+    await expect(read({ nodeId })).rejects.toThrow("is not connected");
+  } finally {
+    await nodes.stop();
+  }
+}, 30_000);

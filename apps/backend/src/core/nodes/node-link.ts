@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { NODE_DIAGNOSTICS_WIRE_BYTES } from "@orkestrator/protocol/contract/domains/nodes";
 import {
   BRIDGE_AUTHORITY_HEADER,
@@ -6,7 +5,7 @@ import {
   type BridgeAuthorityKeyPair,
 } from "@orkestrator/protocol/node/bridge-authority";
 import { SHELL_TARGET } from "./remote-access-authority.js";
-import { LINK_HEADER } from "./diagnostics-link.js";
+import { LINK_HEADER, LINK_STABLE_HEADER } from "./diagnostics-link.js";
 import { WorkerGitHubSync } from "./worker-github.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
 import {
@@ -95,6 +94,14 @@ const RESPONSE_BYTE_LIMITS: Readonly<Record<string, number>> = {
   get_node_diagnostics: NODE_DIAGNOSTICS_WIRE_BYTES,
 };
 
+/** Commands a leaf admits only with the proof its attachment is bound to. */
+const LINK_PROOF_COMMANDS: ReadonlySet<string> = new Set([
+  "get_node_diagnostics",
+  "get_remote_access",
+  "manage_remote_access",
+  "remote_shell_exchange",
+]);
+
 /** The envelope fields an invoke adds next to `command` and `args`. */
 export type ContractEnvelope = Pick<InvokeEnvelope, "domain" | "version" | "critical">;
 
@@ -165,8 +172,9 @@ export interface NodeLinkDeps {
   selfId: BackendId;
   /**
    * This command node's attachment proof for the leaf (`orklink_` and 43
-   * base64url characters), stable across restarts. Without one the link uses
-   * a random proof for its lifetime.
+   * base64url characters), stable across restarts. `undefined` while it is
+   * not known yet: the link then attaches without a proof, because the leaf
+   * binds the first one it sees, and offers it later (`offerProof`).
    */
   linkProof?: () => Promise<string | undefined>;
   shellSigner?: BridgeAuthorityKeyPair;
@@ -211,9 +219,10 @@ const defaultTimers: NodeLinkTimers = {
 
 export class NodeLink {
   readonly github: WorkerGitHubSync;
-  /** Used only when the command node has no stable proof to offer (see `linkProof`). */
-  private readonly fallbackLinkProof = "orklink_" + randomBytes(32).toString("base64url");
-  private stableLinkProof: Promise<string | undefined> | undefined;
+  /** The proof once known. A failed or early read is never kept. */
+  private knownLinkProof: string | undefined;
+  /** This connection's attachment carried the proof. */
+  private proofOffered = false;
   private record: NodeRecord;
   private readonly deps: NodeLinkDeps;
   private readonly fetchImpl: typeof fetch;
@@ -338,6 +347,15 @@ export class NodeLink {
     }
   }
 
+  /**
+   * Attach again with the link proof when this connection attached without
+   * one, because it was not known yet. Best effort, like {@link reattach}.
+   */
+  async offerProof(): Promise<void> {
+    if (!this.connected || this.proofOffered) return;
+    if (await this.linkProof()) await this.reattach();
+  }
+
   /** Routes, credential or enablement changed: reconnect from scratch. */
   update(record: NodeRecord): void {
     const reconnect =
@@ -381,6 +399,7 @@ export class NodeLink {
     ) {
       throw new NodeUnavailableError("Update Orkestrator on the destination before syncing.");
     }
+    if (LINK_PROOF_COMMANDS.has(command)) await this.offerProof();
     return this.request<T>(active.opened.baseUrl, token, command, args, {
       ...options,
       codedBodies: hasBackendCapability(active.hello, BACKEND_CAPABILITIES.codedInvokeBodies),
@@ -609,6 +628,8 @@ export class NodeLink {
         this.backoff.connected();
         this.epoch += 1;
         this.setState("connected");
+        // The proof may have become known while this attachment was in flight.
+        void this.offerProof();
         if (this.record.workerGitHub !== undefined) void this.github.sync();
         this.scheduleHeartbeat();
         return;
@@ -688,16 +709,15 @@ export class NodeLink {
   }
 
   /**
-   * The proof that binds diagnostics and remote shells to this link on the leaf. Stable across
-   * this command node's restarts when the node service can derive one, so a
-   * restarted command node presents the proof the leaf already holds and the
-   * leaf never has to accept a replacement.
+   * The proof that binds diagnostics and remote shells to this link on the
+   * leaf. Stable across this command node's restarts, so a restarted command
+   * node presents the proof the leaf already holds and the leaf never has to
+   * accept a replacement. `undefined` until the node service can derive it; a
+   * made-up one would be bound for good and refused after the next restart.
    */
-  private linkProof(): Promise<string> {
-    this.stableLinkProof ??= (this.deps.linkProof?.() ?? Promise.resolve(undefined)).catch(
-      () => undefined,
-    );
-    return this.stableLinkProof.then((proof) => proof ?? this.fallbackLinkProof);
+  private async linkProof(): Promise<string | undefined> {
+    this.knownLinkProof ??= await this.deps.linkProof?.().catch(() => undefined);
+    return this.knownLinkProof;
   }
 
   private async request<T>(
@@ -722,11 +742,7 @@ export class NodeLink {
     );
     const coded = options.codedBodies ? await codedInvokeBody(json) : null;
     const proof =
-      command === "attach_controller" ||
-      command === "get_node_diagnostics" ||
-      command === "get_remote_access" ||
-      command === "manage_remote_access" ||
-      command === "remote_shell_exchange"
+      command === "attach_controller" || LINK_PROOF_COMMANDS.has(command)
         ? await this.linkProof()
         : undefined;
     const signer = proof && command !== "get_node_diagnostics" ? this.deps.shellSigner : undefined;
@@ -755,6 +771,7 @@ export class NodeLink {
           ...(coded ? { "content-encoding": "gzip" } : {}),
           [CONTROLLER_HEADER]: this.deps.selfId,
           ...(proof ? { [LINK_HEADER]: proof } : {}),
+          ...(proof && command === "attach_controller" ? { [LINK_STABLE_HEADER]: "1" } : {}),
           ...(signature ? { [BRIDGE_AUTHORITY_HEADER]: signature } : {}),
           ...(signer && command === "attach_controller"
             ? { [SHELL_KEY_HEADER]: signer.publicKey }
@@ -826,6 +843,7 @@ export class NodeLink {
       ) {
         throw new NodeInvalidResponseError("The node returned an incomplete response.");
       }
+      if (proof && command === "attach_controller") this.proofOffered = true;
       return payload.result as T;
     } catch (error) {
       if (
@@ -900,6 +918,7 @@ export class NodeLink {
         });
         return;
       }
+      void this.offerProof();
       if (this.record.workerGitHub !== undefined) void this.github.sync();
       this.scheduleHeartbeat();
     } catch (error) {
@@ -967,6 +986,7 @@ export class NodeLink {
   private dropActive(): void {
     const active = this.active;
     this.active = null;
+    this.proofOffered = false;
     if (!active) return;
     this.github.invalidate();
     active.unsubscribeClosed?.();

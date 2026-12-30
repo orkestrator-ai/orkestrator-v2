@@ -382,6 +382,15 @@ test("portable pairing pins only the paired signer, a restart restores only the 
   expect(restored.admits(actor, first)).toBe(true);
   restored.attach(attachment, restored.offer(actor, proof())!);
   expect(restored.admits(actor, first)).toBe(false);
-  restored.detach(actor.controllerId);
+  // The trusted key under a replaced link proof: admitted there only, and a
+  // request it already used stays used.
+  const moved = { ...actor, digest: "b".repeat(64) };
+  const used = proof();
+  expect(restored.admits(actor, used)).toBe(true);
+  restored.attach({ ...attachment, linkDigest: moved.digest }, restored.offer(moved, proof())!);
+  expect(restored.admits(moved, used)).toBe(false);
   expect(restored.admits(actor, proof())).toBe(false);
+  expect(restored.admits(moved, proof())).toBe(true);
+  restored.detach(actor.controllerId);
+  expect(restored.admits(moved, proof())).toBe(false);
 });

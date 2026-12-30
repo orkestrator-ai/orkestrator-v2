@@ -121,7 +121,9 @@ test("filters complete lines across rolls before taking the tail, newest last", 
     { since: "monday" },
     { filter: "(.*)+", regex: true },
   ]) {
-    await expect(readNodeDiagnostics(args, context, invoke)).rejects.toThrow();
+    await expect(readNodeDiagnostics(args, context, invoke)).rejects.toMatchObject({
+      code: "node-diagnostics-filters",
+    });
   }
 });
 
@@ -273,6 +275,7 @@ test("only the attached link can read, through the gateway, until detached", asy
   const command = await network.add("desk", {
     forceRegistration: true,
     extra: {
+      selfAccess: async () => ({ token: "desk-gateway-fixture", origins: [] }),
       fetchImpl: (async (input, init) => {
         if (String(input).endsWith("/invoke")) return fetch(url, init);
         return network.fetch(input, init);
@@ -611,6 +614,57 @@ test("a controller's link binding survives a leaf restart and is replaced only b
   await leaf.service.attachController({ controllerId, displayName: "Desk" }, other);
   expect(leaf.service.admitsDiagnostics(other)).toBe(true);
   expect(leaf.service.admitsDiagnostics(link)).toBe(false);
+});
+
+test("a stable proof replaces a binding that may have ended with its process, once and for good", async () => {
+  const { leaf } = await fixture();
+  const attach = (as: NonNullable<ReturnType<typeof diagnosticsLink>>) =>
+    leaf.service.attachController({ controllerId, displayName: "Desk" }, as);
+  const proven = (fill: string) =>
+    diagnosticsLink(controllerId, "orklink_" + fill.repeat(43), exact, "1")!;
+  // `fixture` attached with a proof nobody vouched for, as older command nodes do.
+  await attach(proven("B"));
+  expect(leaf.service.admitsDiagnostics(proven("B"))).toBe(true);
+  expect(leaf.service.admitsDiagnostics(link)).toBe(false);
+  // Neither another stable proof nor an unvouched one replaces it, also after a restart.
+  const restarted = new NodeService({ storage: leaf.storage, emit: () => {} });
+  await restarted.start();
+  try {
+    for (const other of [proven("C"), link]) {
+      await restarted.attachController({ controllerId, displayName: "Desk" }, other);
+      expect(restarted.admitsDiagnostics(other)).toBe(false);
+    }
+    expect(restarted.admitsDiagnostics(proven("B"))).toBe(true);
+  } finally {
+    await restarted.stop();
+  }
+});
+
+test("a binding whose own proof turns out to be stable can no longer be replaced", async () => {
+  const { leaf } = await fixture();
+  const same = diagnosticsLink(controllerId, proof, exact, "1")!;
+  const other = diagnosticsLink(controllerId, "orklink_" + "B".repeat(43), exact, "1")!;
+  for (const as of [same, other])
+    await leaf.service.attachController({ controllerId, displayName: "Desk" }, as);
+  expect(leaf.service.admitsDiagnostics(link)).toBe(true);
+  expect(leaf.service.admitsDiagnostics(other)).toBe(false);
+});
+
+test("more than ten failures are cut to the newest ten and marked", async () => {
+  const { context, rows } = await fixture();
+  const failed = (i: number) => ({
+    id: `env-${i}`,
+    name: `Box ${i}`,
+    createdAt: `2026-12-01T12:00:${String(i).padStart(2, "0")}.000Z`,
+    deletionError: "Failed",
+  });
+  rows.push(...Array.from({ length: 10 }, (_, i) => failed(i)));
+  expect(await readNodeDiagnostics({}, context, invoke)).not.toHaveProperty("failuresTruncated");
+  for (const extra of [failed(10), failed(11)]) rows.push(extra);
+  const cut = await readNodeDiagnostics({}, context, invoke);
+  expect(cut.failuresTruncated).toBe(true);
+  expect(cut.failures).toHaveLength(10);
+  expect(cut.failures[0]!.environmentId).toBe("env-11");
 });
 
 test("a command node's link proof is stable across its restarts and differs per leaf", async () => {

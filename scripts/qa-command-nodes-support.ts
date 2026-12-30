@@ -90,12 +90,15 @@ export async function makeNode(name: string, commandNode: boolean): Promise<Node
  * namespace needs no privilege and changes nothing on the host: no network,
  * firewall or Docker state. `unshare` and `sh` exec in place, so the recorded
  * child is the backend itself.
+ *
+ * `preload` is a module Bun loads into the backend first, to change its timing.
  */
 export function start(
   node: Node,
-  options: { isolateHome?: boolean; hide?: string[] } = {},
+  options: { isolateHome?: boolean; hide?: string[]; preload?: string } = {},
 ): Promise<void> {
   const args = [
+    ...(options.preload ? ["--preload", options.preload] : []),
     "apps/backend/src/main.ts",
     "--data-dir",
     path.join(node.dir, "data"),

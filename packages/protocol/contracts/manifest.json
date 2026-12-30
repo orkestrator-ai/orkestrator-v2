@@ -4829,7 +4829,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:72e58b970a3e81793ad0b96cddfae9f69b7fe75ad26d3c79b4ce24e5a6de470a",
-      "resultDigest": "sha256:c70473ee7c6f1b5987aae657703df36ec0dd25e223799b0b00c3d08e93684e9d"
+      "resultDigest": "sha256:09d930a42376cce4f174e0b520d3861537c33e3feb58b18f6ea4418ea5976ba5"
     },
     "get_node_project_coordinator": {
       "domain": "node-mail",

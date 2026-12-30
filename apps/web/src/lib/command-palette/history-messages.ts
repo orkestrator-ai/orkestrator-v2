@@ -11,6 +11,8 @@
  * per message, yields to input between chunks and returns a short excerpt
  * for display only. Neither the query nor the excerpt is logged or stored.
  */
+import { replaceTestListBlocks } from "@orkestrator/protocol/test-list-block";
+import { testListPlainText } from "@/lib/chat/test-list-view";
 import { userPromptCopyText } from "@/lib/chat/user-prompt-display";
 import { parseProjectSearchQuery } from "@/lib/project-search";
 import type { MessageHistoryResult } from "./history";
@@ -56,7 +58,17 @@ function searchableMessage(value: unknown): SearchableMessage | null {
   if (id.startsWith("system-") || id.startsWith("error-")) return null;
   // A sent `@` mention carries a reference for the agent. Search and quote the
   // mention the user sees, folded before the text is cut to its limit.
-  return { id, role, content: role === "user" ? userPromptCopyText(content) : content };
+  // A handed-over test list is searched and quoted as the transcript lists it.
+  // The reply is cut first, so a list past the limit is never read, and one that
+  // crosses it is only named.
+  return {
+    id,
+    role,
+    content:
+      role === "user"
+        ? userPromptCopyText(content)
+        : `${replaceTestListBlocks(content.slice(0, MESSAGE_TEXT_LIMIT), testListPlainText)}${content.length > MESSAGE_TEXT_LIMIT ? "…" : ""}`,
+  };
 }
 
 /** A one-line excerpt around the first token, with ellipses where it was cut. */

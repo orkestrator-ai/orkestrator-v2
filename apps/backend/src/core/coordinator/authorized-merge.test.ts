@@ -13,6 +13,7 @@ import { registerControllerWorkflowCommands } from "../commands/registry-control
 import { MergeRequestActivity } from "../merge-requests.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
 import { cancelMergeRequest } from "./merge-permissions.js";
+import { CHECKS_SETTLE_CALL_MS, CHECKS_SETTLE_MS } from "../git/index.js";
 import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
 import type { ApprovedAgentsMdPullRequest } from "../nodes/node-action-requests.js";
 import { MergeReports } from "../merge-decisions/reports.js";
@@ -48,6 +49,7 @@ function fixture() {
       publication?: { tabId: string; requestedAt: string };
       reviewAssociationId?: string;
       reviewBlockedAt?: string;
+      checksPendingAt?: string;
     };
   }[] = [];
   const pipelines: unknown[] = [];
@@ -691,6 +693,124 @@ test("with checks required, a failing or pending check refuses as before", async
     f.pull.mergeable_state = "unstable";
     await expect(f.merge()).rejects.toThrow("GitHub checks are failing or pending");
     expect(f.writes).toEqual([]);
+  }
+});
+
+/** Finished `secondsAgo`, or still running, as GitHub's check runs say it. */
+const checkRun = (name: string, secondsAgo: number | null) => ({
+  id: name,
+  name,
+  status: secondsAgo === null ? "in_progress" : "completed",
+  conclusion: secondsAgo === null ? null : "success",
+  ...(secondsAgo === null
+    ? {}
+    : { completed_at: new Date(Date.now() - secondsAgo * 1_000).toISOString() }),
+});
+
+/** A merge whose checks change with each wait; `waits` holds how long each one took. */
+function withChecks(rounds: unknown[][], requiresChecks = true) {
+  const f = withPipeline({ kind: "ready", report: [] }, requiresChecks);
+  const waits: number[] = [];
+  let laneFree = false;
+  f.hooks.route = (target) =>
+    target.pathname.endsWith("/check-runs")
+      ? Response.json({ check_runs: rounds[Math.min(waits.length, rounds.length - 1)] })
+      : undefined;
+  const merge = () =>
+    mergeCoordinatorPr(f.context, caller, 42, f.fetchImpl, async (ms) => {
+      waits.push(ms);
+      await f.context.mergeDecisions!.lanes.run("acme/repo", async () => {
+        laneFree = true;
+      });
+    });
+  return { ...f, merge, waits, laneFree: () => laneFree };
+}
+
+test("a job that is not listed yet when the one before it passed holds the merge", async () => {
+  const f = withChecks([[checkRun("build", 1)], [checkRun("build", 60), checkRun("test", null)]]);
+  await expect(f.merge()).rejects.toThrow("failing or pending");
+  expect(f.writes).toEqual([]);
+  // Another pull request of the repository could merge during the wait.
+  expect(f.laneFree()).toBe(true);
+});
+
+test("the wait after the last finished check ends by itself, and starts again when a job came", async () => {
+  const alone = withChecks([[checkRun("build", 1)], [checkRun("build", 60)]]);
+  expect(await alone.merge()).toMatchObject({ method: "merge" });
+  expect(alone.writes).toHaveLength(1);
+  expect(alone.waits).toHaveLength(1);
+  expect(alone.waits[0]).toBeGreaterThan(CHECKS_SETTLE_MS - 10_000);
+  expect(alone.waits[0]).toBeLessThanOrEqual(CHECKS_SETTLE_MS);
+
+  // A second wait would outlast the tool call, so the call answers first and is repeated.
+  const quick = withChecks([
+    [checkRun("build", 1)],
+    [checkRun("build", 60), checkRun("test", 1)],
+    [checkRun("build", 120), checkRun("test", 60)],
+  ]);
+  await expect(quick.merge()).rejects.toThrow(
+    /^Not merged yet: .*may not be listed yet.* repeating it is safe/,
+  );
+  expect(quick.waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(CHECKS_SETTLE_CALL_MS);
+  expect([quick.waits.length, quick.writes.length]).toEqual([1, 0]);
+  quick.waits.push(0);
+  expect(await quick.merge()).toMatchObject({ method: "merge" });
+  expect(quick.writes).toHaveLength(1);
+});
+
+test("a job found running holds the ready wake, then has the monitor read again", async () => {
+  const start = (rounds: unknown[][]) => {
+    const f = withChecks(rounds);
+    f.follows.push({
+      id: "follow",
+      coordinatorId: "coord",
+      kind: "pull-request",
+      pullRequest: { source: "build-pipeline", prUrl: url },
+    });
+    const held = () => f.follows[0]?.pullRequest?.checksPendingAt;
+    const refreshed: unknown[] = [];
+    Object.assign(f.context.runtime, {
+      prMonitor: {
+        requestRefresh: async (environmentId: string) =>
+          void refreshed.push([environmentId, held() !== undefined]),
+      },
+    });
+    return { ...f, held, refreshed };
+  };
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+  const running = start([[checkRun("build", 1)], [checkRun("build", 60), checkRun("test", null)]]);
+  await expect(running.merge()).rejects.toThrow("failing or pending");
+  await settled();
+  expect(running.held()).toBeString();
+  // Held before the reading was asked for, so that reading is a later one.
+  expect(running.refreshed).toEqual([["env-1", true]]);
+
+  // A failed check is news of its own; nothing comes that would send the wake again.
+  const failed = start([[{ ...checkRun("build", 60), conclusion: "failure" }]]);
+  await expect(failed.merge()).rejects.toThrow("failing or pending");
+  await settled();
+  expect(failed.held()).toBeUndefined();
+  expect(failed.refreshed).toEqual([]);
+});
+
+test("no wait without checks, long after them, or where checks do not decide", async () => {
+  for (const f of [
+    withChecks([[]]),
+    withChecks([[checkRun("build", 60)]]),
+    withChecks([[checkRun("build", 1)]], false),
+  ]) {
+    await f.merge();
+    expect([f.waits.length, f.writes.length]).toEqual([0, 1]);
+  }
+});
+
+test("a branch that is behind its base is refused with that reason", async () => {
+  for (const requiresChecks of [true, false]) {
+    const f = withChecks([[checkRun("build", 1)]], requiresChecks);
+    f.pull.mergeable_state = "behind";
+    await expect(f.merge()).rejects.toThrow("branch is behind main");
+    expect([f.waits, f.writes]).toEqual([[], []]);
   }
 });
 

@@ -28,13 +28,22 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants as fsConstants, createWriteStream, existsSync, realpathSync } from "node:fs";
+import {
+  constants as fsConstants,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import {
   chmod,
   cp,
   lstat,
   mkdir,
-  mkdtemp,
   readdir,
   readFile,
   readlink,
@@ -619,14 +628,46 @@ export interface PrepareOptions {
   log: (message: string) => void;
 }
 
+/**
+ * What a stopped setup must not leave behind; the lock is first in, so removed
+ * last. A signal handler runs between two awaits, so the lock and the published
+ * copy change on disk and here without one in between: otherwise a signal could
+ * strand them, or remove a lock another setup has taken since.
+ */
+const unfinished = new Set<string>();
+
+/**
+ * Makes SIGTERM and SIGINT remove the lock and partial copy before exiting. A
+ * lock left behind would hold up every later setup until someone removed it.
+ */
+export function removeUnfinishedSetupOnSignal(): void {
+  for (const [signal, code] of [
+    ["SIGTERM", 143],
+    ["SIGINT", 130],
+  ] as const) {
+    process.once(signal, () => {
+      for (const entry of [...unfinished].reverse()) {
+        try {
+          rmSync(entry, { recursive: true, force: true });
+        } catch {
+          // A copy still being written can refuse; the lock must still go.
+        }
+      }
+      process.exit(code);
+    });
+  }
+}
+
 export async function preparePrivateBrowsers(options: PrepareOptions): Promise<string> {
   validatePrivateDirectory(options.directory, options.shared);
   await mkdir(options.directory, { recursive: true, mode: 0o700 });
   const lock = path.join(options.directory, ".prepare-lock");
   const deadline = Date.now() + 300_000;
+  let waiting = false;
   while (true) {
     try {
-      await mkdir(lock);
+      mkdirSync(lock);
+      unfinished.add(lock);
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -634,13 +675,20 @@ export async function preparePrivateBrowsers(options: PrepareOptions): Promise<s
         throw new Error(
           `cache locked: ${lock}; if its setup process died, remove this lock before retrying`,
         );
+      // Said at once: a caller with a shorter limit stops this setup before the error above.
+      if (!waiting)
+        options.log(
+          `waiting for another setup to release ${lock}; if that process died, remove this lock and retry`,
+        );
+      waiting = true;
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
   try {
     return await prepareLocked(options);
   } finally {
-    await rm(lock, { recursive: true, force: true });
+    rmSync(lock, { recursive: true, force: true });
+    unfinished.delete(lock);
   }
 }
 
@@ -665,7 +713,9 @@ async function prepareLocked(options: PrepareOptions): Promise<string> {
       directory,
       `.${webkitName}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`,
     );
-    const downloads = await mkdtemp(path.join(os.tmpdir(), "orkestrator-webkit-debs-"));
+    const downloads = mkdtempSync(path.join(os.tmpdir(), "orkestrator-webkit-debs-"));
+    unfinished.add(staging);
+    unfinished.add(downloads);
     try {
       log(`copying ${sharedWebkit} (reflinked where the filesystem allows)`);
       await cp(sharedWebkit, staging, {
@@ -693,17 +743,20 @@ async function prepareLocked(options: PrepareOptions): Promise<string> {
           throw new Error("legacy private cache: stop readers and rerun with --prune");
         await rm(privateWebkit, { recursive: true });
       }
-      await rename(staging, generation);
       const pointer = `${staging}.link`;
+      // Without an await, so a signal finds the copy either still staged or published.
+      renameSync(staging, generation);
       try {
-        await symlink(path.basename(generation), pointer);
-        await rename(pointer, privateWebkit);
+        symlinkSync(path.basename(generation), pointer);
+        renameSync(pointer, privateWebkit);
       } finally {
-        await rm(pointer, { force: true });
+        rmSync(pointer, { force: true });
       }
     } finally {
       await rm(staging, { recursive: true, force: true });
       await rm(downloads, { recursive: true, force: true });
+      unfinished.delete(staging);
+      unfinished.delete(downloads);
     }
   }
 
@@ -865,6 +918,7 @@ export async function main(
 }
 
 if (import.meta.main) {
+  removeUnfinishedSetupOnSignal();
   main().catch((error) => {
     console.error(`[webkit-host-libs] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

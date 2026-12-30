@@ -596,6 +596,9 @@ export const openProjectAgentsMdPrCommand = defineCommand({
  * user approved that too. `headSha` is critical: ignored, another commit than
  * the approved one could merge. Without it that node's own record of the
  * commit it pushed decides, and without a record nothing merges. A node without this command opens only.
+ * `baseBranch` is the branch the user approved the merge into. It is not
+ * critical: a node that predates it compares with the project's current base
+ * branch, as it always did, and goes on merging.
  */
 export const mergeProjectAgentsMdPrCommand = defineCommand({
   domain: projectsDomain,
@@ -609,6 +612,7 @@ export const mergeProjectAgentsMdPrCommand = defineCommand({
     url: Schema.String,
     changes: optionalUnknown,
     headSha: Schema.optionalKey(Schema.String),
+    baseBranch: Schema.optionalKey(Schema.String),
   }),
   result: AgentsMdMergeSchema,
   critical: ["requestKey", "changes", "headSha"],

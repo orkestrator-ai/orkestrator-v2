@@ -1133,7 +1133,8 @@ export const nodeMailClient = domainClient(nodeMail, {
   (version 2; a machine without it answers `unknown-command`, and the approved
   pull request stays open), `internal` for
   `request_coordinator_agents_md_update`. Critical keys: `requestKey`, `changes`
-  and `headSha` on `merge_project_agents_md_pr`, `cloneOnly` on
+  and `headSha` on `merge_project_agents_md_pr` (its `baseBranch` is not: an older
+  machine compares with the project's current base branch instead), `cloneOnly` on
   `add_project`, `requestKey` on `start_project_clone` and
   `open_project_agents_md_pr`, `preserveInheritedSettings` on
   `update_global_config`, `unset` on both patches, `expectedRevision` on

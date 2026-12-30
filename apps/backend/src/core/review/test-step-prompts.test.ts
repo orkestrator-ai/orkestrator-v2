@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { newChangeTestState } from "@orkestrator/protocol/change-tests";
+import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import { testList } from "../build-pipeline/test-step-test-support.js";
 import {
   BUILD_HANDOVER_INSTRUCTION,
@@ -11,7 +12,6 @@ import {
   multiReviewGraphPreparationPrompt,
   multiReviewPreparationPrompt,
   readHandedOverTestList,
-  TEST_LIST_BLOCK,
 } from "./test-step-prompts.js";
 import { listBlock } from "./test-step-test-support.js";
 

@@ -356,6 +356,7 @@ const projectHomeEnvironment: Environment = {
 
 let currentEnvironment: Environment = selectedEnvironment;
 let currentCheckSummary: PrCheckSummary | null = null;
+let currentPrTitle: string | null = null;
 let currentUseRealPullRequest = false;
 let currentSelectedEnvironmentId: string | null = selectedEnvironment.id;
 let currentClaudeModel = "claude-default-model";
@@ -805,6 +806,7 @@ mock.module("@/stores", () => ({
   ),
 }));
 
+const openInBrowserMock = mock(async (_url: string) => {});
 const loadEnvironmentsMock = mock(async () => {});
 mock.module("@/hooks", () => ({
   useEnvironmentActions: () => ({
@@ -822,6 +824,7 @@ mock.module("@/hooks", () => ({
           prState: currentEnvironment.prState,
           hasMergeConflicts: currentEnvironment.hasMergeConflicts,
           checkSummary: currentCheckSummary,
+          prTitle: currentPrTitle,
           viewPR: viewPRMock,
           setModeCreatePending: setModeCreatePendingMock,
           setModeMergePending: setModeMergePendingMock,
@@ -884,6 +887,7 @@ mock.module("@/lib/backend", () => ({
   teardownTab: teardownTabMock,
   mergeEnvironmentPr: mergeEnvironmentPrMock,
   mergePr: mergePrMock,
+  openInBrowser: openInBrowserMock,
   openInEditor: openInEditorMock,
   openLocalInEditor: openLocalInEditorMock,
   readContainerFile: readContainerFileMock,
@@ -1139,6 +1143,8 @@ beforeEach(() => {
   });
   currentEnvironment = { ...selectedEnvironment };
   currentCheckSummary = null;
+  currentPrTitle = null;
+  openInBrowserMock.mockClear();
   currentUseRealPullRequest = false;
   appCommandStore(realStoresSnapshot.environmentStore).setState({
     environments: [],
@@ -6832,6 +6838,32 @@ describe("ActionBar successful cleanup and merge actions", () => {
       );
       expect(useMergePrRequestStore.getState().request).toBeNull();
       expect(screen.queryByTestId("alert-dialog-content") === null).toBe(true);
+    });
+
+    test("names the pull request, and its link opens GitHub without merging", async () => {
+      currentEnvironment = { ...selectedEnvironment, prState: "open" };
+      currentPrTitle = "fix: a title";
+      const view = renderInAppCommandScope(<ActionBar />);
+      fireEvent.click(mergePrButton());
+      const link = screen.getByRole("link", {
+        name: "#1 fix: a title (opens the pull request on GitHub)",
+      });
+      await act(async () => {
+        fireEvent.click(link);
+      });
+      expect(openInBrowserMock).toHaveBeenCalledWith(selectedEnvironment.prUrl!);
+      expect(mergeOptions()).toBeTruthy();
+      expect(mergeEnvironmentPrMock).not.toHaveBeenCalled();
+      expect(mergePrMock).not.toHaveBeenCalled();
+
+      // Without a title the number is the whole name.
+      currentPrTitle = null;
+      view.unmount();
+      renderInAppCommandScope(<ActionBar />);
+      fireEvent.click(mergePrButton());
+      expect(
+        screen.getByRole("link", { name: "#1 (opens the pull request on GitHub)" }),
+      ).toBeTruthy();
     });
 
     test("a PR into another branch than the project's target is red and asks first", async () => {

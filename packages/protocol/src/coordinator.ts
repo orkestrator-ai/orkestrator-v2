@@ -617,6 +617,13 @@ export interface CoordinatorPullRequestFollow {
    */
   reviewBlockedAt?: string;
   /**
+   * A coordinator's merge found a check still running after the PR read as
+   * ready. A reading of the PR that began before this says nothing about that
+   * check, so its ready wake is held; the first later one is sent, also when
+   * no reading ever showed the check running.
+   */
+  checksPendingAt?: string;
+  /**
    * Why the open pull request waits for someone (`PrNotReadyReason`: a draft,
    * a required review, behind its base), from the last conclusive reading.
    * Nothing reports it until that changes. Absent while it moves by itself.

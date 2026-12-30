@@ -4,11 +4,68 @@ import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { resolveRuntimeProfile, type RuntimeToolDownload } from "../../electron/runtime-profile.js";
 import { parseAgentTestArguments } from "./arguments.js";
+import { PROCESS_START_TOLERANCE_MS, processStartTime } from "./profile-io.js";
 import { formatProfileEnvironmentScrub, scrubProfileEnvironment } from "./profile-environment.js";
 import { ReadinessClock, TOOL_DOWNLOAD_LIMIT_MS } from "./tool-download.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
 const MAX_STATUS_BYTES = 64 * 1024;
+
+/** What must be running before the tests start; `dev:status` reports each one. */
+const REQUIRED_PROCESSES = ["launcher", "vite", "electron", "backend"] as const;
+
+/** The part of a profile's `dev:status --json` the runner reads. */
+interface ProfileSnapshot {
+  status?: string;
+  profile?: string;
+  error?: string;
+  live?: Record<string, boolean>;
+  pids?: Record<string, number>;
+  processStartTimes?: Record<string, number>;
+  toolDownload?: RuntimeToolDownload;
+}
+
+/**
+ * What a check made now finds for a process the last status did not see as live.
+ * It can differ from what that status found, so it states only what it sees.
+ */
+function processFinding(pid: number, recorded: number, startTimeOf: typeof processStartTime) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH"
+      ? "is not running"
+      : "runs, but this user may not signal it";
+  }
+  const started = startTimeOf(pid);
+  if (started === null) return "runs, but its start time could not be read";
+  const difference = Math.abs(started - recorded);
+  return difference < PROCESS_START_TOLERANCE_MS
+    ? "runs and matches its record now, although the last status did not see it"
+    : `runs; its start time differs from the recorded one by ${difference} ms`;
+}
+
+/**
+ * Why the runner stopped waiting: the profile's last status and each process it
+ * did not see as live. A process is live when its PID runs and started when the
+ * status file says it did, so the reason tells an exited process from one whose
+ * start time could not be read or no longer matches the recorded one.
+ */
+export function startupTimeoutMessage(
+  name: string,
+  last: ProfileSnapshot | undefined,
+  startTimeOf = processStartTime,
+): string {
+  const message = `Isolated profile startup timed out: ${name}`;
+  if (!last) return `${message} never reported a status`;
+  const missing = REQUIRED_PROCESSES.filter((key) => !last.live?.[key]).map((key) => {
+    const pid = last.pids?.[key];
+    const recorded = last.processStartTimes?.[key];
+    if (!pid || !recorded) return `${key} (not recorded)`;
+    return `${key} (PID ${pid} ${processFinding(pid, recorded, startTimeOf)})`;
+  });
+  return `${message} last reported ${last.status ?? "no status"}; not seen as live: ${missing.join(", ") || "none"}`;
+}
 
 type Exit = { code: number; output: string; failure?: string };
 
@@ -640,12 +697,13 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
     const clock = new ReadinessClock(startupTimeout, (line) =>
       console.log(`Profile ${name}: ${line}`),
     );
+    let last: ProfileSnapshot | undefined;
     while (true) {
       signal?.throwIfAborted();
       // Read before the probe: a launcher that has exited by now wrote its
       // last status, so the probe below reads the reason it gave.
       const exited = started.finished;
-      if (clock.remainingMs() <= 0) throw new Error("Isolated profile startup timed out");
+      if (clock.remainingMs() <= 0) throw new Error(startupTimeoutMessage(name, last));
       // A probe is cut short by the startup deadline when less than its own
       // bound is left. Then the deadline is what ended it, so report that and
       // not "Command timed out", whichever of the two a slow host reaches first.
@@ -656,15 +714,9 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
         .done;
       signal?.throwIfAborted();
       if (status.failure === "Command timed out" && probeBudget < 10_000)
-        throw new Error("Isolated profile startup timed out");
+        throw new Error(startupTimeoutMessage(name, last));
       if (status.failure) throw new Error(status.failure);
-      let snapshot: {
-        status?: string;
-        profile?: string;
-        error?: string;
-        live?: Record<string, boolean>;
-        toolDownload?: RuntimeToolDownload;
-      };
+      let snapshot: ProfileSnapshot;
       try {
         snapshot = JSON.parse(status.output);
       } catch {
@@ -672,6 +724,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       }
       if (snapshot.profile !== name)
         throw new Error("Isolated profile status did not match its owner");
+      last = snapshot;
       if (snapshot.status === "failed" || snapshot.status === "stopped")
         // The first line is the reason; output tails may follow it.
         throw new Error(
@@ -684,7 +737,7 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
       if (
         status.code === 0 &&
         snapshot.status === "ready" &&
-        ["launcher", "vite", "electron", "backend"].every((key) => snapshot.live?.[key])
+        REQUIRED_PROCESSES.every((key) => snapshot.live?.[key])
       )
         return;
       await Bun.sleep(options.statusPollMs ?? 250);

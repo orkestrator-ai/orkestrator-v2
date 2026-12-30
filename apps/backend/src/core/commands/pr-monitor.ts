@@ -4,6 +4,7 @@ import {
   gitHubCliEnv,
   type GitHubCliSelection,
   gitHubCredentialSource,
+  latestCheckAt,
   parsePrViewerPermission,
   PR_VIEWER_PERMISSION_TIMEOUT_MS,
   type PrDetection,
@@ -210,8 +211,8 @@ export function getPrMonitorDetectionRequest(target: PrMonitorTarget): PrMonitor
       target.prUrl,
       "--json",
       target.projectHome
-        ? "url,state,headRefOid,mergeable,baseRefOid,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,headRefName,baseRefName,isCrossRepository"
-        : "url,state,headRefOid,mergeable,baseRefOid,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,baseRefName",
+        ? "url,title,state,headRefOid,mergeable,baseRefOid,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,headRefName,baseRefName,isCrossRepository"
+        : "url,title,state,headRefOid,mergeable,baseRefOid,mergeStateStatus,isDraft,updatedAt,autoMergeRequest,baseRefName",
     ];
     return {
       args,
@@ -232,8 +233,8 @@ export function getPrMonitorDetectionRequest(target: PrMonitorTarget): PrMonitor
     "30",
     "--json",
     target.projectHome
-      ? "url,state,headRefOid,mergeable,mergeStateStatus,isDraft,updatedAt,headRefName,baseRefName,isCrossRepository"
-      : "url,state,headRefOid,mergeable,mergeStateStatus,isDraft,updatedAt,baseRefName,isCrossRepository",
+      ? "url,title,state,headRefOid,mergeable,mergeStateStatus,isDraft,updatedAt,headRefName,baseRefName,isCrossRepository"
+      : "url,title,state,headRefOid,mergeable,mergeStateStatus,isDraft,updatedAt,baseRefName,isCrossRepository",
   ];
   return {
     args,
@@ -261,11 +262,23 @@ export function parsePrMonitorCheckResponse(stdout: string, expectedHeadSha?: st
   return parsePrMonitorCheckRollup(stdout, expectedHeadSha).summary;
 }
 
-/** The rollup's summary, with the head it describes and the names of its failing checks. */
+/**
+ * The rollup's summary, with the head it describes, the names of its failing
+ * checks and when a check last finished (null in a batched reading, which does
+ * not ask for times). `known` is false when the answer holds no list of checks,
+ * which the summary alone cannot tell from a pull request without any.
+ */
 export function parsePrMonitorCheckRollup(
   stdout: string,
   expectedHeadSha?: string | null,
-): { summary: PrCheckSummary; headSha: string | null; failing: string[] } {
+  now = Date.now(),
+): {
+  summary: PrCheckSummary;
+  known: boolean;
+  headSha: string | null;
+  failing: string[];
+  latestAt: string | null;
+} {
   let parsed: unknown;
   try {
     parsed = JSON.parse(stdout.trim());
@@ -281,9 +294,18 @@ export function parsePrMonitorCheckRollup(
   }
   return {
     summary: parsePrCheckSummary(statusCheckRollup),
+    known: statusCheckRollup === null || Array.isArray(statusCheckRollup),
     headSha:
       typeof headRefOid === "string" && /^[a-f0-9]{40}$/i.test(headRefOid) ? headRefOid : null,
     failing: failingCheckNames(statusCheckRollup),
+    // A commit status has only the time it was set, which `gh` calls `startedAt`.
+    latestAt: latestCheckAt(
+      (Array.isArray(statusCheckRollup) ? statusCheckRollup : []).map(
+        (check: { completedAt?: unknown; startedAt?: unknown } | null) =>
+          check?.completedAt ?? check?.startedAt,
+      ),
+      now,
+    ),
   };
 }
 

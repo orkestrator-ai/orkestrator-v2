@@ -123,6 +123,23 @@ describe("replyPreviewFor", () => {
     expect(replyPreviewFor(messages, "a")).toBe("What it is An answer");
   });
 
+  test("names a test list instead of showing its JSON, by whether it reads", () => {
+    const preview = (body: string) =>
+      replyPreviewFor(
+        [
+          row("a", "user", "Fix"),
+          row("b", "assistant", `Fixed.\n\n\`\`\`orkestrator-test-list\n${body}\n\`\`\``),
+        ],
+        "a",
+      );
+    expect(preview('{"tests":[],"checks":[],"notCovered":[]}')).toBe(
+      "Fixed. [Test list handed over]",
+    );
+    expect(preview('{"tests":[]}')).toBe("Fixed. [Test list could not be read]");
+    // Longer than a preview reads: it cannot say more than that there is one.
+    expect(preview(`{"tests":["${"x".repeat(3_000)}"]}`)).toBe("Fixed. [Test list]");
+  });
+
   test("is empty for a prompt not yet answered, or one that is gone", () => {
     expect(replyPreviewFor(messages.slice(0, 2), "a")).toBe("");
     expect(replyPreviewFor(messages, "c")).toBe("");

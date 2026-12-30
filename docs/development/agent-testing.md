@@ -156,6 +156,11 @@ hung test still reaches its own deadline and reports its failure: the longest
 are eight minutes (the coordinator view, the Cursor fake-engine cell and the
 rebuild cycle). The annotation cleanup case no longer waits out a 100-tick
 garbage-collection period, so its deadline dropped from nine minutes to four.
+The profiles take GitHub's address ranges from the copy this machine's test
+profiles share, so repeated runs ask GitHub at most once an hour between them
+while it answers, and with a copy under a week old restricted containers still
+start while its hourly limit is used up
+([how](../architecture/container-lifecycle.md#environment-networks-network-policy2)).
 It changes no daemon settings and deletes no foreign resources. Without `ip`
 for the route check, automatic-pool exhaustion remains a hard failure. Ambient live-review/Docker opt-ins are disabled
 inside these one-shot tasks.

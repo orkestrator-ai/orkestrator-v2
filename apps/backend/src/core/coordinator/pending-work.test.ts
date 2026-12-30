@@ -208,6 +208,8 @@ describe("readCoordinatorPendingWork", () => {
       pr("failing", "checks-failed"),
       // Held for the reviewer who asked for changes.
       pr("review", "ready", { reviewBlockedAt: AT }),
+      // Told ready, but a merge met a running check: it is told once more.
+      pr("rechecked", "ready", { checksPendingAt: AT }),
       // Open with nothing to report, until someone reviews or updates it.
       pr("unreviewed", "open", { heldReason: "blocked" }),
       pr("draft", "opened", { heldReason: "draft" }),
@@ -215,7 +217,7 @@ describe("readCoordinatorPendingWork", () => {
       pr("checks", "required-checks", { heldReason: "blocked" }),
     ]);
     expect(result).toEqual({
-      pending: { pullRequests: 3 },
+      pending: { pullRequests: 4 },
       stopped: { pullRequests: 5 },
       quiet: {},
       unsure: { pullRequests: 1 },

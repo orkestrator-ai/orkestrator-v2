@@ -148,6 +148,11 @@ export const MODE_ORDER: Record<CoordinatorStatusWakeMode, number> = {
 
 /** How often a review-blocked follow asks GitHub whether the change request cleared. */
 const REVIEW_RECHECK_MS = 60_000;
+/**
+ * How long a ready wake held for a running check waits on a machine that does
+ * not say when it last read the pull request: two of its check readings.
+ */
+export const COORDINATOR_CHECKS_REREAD_MS = 2 * 60_000;
 const MAX_REVIEW_CHECKS = 1_000;
 
 /** One settled state of a resource, reduced to what a coordinator needs to decide. */
@@ -1708,23 +1713,21 @@ export class CoordinatorStatusWakes {
       const ready = status.state === "pr-ready";
       if (ready && !(await this.reviewCleared(association.id, follow.prUrl ?? reading.prUrl)))
         return;
-      const cleared = await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
-        association.id,
-        (current) => {
-          if (!current.pullRequest?.reviewBlockedAt) return false;
-          const rest = { ...current.pullRequest };
-          delete rest.reviewBlockedAt;
-          current.pullRequest = rest;
-          // A recorded key that differs from the ready one, so it is sent again.
-          if (ready && current.statusNotice?.key === status.key)
-            current.statusNotice = {
-              key: `review-cleared:${status.key.slice(status.key.lastIndexOf(":") + 1)}`,
-              notifiedAt: new Date(this.timers.now()).toISOString(),
-            };
-          return true;
-        },
-      );
-      if (cleared) association = cleared;
+      association = await this.endReadyHold(association, "reviewBlockedAt", ready, status.key);
+    }
+    if (follow.checksPendingAt && settled) {
+      // A merge met a running check: the ready reading it acted on is no news,
+      // the next one is, whether or not a reading saw the check running.
+      const ready = status.state === "pr-ready";
+      const heldAt = Date.parse(follow.checksPendingAt);
+      if (
+        ready &&
+        (reading.lastCheckStartedAt !== undefined
+          ? reading.lastCheckStartedAt < heldAt
+          : this.timers.now() - heldAt < COORDINATOR_CHECKS_REREAD_MS)
+      )
+        return;
+      association = await this.endReadyHold(association, "checksPendingAt", ready, status.key);
     }
     if (association.statusNotice?.key === status.key) {
       if (status.terminal || deleting) await this.endFollow(association);
@@ -1785,6 +1788,34 @@ export class CoordinatorStatusWakes {
     if (!request?.waiting) return null;
     const { authorizedMerge } = await this.storage.getRepositoryConfig(projectId);
     return authorizedMerge === "on-request" ? { caller, request } : null;
+  }
+
+  /** Ends a hold on a follow's ready wake; when it is `ready` now, that is sent once more. */
+  private async endReadyHold(
+    association: CoordinatorWorkflowAssociation,
+    hold: "reviewBlockedAt" | "checksPendingAt",
+    ready: boolean,
+    readyKey: string,
+  ): Promise<CoordinatorWorkflowAssociation> {
+    const heldAt = association.pullRequest?.[hold];
+    const ended = await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
+      association.id,
+      (current) => {
+        // Another merge attempt may have started the hold again meanwhile.
+        if (!heldAt || !current.pullRequest || current.pullRequest[hold] !== heldAt) return false;
+        const rest = { ...current.pullRequest };
+        delete rest[hold];
+        current.pullRequest = rest;
+        // A recorded key that differs from the ready one, so it is sent again.
+        if (ready && current.statusNotice?.key === readyKey)
+          current.statusNotice = {
+            key: `${hold === "reviewBlockedAt" ? "review-cleared" : "checks-ended"}:${readyKey.slice(readyKey.lastIndexOf(":") + 1)}`,
+            notifiedAt: new Date(this.timers.now()).toISOString(),
+          };
+        return true;
+      },
+    );
+    return ended ?? association;
   }
 
   /** Whether a review-blocked PR's change request has cleared; throttled, false when unknown. */

@@ -456,6 +456,68 @@ describe("GraphRunTab inspector", () => {
     });
   });
 
+  /** Opens the inspector on a preparation whose `tests` output is `markdown`. */
+  const showPreparation = async (markdown: string) => {
+    stored = reviewRun([act({ nodeId: "plan" }, { outputs: { tests: "artifact-tests" } })]);
+    handlers.graph_run_artifact = (args) => ({
+      artifact: {
+        formatVersion: 1,
+        id: args.artifactId,
+        digest: "d",
+        type: "markdown@1",
+        runId: "run-1",
+        producer: { nodeId: "plan", activation: "x", port: "tests" },
+        inputs: [],
+        createdAt: "2026-10-29T10:00:00.000Z",
+        bytes: 64,
+        state: "live",
+      },
+      value: { markdown },
+    });
+    renderTab();
+    await screen.findByTestId("graph-run-title");
+    fireEvent.click(faceOf("plan"));
+    return screen.findByRole("button", { name: /test list/i });
+  };
+  const preparedList = (count: number) =>
+    JSON.stringify({
+      tests: Array.from({ length: count }, (_, index) => ({
+        kind: "file",
+        target: `src/cart-${index}.test.ts`,
+        reason: `Covers the cart ${"x".repeat(80)}`,
+      })),
+      checks: [],
+      testFilesCommand: null,
+      notCovered: [],
+    });
+
+  test("a preparation's test list shows as one line, not raw JSON", async () => {
+    const line = await showPreparation(
+      `Committed.\n\n\`\`\`orkestrator-test-list\n${preparedList(1)}\n\`\`\`\n\n\`\`\`json\n{"a":1}\n\`\`\``,
+    );
+    expect(line.textContent).toBe("Test list handed over: 1 test, no checks");
+    fireEvent.click(line);
+    expect(screen.getByRole("list", { name: "Tests" }).textContent).toContain("src/cart-0.test.ts");
+    // Any other block is the plain code block it was.
+    expect(inspector().querySelector("pre")!.textContent).toBe('{"a":1}\n');
+  });
+
+  test("a preparation that ends before its list is closed did not hand one over", async () => {
+    const line = await showPreparation(
+      `Committed.\n\n\`\`\`orkestrator-test-list\n${preparedList(1)}`,
+    );
+    expect(line.textContent).toBe("The test list could not be read");
+  });
+
+  test("a preparation's list past the render cap is read in full", async () => {
+    const body = preparedList(300);
+    expect(body.length).toBeGreaterThan(32_000);
+    const line = await showPreparation(
+      `Committed.\n\n\`\`\`orkestrator-test-list\n${body}\n\`\`\``,
+    );
+    expect(line.textContent).toBe("Test list handed over: 300 tests, no checks");
+  });
+
   test("answers an agent's question through graph_run_answer", async () => {
     const question = {
       id: "22222222-2222-4222-8222-222222222222",

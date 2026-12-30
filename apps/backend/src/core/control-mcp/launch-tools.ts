@@ -123,18 +123,18 @@ function checkoutLaunchBaseFromStatus(
 export const LAUNCH_DEFAULTS_GUIDANCE =
   "Omit agent, modelId and reasoningId to use the user's configured defaults; set them only when the user asks for a specific agent, model or effort, or agrees to one the task needs.";
 const AGENT_DESCRIPTION =
-  "Optional. Omit to use the user's default agent (defaults.agent in get_launch_options).";
+  "Omit to use the user's default agent (defaults.agent in get_launch_options).";
 const AGENT_PLATFORM_FIELD = Schema.optionalKey(
   describe(
     Schema.Literals(["claude", "codex", "cursor", "grok", "opencode", "pi"]),
     AGENT_DESCRIPTION,
   ),
 );
-const MODEL_ID_DESCRIPTION = "Optional. Omit to use the user's configured default model.";
+const MODEL_ID_DESCRIPTION = "Omit to use the user's configured default model.";
 const REASONING_ID_DESCRIPTION =
-  "Optional; requires modelId. Omit to use the user's configured default effort.";
+  "Requires modelId. Omit to use the user's configured default effort.";
 const FAST_MODE_DESCRIPTION =
-  "Optional. Omit to use the user's configured speed. Set only when the user asks for one.";
+  "Omit to use the user's configured speed. Set only when the user asks for one.";
 /** Turns the per-agent defaults into lookups for marking catalogue rows. */
 function launchDefaultsSummary(
   tiers: Parameters<typeof platformLaunchDefault>[0],
@@ -397,7 +397,7 @@ export function registerLaunchTools(
           baseBranch: coordinatorScope
             ? describe(
                 str({ trim: true, min: 1, max: 500 }),
-                "Required coordinator base branch; copy coordinatorBase.baseBranch from get_launch_options (checkoutBase.baseBranch only when the user asks to build on the current checkout).",
+                "Copy coordinatorBase.baseBranch from get_launch_options (checkoutBase.baseBranch only when the user asks to build on the current checkout).",
               )
             : Schema.optionalKey(
                 describe(
@@ -408,7 +408,7 @@ export function registerLaunchTools(
           baseCommit: coordinatorScope
             ? describe(
                 str({ pattern: /^[0-9a-f]{40}$/i }),
-                "Required coordinator base commit; copy coordinatorBase.baseCommit from get_launch_options (checkoutBase.baseCommit only when the user asks to build on the current checkout).",
+                "Copy baseCommit from the same get_launch_options base as baseBranch.",
               )
             : Schema.optionalKey(
                 describe(

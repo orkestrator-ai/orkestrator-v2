@@ -219,7 +219,7 @@ function pullRequestPlace(
   if (requested && !sends(mode, "settled")) mode = "settled";
   const told = toldState(association);
   const follow = association.pullRequest;
-  if (told === "ready" && !follow?.reviewBlockedAt) return "ready";
+  if (told === "ready" && !follow?.reviewBlockedAt && !follow?.checksPendingAt) return "ready";
   if (!sends(mode, "settled")) return "quiet";
   // A Resolve tab at work reports when it finishes, whatever was told before.
   if (follow?.resolve && !follow.resolve.notifiedAt) return "pending";

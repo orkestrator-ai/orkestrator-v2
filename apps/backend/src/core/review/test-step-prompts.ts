@@ -9,7 +9,6 @@
  */
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
-  parseSubmittedTestList,
   requiresChangeTests,
   type ChangeTestState,
   type SubmittedTestList,
@@ -25,6 +24,7 @@ import {
   wrapSystemInstructions,
 } from "@orkestrator/protocol/review-evidence-frames";
 import { structuredReviewFindings } from "@orkestrator/protocol/structured-review";
+import { readTestListBlock, TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import {
   addressFindingsPrompt,
   currentListSection,
@@ -37,9 +37,6 @@ import {
   testResultsSection,
 } from "../build-pipeline/index.js";
 import { consolidatedReportIsClean } from "./auto-pr.js";
-
-/** Info string of the code block an Address Findings turn ends with. */
-export const TEST_LIST_BLOCK = "orkestrator-test-list";
 
 /** Named in the review package, where reviewers look for validation results. */
 export const MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION =
@@ -173,14 +170,7 @@ export function readHandedOverTestList(
     : blocks.filter((block) => /^json$/i.test(block[2]!) && block[3]!.includes('"tests"'));
   for (const block of candidates) {
     try {
-      const value: unknown = JSON.parse(block[3]!);
-      return {
-        list: parseSubmittedTestList(
-          typeof value === "object" && value !== null && "testList" in value
-            ? value.testList
-            : value,
-        ),
-      };
+      return { list: readTestListBlock(block[3]!) };
     } catch (error) {
       if (named) {
         return {

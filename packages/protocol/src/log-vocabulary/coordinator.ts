@@ -18,6 +18,8 @@ export const COORDINATOR_LOG_AREAS = defineLogAreas({
         "The pull request of a postponed merge could not be followed, so nobody may be woken for it.",
       "pr.review-watch-failed":
         "A followed PR's blocking review could not be read; the next pass asks again.",
+      "pr.checks-watch-failed":
+        "A followed PR could not be marked as waiting for a running check; its next ready notice may not be sent.",
       "pr.required-checks-failed":
         "Which required checks block a followed PR could not be read; a later pass asks again.",
       "pr.merge-decision-unavailable":

@@ -584,7 +584,10 @@ describe("ACP provider commands", () => {
   // bridge, each with its own session and its own inventory, log and lifecycle files.
   const sharedCommands = sharedBridge({ ACP_PROVIDER: "grok", CWD: COMMANDS_WORKSPACE });
 
-  async function commandBridge(options: { commands?: unknown[]; restartable?: boolean } = {}) {
+  // `holdCommands` keeps the agent from announcing until `releaseCommands`.
+  async function commandBridge(
+    options: { commands?: unknown[]; restartable?: boolean; holdCommands?: boolean } = {},
+  ) {
     const restartable = options.restartable === true;
     const scratch = await temporaryDirectory();
     const workspace = restartable ? scratch : COMMANDS_WORKSPACE;
@@ -592,12 +595,14 @@ describe("ACP provider commands", () => {
     const commandsFile = resolve(scratch, "commands.json");
     const blocksFile = resolve(scratch, "prompt-blocks.log");
     const lifecycleFile = resolve(scratch, "lifecycle.log");
+    const commandsReleaseFile = resolve(scratch, "release-commands");
     if (options.commands) await fs.writeFile(commandsFile, JSON.stringify(options.commands));
     const agentEnv = {
       FAKE_ACP_COMMANDS_FILE: commandsFile,
       FAKE_ACP_PROMPT_BLOCKS_FILE: blocksFile,
       FAKE_ACP_LIFECYCLE_FILE: lifecycleFile,
       FAKE_ACP_IMAGE_CAPABILITY: "true",
+      ...(options.holdCommands ? { FAKE_ACP_COMMANDS_RELEASE_FILE: commandsReleaseFile } : {}),
     };
     const env = { ACP_PROVIDER: "grok", CWD: workspace, ...agentEnv };
     let bridge: SpawnedBridge;
@@ -617,6 +622,17 @@ describe("ACP provider commands", () => {
       nativeFetch(`${session}${path}`, { ...init, headers: bridge.headers });
     const catalogue = () =>
       request("/commands").then((response) => response.json() as Promise<Catalogue>);
+    // The agent announces its commands in a message of its own after it answers
+    // `session/new`, so a session exists before its list does. A test that reads
+    // the list waits here first; one read straight after creation is a race.
+    const announced = () =>
+      waitFor(catalogue, (value) => value.status === "ready").catch((error: unknown) => {
+        const held = options.holdCommands ? ` (held until ${commandsReleaseFile} exists)` : "";
+        throw new Error(`No command list arrived from the agent${held}: ${String(error)}`, {
+          cause: error,
+        });
+      });
+    const releaseCommands = () => fs.writeFile(commandsReleaseFile, "release");
     const prompt = (body: Record<string, unknown>) =>
       request("/prompt", { method: "POST", body: JSON.stringify(body) });
     const idle = () =>
@@ -643,6 +659,8 @@ describe("ACP provider commands", () => {
       created,
       request,
       catalogue,
+      announced,
+      releaseCommands,
       prompt,
       idle,
       blocks,
@@ -664,7 +682,7 @@ describe("ACP provider commands", () => {
     await fs.writeFile(resolve(bridge.workspace, "shot.png"), ONE_PIXEL_PNG);
     // Announced straight after `session/new` answered, before the bridge had a
     // handler for the session: it must not be lost.
-    const catalogue = await waitFor(bridge.catalogue, (value) => value.status === "ready");
+    const catalogue = await bridge.announced();
     expect(catalogue).toMatchObject({
       catalogueVersion: 1,
       freshness: "push",
@@ -726,7 +744,7 @@ describe("ACP provider commands", () => {
 
   test("a restored selected command attaches and revalidates before dispatch", async () => {
     const bridge = await commandBridge({ restartable: true, commands: [review] });
-    const initial = await waitFor(bridge.catalogue, (value) => value.status === "ready");
+    const initial = await bridge.announced();
     await stopChild(bridge.child);
     const restarted = await spawnBridge({ stateDirectory: bridge.stateDirectory, env: bridge.env });
     const session = `${restarted.base}/session/${bridge.created.id}`;
@@ -759,7 +777,7 @@ describe("ACP provider commands", () => {
 
   test("a removed or changed command is refused before journaling, never sent as a prompt", async () => {
     const bridge = await commandBridge({ commands: [review] });
-    const first = await waitFor(bridge.catalogue, (value) => value.status === "ready");
+    const first = await bridge.announced();
     const selection = {
       id: "grok:review",
       name: "/review",
@@ -806,7 +824,7 @@ describe("ACP provider commands", () => {
 
   test("malformed command fields are caller errors and literal text passes unchanged", async () => {
     const bridge = await commandBridge({ commands: [review] });
-    const ready = await waitFor(bridge.catalogue, (value) => value.status === "ready");
+    const ready = await bridge.announced();
     const selection = {
       id: "grok:review",
       name: "/review",
@@ -855,7 +873,7 @@ describe("ACP provider commands", () => {
       };
       return { status: status.commandRevision, session: session.commandRevision };
     };
-    const first = await waitFor(bridge.catalogue, (value) => value.status === "ready");
+    const first = await bridge.announced();
     expect(await readRevisions()).toEqual({ status: first.revision, session: first.revision });
 
     await fs.writeFile(bridge.commandsFile, "[]");
@@ -866,6 +884,18 @@ describe("ACP provider commands", () => {
     expect(await readRevisions()).toEqual({ status: pushed.revision, session: pushed.revision });
     // Reading it spawned nothing: still the one agent the session started with.
     expect(await bridge.starts()).toBe(1);
+  });
+
+  test("a list announced after the session was created turns stale into ready", async () => {
+    const bridge = await commandBridge({ commands: [review], holdCommands: true });
+    // Creating a session does not wait for the list: the agent may never send one.
+    expect(await bridge.catalogue()).toMatchObject({ status: "stale", revision: 0, commands: [] });
+
+    await bridge.releaseCommands();
+    expect(await bridge.announced()).toMatchObject({
+      revision: 1,
+      commands: [{ name: "/review" }],
+    });
   });
 
   test("no announcement yet is stale, not empty, and refresh says it cannot help", async () => {
@@ -1022,6 +1052,7 @@ describe("ACP provider commands", () => {
           { name: "legacy", description: "Old spelling", inputHint: "<legacy>" },
         ],
       });
+      await bridge.announced();
       const response = await bridge.request("/commands");
       expect(response.status).toBe(200);
       const payload = (await response.json()) as Catalogue;
@@ -1083,7 +1114,7 @@ describe("ACP provider commands", () => {
 
     test("the session snapshot keeps the legacy keys and revision the old reader used", async () => {
       const bridge = await commandBridge({ commands: [review] });
-      await waitFor(bridge.catalogue, (value) => value.status === "ready");
+      await bridge.announced();
       type Snapshot = Record<string, unknown> & {
         revision: number;
         commandRevision: number;
@@ -1131,7 +1162,7 @@ describe("ACP provider commands", () => {
 
     test("an old backend's prompt body is sent to the agent as typed", async () => {
       const bridge = await commandBridge({ commands: [review] });
-      await waitFor(bridge.catalogue, (value) => value.status === "ready");
+      await bridge.announced();
       // No `allowProviderCommands`, no `command`: the old sender's body. It
       // means "interpret", and the bridge forwards the text unchanged — no
       // canonicalization, and no 422 for a name the inventory lacks (the old
@@ -1163,7 +1194,7 @@ describe("ACP provider commands", () => {
 
     test("runs the agent's own /compact as a selected command, journaled once", async () => {
       const bridge = await commandBridge({ commands: [review, compact] });
-      await waitFor(bridge.catalogue, (value) => value.status === "ready");
+      await bridge.announced();
 
       // The backend sends no body; a caller may add a request id.
       expect((await postCompact(bridge)).status).toBe(202);
@@ -1194,7 +1225,7 @@ describe("ACP provider commands", () => {
 
     test("keeps compact journal outcomes after the live command is removed", async () => {
       const bridge = await commandBridge({ restartable: true, commands: [compact] });
-      await waitFor(bridge.catalogue, (value) => value.status === "ready");
+      await bridge.announced();
       expect((await postCompact(bridge, { requestId: "compact-removed" })).status).toBe(202);
       await bridge.idle();
       await fs.writeFile(bridge.commandsFile, "[]");
@@ -1254,7 +1285,7 @@ describe("ACP provider commands", () => {
 
     test("is refused before journaling when the live inventory has no /compact", async () => {
       const bridge = await commandBridge({ commands: [review] });
-      await waitFor(bridge.catalogue, (value) => value.status === "ready");
+      await bridge.announced();
       const refused = await postCompact(bridge, { requestId: "compact-missing" });
       expect(refused.status).toBe(422);
       expect(await refused.json()).toEqual({
@@ -1271,7 +1302,7 @@ describe("ACP provider commands", () => {
 
     test("after a restart attaches and revalidates against the re-reported list", async () => {
       const bridge = await commandBridge({ restartable: true, commands: [compact] });
-      await waitFor(bridge.catalogue, (value) => value.status === "ready");
+      await bridge.announced();
       await stopChild(bridge.child);
       const restarted = await spawnBridge({
         stateDirectory: bridge.stateDirectory,

@@ -1,11 +1,39 @@
 import { describe, expect, test } from "bun:test";
 import {
+  boundedGitHubPullRequestRef,
   gitHubPullRequestKey,
   gitHubPullRequestUrl,
   isGitHubPullRequestRef,
   parseGitHubPullRequestLink,
+  recordedGitHubPullRequestRef,
   sameNumberInProjectRepository,
 } from "./github-pull-requests.js";
+
+test("a reference another machine sent is checked, bounded and stripped to its three fields", () => {
+  const ref = { owner: "Acme", repo: "widget", number: 42 };
+  expect(boundedGitHubPullRequestRef({ ...ref, title: "secret" })).toEqual(ref);
+  for (const value of [
+    null,
+    "acme/widget#42",
+    { ...ref, owner: "a".repeat(101) },
+    { ...ref, repo: "r".repeat(101) },
+    { ...ref, owner: "../x" },
+    { ...ref, number: 0 },
+  ]) {
+    expect(boundedGitHubPullRequestRef(value)).toBeNull();
+  }
+});
+
+test("a recorded URL gives its reference; any other text gives none", () => {
+  expect(recordedGitHubPullRequestRef("https://github.com/acme/widget/pull/42")).toEqual({
+    owner: "acme",
+    repo: "widget",
+    number: 42,
+  });
+  for (const url of [null, undefined, "", "not a url", "https://example.com/acme/widget/pull/42"]) {
+    expect(recordedGitHubPullRequestRef(url)).toBeNull();
+  }
+});
 
 describe("sameNumberInProjectRepository", () => {
   const project = { owner: "Acme", name: "Widget" };

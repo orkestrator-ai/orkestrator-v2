@@ -960,6 +960,10 @@ export class StorageService {
     return this.repos.config.saveDesktopConnections(desktopConnections);
   }
 
+  mergeRequestEpoch(projectId: string): Promise<string | undefined> {
+    return this.repos.config.mergeRequestEpoch(projectId);
+  }
+
   getRepositoryConfig(projectId: string): Promise<RepositoryConfig> {
     return this.repos.config.getRepositoryConfig(projectId);
   }
@@ -2286,6 +2290,20 @@ export class StorageService {
     } = {},
   ): Promise<AgentMailMailboxSnapshot> {
     return this.repos.agentMailboxes.getAgentMailMailbox(environmentId, tabId, options);
+  }
+
+  deliveredWorkflowNotices(
+    environmentId: string,
+    tabId: string,
+    incarnationId: string,
+    resourceKind: string,
+  ): Promise<Array<{ state: string; body: string; deliveredAt: string }>> {
+    return this.repos.agentMailboxes.deliveredWorkflowNotices(
+      environmentId,
+      tabId,
+      incarnationId,
+      resourceKind,
+    );
   }
 
   getAgentMailMailboxes(

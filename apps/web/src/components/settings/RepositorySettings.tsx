@@ -930,7 +930,7 @@ export function RepositorySettings({
                   [
                     "on-request",
                     "On request",
-                    "Ask the coordinator to merge a specific pull request, for example “Merge PR #42”.",
+                    "Ask the coordinator to merge, for example “Merge PR #42”, “Merge PR #7, #8 and #9” or “Merge them all” for every one it reported ready. One message is enough: when tests have to run first, your request stands for up to 24 hours unless someone changes the pull request.",
                   ],
                   [
                     "autonomous",

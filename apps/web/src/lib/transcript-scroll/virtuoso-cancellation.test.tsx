@@ -118,25 +118,112 @@ beforeAll(() => {
   if (problems.length > 0) throw new Error(problems.join("\n"));
 });
 
+/** A resize observer whose deliveries a test makes itself, by observed element. */
+function installManualResizeObserver() {
+  const original = globalThis.ResizeObserver;
+  const deliver = new Map<Element, () => void>();
+  globalThis.ResizeObserver = class implements ResizeObserver {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      deliver.set(target, () => this.callback([{ target } as ResizeObserverEntry], this));
+    }
+    unobserve(target: Element) {
+      deliver.delete(target);
+    }
+    disconnect() {
+      deliver.clear();
+    }
+  };
+  return {
+    deliver,
+    restore: () => {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
+describe("patched Virtuoso scroll events before measurement", () => {
+  // Rows mount at an estimate. When they are shorter the browser clamps the
+  // offset to the end at once, and dispatches that `scroll` event before the
+  // frame that measures them.
+  test.each(["clamped to the end", "above the end"] as const)(
+    "rows measured shorter than estimated, reader %s",
+    async (reader) => {
+      installFakeClock();
+      const observer = installManualResizeObserver();
+      let height = 40 * ITEM;
+      const compensation = jest.fn();
+      const view = render(
+        <Virtuoso
+          totalCount={40}
+          defaultItemHeight={ITEM}
+          itemContent={(index) => <div>row {index}</div>}
+          itemSize={(item) => Number(item.dataset.measuredSize ?? ITEM)}
+          skipAnimationFrameInResizeObserver
+          scrollerRef={(element) => {
+            if (!(element instanceof HTMLElement)) return;
+            instrument(element, () => height / ITEM, { tops: [] });
+            element.scrollBy = compensation;
+          }}
+        />,
+      );
+      try {
+        const scroller = view.getByTestId("virtuoso-scroller");
+        const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
+        Object.defineProperty(viewport, "offsetParent", { value: scroller });
+        viewport.getBoundingClientRect = () => scroller.getBoundingClientRect();
+        act(() => observer.deliver.get(viewport)!());
+        await elapseFakeTime(100);
+        const list = view.getByTestId("virtuoso-item-list");
+        Object.defineProperty(list, "offsetParent", { value: scroller });
+        list.style.rowGap = "0px";
+        const scrollTo = (top: number) =>
+          act(() => {
+            scroller.scrollTop = top;
+            scroller.dispatchEvent(new Event("scroll"));
+          });
+        const row = (index: number) => list.querySelector<HTMLElement>(`[data-index="${index}"]`);
+        const end = height - VIEWPORT;
+        scrollTo(end);
+        act(() => observer.deliver.get(list)!());
+        const last = row(39);
+        expect(last).not.toBeNull();
+
+        // Four rows lose 20 px each; nothing has been measured yet.
+        for (const index of [30, 31, 32, 33]) row(index)!.dataset.measuredSize = String(ITEM - 20);
+        height -= 80;
+        if (reader === "clamped to the end") {
+          scrollTo(end - 80);
+          // Read against the old sizes this offset ends at row 37, and the
+          // later measurement reads as rows shrinking above a reader moving up.
+          expect(row(39)).toBe(last);
+          act(() => observer.deliver.get(list)!());
+          expect(row(39)).toBe(last);
+          expect(compensation).not.toHaveBeenCalled();
+        } else {
+          // Nothing was clamped: the event leaves the rows to the delivery.
+          scrollTo(end - 200);
+          expect(compensation).not.toHaveBeenCalled();
+          expect(list.querySelector('[data-index="30"]')!.getAttribute("data-known-size")).toBe(
+            String(ITEM),
+          );
+          act(() => observer.deliver.get(list)!());
+          expect(compensation).toHaveBeenCalledWith({ behavior: "auto", top: -80 });
+        }
+      } finally {
+        view.unmount();
+        observer.restore();
+      }
+    },
+  );
+});
+
 describe("patched Virtuoso upward compensation", () => {
   test.each(["within hold", "after fallback", "clamped to end"] as const)(
     "%s with animation frames paused",
     async (scenario) => {
       installFakeClock();
-      const originalObserver = globalThis.ResizeObserver;
-      const resize = new Map<Element, () => void>();
-      globalThis.ResizeObserver = class implements ResizeObserver {
-        constructor(private readonly callback: ResizeObserverCallback) {}
-        observe(target: Element) {
-          resize.set(target, () => this.callback([{ target } as ResizeObserverEntry], this));
-        }
-        unobserve(target: Element) {
-          resize.delete(target);
-        }
-        disconnect() {
-          resize.clear();
-        }
-      };
+      const { deliver: resize, restore: restoreObserver } = installManualResizeObserver();
       let heightInItems = 40;
       const compensation = jest.fn();
       const view = render(
@@ -196,7 +283,7 @@ describe("patched Virtuoso upward compensation", () => {
         }
       } finally {
         view.unmount();
-        globalThis.ResizeObserver = originalObserver;
+        restoreObserver();
       }
     },
   );

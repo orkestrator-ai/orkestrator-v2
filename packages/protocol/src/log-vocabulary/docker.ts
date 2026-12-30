@@ -77,6 +77,8 @@ export const DOCKER_LOG_AREAS = defineLogAreas({
         "The GitHub ranges seed could not be copied into a container created before the seed directory was bound, so its firewall fetches them.",
       "github-ranges.fetch-failed":
         "The backend's fetch of GitHub's address ranges (`api.github.com/meta`) produced no seed, so the previous seed is served while it is under a week old and otherwise the firewall fetches them itself. `outcome` is `http-4xx`, `http-5xx`, `http-other`, `rate-limited`, `timeout`, `network-error`, `malformed` or `write-failed`; `status` the HTTP status when there was one; `authenticated` whether the qualification-only token was sent; `servingPrevious` whether an older seed is still served. Never the answer's body or the token.",
+      "github-ranges.shared-copy-used":
+        "A test profile took GitHub's address ranges from the copy this machine's test profiles share.",
       "github-ranges.seed-copied-before-boot":
         "A container created before the GitHub ranges seed directory was bound was given a fresh copy of the seed before it booted.",
       "github-ranges.seed-directory-unavailable":

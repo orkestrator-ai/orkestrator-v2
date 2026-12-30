@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { COORDINATOR_PROVIDER_TIER_DEFAULT_VERSION } from "@orkestrator/protocol/coordinator";
 import { defaultConfig, normalizePersistedConfig } from "./shared.js";
-import { StorageService } from "./service.js";
+import { createProject, StorageService } from "./service.js";
 import { decodeCommandResult } from "@orkestrator/protocol/contract/command";
 import { getConfigCommand } from "@orkestrator/protocol/contract/domains/config";
 import { resolvePipelineTestOrder } from "@orkestrator/protocol/pipeline-test-order";
@@ -113,6 +113,40 @@ describe("StorageService config migration", () => {
       await fs.rm(dataDir, { recursive: true, force: true });
     }
   });
+  test("each time a project leaves On request starts a new period, which settings never show", async () => {
+    const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-merge-period-config-"));
+    try {
+      const storage = new StorageService(dataDir);
+      await storage.init();
+      const project = await storage.addProject(
+        createProject("https://github.com/acme/repo.git", dataDir),
+      );
+      const set = (authorizedMerge: "off" | "on-request" | "autonomous") =>
+        storage.patchRepositorySettings(project.id, { authorizedMerge });
+      await set("on-request");
+      expect(await storage.mergeRequestEpoch(project.id)).toBeUndefined();
+      await set("off");
+      const first = await storage.mergeRequestEpoch(project.id);
+      expect(first).toBeString();
+      // Turning it on again, or another setting, does not bring the earlier one back.
+      await set("on-request");
+      await storage.patchRepositorySettings(project.id, { prBaseBranch: "main" });
+      expect(await storage.mergeRequestEpoch(project.id)).toBe(first);
+      expect(await storage.loadConfig()).not.toHaveProperty("mergeRequestEpochs");
+      // A save of the whole configuration, as the settings form does it, keeps it.
+      await storage.saveConfig(await storage.loadConfig());
+      const restarted = new StorageService(dataDir);
+      await restarted.init();
+      expect(await restarted.mergeRequestEpoch(project.id)).toBe(first);
+      await restarted.patchRepositorySettings(project.id, { authorizedMerge: "autonomous" });
+      const second = await restarted.mergeRequestEpoch(project.id);
+      expect(second).toBeString();
+      expect(second).not.toBe(first);
+    } finally {
+      await fs.rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
   test("refuses an unknown test coverage mode and reads a hand-edited one as unset", async () => {
     const dataDir = await fs.mkdtemp(path.join(tmpdir(), "ork-review-coverage-config-"));
     try {

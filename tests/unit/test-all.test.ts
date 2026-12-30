@@ -31,6 +31,7 @@ import {
   RERUN_FILE_TIMEOUT_MS,
   RERUN_WAIT_BUDGET_MS,
   packageRerunTargets,
+  suiteTestFiles,
   rerunFlags,
   MAX_AGGREGATE_TEST_WORKERS,
   MAX_BACKEND_TEST_WORKERS,
@@ -1950,6 +1951,122 @@ describe("rerunning failing test files alone", () => {
       { taskPrefix: BACKEND, file: "tests/a.test.ts" },
       { taskPrefix: "", file: "tests/unit/b.test.ts" },
     ]);
+  });
+
+  const failingFilesOf = (lines: string[], collector = new FailureReportCollector()) => {
+    collector.push(Buffer.from([...lines, ""].join("\n")));
+    collector.finish();
+    return collector.failingFiles;
+  };
+
+  test("an error that ends in a test file name and a colon is not the failing file", () => {
+    // The output seen on 2026-12-30: the error quotes a nested `bun test`.
+    const BACKEND = "@orkestrator/backend:test:workspace: ";
+    const file = "src/core/diff-base-override.integration.test.ts";
+    expect(
+      failingFilesOf(
+        [
+          "",
+          `${file}:`,
+          "CommandFailedError: diff-base-override.integration.test.ts:",
+          "(fail) step timings report [12100.00ms]",
+        ].map((line) => BACKEND + line),
+      ),
+    ).toEqual([{ taskPrefix: BACKEND, file }]);
+  });
+
+  test("a header line quoted in an error does not take over the failures of the real file", () => {
+    const quoted = [
+      "error: the nested run failed:",
+      "",
+      "tests/unit/b.test.ts:",
+      "error: inner",
+      "      at <anonymous> (/repo/tests/unit/b.test.ts:3:1)",
+    ];
+    expect(
+      failingFilesOf([
+        "tests/unit/a.test.ts:",
+        ...quoted,
+        "      at run (/repo/tests/helpers/run.ts:9:3)",
+        "      at async <anonymous> (/repo/tests/unit/a.test.ts:12:5)",
+        "(fail) a > one [1.00ms]",
+        // A timeout has no stack: it stays with the file known by now.
+        "(fail) a > two [60000.00ms]",
+        "  ^ this test timed out after 60000ms.",
+        "tests/unit/c.test.ts:",
+        "(fail) c > one [60000.00ms]",
+      ]),
+    ).toEqual([
+      { taskPrefix: "", file: "tests/unit/a.test.ts" },
+      { taskPrefix: "", file: "tests/unit/c.test.ts" },
+    ]);
+  });
+
+  test("a nested failure quoted in an error does not hide the real file", () => {
+    const failing = failingFilesOf([
+      "tests/unit/a.test.ts:",
+      "error: the nested run failed:",
+      "",
+      "tests/unit/b.test.ts:",
+      "error: inner",
+      "      at <anonymous> (/repo/tests/unit/b.test.ts:3:1)",
+      "(fail) b > inner [1.00ms]",
+      "",
+      " 0 pass",
+      " 1 fail",
+      "      at run (/repo/tests/helpers/run.ts:9:3)",
+      "      at async <anonymous> (/repo/tests/unit/a.test.ts:12:5)",
+      "(fail) a > one [1.00ms]",
+      // Without a stack, a failure stays with the file of the one before it.
+      "(fail) a > two [60000.00ms]",
+      "tests/unit/c.test.ts:",
+      "(fail) c > one [60000.00ms]",
+    ]);
+    // The quoted line looks exactly like Bun's own, so its file is repeated too.
+    expect(failing).toEqual([
+      { taskPrefix: "", file: "tests/unit/b.test.ts" },
+      { taskPrefix: "", file: "tests/unit/a.test.ts" },
+      { taskPrefix: "", file: "tests/unit/c.test.ts" },
+    ]);
+  });
+
+  test("a stack logged by an earlier file does not claim the next file's failure", () => {
+    expect(
+      failingFilesOf([
+        "tests/unit/a.test.ts:",
+        "error: logged by a passing test",
+        "      at <anonymous> (/repo/tests/unit/a.test.ts:12:5)",
+        "",
+        "tests/unit/b.test.ts:",
+        "(fail) b > one [60000.00ms]",
+      ]),
+    ).toEqual([{ taskPrefix: "", file: "tests/unit/b.test.ts" }]);
+  });
+
+  test("a quoted header that names no file of the suite is never repeated", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "suite-test-files-"));
+    try {
+      mkdirSync(path.join(root, "apps/web/src"), { recursive: true });
+      writeFileSync(path.join(root, "apps/web/src/real.test.ts"), "");
+      const isTestFile = suiteTestFiles(resolveRerun, root);
+      expect(isTestFile(WEB, "src/real.test.ts")).toBe(true);
+      expect(isTestFile(WEB, "real.test.ts")).toBe(false);
+      expect(isTestFile("", "src/real.test.ts")).toBe(false);
+      expect(suiteTestFiles(resolveRerun, root, "apps/web")("", "src/real.test.ts")).toBe(true);
+      // No suite for the task: the rerun names the file and says why it cannot run.
+      expect(isTestFile("@orkestrator/web:build: ", "src/odd.test.ts")).toBe(true);
+      // Neither the nested header nor the nested failure under it counts.
+      expect(
+        failingFilesOf(
+          ["src/real.test.ts:", "", "real.test.ts:", "(fail) nested", "(fail) real > one"].map(
+            (line) => WEB + line,
+          ),
+          new FailureReportCollector(isTestFile),
+        ),
+      ).toEqual([{ taskPrefix: WEB, file: "src/real.test.ts" }]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("a package's flags keep its preloads and drop worker counts and timings", () => {

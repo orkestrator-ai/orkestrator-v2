@@ -3091,6 +3091,11 @@ describe("NativeAgentService", () => {
       beginCoordinatorTurn: admit,
       coordinatorDelegationAvailable: delegationFor,
       coordinatorNodeContext: async () => "Nodes: project node directives.",
+      readMergeTarget: async () => ({
+        state: "open",
+        headSha: "b".repeat(40),
+        baseBranch: "main",
+      }),
     });
     try {
       const runtimeId = coordinatorRuntimeId("coordinator-1", "conversation-1");
@@ -3261,8 +3266,9 @@ describe("NativeAgentService", () => {
       expect(sentUnknownBase).toContain("Authorized merge is On request");
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
-          ?.requestedMergeUrl,
-      ).toBe("https://github.com/acme/remote/pull/42");
+          ?.requestedMerges,
+      ).toMatchObject([{ url: "https://github.com/acme/remote/pull/42", headSha: "b".repeat(40) }]);
+      expect(sentUnknownBase).toContain("Merge permission: the user asked to merge PR #42,");
       expect(sentUnknownBase).toContain("Branch: unknown");
       expect(sentUnknownBase).toContain("Commit: unknown");
       // A detached checkout no longer blocks launches from the base branch.
@@ -3313,7 +3319,7 @@ describe("NativeAgentService", () => {
       ).toBe("mail");
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
-          ?.requestedMergeUrl,
+          ?.requestedMerges,
       ).toBeUndefined();
       // A mail turn keeps the user's last prompt time (the "Most recent" order).
       expect(
@@ -3361,7 +3367,7 @@ describe("NativeAgentService", () => {
           lastTurnOrigin: conversation.lastTurnOrigin,
           lastTurnStartedAt: conversation.lastTurnStartedAt,
           lastUserTurnStartedAt: conversation.lastUserTurnStartedAt,
-          requestedMergeUrl: conversation.requestedMergeUrl,
+          requestedMerges: conversation.requestedMerges,
         };
       };
       const afterMail = await turnAuthority();
@@ -3387,7 +3393,14 @@ describe("NativeAgentService", () => {
         lastTurnStartedAt: "2026-11-01T00:00:00.000Z",
         lastUserTurnStartedAt: "2026-11-01T00:00:00.000Z",
         // A withdrawn mail send would clear it; the merge request survives.
-        requestedMergeUrl: "https://github.com/acme/app/pull/7",
+        requestedMerges: [
+          {
+            url: "https://github.com/acme/app/pull/7",
+            requestedAt: "2026-11-01T00:00:00.000Z",
+            headSha: "b".repeat(40),
+            baseBranch: "main",
+          },
+        ],
       };
       await storage.coordinators.mutateCoordinatorWorkspace(project.id, (workspace) => ({
         ...workspace!,
@@ -3396,6 +3409,11 @@ describe("NativeAgentService", () => {
           ...userAuthority,
         })),
       }));
+      storage.coordinators.mergeActivity.beginTurn(
+        runtimeId,
+        "request-still-running",
+        userAuthority.lastTurnStartedAt,
+      );
       await internalDispatch(
         {
           environmentId: runtimeId,
@@ -3422,7 +3440,7 @@ describe("NativeAgentService", () => {
       });
       expect(
         (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations[0]
-          ?.requestedMergeUrl,
+          ?.requestedMerges,
       ).toBeUndefined();
       const sentWithoutDelegation = provider.send.mock.calls[4]![1];
       expect(sentWithoutDelegation).not.toContain("launch_environment");

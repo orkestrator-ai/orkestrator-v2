@@ -108,6 +108,10 @@ export interface PrPipelineResult {
   source: "build-pipeline" | "multi-review" | "merge-check";
   /** The commit the result is for, when known. */
   headSha?: string;
+  /** The commit it had before that check merged the target branch in. */
+  mergedFrom?: string;
+  /** The check could not run yet and is tried again, whatever `status` says. */
+  held?: boolean;
   /** The newest merge check, so what follows it is news again. */
   checkId?: string;
   /** Why it failed, in one sentence. */
@@ -125,7 +129,10 @@ export const PR_PIPELINE_REASON_MAX = 1_000;
 /** Reads a stored or relayed result; anything malformed is null. */
 export function parsePrPipelineResult(value: unknown): PrPipelineResult | null {
   if (typeof value !== "object" || value === null) return null;
-  const { status, prUrl, source, headSha, checkId, reason } = value as Record<string, unknown>;
+  const { status, prUrl, source, headSha, mergedFrom, held, checkId, reason } = value as Record<
+    string,
+    unknown
+  >;
   if (
     !PIPELINE_STATUS_SET.has(status) ||
     !PIPELINE_SOURCES.has(source) ||
@@ -139,6 +146,10 @@ export function parsePrPipelineResult(value: unknown): PrPipelineResult | null {
     prUrl,
     source: source as PrPipelineResult["source"],
     ...(typeof headSha === "string" && /^[a-f0-9]{40,64}$/.test(headSha) ? { headSha } : {}),
+    ...(typeof mergedFrom === "string" && /^[a-f0-9]{40,64}$/.test(mergedFrom)
+      ? { mergedFrom }
+      : {}),
+    ...(held === true ? { held } : {}),
     ...(typeof checkId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(checkId) ? { checkId } : {}),
     ...(typeof reason === "string" && reason
       ? { reason: reason.slice(0, PR_PIPELINE_REASON_MAX) }

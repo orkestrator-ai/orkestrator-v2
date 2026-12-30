@@ -85,6 +85,7 @@ export {
   chooseBackendHostPorts,
   listOwnedBackendHostPorts,
 } from "./host-ports.js";
+export { firewallFailureReason, readFirewallFailure } from "./firewall-failure.js";
 export { probeCreator } from "./host-reachability-creator.js";
 export { ContainerHostReachabilityService } from "./host-reachability.js";
 export {

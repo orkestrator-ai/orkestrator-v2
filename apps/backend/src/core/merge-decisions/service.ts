@@ -18,6 +18,7 @@ import {
   changeTestHoldWords,
   type ChangeTestItem,
   type ChangeTestState,
+  forgetFixAsked,
   isPreExistingChangeTestFailure,
   needsChangeTestPass,
   newChangeTestState,
@@ -40,7 +41,12 @@ import {
   type ChangeTestRunIo,
   type ChangeTestSubject,
 } from "../test-selection/run.js";
-import { nameItems, recordGap, runnableItems } from "../test-selection/index.js";
+import {
+  nameItems,
+  recordGap,
+  recordKnownMachineGaps,
+  runnableItems,
+} from "../test-selection/index.js";
 import { withdrawnRequest } from "./authorization.js";
 import { mergeGapLine, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
 import { MergeLanes } from "./lane.js";
@@ -88,7 +94,12 @@ export type MergeDecision =
   | { kind: "checks-required" }
   | { kind: "ready"; report: string[] }
   | { kind: "testing"; reason: string }
-  | { kind: "refused"; reason: string };
+  | {
+      kind: "refused";
+      reason: string;
+      /** `held`: its tests wait and start by themselves. `failed`: they did not pass. */
+      cause?: "held" | "failed";
+    };
 
 export interface MergeDecisionInput {
   environmentId: string;
@@ -123,6 +134,7 @@ export interface MergeDecisionDependencies {
     | "loadConfig"
     | "loadEnvironments"
     | "mergeChecks"
+    | "mergeRequestEpoch"
     | "updateEnvironment"
   >;
   invoke: ChangeTestRunIo["invoke"];
@@ -265,7 +277,11 @@ export class MergeDecisionService {
     const evidence = await readPipelineEvidence(storage, environment);
     if (!evidence) return { kind: "ready", report: [NOT_TESTED_REPORT] };
     if (evidence.status !== "passed")
-      return { kind: "refused", reason: evidence.reason ?? "Its pipeline has not passed." };
+      return {
+        kind: "refused",
+        reason: evidence.reason ?? "Its pipeline has not passed.",
+        ...(evidence.status === "failed" ? { cause: "failed" as const } : {}),
+      };
 
     const targetBranch =
       input.baseRef ??
@@ -282,7 +298,11 @@ export class MergeDecisionService {
         return begin("The pull request has commits the pipeline did not test.");
       this.adopt(check, input.origin);
       return check.hold
-        ? { kind: "refused", reason: `${check.hold.reason} It is tried again by itself.` }
+        ? {
+            kind: "refused",
+            reason: `${check.hold.reason} It is tried again by itself.`,
+            cause: "held",
+          }
         : { kind: "testing", reason: "The affected tests are running." };
     }
     if (check?.mergedFrom === input.headSha && check.headSha !== input.headSha) {
@@ -317,7 +337,11 @@ export class MergeDecisionService {
             "The affected tests start again.",
             checked.updateTarget || checked.outcome === "conflict",
           )
-        : { kind: "refused", reason };
+        : {
+            kind: "refused",
+            reason,
+            ...(checked.outcome === "failed" ? { cause: "failed" as const } : {}),
+          };
     }
     if (!checked) {
       if ((check?.headSha ?? evidence.headSha) !== input.headSha)
@@ -408,8 +432,10 @@ export class MergeDecisionService {
     delete tests.repair;
     delete tests.listProblem;
     delete tests.handovers;
+    // Checked for the commit they were made at, and nobody looked at this one.
+    delete tests.cannotRunHere;
     // The Fix an entry had was about what it still lacks, not about a new result.
-    for (const item of tests.items) if (!item.gap) delete item.fixAsked;
+    for (const item of tests.items) if (!item.gap) forgetFixAsked(item);
     const at = new Date(this.now()).toISOString();
     const record: MergeCheckRecord = {
       version: MERGE_CHECK_VERSION,
@@ -996,13 +1022,20 @@ const ranNoTests = (item: ChangeTestItem): boolean => /^Ran no tests\b/.test(ite
 
 /**
  * Records what lacks a pass without a new failure as a test gap: no agent takes
- * part here, so nothing else can settle it. A failure that was a gap already
- * stays one, unless the evidence now places it with the change.
+ * part here, so nothing else can settle it. So is a failure this machine
+ * explains. A failure that was a gap already stays one, unless the evidence now
+ * places it with the change.
  */
 function recordMergeGaps(record: MergeCheckRecord): void {
+  recordKnownMachineGaps(record.tests!);
   for (const item of openChangeTests(record.tests!)) {
     if (item.status === "pending" || needsChangeTestPass(item)) continue;
-    if (item.status !== "failed" || ranNoTests(item) || record.knownGaps.includes(item.id))
+    if (
+      item.status !== "failed" ||
+      item.machineProblem !== undefined ||
+      ranNoTests(item) ||
+      record.knownGaps.includes(item.id)
+    )
       recordGap(item);
   }
 }
@@ -1023,7 +1056,10 @@ export function mergeReport(
   check: Pick<MergeCheckRecord, "settled"> | undefined,
 ): string[] {
   const unreliable = (check?.settled ?? []).filter((entry) => entry.result === "unreliable");
-  const existing = (tests?.items ?? []).filter(isPreExistingChangeTestFailure);
+  // One that is a gap as well is named with the gaps.
+  const existing = (tests?.items ?? []).filter(
+    (item) => !item.gap && isPreExistingChangeTestFailure(item),
+  );
   const gaps = mergeGapLine(tests, MERGE_REPORT_LIMITS.line);
   return [
     ...unreliable.map(
@@ -1063,6 +1099,7 @@ export function pipelineResult(
     prUrl,
     source: "merge-check" as const,
     headSha: check.headSha,
+    ...(check.mergedFrom ? { mergedFrom: check.mergedFrom } : {}),
     checkId: check.id,
   };
   if (check.status === "running") {
@@ -1078,6 +1115,7 @@ export function pipelineResult(
     return {
       ...base,
       status: hold.count >= MERGE_CHECK_SHOWN_HOLDS ? "failed" : "running",
+      held: true,
       reason: hold.reason,
     };
   }

@@ -3,12 +3,14 @@ import {
   MULTI_REVIEW_MAX_TEST_REPAIRS,
   type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { needsChangeTestPass, type SubmittedTestList } from "@orkestrator/protocol/change-tests";
 import { testGapCount, TESTS_NEED_A_LOOK } from "@orkestrator/protocol/test-gaps";
 import { workflowSummary } from "../build-pipeline/control-workflow-summary.js";
 import {
   commit,
   FakeRepository,
   NO_DOCKER,
+  suiteCommand,
   testList,
 } from "../build-pipeline/test-step-test-support.js";
 import { multiReviewStatus } from "../coordinator/index.js";
@@ -795,6 +797,56 @@ describe.each(ENGINES)("a Multi Review that tests after its fixes (%s engine)", 
       expect(blocked.testing!.tests!.gapRounds).toBe(1);
       expect(r.fixes).toHaveLength(1 + MULTI_REVIEW_MAX_TEST_REPAIRS);
       expect(r.prs).toEqual([]);
+    });
+  });
+
+  test("a suite's tests that need a missing tool are a gap, and what the change broke is not", async () => {
+    const suite = "npm run test:slow";
+    const list = (cannotRunHere: SubmittedTestList["cannotRunHere"] = []) =>
+      testList([], { tests: [suiteCommand(suite)], cannotRunHere });
+    const needsTool = { test: "refuses", is: "related" as const, lacks: ["bwrap"] };
+    const said = { test: "opens", is: "undetermined" as const, says: ["pw_run.sh"] };
+    const repo = repository();
+    repo.handovers = [
+      { list: list() },
+      { list: list([{ test: "opens", missing: "pw_run.sh" }]), commit: commit("b") },
+    ];
+    repo.suites.set(suite, [{ test: "adds", is: "related" }, needsTool, said]);
+    await review(repo, AUTO, async (r) => {
+      await r.until((value) => value.testing?.repairRequested === true);
+      expect(needsChangeTestPass(item(await r.read(), suite)!)).toBe(true);
+      repo.suites.set(suite, [{ test: "adds", is: "passed" }, needsTool, said]);
+      const done = await r.settle();
+      expect(done.testing).toMatchObject({ outcome: "passed" });
+      expect(r.fixes).toHaveLength(1);
+      expect(r.fixes[0]).toContain("1 more cannot run here: The tool `bwrap` is missing");
+      expect(item(done, suite)!.gap).toStartWith(
+        "The tools `bwrap` and `pw_run.sh` are missing on this machine.",
+      );
+      expect(r.prs).toHaveLength(1);
+    });
+  });
+
+  test("a claim the machine does not bear out goes back with its reason", async () => {
+    const suite = "npm run test:slow";
+    const list = (missing?: string) =>
+      testList([], {
+        tests: [suiteCommand(suite)],
+        cannotRunHere: missing ? [{ test: "opens", missing }] : [],
+      });
+    const repo = repository();
+    repo.installed = ["git"];
+    repo.handovers = [
+      { list: list() },
+      { list: list("git"), commit: commit("b") },
+      { list: list(), commit: commit("c") },
+    ];
+    repo.suites.set(suite, [{ test: "opens", is: "related", says: ["git"] }]);
+    await review(repo, AUTO, async (r) => {
+      await r.until(() => r.fixes.length === 2);
+      expect(r.fixes[0]).not.toContain("Not accepted as unable to run here");
+      expect(r.fixes[1]).toContain("`git` is installed on this machine.");
+      expect(item(await r.read(), suite)!.gap).toBeUndefined();
     });
   });
 

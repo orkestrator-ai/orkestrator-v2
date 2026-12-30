@@ -218,6 +218,20 @@ exit 0
         expect(String(failure)).toContain("firewall-failed");
       },
     );
+    // A firewall failure carries the reason its container's log names.
+    await withDockerScript(
+      `#!/bin/sh
+case "$1" in
+  exec) printf '%s\\n5000\\n' '${record({ phase: "failed", failureCode: "firewall-failed" })}' ;;
+  inspect) printf 'true 2026-12-30T13:00:00Z\\n' ;;
+  logs) [ "$3" = 2026-12-30T13:00:00Z ] && printf 'ERROR: Failed to fetch GitHub IP ranges: GitHub answered HTTP 503\\n' ;;
+esac
+`,
+      async () => {
+        const failure = await waitForContainerBoot("container-1", { pollMs: 1 }).catch((e) => e);
+        expect(String(failure)).toContain("(firewall-failed). GitHub answered HTTP 503");
+      },
+    );
     await withDockerScript(
       `#!/bin/sh
 case "$1" in
@@ -230,6 +244,29 @@ esac
         expect((failure as ContainerInitializationError).failureCode).toBe("container-exited");
       },
     );
+    // A boot that ends while it checks its network policy leaves no record;
+    // the log of that run still says why, and a line it does not know does not.
+    for (const [line, says] of [
+      ["Invalid network policy version", "recorded network policy is not valid"],
+      ["something else at 203.0.113.9", "Check the container logs, then retry."],
+    ] as const) {
+      await withDockerScript(
+        `#!/bin/sh
+case "$1" in
+  exec) printf 'Error response from daemon: container is not running\\n' >&2; exit 1 ;;
+  inspect) printf 'false 2026-12-30T13:00:00Z\\n' ;;
+  cp) printf 'Error response from daemon: Could not find the file /run/orkestrator/boot-status.json in container container-1\\n' >&2; exit 1 ;;
+  logs) [ "$3" = 2026-12-30T13:00:00Z ] && printf '${line}\\n' >&2 ;;
+esac
+`,
+        async () => {
+          const failure = await waitForContainerBoot("container-1", { pollMs: 1 }).catch((e) => e);
+          expect((failure as ContainerInitializationError).failureCode).toBe("container-exited");
+          expect(String(failure)).toContain(says);
+          expect(String(failure)).not.toContain("203.0.113.9");
+        },
+      );
+    }
     await withDockerScript(
       `#!/bin/sh
 [ "$1" = "exec" ] && printf 'ORKESTRATOR_NO_BOOT_STATUS\\n5000\\n'

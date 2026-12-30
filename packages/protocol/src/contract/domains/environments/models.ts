@@ -127,6 +127,8 @@ export const PrPipelineResultSchema = Schema.Struct({
   prUrl: Schema.String,
   source: Schema.Literals(["build-pipeline", "multi-review", "merge-check"]),
   headSha: optionalString,
+  mergedFrom: optionalString,
+  held: Schema.optional(Schema.Boolean),
   checkId: optionalString,
   reason: optionalString,
 });
@@ -684,12 +686,16 @@ export const RelayedPrMonitorHealthSchema = Schema.Struct({
 /**
  * One row of `get_environment_snapshots`: the client environment, plus, for
  * a node summary read (`includePrMonitorHealth`), the machine's Docker
- * availability, the relayed PR monitor health, the build pipeline markers and
- * the agent-mail badge.
+ * availability, the relayed PR monitor health, the reference of the recorded
+ * pull request, the build pipeline markers and the agent-mail badge.
  */
 export const EnvironmentSnapshotRowSchema = Schema.Struct({
   ...clientEnvironmentFields,
   ...RelayedPrMonitorHealthSchema.fields,
+  /** The recorded pull request, checked and bounded (`recordedGitHubPullRequestRef`). */
+  prRef: Schema.optional(
+    Schema.Struct({ owner: Schema.String, repo: Schema.String, number: Schema.Number }),
+  ),
   dockerAvailable: optionalBoolean,
   buildPipeline: Schema.optional(Schema.Literal(true)),
   buildActive: Schema.optional(Schema.Literal(true)),

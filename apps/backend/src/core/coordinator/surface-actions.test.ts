@@ -380,6 +380,37 @@ describe("merge_coordinator_pr", () => {
   });
 });
 
+describe("cancel_coordinator_merge", () => {
+  test("ends only the caller's own request, and never makes one", async () => {
+    const project = (await storage.loadProjects()).find((item) => item.id === scope.projectId)!;
+    await storage.updateProject(project.id, { gitUrl: "https://github.com/acme/repo.git" });
+    await storage.patchRepositorySettings(project.id, { authorizedMerge: "on-request" });
+    const url = "https://github.com/acme/repo/pull/7";
+    const stored = async () =>
+      (await storage.coordinators.getCoordinatorWorkspace(project.id))!.conversations.find(
+        (item) => item.id === scope.conversationId,
+      )!.requestedMerges;
+    expect(await call("cancel_coordinator_merge", { number: 7 })).toEqual({ url, ended: false });
+    expect(await stored()).toBeUndefined();
+    const request = (number: number) => ({
+      url: `https://github.com/acme/repo/pull/${number}`,
+      requestedAt: new Date().toISOString(),
+      headSha: "a".repeat(40),
+      baseBranch: "main",
+      waiting: true as const,
+    });
+    await storage.coordinators.mutateCoordinatorWorkspace(project.id, (workspace) => ({
+      ...workspace!,
+      conversations: workspace!.conversations.map((conversation) => ({
+        ...conversation,
+        requestedMerges: [request(7), request(8)],
+      })),
+    }));
+    expect(await call("cancel_coordinator_merge", { number: 7 })).toEqual({ url, ended: true });
+    expect(await stored()).toMatchObject([{ url: request(8).url }]);
+  });
+});
+
 describe("create_coordinator_pr", () => {
   function stubPrLaunch() {
     const launch = mock(async (args: Record<string, unknown>) => ({

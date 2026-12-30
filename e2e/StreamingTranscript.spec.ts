@@ -394,6 +394,9 @@ test("a follower stays at the latest row through a reflow", async ({ page }) => 
 // length just delivered, or first shrinks again to one that is never delivered.
 // A shrink and regrowth in one earlier task would not do for the latter: in
 // Chromium their resize delivery pins the follower before the clamp's event.
+// The first shrink is made in an animation-frame callback, which every engine
+// runs after that frame's scroll events and before its resize delivery. Made in
+// a task, WebKit dispatched the clamp's event before the delivery it must follow.
 for (const { shorterList, undeliveredShrink } of [
   { shorterList: "a delivered shorter list", undeliveredShrink: false },
   { shorterList: "a shorter list never delivered", undeliveredShrink: true },
@@ -439,8 +442,13 @@ for (const { shorterList, undeliveredShrink } of [
           clamped = element.scrollTop;
           row.style.paddingBottom = "240px";
         });
-        row.style.paddingBottom = "150px";
-        observer.observe(row);
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            row.style.paddingBottom = "150px";
+            observer.observe(row);
+            resolve();
+          });
+        });
         const atScroll = await firstScroll;
         return {
           clampedBy: before - clamped,

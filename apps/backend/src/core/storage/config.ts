@@ -117,6 +117,12 @@ type AppConfig = shared.AppConfig;
 // lock and rename. This metadata is never part of the renderer's AppConfig.
 interface PersistedConfig extends AppConfig {
   githubIntent?: GitHubIntent;
+  /**
+   * Per project, a new value each time Authorized merge leaves On request. A
+   * merge request from before no longer matches it, whatever else fails. Never
+   * pruned: a project without its value would match older requests again.
+   */
+  mergeRequestEpochs?: Record<string, string>;
   settingOverrides?: { explicit: string[]; unknown: string[]; fields?: string[] };
 }
 
@@ -411,6 +417,11 @@ export class ConfigRepository {
     return (await this.readStoredConfig())?.githubIntent;
   }
 
+  /** The project's current On request period; undefined until it was once turned off. */
+  async mergeRequestEpoch(projectId: string): Promise<string | undefined> {
+    return (await this.readStoredConfig())?.mergeRequestEpochs?.[projectId];
+  }
+
   private async readStoredConfig(): Promise<PersistedConfig | null> {
     try {
       await fs.access(this.files.configFile());
@@ -490,6 +501,18 @@ export class ConfigRepository {
           sequence: Math.max(Date.now(), (previous?.githubIntent?.sequence ?? 0) + 1),
         }
       : previous?.githubIntent;
+    // Projects whose merge requests end with this save.
+    const leftOnRequest = Object.entries(previous?.repositories ?? {}).flatMap(
+      ([projectId, { authorizedMerge }]) =>
+        authorizedMerge === "on-request" &&
+        config.repositories?.[projectId]?.authorizedMerge !== "on-request"
+          ? [projectId]
+          : [],
+    );
+    const mergeRequestEpochs = {
+      ...previous?.mergeRequestEpochs,
+      ...Object.fromEntries(leftOnRequest.map((projectId) => [projectId, crypto.randomUUID()])),
+    };
     // A denial is also kept outside config.json, written before it, so that
     // recovering config.json from an older backup cannot restore access.
     const homeDenied =
@@ -498,6 +521,8 @@ export class ConfigRepository {
     await this.context.saveSensitiveJson(this.files.configFile(), {
       ...config,
       githubIntent,
+      mergeRequestEpochs:
+        Object.keys(mergeRequestEpochs).length > 0 ? mergeRequestEpochs : undefined,
       settingOverrides: {
         explicit: keys.filter((key) => explicit.has(key)),
         unknown: [...unknown].filter((key) => keys.includes(key) || retainedField(key)).sort(),
@@ -506,7 +531,14 @@ export class ConfigRepository {
     } satisfies PersistedConfig);
     if (!homeDenied) await fs.rm(this.homeAccessDenialFile(), { force: true });
     if (changed) this.onGitHubIntent?.();
+    for (const projectId of leftOnRequest) await this.onMergeRequestsOff?.(projectId);
   }
+
+  /**
+   * A project's Authorized merge left On request, and its earlier requests do
+   * not count any more (`mergeRequestEpochs`). This removes them. Must not reject.
+   */
+  onMergeRequestsOff: ((projectId: string) => Promise<void>) | undefined;
 
   private homeAccessDenialFile(): string {
     return path.join(path.dirname(this.files.configFile()), HOME_ACCESS_DENIAL_FILE);
@@ -585,6 +617,7 @@ export class ConfigRepository {
     const {
       settingOverrides: _settingOverrides,
       githubIntent: _intent,
+      mergeRequestEpochs: _epochs,
       ...config
     } = stored ?? (defaultConfig() as PersistedConfig);
     const normalized = await this.withRecordedHomeDenial(normalizePersistedConfig(config));

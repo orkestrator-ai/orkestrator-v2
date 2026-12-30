@@ -134,6 +134,16 @@ test("PR readiness signals travel without the PR URL and drop anything unrecogni
   }
 });
 
+test("the recorded pull request travels as the reference its node checked, never as the URL", () => {
+  const project = (raw: Record<string, unknown>) =>
+    toNodeEnvironmentSummary("bk_test" as never, { id: "e", projectId: "p", ...raw })!;
+  const prRef = { owner: "acme", repo: "widget", number: 7 };
+  expect(project({ prRef: { ...prRef, note: "private" } }).prRef).toEqual(prRef);
+  // A node that predates the field sends only its stored URL, and junk is dropped.
+  expect(project({ prUrl: "https://github.com/acme/widget/pull/7" })).not.toHaveProperty("prRef");
+  expect(project({ prRef: { ...prRef, repo: "w".repeat(500) } })).not.toHaveProperty("prRef");
+});
+
 test("a node's PR monitor health travels only as a confirmed flag and a known permission", () => {
   const confirmed = toNodeEnvironmentSummary("bk_test" as never, {
     id: "e",

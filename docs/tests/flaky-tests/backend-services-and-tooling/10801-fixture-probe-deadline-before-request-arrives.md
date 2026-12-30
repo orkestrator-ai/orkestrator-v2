@@ -24,19 +24,27 @@
   (`tests/playwright-fixture-server-watch.ts`) was right both times: a probe
   without an answer in time does not count. It is unchanged.
 - **Fix:** in the test only. The probe's deadline is still Node's own timeout of
-  the length the watch asks for, but it starts when the server has the request.
-  The test also checks that every probe asks for exactly one interval. No check
-  was removed and no limit was raised.
+  the length the watch asks for, but it starts when the server has the request,
+  for the answered probe as well as the hanging one. When it runs out, the abort
+  waits for one round of I/O, so a stall of the whole process cannot abort a
+  probe whose answer is already there to be read. The test also checks that
+  every probe asks for exactly one interval and that each of those deadlines
+  started. No check was removed and no limit was raised.
 - **Reproduced:** yes. The old test, run with
   `bun scripts/test-under-contention.ts --burners <n> -- bun test tests/unit/playwright-fixture-server-exit.integration.test.ts -t "real Node probe" --rerun-each=20`,
   failed 14 of 80 with 6 burners and 80 of 80 with 20, showing both forms. A
   150 ms stall just after either request was sent failed it 10 of 10 each.
 - **Stress:** the same command passed 80 of 80 with 6 burners and 40 of 40 with
-  20. The test also passed 6 of 6 with 40 burners and 6 of 6 with 60. The whole
-  file passed 6 of 6 with 6 burners.
-- **Limit:** with 80 burners on one core the test failed 3 of 6, each time
-  because the child reached its 8 s limit (exit 143). That is far more load than
-  this registry has recorded for a host, so the limit stays.
+  20. The test also passed 6 of 6 with 40 burners. The whole file passed 6 of 6
+  with 6 burners. A 150 ms stall just after the answer was sent passed 10 of 10;
+  without the round of I/O it failed 10 of 10. An answer held back for 250 ms
+  fails the test 10 of 10, as it should.
+- **Limit:** with 60 burners on one core the test failed 6 of 66, each time
+  because the child reached its 8 s limit (exit 143). An earlier version of the
+  fix, which did not start the answered probe's deadline, passed 66 of 66 there
+  and failed the same way in 3 of 6 with 80. Run side by side at 60, both passed
+  48 of 48 and took equally long. That is far more load than this registry has
+  recorded for a host, so the limit stays.
 
 ### A second effect: a request from elsewhere
 

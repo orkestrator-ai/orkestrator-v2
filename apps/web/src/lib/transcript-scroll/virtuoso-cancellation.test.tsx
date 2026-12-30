@@ -277,12 +277,12 @@ describe("patched Virtuoso scroll events before measurement", () => {
 
   describe.each(builds)("%s build", (_build, List) => {
     test.each([
-      { then: "the last row grows", gap: 20, last: 50, footer: 0, owed: -20 },
+      { what: "the last row grows", gap: 20, last: 50, footer: 0, owed: -20 },
       // The list is as tall as it was measured: its height alone shows no change.
-      { then: "the last row regrows all that was lost", gap: 20, last: 80, footer: 0, owed: -20 },
+      { what: "the last row regrows all that was lost", gap: 20, last: 80, footer: 0, owed: -20 },
       // The height did not change, so Virtuoso still holds the earlier clamp's part.
       {
-        then: "the last row regrows all that was lost, after an earlier clamp",
+        what: "the last row regrows all that was lost, after an earlier clamp",
         gap: 20,
         last: 80,
         footer: 0,
@@ -290,11 +290,11 @@ describe("patched Virtuoso scroll events before measurement", () => {
         earlier: true,
       },
       // The scroller grows, but no row does and Virtuoso counts none.
-      { then: "the footer grows", gap: 0, last: 0, footer: 50, owed: 0 },
-      { then: "the footer grows", gap: 20, last: 0, footer: 50, owed: -20 },
-      { then: "the last row and the footer grow", gap: 20, last: 80, footer: 50, owed: -20 },
+      { what: "the footer grows", gap: 0, last: 0, footer: 50, owed: 0 },
+      { what: "the footer grows", gap: 20, last: 0, footer: 50, owed: -20 },
+      { what: "the last row and the footer grow", gap: 20, last: 80, footer: 50, owed: -20 },
     ])(
-      "a reader $gap px above the end is owed $owed px when, after the clamp, $then",
+      "a reader $gap px above the end is owed $owed px when, after the clamp, $what",
       async ({ gap, last: lastGrowth, footer: footerGrowth, owed, earlier }) => {
         installFakeClock();
         const observer = installManualResizeObserver();

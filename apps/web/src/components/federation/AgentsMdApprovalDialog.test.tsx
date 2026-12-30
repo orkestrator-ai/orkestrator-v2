@@ -234,6 +234,20 @@ describe("AGENTS.md approval dialog", () => {
       "A review is needed.",
     ],
     [
+      "closed by somebody",
+      { result: { code: "pr-closed", message: `Closed: ${url}`, url } },
+      mockToastWarning,
+      "Pull request closed, AGENTS.md not updated",
+      "Closed",
+    ],
+    [
+      "merged with something else",
+      { result: { code: "pr-merged-other", message: `Another commit: ${url}`, url } },
+      mockToastWarning,
+      "Pull request merged, but not as you approved it",
+      "Another commit",
+    ],
+    [
       "opened by an older machine",
       { result: { code: "pr-opened", message: "Opened", url } },
       mockToastWarning,

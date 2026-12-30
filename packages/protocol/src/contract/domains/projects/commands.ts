@@ -594,7 +594,8 @@ export const openProjectAgentsMdPrCommand = defineCommand({
 /**
  * Merges the pull request `open_project_agents_md_pr` opened, once, when the
  * user approved that too. `headSha` is critical: ignored, another commit than
- * the approved one could merge. A node without this command opens only.
+ * the approved one could merge. Without it that node's own record of the
+ * commit it pushed decides, and without a record nothing merges. A node without this command opens only.
  */
 export const mergeProjectAgentsMdPrCommand = defineCommand({
   domain: projectsDomain,

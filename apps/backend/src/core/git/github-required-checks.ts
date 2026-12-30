@@ -31,7 +31,7 @@ async function requiredContexts(
   client: GitHubPullRequestClient,
   ref: GitHubPullRequestRef,
   branch: string,
-): Promise<string[]> {
+): Promise<{ required: string[]; unread?: unknown }> {
   const segment = encodePathSegment(branch);
   const read = async (path: string, operation: string): Promise<unknown> =>
     (await getJson(client, `${repoPath(ref)}/${path}`, operation)).data;
@@ -57,7 +57,11 @@ async function requiredContexts(
     if (!Array.isArray(checks)) continue;
     found.push(...names(checks.map((check) => (isRecord(check) ? check.context : undefined))));
   }
-  return [...new Set(found)];
+  const failed = settled.find((entry) => entry.status === "rejected");
+  return {
+    required: [...new Set(found)],
+    ...(failed ? { unread: (failed as PromiseRejectedResult).reason } : {}),
+  };
 }
 
 export interface UnmetRequiredChecks {
@@ -67,6 +71,13 @@ export interface UnmetRequiredChecks {
   /** Never reported for this commit. */
   missing: string[];
   pending: string[];
+  /** Any check of this commit still runs, required or not. */
+  running: boolean;
+  /** When a check of this commit last started or finished, and when the pull request was opened. */
+  latestCheckAt: string | null;
+  createdAt: string | null;
+  /** Why branch protection or the rulesets could not be read, so names may be missing. */
+  unread?: unknown;
 }
 
 export async function readUnmetRequiredChecks(
@@ -79,11 +90,20 @@ export async function readUnmetRequiredChecks(
   const pull = await loadPullRequestRecord(client, ref);
   const base = isRecord(pull.base) && typeof pull.base.ref === "string" ? pull.base.ref : "";
   const headSha = pullHeadSha(pull);
-  const [required, { checks }] = await Promise.all([
+  const [{ required, unread }, { checks, latestAt }] = await Promise.all([
     requiredContexts(client, ref, base),
     loadChecks(client, ref, headSha, true),
   ]);
-  const unmet: UnmetRequiredChecks = { headSha, failed: [], missing: [], pending: [] };
+  const unmet: UnmetRequiredChecks = {
+    headSha,
+    failed: [],
+    missing: [],
+    pending: [],
+    running: checks.some((check) => check.conclusion === "pending"),
+    latestCheckAt: latestAt,
+    createdAt: typeof pull.created_at === "string" ? pull.created_at : null,
+    ...(unread === undefined ? {} : { unread }),
+  };
   for (const name of required) {
     const runs = checks.filter((check) => check.name === name);
     if (runs.length === 0) unmet.missing.push(name);

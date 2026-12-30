@@ -298,9 +298,9 @@ describe("an approval that covers merging", () => {
       const body = notice.mock.calls[0]![1].body;
       expect(body).toContain(`is merged: ${opened.url}`);
       expect(body).toContain("Nothing is left to do");
-      expect(await instance.actions.approvedAgentsMdPullRequest(world.projectId, opened.url)).toBe(
-        "merge",
-      );
+      expect(
+        await instance.actions.approvedAgentsMdPullRequest(world.projectId, opened.url),
+      ).toEqual({ covers: "merging", headSha, baseBranch: "main" });
     } finally {
       instance.dispose();
     }
@@ -322,7 +322,7 @@ describe("an approval that covers merging", () => {
         );
         expect(
           await instance.actions.approvedAgentsMdPullRequest(world.projectId, opened.url),
-        ).toBe("open-only");
+        ).toEqual({ covers: "opening" });
       } finally {
         instance.dispose();
       }
@@ -334,13 +334,14 @@ describe("an approval that covers merging", () => {
       invoke: async (command) =>
         command === "open_project_agents_md_pr"
           ? pull
-          : { status: "refused", reason: "A review is required." },
+          : { status: "refused", reason: "A review is required.", pullRequest: "open" },
     });
     const notice = spyOn(world.storage, "sendAgentMail");
     try {
       const request = await instance.createActionRequest(input());
       const resolved = await instance.actions.resolve(request.requestId, "approve", approval);
       expect(resolved).toMatchObject({ state: "executed", result: { code: "pr-not-merged" } });
+      expect(resolved.result?.message).toContain("is open, not merged");
       expect(resolved.result?.message).toContain("A review is required.");
       expect(resolved.result?.message).toContain(opened.url);
       await instance.actions.resumeInterrupted();
@@ -350,6 +351,40 @@ describe("an approval that covers merging", () => {
       instance.dispose();
     }
   });
+
+  for (const [state, code, says, advice] of [
+    ["closed", "pr-closed", "was closed, so nothing was saved", "Do not reopen or merge it"],
+    [
+      "merged",
+      "pr-merged-other",
+      "was merged, but not as you approved it",
+      "Do not say the decision was saved",
+    ],
+    [undefined, "pr-not-merged", "was not merged", "Tell the user the reason once"],
+  ] as const)
+    test(`a pull request ${state ? `somebody ${state}` : "in an unknown state"} is never called open`, async () => {
+      const { world, instance, input } = await setup({
+        invoke: async (command) =>
+          command === "open_project_agents_md_pr"
+            ? // Found by a replay: only the merge step can say what merged.
+              { ...pull, status: "existing" }
+            : { status: "refused", reason: "Why.", ...(state ? { pullRequest: state } : {}) },
+      });
+      const notice = spyOn(world.storage, "sendAgentMail");
+      try {
+        const request = await instance.createActionRequest(input());
+        const { result } = await instance.actions.resolve(request.requestId, "approve", approval);
+        expect(result).toMatchObject({ code, url: opened.url });
+        expect(result?.message).toContain(says);
+        expect(notice).toHaveBeenCalledTimes(1);
+        const body = notice.mock.calls[0]![1].body;
+        expect(body).toContain(advice);
+        expect(body).not.toContain("is open");
+        if (state) expect(body).not.toContain("the user merges it");
+      } finally {
+        instance.dispose();
+      }
+    });
 
   test("an older machine still opens it; the message says it was not merged and why", async () => {
     const network = new TestNodeNetwork();
@@ -445,7 +480,11 @@ describe("an approval that covers merging", () => {
       state: "approved",
       targets: [{ nodeId: "bk_self", nodeName: "this machine", projectId: "p1" }],
       agentsMd: { changes: approval.changes },
-      pullRequest: { url: opened.url, openedAt: new Date(start).toISOString() },
+      pullRequest: {
+        url: opened.url,
+        baseBranch: "main",
+        openedAt: new Date(start).toISOString(),
+      },
     } as unknown as NodeActionRequest;
     const commands: string[] = [];
     const run = () =>
@@ -467,7 +506,7 @@ describe("an approval that covers merging", () => {
       );
     expect(await run()).toMatchObject({ code: "pr-waiting", retryAfterMs: 0 });
     // The commit the first answer named is the only one that may merge later.
-    expect(request.pullRequest?.headSha).toBe(headSha);
+    expect(request.pullRequest).toMatchObject({ headSha, baseBranch: "main" });
     now = start + 11 * 60_000;
     expect(await run()).toMatchObject({ code: "pr-waiting", retryAfterMs: 120_000 });
     now = start + AGENTS_MD_CHECKS_WAIT_MS;

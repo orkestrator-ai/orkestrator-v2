@@ -15,7 +15,6 @@ const result = {
   baseBranch: "main",
   baseCommit: "b".repeat(40),
   headSha: "a".repeat(40),
-  merged: true,
   outcomes: [
     {
       change: { action: "remove", text: "rule", occurrence: 2, matchDigest: "0123456789abcdef" },
@@ -37,6 +36,7 @@ describe("merge_project_agents_md_pr", () => {
       { status: "merged", headSha: "a".repeat(40), mergeSha: "b".repeat(40) },
       { status: "waiting", waitingFor: "checks", reason: "Still running." },
       { status: "refused", reason: "The pull request has merge conflicts." },
+      { status: "refused", reason: "It was closed.", pullRequest: "closed" },
     ])
       expect(Result.isSuccess(decodeCommandResult(mergeProjectAgentsMdPrCommand, answer))).toBe(
         true,

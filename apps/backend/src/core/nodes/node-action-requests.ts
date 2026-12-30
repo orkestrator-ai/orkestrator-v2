@@ -71,6 +71,8 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
 
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
 export const NODE_ACTION_REQUEST_TTL_MS = 24 * 60 * 60_000;
+/** `code` of an approved AGENTS.md merge that ended while its pull request may still merge. */
+export const AGENTS_MD_NOT_MERGED = "pr-not-merged";
 const MAX_REQUESTS = 200;
 const MAX_PROTECTED_REQUESTS = 2_000;
 const SWITCH_WINDOW_MS = 60 * 60_000;
@@ -198,10 +200,16 @@ export interface ApprovedPullRequest {
   url: string;
   /** The approved commit; no other one merges. */
   headSha?: string;
+  /** The branch the user approved the merge into. */
+  baseBranch?: string;
   openedAt: string;
   /** Since when GitHub or the project copy has not answered, without a break. */
   unansweredSince?: string;
 }
+
+/** What the user approved for a proposal's pull request, and which commit it covers. */
+export type ApprovedAgentsMdPullRequest =
+  { covers: "opening" } | { covers: "merging"; headSha?: string; baseBranch?: string };
 
 export interface DeletionResult {
   nodeId: string;
@@ -323,11 +331,24 @@ export class NodeActionRequests {
     return this.loadPromise;
   }
 
+  /**
+   * The newest {@link MAX_REQUESTS}, and beside them what later work still
+   * needs, each with its own bound: approvals that go on by themselves, and
+   * proposals whose approved merge a coordinator may still finish.
+   */
   private retain(requests: NodeActionRequest[]): NodeActionRequest[] {
     const cutoff = this.now() - SWITCH_WINDOW_MS;
+    const resumable = requests.filter((request) => RESUMABLE_KINDS.has(request.kind));
+    const needed = new Set([
+      ...resumable.filter((request) => request.state === "approved").slice(-MAX_PROTECTED_REQUESTS),
+      ...resumable
+        .filter((request) => request.result?.code === AGENTS_MD_NOT_MERGED)
+        .slice(-MAX_REQUESTS),
+    ]);
     const protectedRecord = (request: NodeActionRequest) =>
-      request.authorizedBy === "standing-grant" &&
-      (request.state === "approved" || Date.parse(request.createdAt) > cutoff);
+      needed.has(request) ||
+      (request.authorizedBy === "standing-grant" &&
+        (request.state === "approved" || Date.parse(request.createdAt) > cutoff));
     const ordinary = new Set(
       requests.filter((request) => !protectedRecord(request)).slice(-MAX_REQUESTS),
     );
@@ -622,13 +643,14 @@ export class NodeActionRequests {
 
   /**
    * What the user approved for the pull request at `url` that an AGENTS.md
-   * request of this project opened: merging it, or opening it only. Null for
-   * a pull request no such request opened.
+   * request of this project opened: opening it only, or merging it, which
+   * covers the one commit and base branch named. Null for a pull request no
+   * such request opened.
    */
   async approvedAgentsMdPullRequest(
     projectId: string,
     url: string,
-  ): Promise<"merge" | "open-only" | null> {
+  ): Promise<ApprovedAgentsMdPullRequest | null> {
     await this.ensureLoaded();
     const request = this.requests.find(
       (entry) =>
@@ -637,7 +659,13 @@ export class NodeActionRequests {
         (entry.pullRequest?.url ?? entry.result?.url)?.toLowerCase() === url.toLowerCase(),
     );
     if (!request) return null;
-    return request.approval?.merge ? "merge" : "open-only";
+    if (!request.approval?.merge) return { covers: "opening" };
+    const { headSha, baseBranch } = request.pullRequest ?? {};
+    return {
+      covers: "merging",
+      ...(headSha ? { headSha } : {}),
+      ...(baseBranch ? { baseBranch } : {}),
+    };
   }
 
   /**

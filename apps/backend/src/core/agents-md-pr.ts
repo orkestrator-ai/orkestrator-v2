@@ -42,6 +42,8 @@ import { CommandFailedError, runCommandBuffer } from "./shell.js";
  * Idempotent per request key: the branch name derives from it, so a retry
  * (or a backend restart mid-run) finds the pull request or the pushed branch
  * an earlier attempt left and finishes from there instead of opening another.
+ * The commit it made is recorded in a local ref before the push
+ * ({@link agentsMdCommitRef}), so a retry still knows which one was approved.
  * The proposal is re-applied to whatever the base holds now; a replacement
  * whose original has gone, or a numbered occurrence whose matching entries
  * differ from the ones the user reviewed, is reported as a conflict rather
@@ -135,6 +137,28 @@ export function agentsMdRequestKey(requestId: string): string {
 
 export function agentsMdBranchName(key: string): string {
   return `orkestrator/agents-md-${key}`;
+}
+
+/** Local only, never pushed: keeps which commit this machine made for a request. */
+export function agentsMdCommitRef(key: string): string {
+  return `refs/orkestrator/agents-md/${key}`;
+}
+
+/**
+ * The commit this machine made for the request, recorded before it was pushed,
+ * or null. Another commit with the same text is not the approved one, and only
+ * this tells them apart once the answer of the run that pushed was lost.
+ */
+export async function readRecordedCommit(input: {
+  root: string;
+  key: string;
+  deps: AgentsMdPrDependencies;
+}): Promise<string | null> {
+  const listed = await localGit(
+    input.deps,
+    input.root,
+  )(["for-each-ref", "--format=%(objectname)", agentsMdCommitRef(input.key)]);
+  return listed.toString("utf8").trim() || null;
 }
 
 function errorText(error: unknown): string {
@@ -252,10 +276,8 @@ export interface AgentsMdPrResult {
   branch: string;
   baseBranch: string;
   baseCommit?: string;
-  /** The commit pushed for this request, when this run pushed or verified it. */
+  /** The commit this machine made and pushed for the request; absent when it has no record of it. */
   headSha?: string;
-  /** `existing`, and merged already. Only for a caller that asked to merge. */
-  merged?: boolean;
   outcomes: AgentsMdChangeOutcome[];
 }
 
@@ -444,7 +466,7 @@ async function openOnce(input: {
     );
   }
 
-  const findPr = async (): Promise<{ url: string; merged?: true } | null> => {
+  const findPr = async (): Promise<{ url: string } | null> => {
     const listed = await deps.gh(
       [
         "pr",
@@ -465,7 +487,8 @@ async function openOnce(input: {
       const rows = JSON.parse(listed) as Array<{ url?: unknown; state?: unknown }>;
       const url = Array.isArray(rows) ? rows[0]?.url : undefined;
       if (typeof url !== "string" || !url) return null;
-      if (rows[0]?.state === "MERGED" && input.merge) return { url, merged: true };
+      // The merge step says whether it merged as approved.
+      if (rows[0]?.state === "MERGED" && input.merge) return { url };
       if (rows[0]?.state !== "OPEN")
         throw new AgentsMdPrError(
           "pr-failed",
@@ -485,7 +508,16 @@ async function openOnce(input: {
       `Could not check for an existing pull request: ${errorText(error)}`,
     );
   });
-  if (earlier) return { status: "existing", ...earlier, branch, baseBranch, outcomes: [] };
+  const recorded = await readRecordedCommit({ root, key: input.key, deps });
+  if (earlier)
+    return {
+      status: "existing",
+      ...earlier,
+      branch,
+      baseBranch,
+      ...(recorded ? { headSha: recorded } : {}),
+      outcomes: [],
+    };
 
   try {
     await fetchBase(root, baseBranch, deps);
@@ -512,7 +544,7 @@ async function openOnce(input: {
     );
   // Judged against the commit it was made from: a base that moved on since the
   // push does not turn an interrupted request into a conflict.
-  let headSha = await findApprovedCommit({
+  const pushed = await findApprovedCommit({
     root,
     baseBranch,
     key: input.key,
@@ -525,7 +557,14 @@ async function openOnce(input: {
       `${error.message} Nothing was changed; propose again with a new request.`,
     );
   });
-  if (!headSha) {
+  if (pushed && recorded && pushed !== recorded)
+    throw new AgentsMdPrError(
+      "conflict",
+      `Branch ${branch} holds another commit than the one Orkestrator pushed. Nothing was changed; propose again with a new request.`,
+    );
+  // Without a record, the pull request opens but nothing vouches for its commit.
+  let headSha = recorded;
+  if (!pushed) {
     if (!merged.changed) return { status: "unchanged", branch, baseBranch, baseCommit, outcomes };
     headSha = await commitAndPush({
       git,
@@ -581,7 +620,7 @@ async function openOnce(input: {
         branch,
         baseBranch,
         ...(baseCommit ? { baseCommit } : {}),
-        headSha,
+        ...(headSha ? { headSha } : {}),
         outcomes,
       };
     }
@@ -591,7 +630,7 @@ async function openOnce(input: {
       branch,
       baseBranch,
       ...(baseCommit ? { baseCommit } : {}),
-      headSha,
+      ...(headSha ? { headSha } : {}),
       outcomes,
     };
   } finally {
@@ -667,6 +706,13 @@ async function commitAndPush(input: {
     if (changed.length !== 1 || changed[0] !== AGENTS_MD_FILE)
       throw new AgentsMdPrError("git-failed", "The commit would change more than AGENTS.md.");
     const commit = (await git(["rev-parse", "HEAD"], worktree)).toString("utf8").trim();
+    // Before the push: a run that is lost right after it must still know its commit.
+    await git(["update-ref", agentsMdCommitRef(input.key), commit]).catch((error: unknown) => {
+      throw new AgentsMdPrError(
+        "git-failed",
+        `Could not record the commit before pushing it: ${errorText(error)}`,
+      );
+    });
     try {
       await deps.remoteGit("push", ["--no-verify", "origin", `HEAD:refs/heads/${input.branch}`], {
         cwd: worktree,

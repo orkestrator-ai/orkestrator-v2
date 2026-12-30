@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentsMdChange } from "@orkestrator/protocol/agents-md-orkestrator";
@@ -10,6 +10,7 @@ import {
 } from "./agents-md-merge.js";
 import {
   agentsMdBranchName,
+  agentsMdCommitRef,
   defaultAgentsMdPrDependencies,
   findApprovedCommit,
   openAgentsMdPullRequest,
@@ -100,6 +101,8 @@ interface GitHub {
   reviews: unknown[];
   checkRuns: unknown[];
   required: string[];
+  /** Answers for the rulesets; GitHub has none by default. */
+  rules: () => Response;
   canPush: boolean;
   writes: unknown[];
   requiresChecks: boolean;
@@ -126,6 +129,7 @@ beforeEach(async () => {
     reviews: [],
     checkRuns: [],
     required: [],
+    rules: () => Response.json([]),
     canPush: true,
     writes: [],
     requiresChecks: false,
@@ -161,7 +165,7 @@ const fetchImpl = (async (input, init) => {
     return Response.json({
       protection: { required_status_checks: { contexts: github.required } },
     });
-  if (at.startsWith("/rules/")) return Response.json([]);
+  if (at.startsWith("/rules/")) return github.rules();
   if (at === "/user") return Response.json({ login: "viewer" });
   if (at === "") return Response.json({ permissions: { push: github.canPush } });
   throw new Error(`Unexpected GitHub path ${at}`);
@@ -192,11 +196,13 @@ const merge = (over: Partial<AgentsMdMergeInput> = {}, on = context()) =>
     sleep: async () => {},
     ...over,
   });
-const check = (name: string, conclusion: string | null) => ({
+const check = (name: string, conclusion: string | null, completedAt?: number) => ({
   name,
   status: conclusion ? "completed" : "in_progress",
   conclusion,
+  ...(completedAt ? { completed_at: gitHubTime(completedAt) } : {}),
 });
+const gitHubTime = (at: number) => new Date(at).toISOString().replace(/\.\d+Z$/, "Z");
 
 describe("mergeAgentsMdPullRequest", () => {
   test("merges the approved commit, pinned, without waiting for checks", async () => {
@@ -295,7 +301,7 @@ describe("mergeAgentsMdPullRequest", () => {
       "conflicts",
     ],
     ["missing permission", () => (github.canPush = false), "no permitted merge method"],
-    ["a closed pull request", () => (github.pull.state = "closed"), "not open"],
+    ["a closed pull request", () => (github.pull.state = "closed"), "closed without merging"],
     [
       "another target branch",
       () => (github.pull.base = { repo, ref: "release" }),
@@ -317,8 +323,99 @@ describe("mergeAgentsMdPullRequest", () => {
       const result = await merge();
       expect(result.status).toBe("refused");
       expect(result.reason).toContain(reason);
+      expect(result.pullRequest).toBe(github.pull.state === "closed" ? "closed" : "open");
       expect(github.writes).toEqual([]);
     });
+
+  test("a pull request closed while the merge was about to go out is closed, not open", async () => {
+    github.beforeRead = (target) => {
+      if (target.pathname.endsWith("/reviews")) github.pull.state = "closed";
+    };
+    expect(await merge()).toMatchObject({ status: "refused", pullRequest: "closed" });
+    expect(github.writes).toEqual([]);
+  });
+
+  test("somebody else's merge of another commit or into another branch is not the approved change", async () => {
+    markMerged();
+    github.pull.head.sha = "c".repeat(40);
+    const other = await merge();
+    expect(other).toMatchObject({ status: "refused", pullRequest: "merged" });
+    expect(other.reason).toContain("another commit than the approved one");
+    github.pull.head.sha = headSha;
+    github.pull.base = { repo, ref: "release" };
+    expect(await merge()).toMatchObject({ status: "refused", pullRequest: "merged" });
+    expect(github.writes).toEqual([]);
+    // Found out only while reading back a merge whose answer was lost.
+    reopen();
+    github.pull.base = { repo, ref: "main" };
+    github.put.answer = () => {
+      github.pull.head.sha = "c".repeat(40);
+      throw new Error("socket closed");
+    };
+    expect(await merge()).toMatchObject({ status: "refused", pullRequest: "merged" });
+    expect(github.writes).toHaveLength(1);
+  });
+
+  test("required checks that cannot be read right now wait instead of ending the approval", async () => {
+    github.pull.mergeable_state = "blocked";
+    github.required = ["build"];
+    github.checkRuns = [check("build", null)];
+    let reads = 0;
+    // The state, the readiness, then the read that names the required checks.
+    github.beforeRead = (target) => {
+      if (target.pathname.endsWith("/pulls/7") && ++reads === 3) throw new Error("offline");
+    };
+    expect(await merge()).toMatchObject({ status: "waiting", waitingFor: "github" });
+    expect(reads).toBe(3);
+    // One of the two sources answers without naming anything; the other is down.
+    github.required = [];
+    github.rules = () => Response.json({ message: "Server Error" }, { status: 502 });
+    expect(await merge()).toMatchObject({ status: "waiting", waitingFor: "github" });
+    expect(github.writes).toEqual([]);
+    github.rules = () => Response.json([]);
+    github.checkRuns = [check("build", "success")];
+    github.pull.mergeable_state = "clean";
+    expect((await merge()).status).toBe("merged");
+  });
+
+  test("a pull request opened just now for an older commit waits for its checks to appear", async () => {
+    github.requiresChecks = true;
+    const now = later();
+    github.pull.created_at = gitHubTime(now - 5_000);
+    expect(await merge({ now: () => now })).toMatchObject({
+      status: "waiting",
+      waitingFor: "checks",
+    });
+    github.checkRuns = [check("unit", null)];
+    expect((await merge({ now: () => now })).status).toBe("waiting");
+    github.checkRuns = [check("unit", "failure")];
+    expect((await merge({ now: () => now })).status).toBe("refused");
+    // Branch protection names a check that has not started for the new pull request.
+    github.requiresChecks = false;
+    github.pull.mergeable_state = "blocked";
+    github.required = ["build"];
+    github.checkRuns = [];
+    expect((await merge({ now: () => now })).status).toBe("waiting");
+    expect(github.writes).toEqual([]);
+  });
+
+  test("a required summary check nobody reported yet is waited for while others run", async () => {
+    github.pull.mergeable_state = "blocked";
+    github.required = ["gate"];
+    github.checkRuns = [check("unit", null)];
+    const now = later();
+    const at = (time: number) => merge({ now: () => time });
+    expect(await at(now)).toMatchObject({ status: "waiting", waitingFor: "checks" });
+    // The last job just ended, and GitHub creates the summary job only now.
+    github.checkRuns = [check("unit", "success", now)];
+    expect(await at(now + 5_000)).toMatchObject({ status: "waiting", waitingFor: "checks" });
+    // Nothing runs any more and it never came.
+    expect((await at(now + CHECKS_APPEAR_MS + 5_000)).reason).toContain("“gate” did not run");
+    expect(github.writes).toEqual([]);
+    github.checkRuns = [check("unit", "success"), check("gate", "success")];
+    github.pull.mergeable_state = "clean";
+    expect((await at(now)).status).toBe("merged");
+  });
 
   test("GitHub's own refusal of the merge is passed on", async () => {
     github.put = {
@@ -425,6 +522,55 @@ describe("what counts as the approved commit", () => {
       await at("main", () => commit("AGENTS.md", `${approvedText}\n`, "same text"));
       expect((await merge()).reason).toContain("no longer holds the approved commit");
       expect(github.writes).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "after a lost opening answer only the commit this machine recorded merges",
+    async () => {
+      // A fresh process: the pull request is found, and with it the recorded commit.
+      const replay = () =>
+        openAgentsMdPullRequest(new CoordinatorRequestFlights(), {
+          root: checkout,
+          baseBranch: "main",
+          key: KEY,
+          changes: CHANGES,
+          reason: "Agreed",
+          merge: true,
+          deps: {
+            ...deps,
+            gh: async (args) =>
+              args[1] === "list" ? JSON.stringify([{ url: URL_, state: "OPEN" }]) : "",
+          },
+        });
+      expect(await replay()).toMatchObject({ status: "existing", headSha });
+      const approvedText = await git(seed, "show", `${headSha}:AGENTS.md`);
+      await at("main", async () => {
+        await chmod(path.join(seed, "AGENTS.md"), 0o755);
+        return commit("AGENTS.md", `${approvedText}\n`, "same text, executable");
+      });
+      github.pull.head.sha = await git(seed, "ls-remote", "origin", `refs/heads/${BRANCH}`).then(
+        (line) => line.split("\t")[0]!,
+      );
+      expect(github.pull.head.sha).not.toBe(headSha);
+      expect(await replay()).toMatchObject({ status: "existing", headSha });
+      expect((await merge({ headSha: undefined })).reason).toContain(
+        "no longer holds the approved commit",
+      );
+      // The approved commit is back, but nothing says any more that it is the one.
+      await pushBranch(headSha);
+      github.pull.head.sha = headSha;
+      await git(checkout, "update-ref", "-d", agentsMdCommitRef(KEY));
+      try {
+        const unknown = await merge({ headSha: undefined });
+        expect(unknown.status).toBe("refused");
+        expect(unknown.reason).toContain("no record of the commit");
+        expect(github.writes).toEqual([]);
+      } finally {
+        await git(checkout, "update-ref", agentsMdCommitRef(KEY), headSha);
+      }
+      expect((await merge({ headSha: undefined })).status).toBe("merged");
     },
     TIMEOUT,
   );

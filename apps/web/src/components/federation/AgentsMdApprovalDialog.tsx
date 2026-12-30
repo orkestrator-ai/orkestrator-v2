@@ -98,6 +98,10 @@ function announceOutcome({ state, result }: NodeActionRequestView, merge: boolea
   else if (!result?.url) toast.success("AGENTS.md already up to date", { description });
   else if (result.code === "pr-not-merged")
     toast.warning("Pull request opened, not merged", { description });
+  else if (result.code === "pr-closed")
+    toast.warning("Pull request closed, AGENTS.md not updated", { description });
+  else if (result.code === "pr-merged-other")
+    toast.warning("Pull request merged, but not as you approved it", { description });
   else if (merge)
     // The machine that holds the request predates merging and ignored that part.
     toast.warning("Pull request opened, not merged", {

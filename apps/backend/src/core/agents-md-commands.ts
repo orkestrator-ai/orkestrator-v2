@@ -194,7 +194,7 @@ export function registerAgentsMdCommands(
 
   /**
    * One attempt to merge that pull request, for an approval that covers the
-   * merge. Safe to repeat: it answers `merged` for one that merged already.
+   * merge. Safe to repeat: it answers `merged` for one that merged as approved.
    */
   register(mergeProjectAgentsMdPrCommand, async (args, context) => {
     const projectId = asNonBlankString(args.projectId, "projectId");

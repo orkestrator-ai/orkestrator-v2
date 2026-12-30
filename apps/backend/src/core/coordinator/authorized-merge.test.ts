@@ -8,6 +8,7 @@ import { registrarFrom } from "../commands/registry-contracts.js";
 import { registerControllerWorkflowCommands } from "../commands/registry-controller-workflows.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
 import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
+import type { ApprovedAgentsMdPullRequest } from "../nodes/node-action-requests.js";
 import { MergeReports } from "../merge-decisions/reports.js";
 import { CoordinatorRequestFlights } from "./request-flights.js";
 import { requestedProjectMerge, turnMayRequestMerge } from "./merge-request.js";
@@ -327,7 +328,7 @@ test("autonomous may finish an AGENTS.md PR the user approved merging, never one
   f.conversation.lastTurnOrigin = "mail";
   // Another account's token opened it on the machine with the project copy.
   f.pull.user = { login: "someone-else" };
-  let approved: "merge" | "open-only" | null = null;
+  let approved: ApprovedAgentsMdPullRequest | null = null;
   const asked: unknown[] = [];
   Object.assign(f.context, {
     nodeCoordination: {
@@ -340,18 +341,70 @@ test("autonomous may finish an AGENTS.md PR the user approved merging, never one
     },
   });
   await expect(f.merge()).rejects.toThrow("raised");
-  approved = "open-only";
+  approved = { covers: "opening" };
   await expect(f.merge()).rejects.toThrow("not merging it");
   expect(f.writes).toHaveLength(0);
-  approved = "merge";
+  // The approval covers one commit into one branch; a record without them covers nothing.
+  approved = { covers: "merging", baseBranch: "main" };
+  await expect(f.merge()).rejects.toThrow("no record of the commit");
+  approved = { covers: "merging", headSha: sha, baseBranch: "main" };
+  f.pull.head.sha = "c".repeat(40);
+  f.pull.changed_files = 2;
+  await expect(f.merge()).rejects.toThrow("no longer holds exactly the change");
+  Object.assign(f.pull, { changed_files: 1, base: { repo, ref: "release" } });
+  f.pull.head.sha = sha;
+  await expect(f.merge()).rejects.toThrow("targets another branch");
+  expect(f.writes).toHaveLength(0);
+  f.pull.base = { repo, ref: "main" };
   expect((await f.merge()).url).toBe(url);
   expect(asked[0]).toEqual(["project", url]);
+});
+
+test("autonomous refuses another commit of an AGENTS.md PR before and right at the write", async () => {
+  for (const service of [true, false]) {
+    const f = fixture();
+    f.config.authorizedMerge = "autonomous";
+    let approvedHead = "d".repeat(40);
+    Object.assign(f.context, {
+      // With the setting off the decision itself checks the commit; without the
+      // service only the last check before the write does.
+      ...(service
+        ? { mergeDecisions: { lanes: new MergeLanes(), requiresChecks: async () => false } }
+        : {}),
+      nodeCoordination: {
+        actions: {
+          approvedAgentsMdPullRequest: async () => ({
+            covers: "merging",
+            headSha: approvedHead,
+            baseBranch: "main",
+          }),
+        },
+      },
+    });
+    await expect(f.merge()).rejects.toThrow("no longer holds exactly the change");
+    expect(f.writes).toHaveLength(0);
+    // Merged by hand meanwhile with that other commit: not this approval's merge.
+    Object.assign(f.pull, {
+      state: "closed",
+      merged: true,
+      merge_commit_sha: "b".repeat(40),
+      merged_by: { login: "viewer" },
+      merged_at: new Date(Date.now() + 1_000).toISOString(),
+    });
+    await expect(f.merge()).rejects.toThrow("not open");
+    Object.assign(f.pull, { state: "open", merged: false });
+    approvedHead = sha;
+    expect((await f.merge()).url).toBe(url);
+    expect(f.writes).toHaveLength(1);
+  }
 });
 
 test("on request still merges an AGENTS.md PR the user only opened, when they ask", async () => {
   const f = fixture();
   Object.assign(f.context, {
-    nodeCoordination: { actions: { approvedAgentsMdPullRequest: async () => "open-only" } },
+    nodeCoordination: {
+      actions: { approvedAgentsMdPullRequest: async () => ({ covers: "opening" }) },
+    },
   });
   expect((await f.merge()).url).toBe(url);
 });

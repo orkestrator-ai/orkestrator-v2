@@ -5,9 +5,11 @@
  *
  * The permission covers exactly what the user read: the commit on the
  * request's branch has to be the approved change and nothing else
- * (`findApprovedCommit`), GitHub has to show that commit as the pull request's
- * head on the same base branch, and the merge request pins it. The project's
- * Authorized merge setting is about a coordinator's own merges and is not read.
+ * (`findApprovedCommit`) and the very commit Orkestrator pushed, GitHub has to
+ * show that commit as the pull request's head on the same base branch, and the
+ * merge request pins it. Without a record of that commit nothing merges. The
+ * project's Authorized merge setting is about a coordinator's own merges and is
+ * not read.
  *
  * GitHub's own rules always hold: a conflict, a requested change, branch
  * protection or a missing permission refuses. "Require checks to pass" of this
@@ -15,8 +17,8 @@
  *
  * One call is one attempt, and it may be repeated: a pull request that is
  * merged already, by a call whose answer was lost for example, answers
- * `merged`. Whoever holds the approval asks again while the answer is `waiting`
- * (`nodes/agents-md-update.ts`).
+ * `merged` if it held the approved commit. Whoever holds the approval asks
+ * again while the answer is `waiting` (`nodes/agents-md-update.ts`).
  */
 import type { AgentsMdChange } from "@orkestrator/protocol/agents-md-orkestrator";
 import {
@@ -29,6 +31,7 @@ import {
   agentsMdBranchName,
   defaultAgentsMdPrDependencies,
   findApprovedCommit,
+  readRecordedCommit,
   type AgentsMdPrDependencies,
 } from "./agents-md-pr.js";
 import {
@@ -42,7 +45,7 @@ import {
   mergeGitHubPullRequest,
   mergeHoldOf,
   quoteChecks,
-  readMergedPullRequest,
+  readPullRequestEnding,
   readReadyMerge,
   readUnmetRequiredChecks,
   recheckMergeReviews,
@@ -56,8 +59,10 @@ import { CommandFailedError } from "./shell.js";
 const log = createLogger("coordinator");
 
 /**
- * How long after the push checks may still have to appear. GitHub shows a new
- * commit without any for a moment, which reads like a repository that has none.
+ * How long checks may still have to appear after the push, after the pull
+ * request was opened, which starts checks of its own, and after another check
+ * ended, which a summary job may wait for. Until then no checks reads like a
+ * repository that has none.
  */
 export const CHECKS_APPEAR_MS = 2 * 60_000;
 /** GitHub computes whether a new pull request can merge; it is usually quick. */
@@ -69,6 +74,11 @@ export interface AgentsMdMergeResult {
   /** `waiting`: for GitHub's checks, or for GitHub or `origin` to answer. */
   waitingFor?: "checks" | "github";
   reason?: string;
+  /**
+   * `refused`: what became of the pull request, when GitHub said so. `merged`
+   * is somebody else's merge of something other than the approved change.
+   */
+  pullRequest?: "open" | "closed" | "merged";
   /** The approved commit, once it was found on the branch. */
   headSha?: string;
   /** The merge commit. */
@@ -82,7 +92,10 @@ export interface AgentsMdMergeInput {
   key: string;
   changes: AgentsMdChange[];
   url: string;
-  /** The commit an earlier step pushed or found; another one never merges. */
+  /**
+   * The commit the opening step pushed; another one never merges. Absent when
+   * its answer was lost: this machine's own record of the push decides then.
+   */
   headSha?: string;
   deps?: AgentsMdPrDependencies;
   fetchImpl?: GitHubFetch;
@@ -98,7 +111,14 @@ const waiting = (waitingFor: "checks" | "github", reason: string): AgentsMdMerge
   waitingFor,
   reason,
 });
-const refused = (reason: string): AgentsMdMergeResult => ({ status: "refused", reason });
+const refused = (
+  reason: string,
+  pullRequest?: AgentsMdMergeResult["pullRequest"],
+): AgentsMdMergeResult => ({
+  status: "refused",
+  reason,
+  ...(pullRequest ? { pullRequest } : {}),
+});
 
 /** GitHub did not answer, or answered that something changed under the merge. */
 function isTransient(error: unknown): boolean {
@@ -126,13 +146,20 @@ export function mergeAgentsMdPullRequest(
     if (!ref) return refused("Its address is not a GitHub pull request.");
     try {
       return await withGitHubToken(context, (token) => {
-        const attempt = async () => {
+        const ending = endingReader(context, input, ref, token);
+        const attempt = async (): Promise<AgentsMdMergeResult> => {
+          let result: AgentsMdMergeResult;
           try {
-            return await mergeOnce(context, input, ref, token);
+            result = await mergeOnce(context, input, ref, token, ending);
           } catch (error) {
             const reason = sanitizeGitHubError(error, token);
-            return isTransient(error) ? waiting("github", reason) : refused(reason);
+            result = isTransient(error) ? waiting("github", reason) : refused(reason);
           }
+          if (result.status !== "refused" || result.pullRequest) return result;
+          // Somebody may have closed or merged it while this attempt ran.
+          const state = await ending().catch(() => undefined);
+          if (state === undefined) return result;
+          return state ?? { ...result, pullRequest: "open" };
         };
         // Ready merges of one repository run one after another.
         return context.mergeDecisions?.lanes.run(`${ref.owner}/${ref.repo}`, attempt) ?? attempt();
@@ -144,24 +171,70 @@ export function mergeAgentsMdPullRequest(
   });
 }
 
+const depsOf = (context: CommandContext, input: AgentsMdMergeInput): AgentsMdPrDependencies =>
+  input.deps ?? defaultAgentsMdPrDependencies(context.storage, context.runtime.gitHubCli);
+
+/** The commit Orkestrator pushed for the request, or null when nothing says which. */
+const approvedCommit = async (
+  context: CommandContext,
+  input: AgentsMdMergeInput,
+): Promise<string | null> =>
+  input.headSha ??
+  (await readRecordedCommit({ root: input.root, key: input.key, deps: depsOf(context, input) }));
+
+/** The answer for a pull request that ended, or null while it is open. */
+type EndingReader = () => Promise<AgentsMdMergeResult | null>;
+
+/** A merge counts only for the approved commit on the project's base branch, whoever made it. */
+function endingReader(
+  context: CommandContext,
+  input: AgentsMdMergeInput,
+  ref: GitHubPullRequestRef,
+  token: string,
+): EndingReader {
+  return async () => {
+    const ending = await readPullRequestEnding(token, ref, {
+      fetchImpl: input.fetchImpl,
+      cache: null,
+    });
+    if (ending.state === "open") return null;
+    if (ending.state === "unconfirmed")
+      return waiting("github", "GitHub does not name the merge commit yet.");
+    if (ending.state === "closed") return refused("It was closed without merging.", "closed");
+    void refreshMonitoredPullRequest(ref, context);
+    const approved = await approvedCommit(context, input);
+    if (!approved)
+      return refused(
+        "Orkestrator has no record of the commit it pushed, so it cannot tell whether this is what you approved.",
+        "merged",
+      );
+    if (ending.headSha !== approved)
+      return refused("It held another commit than the approved one.", "merged");
+    if (ending.baseRef !== input.baseBranch)
+      return refused(`It was merged into ${ending.baseRef}, not ${input.baseBranch}.`, "merged");
+    return { status: "merged", mergeSha: ending.sha };
+  };
+}
+
 async function mergeOnce(
   context: CommandContext,
   input: AgentsMdMergeInput,
   ref: GitHubPullRequestRef,
   token: string,
+  ending: EndingReader,
 ): Promise<AgentsMdMergeResult> {
   const options = { fetchImpl: input.fetchImpl, cache: null };
-  const deps =
-    input.deps ?? defaultAgentsMdPrDependencies(context.storage, context.runtime.gitHubCli);
-  const merged = (mergeSha: string): AgentsMdMergeResult => {
-    void refreshMonitoredPullRequest(ref, context);
-    return { status: "merged", mergeSha };
-  };
+  const deps = depsOf(context, input);
 
   // First, because GitHub may have deleted the branch with the merge.
-  const earlier = await readMergedPullRequest(token, ref, options);
-  if (earlier) return merged(earlier.sha);
+  const earlier = await ending();
+  if (earlier) return earlier;
 
+  const approved = await approvedCommit(context, input);
+  if (!approved)
+    return refused(
+      "Orkestrator has no record of the commit it pushed, so it cannot tell whether this is what you approved.",
+    );
   let headSha: string | null;
   try {
     headSha = await findApprovedCommit({
@@ -178,8 +251,7 @@ async function mergeOnce(
   }
   const branch = agentsMdBranchName(input.key);
   if (!headSha) return refused(`Its branch ${branch} is gone.`);
-  if (input.headSha && input.headSha !== headSha)
-    return refused(`Branch ${branch} no longer holds the approved commit.`);
+  if (approved !== headSha) return refused(`Branch ${branch} no longer holds the approved commit.`);
   return {
     ...(await mergeApproved({
       context,
@@ -190,7 +262,7 @@ async function mergeOnce(
       branch,
       headSha,
       deps,
-      merged,
+      ending,
     })),
     headSha,
   };
@@ -205,14 +277,20 @@ async function mergeApproved(at: {
   branch: string;
   headSha: string;
   deps: AgentsMdPrDependencies;
-  merged: (mergeSha: string) => AgentsMdMergeResult;
+  ending: EndingReader;
 }): Promise<AgentsMdMergeResult> {
   const { context, input, ref, token, options, branch, headSha } = at;
   const requiresChecks = async () => (await context.mergeDecisions?.requiresChecks()) ?? true;
   const requireChecks = await requiresChecks();
   const committed = await at.deps.git(["show", "-s", "--format=%ct", headSha], { cwd: input.root });
-  const checksMayAppear =
-    (input.now ?? Date.now)() - Number(committed.toString("utf8").trim()) * 1000 < CHECKS_APPEAR_MS;
+  const committedAt = Number(committed.toString("utf8").trim()) * 1000;
+  const checksMayAppear: ChecksMayAppear = (...since) => {
+    const latest = Math.max(
+      committedAt,
+      ...since.map((time) => Date.parse(time ?? "")).filter(Number.isFinite),
+    );
+    return (input.now ?? Date.now)() - latest < CHECKS_APPEAR_MS;
+  };
 
   const ready = await readReady(at, requireChecks, checksMayAppear);
   if ("status" in ready) return ready;
@@ -222,7 +300,7 @@ async function mergeApproved(at: {
     return refused(
       `The pull request targets ${ready.expectedBaseRef} now, not ${input.baseBranch}.`,
     );
-  if (requireChecks && checksMayAppear)
+  if (requireChecks && checksMayAppear(ready.createdAt))
     return waiting("checks", "GitHub's checks may not have started yet.");
 
   let sent = false;
@@ -263,28 +341,33 @@ async function mergeApproved(at: {
         method: ready.method,
         sha: answer.sha,
       });
-      return at.merged(answer.sha);
+      void refreshMonitoredPullRequest(ref, context);
+      return { status: "merged", mergeSha: answer.sha };
     }
     failure = new Unsettled(answer.message ?? "GitHub did not confirm the merge.");
   } catch (error) {
     failure = error;
   }
   // The merge was sent and its answer was lost or unclear: GitHub may have merged it.
-  const outcome = sent ? await readMergedPullRequest(token, ref, options).catch(() => null) : null;
+  const outcome = sent ? await at.ending().catch(() => null) : null;
   if (!outcome) throw failure;
-  log.info("pr.merge-reconciled", {
-    mode: "agents-md-approval",
-    number: ref.number,
-    sha: outcome.sha,
-  });
-  return at.merged(outcome.sha);
+  if (outcome.status === "merged")
+    log.info("pr.merge-reconciled", {
+      mode: "agents-md-approval",
+      number: ref.number,
+      sha: outcome.mergeSha,
+    });
+  return outcome;
 }
+
+/** Whether checks may still have to appear, counted from the push or a later time given. */
+type ChecksMayAppear = (...since: Array<string | null>) => boolean;
 
 /** The pull request once it can merge, or why not now. */
 async function readReady(
   at: Parameters<typeof mergeApproved>[0],
   requireChecks: boolean,
-  checksMayAppear: boolean,
+  checksMayAppear: ChecksMayAppear,
 ): Promise<Awaited<ReturnType<typeof readReadyMerge>> | AgentsMdMergeResult> {
   const { ref, token, options } = at;
   const sleep = at.input.sleep ?? Bun.sleep;
@@ -305,16 +388,23 @@ async function readReady(
         continue;
       }
       if (hold !== "blocked") throw error;
-      const unmet = await readUnmetRequiredChecks(token, ref, options).catch(() => null);
+      const unmet = await readUnmetRequiredChecks(token, ref, options).catch((failure: unknown) => {
+        // No answer now is not a rule that blocks: the next attempt asks again.
+        if (isTransient(failure)) throw failure;
+        return null;
+      });
       const message = unmet && requiredChecksMessage(unmet);
+      if (unmet && !message && isTransient(unmet.unread)) throw unmet.unread;
       if (!unmet || !message)
         return refused(
           "The branch protection on GitHub blocks it. It may need an approving review, or another rule is not met.",
         );
-      // Required checks that still run are GitHub's to wait for, whatever the setting says.
+      // Required checks that still run are GitHub's to wait for, whatever the setting
+      // says. One nobody reported yet may be a summary job that waits for the others.
       const running =
         unmet.failed.length === 0 &&
-        (unmet.missing.length > 0 ? checksMayAppear : unmet.pending.length > 0);
+        (unmet.running ||
+          (unmet.missing.length > 0 && checksMayAppear(unmet.createdAt, unmet.latestCheckAt)));
       return running ? waiting("checks", message) : refused(message);
     }
   }

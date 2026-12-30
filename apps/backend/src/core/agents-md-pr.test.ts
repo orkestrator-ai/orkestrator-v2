@@ -21,6 +21,7 @@ import {
   AGENTS_MD_GENERATED_BY,
   AgentsMdPrError,
   agentsMdBranchName,
+  agentsMdCommitRef,
   defaultAgentsMdPrDependencies,
   openAgentsMdPullRequest,
   readAgentsMdSectionFromBase,
@@ -559,7 +560,7 @@ describe("PR recovery integrity", () => {
     );
   }
   test(
-    "a caller that asked to merge learns that the pull request is merged already",
+    "a caller that asked to merge gets the merged pull request and the commit that was pushed",
     async () => {
       const input = {
         root: checkout,
@@ -577,12 +578,37 @@ describe("PR recovery integrity", () => {
       expect(prs[0]!.body).toContain("The user approved merging it too");
       expect(prs[0]!.body).not.toContain("Nothing is merged automatically");
       prs[0]!.state = "MERGED";
+      // Not a failure; the merge step says whether that commit is what merged.
       expect(await openAgentsMdPullRequest(runs, input)).toMatchObject({
         status: "existing",
-        merged: true,
+        headSha: opened.headSha,
         url: prs[0]!.url,
       });
       expect(prs).toHaveLength(1);
+    },
+    TIMEOUT,
+  );
+  test(
+    "another commit with the approved text does not take the place of the pushed one",
+    async () => {
+      failCreateOnce = true;
+      const changes = [{ action: "add" as const, text: "Use bun." }];
+      await expect(open(changes)).rejects.toMatchObject({ code: "pr-failed" });
+      const branch = agentsMdBranchName(KEY);
+      await git(seed, "fetch", "-q", "origin", branch);
+      await git(seed, "checkout", "-q", "--detach", "FETCH_HEAD");
+      await git(seed, "commit", "-q", "--amend", "-m", "same text, another commit");
+      await git(seed, "push", "-q", "-f", "origin", `HEAD:refs/heads/${branch}`);
+      await git(seed, "checkout", "-q", "main");
+      const error = await open(changes).catch((caught) => caught);
+      expect((error as AgentsMdPrError).code).toBe("conflict");
+      expect((error as Error).message).toContain("another commit");
+      expect(prs).toHaveLength(0);
+      // A branch from before commits were recorded still opens, vouched for by nobody.
+      await git(checkout, "update-ref", "-d", agentsMdCommitRef(KEY));
+      const opened = await open(changes);
+      expect(opened.status).toBe("opened");
+      expect(opened.headSha).toBeUndefined();
     },
     TIMEOUT,
   );

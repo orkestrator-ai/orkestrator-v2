@@ -107,6 +107,7 @@ export {
   mergeHoldOf,
   pullRequestChangesRequested,
   readMergedPullRequest,
+  readPullRequestEnding,
   readReadyMerge,
   assertNoRequestedChanges,
   recheckMergeReviews,

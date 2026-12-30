@@ -11,12 +11,13 @@
 import { incompatibility } from "@orkestrator/protocol/contract/errors";
 import type { AgentsMdMergeResult } from "../agents-md-merge.js";
 import { agentsMdBranchName, agentsMdRequestKey, type AgentsMdPrResult } from "../agents-md-pr.js";
-import type {
-  ApprovedPullRequest,
-  NodeActionApproval,
-  NodeActionExecutor,
-  NodeActionExecutorHooks,
-  NodeActionRequest,
+import {
+  AGENTS_MD_NOT_MERGED,
+  type ApprovedPullRequest,
+  type NodeActionApproval,
+  type NodeActionExecutor,
+  type NodeActionExecutorHooks,
+  type NodeActionRequest,
 } from "./node-action-requests.js";
 import { NodeUnavailableError } from "./node-link.js";
 
@@ -30,7 +31,10 @@ const RETRY_MS = 2 * 60_000;
 
 /** `code` of a finished request's result, which clients and the mail read. */
 export const AGENTS_MD_MERGED = "pr-merged";
-export const AGENTS_MD_NOT_MERGED = "pr-not-merged";
+/** Somebody closed it, so nothing was saved and nothing is left to merge. */
+export const AGENTS_MD_CLOSED = "pr-closed";
+/** Somebody merged it with something other than the approved change. */
+export const AGENTS_MD_MERGED_OTHER = "pr-merged-other";
 
 type Outcome = Awaited<ReturnType<NodeActionExecutor>>;
 
@@ -101,10 +105,10 @@ export async function executeAgentsMdUpdate(
     pullRequest = {
       url: pr.url,
       ...(pr.headSha ? { headSha: pr.headSha } : {}),
+      baseBranch: pr.baseBranch,
       openedAt: new Date(now()).toISOString(),
     };
     await hooks.pullRequest(pullRequest);
-    if (pr.merged) return mergedOutcome(pr.url);
   }
 
   const answer = await attemptMerge(
@@ -113,12 +117,13 @@ export async function executeAgentsMdUpdate(
     pullRequest,
   );
   if (answer.status === "merged") return mergedOutcome(pullRequest.url);
-  if (answer.status === "refused") return notMerged(pullRequest.url, answer.reason);
+  if (answer.status === "refused")
+    return notMerged(pullRequest.url, answer.reason, answer.pullRequest);
 
   const unanswered = answer.waitingFor !== "checks";
+  const { unansweredSince: _answered, ...known } = pullRequest;
   const next: ApprovedPullRequest = {
-    url: pullRequest.url,
-    openedAt: pullRequest.openedAt,
+    ...known,
     ...((pullRequest.headSha ?? answer.headSha)
       ? { headSha: pullRequest.headSha ?? answer.headSha }
       : {}),
@@ -137,6 +142,7 @@ export async function executeAgentsMdUpdate(
     return notMerged(
       next.url,
       `${answer.reason ?? "GitHub gave no answer."} Orkestrator stopped waiting after ${unanswered ? "an hour" : "24 hours"}.`,
+      unanswered ? undefined : "open",
     );
   return {
     code: "pr-waiting",
@@ -196,11 +202,22 @@ function mergedOutcome(url: string): Outcome {
   };
 }
 
-function notMerged(url: string, reason = "GitHub did not say why."): Outcome {
+/** `state` is what GitHub said about the pull request; without it none is claimed. */
+function notMerged(
+  url: string,
+  reason = "GitHub did not say why.",
+  state?: AgentsMdMergeResult["pullRequest"],
+): Outcome {
+  const [code, became] =
+    state === "closed"
+      ? [AGENTS_MD_CLOSED, "was closed, so nothing was saved"]
+      : state === "merged"
+        ? [AGENTS_MD_MERGED_OTHER, "was merged, but not as you approved it"]
+        : [AGENTS_MD_NOT_MERGED, state === "open" ? "is open, not merged" : "was not merged"];
   return {
-    code: AGENTS_MD_NOT_MERGED,
+    code,
     message:
-      `The pull request for the ## Orkestrator section of AGENTS.md is open, not merged: ${url}. ${reason}`.slice(
+      `The pull request for the ## Orkestrator section of AGENTS.md ${became}: ${url}. ${reason}`.slice(
         0,
         1_000,
       ),
@@ -217,7 +234,11 @@ export function agentsMdFollowUp(request: NodeActionRequest): string {
     case AGENTS_MD_MERGED:
       return " Nothing is left to do: do not merge it or ask the user to.";
     case AGENTS_MD_NOT_MERGED:
-      return " Tell the user the reason once, with the link. Do not promise to merge it: only under Autonomous merge may you, with github_write kind merge, once the reason is gone. Otherwise the user merges it.";
+      return " Tell the user the reason once, with the link. Do not promise to merge it: only under Autonomous merge may you, with github_write kind merge, once the reason is gone and while it still holds exactly the approved commit. Otherwise the user merges it.";
+    case AGENTS_MD_CLOSED:
+      return " Tell the user once, with the link, that the change was not saved. Do not reopen or merge it, and propose these entries again only if the user asks.";
+    case AGENTS_MD_MERGED_OTHER:
+      return " Do not say the decision was saved. Tell the user once, with the link and the reason, and read AGENTS.md on the base branch for what it says now. Propose these entries again only if the user asks.";
     case "pr-opened":
     case "pr-existing":
       return " Do not merge it on your own, under Autonomous merge either: the user merges it, or asks you to directly.";

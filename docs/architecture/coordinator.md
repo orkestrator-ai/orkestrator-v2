@@ -3058,7 +3058,10 @@ from the authenticated scope and checks the current setting again before the Git
 - **Autonomous** requires the exact URL recorded for a coordinator publication,
   a review's auto-PR, a completed project pipeline or an
   [AGENTS.md proposal](#saving-decisions-to-agentsmd) of this project that the user
-  approved with merging. One they chose to open without merging is refused
+  approved with merging. That covers only the commit Orkestrator pushed, into the
+  base branch it was opened against, checked before the decision and again right
+  before the write; without a record of that commit it is refused. One they chose
+  to open without merging is refused too
   (`approvedAgentsMdPullRequest`): the user merges it, or asks for it under On
   request. Watching or resolving
   someone else's PR gives no permission. A pipeline records the URL it
@@ -5579,7 +5582,7 @@ fingerprint of the matching bullets as written in the previewed section. A repla
 dropped; a proposal the section already satisfies says approving changes
 nothing. Nothing happens without approval; the outcome is mailed to the
 coordinator once, which wakes it, and says whether the pull request merged or
-why it is still open (`agentsMdFollowUp`). A toast tells the user the same when the
+why not (`agentsMdFollowUp`). A toast tells the user the same when the
 answer is there while they wait; a merge that waits for checks is reported by
 the coordinator. When the window loses the answer it reads the request again and
 reports a failure only if the approval never arrived.
@@ -5593,8 +5596,8 @@ are refused by name):
 2. A pull request for the request's branch (`orkestrator/agents-md-<key>`, the
    key derived from the request) is returned if it is open. A closed or merged
    pull request produces a clear status and URL instead of an open-PR success.
-   When the approval covers merging, a merged one is the wanted result
-   (`merged: true`).
+   When the approval covers merging, a merged one is returned too, and the merge
+   step says whether what merged is the approved commit.
 3. `git fetch origin +refs/heads/<base>:refs/remotes/origin/<base>`, the
    base being the repository's PR base branch, else its default branch.
 4. The entries are re-applied to `AGENTS.md` at the fetched `origin/<base>`.
@@ -5612,21 +5615,24 @@ are refused by name):
    approved change (`findApprovedCommit`): one commit on top of a commit of the
    base branch, changing only `AGENTS.md`, whose file is the approved entries
    applied to its parent's, byte for byte. The base may have moved on since. A
-   mismatch is a conflict; recovery never force-pushes. Otherwise, with
+   mismatch, or another commit than the recorded one (step 6), is a conflict;
+   recovery never force-pushes. Otherwise, with
    nothing left to change, there is no pull request.
 6. A temporary worktree inside a fresh private mode-0700 system temp directory,
    detached and without a checkout, gets the new file's exact bytes through
    `hash-object --no-filters` and `update-index`, so line-ending conversion,
    clean filters and LFS cannot alter the rest of the file. It commits with
-   `core.hooksPath=/dev/null`, checks the commit changes only `AGENTS.md`, and
-   pushes the branch, never forced. A lost push reply is accepted only if
+   `core.hooksPath=/dev/null`, checks the commit changes only `AGENTS.md`,
+   records it in the local ref `refs/orkestrator/agents-md/<key>` and
+   pushes the branch, never forced. A run whose answer was lost, also by a
+   restart, reads the commit from that ref. A lost push reply is accepted only if
    origin holds that exact commit. The PR body also lives in the private directory.
 7. `gh pr create` with a body listing the changes and the reason, ending with
    the generated-by line. The worktree is removed in every case.
 
 The user's checkout (its branch, index, working tree and stash) is never
-touched; only `origin/<base>` and the request's branch are fetched and the
-shared object store gains the new objects.
+touched; only `origin/<base>` and the request's branch are fetched, and the
+shared repository gains the new objects and the ref that records the commit.
 
 **The merge** (`apps/backend/src/core/agents-md-merge.ts`, run by
 `merge_project_agents_md_pr` on the same node, only for an approval with
@@ -5634,25 +5640,31 @@ shared object store gains the new objects.
 covers the change the user read and nothing else:
 
 - The branch has to pass `findApprovedCommit` again, that commit has to be the
-  one step 6 pushed, and GitHub has to show it as the head of the pull request, from
+  one step 6 recorded and pushed, and GitHub has to show it as the head of the pull request, from
   that branch, against the same base branch and with one changed file. The merge request
-  pins it. Anything else is not merged.
+  pins it. Anything else is not merged, a commit with the same text included,
+  and without a record of the pushed commit nothing merges.
 - **Require checks to pass** of the machine with the project copy decides about
   GitHub's checks. Off, they are not waited for. On, the merge waits until they
-  pass and a failed one ends it. A new commit shows no checks for a moment, so
-  for two minutes after the commit "no checks" does not count as passed
-  (`CHECKS_APPEAR_MS`).
+  pass and a failed one ends it. A new commit shows no checks for a moment, and
+  opening the pull request starts checks of its own, so for two minutes after the
+  later of the two "no checks" does not count as passed (`CHECKS_APPEAR_MS`).
 - GitHub's own rules always hold: a conflict, a requested change, a missing
   review, branch protection or a missing permission leaves the pull request
   open. A check that branch protection requires is waited for while it runs,
-  also when the setting is off.
+  also when the setting is off. One that nobody reported yet may be a summary job
+  that starts when the others end: it is waited for while any check of the commit
+  runs and for two minutes after the last one ended. Failing to read the required
+  checks because GitHub does not answer is a wait, not a refusal.
 - It uses the viewer's default allowed method, takes its turn in the
   repository's [merge lane](merge-decisions.md#one-after-another) and leaves the
   branch.
 
 One call is one attempt and answers `merged`, `waiting` or `refused` with the
-reason. An already merged pull request answers `merged`, so a call may be
-repeated.
+reason. A pull request that merged already answers `merged` when it held the approved
+commit and merged into the same base branch, so a call may be repeated. A refusal
+carries what GitHub says of the pull request (`pullRequest`): `open`, `closed`, or
+`merged` when somebody merged something else than the approved change.
 
 **The section.** `mergeOrkestratorSection` copies everything outside the
 section byte for byte (CRLF kept, a byte-order mark kept, invalid UTF-8
@@ -5694,9 +5706,14 @@ request stays `approved` and the same 30-second sweep asks again, every two
 minutes once the pull request is ten minutes old. A restart goes on with the stored
 pull request, so none is opened twice and none is merged twice. It stops after 24
 hours of waiting for checks, or one hour without any answer from GitHub or
-`origin`, and reports the pull request as open with the reason. The result's `code` says
-what happened: `pr-merged`, `pr-not-merged`, `pr-waiting` (still approved),
-`pr-opened` or `pr-existing` (opening only) and `unchanged`.
+`origin`, and reports the reason. The result's `code` says
+what happened: `pr-merged`, `pr-not-merged`, `pr-closed` (somebody closed it, so nothing
+was saved), `pr-merged-other` (somebody merged something else than the approved change),
+`pr-waiting` (still approved), `pr-opened` or `pr-existing` (opening only) and `unchanged`.
+The message calls the pull request open only when GitHub said so. The request store
+keeps the newest 200 requests; approved proposals that still go on, and the newest 200
+that ended `pr-not-merged`, are kept beside them, so newer requests neither cancel
+a waiting merge nor lose what an Autonomous coordinator needs to finish it.
 
 **Older machines.** One that holds the project copy but does not know
 `merge_project_agents_md_pr` opens the pull request as before; the result is

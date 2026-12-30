@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Disconnected test of the shipping bundle. No nesting, pulls, account
-# sign-in or host mounts. The user's Docker sandbox stays intact.
+# Disconnected test of the shipping bundle. No pulls, account sign-in or host
+# mounts. Only the command sandbox check nests. It needs a host that can run a
+# worker. ACCEPT_RELAXED=1 consents to relaxed mode for that one container where
+# the standard sandbox refuses a worker. SANDBOX_OPTIONAL=1 reports a host that
+# can run no worker instead of failing.
 set -euo pipefail
 image=${1:?usage: bash docker/portable/smoke.sh IMAGE}
 session_id=${SESSION_ID:-$(openssl rand -hex 16)}
@@ -12,7 +15,7 @@ test "$(bun --version)" = "$(jq -er .version /opt/seed/bun-pins.json)"
 test -w "$HOME"
 mountpoint -q "$HOME"
 for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo dig inotifywait python3 playwright \
-  gcc g++ cc c++ ld make pkg-config; do
+  gcc g++ cc c++ ld make pkg-config bwrap socat; do
   command -v "$tool" >/dev/null || { echo "The image is missing $tool" >&2; exit 1; }
 done
 # This shell has the image's own environment. Login shells must keep each folder of
@@ -717,6 +720,45 @@ empty_checks() {
     --mount type=volume,dst=/home/bun "$image" worker-admin restore one
   echo 'A restore on an empty volume succeeded'
 }
+# Claude runs commands in bubblewrap, and in it a helper that creates one more
+# user namespace. Its proxy comes in through socat. bubblewrap needs the same
+# namespaces and mounts as the private engine, so wherever a worker can run, this
+# must work too. The worker's own check decides that, under its own settings.
+sandbox_checks() {
+  local profile=$1 mode result
+  local settings=(--device=/dev/net/tun)
+  for mode in standard relaxed; do
+    if [[ $mode == relaxed ]]; then
+      [[ ${ACCEPT_RELAXED:-} == 1 ]] || break
+      docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never "$image" \
+        cat /usr/local/share/worker-seccomp.json > "$profile"
+      settings+=(--security-opt "seccomp=$profile" --security-opt systempaths=unconfined)
+    fi
+    result=0
+    docker run --rm --label "orkestrator.agent-session=$session_id" --network none --pull never "${settings[@]}" \
+      --mount type=volume,dst=/home/bun -i "$image" bash -seu <<'CONTAINER' || result=$?
+start --check </dev/null || exit 3
+work=$(mktemp -d)
+sandbox=(bwrap --new-session --die-with-parent --unshare-user --unshare-pid --unshare-net
+  --ro-bind / / --bind "$work" "$work" --dev /dev --proc /proc --)
+"${sandbox[@]}" sh -c 'echo inside > "$1/written"; ! touch "$HOME/escaped" 2>/dev/null' sh "$work"
+test "$(cat "$work/written")" = inside
+test ! -e "$HOME/escaped"
+"${sandbox[@]}" unshare --user --map-root-user --pid --mount --fork --mount-proc true
+socat "UNIX-LISTEN:$work/proxy" EXEC:'echo through' &
+for attempt in {1..50}; do if [[ -S $work/proxy ]]; then break; fi; sleep .1; done
+test "$("${sandbox[@]}" socat -u "UNIX-CONNECT:$work/proxy" -)" = through
+CONTAINER
+    case $result in
+      0) echo "A command sandbox started where a worker can run ($mode mode)"; return 0 ;;
+      3|125) echo "No worker can run here in $mode mode" ;;
+      *) echo "A worker can run here in $mode mode, but a command sandbox cannot"; return 1 ;;
+    esac
+  done
+  echo 'NOT CHECKED: whether a command sandbox starts. This needs a host that can run a worker.'
+  [[ ${SANDBOX_OPTIONAL:-} == 1 ]] ||
+    { echo 'Set ACCEPT_RELAXED=1 to consent to relaxed mode, or SANDBOX_OPTIONAL=1 to go on without it.'; return 1; }
+}
 affected=$(docker volume create --label "orkestrator.agent-session=$session_id")
 trap 'docker volume rm "$affected" >/dev/null' EXIT
 # A real root install recreates the affected cache whatever the image ships.
@@ -765,11 +807,14 @@ update_checks > "$logs/update" 2>&1 &
 update=$!
 (set -e; lock_checks "$locked"; empty_checks) > "$logs/lock" 2>&1 &
 lock=$!
+(set -e; sandbox_checks "$logs/seccomp.json") > "$logs/sandbox" 2>&1 &
+sandbox=$!
 status=0
 wait "$fresh" || { status=1; echo 'FAILED on a fresh home volume'; }
 wait "$other" || { status=1; echo 'FAILED on an affected home volume'; }
 wait "$identity" || { status=1; echo 'FAILED on saved access'; }
 wait "$update" || { status=1; echo 'FAILED on activating a release'; }
 wait "$lock" || { status=1; echo 'FAILED on recovering from a killed step'; }
-cat "$logs/fresh" "$logs/affected" "$logs/identity" "$logs/update" "$logs/lock"
+wait "$sandbox" || { status=1; echo 'FAILED on the command sandbox'; }
+cat "$logs/fresh" "$logs/affected" "$logs/identity" "$logs/update" "$logs/lock" "$logs/sandbox"
 exit "$status"

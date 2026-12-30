@@ -143,6 +143,7 @@ import {
 } from "../setup-approval.js";
 import { readSeedManifest, seedFilesDir } from "../nodes/index.js";
 import {
+  type ContainerFileDecision,
   decideWorktreeFiles,
   formatListedFileDecision,
   leaveContainerFilesToGit,
@@ -1322,11 +1323,10 @@ async function leaveListedContainerFilesToGit(
   environmentId: string,
   containerId: string,
 ): Promise<string[]> {
-  const { error, ...decision } = await leaveContainerFilesToGit(
-    containerId,
-    stagedProjectFileTarget,
-  );
-  if (error) log.warn("project-files.git-unavailable", { environmentId, error });
+  const decision = await leaveContainerFilesToGit(containerId, stagedProjectFileTarget);
+  if (decision.error) {
+    log.warn("project-files.git-unavailable", { environmentId, error: decision.error });
+  }
   logListedFileDecision(environmentId, decision);
   return formatListedFileDecision(decision);
 }
@@ -1334,14 +1334,20 @@ async function leaveListedContainerFilesToGit(
 /** Counts only: the setup log names the files. */
 function logListedFileDecision(
   environmentId: string,
-  { leftToGit, userVersion, unknown }: ListedFileDecision,
+  {
+    leftToGit,
+    userVersion,
+    unknown,
+    notDropped = [],
+  }: ListedFileDecision & Partial<Pick<ContainerFileDecision, "notDropped">>,
 ): void {
-  if (leftToGit.length + userVersion.length + unknown.length === 0) return;
+  if (leftToGit.length + userVersion.length + unknown.length + notDropped.length === 0) return;
   log.info("project-files.decided", {
     environmentId,
     leftToGit: leftToGit.length,
     userVersion: userVersion.length,
     unknown: unknown.length,
+    notDropped: notDropped.length,
   });
 }
 
@@ -2720,14 +2726,11 @@ export async function createLocalWorktree(
       fallbackNames: [...new Set([...allFiles, ...PROJECT_ENV_DIRECT_NAMES])],
       ...seedOptions,
     });
-    const envFileRefusals = [
-      ...envFiles.refused,
-      ...(await writeProjectSeedFilesToWorktree(
-        worktreePath,
-        envFiles.accepted,
-        listedFiles.userVersion,
-      )),
-    ];
+    const unwritten = await writeProjectSeedFilesToWorktree(worktreePath, envFiles.accepted, [
+      ...listedFiles.userVersion,
+      ...listedFiles.unknown,
+    ]);
+    const envFileRefusals = [...envFiles.refused, ...unwritten];
     for (const { name, reason } of envFileRefusals) {
       log.warn("project-seed.refused", { worktree: true, file: name, reason });
     }
@@ -2740,13 +2743,20 @@ export async function createLocalWorktree(
       ...envFiles.accepted.map(({ name }) => name),
       ...copiedFiles,
     ]);
+    // A listed `.env` can also be absent or refused: then nothing was copied.
+    const used = new Set([...envFiles.accepted.map(({ name }) => name), ...copiedFiles]);
+    for (const { name } of unwritten) used.delete(name);
 
     return {
       path: worktreePath,
       branch: finalBranch,
       createdFromCommit,
       envFileRefusals,
-      listedFiles,
+      listedFiles: {
+        leftToGit: listedFiles.leftToGit,
+        userVersion: listedFiles.userVersion.filter((file) => used.has(file)),
+        unknown: listedFiles.unknown.filter((file) => used.has(file)),
+      },
       startPointSource,
       startPointResolveMs,
     };

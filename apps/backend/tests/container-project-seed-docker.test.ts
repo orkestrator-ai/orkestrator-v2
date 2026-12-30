@@ -103,21 +103,27 @@ test.skipIf(!image)(
       }
     };
     // The project folder is one commit behind the version the container has.
-    const tracked = ["docs/skill [1].md", "mine.json", ".env", "opencode.json"];
+    const tracked = ["docs/skill [1].md", "mine.json", ".env", ".env.local", "opencode.json"];
     await run(["init", "-q", "-b", "main"]);
     await write(Object.fromEntries(tracked.map((name) => [name, '{"version":"old"}'])));
     await run(["add", "-f", "."]);
     await run(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "old"]);
-    await write({ "mine.json": "my version", "secret.json": "untracked" });
-    const listed = [...tracked, "secret.json"];
+    await write({
+      "mine.json": "my version",
+      ".env.local": "MINE=1",
+      "secret.json": "untracked",
+    });
+    // The project folder has no added.md; the container's commit does.
+    const listed = [...tracked, "secret.json", "added.md"];
     let id = "";
     try {
       const seeds = await readProjectSeedFiles(project);
+      const copies = await readProjectCopies(project, listed);
       const { stdout } = await runCommand("docker", [
         "create",
         "--network",
         "none",
-        ...projectCopiesLabelArguments(await readProjectCopies(project, listed)),
+        ...projectCopiesLabelArguments(copies),
         "--entrypoint",
         "sh",
         image!,
@@ -129,7 +135,7 @@ test.skipIf(!image)(
       await stageConfiguredProjectFilesForContainer(
         id,
         project,
-        filesLeftForConfiguredCopy(listed, seeds),
+        filesLeftForConfiguredCopy(listed, seeds).filter((file) => !copies.missing.includes(file)),
       );
       await runCommand("docker", ["start", id]);
       await ensureContainerProjectFilesAccess(id);
@@ -138,7 +144,7 @@ test.skipIf(!image)(
       // Stands in for the clone, which needs a network.
       await inWorkspace(`
         cd /workspace && git init -q -b main && mkdir -p docs
-        for file in 'docs/skill [1].md' mine.json .env opencode.json; do
+        for file in 'docs/skill [1].md' mine.json .env .env.local opencode.json added.md; do
           printf '{"version":"new","model":"m"}' > "$file"
         done
         git add -f . && git -c user.name=T -c user.email=t@example.invalid commit -qm new
@@ -146,14 +152,22 @@ test.skipIf(!image)(
 
       const decision = await leaveContainerFilesToGit(id, stagedProjectFileTarget);
       expect(decision).toEqual({
-        leftToGit: ["docs/skill [1].md", ".env", "opencode.json"],
-        userVersion: [],
+        leftToGit: ["docs/skill [1].md", ".env", "opencode.json", "added.md"],
+        userVersion: ["mine.json", ".env.local"],
         unknown: [],
+        notDropped: [],
+        undecided: false,
       });
       await inWorkspace(await setupCopyPhase());
 
       const status = await inWorkspace("cd /workspace && git status --porcelain");
-      expect(status.stdout.split("\n").filter(Boolean)).toEqual([" M mine.json", "?? secret.json"]);
+      expect(status.stdout.split("\n").filter(Boolean)).toEqual([
+        " M .env.local",
+        " M mine.json",
+        "?? secret.json",
+      ]);
+      expect((await inWorkspace("cat /workspace/.env")).stdout).toContain('"version":"new"');
+      expect((await inWorkspace("cat /workspace/.env.local")).stdout).toBe("MINE=1");
       expect((await inWorkspace("cat /workspace/mine.json")).stdout).toBe("my version");
       expect((await inWorkspace("cat /workspace/secret.json")).stdout).toBe("untracked");
     } finally {

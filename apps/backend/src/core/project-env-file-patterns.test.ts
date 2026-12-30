@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   readlink,
   rm,
@@ -360,6 +362,7 @@ test("a committed file is replaced only when named, and never through a link", a
   const worktree = await tempDir();
   const outside = await tempDir();
   await files(worktree, { ".env": "COMMITTED=1\n" });
+  await chmod(path.join(worktree, ".env"), 0o644);
   await files(outside, { target: "OUTSIDE=1\n" });
   await symlink(path.join(outside, "target"), path.join(worktree, ".env.local"));
   const accepted = [
@@ -372,6 +375,8 @@ test("a committed file is replaced only when named, and never through a link", a
     [{ name: ".env.local", reason: "linked-destination" }],
   );
   expect(await readFile(path.join(worktree, ".env"), "utf8")).toBe("MINE=1\n");
+  expect((await stat(path.join(worktree, ".env"))).mode & 0o777).toBe(0o600);
+  expect((await readdir(worktree)).sort()).toEqual([".env", ".env.local"]);
   expect(await readFile(path.join(outside, "target"), "utf8")).toBe("OUTSIDE=1\n");
 });
 

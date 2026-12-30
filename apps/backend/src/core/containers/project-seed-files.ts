@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs } from "node:fs";
 import { pack } from "tar-stream";
 import path from "node:path";
@@ -315,9 +316,11 @@ export function filesLeftForConfiguredCopy(
  * Writes accepted files into a fresh local worktree. A path the branch
  * already has (a committed file, or a link, dangling or not) is left alone,
  * as `.env` always was, unless `replace` names it: a committed file on the
- * files-to-copy list that the user changed in the project folder. A link on
- * the way to it, or in place of a file to replace, is refused rather than
- * written through. `wx` creates the file and never follows a final link.
+ * files-to-copy list that the user changed in the project folder, or for
+ * which Git could not say. A link on the way to it, or in place of a file to
+ * replace, is refused rather than written through. `wx` creates the file and
+ * never follows a final link.
+ * Both ways the file is private to the user, whatever mode Git gave it.
  */
 export async function writeProjectSeedFilesToWorktree(
   worktreeRoot: string,
@@ -350,7 +353,7 @@ export async function writeProjectSeedFilesToWorktree(
     }
     const destination = path.join(worktreeRoot, ...parts);
     if (exists) {
-      if (replaces) await fs.writeFile(destination, file.contents);
+      if (replaces) await replaceWithPrivateFile(destination, file.contents);
       continue;
     }
     await fs.mkdir(path.dirname(destination), { recursive: true });
@@ -362,6 +365,18 @@ export async function writeProjectSeedFilesToWorktree(
       });
   }
   return refused;
+}
+
+/** Never puts the contents in a file that others may read, not even for a moment. */
+async function replaceWithPrivateFile(destination: string, contents: Buffer): Promise<void> {
+  const temporary = `${destination}.orkestrator-${randomUUID()}`;
+  try {
+    await fs.writeFile(temporary, contents, { mode: 0o600, flag: "wx" });
+    await fs.rename(temporary, destination);
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /**

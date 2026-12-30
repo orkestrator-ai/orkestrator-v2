@@ -1,5 +1,13 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { withDockerScript } from "../../tests/container-lifecycle-fixtures.js";
 import { stagedProjectFileTarget } from "./containers/project-seed-files.js";
@@ -8,6 +16,7 @@ import {
   formatListedFileDecision,
   leaveContainerFilesToGit,
   projectCopiesLabelArguments,
+  type ProjectCopies,
   readProjectCopies,
 } from "./listed-project-files.js";
 import { commit, git, TemporaryRepositories } from "./merge-decisions/git-test-support.js";
@@ -30,9 +39,30 @@ describe("the project folder's copies", () => {
   const unchanged = async (files: string[], seeded: string[] = []) =>
     (await readProjectCopies(project, files, seeded)).unchanged;
 
-  test("a file at its commit is unchanged, also after only its time changed", async () => {
-    write("a.md", "a\n");
-    expect(await unchanged(["a.md", "b.md"])).toEqual(["a.md", "b.md"]);
+  test("a file of which only the time changed is unchanged, and the index is not rewritten", async () => {
+    commit(project, { "key.bin": "a\0b", "edited.bin": "a\0b" });
+    symlinkSync("a.md", path.join(project, "link"));
+    git(project, "add", "link");
+    git(project, "commit", "-qm", "link");
+    for (const file of ["a.md", "key.bin", "edited.bin"]) {
+      utimesSync(path.join(project, file), 1_000_000, 1_000_000);
+    }
+    // The same link again, with a new time.
+    rmSync(path.join(project, "link"));
+    symlinkSync("a.md", path.join(project, "link"));
+    write("edited.bin", "a\0c");
+    const index = path.join(project, ".git", "index");
+    const before = { bytes: readFileSync(index), time: statSync(index, { bigint: true }).mtimeNs };
+
+    expect(await unchanged(["a.md", "b.md", "key.bin", "edited.bin", "link"])).toEqual([
+      "a.md",
+      "b.md",
+      "key.bin",
+      "link",
+    ]);
+
+    expect(readFileSync(index).equals(before.bytes)).toBe(true);
+    expect(statSync(index, { bigint: true }).mtimeNs).toBe(before.time);
   });
 
   test("an edit counts as the user's, staged or not", async () => {
@@ -63,6 +93,17 @@ describe("the project folder's copies", () => {
       expect(git(project, "status", "--porcelain")).toBe("");
       expect(await unchanged(["a.md", "b.md"])).toEqual(["b.md"]);
     });
+
+    test(`a link marked ${flag} is compared by where it points`, async () => {
+      symlinkSync("a.md", path.join(project, "same"));
+      symlinkSync("a.md", path.join(project, "moved"));
+      git(project, "add", ".");
+      git(project, "commit", "-qm", "links");
+      git(project, "update-index", flag, "same", "moved");
+      rmSync(path.join(project, "moved"));
+      symlinkSync("b.md", path.join(project, "moved"));
+      expect(await unchanged(["same", "moved"])).toEqual(["same"]);
+    });
   }
 
   test("a name with pattern characters means only that file", async () => {
@@ -71,8 +112,13 @@ describe("the project folder's copies", () => {
     expect(await unchanged(["[ab].md"])).toEqual(["[ab].md"]);
   });
 
-  test("a file only another machine sent holds no change of this folder's", async () => {
-    expect(await unchanged(["seeded.md", "missing.md"], ["seeded.md"])).toEqual(["seeded.md"]);
+  test("a file only another machine sent holds no change, and one nobody has is missing", async () => {
+    expect(await readProjectCopies(project, ["seeded.md", "missing.md"], ["seeded.md"])).toEqual({
+      unchanged: ["seeded.md"],
+      changed: [],
+      unknown: [],
+      missing: ["missing.md"],
+    });
   });
 
   test("a folder that is no repository gives no answer", async () => {
@@ -80,7 +126,9 @@ describe("the project folder's copies", () => {
     write("a.md", "a\n", folder);
     expect(await readProjectCopies(folder, ["a.md"])).toEqual({
       unchanged: [],
+      changed: [],
       unknown: ["a.md"],
+      missing: [],
     });
   });
 });
@@ -98,6 +146,7 @@ describe("a local worktree", () => {
 
   test("a tracked file is copied and reported when the project folder has no answer", async () => {
     const folder = repositories.folder();
+    write("a.md", "a\n", folder);
     const decision = await decideWorktreeFiles(folder, project, ["a.md", "local.json"], []);
     expect(decision).toEqual({ leftToGit: [], userVersion: [], unknown: ["a.md"] });
     expect(formatListedFileDecision(decision)).toEqual([
@@ -116,9 +165,15 @@ case "$*" in
   *ls-tree*) shift 6; exec git --literal-pathspecs -C '${project}' "$@" ;;
 esac
 `;
-  const labels = (copies: { unchanged: string[]; unknown: string[] }) =>
+  const labels = (copies: Partial<ProjectCopies>) =>
     Object.fromEntries(
-      projectCopiesLabelArguments(copies)
+      projectCopiesLabelArguments({
+        unchanged: [],
+        changed: [],
+        unknown: [],
+        missing: [],
+        ...copies,
+      })
         .filter((argument) => argument !== "--label")
         .map((label) => [label.slice(0, label.indexOf("=")), label.slice(label.indexOf("=") + 1)]),
     );
@@ -127,14 +182,17 @@ esac
     commit(project, { "dir/x,y=[1].md": "x\n", ".env": "A=1\n", "opencode.json": "{}\n" });
     const recorded = labels({
       unchanged: ["a.md", "gone.md", "dir/x,y=[1].md", ".env", "opencode.json"],
+      changed: [".gitignore", "secret.json"],
       unknown: ["b.md", "other.md"],
     });
     await withDockerScript(script(recorded), async (log) => {
       const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
       expect(decision).toEqual({
         leftToGit: ["a.md", "dir/x,y=[1].md", ".env", "opencode.json"],
-        userVersion: [],
+        userVersion: [".gitignore"],
         unknown: ["b.md"],
+        notDropped: [],
+        undecided: false,
       });
       const drop = (await log.read()).slice((await log.read()).indexOf("--user root box sh -c"));
       expect(drop).toContain("-path /project-files/a.md");
@@ -153,29 +211,103 @@ esac
         leftToGit: [],
         userVersion: [],
         unknown: [],
+        notDropped: [],
+        undecided: false,
       });
       expect(await log.read()).not.toContain("exec");
     });
   });
 
-  test("a failed question or removal leaves the copies and says so", async () => {
-    const recorded = labels({ unchanged: ["a.md"], unknown: [] });
-    for (const failing of ["*ls-tree*", "*'--user root'*"]) {
-      await withDockerScript(
-        script(recorded, `case "$*" in ${failing}) exit 1 ;; esac`),
-        async () => {
-          const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
-          expect(decision).toMatchObject({ leftToGit: [], unknown: ["a.md"] });
-          expect(decision.error).toBeDefined();
-        },
-      );
+  test("a list longer than one label is complete", async () => {
+    commit(project, { "last.md": "x\n" });
+    const many = Array.from({ length: 700 }, (_, n) => `folder/${"x".repeat(100)}-${n}.md`);
+    const recorded = labels({ unchanged: [...many, "last.md"] });
+    expect(Object.keys(recorded).length).toBeGreaterThan(1);
+    for (const value of Object.values(recorded)) expect(value.length).toBeLessThanOrEqual(60_000);
+    await withDockerScript(script(recorded), async (log) => {
+      const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
+      expect(decision.leftToGit).toEqual(["last.md"]);
+      expect(await log.read()).toContain("-path /project-files/last.md");
+      expect(formatListedFileDecision(decision)).toEqual([
+        expect.stringContaining("Left last.md to Git"),
+      ]);
+    });
+  });
+
+  test("labels that cannot be read leave the copies and say so", async () => {
+    for (const docker of [
+      script({}, `case "$*" in inspect*) exit 1 ;; esac`),
+      script({ "orkestrator-project-files-state.0": "a.md=other" }),
+    ]) {
+      await withDockerScript(docker, async (log) => {
+        const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
+        expect(decision).toMatchObject({ leftToGit: [], undecided: true });
+        expect(decision.error).toBeDefined();
+        expect(formatListedFileDecision(decision)).toEqual([
+          expect.stringContaining("Could not read which files to copy should be left to Git"),
+        ]);
+        expect(await log.read()).not.toContain("exec");
+      });
     }
+  });
+
+  test("a failed question to Git leaves the copies and says so", async () => {
+    const recorded = labels({ unchanged: ["a.md"], changed: ["b.md"] });
+    await withDockerScript(
+      script(recorded, `case "$*" in *ls-tree*) exit 1 ;; esac`),
+      async (log) => {
+        const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
+        expect(decision).toMatchObject({ leftToGit: [], unknown: ["a.md"], notDropped: [] });
+        expect(decision.error).toBeDefined();
+        expect(await log.read()).not.toContain("-delete");
+      },
+    );
+  });
+
+  test("a removal that fails half way reports only the copies that are left", async () => {
+    commit(project, { ".env": "A=1\n" });
+    const recorded = labels({ unchanged: ["a.md", ".env"] });
+    const failing = (list: string) =>
+      script(recorded, `case "$*" in *-delete*) exit 1 ;; *'[ ! -e '*) ${list} ;; esac`);
+    await withDockerScript(failing("printf '/project-env/.env\\000'"), async () => {
+      const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
+      expect(decision).toMatchObject({ leftToGit: ["a.md"], unknown: [], notDropped: [".env"] });
+      expect(decision.error).toBeDefined();
+      expect(formatListedFileDecision(decision)).toEqual([
+        expect.stringContaining("Left a.md to Git"),
+        expect.stringContaining(".env may be the project folder's copy"),
+      ]);
+    });
+    // Without an answer nothing is claimed about either file.
+    await withDockerScript(failing("exit 1"), async () => {
+      const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
+      expect(decision).toMatchObject({ leftToGit: [], notDropped: ["a.md", ".env"] });
+    });
+  });
+
+  test("a file the project folder lacks is left to Git, or an error when Git lacks it too", async () => {
+    await withDockerScript(script(labels({ missing: ["a.md"] })), async (log) => {
+      const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
+      expect(decision.leftToGit).toEqual(["a.md"]);
+      expect(await log.read()).not.toContain("-delete");
+    });
+    const recorded = labels({ missing: ["a.md", "gone.md"] });
+    await withDockerScript(script(recorded), async () => {
+      await expect(leaveContainerFilesToGit("box", stagedProjectFileTarget)).rejects.toThrow(
+        "Configured file to copy not found: gone.md",
+      );
+    });
+    await withDockerScript(script(recorded, `case "$*" in *ls-tree*) exit 1 ;; esac`), async () => {
+      await expect(leaveContainerFilesToGit("box", stagedProjectFileTarget)).rejects.toThrow(
+        "commit could not be read",
+      );
+    });
   });
 });
 
 test("the setup log names a file left to Git", () => {
   expect(formatListedFileDecision({ leftToGit: ["docs/a.md"], unknown: [] })).toEqual([
-    "[orkestrator] Left docs/a.md to Git: the environment's commit has it, and the project folder has no uncommitted change to it.",
+    "[orkestrator] Left docs/a.md to Git: the environment's commit has it, and the project folder has no changed copy of it.",
   ]);
 });
 

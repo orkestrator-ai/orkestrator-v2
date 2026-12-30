@@ -15,6 +15,7 @@ import {
   rememberWorktreeFileNotices,
   takeWorktreeFileNotices,
 } from "../containers/project-seed-files.js";
+import { formatListedFileDecision } from "../listed-project-files.js";
 import type { Environment } from "../models.js";
 import { createEnvironment } from "../storage/shared-core.js";
 import { unchangedSetupFiles } from "../setup-files.js";
@@ -419,6 +420,61 @@ test("a project folder that is behind never puts an old tracked file into a new 
     },
   );
   expect([...setupFiles].sort()).toEqual([".env.local", "mine.json", "secret.json"]);
+});
+
+test("a listed file only the newer commit has is left to Git; one nobody has still fails", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-added-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  const behind = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await commitAll(project, { "docs/added.md": "new\n" });
+  const newer = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await runCommand("git", ["-C", project, "reset", "--hard", behind]);
+  const create = (name: string, files: string[]) =>
+    createLocalWorktree(project, "app", name, newer, files, path.join(root, "trees"));
+
+  const worktree = await create("added", ["docs/added.md"]);
+  expect(await fs.readFile(path.join(worktree.path, "docs", "added.md"), "utf8")).toBe("new\n");
+  expect(worktree.listedFiles).toEqual({
+    leftToGit: ["docs/added.md"],
+    userVersion: [],
+    unknown: [],
+  });
+  await expect(create("nowhere", ["docs/added.md", "nowhere.md"])).rejects.toThrow(
+    "Configured file to copy not found: nowhere.md",
+  );
+});
+
+test("a tracked .env is really copied when the setup log says so", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-unknown-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  await commitAll(project, { ".env": "COMMITTED=1\n", ".env.local": "COMMITTED=1\n" });
+  const commit = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  await fs.writeFile(path.join(project, ".env"), "MINE=1\n");
+  await fs.rm(path.join(project, ".env.local"));
+  await fs.symlink(".env", path.join(project, ".env.local"));
+  // A branch without a commit: `git diff HEAD` cannot answer.
+  await runCommand("git", ["-C", project, "symbolic-ref", "HEAD", "refs/heads/unborn"]);
+
+  const worktree = await createLocalWorktree(
+    project,
+    "app",
+    "unknown",
+    commit,
+    [".env", ".env.local"],
+    path.join(root, "trees"),
+  );
+
+  expect(formatListedFileDecision(worktree.listedFiles)).toEqual([
+    expect.stringContaining("Copied .env from the project folder: Git could not say"),
+  ]);
+  const env = path.join(worktree.path, ".env");
+  expect(await fs.readFile(env, "utf8")).toBe("MINE=1\n");
+  expect((await fs.stat(env)).mode & 0o777).toBe(0o600);
+  // Refused as a link, so the committed one stays and only the refusal is shown.
+  expect(worktree.envFileRefusals).toEqual([{ name: ".env.local", reason: "symlink" }]);
+  expect(await fs.readFile(path.join(worktree.path, ".env.local"), "utf8")).toBe("COMMITTED=1\n");
 });
 
 test("a worktree whose only listed file is left to Git has no setup files", async () => {

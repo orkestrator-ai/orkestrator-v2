@@ -279,7 +279,7 @@ for (const seeded of [false, true]) {
   }
 }
 
-test("creation records which listed files the user has not changed", async () => {
+test("creation records what the project folder said about each listed file", async () => {
   const project = await tempDir("ork-project-listed-");
   cleanup.push(project);
   const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
@@ -291,10 +291,14 @@ test("creation records which listed files the user has not changed", async () =>
   await fs.writeFile(path.join(project, "mine.md"), "mine\n");
   await fs.writeFile(path.join(project, "secret.json"), "{}\n");
 
-  const listed = ["skill.md", "mine.md", "secret.json"];
-  const { create } = await createWithProject(project, listed, false, undefined, true);
-  expect(create).toContain("--label orkestrator-project-files-unchanged=skill.md ");
-  expect(create).not.toContain("orkestrator-project-files-unknown");
+  // The folder has no added.md: only the cloned commit can tell whether that is an error.
+  const listed = ["skill.md", "mine.md", "secret.json", "added.md"];
+  const { create, commands } = await createWithProject(project, listed, false, undefined, true);
+  expect(create).toContain(
+    "--label orkestrator-project-files-state.0=skill.md=unchanged,mine.md=changed,secret.json=changed,added.md=missing ",
+  );
+  expect(create).not.toContain("orkestrator-project-files-state.1");
+  expect(commands.some((line) => line.endsWith("seed-container:/project-files"))).toBe(true);
 });
 
 test("missing project seeds use validated command-node snapshots", async () => {
@@ -367,7 +371,15 @@ esac
   );
 });
 
-test("setup drops a file left to Git before its script runs, and its log names it", async () => {
+/** Runs setup in a container whose commit tracks `skill.md` and `mine.md`. */
+async function setupListedFiles(
+  inspectLabels: string,
+  check: (run: {
+    start: () => Promise<{ setupStarted: boolean }>;
+    calls: () => Promise<string>;
+    output: () => string;
+  }) => Promise<void>,
+): Promise<void> {
   const dir = await tempDir("ork-listed-setup-");
   cleanup.push(dir);
   const environment = lifecycleEnvironment({
@@ -377,12 +389,13 @@ test("setup drops a file left to Git before its script runs, and its log names i
   });
   const { context, events } = memoryLifecycleContext([environment], dir);
   Object.assign(context.storage, { ensureSetupTab: async () => undefined });
+  const object = "b".repeat(40);
   await withDockerScript(
     `#!/bin/sh
 case "$*" in
   *boot-status.json*) printf '%s\\n1\\n' '${READY_BOOT_RECORD}' ;;
-  *'json .Config.Labels'*) printf '{"orkestrator-project-files-unchanged":"skill.md,gone.md"}\\n' ;;
-  *ls-tree*) printf '100644 blob ${"b".repeat(40)}\\tskill.md\\000' ;;
+  *'json .Config.Labels'*) ${inspectLabels} ;;
+  *ls-tree*) printf '100644 blob ${object}\\tskill.md\\000100644 blob ${object}\\tmine.md\\000' ;;
   *-delete*) echo drop "$*" >> "$FAKE_DOCKER_LOG" ;;
   exec\\ -it*)
     echo setup >> "$FAKE_DOCKER_LOG"
@@ -391,17 +404,53 @@ case "$*" in
   *) printf 'running\\n' ;;
 esac
 `,
-    async (log) => {
-      const started = await startEnvironmentSetupOnce(environment, context);
-      expect(started.setupStarted).toBe(true);
-      await context.runtime.environments.setupTask(environment.id);
-      const calls = await log.read();
-      expect(calls).toContain("/project-files/skill.md");
-      expect(calls).not.toContain("/project-files/gone.md");
-      expect(calls.indexOf("drop")).toBeLessThan(calls.lastIndexOf("setup"));
-      const output = JSON.stringify(events);
-      expect(output).toContain("Left skill.md to Git");
-      expect(output).not.toContain("gone.md");
+    (log) =>
+      check({
+        start: async () => {
+          const started = await startEnvironmentSetupOnce(environment, context);
+          await context.runtime.environments.setupTask(environment.id);
+          return started;
+        },
+        calls: log.read,
+        output: () => JSON.stringify(events),
+      }),
+  );
+}
+
+const stateLabel = (entries: string) =>
+  `printf '{"orkestrator-project-files-state.0":"${entries}"}\\n'`;
+
+test("setup drops a file left to Git before its script runs, and its log names it", async () => {
+  await setupListedFiles(
+    stateLabel("skill.md=unchanged,gone.md=unchanged,mine.md=changed"),
+    async ({ start, calls, output }) => {
+      expect((await start()).setupStarted).toBe(true);
+      const log = await calls();
+      expect(log).toContain("/project-files/skill.md");
+      expect(log).not.toContain("/project-files/gone.md");
+      expect(log).not.toContain("/project-files/mine.md");
+      expect(log.indexOf("drop")).toBeLessThan(log.lastIndexOf("setup"));
+      expect(output()).toContain("Left skill.md to Git");
+      expect(output()).not.toContain("gone.md");
+    },
+  );
+});
+
+test("setup goes on with a warning when the container's labels cannot be read", async () => {
+  await setupListedFiles("exit 1", async ({ start, calls, output }) => {
+    expect((await start()).setupStarted).toBe(true);
+    expect(await calls()).not.toContain("drop");
+    expect(output()).toContain("Could not read which files to copy should be left to Git");
+  });
+});
+
+test("setup fails before its script for a listed file that neither the folder nor the commit has", async () => {
+  await setupListedFiles(
+    stateLabel("skill.md=missing,gone.md=missing"),
+    async ({ start, calls, output }) => {
+      await expect(start()).rejects.toThrow("Configured file to copy not found: gone.md");
+      expect(await calls()).not.toContain("setup");
+      expect(output()).toContain("Configured file to copy not found: gone.md");
     },
   );
 });

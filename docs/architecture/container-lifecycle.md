@@ -1211,10 +1211,12 @@ them as a link to a host path, and Docker resolves a bind source on the host
   goes through the generic configured-file copy, as before the setting was
   honoured. A path the
   branch already has in the worktree, a link included, is left alone, as
-  `.env` always was, unless files-to-copy names it and the user changed it
-  ([below](#files-to-copy-that-git-tracks)); one behind a linked or non-directory parent is refused
+  `.env` always was, unless files-to-copy names it and the user changed it or
+  Git cannot say ([below](#files-to-copy-that-git-tracks)); one behind a linked or non-directory parent is refused
   as `linked-destination`. New files are created `0600` with `O_EXCL`, so a
-  final link is never followed. The refusals are logged as
+  final link is never followed, and a replaced file becomes `0600` too: the
+  new contents go into a private file that is renamed over the committed one.
+  The refusals are logged as
   `environment project-seed.refused` and held in memory until the
   environment's setup terminal prints them once (a backend restart in
   between loses only that notice). An environment with no setup commands
@@ -1235,28 +1237,40 @@ same rule holds for local and container environments
 | Tracked, no uncommitted change in the project folder | Git's version; nothing is copied |
 | Tracked, changed in the project folder and not committed | The project folder's copy |
 | Tracked, but Git cannot answer | The project folder's copy, and the setup log says so |
+| Tracked, but the project folder does not have it | Git's version |
+| Neither tracked nor in the project folder | None: a local creation, or a container's setup, fails and names the file |
 
 - **Changed** means different from the project folder's own `HEAD`, staged or
   not. A file that `HEAD` does not track is the user's own, so it counts as
   changed. So does a change hidden by `git update-index --skip-worktree` or
-  `--assume-unchanged`.
+  `--assume-unchanged`. A file of which only the time changed is not changed.
 - A file the project folder lacks and a command node staged is left to Git
-  when the commit tracks it. One that is neither there nor staged fails the
-  creation, as before.
+  when the commit tracks it, and is otherwise the staged copy. A file the user
+  deleted without committing is one the project folder does not have.
 - The rule covers `.env`, `.env.local` and `opencode.json` only when the list
   (or a command node's manifest) names them. Environment Files matches and a
   container's unlisted `opencode.json` are copied as described above.
 - A local worktree is asked at creation. A container's commit is known only
-  after its clone, so every listed file is staged, and creation records what
-  the project folder said as the `orkestrator-project-files-unchanged` and
-  `orkestrator-project-files-unknown` labels. After the clone and before
+  after its clone, so every listed file the folder has is staged, and creation
+  records what the project folder said about each one (`unchanged`, `changed`,
+  `unknown` or `missing`) as URI-encoded `name=state` pairs in the
+  `orkestrator-project-files-state.0` label. A long list continues in `.1` and
+  so on, because Linux bounds one argument. After the clone and before
   `workspace-setup.sh` copies anything, the backend asks the workspace's `HEAD`
   and deletes the staged copies of the files left to Git. This needs nothing
   from the image. A container without the labels has every file copied.
+- Setup goes on when one of those steps fails, and its terminal says what that
+  means: labels that cannot be read (every prepared copy is used), a commit that
+  cannot be read (the files are copied), or a staged copy that could not be
+  removed (that file may be the project folder's). Only a file that was missing
+  from the project folder and is not known to be in the commit fails it.
 - The setup terminal prints one `[orkestrator] Left <path> to Git` line per
   file. The backend log has counts only (`environment project-files.decided`).
-- Nothing is written to the project folder: Git runs there with
-  `--no-optional-locks`.
+- Nothing is written to the project folder, its Git index included. Git runs
+  there with `LOCK_FREE_GIT_READ_ARGS`: `git diff` would otherwise refresh the
+  index of a file with a new time, which takes `index.lock`. Without the
+  refresh, `--numstat` drops the text files of which only the time changed, and
+  the backend compares the contents of binary ones.
 
 #### Environment file patterns: security review
 

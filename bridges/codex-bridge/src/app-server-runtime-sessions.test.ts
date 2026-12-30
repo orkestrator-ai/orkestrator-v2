@@ -20,7 +20,10 @@ import {
   threadPayload,
   waitUntil,
   writeRolloutWithTurns,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 /**
  * The environment drain is parked on another thread's activity: its deadline

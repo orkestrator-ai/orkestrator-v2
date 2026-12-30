@@ -30,3 +30,11 @@ No change. The failure is a live Cursor bridge start-up under four concurrent pr
 Linux, base `fc552f5ce`, host reachability checks off.
 
 Reviewed the live MCP spec and the recorded warm-up failure. The Cursor path dispatches a real turn before the probe. No runs here because sign-ins and paid calls are excluded. A separately authorized comparison needs one Cursor run alone and one alongside the other three providers on a disposable profile, preserving bridge launch, readiness and exit times for both starts.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+**Not run.** The case needs signed-in providers and paid turns, which were out
+of scope for this sweep. It stays open for that reason only; nothing here says
+whether it still fails.

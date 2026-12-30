@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { harness } from "./app-server-runtime-test-harness.js";
+import { harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 process.env.CODEX_BRIDGE_NO_ENGINE = "1";
 process.env.CODEX_BRIDGE_NO_SERVER = "1";

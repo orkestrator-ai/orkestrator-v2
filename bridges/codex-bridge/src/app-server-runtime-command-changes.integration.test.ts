@@ -14,7 +14,10 @@ import {
   harness,
   threadPayload,
   waitUntil,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 test("suppresses a command observed during a slow prime and uses its after snapshot for the next command", async () => {
   const cwd = join(codexHome, "workspace");

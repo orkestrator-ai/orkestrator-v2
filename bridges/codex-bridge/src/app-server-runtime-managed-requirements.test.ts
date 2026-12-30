@@ -12,11 +12,18 @@
 import { describe, expect, test } from "bun:test";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 
-import { harness, threadPayload, type Harness } from "./app-server-runtime-test-harness.js";
+import {
+  harness,
+  threadPayload,
+  type Harness,
+  useRuntimeHarness,
+} from "./app-server-runtime-test-harness.js";
 import {
   CODEX_MANAGED_NETWORK_PROXY_NOTE,
   CODEX_MANAGED_WORKSPACE_SANDBOX_NOTE,
 } from "./codex-managed-requirements.js";
+
+useRuntimeHarness();
 
 /** Orkestrator's host default (`resolveNativeAgentExecutionPolicy`). */
 const hostDefault: NativeAgentExecutionPolicy = {

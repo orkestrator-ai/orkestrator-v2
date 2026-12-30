@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { harness, threadPayload, waitUntil } from "./app-server-runtime-test-harness.js";
+import {
+  harness,
+  threadPayload,
+  waitUntil,
+  useRuntimeHarness,
+} from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 /**
  * Rewinds: our own `thread/revert`, and one made by another client, which

@@ -1,7 +1,7 @@
 # Native sessions domain test hits an unnamed hook timeout in the workspace suite
 
 - **ID:** 10193
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-08
 - **Base:** `10972e28d61df472c36c53f99c3c8d2dd28a90bc`
 - **Observed head:** `491b198f5` on `ui-performance-startup-9bf1df207dbc-r1`.
@@ -43,3 +43,19 @@ owner also passed 20/20 runs (120 tests).
 ```bash
 mise run test:logged -- --name whook --show-output -- bun scripts/test-under-contention.ts --core 1 --burners 3 -- bun --cwd=apps/web test src/lib/node-scope/domains/native-sessions.test.ts --parallel=2 --rerun-each=20 --only-failures
 ```
+
+## Resolution (2026-12-30)
+
+- **Root cause:** the same as
+  [10010](../web-ui/10010-build-pipeline-agent-preload-hook-timeout.md). The
+  shared test preload's hooks ran on Bun's own 5 s hook limit, and a stalled
+  host exceeded it (7,038 ms here).
+- **Fix:** `f24c6bdff` (2026-12-08) gave the preload hooks the 60 s test
+  budget. The base of the recorded run, `10972e28d`, does not contain it, so
+  this was never a failure of the fixed code.
+- **Reproduced:** no — the earlier failure is not reproducible on code with
+  the fix. `tests/unit/preload-hook-budget.test.ts` holds a hook past the old
+  limit and passes.
+- **Stress:** the owner passed 10 of 10 under contention on base `c98f6d378`.
+  The job logs of 426 failed CI runs from 2026-12-08 to 2026-12-30 were
+  searched, and this case does not appear.

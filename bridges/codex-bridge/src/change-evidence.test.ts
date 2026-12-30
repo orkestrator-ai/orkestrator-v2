@@ -21,7 +21,9 @@ import {
 } from "./change-evidence.js";
 import type { EngineItem } from "./engine/types.js";
 import type { CommandChangeProbe } from "./sessions/command-changes.js";
-import { harness } from "./app-server-runtime-test-harness.js";
+import { harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 /** A native app-server item, adapted exactly as the reducer does. */
 function native(raw: Record<string, unknown>): EngineItem {

@@ -62,3 +62,25 @@ start) or the renderer never mounted the composer after it did.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Desktop Pi close and resume passed 4/4 against the fixture provider.
 
 Still open. A timeout still needs the Pi fixture’s first state response and the matching composer mount time to locate the stalled side.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+A different timeout of the same case was found and fixed. In 80 desktop runs
+(six workers on three cores, host load up to 161) 76 passed and four ran out
+of the 120 s test budget at the last reload: one Pi, one OpenCode and two
+Grok. Their traces show no hang. Every step finished, the longest in 26 s, and
+together they took too long: the journey has three page loads and two real
+turns.
+
+- **Fix:** this journey has 300 s in total. Each step keeps its own 30 s
+  limit, and no assertion changed.
+- **Reproduced:** yes — with every browser action delayed by 10 s (`slowMo`),
+  the old limit failed 2 of 2 and the new one passed 2 of 2. The complete
+  owner passed 20 of 20 afterwards.
+
+**Still open because** the 2026-11-03 failure is another one: it spent its
+time waiting for the first `Message Pi` composer. That did not happen in these
+80 runs. A recurrence needs the time of the Pi fixture's first state answer
+and of the composer's mount.

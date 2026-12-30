@@ -356,7 +356,11 @@ describe("DraggableTabBar", () => {
       type Kind = "file" | "review";
       type Discard = ReturnType<typeof Promise.withResolvers<void>>;
 
-      /** Opens "Terminal 1" and the tab to close, and holds every discard the closes ask for. */
+      /**
+       * Opens "Terminal 1" and the tab to close, and holds every discard the closes ask for.
+       * Settle each one before the test ends: discards of a draft queue in the app's scope,
+       * which outlives the test, so one left pending blocks the next test that closes the file.
+       */
       async function renderHeldClose(kind: Kind) {
         renderStrip(["one"]);
         appCommandStore(paneLayoutStore)
@@ -495,7 +499,9 @@ describe("DraggableTabBar", () => {
 
           held.closeWithPointer();
           await held.succeed(0);
+          await expectClosedWithoutMovingFocus();
 
+          await held.succeed(1);
           await expectClosedWithoutMovingFocus();
         },
       );
@@ -508,7 +514,9 @@ describe("DraggableTabBar", () => {
         fireEvent.contextMenu(screen.getByRole("tab", { name: "Terminal 1" }));
         fireEvent.click(await screen.findByText("Close others"), { detail: 1 });
         await held.succeed(1);
+        await expectClosedWithoutMovingFocus();
 
+        await held.succeed(0);
         await expectClosedWithoutMovingFocus();
       });
 

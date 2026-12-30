@@ -18,6 +18,7 @@ import {
 } from "../git/index.js";
 import type { MergeDecision } from "../merge-decisions/index.js";
 import type { CoordinatorCaller } from "./action-scope.js";
+import type { MergeRequestPlace } from "./merge-permissions.js";
 
 const log = createLogger("coordinator");
 
@@ -130,7 +131,7 @@ async function decider(
   prUrl: string,
   mode: "on-request" | "autonomous",
   sleep: (ms: number) => Promise<void>,
-): Promise<{ environmentId?: string; decide: Decide } | null> {
+): Promise<{ environmentId?: string; place?: MergeRequestPlace; decide: Decide } | null> {
   const service = context.mergeDecisions;
   if (!service) return null;
   const local = (await context.storage.loadEnvironments()).find(
@@ -144,6 +145,7 @@ async function decider(
     const { projectId, coordinatorId } = caller;
     return {
       environmentId: local.id,
+      place: { environmentId: local.id },
       decide: async (input) => ({
         decision: await service.decide({
           environmentId: local.id,
@@ -159,6 +161,7 @@ async function decider(
   ).find((item) => item.nodeId && sameUrl(item.pullRequest?.prUrl, prUrl));
   if (follow?.nodeId)
     return {
+      place: { environmentId: follow.resourceId, nodeId: follow.nodeId },
       decide: remoteDecide(
         context,
         caller,
@@ -232,7 +235,13 @@ export async function decideCoordinatorMerge(
     assertOwned?: (
       pull: Pick<ReadyMerge, "author" | "createdAt" | "expectedHeadSha" | "expectedBaseRef">,
       viewer: string,
-    ) => void;
+    ) => void | Promise<void>;
+    /** The user's request behind an On request merge. */
+    request?: {
+      /** It stays while Orkestrator tests first. False when it ended meanwhile. */
+      keep(place: MergeRequestPlace): Promise<boolean>;
+      end(): Promise<unknown>;
+    };
   },
 ): Promise<CoordinatorMergeDecision> {
   const ref = parseGitHubPullRequestLink(input.url);
@@ -246,7 +255,7 @@ export async function decideCoordinatorMerge(
   const owner = await decider(context, caller, input.url, input.mode, sleep);
   if (!owner) return strict();
   const ready = await readWithoutChecks(token, ref, options, sleep);
-  input.assertOwned?.(ready, ready.viewerLogin);
+  await input.assertOwned?.(ready, ready.viewerLogin);
   const { decision, release } = await owner.decide({
     headSha: ready.expectedHeadSha,
     baseRef: ready.expectedBaseRef,
@@ -254,11 +263,23 @@ export async function decideCoordinatorMerge(
   if (decision.kind === "checks-required") return strict();
   if (decision.kind !== "ready") {
     log.info("pr.merge-held", { ...caller, number: ref.number, decision: decision.kind });
-    if (decision.kind === "refused")
-      throw new Error(`This pull request does not merge by itself: ${decision.reason}`);
+    const waits = decision.kind === "testing" || decision.cause === "held";
+    const kept = waits && owner.place ? ((await input.request?.keep(owner.place)) ?? false) : false;
+    if (decision.kind === "refused") {
+      if (decision.cause === "failed") await input.request?.end();
+      throw new Error(
+        `This pull request does not merge by itself: ${decision.reason}${
+          kept ? " The user's request stays: you are woken when it can merge." : ""
+        }`,
+      );
+    }
     throw new Error(
       `Not merged yet: ${decision.reason} The affected tests run by themselves, so do not retry. You are woken when they end; ${
-        input.mode === "autonomous" ? "merge it then" : "ask the user to repeat the request then"
+        input.mode === "autonomous"
+          ? "merge it then"
+          : kept
+            ? "the user's request stays, so merge it then without asking again"
+            : "the user's request ended, so ask them then"
       }.`,
     );
   }

@@ -88,7 +88,12 @@ export type MergeDecision =
   | { kind: "checks-required" }
   | { kind: "ready"; report: string[] }
   | { kind: "testing"; reason: string }
-  | { kind: "refused"; reason: string };
+  | {
+      kind: "refused";
+      reason: string;
+      /** `held`: its tests wait and start by themselves. `failed`: they did not pass. */
+      cause?: "held" | "failed";
+    };
 
 export interface MergeDecisionInput {
   environmentId: string;
@@ -265,7 +270,11 @@ export class MergeDecisionService {
     const evidence = await readPipelineEvidence(storage, environment);
     if (!evidence) return { kind: "ready", report: [NOT_TESTED_REPORT] };
     if (evidence.status !== "passed")
-      return { kind: "refused", reason: evidence.reason ?? "Its pipeline has not passed." };
+      return {
+        kind: "refused",
+        reason: evidence.reason ?? "Its pipeline has not passed.",
+        ...(evidence.status === "failed" ? { cause: "failed" as const } : {}),
+      };
 
     const targetBranch =
       input.baseRef ??
@@ -282,7 +291,11 @@ export class MergeDecisionService {
         return begin("The pull request has commits the pipeline did not test.");
       this.adopt(check, input.origin);
       return check.hold
-        ? { kind: "refused", reason: `${check.hold.reason} It is tried again by itself.` }
+        ? {
+            kind: "refused",
+            reason: `${check.hold.reason} It is tried again by itself.`,
+            cause: "held",
+          }
         : { kind: "testing", reason: "The affected tests are running." };
     }
     if (check?.mergedFrom === input.headSha && check.headSha !== input.headSha) {
@@ -317,7 +330,11 @@ export class MergeDecisionService {
             "The affected tests start again.",
             checked.updateTarget || checked.outcome === "conflict",
           )
-        : { kind: "refused", reason };
+        : {
+            kind: "refused",
+            reason,
+            ...(checked.outcome === "failed" ? { cause: "failed" as const } : {}),
+          };
     }
     if (!checked) {
       if ((check?.headSha ?? evidence.headSha) !== input.headSha)
@@ -1063,6 +1080,7 @@ export function pipelineResult(
     prUrl,
     source: "merge-check" as const,
     headSha: check.headSha,
+    ...(check.mergedFrom ? { mergedFrom: check.mergedFrom } : {}),
     checkId: check.id,
   };
   if (check.status === "running") {
@@ -1078,6 +1096,7 @@ export function pipelineResult(
     return {
       ...base,
       status: hold.count >= MERGE_CHECK_SHOWN_HOLDS ? "failed" : "running",
+      held: true,
       reason: hold.reason,
     };
   }

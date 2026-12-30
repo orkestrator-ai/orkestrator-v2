@@ -454,6 +454,8 @@ export function pullRequestStatus(
   deleting = false,
   /** Names the required checks that block it (`requiredChecksMessage`), once known. */
   requiredChecks: string | null = null,
+  /** The user already asked to merge it, and Orkestrator postponed that. */
+  mergeRequested = false,
 ): PullRequestStatus | null {
   const condition = prCondition(reading);
   if (condition === "none" || !reading.prUrl) return null;
@@ -608,7 +610,9 @@ export function pullRequestStatus(
                   ? "The pipeline's own results decide here; GitHub's checks are only reported."
                   : "No pipeline or Multi Review tested it, and GitHub's checks are not required here.",
               ]),
-          "Follow Authorized merge. When Off or On request, tell the user it is ready and wait.",
+          mergeRequested
+            ? "The user already asked you to merge it. Merge it now with github_write, without asking again. Only if that is refused, tell the user why."
+            : "Follow Authorized merge. When Off or On request, tell the user it is ready and wait.",
         ]),
       };
     default:

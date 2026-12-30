@@ -151,7 +151,7 @@ async function planForSession(
 }
 
 /** Inside the coordinator context block. */
-function inCoordinatorContext(section: string): (prompt: string) => string {
+export function inCoordinatorContext(section: string): (prompt: string) => string {
   return (prompt) => {
     const at = prompt.indexOf(COORDINATOR_CONTEXT_CLOSE_TAG);
     return `${prompt.slice(0, at).trimEnd()}\n\n${section}\n${prompt.slice(at)}`;

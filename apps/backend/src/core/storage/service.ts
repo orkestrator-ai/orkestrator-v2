@@ -2288,6 +2288,14 @@ export class StorageService {
     return this.repos.agentMailboxes.getAgentMailMailbox(environmentId, tabId, options);
   }
 
+  deliveredWorkflowNotices(
+    environmentId: string,
+    tabId: string,
+    resourceKind: string,
+  ): Promise<Array<{ state: string; body: string }>> {
+    return this.repos.agentMailboxes.deliveredWorkflowNotices(environmentId, tabId, resourceKind);
+  }
+
   getAgentMailMailboxes(
     addresses: Array<{ environmentId: string; tabId: string }>,
   ): Promise<AgentMailMailboxBatchSnapshot> {

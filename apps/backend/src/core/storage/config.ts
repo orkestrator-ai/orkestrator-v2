@@ -506,7 +506,20 @@ export class ConfigRepository {
     } satisfies PersistedConfig);
     if (!homeDenied) await fs.rm(this.homeAccessDenialFile(), { force: true });
     if (changed) this.onGitHubIntent?.();
+    for (const [projectId, { authorizedMerge }] of Object.entries(previous?.repositories ?? {})) {
+      if (
+        authorizedMerge === "on-request" &&
+        config.repositories?.[projectId]?.authorizedMerge !== "on-request"
+      )
+        await this.onMergeRequestsOff?.(projectId);
+    }
   }
+
+  /**
+   * A project's Authorized merge left On request. Part of the write, so turning
+   * it back on never finds an earlier request. Must not reject.
+   */
+  onMergeRequestsOff: ((projectId: string) => Promise<void>) | undefined;
 
   private homeAccessDenialFile(): string {
     return path.join(path.dirname(this.files.configFile()), HOME_ACCESS_DENIAL_FILE);

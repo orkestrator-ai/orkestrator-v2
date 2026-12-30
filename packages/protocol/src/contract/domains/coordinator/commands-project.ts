@@ -734,6 +734,19 @@ export const mergeCoordinatorPrCommand = defineCommand({
   critical: [],
 });
 
+/** Ends the user's own request to merge one pull request. It can only take a permission away. */
+export const cancelCoordinatorMergeCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "cancel_coordinator_merge",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({ scope: optionalUnknown, number: Schema.Int }),
+  /** False when no request for it stood. */
+  result: Schema.Struct({ url: Schema.String, ended: Schema.Boolean }),
+  critical: [],
+});
+
 /** The Create PR button for a worker. */
 export const createCoordinatorPrCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1350,6 +1363,7 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   openCoordinatorBrowserCommand,
   editCoordinatorWorkerTabCommand,
   mergeCoordinatorPrCommand,
+  cancelCoordinatorMergeCommand,
   createCoordinatorPrCommand,
   resolveCoordinatorConflictsCommand,
   launchCoordinatorFeaturePlanCommand,

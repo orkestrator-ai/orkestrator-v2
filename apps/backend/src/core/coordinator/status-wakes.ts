@@ -42,6 +42,9 @@ import {
   updateResolve,
 } from "./pr-attempt.js";
 import { CoordinatorNoticeRouter } from "./notice-router.js";
+import type { CoordinatorCaller } from "./action-scope.js";
+import { dropMergeRequest } from "./merge-permissions.js";
+import { standingMergeRequest } from "../merge-requests.js";
 import { multiReviewAddressFindingsIdentity } from "../review/index.js";
 import {
   agentMailStatusBudgetKey,
@@ -1562,6 +1565,21 @@ export class CoordinatorStatusWakes {
         },
       );
     }
+    // Read now, not from the sweep's own start: the request may be seconds old.
+    const requested = follow.prUrl
+      ? await this.waitingMergeRequest(association, follow.prUrl)
+      : null;
+    if (requested) {
+      // The user waits for this merge, so its notices come even with status wakes Off.
+      if (MODE_ORDER[mode] < MODE_ORDER.settled) mode = "settled";
+      const { prState, pipelineResult } = reading;
+      if (
+        prState === "merged" ||
+        prState === "closed" ||
+        (pipelineResult?.status === "failed" && !pipelineResult.held)
+      )
+        await dropMergeRequest(this.storage, requested, follow.prUrl!);
+    }
     const held = prHeldReason(reading);
     if (held !== undefined && held !== (follow.heldReason ?? null)) {
       await this.storage.coordinators.updateCoordinatorWorkflowAssociation(
@@ -1607,6 +1625,7 @@ export class CoordinatorStatusWakes {
             failedRequiredChecksMessage(reading),
           )
         : null,
+      requested !== null,
     );
     const resolve = follow.resolve;
     // While a Resolve tab runs, its own report says how the PR ended up.
@@ -1692,10 +1711,14 @@ export class CoordinatorStatusWakes {
       // fix) a new message; it only advances when a state is recorded, so a
       // retry of this episode replays the same request id.
       const episode = (association.pullRequest?.notices ?? 0) + 1;
-      const delivered = await this.deliver(workspaces, association, resource, {
-        ...status,
-        key: `${status.key}#${episode}`,
-      });
+      const delivered = await this.deliver(
+        workspaces,
+        association,
+        resource,
+        { ...status, key: `${status.key}#${episode}` },
+        // The request is this conversation's, whoever else hears about the repository.
+        requested ? "delegator" : undefined,
+      );
       if (!delivered) return;
     }
     await this.recordPullRequestNotice(association.id, status.key);
@@ -1718,6 +1741,20 @@ export class CoordinatorStatusWakes {
     } catch {
       return mode;
     }
+  }
+
+  /** The conversation whose user waits for this merge (On request), or null. */
+  private async waitingMergeRequest(
+    { projectId, coordinatorId }: CoordinatorWorkflowAssociation,
+    prUrl: string,
+  ): Promise<CoordinatorCaller | null> {
+    const workspace = await this.storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
+    const main = workspace ? coordinatorMainConversation(workspace) : undefined;
+    if (!main || !standingMergeRequest(main, prUrl, this.timers.now())?.waiting) return null;
+    const { authorizedMerge } = await this.storage.getRepositoryConfig(projectId);
+    return authorizedMerge === "on-request"
+      ? { projectId, coordinatorId, conversationId: main.id }
+      : null;
   }
 
   /** Whether a review-blocked PR's change request has cleared; throttled, false when unknown. */
@@ -2238,6 +2275,10 @@ export class CoordinatorStatusWakes {
     association: CoordinatorWorkflowAssociation,
     resource: CoordinatorStatusResource,
     status: CoordinatorStatus,
+    // A coordinator waiting on its own worker hears about that worker itself.
+    audience: "delegator" | "repository" = association.kind === "environment"
+      ? "delegator"
+      : "repository",
   ): Promise<boolean> {
     // A worker on another node: the transcript tile opens it through that node.
     const prUrl = status.details
@@ -2256,8 +2297,7 @@ export class CoordinatorStatusWakes {
     return this.router.deliver({
       projectId: association.projectId,
       coordinatorId: association.coordinatorId,
-      // A coordinator waiting on its own worker hears about that worker itself.
-      audience: association.kind === "environment" ? "delegator" : "repository",
+      audience,
       createSession: !this.sweeping,
       resourceId: association.resourceId,
       requestId: (mainId) =>

@@ -3,9 +3,11 @@
  * a long time, and merging the target branch in writes to the pull request, so
  * it asks this again before every such write.
  */
+import { coordinatorMainConversation } from "@orkestrator/protocol/coordinator";
 import type { Environment } from "../models.js";
 import type { StorageService } from "../storage/index.js";
 import type { MergeOrigin } from "./record.js";
+import { standingMergeRequest } from "../merge-requests.js";
 
 /** How long another machine's request stands without that machine asking again. */
 export const REMOTE_REQUEST_MS = 15 * 60_000;
@@ -44,11 +46,17 @@ export async function withdrawnRequest(
       const workspace = await storage.coordinators.getCoordinatorWorkspaceById(
         origin.coordinatorId,
       );
-      return authorizedMerge === origin.mode &&
-        workspace?.projectId === origin.projectId &&
-        workspace.lifecycleState === "ready"
+      if (
+        authorizedMerge !== origin.mode ||
+        workspace?.projectId !== origin.projectId ||
+        workspace.lifecycleState !== "ready"
+      )
+        return "The coordinator may not merge here any more.";
+      return origin.mode === "autonomous" ||
+        (current.prUrl &&
+          standingMergeRequest(coordinatorMainConversation(workspace), current.prUrl, now))
         ? null
-        : "The coordinator may not merge here any more.";
+        : "The user's request to merge it has ended.";
     }
     case "remote-coordinator":
       return now - Date.parse(origin.at) <= REMOTE_REQUEST_MS

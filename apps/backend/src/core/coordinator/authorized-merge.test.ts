@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
+import type { CoordinatorMergeRequest } from "@orkestrator/protocol/coordinator";
 import { buildCoordinatorRules } from "@orkestrator/protocol/coordinator-context";
 import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-command";
 import type { CommandContext } from "../commands/index.js";
@@ -11,7 +12,6 @@ import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
 import type { ApprovedAgentsMdPullRequest } from "../nodes/node-action-requests.js";
 import { MergeReports } from "../merge-decisions/reports.js";
 import { CoordinatorRequestFlights } from "./request-flights.js";
-import { requestedProjectMerge, turnMayRequestMerge } from "./merge-request.js";
 
 const caller = { projectId: "project", coordinatorId: "coord", conversationId: "main" };
 const url = "https://github.com/acme/repo/pull/42";
@@ -19,7 +19,16 @@ const sha = "a".repeat(40);
 const repo = { full_name: "acme/repo" };
 function fixture() {
   const config = { authorizedMerge: "on-request" as string | undefined };
-  const conversation = { role: "main", id: "main", lastTurnOrigin: "user", requestedMergeUrl: url };
+  const requestedAt = new Date().toISOString();
+  const conversation = {
+    role: "main",
+    id: "main",
+    lastTurnOrigin: "user",
+    lastTurnStartedAt: requestedAt,
+    requestedMerges: [{ url, requestedAt, headSha: sha, baseBranch: "main" }] as
+      CoordinatorMergeRequest[] | undefined,
+  };
+  const followed: Record<string, unknown>[] = [];
   const follows: {
     id?: string;
     kind: string;
@@ -67,6 +76,15 @@ function fixture() {
         if (item) mutate(item);
         return item ?? null;
       },
+      mutateCoordinatorWorkspace: async (
+        _projectId: string,
+        mutate: (workspace: unknown) => { conversations: (typeof conversation)[] },
+      ) => {
+        const next = mutate({ id: "coord", projectId: "project", conversations: [conversation] });
+        return Object.assign(conversation, next.conversations[0]);
+      },
+      followCoordinatorPullRequest: async (input: Record<string, unknown>) =>
+        void followed.push(input),
       getCoordinatorWorkspaceById: async () => ({
         projectId: "project",
         lifecycleState: "ready",
@@ -141,6 +159,7 @@ function fixture() {
     writes,
     context,
     follows,
+    followed,
     pipelines,
     hooks,
     receiptState,
@@ -149,37 +168,6 @@ function fixture() {
   };
 }
 
-test("only direct requests for one project PR qualify", async () => {
-  const { context } = fixture();
-  for (const prompt of ["Merge PR #42", "Please merge #42.", "Could you merge " + url + "?"])
-    expect(await requestedProjectMerge(context.storage, "project", prompt)).toBe(url);
-  for (const prompt of [
-    "Don't merge #42",
-    "Merge #42 if approved",
-    "Merge #42 and #43",
-    "Merge https://github.com/acme/foreign/pull/42",
-    "Check PR #42",
-  ])
-    expect(await requestedProjectMerge(context.storage, "project", prompt)).toBeUndefined();
-});
-test("only a fresh turn the user typed may carry a merge request", () => {
-  const fresh = {
-    userInteraction: true,
-    mailInject: false,
-    recovery: false,
-    pendingDispatch: false,
-    signInResend: false,
-  };
-  expect(turnMayRequestMerge(fresh)).toBe(true);
-  for (const change of [
-    { userInteraction: false },
-    { mailInject: true },
-    { recovery: true },
-    { pendingDispatch: true },
-    { signInResend: true },
-  ])
-    expect(turnMayRequestMerge({ ...fresh, ...change })).toBe(false);
-});
 test("default, disabled and invalid modes refuse even a direct request", async () => {
   const f = fixture();
   for (const mode of [undefined, "off", "invalid"]) {
@@ -190,9 +178,10 @@ test("default, disabled and invalid modes refuse even a direct request", async (
 });
 test("on request rejects a different PR, a wake and a side agent", async () => {
   const f = fixture();
-  f.conversation.requestedMergeUrl = url + "1";
+  const requests = f.conversation.requestedMerges!;
+  f.conversation.requestedMerges = [{ ...requests[0]!, url: url + "1" }];
   await expect(f.merge()).rejects.toThrow("direct user");
-  f.conversation.requestedMergeUrl = url;
+  f.conversation.requestedMerges = requests;
   f.conversation.lastTurnOrigin = "mail";
   await expect(f.merge()).rejects.toThrow("direct user");
   f.conversation.role = "side";
@@ -546,7 +535,7 @@ test("system guidance distinguishes all three modes", () => {
     "Authorized merge is Off. Never merge a pull request.",
   );
   expect(buildCoordinatorRules({ ...main, authorizedMerge: "on-request" })).toContain(
-    "specific PR",
+    "Merge only what this turn's Merge permission names",
   );
   expect(buildCoordinatorRules({ ...main, authorizedMerge: "autonomous" })).toContain(
     "without asking",
@@ -1048,4 +1037,173 @@ test("an unreachable machine that decides by its pipeline holds the merge", asyn
   } finally {
     logs.restore();
   }
+});
+
+// --- A user's request that outlives its message (On request) ---------------
+
+const updated = "e".repeat(40);
+
+/** On request, with this machine's environment and merge check for the PR. */
+function requested(decision: MergeDecision | (() => MergeDecision)) {
+  const f = withPipeline(decision);
+  f.config.authorizedMerge = "on-request";
+  const checks: Record<string, unknown>[] = [];
+  Object.assign(f.context.storage, { mergeChecks: { getMergeCheck: () => checks.at(-1) ?? null } });
+  /** Anything but the user starts the next turn; only what waits is left of the request. */
+  const wake = () => {
+    f.conversation.lastTurnOrigin = "mail";
+    f.conversation.lastTurnStartedAt = new Date(Date.now() + 1).toISOString();
+  };
+  return { ...f, checks, wake, requests: () => f.conversation.requestedMerges ?? [] };
+}
+
+const TESTING: MergeDecision = { kind: "testing", reason: "The affected tests are running." };
+const HELD: MergeDecision = { kind: "refused", reason: "The machine is full.", cause: "held" };
+
+test("a merge postponed for tests keeps the user's request until it is done", async () => {
+  for (const postponed of [TESTING, HELD]) {
+    let decision: MergeDecision = postponed;
+    const f = requested(() => decision);
+    await expect(f.merge()).rejects.toThrow("user's request stays");
+    expect(f.requests()).toMatchObject([{ url, headSha: sha, waiting: true }]);
+    expect(f.followed).toMatchObject([
+      { ...caller, environmentId: "env-1", prUrl: url, source: "create-pr" },
+    ]);
+    // A follow it makes is never evidence for an Autonomous merge.
+    expect(f.followed[0]).not.toHaveProperty("publication");
+    f.wake();
+    decision = { kind: "ready", report: [] };
+    expect(await f.merge()).toMatchObject({ url });
+    expect(f.writes).toHaveLength(1);
+  }
+});
+
+test("Orkestrator's own update does not end a request, and the next one builds on it", async () => {
+  let decision: MergeDecision = TESTING;
+  const f = requested(() => decision);
+  await expect(f.merge()).rejects.toThrow("merge it then without asking again");
+  f.wake();
+  f.checks.push({ prUrl: url, mergedFrom: sha, headSha: updated });
+  f.pull.head.sha = updated;
+  await expect(f.merge()).rejects.toThrow("merge it then without asking again");
+  expect(f.requests()).toMatchObject([{ headSha: updated, waiting: true }]);
+  const second = "f".repeat(40);
+  f.checks.push({ prUrl: url, mergedFrom: updated, headSha: second });
+  f.pull.head.sha = second;
+  decision = { kind: "ready", report: [] };
+  expect(await f.merge()).toMatchObject({ url });
+  expect(f.writes).toEqual([{ merge_method: "merge", sha: second }]);
+});
+
+test("a request ends when somebody else changes the commits or the base branch", async () => {
+  const commit = requested(TESTING);
+  await expect(commit.merge()).rejects.toThrow("Not merged yet");
+  commit.wake();
+  commit.checks.push({ prUrl: url, mergedFrom: sha, headSha: updated });
+  commit.pull.head.sha = "d".repeat(40);
+  await expect(commit.merge()).rejects.toThrow("changed this pull request's commits");
+  expect(commit.requests()).toEqual([]);
+  // Nothing was tested or pushed for the change nobody asked to merge.
+  expect(commit.decided).toHaveLength(1);
+  commit.pull.head.sha = sha;
+  await expect(commit.merge()).rejects.toThrow("direct user");
+
+  const base = requested(TESTING);
+  await expect(base.merge()).rejects.toThrow("Not merged yet");
+  base.pull.base = { repo, ref: "release" };
+  await expect(base.merge()).rejects.toThrow("another branch than when the user asked");
+  expect(base.requests()).toEqual([]);
+  expect([...commit.writes, ...base.writes]).toEqual([]);
+});
+
+test("a commit pushed right before the write is not merged for the user", async () => {
+  const f = fixture();
+  f.pull.head.sha = updated;
+  await expect(f.merge()).rejects.toThrow("changed this pull request's commits");
+  expect(f.writes).toEqual([]);
+});
+
+test("failed tests end a request; another refusal leaves it to its turn", async () => {
+  const failed = requested({ kind: "refused", reason: "A test fails.", cause: "failed" });
+  await expect(failed.merge()).rejects.toThrow("A test fails.");
+  expect(failed.requests()).toEqual([]);
+  const other = requested({ kind: "refused", reason: "Others merge first." });
+  await expect(other.merge()).rejects.toThrow("Others merge first.");
+  expect(other.requests()).toHaveLength(1);
+  other.wake();
+  await expect(other.merge()).rejects.toThrow("direct user");
+});
+
+test("a waiting request ends after 24 hours, and with the setting", async () => {
+  const f = requested(TESTING);
+  await expect(f.merge()).rejects.toThrow("Not merged yet");
+  f.config.authorizedMerge = "off";
+  await expect(f.merge()).rejects.toThrow("Off");
+  f.config.authorizedMerge = "on-request";
+  f.conversation.requestedMerges = f
+    .requests()
+    .map((item) => ({ ...item, requestedAt: new Date(Date.now() - 24 * 3_600_000).toISOString() }));
+  await expect(f.merge()).rejects.toThrow("direct user");
+});
+
+test("a request that ended while its tests started is not brought back", async () => {
+  const f = requested(() => {
+    f.conversation.requestedMerges = [];
+    return TESTING;
+  });
+  await expect(f.merge()).rejects.toThrow("the user's request ended, so ask them then");
+  expect(f.requests()).toEqual([]);
+  expect(f.followed).toEqual([]);
+});
+
+test("a refusal names wordings for one and for several pull requests", async () => {
+  const f = fixture();
+  f.conversation.requestedMerges = undefined;
+  const refusal = await f.merge().catch((error: Error) => error.message);
+  expect(refusal).toContain("“Merge PR #42”");
+  expect(refusal).toContain("“Merge PR #7, #8 and #9” or “Merge them all”");
+});
+
+test("another machine's own update keeps the request; what it cannot say does not end it", async () => {
+  const attempt = async (row: Record<string, unknown>, available = true) => {
+    const f = onAnotherMachine({ kind: "ready", report: [] }, { row, available });
+    f.config.authorizedMerge = "on-request";
+    f.pull.head.sha = updated;
+    const answer = await f.merge().then(
+      () => "merged",
+      (error: Error) => error.message,
+    );
+    return { answer, requests: f.conversation.requestedMerges, asked: f.asked.length };
+  };
+  const result = { source: "merge-check", checkId: "check", headSha: updated };
+  expect(
+    await attempt({ prPipelineResult: { ...result, status: "passed", mergedFrom: sha } }),
+  ).toMatchObject({ answer: "merged" });
+  // Still testing, or not reachable: it may be Orkestrator's own commit.
+  for (const unknown of [
+    await attempt({ prPipelineResult: { ...result, status: "running", headSha: sha } }),
+    await attempt({ prPipelineResult: { ...result, status: "failed", held: true, headSha: sha } }),
+    await attempt({}, false),
+  ]) {
+    expect(unknown).toMatchObject({ requests: [{ headSha: sha }], asked: 0 });
+    expect(unknown.answer).toContain("The user's request stays.");
+  }
+  // An older machine does not relay its own update: the user is asked again.
+  expect(await attempt({ prPipelineResult: { ...result, status: "passed" } })).toMatchObject({
+    answer: expect.stringContaining("changed this pull request's commits"),
+    requests: [],
+    asked: 0,
+  });
+});
+
+test("tests on another machine keep the request and follow the pull request there", async () => {
+  const f = onAnotherMachine(TESTING);
+  f.config.authorizedMerge = "on-request";
+  await expect(f.merge()).rejects.toThrow("merge it then without asking again");
+  expect(f.conversation.requestedMerges).toMatchObject([{ waiting: true }]);
+  expect(f.followed).toMatchObject([{ environmentId: "env-9", nodeId: "bk_worker" }]);
+  const held = onAnotherMachine(HELD);
+  held.config.authorizedMerge = "on-request";
+  await expect(held.merge()).rejects.toThrow("you are woken when it can merge");
+  expect(held.conversation.requestedMerges).toMatchObject([{ waiting: true }]);
 });

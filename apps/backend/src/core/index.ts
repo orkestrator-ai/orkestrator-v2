@@ -80,6 +80,7 @@ import {
   FleetUpdateCoordinator,
   requireGitHubProject,
   schedulingEnabled,
+  withGitHubToken,
 } from "./commands/index.js";
 import { HomeStatusSender } from "./commands/home-status-sender.js";
 import { createSelfImprovementService } from "./commands/registry-self-improvement.js";
@@ -402,6 +403,7 @@ import {
   getGitHubPullRequest,
   pullRequestChangesRequested,
   readFailedChecks,
+  readMergeTarget,
   resolveGitHubToken,
   resolveGitHubTokenStrict,
   resolveOutcome,
@@ -1847,6 +1849,10 @@ export class OrkestratorBackend {
         artifactLedger,
         artifactDispatch,
         coordinatorWorkReadings: this.coordinators.workReadings,
+        readMergeTarget: async (url) => {
+          const ref = parseGitHubPullRequestLink(url);
+          return ref ? withGitHubToken(context, (token) => readMergeTarget(token, ref)) : null;
+        },
         coordinatorNodeContext: async () => {
           const status = await this.nodes.status();
           const [list, profile] = await Promise.all([

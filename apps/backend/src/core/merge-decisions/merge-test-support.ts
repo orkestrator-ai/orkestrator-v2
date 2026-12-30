@@ -5,6 +5,7 @@ import {
   type ChangeTestItem,
   type ChangeTestState,
 } from "@orkestrator/protocol/change-tests";
+import type { CoordinatorWorkspace } from "@orkestrator/protocol/coordinator";
 import type { ReviewValidationTestReport } from "@orkestrator/protocol/review-workflow";
 import { FakeRepository, testList } from "../build-pipeline/test-step-test-support.js";
 import type { Environment } from "../models.js";
@@ -162,7 +163,8 @@ export class MergeHarness {
   duringMerge: () => void = () => {};
   origin: MergeOrigin = AUTO_MERGE;
   authorizedMerge: "off" | "on-request" | "autonomous" = "off";
-  coordinator: { projectId: string; lifecycleState: string } | null = null;
+  coordinator: Pick<CoordinatorWorkspace, "projectId" | "lifecycleState" | "conversations"> | null =
+    null;
   now = Date.parse("2026-12-26T10:00:00.000Z");
   readonly calls: string[] = [];
   readonly ended: string[] = [];

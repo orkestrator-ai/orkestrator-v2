@@ -122,6 +122,22 @@ export interface CoordinatorProviderQualification {
   delegation: boolean;
 }
 
+/**
+ * One pull request the user asked to merge under Authorized merge "On request"
+ * (docs/architecture/coordinator.md, "GitHub"). Only an admitted user turn
+ * writes one; everything else can only end it.
+ */
+export interface CoordinatorMergeRequest {
+  url: string;
+  /** The `lastTurnStartedAt` of the turn that asked. */
+  requestedAt: string;
+  /** The commit it covers: the one when asked, or Orkestrator's own update of it. */
+  headSha: string;
+  baseBranch: string;
+  /** Orkestrator postponed the merge for affected tests, so it outlives that turn. */
+  waiting?: true;
+}
+
 export interface CoordinatorConversation {
   id: string;
   tabId: string;
@@ -150,7 +166,12 @@ export interface CoordinatorConversation {
    * carrying permission to switch accounts) checks it.
    */
   lastTurnOrigin?: CoordinatorTurnOrigin;
-  /** Exact project PR requested by a direct user turn. Cleared on every other turn. */
+  /**
+   * The pull requests the user asked to merge. Read them through
+   * `standingMergeRequests`, which also says which still count.
+   */
+  requestedMerges?: CoordinatorMergeRequest[];
+  /** What an older backend stored instead. Never read; every turn clears it. */
   requestedMergeUrl?: string;
   lastTurnStartedAt?: string;
   /**

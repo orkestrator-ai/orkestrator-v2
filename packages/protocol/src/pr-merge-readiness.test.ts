@@ -278,6 +278,11 @@ describe("the pipeline's result", () => {
       reason: "A test fails.",
     };
     expect(parsePrPipelineResult({ ...value, extra: "dropped" })).toEqual(value as never);
+    const update = { ...value, mergedFrom: "b".repeat(40), held: true };
+    expect(parsePrPipelineResult(update)).toEqual(update as never);
+    expect(parsePrPipelineResult({ ...value, mergedFrom: "short", held: "yes" })).toEqual(
+      value as never,
+    );
     expect(parsePrPipelineResult({ ...value, headSha: "short", checkId: "a b" })).toEqual({
       status: "failed",
       prUrl: value.prUrl,

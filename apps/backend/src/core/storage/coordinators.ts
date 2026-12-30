@@ -56,7 +56,7 @@ import { recurringWorkMetrics } from "../recurring/index.js";
 import type { StorageFiles } from "./files.js";
 import type { StorageRepositories } from "./repositories.js";
 import type { DraftsRepository } from "./drafts.js";
-import { createLogger } from "@orkestrator/protocol/logger";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("coordinator");
 
@@ -790,6 +790,23 @@ export class CoordinatorsRepository {
         this.context.changes.announce("coordinator-prompt", projectId, projectId);
       }
       return next;
+    });
+  }
+
+  /** Ends every merge the user asked this project's coordinator for. Never rejects. */
+  async endCoordinatorMergeRequests(projectId: string): Promise<void> {
+    await this.mutateCoordinatorWorkspace(projectId, (workspace) =>
+      workspace?.conversations.some((conversation) => conversation.requestedMerges)
+        ? {
+            ...workspace,
+            conversations: workspace.conversations.map((conversation) => ({
+              ...conversation,
+              requestedMerges: undefined,
+            })),
+          }
+        : workspace,
+    ).catch((error: unknown) => {
+      log.warn("store.merge-requests-kept", { projectId, error: formatLogError(error) });
     });
   }
 

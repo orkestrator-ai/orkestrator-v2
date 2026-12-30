@@ -157,7 +157,7 @@ describe("buildCoordinatorContext", () => {
         "Authorized merge is Off. Never merge a pull request.",
       );
       expect(buildCoordinatorRules({ ...main, authorizedMerge: "on-request" })).toContain(
-        "Only merge the specific PR explicitly requested this turn",
+        "Merge only what this turn's Merge permission names",
       );
     });
 

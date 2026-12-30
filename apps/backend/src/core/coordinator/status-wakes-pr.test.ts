@@ -12,7 +12,7 @@ import type { AgentMessagingSettings } from "@orkestrator/protocol/agent-mail";
 import type { CoordinatorPullRequestFollow } from "@orkestrator/protocol/coordinator";
 import type { PrCheckSummary } from "@orkestrator/protocol/pr-monitor";
 import { MailWorld, type MailActor } from "../agent-mail-world-test-support.js";
-import type { CoordinatorPrHealth } from "./pr-status.js";
+import { prKeyTag, type CoordinatorPrHealth } from "./pr-status.js";
 import { REQUIRED_CHECKS_GRACE_MS } from "./required-checks-watch.js";
 import {
   COORDINATOR_RESOLVE_REFRESH_WAIT_MS,
@@ -126,6 +126,7 @@ async function follow(
     prUrl?: string;
     resolve?: { tabId: string; requestedAt: string };
     publication?: { tabId: string; requestedAt: string };
+    seedNoticeKey?: string;
   } = {},
   requestId = `pr-follow:${source}`,
 ) {
@@ -1145,3 +1146,121 @@ for (const requiredFailed of [0, 1])
     await settle(current);
     expect(states(current, coordinator)).toEqual(["pr-opened", "pr-required-checks", "pr-ready"]);
   });
+
+describe("Authorized merge: On request, while a merge waits for tests", () => {
+  const HEAD = "a".repeat(40);
+  const check = (status: "running" | "passed" | "failed", more: { held?: boolean } = {}) => ({
+    prPipelineResult: {
+      status,
+      prUrl: PR_URL,
+      source: "merge-check" as const,
+      headSha: HEAD,
+      checkId: "check-1",
+      ...more,
+    },
+  });
+  const OPEN: Partial<Environment> = {
+    prUrl: PR_URL,
+    prState: "open",
+    hasMergeConflicts: false,
+    prMergeability: "clean",
+  };
+
+  /** A followed PR whose merge the user asked for and Orkestrator postponed. */
+  async function postponed(settings: Partial<AgentMessagingSettings> = {}) {
+    const current = await createWorld(settings);
+    const config = await current.storage.loadConfig();
+    await current.storage.updateGlobalConfig({ ...config.global, autoMergeRequireChecks: false });
+    await current.storage.patchRepositorySettings(current.projectId, {
+      authorizedMerge: "on-request",
+    });
+    const coordinator = await current.main();
+    const worker = await current.addEnvironment("pr-env");
+    const requests = async () =>
+      (await current.storage.coordinators.getCoordinatorWorkspace(
+        current.projectId,
+      ))!.conversations.find((item) => item.id === coordinator.conversationId)!.requestedMerges ??
+      [];
+    await current.storage.coordinators.mutateCoordinatorWorkspace(
+      current.projectId,
+      (workspace) => ({
+        ...workspace!,
+        conversations: workspace!.conversations.map((conversation) => ({
+          ...conversation,
+          requestedMerges: [
+            {
+              url: PR_URL,
+              requestedAt: new Date(timers.now()).toISOString(),
+              headSha: HEAD,
+              baseBranch: "main",
+              waiting: true as const,
+            },
+          ],
+        })),
+      }),
+    );
+    await follow(current, worker, "create-pr", {
+      prUrl: PR_URL,
+      seedNoticeKey: `open:${prKeyTag(PR_URL)}`,
+    });
+    const observe = async (record: Partial<Environment>) => {
+      await monitor(current, worker, { ...OPEN, ...record }, { confirmed: true });
+      await settle(current);
+    };
+    await observe(check("running"));
+    expect(current.wakes(coordinator)).toBe(0);
+    return { current, coordinator, worker, requests, observe };
+  }
+
+  test("its ready notice says that the user already asked, even with status wakes Off", async () => {
+    const { current, coordinator, requests, observe } = await postponed({
+      coordinatorStatusWakes: "off",
+    });
+    await observe(check("passed"));
+    expect(states(current, coordinator)).toEqual(["pr-ready"]);
+    const [body] = current.received(coordinator);
+    expect(body).toContain("The user already asked you to merge it.");
+    expect(body).not.toContain("tell the user it is ready and wait");
+    expect(await requests()).toHaveLength(1);
+    // The notice was given to this conversation, so “Merge them all” can find it.
+    const given = await current.storage.deliveredWorkflowNotices(
+      coordinator.environmentId,
+      coordinator.tabId,
+      "pull-request",
+    );
+    expect(given).toMatchObject([{ state: "pr-ready" }]);
+    expect(given[0]!.body).toContain(`\n- Pull request: ${PR_URL}\n`);
+  });
+
+  test.each([
+    ["the tests fail", check("failed"), "pr-tests-failed"],
+    ["it is closed", { prState: "closed" as const }, "pr-closed"],
+    ["it is merged", { prState: "merged" as const }, "pr-merged"],
+  ])("the request ends when %s", async (_why, record, state) => {
+    const { current, coordinator, requests, observe } = await postponed();
+    await observe(record);
+    expect(await requests()).toEqual([]);
+    expect(states(current, coordinator)).toEqual([state]);
+  });
+
+  test("tests that could not run yet do not end the request", async () => {
+    const { requests, observe } = await postponed();
+    await observe(check("failed", { held: true }));
+    expect(await requests()).toHaveLength(1);
+  });
+
+  test("after 24 hours, or once the setting changed, readiness is only reported", async () => {
+    const late = await postponed();
+    timers.advance(24 * 60 * 60_000);
+    await late.observe(check("passed"));
+    expect(late.current.received(late.coordinator).at(-1)).toContain("tell the user it is ready");
+    await late.current.close();
+    const off = await postponed();
+    await off.current.storage.patchRepositorySettings(off.current.projectId, {
+      authorizedMerge: "off",
+    });
+    await off.observe(check("passed"));
+    expect(await off.requests()).toEqual([]);
+    expect(off.current.received(off.coordinator).at(-1)).toContain("tell the user it is ready");
+  });
+});

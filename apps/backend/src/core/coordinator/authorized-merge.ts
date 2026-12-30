@@ -1,5 +1,6 @@
 import {
   coordinatorMainConversation,
+  type CoordinatorMergeRequest,
   type CoordinatorWorkflowAssociation,
 } from "@orkestrator/protocol/coordinator";
 import { parseGitHubPullRequestLink } from "@orkestrator/protocol/github-pull-requests";
@@ -20,7 +21,9 @@ import {
 } from "../git/index.js";
 import { actionHash, withCoordinatorReceipt, type CoordinatorCaller } from "./action-scope.js";
 import { decideCoordinatorMerge, type CoordinatorMergeDecision } from "./merge-decision.js";
-import { projectPullUrl } from "./merge-request.js";
+import { standingMergeRequest } from "../merge-requests.js";
+import { assertRequestedPull, dropMergeRequest, keepMergeRequest } from "./merge-permissions.js";
+import { mergeWordings, projectPullUrl } from "./merge-request.js";
 
 const log = createLogger("coordinator");
 
@@ -28,7 +31,8 @@ const log = createLogger("coordinator");
 const GITHUB_CLOCK_SKEW_MS = 60_000;
 
 /**
- * How an Autonomous merge proves the coordinator raised the PR:
+ * What allows the merge. On request, `request`: the user asked for this PR at
+ * that commit and base branch. Autonomous, the coordinator raised the PR:
  * - `pipeline`: a build pipeline recorded this exact URL as the PR it shipped;
  * - `proposal`: Orkestrator recorded this exact URL when it opened the PR of an
  *   AGENTS.md proposal of this project, and the user approved merging it. That
@@ -39,6 +43,7 @@ const GITHUB_CLOCK_SKEW_MS = 60_000;
  *   GitHub: the PR must have been opened by the merging account after then.
  */
 type Ownership =
+  | { kind: "request"; request: CoordinatorMergeRequest }
   | { kind: "pipeline" }
   | { kind: "proposal"; headSha: string; baseBranch: string }
   | { kind: "publication"; since: string };
@@ -113,9 +118,12 @@ async function authorizeMerge(
   const matches = (value: unknown) =>
     typeof value === "string" && value.toLowerCase() === url.toLowerCase();
   if (mode === "on-request") {
-    if (conversation.lastTurnOrigin !== "user" || !matches(conversation.requestedMergeUrl))
-      throw new Error(`On request requires a direct user message such as “Merge PR #${number}”.`);
-    return { url, mode, ownership: null };
+    const request = standingMergeRequest(conversation, url, Date.now());
+    if (!request)
+      throw new Error(
+        `On request requires a direct user message that is only the instruction: ${mergeWordings(number)}. Tell the user these wordings.`,
+      );
+    return { url, mode, ownership: { kind: "request", request } as const };
   }
   const approved = await nodeCoordination?.actions.approvedAgentsMdPullRequest(projectId, url);
   if (approved?.covers === "merging") {
@@ -156,19 +164,27 @@ interface OwnedPull {
 }
 
 /**
- * A proposal's approval counts only for its commit and base branch, and a
- * monitor-discovered URL only for a PR the merging account opened after the
- * publication was requested.
+ * A request counts only for what the user asked to merge, a proposal's approval
+ * only for its commit and base branch, and a monitor-discovered URL only for a
+ * PR the merging account opened after the publication was requested.
  */
-function assertOwnedPull(ownership: Ownership | null, pull: OwnedPull, viewerLogin: string): void {
+async function assertOwnedPull(
+  context: CommandContext,
+  caller: CoordinatorCaller,
+  ownership: Ownership,
+  pull: OwnedPull,
+  viewerLogin: string,
+): Promise<void> {
+  if (ownership.kind === "request")
+    return assertRequestedPull(context, caller, ownership.request, pull);
   if (
-    ownership?.kind === "proposal" &&
+    ownership.kind === "proposal" &&
     (pull.expectedHeadSha !== ownership.headSha || pull.expectedBaseRef !== ownership.baseBranch)
   )
     throw new Error(
       "This AGENTS.md pull request no longer holds exactly the change the user approved, or targets another branch. Do not retry: the user merges it, or asks you to directly under On request.",
     );
-  if (ownership?.kind !== "publication") return;
+  if (ownership.kind !== "publication") return;
   if (!sameLogin(pull.author, viewerLogin) || !notBefore(pull.createdAt, ownership.since))
     throw new Error(
       "Autonomous merge could not confirm that this coordinator's publication opened this PR: it was opened by another GitHub account or before the publication was requested. Ask the user to merge it.",
@@ -262,7 +278,16 @@ export async function mergeCoordinatorPr(
               token,
               options,
               ...(sleep ? { sleep } : {}),
-              assertOwned: (pull, viewer) => assertOwnedPull(ownership, pull, viewer),
+              assertOwned: (pull, viewer) =>
+                assertOwnedPull(context, caller, ownership, pull, viewer),
+              ...(mode === "on-request"
+                ? {
+                    request: {
+                      keep: (place) => keepMergeRequest(context, caller, url, place),
+                      end: () => dropMergeRequest(context.storage, caller, url),
+                    },
+                  }
+                : {}),
             });
           } catch (error) {
             // A merge an earlier attempt of this request sent, whose answer or
@@ -272,7 +297,7 @@ export async function mergeCoordinatorPr(
             if (
               prior?.method &&
               sameLogin(prior.mergedBy, prior.viewerLogin) &&
-              (ownership?.kind !== "proposal" || prior.headSha === ownership.headSha) &&
+              (ownership.kind !== "proposal" || prior.headSha === ownership.headSha) &&
               // GitHub's second precision only; never a merge from before this request.
               notBefore(prior.mergedAt, receipt.createdAt, 1_000)
             )
@@ -306,7 +331,9 @@ export async function mergeCoordinatorPr(
                         .authorizedMerge !== mode
                     )
                       throw new Error("Project or merge permission changed. Check the PR again.");
-                    assertOwnedPull(
+                    await assertOwnedPull(
+                      context,
+                      caller,
                       current.ownership,
                       { ...openedBy(latest), ...candidate },
                       input.viewerLogin,

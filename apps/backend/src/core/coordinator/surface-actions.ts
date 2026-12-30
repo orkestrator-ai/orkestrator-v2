@@ -1,6 +1,7 @@
 import {
   applyControllerRootPatchCommand,
   applyProjectRootChangesCommand,
+  cancelCoordinatorMergeCommand,
   mergeCoordinatorPrCommand,
   createCoordinatorPrCommand,
   editCoordinatorWorkerTabCommand,
@@ -36,6 +37,8 @@ import {
   type CoordinatorCaller,
 } from "./action-scope.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
+import { dropMergeRequest } from "./merge-permissions.js";
+import { projectPullUrl } from "./merge-request.js";
 import { launchWorkerPr, launchWorkerResolve } from "./pr.js";
 import type { Environment } from "../models.js";
 import { resolveProjectGitRoot } from "../project-git-root.js";
@@ -318,6 +321,13 @@ export function registerCoordinatorSurfaceActions(
   register(mergeCoordinatorPrCommand, async (args, context) => {
     const caller = await coordinatorCaller(args.scope, context);
     return mergeCoordinatorPr(context, caller, args.number);
+  });
+
+  register(cancelCoordinatorMergeCommand, async (args, context) => {
+    const caller = await coordinatorCaller(args.scope, context);
+    const url = await projectPullUrl(context.storage, caller.projectId, args.number);
+    if (!url) throw new Error("Expected a pull request in this project's GitHub repository.");
+    return { url, ended: await dropMergeRequest(context.storage, caller, url) };
   });
 
   /**

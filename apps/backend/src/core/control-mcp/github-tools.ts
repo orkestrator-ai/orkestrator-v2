@@ -19,7 +19,7 @@ import type { ControlMcpToolContext } from "./tools-shared.js";
 export const GITHUB_TOOL_NAMES = ["github_read", "github_write"] as const;
 
 const READ_KINDS = ["issues", "issue", "pulls", "pull", "runs", "run", "api"] as const;
-const WRITE_KINDS = ["comment", "update", "reviewers", "rerun", "merge"] as const;
+const WRITE_KINDS = ["comment", "update", "reviewers", "rerun", "merge", "cancel-merge"] as const;
 
 const READ_COMMANDS: Record<(typeof READ_KINDS)[number], string> = {
   issues: "list_github_repository_issues",
@@ -33,6 +33,7 @@ const READ_COMMANDS: Record<(typeof READ_KINDS)[number], string> = {
 
 const WRITE_COMMANDS: Record<(typeof WRITE_KINDS)[number], string> = {
   merge: "merge_coordinator_pr",
+  "cancel-merge": "cancel_coordinator_merge",
   comment: "add_github_project_comment",
   update: "update_github_project_issue",
   reviewers: "request_github_project_reviewers",
@@ -126,7 +127,7 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
     {
       title: "Change the project's GitHub repository",
       description:
-        "Change the project's own GitHub repository as the Settings GitHub user. kind: merge (number, needs Authorized merge; report URL, method, commit, report or refusal), comment (number, body), update (number; title, body, state open|closed with optional stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). A partial result lists completed and failed steps. A retry repeats the change.",
+        "Change the project's own GitHub repository as the Settings GitHub user. kind: merge (number, needs Authorized merge), cancel-merge (number), comment (number, body), update (number; title, body, state open|closed with optional stateReason, add/remove labels and assignees), reviewers (number; addReviewers, removeReviewers: logins or org/team), rerun (actionsRun; failedJobsOnly, default true). A partial result lists completed and failed steps. A retry repeats the change.",
       inputSchema: toolInput(
         Schema.Struct({
           kind: Schema.Literals(WRITE_KINDS),
@@ -162,8 +163,8 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
         args = { projectId, runId: input.actionsRun, failedJobsOnly: input.failedJobsOnly };
       } else {
         requireField(kind, input.number, "number");
-        if (kind === "merge") {
-          if (coordinatorScope.turnOrigin)
+        if (kind === "merge" || kind === "cancel-merge") {
+          if (kind === "merge" && coordinatorScope.turnOrigin)
             throw new Error("Scheduled actions cannot merge pull requests.");
           const { coordinatorId, conversationId } = coordinatorScope;
           args = { scope: { projectId, coordinatorId, conversationId }, number: input.number };

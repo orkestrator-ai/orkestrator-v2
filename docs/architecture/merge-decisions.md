@@ -190,8 +190,9 @@ a person resets them.
 switch, a coordinator and its mode, or a coordinator on another machine).
 Before it writes to the pull request, and again right before the push, it checks
 that the request still stands (`authorization.ts`) and that GitHub shows the
-same open pull request, target branch and commit. Otherwise it ends `blocked`
-and pushes nothing. Another machine's request stands for 15 minutes after it
+same open pull request, target branch and commit. Under On request the user's
+own [merge request](coordinator.md#merge-requests-on-request) has to stand too.
+Otherwise it ends `blocked` and pushes nothing. Another machine's request stands for 15 minutes after it
 last asked.
 
 **What it may push.** Only the merge commit it made and recorded
@@ -201,7 +202,11 @@ If the backend dies between making the commit and recording it, the check holds
 because the workspace has a commit the pull request lacks.
 
 When a check ends, Auto-merge looks at the environment again and a following
-coordinator gets a new `pr-ready` or a `pr-tests-failed` notice.
+coordinator gets a new `pr-ready` or a `pr-tests-failed` notice. A user's request
+stays while the answer is `testing`, or `refused` with `cause: "held"`, and ends
+with `cause: "failed"`. The stored result names the commit from before the target
+branch was merged in (`mergedFrom`), so that a coordinator, also on another
+machine, knows that commit as Orkestrator's own.
 
 ## The merge report
 

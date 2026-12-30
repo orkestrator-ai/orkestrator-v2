@@ -127,6 +127,8 @@ export const PrPipelineResultSchema = Schema.Struct({
   prUrl: Schema.String,
   source: Schema.Literals(["build-pipeline", "multi-review", "merge-check"]),
   headSha: optionalString,
+  mergedFrom: optionalString,
+  held: Schema.optional(Schema.Boolean),
   checkId: optionalString,
   reason: optionalString,
 });

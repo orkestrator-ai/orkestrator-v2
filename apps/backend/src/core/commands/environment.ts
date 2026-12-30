@@ -1338,15 +1338,19 @@ function logListedFileDecision(
     leftToGit,
     userVersion,
     unknown,
+    filtered = [],
     notDropped = [],
-  }: ListedFileDecision & Partial<Pick<ContainerFileDecision, "notDropped">>,
+  }: ListedFileDecision & Partial<Pick<ContainerFileDecision, "filtered" | "notDropped">>,
 ): void {
-  if (leftToGit.length + userVersion.length + unknown.length + notDropped.length === 0) return;
+  if ([leftToGit, userVersion, unknown, filtered, notDropped].every(({ length }) => length === 0)) {
+    return;
+  }
   log.info("project-files.decided", {
     environmentId,
     leftToGit: leftToGit.length,
     userVersion: userVersion.length,
     unknown: unknown.length,
+    filtered: filtered.length,
     notDropped: notDropped.length,
   });
 }

@@ -17,7 +17,9 @@ import {
   leaveContainerFilesToGit,
   projectCopiesLabelArguments,
   type ProjectCopies,
+  readContainerProjectCopies,
   readProjectCopies,
+  readSettledProjectCopies,
 } from "./listed-project-files.js";
 import { commit, git, TemporaryRepositories } from "./merge-decisions/git-test-support.js";
 
@@ -118,6 +120,7 @@ describe("the project folder's copies", () => {
       changed: [],
       unknown: [],
       missing: ["missing.md"],
+      filtered: [],
     });
   });
 
@@ -129,7 +132,102 @@ describe("the project folder's copies", () => {
       changed: [],
       unknown: ["a.md"],
       missing: [],
+      filtered: [],
     });
+  });
+});
+
+describe("a file that a Git filter stores in another form", () => {
+  /** `.env` is readable here and stored encrypted, as git-crypt keeps it. */
+  const encrypt = () => {
+    git(project, "config", "filter.vault.clean", "sed s/^plain:/stored:/");
+    git(project, "config", "filter.vault.smudge", "sed s/^stored:/plain:/");
+    commit(project, {
+      ".gitattributes": "*.env filter=vault\nlink filter=vault\n",
+      ".env": "plain:1\n",
+      // Still locked: these are the bytes the commit has.
+      "locked.env": "stored:2\n",
+    });
+    expect(git(project, "cat-file", "-p", "HEAD:.env")).toBe("stored:1");
+  };
+
+  test("is told apart for a container only, and only when the bytes differ", async () => {
+    encrypt();
+    symlinkSync("a.md", path.join(project, "link"));
+    git(project, "add", "link");
+    git(project, "commit", "-qm", "link");
+    const files = [".env", "locked.env", "a.md", "link", "sent.env"];
+    const none = { changed: [], unknown: [], missing: [] };
+    expect(await readContainerProjectCopies(project, files, ["sent.env"])).toEqual({
+      ...none,
+      unchanged: ["locked.env", "a.md", "link"],
+      filtered: [".env", "sent.env"],
+    });
+    // A local worktree has the project's own filters.
+    expect(await readProjectCopies(project, files, ["sent.env"])).toEqual({
+      ...none,
+      unchanged: files,
+      filtered: [],
+    });
+  });
+
+  test("is the user's own once it is edited", async () => {
+    encrypt();
+    write(".env", "plain:mine\n");
+    expect(await readContainerProjectCopies(project, [".env"])).toMatchObject({
+      changed: [".env"],
+      filtered: [],
+    });
+  });
+
+  test("a folder that is no repository still leaves another machine's file to Git", async () => {
+    const folder = repositories.folder();
+    write("a.md", "a\n", folder);
+    expect(await readContainerProjectCopies(folder, ["a.md", "sent.md"], ["sent.md"])).toEqual({
+      unchanged: ["sent.md"],
+      changed: [],
+      unknown: ["a.md"],
+      missing: [],
+      filtered: [],
+    });
+  });
+});
+
+describe("files read together with Git's answer about them", () => {
+  /** Reads `a.md` and `b.md`; `save` runs between a read and Git's answer. */
+  const settled = async (save: (attempt: number) => void) => {
+    let attempt = 0;
+    const { files, copies } = await readSettledProjectCopies(
+      async () => ({
+        accepted: ["a.md", "b.md"].map((name) => ({
+          name,
+          contents: readFileSync(path.join(project, name)),
+        })),
+      }),
+      ({ accepted }) => {
+        save((attempt += 1));
+        return readProjectCopies(
+          project,
+          accepted.map(({ name }) => name),
+        );
+      },
+    );
+    return { attempt, contents: files.accepted.map(({ contents }) => String(contents)), copies };
+  };
+
+  test("a file saved in between is read again, so the bytes are the ones Git saw", async () => {
+    const { attempt, contents, copies } = await settled((n) => {
+      if (n === 1) write("a.md", "mine\n");
+    });
+    expect(attempt).toBe(2);
+    expect(contents).toEqual(["mine\n", "b\n"]);
+    expect(copies).toMatchObject({ unchanged: ["b.md"], changed: ["a.md"], unknown: [] });
+  });
+
+  test("a file that never settles is unknown, and the others keep their answer", async () => {
+    const { attempt, copies } = await settled((n) => write("a.md", `mine ${n}\n`));
+    expect(attempt).toBe(3);
+    expect(copies).toMatchObject({ unchanged: ["b.md"], changed: [], unknown: ["a.md"] });
   });
 });
 
@@ -172,6 +270,7 @@ esac
         changed: [],
         unknown: [],
         missing: [],
+        filtered: [],
         ...copies,
       })
         .filter((argument) => argument !== "--label")
@@ -191,6 +290,7 @@ esac
         leftToGit: ["a.md", "dir/x,y=[1].md", ".env", "opencode.json"],
         userVersion: [".gitignore"],
         unknown: ["b.md"],
+        filtered: [],
         notDropped: [],
         undecided: false,
       });
@@ -205,12 +305,27 @@ esac
     });
   });
 
+  test("keeps and names the copy of a file its commit has only in a filter's form", async () => {
+    commit(project, { ".env": "stored:1\n" });
+    const recorded = labels({ unchanged: ["a.md"], filtered: [".env", "gone.env"] });
+    await withDockerScript(script(recorded), async (log) => {
+      const decision = await leaveContainerFilesToGit("box", stagedProjectFileTarget);
+      expect(decision).toMatchObject({ leftToGit: ["a.md"], filtered: [".env"], userVersion: [] });
+      expect(await log.read()).not.toContain("/project-env/.env");
+      expect(formatListedFileDecision(decision)).toEqual([
+        expect.stringContaining("Left a.md to Git"),
+        expect.stringContaining("Copied .env from the project folder: the environment's commit"),
+      ]);
+    });
+  });
+
   test("without the labels nothing is asked or dropped", async () => {
     await withDockerScript(script({ app: "x" }), async (log) => {
       expect(await leaveContainerFilesToGit("box", stagedProjectFileTarget)).toEqual({
         leftToGit: [],
         userVersion: [],
         unknown: [],
+        filtered: [],
         notDropped: [],
         undecided: false,
       });
@@ -244,7 +359,7 @@ esac
         expect(decision).toMatchObject({ leftToGit: [], undecided: true });
         expect(decision.error).toBeDefined();
         expect(formatListedFileDecision(decision)).toEqual([
-          expect.stringContaining("Could not read which files to copy should be left to Git"),
+          expect.stringContaining("Could not read which project files should be left to Git"),
         ]);
         expect(await log.read()).not.toContain("exec");
       });

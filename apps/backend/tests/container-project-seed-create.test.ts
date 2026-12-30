@@ -301,6 +301,110 @@ test("creation records what the project folder said about each listed file", asy
   expect(commands.some((line) => line.endsWith("seed-container:/project-files"))).toBe(true);
 });
 
+test("creation records Environment Files matches and an unlisted opencode.json too", async () => {
+  const project = await tempDir("ork-project-unlisted-");
+  cleanup.push(project);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await fs.mkdir(path.join(project, "config"));
+  for (const name of [".env", ".env.local", "config/app.env", "opencode.json", "skill.md"]) {
+    await fs.writeFile(path.join(project, name), "{}\n");
+  }
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+  await fs.writeFile(path.join(project, ".env.local"), "MINE=1\n");
+  await fs.writeFile(path.join(project, "config", "own.env"), "OWN=1\n");
+
+  const patterns = [".env", ".env.local", "config/*.env"];
+  // `.env` is listed as well: it is recorded once, with the listed files.
+  const { create, capture } = await createWithProject(
+    project,
+    ["skill.md", ".env"],
+    false,
+    patterns,
+    true,
+  );
+  expect(create).toContain(
+    "--label orkestrator-project-files-state.0=skill.md=unchanged,.env=unchanged," +
+      "config%2Fapp.env=unchanged,opencode.json=unchanged,.env.local=changed," +
+      "config%2Fown.env=changed ",
+  );
+  expect(create).not.toContain("MINE=1");
+  // All of them are still staged: only the cloned commit can tell which it tracks.
+  expect((await fs.readdir(path.join(capture, "project-env"))).sort()).toEqual([
+    ".env",
+    ".env.local",
+  ]);
+  expect((await fs.readdir(path.join(capture, "project-files", "config"))).sort()).toEqual([
+    "app.env",
+    "own.env",
+  ]);
+  expect(await fs.readdir(capture)).toContain("opencode-project-json");
+});
+
+test("creation records tracked files when nothing is on the files-to-copy list", async () => {
+  const project = await tempDir("ork-project-no-list-");
+  cleanup.push(project);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await git("config", "filter.vault.clean", "sed s/^plain:/stored:/");
+  await git("config", "filter.vault.smudge", "sed s/^stored:/plain:/");
+  await fs.writeFile(path.join(project, ".gitattributes"), ".env.local filter=vault\n");
+  await fs.writeFile(path.join(project, ".env"), "A=1\n");
+  await fs.writeFile(path.join(project, ".env.local"), "plain:1\n");
+  await fs.writeFile(path.join(project, "opencode.json"), "{}\n");
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+
+  const { create, capture } = await createWithProject(project, []);
+  expect(create).toContain(
+    "--label orkestrator-project-files-state.0=.env=unchanged,opencode.json=unchanged," +
+      ".env.local=filtered ",
+  );
+  expect(await fs.readFile(path.join(capture, "project-env", ".env.local"), "utf8")).toBe(
+    "plain:1\n",
+  );
+});
+
+test("a file saved while creation asks Git about it is staged as Git saw it", async () => {
+  const project = await tempDir("ork-project-saved-");
+  const bin = await tempDir("ork-project-saved-bin-");
+  cleanup.push(project, bin);
+  const git = (...args: string[]) => runCommand("git", ["-C", project, ...args]);
+  await git("init", "-q", "-b", "main");
+  await fs.writeFile(path.join(project, ".env"), "OLD=1\n");
+  await git("add", "-f", ".");
+  await git("-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "files");
+  // The first question to Git comes after the file was read: the user saves it then.
+  const realGit = Bun.which("git");
+  if (!realGit) throw new Error("git is not installed");
+  await fs.writeFile(
+    path.join(bin, "git"),
+    `#!/bin/sh
+case "$*" in
+  *' diff '*)
+    if [ ! -e '${bin}/saved' ]; then
+      : > '${bin}/saved'
+      printf 'MINE=1\\n' > '${project}/.env'
+    fi ;;
+esac
+exec '${realGit}' "$@"
+`,
+    { mode: 0o755 },
+  );
+  const originalPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${originalPath ?? ""}`;
+  try {
+    const { create, capture } = await createWithProject(project);
+    expect(await fs.readdir(bin)).toContain("saved");
+    expect(create).toContain("--label orkestrator-project-files-state.0=.env=changed ");
+    expect(await fs.readFile(path.join(capture, "project-env", ".env"), "utf8")).toBe("MINE=1\n");
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+});
+
 test("missing project seeds use validated command-node snapshots", async () => {
   const project = await tempDir("ork-seed-fallback-");
   cleanup.push(project);
@@ -440,7 +544,7 @@ test("setup goes on with a warning when the container's labels cannot be read", 
   await setupListedFiles("exit 1", async ({ start, calls, output }) => {
     expect((await start()).setupStarted).toBe(true);
     expect(await calls()).not.toContain("drop");
-    expect(output()).toContain("Could not read which files to copy should be left to Git");
+    expect(output()).toContain("Could not read which project files should be left to Git");
   });
 });
 

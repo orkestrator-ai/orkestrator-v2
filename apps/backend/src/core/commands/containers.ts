@@ -44,13 +44,18 @@ import {
   ensureEnvironmentNetwork,
   ingressPorts,
 } from "../containers/network.js";
-import { projectCopiesLabelArguments, readProjectCopies } from "../listed-project-files.js";
+import {
+  projectCopiesLabelArguments,
+  readContainerProjectCopies,
+  readSettledProjectCopies,
+} from "../listed-project-files.js";
 import {
   copyProjectSeedFilesIntoContainer,
   filesLeftForConfiguredCopy,
   projectSeedReadPlan,
   projectSeedRefusalLabel,
   readProjectSeedFiles,
+  type ReadProjectSeedFiles,
 } from "../containers/project-seed-files.js";
 import {
   dockerAdmissionCapacity,
@@ -647,33 +652,44 @@ export async function createDockerContainer(
     normalizeConfiguredProjectFiles(repoConfig.filesToCopy ?? []),
     seededFiles,
   );
-  const projectSeedFiles = project.localPath
-    ? await readProjectSeedFiles(project.localPath, {
-        envFilePatterns: seedPlan.envFilePatterns,
-        exclude: seedPlan.exclude,
-        fallbackPath: seedRoot,
-        fallbackNames: allFilesToCopy,
-      })
-    : { accepted: [], refused: [], handled: [] };
+  let projectSeedFiles: ReadProjectSeedFiles = { accepted: [], refused: [], handled: [] };
   let configuredFilesToCopy = filesLeftForConfiguredCopy(allFilesToCopy, projectSeedFiles);
   // The environment's commit is known only once the container has cloned it,
-  // so every listed file is staged and setup drops the ones left to Git. It
-  // also reports a file that is missing here when the commit lacks it too.
+  // so every project file is staged and setup drops the ones left to Git: the
+  // listed ones, the Environment Files matches and `opencode.json` alike. It
+  // also reports a listed file that is missing here when the commit lacks it too.
   if (project.localPath) {
-    const seedNames = projectSeedFiles.accepted.map(({ name }) => name);
-    const staged = new Set([...seedNames, ...configuredFilesToCopy]);
-    // Files the command node sent. An accepted one that is not here is one too.
-    const sent = [...seedNames];
-    for (const file of configuredFilesToCopy) {
-      if (await pathExists(path.join(seedRoot, file))) sent.push(file);
-    }
-    const copies = await readProjectCopies(
-      project.localPath,
-      allFilesToCopy.filter((file) => staged.has(file)),
-      sent,
+    const projectPath = project.localPath;
+    const { files, copies } = await readSettledProjectCopies(
+      () =>
+        readProjectSeedFiles(projectPath, {
+          envFilePatterns: seedPlan.envFilePatterns,
+          exclude: seedPlan.exclude,
+          fallbackPath: seedRoot,
+          fallbackNames: allFilesToCopy,
+        }),
+      async (seeds) => {
+        const seedNames = seeds.accepted.map(({ name }) => name);
+        const configured = filesLeftForConfiguredCopy(allFilesToCopy, seeds);
+        const staged = new Set([...seedNames, ...configured]);
+        const listed = allFilesToCopy.filter((file) => staged.has(file));
+        // Files the command node sent. An accepted one that is not here is one too.
+        const sent = [...seedNames];
+        for (const file of configured) {
+          if (await pathExists(path.join(seedRoot, file))) sent.push(file);
+        }
+        return readContainerProjectCopies(
+          projectPath,
+          [...new Set([...listed, ...seedNames])],
+          sent,
+        );
+      },
     );
+    projectSeedFiles = files;
     args.push(...projectCopiesLabelArguments(copies));
-    configuredFilesToCopy = configuredFilesToCopy.filter((file) => !copies.missing.includes(file));
+    configuredFilesToCopy = filesLeftForConfiguredCopy(allFilesToCopy, files).filter(
+      (file) => !copies.missing.includes(file),
+    );
   }
   for (const { name, reason } of projectSeedFiles.refused) {
     dockerLog.warn("project-seed.refused", { environmentId: environment.id, file: name, reason });

@@ -105,7 +105,11 @@ can affect instead of always running every suite:
   live agents for many minutes. Never add them by default, including for
   renderer or design-canvas changes. Add one only when the ticket or user asks
   for real-stack qualification, or the change edits the real-stack harness
-  itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`).
+  itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`) or
+  a file outside that folder that the app specs import, such as
+  `e2e/transcript-hold.ts`. The browser suite's `onDemand.when` rule names each
+  of those files, and `apps/desktop/scripts/dev/isolated-browser.test.ts` fails
+  when a spec imports one it does not cover.
   Spec names (`mise run test:agent:browser:isolated <name>.spec.ts`) are for your
   own runs while you work on a spec. A review plan or a pipeline's list still
   takes the whole suite, also when only one spec changed.
@@ -781,7 +785,10 @@ ten files, ten minutes of running in all, five per file, and ten more minutes of
 waiting for the machine), and prints a verdict per file:
 `PASSED ALONE` (likely a load flake: record it in the flaky-test register, never
 skip it) or `FAILED ALONE` (a real failure). The files come from Bun's
-`<file>:` header before each `(fail)` line, per Turbo task; a group that failed
+`<file>:` header before each `(fail)` line, per Turbo task. An error can quote
+such a line, from a nested `bun test` for example, so a header counts only when
+the suite has that file, and a stack frame in a file seen earlier decides over a
+later header. A group that failed
 without one (a crash, a build error) is named as having nothing to rerun. The
 exit status stays the failure. `ORKESTRATOR_TEST_RERUN_FAILED=0` turns the
 reruns off.

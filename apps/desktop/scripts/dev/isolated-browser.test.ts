@@ -891,6 +891,60 @@ test("a change to shared app test code, the launcher or the config asks for the 
     expect([file, when.some((pattern) => new Bun.Glob(pattern).match(file))]).toEqual([file, true]);
 });
 
+/**
+ * The files outside `e2e/agent-testing/` that the browser suite's specs, config
+ * and their helpers in that folder load, each with a file that imports it.
+ * Type-only imports are left out: they cannot change what a spec does.
+ */
+function sharedSuiteImports(): Map<string, string> {
+  const folder = "e2e/agent-testing/";
+  const transpiler = new Bun.Transpiler({ loader: "ts" });
+  const outside = new Map<string, string>();
+  const queue = [...browserSuiteSpecs(), `${folder}playwright.browser.config.ts`];
+  const seen = new Set(queue);
+  for (let file = queue.pop(); file; file = queue.pop()) {
+    const source = readFileSync(path.join(repositoryRoot, file), "utf8");
+    for (const { path: specifier } of transpiler.scanImports(source)) {
+      if (!specifier.startsWith(".")) continue;
+      const target = path.posix.join(path.posix.dirname(file), specifier);
+      const found = [target, `${target}.ts`, `${target}.tsx`, target.replace(/\.js$/, ".ts")]
+        .concat(`${target}/index.ts`)
+        .find(
+          (candidate) =>
+            /\.\w+$/.test(candidate) && existsSync(path.join(repositoryRoot, candidate)),
+        );
+      if (!found) throw new Error(`${file} imports ${specifier}, which is no file`);
+      if (!found.startsWith(folder)) outside.set(found, file);
+      else if (/\.tsx?$/.test(found) && !seen.has(found)) {
+        seen.add(found);
+        queue.push(found);
+      }
+    }
+  }
+  return outside;
+}
+
+test("a change to any file the app specs import from outside their folder asks for the whole suite", async () => {
+  const config = JSON.parse(
+    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
+  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
+  const when = config.commandProfiles["mise run test:agent:browser:isolated"]!.onDemand!.when!;
+  const imports = sharedSuiteImports();
+  // The scan sees direct imports and those of the helpers in the folder.
+  expect([...imports.keys()]).toEqual(
+    expect.arrayContaining([
+      "e2e/docker-reachability-warning.ts",
+      "e2e/transcript-hold.ts",
+      "e2e/process-cleanup.ts",
+    ]),
+  );
+  // Add a file listed here to that command's `onDemand.when`.
+  const missing = [...imports]
+    .filter(([file]) => !when.some((pattern) => new Bun.Glob(pattern).match(file)))
+    .map(([file, importer]) => `${file} (imported by ${importer})`);
+  expect(missing).toEqual([]);
+});
+
 test("a tool download does not use up the time a profile has to become ready", async () => {
   const f = await fixture("slow-download");
   // The clock passes the whole startup limit while the download is running.

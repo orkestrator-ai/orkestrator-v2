@@ -88,8 +88,8 @@ not in `playwright.browser.config.ts`, or whose file is gone, fails before any
 profile starts. A named spec skips the same cases as in the whole suite: its
 `Docker fixture` cases need `test:agent:docker:isolated`, and its live cases
 their own opt-in. The design and Docker tasks take no names. Pipelines and review plans do not choose names
-by themselves: a change under `e2e/agent-testing/` still runs the whole suite
-there.
+by themselves: a change under `e2e/agent-testing/`, or to a file outside it that
+the suite's specs import, still runs the whole suite there.
 
 A fixed `--agent-tools-port <n>` can be bound by only one
 backend, so that run keeps every spec in one profile. The design task runs one

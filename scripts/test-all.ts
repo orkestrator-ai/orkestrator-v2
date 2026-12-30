@@ -293,8 +293,24 @@ export interface FailingFile {
  * Bun's per-file header, printed before that file's failures: `src/a.test.ts:`.
  * Under GitHub Actions Bun wraps each file in a log group and prints the header
  * as `::group::src/a.test.ts:`; the marker is not part of the path.
+ *
+ * Text a test prints can look the same: an error that quotes a nested
+ * `bun test`, say. So a match is only a candidate, which
+ * {@link FailureReportCollector} checks. A name with a colon and a space
+ * (`CommandFailedError: a.test.ts:`) is always such text.
  */
-const BUN_FILE_HEADER = /^(?:::group::)?(\S(?:.*\S)?\.(?:test|spec)\.[cm]?[jt]sx?):$/;
+const BUN_FILE_HEADER = /^(?:::group::)?(?!.*:\s)(\S(?:.*\S)?\.(?:test|spec)\.[cm]?[jt]sx?):$/;
+/** The test file a stack frame points into: `at <anonymous> (/repo/src/a.test.ts:12:3)`. */
+const TEST_FILE_FRAME = /^\s+at (?:.*\()?([^()]*\.(?:test|spec)\.[cm]?[jt]sx?):\d+(?::\d+)?\)?$/;
+/** Header lines remembered per task between two failures. */
+const MAX_HEADER_CANDIDATES = 64;
+
+/** The header lines since a task's last failure, oldest first. */
+interface HeaderCandidates {
+  files: string[];
+  /** The one a stack frame after the newest header points into. */
+  framed?: string;
+}
 
 /** Totals from Bun's end-of-run summary, summed over every Bun run in a group. */
 export interface TestCounts {
@@ -318,11 +334,19 @@ export class FailureReportCollector {
   testCounts: TestCounts | undefined;
   /** Every file a `(fail)` line was reported under, in first-failure order, each once. */
   readonly failingFiles: FailingFile[] = [];
-  private readonly currentFile = new Map<string, string>();
+  private readonly headers = new Map<string, HeaderCandidates>();
   private readonly decoder = new StringDecoder("utf8");
   private readonly recent = new Map<string, string[]>();
   private lastReport: { prefix: string; index: number } | undefined;
   private partial = "";
+
+  /**
+   * `isTestFile` says whether a header line names a file of that task's suite.
+   * Without it every header line counts.
+   */
+  constructor(
+    private readonly isTestFile: (taskPrefix: string, file: string) => boolean = () => true,
+  ) {}
 
   push(chunk: Buffer): void {
     const lines = (this.partial + this.decoder.write(chunk)).split("\n");
@@ -353,10 +377,9 @@ export class FailureReportCollector {
     // A line that only looks like a task prefix must not grow the map forever.
     const bucket = this.recent.has(prefix) || this.recent.size < MAX_TASK_PREFIXES ? prefix : "";
     const context = this.recent.get(bucket) ?? [];
-    const header = BUN_FILE_HEADER.exec(body.trim());
-    if (header) this.currentFile.set(bucket, header[1]!.replace(/^\.\//, ""));
+    this.trackFile(bucket, prefix, body);
     if (body.startsWith("(fail) ")) {
-      const file = this.currentFile.get(bucket);
+      const file = this.failedFile(bucket);
       if (
         file &&
         !this.failingFiles.some((entry) => entry.taskPrefix === prefix && entry.file === file)
@@ -374,6 +397,36 @@ export class FailureReportCollector {
       if (context.length > FAILURE_REPORT_CONTEXT_LINES) context.shift();
     }
     this.recent.set(bucket, context);
+  }
+
+  private trackFile(bucket: string, prefix: string, body: string): void {
+    const header = BUN_FILE_HEADER.exec(body.trim())?.[1]?.replace(/^\.\//, "");
+    const candidates = this.headers.get(bucket);
+    if (header) {
+      if (!this.isTestFile(prefix, header)) return;
+      const files = [...(candidates?.files ?? []).filter((file) => file !== header), header];
+      this.headers.set(bucket, { files: files.slice(-MAX_HEADER_CANDIDATES) });
+      return;
+    }
+    const frame = candidates && TEST_FILE_FRAME.exec(body)?.[1];
+    if (!frame) return;
+    const framed = candidates.files
+      .filter((file) => frame === file || frame.endsWith(`/${file}`))
+      .sort((left, right) => right.length - left.length)[0];
+    if (framed) candidates.framed = framed;
+  }
+
+  /**
+   * The file a `(fail)` line belongs to. An error that quotes a header line is
+   * followed by its own stack, so the last frame in a candidate decides; a
+   * failure without one, such as a timeout, belongs to the newest header.
+   */
+  private failedFile(bucket: string): string | undefined {
+    const candidates = this.headers.get(bucket);
+    if (!candidates) return undefined;
+    const file = candidates.framed ?? candidates.files.at(-1)!;
+    this.headers.set(bucket, { files: [file] });
+    return file;
   }
 
   private countSummary(body: string): void {
@@ -739,7 +792,9 @@ export function defaultRunGroup(group: TestGroup, env: NodeJS.ProcessEnv): Promi
     let outputTail: Buffer = Buffer.alloc(0);
     /** Every byte the head and tail have seen, runner markers included. */
     let recordedBytes = 0;
-    const failures = new FailureReportCollector();
+    const failures = new FailureReportCollector(
+      suiteTestFiles(packageRerunTargets(root), root, group.cwd),
+    );
     let spawnError: Error | undefined;
     let logError: Error | undefined;
     let childStatus: number | null = 1;
@@ -1725,6 +1780,21 @@ export function packageRerunTargets(
     const found = (packages ?? load()).get(task[1]!);
     const script = found?.scripts[task[2]!];
     return found && script ? { directory: found.directory, flags: rerunFlags(script) } : undefined;
+  };
+}
+
+/**
+ * Whether a header line names a file of the suite that printed it. A task the
+ * runner has no suite for is not judged: the rerun reports it by name.
+ */
+export function suiteTestFiles(
+  resolve: (taskPrefix: string) => RerunTarget | undefined,
+  repositoryRoot: string,
+  groupDirectory = ".",
+): (taskPrefix: string, file: string) => boolean {
+  return (taskPrefix, file) => {
+    const directory = taskPrefix === "" ? groupDirectory : resolve(taskPrefix)?.directory;
+    return directory === undefined || existsSync(path.resolve(repositoryRoot, directory, file));
   };
 }
 

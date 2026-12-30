@@ -41,7 +41,22 @@
           "e2e/agent-testing/**",
           "apps/desktop/scripts/dev-test*",
           "apps/desktop/scripts/test-agent-browser-isolated.ts",
-          "apps/desktop/scripts/dev/isolated-browser.ts"
+          "apps/desktop/scripts/dev/isolated-browser.ts",
+          "e2e/docker-reachability-warning.ts",
+          "e2e/process-cleanup.ts",
+          "e2e/transcript-hold.ts",
+          "tests/private-tmpdir.ts",
+          "scripts/pi-fake-model-shared.ts",
+          "scripts/zip-archive.ts",
+          "test-fixtures/agent-project/annotation-app/fixture-data.ts",
+          "bridges/cursor-bridge/src/testing/host-fake-entry-lock.ts",
+          "apps/backend/src/core/environments/state-paths.ts",
+          "apps/desktop/electron/backend-process.ts",
+          "apps/desktop/electron/runtime-profile.ts",
+          "apps/desktop/scripts/dev/coordinator-live.ts",
+          "apps/desktop/scripts/dev/coordinator-live-graph-profiles.ts",
+          "apps/desktop/scripts/dev/coordinator-live-graph-profiles-orchestration.ts",
+          "apps/desktop/scripts/dev/profile-io.ts"
         ]
       }
     },

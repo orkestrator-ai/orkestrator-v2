@@ -269,9 +269,9 @@ export async function measureTmuxExecs(
   return counts;
 }
 
-function argument(name: string): string | undefined {
-  const index = process.argv.indexOf(name);
-  return index === -1 ? undefined : process.argv[index + 1];
+function argument(args: readonly string[], name: string): string | undefined {
+  const index = args.indexOf(name);
+  return index === -1 ? undefined : args[index + 1];
 }
 
 /**
@@ -283,9 +283,13 @@ function tmuxModulePath(src: string, name: string): string {
   return existsSync(folder) ? folder : path.join(src, `core/tmux-${name}.ts`);
 }
 
-async function main(): Promise<void> {
-  const src = path.resolve(argument("--src") ?? path.join(import.meta.dir, "../src"));
-  const seconds = Number(argument("--seconds") ?? 60);
+/** The command: measures the sources `args` name and prints the counts. */
+export async function runExecCount(
+  args: readonly string[],
+  print: (text: string) => void,
+): Promise<void> {
+  const src = path.resolve(argument(args, "--src") ?? path.join(import.meta.dir, "../src"));
+  const seconds = Number(argument(args, "--seconds") ?? 60);
   const sessionModule = (await import(
     pathToFileURL(tmuxModulePath(src, "session-manager")).href
   )) as SessionModule;
@@ -299,14 +303,14 @@ async function main(): Promise<void> {
       counts: await measureTmuxExecs(sessionModule, backendModule, scenario, seconds),
     });
   }
-  if (process.argv.includes("--json")) {
-    console.log(JSON.stringify({ src, seconds, rows }, null, 2));
+  if (args.includes("--json")) {
+    print(JSON.stringify({ src, seconds, rows }, null, 2));
     return;
   }
-  console.log(`docker execs per tab over ${seconds} s (${src})`);
+  print(`docker execs per tab over ${seconds} s (${src})`);
   for (const { scenario, counts } of rows) {
     if (!counts) {
-      console.log(`${scenario}: n/a`);
+      print(`${scenario}: n/a`);
       continue;
     }
     const perSecond = (counts.total / seconds).toFixed(2);
@@ -314,8 +318,8 @@ async function main(): Promise<void> {
       .filter((kind) => kind !== "total" && counts[kind] > 0)
       .map((kind) => `${kind} ${counts[kind]}`)
       .join(", ");
-    console.log(`${scenario}: ${counts.total} (${perSecond}/s) — ${kinds}`);
+    print(`${scenario}: ${counts.total} (${perSecond}/s) — ${kinds}`);
   }
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) await runExecCount(process.argv.slice(2), console.log);

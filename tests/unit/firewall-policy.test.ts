@@ -26,7 +26,7 @@ import {
   formatGithubRangesSeed,
   githubRangesSeed,
   githubRangesSeedDirectory,
-} from "../../apps/backend/src/core/git/github-ranges-cache.js";
+} from "../../apps/backend/src/core/git/index.js";
 import { gnuToolPath, missingGnuTools, titleWithSkip } from "./gnu-shell-tools";
 
 // Expiry stamps go through GNU `date -d`.

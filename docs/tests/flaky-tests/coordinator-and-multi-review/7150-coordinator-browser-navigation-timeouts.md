@@ -115,3 +115,16 @@ No focus loss in 31 attempts. There is no evidence to justify changing the
 focus behavior or assertion. Keep the trace from a failing attempt and
 capture focus events and the notice anchor's width around Minimize to
 distinguish another control taking focus from the focused pill being replaced.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+“coordinator splits keep notices in their conversation pane”, the case that
+reopened this one, passed 4 of 4 with more workers than cores and 16 of 16
+with CPU throttling. `CoordinatorPaneTree.spec.ts` passed 22 of 22 in the same
+way.
+
+**Still open because** the 2026-11-18 focus failure was not reproduced and has
+no proven cause. A recurrence needs a trace that shows which element had focus
+after the notice was minimized.

@@ -350,6 +350,10 @@ for (const platform of ["cursor", "pi", "opencode", "grok"] as const) {
     page,
     request,
   }) => {
+    // Three page loads and two real turns. On a busy machine every step finished
+    // in under 30 s and together they still passed the suite's 120 s (3600), so
+    // the total is longer here and each step keeps its own 30 s limit.
+    test.setTimeout(300_000);
     const marker = uniqueMarker(platform);
     const first = `Remember the lighthouse ${marker}`;
     const second = `What did I ask before ${marker}?`;

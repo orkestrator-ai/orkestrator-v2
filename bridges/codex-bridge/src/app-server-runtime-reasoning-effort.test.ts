@@ -10,8 +10,11 @@ import {
   harness,
   threadPayload,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import { BridgeSessionStore } from "./sessions/persistence.js";
+
+useRuntimeHarness();
 
 function numberedTurns(): Record<string, () => unknown> {
   let turns = 0;

@@ -401,6 +401,7 @@ describe("attention.list", () => {
       title: "語".repeat(200),
       environmentName: "語".repeat(200),
     });
-    expect(JSON.stringify(largest.page)).not.toContain("xxxx");
+    // The cursor is left out: its base-36 times can spell "xxxx" themselves.
+    expect(JSON.stringify({ ...largest.page, cursor: "" })).not.toContain("xxxx");
   });
 });

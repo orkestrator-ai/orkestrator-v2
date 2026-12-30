@@ -1,13 +1,20 @@
 import { afterEach, describe, expect, jest, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { codexHome, harness, type Harness } from "./app-server-runtime-test-harness.js";
+import {
+  codexHome,
+  harness,
+  type Harness,
+  useRuntimeHarness,
+} from "./app-server-runtime-test-harness.js";
 import {
   hydrateMessagesFromPersistedSession,
   invalidateTranscriptCatalogCache,
 } from "./history/rollout.js";
 import type { NormalizedPart } from "./messages/types.js";
 import { clearTranscriptCache } from "./transcript-cache.js";
+
+useRuntimeHarness();
 
 jest.setTimeout(30_000);
 

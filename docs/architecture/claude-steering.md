@@ -23,6 +23,10 @@ slow tier; record again and read the diff on a CLI bump. It shows:
 - **A command moved to the background keeps running**, and the message is read
   at once. A later call of the same response then starts immediately, without
   the first one's result.
+- **The CLI can only move a command it has reported as a task** (`task_started`,
+  about 3 seconds after the command starts, later on a busy machine). Before
+  that `backgroundTasks()` answers `false` and changes nothing. The probe waits
+  for that frame, and the bridge asks again (`claude-steer-background.ts`).
 - **An interrupt kills the command at once**, and a message already queued
   runs next. `cancelQueued` withdraws that message instead: it is never read.
 - **An interrupt also works with nothing queued.** A message written after it

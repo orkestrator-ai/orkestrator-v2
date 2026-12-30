@@ -30,3 +30,11 @@ the hypothesis above says) that keeps the Codex bridge log and the
 ## Sweep note (2026-12-16)
 
 Base `fc552f5ce`. Checked the opt-in and outcome collection in `paused-interactions-live.spec.ts`. Every case uses a billed turn and the real CLI's continuation after the hold. Zero live runs because this build excludes sign-ins and billed turns. Still open pending an authorized combined run with both Codex cases, recording the hold transition, response acknowledgement and final turn status to separate a delayed resume from a failed continuation.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+**Not run.** The case needs signed-in providers and paid turns, which were out
+of scope for this sweep. It stays open for that reason only; nothing here says
+whether it still fails.

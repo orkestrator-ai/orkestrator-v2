@@ -13,7 +13,10 @@ import {
   harness,
   threadPayload,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 /**
  * A code-mode cell the sandbox refused has no app-server item; the runtime

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { harness } from "./app-server-runtime-test-harness.js";
+import { harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 test("streamed command output invalidates the activity revision before the command completes", async () => {
   const h = await harness();

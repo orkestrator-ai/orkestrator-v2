@@ -1,7 +1,9 @@
 import { describe, expect, jest, test } from "bun:test";
 import { MODERATION_HELPLINE_TEXT } from "@orkestrator/protocol/native-agent";
-import { harness, type Harness } from "./app-server-runtime-test-harness.js";
+import { harness, type Harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
 import type { NormalizedMessage } from "./messages/types.js";
+
+useRuntimeHarness();
 
 jest.setTimeout(30_000);
 

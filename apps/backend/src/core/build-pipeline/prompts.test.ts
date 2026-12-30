@@ -1789,6 +1789,8 @@ describe("build pipeline prompts", () => {
       resolveConflictsLocallyPrompt("develop"),
     ]) {
       expect(prompt).toContain(MERGE_REPOSITORY_TOOLING_INSTRUCTION);
+      // Their approval is Orkestrator's to check, and the agent cannot see it.
+      expect(prompt).toContain("Never run the `setupLocal` or `setupContainer` commands");
       expect(prompt).toContain("Before you finish, fetch develop again the same way");
       expect(prompt).toContain('git merge-tree --write-tree --name-only HEAD "$base_sha"');
       expect(prompt).toContain("Stop after three passes");

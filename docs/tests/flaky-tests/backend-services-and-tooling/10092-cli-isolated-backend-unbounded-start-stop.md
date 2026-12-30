@@ -1,7 +1,7 @@
 # CLI packaged-client tests: an isolated backend hang shows only as the 120 s test timeout
 
 - **ID:** 10092
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-26 and 2026-11-27
 - **Test:** `packaged scenario backend receives the sanitized isolated
   environment`; `packaged client against a real backend > scenario:
@@ -109,3 +109,25 @@ Neither readiness nor shutdown hung. The isolated environment case reads readine
 mise run test:logged -- --name cli-load --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts --parallel=2 --only-failures; done'
 mise run test:logged -- --name cli-after --show-output -- bun scripts/test-under-contention.ts --core 5 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd packages/cli --preload ../../tests/setup-node.ts ./tests/cli-client.test.ts ./tests/fix-command.test.ts ./tests/scenario-harness.test.ts --parallel=2 --only-failures; done'
 ```
+
+## Resolution (2026-12-30)
+
+- **Root cause:** Bun 1.4.4 could lose a child's close and pipe end-of-file
+  events when the event loop was entered again from inside a callback
+  ([upstream
+  record](../../../upstream-issues/bun-nested-tick-loses-child-process-events.md)).
+  CI run 50188576870 (2026-12-18) names the step for the first time: `Isolated
+  backend pid … neither became ready nor closed stdout (exitCode 0, signal
+  null)` after 65 s. A process that has exited with code 0 has closed its
+  stdout, so the reader missed the event.
+- **Fix:** Bun 1.5.0, pinned in `42d2db26c` (2026-12-19).
+- **Reproduced:** no — not in this test. The Bun fault itself was reproduced
+  with `scripts/lost-child-event/nested-tick.ts`: Bun 1.4.4 lost 82 of 1,000
+  closes and Bun 1.5.0 none.
+- **Evidence it is gone:** The job logs of 426 failed CI runs from 2026-12-08
+  to 2026-12-30 were searched. The stall appears before the pin only. 303 CI
+  runs completed between 2026-12-20 and 2026-12-30, and none of the failed
+  ones shows it.
+- **Stress:** `bun scripts/test-under-contention.ts --core <n> --burners 3 --
+  bun test <file> --parallel=2 --only-failures` on `cli-client.test.ts` and
+  `fix-command.test.ts` passed 12 of 12.

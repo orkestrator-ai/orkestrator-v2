@@ -60,6 +60,11 @@ describe("validation failure triage", () => {
     const bad = structuredClone(triage);
     (bad.commands[0]!.failures[0] as { verdict: string }).verdict = "maybe";
     expect(isValidationFailureTriage(bad)).toBe(false);
+    const outside = structuredClone(triage);
+    outside.commands[1]!.outsideTests = true;
+    expect(isValidationFailureTriage(outside)).toBe(true);
+    (outside.commands[1] as { outsideTests: unknown }).outsideTests = false;
+    expect(isValidationFailureTriage(outside)).toBe(false);
   });
 
   test("the guard accepts an import's hop count and a distant import, and rejects a zero hop count", () => {

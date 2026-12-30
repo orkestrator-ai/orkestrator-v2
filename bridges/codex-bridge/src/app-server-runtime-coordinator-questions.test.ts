@@ -7,9 +7,12 @@ import {
   threadPayload,
   waitUntil,
   writeRolloutWithTurns,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import { codexCoordinatorPolicy } from "./codex-config.js";
 import type { NormalizedMessage } from "./messages/types.js";
+
+useRuntimeHarness();
 
 /** Test-controlled app-server answers; unset entries keep the defaults. */
 interface Script {

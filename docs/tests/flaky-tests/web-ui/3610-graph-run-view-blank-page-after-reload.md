@@ -109,3 +109,12 @@ handler removed failed the launch journey in `ensureProjectExpanded`. Its
 screenshot shows the overlay was the "Docker permission required" dialog.
 The profile was stopped and reset. This case stays open because the
 original blank-document symptom was not reproduced.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+**Not run.** The case needs the real Electron stack. `mise run dev:test
+--headless` could not start it here: `electron: error while loading shared
+libraries: libgtk-3.so.0`. It stays open because it was not tested; nothing
+here says whether it still fails.

@@ -137,20 +137,28 @@ export function deferred<T = void>(): Deferred<T> {
 }
 
 /**
+ * How long real work may stay in flight before {@link settleKeyedWork} calls it
+ * hung: a watchdog below the 60 s test budget, not a speed check.
+ */
+const SETTLE_HANG_MS = 30_000;
+
+/**
  * Settles keyed workflow work that mixes a manual scheduler clock with real
  * storage I/O: fires what is due now, then yields to the event loop until no
- * run is in flight for two consecutive checks. Bounded; never advances time.
+ * run is in flight for two consecutive checks. It never advances time, and it
+ * throws when a run is still in flight after {@link SETTLE_HANG_MS}: going on
+ * without it would advance the manual clock past work the disk is still doing.
  */
 export async function settleKeyedWork(
   time: ManualTime,
   owners: readonly { schedulingStatus(): { inFlight: number } | null }[],
-  options: { maxRounds?: number; allowInFlight?: number } = {},
+  options: { allowInFlight?: number } = {},
 ): Promise<void> {
-  const maxRounds = options.maxRounds ?? 400;
   // Runs a test deliberately holds open (a hung provider) do not count.
   const allowed = options.allowInFlight ?? 0;
+  const hungAt = performance.now() + SETTLE_HANG_MS;
   let quiet = 0;
-  for (let round = 0; round < maxRounds && quiet < 2; round += 1) {
+  while (quiet < 2) {
     await time.advance(0);
     await new Promise((resolve) => setTimeout(resolve, 2));
     const inFlight = owners.reduce(
@@ -158,6 +166,9 @@ export async function settleKeyedWork(
       0,
     );
     quiet = inFlight > allowed ? 0 : quiet + 1;
+    if (quiet === 0 && performance.now() >= hungAt) {
+      throw new Error(`${inFlight} run(s) still in flight, ${allowed} allowed`);
+    }
   }
 }
 

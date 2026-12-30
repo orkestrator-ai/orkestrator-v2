@@ -4,6 +4,7 @@ import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 
 import { useOverlayPortalLayer } from "@/components/ui/overlay-portal-layer";
 import { AfterParentPortal } from "@/components/ui/after-parent-portal";
+import { keepFocusThroughDismissingTouch } from "@/components/ui/dismissing-touch";
 import { cn } from "@/lib/utils";
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
@@ -49,6 +50,7 @@ function SelectContent({
   children,
   position = "item-aligned",
   align = "center",
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
   const portalLayerClassName = useOverlayPortalLayer();
@@ -67,6 +69,10 @@ function SelectContent({
           )}
           position={position}
           align={align}
+          onPointerDownOutside={(event) => {
+            keepFocusThroughDismissingTouch(event.detail.originalEvent);
+            onPointerDownOutside?.(event);
+          }}
           {...props}
         >
           <SelectScrollUpButton />

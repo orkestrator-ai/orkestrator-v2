@@ -397,9 +397,12 @@ describe("recording a run", () => {
           : undefined,
     );
     expect(blockingChangeTestFailures(state)).toEqual([]);
-    expect(entry(state, "src/c.test.ts").status).toBe("skipped");
-    // Their own pass is not certain from a failed command, so they run again.
-    expect(requeueUnfinished(state)).toBe(2);
+    // Their own pass is not certain from a failed command, so the skipped file and
+    // one that passed run alone first (`skipped-beside-passes.test.ts`).
+    expect(entry(state, "src/c.test.ts").status).toBe("pending");
+    expect(entry(state, "src/a.test.ts").status).toBe("pending");
+    expect(entry(state, "src/b.test.ts").status).toBe("unfinished");
+    expect(requeueUnfinished(state)).toBe(0);
   });
 
   test("a command the worker skipped takes the meaning the worker gave it", () => {

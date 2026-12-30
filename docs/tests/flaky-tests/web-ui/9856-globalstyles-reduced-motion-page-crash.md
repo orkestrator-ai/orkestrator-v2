@@ -52,3 +52,14 @@ on an idle host, point at a renderer bug.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Desktop logo navigation passed 4/4.
 
 Still open. A browser crash needs renderer exit and host memory evidence. CPU contention alone did not crash the page.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The desktop case passed 30 of 30 with more workers than cores, without a page
+crash.
+
+**Still open because** a renderer crash cannot be attributed without the
+renderer's exit reason and the host's free memory at that moment, and no
+failure has recorded them.

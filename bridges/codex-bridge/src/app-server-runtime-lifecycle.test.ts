@@ -31,9 +31,12 @@ import {
   threadPayload,
   waitUntil,
   writeRolloutWithTurns,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import type { Harness } from "./app-server-runtime-test-harness.js";
 import { CODEX_TOOL_HISTORY_FEATURES_OFF } from "./codex-config.js";
+
+useRuntimeHarness();
 
 test("late command measurements patch nested subagent actions", () => {
   const command: NormalizedPart = {

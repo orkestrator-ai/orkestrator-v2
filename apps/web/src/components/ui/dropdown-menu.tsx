@@ -4,10 +4,21 @@ import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react";
 
 import { useOverlayPortalLayer } from "@/components/ui/overlay-portal-layer";
 import { AfterParentPortal } from "@/components/ui/after-parent-portal";
+import { keepFocusThroughDismissingTouch } from "@/components/ui/dismissing-touch";
 import { cn } from "@/lib/utils";
 
-function DropdownMenu({ ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
-  return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />;
+/** Whether the menu is modal. Radix keeps its own copy private. */
+const DropdownMenuModalContext = React.createContext(true);
+
+function DropdownMenu({
+  modal = true,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
+  return (
+    <DropdownMenuModalContext.Provider value={modal}>
+      <DropdownMenuPrimitive.Root data-slot="dropdown-menu" modal={modal} {...props} />
+    </DropdownMenuModalContext.Provider>
+  );
 }
 
 function DropdownMenuPortal({
@@ -29,9 +40,11 @@ function DropdownMenuTrigger({
 function DropdownMenuContent({
   className,
   sideOffset = 4,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
   const portalLayerClassName = useOverlayPortalLayer();
+  const modal = React.useContext(DropdownMenuModalContext);
   return (
     <AfterParentPortal>
       <DropdownMenuPrimitive.Portal>
@@ -44,6 +57,12 @@ function DropdownMenuContent({
             portalLayerClassName,
             className,
           )}
+          onPointerDownOutside={(event) => {
+            // A menu that is not modal does not give focus back after a touch
+            // outside it, so that touch may focus what it lands on.
+            if (modal) keepFocusThroughDismissingTouch(event.detail.originalEvent);
+            onPointerDownOutside?.(event);
+          }}
           {...props}
         />
       </DropdownMenuPrimitive.Portal>

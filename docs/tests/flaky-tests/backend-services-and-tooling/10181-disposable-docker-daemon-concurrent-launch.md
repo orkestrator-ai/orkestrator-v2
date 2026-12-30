@@ -118,3 +118,15 @@ The concurrent start and restart kept the stub daemon live. No real daemon was r
 ```sh
 mise run test:logged -- --name tools-load --show-output -- bun scripts/test-under-contention.ts --core 6 --burners 3 -- bash -ec 'for i in {1..5}; do bun test ./tests/unit/playwright-webkit-host-libs.test.ts ./tests/unit/disposable-docker-daemon.test.ts --parallel=2 --only-failures; done'
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The owner passed 8 of 8 runs under contention. The job logs of 426 failed CI
+runs from 2026-12-08 to 2026-12-30 were searched, and this case does not
+appear.
+
+**Still open because** the cause is not established. The diagnostics added on
+2026-12-11 (process state, marker and daemon log) have had no failure to
+report.

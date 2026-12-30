@@ -385,3 +385,15 @@ than one. The retry passed.
 
 `mise run test:logged -- --name graph-owner -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/GraphRunFlow.spec.ts e2e/PaneBreakpoint.spec.ts --workers=2 --retries=0`
 passed both owners in 22.2 s. The cause remains unknown.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The owner passed 48, 40 and 40 runs under load. With heavy CPU throttling 21
+of 40 ran out of the 120 s test budget, and none showed the recorded one-row
+anchor mismatch. `93d67f08a` (#3095, in this base) changed how the transcript
+follows and keeps its anchor.
+
+**Still open because** the mismatch was not reproduced before that change
+either, so nothing links the two.

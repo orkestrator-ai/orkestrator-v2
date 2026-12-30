@@ -64,3 +64,13 @@ bubble stayed in its exit animation without an `animationend`.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Mobile title dismissal passed 4/4.
 
 Still open. Capture the focused element and Space keydown, keyup and click targets on a miss to distinguish a lost click from a reopened tooltip.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The case passed 20 of 20 under load and 16 of 16 with CPU throttling.
+
+**Still open because** the tooltip that stayed after Space was not reproduced.
+A recurrence needs a trace with the focused element and the targets of the key
+events.

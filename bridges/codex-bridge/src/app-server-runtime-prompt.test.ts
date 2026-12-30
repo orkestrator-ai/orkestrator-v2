@@ -20,8 +20,11 @@ import {
   type Harness,
   threadPayload,
   waitUntil,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import { CODEX_TOOL_HISTORY_FEATURES_OFF } from "./codex-config.js";
+
+useRuntimeHarness();
 
 jest.setTimeout(30_000);
 

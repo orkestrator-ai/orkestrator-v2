@@ -28,6 +28,7 @@ import * as pathSafety from "../path-safety.js";
 import { CommandFailedError, runCommand } from "../shell.js";
 import { StorageService } from "../storage/service.js";
 import { dockerOwnerNamespace } from "../containers/ownership.js";
+import { waitForPublishedPid } from "../../../../../tests/helpers/published-pid.js";
 
 /** A UUID environment id and the branch created for it (its namespace is `e1a2b3c4d5e6`). */
 const ENV_ID = "e1a2b3c4-d5e6-4f70-8899-aabbccddeeff";
@@ -1143,17 +1144,7 @@ describe("nested Docker cancellation", () => {
     });
     try {
       await started;
-      const deadline = Date.now() + 5_000;
-      while (
-        !(await fs.stat(pidFile).then(
-          () => true,
-          () => false,
-        ))
-      ) {
-        if (Date.now() > deadline) throw new Error("command did not start");
-        await Bun.sleep(10);
-      }
-      const pid = Number(await fs.readFile(pidFile, "utf8"));
+      const pid = await waitForPublishedPid(pidFile, "the cancelled command");
       expect(active).toBe(true);
       expect(settled).toBe(false);
       controller.abort();

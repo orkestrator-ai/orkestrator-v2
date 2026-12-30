@@ -34,6 +34,7 @@ import { dockerOwnerNamespace } from "../containers/ownership.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import { command as validationCommand } from "../review/validation-worker-test-support.js";
 import { deleteEnvironmentTask } from "../environments/delete.js";
+import { publishedPid } from "../../../../../tests/helpers/published-pid.js";
 
 import { projectHomeMailAttachmentDir } from "../mail-attachments.js";
 import {
@@ -109,17 +110,6 @@ async function exists(target: string): Promise<boolean> {
     () => true,
     () => false,
   );
-}
-
-/**
- * The PID a fixture wrote to `file`, once it is all there. A shell's `>` and
- * `writeFileSync` create the file before they write to it, so existence alone
- * can read as an empty file, and `Number("")` is 0: `process.kill(0, 0)` then
- * signals this test's own process group and succeeds (flake case 9899).
- */
-async function publishedPid(file: string): Promise<number | undefined> {
-  const text = await fs.readFile(file, "utf8").catch(() => "");
-  return /^[1-9]\d*\n?$/.test(text) ? Number(text.trim()) : undefined;
 }
 
 /**

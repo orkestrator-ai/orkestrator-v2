@@ -1,7 +1,9 @@
 import { describe, expect, jest, test } from "bun:test";
 
-import { harness, threadPayload } from "./app-server-runtime-test-harness.js";
+import { harness, threadPayload, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
 import { promptThreadConfig } from "./prompt-thread-config.js";
+
+useRuntimeHarness();
 
 jest.setTimeout(30_000);
 

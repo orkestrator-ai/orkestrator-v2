@@ -506,7 +506,8 @@ such as `-webkit-app-region` only run under Chromium.
 CI runs `MobileAppShellLayout.spec.ts` in Chromium and WebKit, including native
 touch compatibility-event suppression and Chromium's CDP pen input. The same
 matrix also runs the overview scroll-preservation cases from `PipelineFlow.spec.ts`
-and `GraphRunFlow.spec.ts` in both viewport layouts. Other component specs and
+and `GraphRunFlow.spec.ts`, and the cases of `ToolGroupFold.spec.ts` that keep a
+reader's place, focus and selection, in both viewport layouts. Other component specs and
 alternate-engine qualification remain opt-in. When an engine
 run finds a bug, also add a unit test that fails without the fix. Touch handling
 is the usual case:

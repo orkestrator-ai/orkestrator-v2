@@ -1353,6 +1353,8 @@ open cannot decide about a record any more
 - **Running ones are waited for.** The move looks for Git processes that have the folder
   open, with `/proc` on Linux and `lsof` on macOS, until there is none. That takes a
   fraction of a second, unless something suspends the prune.
+  On a busy Mac `lsof` sometimes fails for a moment. That answers nothing, so the move
+  looks again: it goes on only after two looks in a row that worked and found no process.
 - **Then `worktrees` leaves in one rename** and is deleted as
   `.git/orkestrator-emptied-worktrees-<move id>`, where Git does not look. When something
   else was written to a record, all of them stay where they are, locked. One that it was
@@ -1362,11 +1364,12 @@ So no prune reports or deletes a leftover record. The records of a whole copy th
 deleted, after an undone move across disks or as the backup of a finished one, leave the
 same way first.
 
-**When a prune does not end within ten seconds**, the leftovers stay, whole, locked and
-readable. The move itself is finished or undone all the same, and the project can be used.
-The user is told that the rest is done at the next start, and the journal says that only
-that is left (`committed` or `undone`). Another move of the project, also one back to that
-folder, finishes it first, and is refused for as long as Git is still reading there.
+**When a prune does not end within ten seconds**, or `lsof` still fails then, the
+leftovers stay, whole, locked and readable. The move itself is finished or undone all
+the same, and the project can be used. The user is told that the rest is done at the
+next start, and the journal says that only that is left (`committed` or `undone`).
+Another move of the project, also one back to that folder, finishes it first, and is
+refused for as long as Git is still reading there.
 
 **What this cannot see** is a prune of another user or one on another machine that shares
 the disk, and the permission does not stop one that runs as root. Such a prune can find a

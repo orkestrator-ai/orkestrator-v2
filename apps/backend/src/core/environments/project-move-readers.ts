@@ -66,17 +66,27 @@ async function openInLsof({ dev, ino }: BigIntStats, folder: string): Promise<bo
   return false;
 }
 
-/** Throws when Git still has the folder open after {@link readerWait}. */
+/**
+ * Throws when Git still has the folder open after {@link readerWait}, or when that could not
+ * be found out by then. A look that fails is no answer: `lsof` does so now and then on a busy
+ * Mac. So it is repeated, and never counts as one that has found nobody.
+ */
 async function waitForReaders(folder: string): Promise<void> {
   const stat = await fs.stat(folder, { bigint: true });
   const real = await fs.realpath(folder);
   const isOpen = () => (process.platform === "linux" ? openInProc(stat) : openInLsof(stat, real));
   const deadline = Date.now() + readerWait.limitMs;
-  // Twice: a process can have been about to open it when the permission went.
+  // Twice in a row: a process can have been about to open it when the permission went.
   for (let clear = 0; clear < 2;) {
-    if (!(await isOpen())) clear += 1;
+    let problem: unknown;
+    try {
+      if (await isOpen()) problem = new Error(`A Git process is still reading ${folder}`);
+    } catch (error) {
+      problem = error;
+    }
+    if (!problem) clear += 1;
     else if (Date.now() < deadline) clear = 0;
-    else throw new Error(`A Git process is still reading ${folder}`);
+    else throw problem;
     if (clear < 2) await Bun.sleep(readerWait.intervalMs);
   }
 }
@@ -90,7 +100,8 @@ export async function makeRecordsReadable(records: string): Promise<void> {
 
 /**
  * Renames the folder `records` to `target` when no prune can be at work in it. Throws, with
- * the folder in its place and readable, when one still is after {@link readerWait}.
+ * the folder in its place and readable, when one still is after {@link readerWait}, or when
+ * nobody can tell.
  */
 export async function takeRecordsAway(records: string, target: string): Promise<void> {
   const mode = (await fs.lstat(records)).mode & 0o7777;

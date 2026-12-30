@@ -21,9 +21,11 @@ const roots: string[] = [];
 const processes: Bun.Subprocess[] = [];
 
 const { limitMs } = readerWait;
+const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
 afterEach(async () => {
   mock.restore();
+  Object.defineProperty(process, "platform", platform);
   readerWait.limitMs = limitMs;
   for (const child of processes.splice(0)) {
     child.kill();
@@ -1161,6 +1163,25 @@ test("a late deletion spares a worktree added during a move, also when later mov
   await expectIntact(from, added, "during the move");
 }, 30_000);
 
+/**
+ * Looks for readers as on a Mac, on any system. No Git process has the folder open, but each
+ * `lsof` for which `fails` returns true fails as on a busy Mac. Returns what each one did.
+ */
+function fakeLsof(fails: (look: number) => boolean) {
+  const run = shell.runCommand;
+  const looks: ("failure" | "nobody")[] = [];
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+  spyOn(shell, "runCommand").mockImplementation(async (name, args, options) => {
+    if (name !== "/usr/sbin/lsof") return run(name, args, options);
+    const failure = fails(looks.length);
+    looks.push(failure ? "failure" : "nobody");
+    // It exits with 1 in both cases.
+    const stderr = failure ? "lsof: can't get argument buffer\n" : "";
+    throw new shell.CommandFailedError(stderr || "exit 1", { stderr, exitCode: 1 });
+  });
+  return looks;
+}
+
 for (const forceCopy of [false, true]) {
   const route = forceCopy ? "copy" : "rename";
   for (const outcome of ["finished", "rolled back"]) {
@@ -1225,6 +1246,61 @@ for (const forceCopy of [false, true]) {
         undefined,
       );
       await expectRegistered(old, tree);
+    }, 30_000);
+
+    test(`the leftovers of a ${route} that is ${outcome} go although lsof fails for a moment`, async () => {
+      // Only the answers may end the wait, however slow the host is.
+      readerWait.limitMs = 60_000;
+      const state = await fixture();
+      const { from, to, tree, records } = state;
+      const [old, home] = outcome === "finished" ? [from, to] : [to, from];
+      const looks = fakeLsof((look) => look === 0 || look === 2);
+      const rename = fs.rename.bind(fs);
+      let looksBefore: string[] | undefined;
+      spyOn(fs, "rename").mockImplementation(async (source, target) => {
+        if (path.basename(String(source)) === "worktrees") looksBefore ??= [...looks];
+        await rename(source, target);
+      });
+      const message = await moveBeside(state, async () => undefined);
+      expect(message).toBe(outcome === "finished" ? undefined : "publication refused");
+      // Neither a failure nor a look before it counts: it takes two in a row that find nobody.
+      expect(looksBefore).toEqual(["failure", "nobody", "failure", "nobody", "nobody"]);
+      expect(await exists(old)).toBe(false);
+      expect(records.at(-1)!.undone).toBeFalsy();
+      await expectRegistered(home, tree);
+    }, 30_000);
+
+    test(`the leftovers of a ${route} that is ${outcome} stay whole while lsof keeps failing`, async () => {
+      readerWait.limitMs = 100;
+      const state = await fixture();
+      const { from, to, tree, journal, records } = state;
+      const [old, home] = outcome === "finished" ? [from, to] : [to, from];
+      const leftovers = path.join(old, ".git", "worktrees");
+      // The files that Git decides by, which stay there when the contents move.
+      const stubs = async () =>
+        (await fs.readdir(leftovers, { recursive: true }))
+          .filter((name) => ["locked", "gitdir"].includes(path.basename(name)))
+          .sort();
+      let before: string[] = [];
+      const looks = fakeLsof(() => true);
+      const message = await moveBeside(state, async () => {
+        before = await stubs();
+      });
+      expect(message).toContain("tries again at its next start");
+      expect(looks.length).toBeGreaterThan(1);
+      expect(before.some((name) => name.endsWith("locked"))).toBe(true);
+      expect(await stubs()).toEqual(before);
+      await expectRegistered(home, tree);
+      const record = records.at(-1)!;
+      expect(record[outcome === "finished" ? "committed" : "undone"]).toBe(true);
+      const again = () => recoverProjectMoveFiles(record, outcome === "finished", journal);
+      await expect(again()).rejects.toThrow("can't get argument buffer");
+      expect(await stubs()).toEqual(before);
+      mock.restore();
+      fakeLsof(() => false);
+      await again();
+      expect(await exists(old)).toBe(false);
+      await expectRegistered(home, tree);
     }, 30_000);
 
     test(`the leftovers of a ${route} that is ${outcome} stay whole while Git does not stop reading them`, async () => {

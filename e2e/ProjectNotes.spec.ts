@@ -10,6 +10,19 @@ const LAST_LINE = "This is the last line of the notes.";
 const reader = (page: Page) => page.getByRole("region", { name: "Project notes" });
 const editor = (page: Page) => page.getByRole("textbox", { name: "Project notes" });
 const saveButton = (page: Page) => page.getByRole("button", { name: "Save", exact: true });
+/** What moves to the start and the end of the text in Edit: a Mac's Control+Home and Control+End do not. */
+const [TEXT_START, TEXT_END] =
+  process.platform === "darwin"
+    ? ["Meta+ArrowUp", "Meta+ArrowDown"]
+    : ["Control+Home", "Control+End"];
+/** The same for Read, which scrolls: a Mac laptop has no Home and End keys, so its keys count too. */
+const READ_KEYS =
+  process.platform === "darwin"
+    ? [
+        ["Home", "End"],
+        ["Meta+ArrowUp", "Meta+ArrowDown"],
+      ]
+    : [["Home", "End"]];
 const mode = (page: Page, name: "Read" | "Edit") => page.getByRole("button", { name, exact: true });
 
 async function open(page: Page, query = "") {
@@ -114,12 +127,19 @@ for (const view of ["Read", "Edit"] as const) {
     await mode(page, view).click();
     const area = view === "Read" ? reader(page) : editor(page);
     await area.focus();
-    await page.keyboard.press(view === "Read" ? "End" : "Control+End");
-    // The cursor on the last line leaves the editor's bottom padding (24px) and half a line gap below it.
-    await expect.poll(() => scrolledToEnd(area)).toBeLessThanOrEqual(view === "Read" ? 1 : 30);
-    if (view === "Read") await expect(area.getByText(LAST_LINE)).toBeInViewport();
-    await expect(saveButton(page)).toBeInViewport();
-    await expectNoSidewaysScroll(page, area);
+    for (const [toStart, toEnd] of view === "Read" ? READ_KEYS : [[TEXT_START, TEXT_END]]) {
+      await page.keyboard.press(toEnd!);
+      // The cursor on the last line leaves the editor's bottom padding (24px) and half a line gap below it.
+      await expect.poll(() => scrolledToEnd(area)).toBeLessThanOrEqual(view === "Read" ? 1 : 30);
+      if (view === "Read") await expect(area.getByText(LAST_LINE)).toBeInViewport();
+      await expect(saveButton(page)).toBeInViewport();
+      await expectNoSidewaysScroll(page, area);
+      await page.keyboard.press(toStart!);
+      // Likewise the editor's top padding above the first line.
+      await expect
+        .poll(() => area.evaluate((element) => element.scrollTop))
+        .toBeLessThanOrEqual(view === "Read" ? 1 : 30);
+    }
   });
 }
 
@@ -170,7 +190,7 @@ test("the save shortcut saves, and an edit leaves the text it was made in", asyn
   await page.keyboard.type("Hello. ");
   await expect(editor(page)).toHaveValue(`Hello. ${before}`);
   await expect(page.getByText("Unsaved changes")).toBeVisible();
-  await page.keyboard.press("Control+s");
+  await page.keyboard.press("ControlOrMeta+s");
   await expect(page.getByText("Saving…")).toBeVisible();
   await expect(page.getByTestId("project-notes-last-saved")).toContainText("by you on Workshop");
   await expect(page.getByText("Saved", { exact: true })).toBeVisible();
@@ -225,7 +245,7 @@ test("every warning at once leaves the notes in view and its choices usable", as
   });
   await page.getByRole("button", { name: "Retry" }).click();
   await mode(page, "Edit").click();
-  await editor(page).press("Control+Home");
+  await editor(page).press(TEXT_START);
   await page.keyboard.type("Mine. ");
   await saveButton(page).click();
   await expect(page.getByText(/Review saved revision 5/)).toBeVisible();
@@ -245,7 +265,7 @@ test("every control is reachable at this size, and a phone gets touch targets", 
 }, testInfo) => {
   await open(page);
   await mode(page, "Edit").click();
-  await editor(page).press("Control+Home");
+  await editor(page).press(TEXT_START);
   await page.keyboard.type("x");
   for (const name of ["Read", "Edit", "History", "Discard changes", "Save"]) {
     const button = page.getByRole("button", { name, exact: true });

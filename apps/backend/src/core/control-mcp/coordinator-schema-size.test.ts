@@ -90,6 +90,11 @@ import { rpc, useControlMcpServerHarness } from "./server-test-support.js";
 // 2026-12-29: 109 tools and 115,433 bytes with show_images and
 // manage_file_transfer together; the texts of the two transfer tools were
 // trimmed again to pay for part of it.
+// 2026-12-30: 109 tools and 113,796 bytes (from 115,456, over the bound once
+// two changes that each fitted had both merged). Repetition was removed from
+// the launch, build, review and mail texts: the rules for a build step's
+// `instructions` are stated once, on `steps`, instead of on all eight fields.
+// The bound stays, so that changes in progress at the same time fit together.
 const MAX_TOOLS = 109;
 const MAX_SCHEMA_BYTES = 115_450;
 

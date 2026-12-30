@@ -401,7 +401,7 @@ export function registerCoordinatorWorkflowTools(
           agentType: Schema.optionalKey(
             describe(
               Schema.Literals(["claude", "codex", "cursor", "grok", "opencode", "pi"]),
-              "Optional. Omit to use the user's saved build agent. Set only when the user asks for a specific agent.",
+              "Omit to use the user's saved build agent.",
             ),
           ),
           steps: Schema.optionalKey(
@@ -414,19 +414,19 @@ export function registerCoordinatorWorkflowTools(
                 pr: Schema.optionalKey(buildStepOverrideSchema),
                 "resolve-conflicts": Schema.optionalKey(buildStepOverrideSchema),
               }),
-              "Optional per-step overrides. Each step you name replaces only that step's saved default; omitted steps keep theirs. Set only when the user asks for a specific agent, model or effort for a step, or gives instructions for it. A step that names only instructions keeps its saved agent and model.",
+              "Per-step overrides. Each step you name replaces only that step's saved default; omitted steps keep theirs. A step that names only instructions keeps its saved agent and model. Rules for instructions, here and in reviewers and reviewPreparation: at most 16 KiB each, set only when the user asks for them. The step's prompt carries them after its own contract; Rework uses the build step's.",
             ),
           ),
           reviewers: Schema.optionalKey(
             describe(
               list(buildReviewerSchema, { min: 1, max: 32 }),
-              "Optional. Replaces the saved Multi Review reviewer rows (and their saved focus) for the review step. Omit to use them. Set only when the user asks for specific reviewers, for a focus (lens) per reviewer, or for instructions per reviewer.",
+              "Replaces the saved Multi Review reviewer rows (and their saved focus) for the review step. Omit to use them. Set only when the user asks for specific reviewers, for a focus (lens) per reviewer, or for instructions per reviewer.",
             ),
           ),
           reviewPreparation: Schema.optionalKey(
             describe(
               buildStepOverrideSchema,
-              "Optional. Replaces the saved preparation/consolidation model for a multi-reviewer review step. Omit to use it. Set only when the user asks for one, or for instructions for it; naming only instructions keeps the saved model.",
+              "Replaces the saved preparation/consolidation model for a multi-reviewer review step. Omit to use it. Set only when the user asks for one, or for instructions for it; naming only instructions keeps the saved model.",
             ),
           ),
           taskTitle: str({ trim: true, min: 1, max: 500 }),
@@ -457,12 +457,12 @@ export function registerCoordinatorWorkflowTools(
                 max: MAX_BUILD_PIPELINE_ITERATIONS,
                 maxMessage: `maxIterations must be at most ${MAX_BUILD_PIPELINE_ITERATIONS}, the Build Pipeline's iteration limit.`,
               }),
-              `Optional. Review/Address Findings/verify/Rework rounds before the pipeline gives up, from 1 to ${MAX_BUILD_PIPELINE_ITERATIONS}. Omit for the default.`,
+              `Review/Address Findings/verify/Rework rounds before the pipeline gives up, from 1 to ${MAX_BUILD_PIPELINE_ITERATIONS}. Omit for the default.`,
             ),
           ),
           nodeId: describe(
             nodeIdField,
-            "Optional: run the build on that node's copy of this project (a nodeId from list_nodes); take baseBranch and baseCommit from get_launch_options with the same nodeId. Omit for this node.",
+            "Run the build on that node's copy of this project (a nodeId from list_nodes); take baseBranch and baseCommit from get_launch_options with the same nodeId. Omit for this node.",
           ),
         }),
       ),

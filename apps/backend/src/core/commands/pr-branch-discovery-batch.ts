@@ -52,6 +52,7 @@ const MAX_MEMBERS_PER_GROUP = 64;
 /** The fields `gh pr list --json` gives branch discovery, project homes' included. */
 const PULL_REQUEST_FIELDS = [
   "url",
+  "title",
   "state",
   "headRefOid",
   "headRefName",

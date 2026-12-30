@@ -52,8 +52,21 @@ function isSameState(a: PrMonitorEnvironmentState, b: PrMonitorEnvironmentState)
     a.hasMergeConflicts === b.hasMergeConflicts &&
     a.checkSummary?.passed === b.checkSummary?.passed &&
     a.checkSummary?.total === b.checkSummary?.total &&
-    a.checkSummary?.pending === b.checkSummary?.pending
+    a.checkSummary?.pending === b.checkSummary?.pending &&
+    (a.prTitle ?? null) === (b.prTitle ?? null)
   );
+}
+
+/**
+ * The monitored title of `prUrl`, or null when it is not known. The environment
+ * record and this mirror arrive separately, so a title read for another PR
+ * (the one just replaced) is not used.
+ */
+export function monitoredPrTitle(
+  state: PrMonitorEnvironmentState | null | undefined,
+  prUrl: string | null | undefined,
+): string | null {
+  return prUrl && state?.prUrl === prUrl ? (state.prTitle ?? null) : null;
 }
 
 /** Per node, like the backend monitor it mirrors (plan item 3003). */

@@ -2,9 +2,11 @@ import { useConfigStore } from "../../apps/web/src/stores/configStore";
 import { useEffect, useState } from "react";
 import { ActionBar } from "../../apps/web/src/components/layout/ActionBar";
 import { TerminalProvider, useTerminalContext } from "../../apps/web/src/contexts/TerminalContext";
+import { usePrMonitorStore } from "../../apps/web/src/stores/prMonitorStore";
 import { useEnvironmentStore, useProjectStore, useUIStore } from "../../apps/web/src/stores";
 import type { Environment } from "../../apps/web/src/types";
 import { appCommandStore } from "../../apps/web/src/test/app-command-store";
+import { PULL_REQUEST_TITLES } from "./pull-request-titles";
 
 const PROJECT_ID = "auto-merge-project";
 const ENVIRONMENT_ID = "auto-merge-environment";
@@ -15,17 +17,24 @@ const MESSAGES = {
   long: `GitHub refused the merge: ${"Required status check is expected and has not reported. ".repeat(30)}`,
 };
 
+const PR_URL = "https://github.com/fixture/project/pull/7";
+
 /** The toolbar renders without its background answers, which stay pending. */
 function installFixture(
   message: string | undefined,
   hasMergeConflicts: boolean | null,
   autoMerge: boolean,
   prBaseBranch: string | null,
+  branch: string | null,
+  prTitle: string | undefined,
 ) {
   delete window.orkestrator;
   window.orkestrator = {
     listen: () => () => {},
-    invoke: <T,>() => new Promise<T>(() => {}),
+    invoke: <T,>(command: string, args?: { url?: string }) => {
+      if (command === "open_in_browser") document.body.dataset.openedUrl = args?.url;
+      return new Promise<T>(() => {});
+    },
   } as unknown as Window["orkestrator"];
   appCommandStore(useUIStore.def).setState({
     selectedProjectId: PROJECT_ID,
@@ -63,7 +72,8 @@ function installFixture(
         status: "running",
         setupPhase: "ready",
         worktreePath: "/fixture/auto-merge-project/worktree",
-        prUrl: "https://github.com/fixture/project/pull/7",
+        ...(branch ? { branch } : {}),
+        prUrl: PR_URL,
         prState: "open",
         prBaseBranch,
         hasMergeConflicts,
@@ -74,6 +84,28 @@ function installFixture(
       } as Environment,
     ],
   });
+  if (prTitle) {
+    appCommandStore(usePrMonitorStore.def).setState({
+      syncStatus: "current",
+      states: new Map([
+        [
+          ENVIRONMENT_ID,
+          {
+            environmentId: ENVIRONMENT_ID,
+            mode: "normal",
+            checkInProgress: false,
+            consecutiveErrors: 0,
+            lastCheckAt: "2026-11-04T00:00:00.000Z",
+            prUrl: PR_URL,
+            prState: "open",
+            hasMergeConflicts,
+            checkSummary: null,
+            prTitle,
+          },
+        ],
+      ]),
+    });
+  }
   return true;
 }
 
@@ -81,6 +113,8 @@ function installFixture(
  * `?message=short|typical|long|none` picks the failure, `?presentation=grid`
  * the phone toolbar, `?mergeable=yes|conflicts|checking` the PR's
  * mergeability and `?autoMerge=off` turns auto-merge off.
+ * `?title=short|long` gives the PR monitor a title and `?branch=` names the
+ * environment's branch; an opened link lands in `document.body.dataset.openedUrl`.
  * `?terminalControls` registers a stub tab factory to enable the toolbar buttons.
  * A `fixture:pr-base-branch` window event changes the PR's branch while open.
  */
@@ -97,6 +131,8 @@ export function AutoMergeErrorFixture() {
       hasMergeConflicts,
       params.get("autoMerge") !== "off",
       params.has("unknownBase") ? null : (params.get("base") ?? "main"),
+      params.get("branch"),
+      PULL_REQUEST_TITLES[params.get("title") as keyof typeof PULL_REQUEST_TITLES],
     ),
   );
   useEffect(() => {

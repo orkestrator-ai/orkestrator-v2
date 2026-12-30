@@ -202,6 +202,48 @@ describe("PR monitor terminal lifecycle", () => {
     ]);
   });
 
+  test.each(["feat: the next change", undefined])(
+    "a pause while a replacement is being linked never announces it under the old title (%p)",
+    async (title) => {
+      const harness = createLifecycleHarness();
+      const reading = (url: string, state: "open" | "merged", name?: string) => async () => ({
+        url,
+        state,
+        title: name,
+        hasMergeConflicts: false,
+        checkSummary: null,
+        checkSummaryStatus: "skipped" as const,
+      });
+      harness.tasks.set("env-1", inProgressTask());
+      harness.detectors.set("env-1", reading(PR1, "merged", "fix: the old change"));
+      harness.service.sync([harness.addEnvironment("env-1", { prUrl: PR1, prState: "open" })]);
+      await harness.advance(20_000);
+      expect(harness.events().at(-1)?.state).toMatchObject({
+        prUrl: PR1,
+        prState: "merged",
+        prTitle: "fix: the old change",
+      });
+
+      harness.detectors.set("env-1", reading(PR2, "open", title));
+      const lookup = harness.gateNextTaskLookup();
+      const advanced = harness.advance(DISCOVERY);
+      await lookup.reached;
+      // Stored, and waiting for the ticket: the pause announces the entry as it is.
+      expect(harness.durable.get("env-1")).toEqual({ prUrl: PR2, prState: "open" });
+      harness.service.pause("env-1");
+      lookup.release();
+      await advanced;
+      await harness.flush();
+
+      const announced = [
+        ...harness.events().map((event) => event.state),
+        ...harness.service.revisionedSnapshot().entries,
+      ].filter((state) => state?.prUrl === PR2);
+      expect(announced.length).toBeGreaterThan(1);
+      for (const state of announced) expect(state.prTitle).toBe(title);
+    },
+  );
+
   test("explicit refresh, completion edges and new intents bypass the quiet terminal delay", async () => {
     const harness = createLifecycleHarness();
     await mergeWhileTracked(harness);

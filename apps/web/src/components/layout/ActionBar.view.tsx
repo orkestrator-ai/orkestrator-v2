@@ -158,7 +158,7 @@ function BranchName({ children, mismatch = false }: { children: ReactNode; misma
     <code
       data-target-mismatch={mismatch ? "true" : undefined}
       className={cn(
-        "rounded-md px-1.5 py-0.5 font-mono text-xs break-all",
+        "rounded-md px-1.5 py-0.5 font-mono text-xs [overflow-wrap:anywhere]",
         mismatch ? "bg-destructive/15 font-semibold text-failure" : "bg-primary/12 text-blue-300",
       )}
     >
@@ -385,6 +385,8 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
     mergeTargetMismatch,
     mergeDestination,
     mergePrIdentity,
+    prUrl,
+    prTitle,
   } = useActionBarController({ presentation });
   // Below the phone breakpoint the left panel is a drawer that ignores the
   // sidebar toggle, even while the desktop bar is giving way to the grid.
@@ -396,6 +398,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
     mergePrIdentity,
     mergeDestination,
     autoMerge,
+    prTitle,
   );
   const autoMergeHold = useAutoMergeHold(selectedEnvironment?.id ?? "", selectedEnvironment);
   const mergeability = prMergeability(hasMergeConflicts);
@@ -1928,6 +1931,7 @@ export function ActionBar({ presentation = "bar" }: ActionBarProps) {
             )
           }
           targetMismatch={mergeTargetMismatch}
+          pullRequest={prUrl ? { url: prUrl, title: prTitle } : null}
           prIdentity={mergePrIdentity ?? undefined}
           prLabel={pullRequestLabel(mergeDestination?.expectedPrUrl)}
           deletesBranch={Boolean(

@@ -207,6 +207,7 @@ export function TicketViewFixture() {
             prUrl: PR_URL,
             prState: "open",
             hasMergeConflicts: false,
+            prTitle: "feat(tickets): keep the notes bar in view",
             checkSummary: ready
               ? { passed: 6, total: 6, pending: 0 }
               : { passed: 4, total: 6, pending: 2 },

@@ -309,6 +309,40 @@ describe("PrMonitorService", () => {
     harness.service.shutdown();
   });
 
+  test("announces the title with the PR it was read for", async () => {
+    const harness = createHarness();
+    harness.service.sync([openPr()]);
+    expect(harness.service.snapshot()[0]).not.toHaveProperty("prTitle");
+    harness.setDetect(async () => detection({ title: "fix: a title" }));
+    await harness.fireNext();
+    expect(harness.stateEvents().at(-1)?.state.prTitle).toBe("fix: a title");
+    // A rename alone is announced, and needs no write to the environment.
+    harness.setDetect(async () => detection({ title: "fix: a better title" }));
+    await harness.fireNext();
+    expect(harness.stateEvents().at(-1)?.state.prTitle).toBe("fix: a better title");
+    expect(harness.calls.persist).toHaveLength(0);
+    // A reading without a title keeps the last one for the same PR.
+    harness.setDetect(async () => detection());
+    await harness.fireNext();
+    expect(harness.service.snapshot()[0]?.prTitle).toBe("fix: a better title");
+    // A replacement PR whose write fails still shows the old URL, so the old title stays.
+    const url = "https://github.com/org/repo/pull/2";
+    harness.setDetect(async () => detection({ url, title: "feat: another" }));
+    harness.failPersistOnce(new Error("disk full"));
+    await harness.fireNext();
+    expect(harness.service.snapshot()[0]).toMatchObject({
+      prUrl: "https://github.com/org/repo/pull/1",
+      prTitle: "fix: a better title",
+    });
+    await harness.fireNext();
+    expect(harness.service.snapshot()[0]).toMatchObject({ prUrl: url, prTitle: "feat: another" });
+    // A replacement read without a title never inherits the previous one.
+    harness.setDetect(async () => detection());
+    await harness.fireNext();
+    expect(harness.service.snapshot()[0]).not.toHaveProperty("prTitle");
+    harness.service.shutdown();
+  });
+
   test("a replacement detection without merge state clears the in-memory target", async () => {
     const harness = createHarness();
     harness.service.sync([openPr({ prMergeability: "clean" })]);

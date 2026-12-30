@@ -119,6 +119,15 @@ test("the query names repositories only through variables", () => {
   expect(args.slice(0, 4)).toEqual(["api", "graphql", "--hostname", "github.com"]);
 });
 
+test("the shared query reads each PR's title", async () => {
+  const { reader, calls } = harness(async (args) =>
+    answer(args, () => ({ title: "fix: a title" })),
+  );
+  const reading = await reader.read(GROUP, url(1));
+  expect(queryText(calls[0]!)).toContain("on PullRequest { url title ");
+  expect(reading?.pullRequest.title).toBe("fix: a title");
+});
+
 const queryText = (args: string[]) => args.find((arg) => arg.startsWith("query="))!;
 const contextSelections = (args: string[]) => queryText(args).split("...prc }").length - 1;
 

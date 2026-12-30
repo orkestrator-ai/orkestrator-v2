@@ -71,6 +71,27 @@ async function saved(pressed: boolean) {
   });
 }
 
+/** What the PR monitor announces for the environment's pull request. */
+function monitorState(
+  overrides: Partial<PrMonitorEnvironmentState> = {},
+): PrMonitorEnvironmentState {
+  return {
+    environmentId: "env-1",
+    mode: "normal",
+    checkInProgress: false,
+    consecutiveErrors: 0,
+    lastCheckAt: "2026-11-06T10:00:00.000Z",
+    lastSuccessfulCheckAt: "2026-11-06T10:00:00.000Z",
+    prUrl: "https://github.com/acme/repo/pull/7",
+    prState: "open",
+    hasMergeConflicts: false,
+    checkSummary: { passed: 18, total: 20, pending: 0 },
+    viewerCanMerge: true,
+    mergeability: "unstable",
+    ...overrides,
+  };
+}
+
 let restoreDomains: () => void;
 beforeEach(() => {
   const domains = spyOn(getWindowScope().commandScope().client.domains, "get").mockReturnValue({
@@ -112,8 +133,15 @@ describe("AutoMergeToggleButton", () => {
     expect(autoMergeCalls().at(-1)).toEqual({ environmentId: "env-1", enabled: false });
   });
 
-  test("sends the accepted non-target base only after confirmation", async () => {
+  test.each([
+    ["#7", undefined],
+    ["#7 fix: a known title", "fix: a known title"],
+  ])("sends the accepted non-target base only after confirming %s", async (label, prTitle) => {
     answerAutoMerge();
+    appCommandStore(prMonitorStore).setState({
+      states: new Map([["env-1", monitorState({ prTitle })]]),
+      syncStatus: "current",
+    });
     const release = { ...destination, expectedBaseRef: "release" };
     appCommandStore(environmentStore)
       .getState()
@@ -122,6 +150,9 @@ describe("AutoMergeToggleButton", () => {
     fireEvent.click(toggle());
     expect(autoMergeCalls()).toEqual([]);
     const accept = await screen.findByRole("button", { name: "Accept and turn on auto-merge" });
+    expect(
+      screen.getByRole("link", { name: `${label} (opens the pull request on GitHub)` }),
+    ).toBeTruthy();
     expect(autoMergeCalls()).toEqual([]);
     await act(async () => {
       fireEvent.click(accept);
@@ -148,22 +179,8 @@ describe("AutoMergeToggleButton", () => {
     appCommandStore(environmentStore)
       .getState()
       .setEnvironments([environment({ autoMerge: true, prMergeability: "unstable" })]);
-    const state: PrMonitorEnvironmentState = {
-      environmentId: "env-1",
-      mode: "normal",
-      checkInProgress: false,
-      consecutiveErrors: 0,
-      lastCheckAt: "2026-11-06T10:00:00.000Z",
-      lastSuccessfulCheckAt: "2026-11-06T10:00:00.000Z",
-      prUrl: "https://github.com/acme/repo/pull/7",
-      prState: "open",
-      hasMergeConflicts: false,
-      checkSummary: { passed: 18, total: 20, pending: 0 },
-      viewerCanMerge: true,
-      mergeability: "unstable",
-    };
     appCommandStore(prMonitorStore).setState({
-      states: new Map([["env-1", state]]),
+      states: new Map([["env-1", monitorState()]]),
       syncStatus: "current",
     });
     renderInAppCommandScope(

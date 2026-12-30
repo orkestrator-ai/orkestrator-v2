@@ -246,7 +246,14 @@ export function handleSessionMessage(message: JsonObject): boolean {
     write({ jsonrpc: "2.0", id: message.id, result: sessionPayload() });
     // Straight after the answer, as agents do: this lands before the bridge
     // has attached a handler for the session it has only just learned about.
-    announceCommands("fake-session");
+    // It is a second write, so on a busy host it can also land long after; a
+    // test that needs that order holds it with a release file.
+    const commandsReleaseFile = process.env.FAKE_ACP_COMMANDS_RELEASE_FILE;
+    if (commandsReleaseFile) {
+      whenFileExists(commandsReleaseFile, () => announceCommands("fake-session"));
+    } else {
+      announceCommands("fake-session");
+    }
     if (process.env.FAKE_ACP_VENDOR_REQUEST_FILE) {
       write({
         jsonrpc: "2.0",

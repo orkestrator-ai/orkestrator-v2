@@ -107,6 +107,16 @@ ENV PATH="/usr/local/bin:/opt/engine:/usr/bin:/bin:/usr/sbin:/sbin" \
     HOME=/home/bun XDG_RUNTIME_DIR=/dev/shm/ork-worker \
     DOCKER_HOST=unix:///dev/shm/ork-worker/docker.sock \
     ORKESTRATOR_PORTABLE_WORKER=1
+# Debian's /etc/profile gives every sh and bash login shell a PATH of its own,
+# without /opt/engine and the sbin folders. Test commands run in such a shell.
+# Put the PATH above back, written from it so that the two cannot differ. A login
+# over SSH starts without this environment, so docker also needs its address.
+# zsh keeps the PATH it inherits, which may hold more, and needs this only then.
+RUN printf '%s\n' "export PATH='$PATH'" \
+      "export DOCKER_HOST=\"\${DOCKER_HOST:-$DOCKER_HOST}\"" > /etc/profile.d/ork-worker.sh && \
+    chmod 644 /etc/profile.d/ork-worker.sh && \
+    printf '%s\n' 'case ":$PATH:" in' '  *:/opt/engine:*) ;;' \
+      '  *) . /etc/profile.d/ork-worker.sh ;;' 'esac' >> /etc/zsh/zprofile
 # Moby seccomp/v0.3.0. The Docker client must supply the profile explicitly.
 ADD --checksum=sha256:cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 https://raw.githubusercontent.com/moby/profiles/4b8214fc4971e06172938a1f1554ccff6647ee80/LICENSE /usr/local/share/moby-profiles/LICENSE
 ADD --checksum=sha256:6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6 https://raw.githubusercontent.com/moby/profiles/4b8214fc4971e06172938a1f1554ccff6647ee80/seccomp/default.json /usr/local/share/moby-profiles/default.json

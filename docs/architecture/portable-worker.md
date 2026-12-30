@@ -581,8 +581,9 @@ No port is published on the Docker host.
    worker the setting is written to its volume and takes effect when it next
    starts.
 3. From an allowed device, run `ssh bun@ork-worker`, substituting the actual
-   Tailscale name if different. To inspect the nested containers in a new
-   shell, run `/opt/engine/docker -H unix:///dev/shm/ork-worker/docker.sock ps`.
+   Tailscale name if different. To inspect the nested containers, run
+   `docker ps`. On a worker from an older image that does not find `docker`, run
+   `/opt/engine/docker -H unix:///dev/shm/ork-worker/docker.sock ps`.
 4. Run `ork-worker ssh off` on the Docker host to disable SSH. Revoke the
    corresponding tailnet grants when access is no longer needed.
 
@@ -629,6 +630,18 @@ blanket trust for the home volume or other projects.
   library). Language toolchains such as Rust are not included.
 - Installers can use xz-utils, zip, unzip, wget and gnupg2. The sudo package
   is installed without granting `bun` passwordless root access.
+- `docker` is the worker's own client and talks to the worker's private engine,
+  never to the Docker host.
+
+All of these tools are available in login shells too: in terminals, in the shells
+agents start, in the test commands of a pipeline (`bash -lc`) and in SSH sessions.
+Debian's `/etc/profile` replaces `PATH` in every `sh` and `bash` login shell, which
+would drop `/opt/engine` (Docker), `/usr/sbin` and `/sbin`. The image therefore
+writes its own `PATH` to `/etc/profile.d/ork-worker.sh`, which also sets
+`DOCKER_HOST` where it is missing. A `zsh` login shell keeps the `PATH` it inherits
+and reads that file only when `/opt/engine` is not in it. To add a folder for the
+whole worker, change `ENV PATH` in the
+[Dockerfile](../../docker/portable/Dockerfile): the file is generated from it.
 
 `bun` cannot install system packages. When a project needs one that the image
 lacks, the owner of the Docker host can add it to the running worker from that
@@ -933,7 +946,9 @@ From a checkout with the built image, run
 It uses a disposable container with networking disabled and the standard
 sandbox. It runs a local mise setup offline, checks interactive zsh and
 trust isolation, checks the tools and locale, and launches Chromium as
-`bun`. It compiles, links and runs small C, C++ and OpenSSL programs, and names
+`bun`. It opens `bash`, `sh` and `zsh` login shells, with and without the image's
+environment, and names any folder of the image's `PATH` that one of them lost.
+It compiles, links and runs small C, C++ and OpenSSL programs, and names
 a build tool that is missing. It also checks the profile against its baseline,
 probe diagnostics, refusal before setup, offline Tailscale and its SSH switch, pairing and replay,
 leaf status, the standalone updater, launcher restart, the Bun record after

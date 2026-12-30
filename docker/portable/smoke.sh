@@ -15,6 +15,30 @@ for tool in xz zip unzip wget gpg rg fzf delta starship less man nano vim sudo d
   gcc g++ cc c++ ld make pkg-config; do
   command -v "$tool" >/dev/null || { echo "The image is missing $tool" >&2; exit 1; }
 done
+# This shell has the image's own PATH. Login shells must keep each folder of it,
+# also one that starts without the image's environment, as over SSH.
+check_login_shell() {
+  local label=$1 found folder folders
+  shift
+  # The marker skips whatever an interactive shell prints first.
+  found=$("$@" 'printf "\nlogin:%s|%s|%s\n" "$PATH" "$(command -v docker)" "$DOCKER_HOST"' 2>/dev/null </dev/null |
+    sed -n 's/^login://p') || :
+  IFS=: read -ra folders <<<"$PATH"
+  for folder in "${folders[@]}"; do
+    [[ ":${found%%|*}:" == *":$folder:"* ]] || { echo "A login shell ($label) lost $folder from PATH" >&2; exit 1; }
+  done
+  [[ ${found#*|} == "/opt/engine/docker|$DOCKER_HOST" ]] ||
+    { echo "A login shell ($label) does not find the worker's own Docker" >&2; exit 1; }
+}
+for login in 'bash -lc' 'sh -lc' 'zsh -lc' 'bash -ilc' 'zsh -ilc'; do
+  read -ra command <<<"$login"
+  check_login_shell "$login" "${command[@]}"
+done
+for login in 'bash -lc' 'sh -lc' 'zsh -lc'; do
+  read -ra command <<<"$login"
+  check_login_shell "$login without the image environment" env -i HOME="$HOME" PATH=/usr/bin:/bin "${command[@]}"
+done
+echo 'Login shells keep every PATH folder of the image and find its Docker'
 zip -v >/dev/null
 python3 --version
 if sudo -n true 2>/dev/null; then exit 1; fi

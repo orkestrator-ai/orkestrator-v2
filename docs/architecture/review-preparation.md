@@ -528,7 +528,9 @@ It counts all readable JUnit cases and saves up to 20,000 rows in 16 MiB.
 Failures take priority, and the tree reports omitted rows and partial counts.
 Each of at most 1,000 failure snippets holds up to 4,000 characters. The
 `get_review_validation_tests` command reads the saved list and joins verdicts
-from the workflow's sealed package after checking its digest. Concurrent
+from the workflow's sealed package after checking its digest. Asked with
+`lookFor`, as the Test step does, it also says what each failing test lacks on
+the machine ([test-step.md](test-step.md#a-test-this-machine-cannot-run)). Concurrent
 commands that share a working directory can pick up each other's reports
 in the default locations. Each command has its own
 `ORKESTRATOR_TEST_REPORT_DIR`.
@@ -569,7 +571,16 @@ one self-contained function. It reads:
   a preload is not one test's own helper. Any other module in the import graph
   counts only when its code names a changed file's full path, as a module that
   reads that file at run time does; a directory or a bare file name there does
-  not. Comments never count: each file is read without them (Bun's
+  not. **A root file whose name many files carry** (`AGENTS.md`,
+  `package.json`) has no longer path than its name, so naming it proves
+  nothing. It counts only where the code reads it from the root: by a relative
+  path that leads there, joined onto the root folder, or by its bare name in a
+  call that reads files. A name that comes from a list counts where that same
+  variable is joined onto the root and read. A path that starts in the working
+  directory (`process.cwd()`, a bare name, `path.resolve("x")`) is judged by the
+  folder the test ran in, which is read from the file name the runner printed; when
+  nothing shows it, the path proves nothing. A mere mention leaves the test `undetermined`, never
+  `unrelated`. Comments never count: each file is read without them (Bun's
   transpiler). A directory match reports that directory as `changedPath`.
   Before this rule, a doc comment naming `apps/web` in a protocol module that
   most backend tests load made a web-only branch's backend failures `related`.
@@ -636,7 +647,9 @@ tests on the merge base itself (`validation-merge-base-rerun.ts`):
   Local reruns use the backend's managed Bun and their own reserved port block
   and Compose project.
 - **Evidence.** A completed single-file run must name the test explicitly and
-  account for its results. A failure with matching diagnostics adds
+  account for its results. Diagnostics match by a fingerprint of the error and
+  what it received (`validation-bun-diagnostics.ts`), also when the error holds
+  another one inside it, and whatever line of the file it is on. A failure with matching diagnostics adds
   `failed-on-merge-base` and the report labels it `pre-existing`. An explicit
   pass adds `passed-on-merge-base` as context and is excluded from shared
   pre-existing evidence unless independent evidence confirms a base failure.

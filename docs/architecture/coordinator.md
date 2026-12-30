@@ -1839,7 +1839,13 @@ task 4), and the container's own bridge refused a provider-sandbox prompt
 with 422. Installing the two packages would not help: under Docker's default
 seccomp profile bubblewrap cannot create its user namespace (the CLI's own
 availability check fails too), and without seccomp it cannot mount `/proc`
-over Docker's masked one. The container is the sandbox there.
+over Docker's masked one. The container is the sandbox there. A
+[portable worker](portable-worker.md#command-sandbox) is a container too, but
+its image ships both programs, and the probe is expected to pass under the
+settings it runs with. Read-only turns, and sessions whose execution policy sets
+`sandbox: "provider"`, can then use the sandbox on the worker itself. The probe
+still decides on each host, and other sessions there run their commands without
+the sandbox.
 
 Three consumers use it:
 
@@ -1861,8 +1867,8 @@ Three consumers use it:
 Such a turn runs under `READ_ONLY_TURN_POLICY`, the coordinator's boundary,
 but no launcher has qualified the host for it. It used to ask the CLI for a
 required sandbox whatever the host, so the pinned CLI refused the whole turn
-before any model call where `bwrap` or `socat` is missing (every container:
-the image ships neither), and under AppArmor's `bwrap-userns-restrict` the
+before any model call where `bwrap` or `socat` is missing (every container
+environment: the image ships neither), and under AppArmor's `bwrap-userns-restrict` the
 turn ran and every Bash call failed in `apply-seccomp`.
 
 Now the bridge decides per turn (`claudeReadOnlyCommandSandbox`): a

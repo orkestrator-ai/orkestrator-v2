@@ -10,6 +10,7 @@ import type { StructuredReviewReport } from "@orkestrator/protocol/structured-re
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { StorageService } from "../storage/service.js";
 import { MAX_CAPACITY_WAIT_MS, type ChangeTestScan } from "../test-selection/index.js";
+import { suiteReport, type SuiteTest } from "../test-selection/test-selection-test-support.js";
 import type { BuildPipelineService } from "./service.js";
 import {
   cleanReview,
@@ -57,6 +58,12 @@ export const reviewWithFinding: StructuredReviewReport = {
   verdict: { ready: "with-fixes", reasoning: "One bug." },
 };
 
+export const suiteCommand = (target: string) => ({
+  kind: "command" as const,
+  target,
+  reason: "Covers it.",
+});
+
 type Outcome =
   | "passed"
   | "failed"
@@ -101,6 +108,10 @@ export class FakeRepository {
   /** Tests a commit after `from` affects. */
   affected: Array<{ from: string; file: string; via: string }> = [];
   outcomes = new Map<string, Outcome>();
+  /** The tests of a command that runs a suite, which decide whether it passes. */
+  suites = new Map<string, SuiteTest[]>();
+  /** Programs the machine has, whatever a Fix says of them. */
+  installed: string[] = [];
   /** Every command the runner started, in order, with the commit. */
   readonly ran: Array<{ command: string; head: string }> = [];
   /** Commands the validation worker skips, with the reason it records. */
@@ -191,7 +202,9 @@ export class FakeRepository {
       const reason = stopped ? undefined : this.workerSkips.get(result.command);
       if (reason) return { ...result, status: "skipped", exitCode: null, limitation: reason };
       const files = this.outcome(result.command);
-      const own = this.outcomes.get(result.command) ?? "passed";
+      const own = this.suites.get(result.command)?.some((one) => one.is !== "passed")
+        ? "failed"
+        : (this.outcomes.get(result.command) ?? "passed");
       if (!stopped && (own === "no-room" || files.some((entry) => entry.outcome === "no-room"))) {
         return {
           ...result,
@@ -233,8 +246,14 @@ export class FakeRepository {
     };
   }
 
-  report(run: ReviewValidationRun, resultId: string): ReviewValidationTestReport {
+  report(
+    run: ReviewValidationRun,
+    resultId: string,
+    lookFor?: readonly string[],
+  ): ReviewValidationTestReport {
     const result = run.results.find((entry) => entry.id === resultId)!;
+    const suite = this.suites.get(result.command);
+    if (suite) return { ...suiteReport(suite, lookFor, this.installed), resultId };
     const files = this.outcome(result.command).filter(
       (entry) => !["unclear", "missing-tool", "no-docker"].includes(entry.outcome),
     );
@@ -360,7 +379,11 @@ export class FakeRepository {
         return this.currentRun;
       }
       case "get_review_validation_tests":
-        return this.report(this.currentRun!, String(args.resultId));
+        return this.report(
+          this.currentRun!,
+          String(args.resultId),
+          args.lookFor as string[] | undefined,
+        );
       case "get_environment_uncommitted_paths":
         return { head: this.head, paths: [] };
       case "get_environment_commit_ancestry":

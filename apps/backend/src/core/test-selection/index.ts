@@ -25,12 +25,18 @@ export {
 } from "./checker.js";
 export { parseChangeTestConfig, type ChangeTestConfig } from "./config.js";
 export { createDockerUnavailableScanner } from "./docker-unavailable.js";
-export { recordGap, recordTestGaps, recordWaitingTestsAsGaps } from "./gaps.js";
+export {
+  recordGap,
+  recordKnownMachineGaps,
+  recordTestGaps,
+  recordWaitingTestsAsGaps,
+} from "./gaps.js";
 export {
   MISSED_GROUPS_LIMITATION,
   MISSING_TOOL_LIMITATION,
   missingToolLimitation,
   NO_TESTS_LIMITATION,
+  shownToolName,
 } from "./missing-tool.js";
 export { planTestRun, runnableItems, type PlannedTestRun } from "./planner.js";
 export { TEST_RUN_PREFIX } from "./run-id.js";

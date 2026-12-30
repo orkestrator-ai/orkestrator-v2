@@ -108,6 +108,7 @@ const HANDOVER_RESULT = {
     fullSuiteRequest: null,
     notCovered: [],
     noTestsReason: null,
+    cannotRunHere: [],
   },
 };
 

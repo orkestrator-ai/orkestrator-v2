@@ -106,4 +106,57 @@
   start case failed 18 of 18 by 68.5 to 71 px: 6 in Chromium, 6 in WebKit, and 6
   in WebKit with slow frames, which only the new check caught.
 - **Under load:** 32 of 32 in WebKit (load average 36 to 51), with 11 or more
-  samples of every fold. The 800-run repeat had not run when this was written.
+  samples of every fold. The 800-run repeat ran later (see the last section).
+
+## WebKit commands that ran no test (2026-12-30)
+
+- **Failure:** both WebKit commands exited 1 after eight minutes in the last two
+  validation runs, on `8c857ac2c` too. Neither ran a test: `playwright install`
+  gave up with "An active lockfile is found" on `__dirlock` in the private
+  browsers directory.
+- **Root cause:** `scripts/playwright-webkit-host-libs.ts`, not a test or the app.
+  It links every directory of the shared browser cache into the private one. It
+  ran while another checkout was installing a browser, so it also linked
+  Playwright's lock. That install ended, and the link pointed nowhere but still
+  blocked the lock. `main` has the same script.
+- **Reproduced:** yes. In a private directory with such a link,
+  `mise run playwright:install` exited 1 after 7 m 50 s; without it, 0 after 1.3 s.
+- **Fix:** the script never links the lock and removes a link left earlier. Its
+  new unit test fails with the old script.
+
+## Wheel cut short in WebKit (2026-12-30)
+
+- **Failure:** `a reader scrolling up into unmeasured rows keeps their place across
+  slow frames`, phone layout: wheel moves 44, 247, 240, 237, 240, 235 where each
+  must exceed 200. It was the one failure of 96 when the plain WebKit command ran
+  on `8c857ac2c`'s specs and app (five workers, load average about 32).
+- **Root cause:** the test. WebKit animates a wheel. When its first step already
+  mounts a row above, that row measures 210 px (desktop: 231 px) shorter than its
+  estimate, the browser clamps the list, and Virtuoso's correction puts the reader
+  back where that step took them. The correction cancels the rest of the
+  animation. The reader keeps their place; the wheel just ends early. The failing
+  trace does not record this; it was read from the reproduction.
+- **Not this branch:** with random work of up to 40 ms on the page's main thread, a
+  probe of the first wheel fell short in 33 of 153 on this branch's app and 37 of
+  151 on the merge base's (`fdc1f5c3e`), by the same steps, 44 px among them. The
+  merge base's own test failed 4 of 20 on its own app, each time on the first
+  wheel only.
+- **Fix:** in WebKit the test turns the wheel again until the distance is covered.
+  In both engines every wheel must now leave the row at the top of the viewport
+  where it took it. Chromium must still cover each distance with one wheel.
+- **Still finds the fault:** with the library's longer "up" direction (0793)
+  switched off, Chromium failed 3 of 10, the row going back 208 to 231 px. WebKit
+  failed 0 of 20, and the old test did not fail there either (0 of 20), so only
+  Chromium proves that fix. With it on, the new test passed 20 of 20 in WebKit
+  with the random work, and 10 of 10 in Chromium.
+
+## Checks on `8c857ac2c` and what is left (2026-12-30)
+
+- The 800-run repeat in WebKit passed 800 of 800 (16 workers, load average 8 to 61).
+- With the merge base's app, the slow start case still failed 6 of 6 in each
+  engine, by 68.5 to 70.7 px.
+- **Open, not fixed here:** `a live group crossing the fold threshold folds into its
+  line` waits in `readGroupProbe` for a painted sample. With 20 or 40 ms of work in
+  every frame WebKit takes none, and 16 of 16 runs failed (15 on that wait, one on
+  the test's time limit). `main` has the same wait. No WebKit run of this branch
+  failed on it without the added work.

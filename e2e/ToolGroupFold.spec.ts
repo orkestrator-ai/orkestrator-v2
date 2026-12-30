@@ -502,16 +502,57 @@ for (const { reducedMotion, slowStart } of [
   }
 }
 
+/**
+ * Follows the row at the top of the viewport through one wheel: how far down
+ * each `scroll` event found it, and where it is at rest. A row above it that
+ * shrinks with nothing compensating takes it back up without a scroll event.
+ */
+async function followTopRow(scroller: Locator) {
+  await scroller.evaluate((element) => {
+    const top = () => element.getBoundingClientRect().top;
+    const row = Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-index]")).find(
+      (candidate) => candidate.getBoundingClientRect().bottom > top(),
+    )!;
+    const offset = () => row.getBoundingClientRect().top - top();
+    const start = offset();
+    let furthest = 0;
+    const onScroll = () => {
+      furthest = Math.max(furthest, offset() - start);
+    };
+    // Before Virtuoso's own listener, which mounts the row that shrinks.
+    window.addEventListener("scroll", onScroll, true);
+    (window as unknown as { __topRow: () => object }).__topRow = () => {
+      window.removeEventListener("scroll", onScroll, true);
+      return { connected: row.isConnected, furthest, resting: offset() - start };
+    };
+  });
+  return () =>
+    scroller.evaluate(() =>
+      (
+        window as unknown as {
+          __topRow: () => { connected: boolean; furthest: number; resting: number };
+        }
+      ).__topRow(),
+    );
+}
+
 // Flake 0793. A row an upward scroll mounts above the viewport is placed at
 // Virtuoso's 320 px estimate and measured two frames later; Virtuoso keeps the
 // rows on screen in place only while its scroll direction is still "up", which
 // it used to drop 50 ms after the scroll. When those frames came later, the
 // text row measured about 230 px shorter with nothing compensating, and the
-// reader's 250 px wheel left them 19 px (phone: 40 px) from the end. Each wheel
-// here reaches rows not yet measured, and the frame after every scroll is
-// slow; before the patch 15 of 16 runs lost at least one of the six wheels.
+// reader's 250 px wheel left them 19 px (phone: 40 px) from the end. Each
+// distance here reaches rows not yet measured, and the frame after every scroll
+// is slow; before the patch 15 of 16 runs lost at least one of the six.
+//
+// Chromium covers each distance with one wheel. WebKit animates a wheel, and
+// the correction for a row measured above cancels what is left of it: the
+// reader keeps their place, but only 25 to 150 px on (flake 10774).
+// There the wheel is turned again for the rest, and every wheel must leave the
+// row at the top where it took it.
 test("a reader scrolling up into unmeasured rows keeps their place across slow frames", async ({
   page,
+  browserName,
 }) => {
   await page.goto("/streaming-transcript?long=1&fold=1");
   await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(2);
@@ -534,12 +575,22 @@ test("a reader scrolling up into unmeasured rows keeps their place across slow f
   const box = (await scroller.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 100);
   const moved: number[] = [];
-  for (let wheel = 0; wheel < 6; wheel += 1) {
-    const before = await bottomGap(page);
-    await page.mouse.wheel(0, -250);
-    await expect.poll(() => bottomGap(page)).not.toBe(before);
-    await scrollQuiet(scroller);
-    moved.push((await bottomGap(page)) - before);
+  for (let distance = 0; distance < 6; distance += 1) {
+    const start = await bottomGap(page);
+    let covered = 0;
+    do {
+      const before = await bottomGap(page);
+      const topRow = await followTopRow(scroller);
+      await page.mouse.wheel(0, covered - 250);
+      await expect.poll(() => bottomGap(page)).not.toBe(before);
+      await scrollQuiet(scroller);
+      covered = (await bottomGap(page)) - start;
+      const { connected, furthest, resting } = await topRow();
+      expect(connected, "the row at the top stayed mounted").toBe(true);
+      expect(furthest, "how far the wheel took the row").toBeGreaterThan(0);
+      expect(furthest - resting, "how far the row went back").toBeLessThanOrEqual(2);
+    } while (browserName === "webkit" && covered <= 200);
+    moved.push(covered);
   }
   for (const distance of moved)
     expect(distance, `wheel moves ${moved.join(", ")}`).toBeGreaterThan(200);

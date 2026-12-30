@@ -18,6 +18,7 @@ export function useAutoMergeConfirmation(
   prIdentity: string | null,
   destination: EnvironmentPrDestination | null,
   autoMerge: ReturnType<typeof useAutoMergeToggle>,
+  prTitle: string | null,
 ) {
   const key = destination && JSON.stringify([prIdentity, destination]);
   const [pending, setPending] = useState<string | null>(null);
@@ -51,6 +52,7 @@ export function useAutoMergeConfirmation(
           <NonTargetBranchConfirmation
             mismatch={mismatch}
             later
+            pullRequest={{ url: destination.expectedPrUrl, title: prTitle }}
             prLabel={pullRequestLabel(destination.expectedPrUrl)}
             acceptDisabled={disabled}
             onBack={close}

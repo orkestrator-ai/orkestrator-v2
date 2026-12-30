@@ -30,6 +30,7 @@ const result = {
 
 describe("merge_project_agents_md_pr", () => {
   it("must be understood whole, and answers each outcome", () => {
+    // Not `baseBranch`: a machine that predates it goes on merging as before.
     expect(mergeProjectAgentsMdPrCommand.critical).toEqual(["requestKey", "changes", "headSha"]);
     expect(mergeProjectAgentsMdPrCommand.access).toBe("admin");
     for (const answer of [

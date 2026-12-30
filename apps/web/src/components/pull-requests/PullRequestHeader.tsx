@@ -25,6 +25,7 @@ import {
   type GitHubPullRequestDetail,
   type GitHubPullRequestMergeMethod,
   type GitHubPullRequestRef,
+  type GitHubPullRequestViewTab,
 } from "@orkestrator/protocol/github-pull-requests";
 import {
   AlertDialog,
@@ -76,6 +77,7 @@ import {
   errorMessage,
   userLogin,
 } from "./pull-request-shared";
+import { PullRequestEnvironments } from "./PullRequestEnvironments";
 import { PullRequestTarget } from "./PullRequestTarget";
 import { PullRequestStateBadge } from "./PullRequestStateIcon";
 
@@ -481,11 +483,17 @@ export function PullRequestHeader({
   headerActions,
   onRefresh,
   refreshing,
+  layout = "page",
+  view = "summary",
 }: {
   pullRequest: GitHubPullRequestRef;
   detail: GitHubPullRequestDetail | undefined;
   headerActions?: ReactNode;
   projectId?: string;
+  /** `sidebar` is the right panel, which keeps the pull request when its environment opens. */
+  layout?: "sidebar" | "page";
+  /** The section on show, kept with the pull request. */
+  view?: GitHubPullRequestViewTab;
   onRefresh: () => void;
   refreshing: boolean;
 }) {
@@ -634,6 +642,12 @@ export function PullRequestHeader({
           </div>
         </>
       )}
+      <PullRequestEnvironments
+        pullRequest={pullRequest}
+        detail={detail}
+        layout={layout}
+        view={view}
+      />
     </header>
   );
 }

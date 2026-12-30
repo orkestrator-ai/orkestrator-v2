@@ -2,6 +2,7 @@ import type { MultiReviewWorkflow } from "@orkestrator/protocol/multi-review";
 import { IMPLEMENTATION_HANDOVER_JSON_SCHEMA } from "@orkestrator/protocol/implementation-handover";
 import type { StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import type { SubmittedTestList } from "@orkestrator/protocol/change-tests";
+import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import type { FakeRepository } from "../build-pipeline/test-step-test-support.js";
 import type { StorageService } from "../storage/service.js";
 import { dispatchMultiReviewAddressFindingsPrompt } from "./address-findings-dispatch.js";
@@ -21,7 +22,7 @@ import {
   REVIEW_FINGERPRINT,
   withService,
 } from "./service-test-support.js";
-import { multiReviewFixPrompt, TEST_LIST_BLOCK } from "./test-step-prompts.js";
+import { multiReviewFixPrompt } from "./test-step-prompts.js";
 
 export type Engine = "bespoke" | "graph";
 export const ENGINES: Engine[] = ["bespoke", "graph"];

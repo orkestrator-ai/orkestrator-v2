@@ -40,6 +40,7 @@ import { NativeMessage } from "@/components/chat/NativeMessage";
 import { TranscriptPromptNavigator } from "@/components/chat/TranscriptPromptNavigator";
 import { useChatColumnShiftStyle } from "@/components/chat/chat-column-shift";
 import { getNativeMessageSearchText } from "@/components/chat/native-message-search";
+import { WritingMessageContext } from "@/lib/chat/rich-identity";
 import { formatElapsed } from "@/lib/format-elapsed";
 import { AgentTurnStatusRow } from "@/components/chat/AgentTurnStatusRow";
 import type { NativeMessage as NativeMessageType } from "@/lib/chat/native-message-types";
@@ -554,6 +555,10 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
       stopBackgroundTask,
     ],
   );
+  // While the turn runs its reply is the last row. A prompt there is not
+  // answered yet, and the reply before it is finished.
+  const lastMessage = messages.at(-1);
+  const writingMessageId = isLoading && lastMessage?.role === "assistant" ? lastMessage.id : null;
   const emptyState = useMemo(
     () =>
       transcriptLoading && !composerCentered ? (
@@ -850,36 +855,38 @@ export function NativeChatShell<TMessage extends NativeMessageType>({
             onMarkDone={markCoordinatorAction}
           />
         )}
-        <VirtualizedMessageList
-          onVisibleEnd={coordinatorNavigate ? setVisibleEnd : undefined}
-          messages={messages}
-          inertRows={previewingTranscript}
-          computeItemKey={messageItemKey}
-          highlight={conversationHighlight}
-          animateArrivals
-          resolvePreviousMessage={findPreviousNativeMessage}
-          renderMessage={renderMessage}
-          header={transcriptHeader}
-          emptyState={emptyState}
-          footer={footer}
-          scrollProps={scrollProps}
-          virtuosoRef={virtuosoRef}
-          find={{
-            isActive: ownsGlobalShortcuts ?? isActive,
-            getSearchText: getNativeMessageSearchText,
-          }}
-          annotation={
-            onAddAnnotation && onUpdateAnnotationComment
-              ? {
-                  enabled: isActive && !previewingTranscript && annotationInteractionEnabled,
-                  annotations,
-                  onAdd: onAddAnnotation,
-                  onUpdateComment: onUpdateAnnotationComment,
-                  onCommentDone: onAnnotationCommentDone,
-                }
-              : undefined
-          }
-        />
+        <WritingMessageContext value={writingMessageId}>
+          <VirtualizedMessageList
+            onVisibleEnd={coordinatorNavigate ? setVisibleEnd : undefined}
+            messages={messages}
+            inertRows={previewingTranscript}
+            computeItemKey={messageItemKey}
+            highlight={conversationHighlight}
+            animateArrivals
+            resolvePreviousMessage={findPreviousNativeMessage}
+            renderMessage={renderMessage}
+            header={transcriptHeader}
+            emptyState={emptyState}
+            footer={footer}
+            scrollProps={scrollProps}
+            virtuosoRef={virtuosoRef}
+            find={{
+              isActive: ownsGlobalShortcuts ?? isActive,
+              getSearchText: getNativeMessageSearchText,
+            }}
+            annotation={
+              onAddAnnotation && onUpdateAnnotationComment
+                ? {
+                    enabled: isActive && !previewingTranscript && annotationInteractionEnabled,
+                    annotations,
+                    onAdd: onAddAnnotation,
+                    onUpdateComment: onUpdateAnnotationComment,
+                    onCommentDone: onAnnotationCommentDone,
+                  }
+                : undefined
+            }
+          />
+        </WritingMessageContext>
       </div>
 
       {scrollProps.controller && !composerCentered ? (

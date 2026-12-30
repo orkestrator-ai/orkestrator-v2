@@ -2009,6 +2009,15 @@ describe("status classification and bounds", () => {
         { role: "assistant", content: "", parts: [{ type: "tool-invocation" }] },
       ]),
     ).toBe("newest answer");
+    const withTestList = (block: string) =>
+      lastAssistantText([
+        { role: "assistant", content: `Fixed.\n\n\`\`\`orkestrator-test-list\n${block}` },
+      ]);
+    const list = '{"tests":[],"checks":[],"testFilesCommand":null,"notCovered":[]}';
+    expect(withTestList(`${list}\n\`\`\`\n`)).toBe("Fixed. [Test list handed over]");
+    // The coordinator acts on this: it must not name a list nobody can read.
+    expect(withTestList('{"tests":[]}\n```\n')).toBe("Fixed. [Test list could not be read]");
+    expect(withTestList(list)).toBe("Fixed. [Test list]");
     expect(lastAssistantText(undefined)).toBeUndefined();
     expect(lastAssistantText([{ role: "assistant", content: "x".repeat(2_000) }])!.length).toBe(
       400,

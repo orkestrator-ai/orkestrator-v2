@@ -1,5 +1,4 @@
-import { describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { describe, expect, onTestFinished, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,23 +6,27 @@ import { pathToFileURL } from "node:url";
 import * as backendModule from "../src/core/tmux/backend";
 import * as sessionModule from "../src/core/tmux/session-manager";
 import { RecurringWorkMetrics } from "../src/core/recurring/work-metrics";
+import { runCommand } from "../src/core/command-capture";
 import { SCENARIOS, measureTmuxExecs, type ExecCounts } from "../scripts/tmux-exec-count";
 
 describe("tmux exec-count CLI source layouts", () => {
   const script = path.resolve(import.meta.dir, "../scripts/tmux-exec-count.ts");
   const defaultSrc = path.resolve(import.meta.dir, "../src");
 
-  function expectMeasurement(src: string, args: string[] = []) {
+  // Runs the script as its users do. The run ends by itself, so it has no deadline
+  // of its own, which a loaded host would miss (flake 10773); one that hangs is
+  // stopped with its test. `runCommand` rejects when the script exits with an error.
+  async function expectMeasurement(src: string, args: string[] = []) {
     const seconds = 5;
-    const result = spawnSync(
+    const stop = new AbortController();
+    onTestFinished(() => stop.abort());
+    const { stdout, stderr } = await runCommand(
       process.execPath,
       ["--no-env-file", script, "--seconds", String(seconds), "--json", ...args],
-      { encoding: "utf8", timeout: 10_000 },
+      { signal: stop.signal, timeoutMs: 0 },
     );
-    if (result.error) throw result.error;
-    expect(result.stderr).toBe("");
-    expect(result.status).toBe(0);
-    const report = JSON.parse(result.stdout) as {
+    expect(stderr).toBe("");
+    const report = JSON.parse(stdout) as {
       src: string;
       seconds: number;
       rows: Array<{ scenario: string; counts: ExecCounts | null }>;
@@ -34,11 +37,11 @@ describe("tmux exec-count CLI source layouts", () => {
     for (const { counts } of report.rows) expect(counts?.total).toBeGreaterThan(0);
   }
 
-  test("loads the relocated modules without --src", () => {
-    expectMeasurement(defaultSrc);
+  test("loads the relocated modules without --src", async () => {
+    await expectMeasurement(defaultSrc);
   });
 
-  test("loads flat tmux module entry points from --src", () => {
+  test("loads flat tmux module entry points from --src", async () => {
     const src = mkdtempSync(path.join(tmpdir(), "tmux-exec-count-"));
     try {
       const core = path.join(src, "core");
@@ -51,7 +54,7 @@ describe("tmux exec-count CLI source layouts", () => {
           `export * from ${JSON.stringify(target)};\n`,
         );
       }
-      expectMeasurement(src, ["--src", src]);
+      await expectMeasurement(src, ["--src", src]);
     } finally {
       rmSync(src, { recursive: true, force: true });
     }

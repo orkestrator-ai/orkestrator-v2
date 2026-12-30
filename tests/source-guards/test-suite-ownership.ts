@@ -100,6 +100,8 @@ export const CROSS_PACKAGE_CONTRACTS: ReadonlySet<string> = new Set([
   "tests/unit/components/SettingsPage.test.tsx",
   // A stopped tab's card, the resume it sets and the send at the reset are one path.
   "tests/unit/components/UsageLimitResumeIntegration.test.tsx",
+  // The firewall's failure line must be one the backend can explain.
+  "tests/unit/firewall-policy.test.ts",
   "tests/unit/firewall-refresh.test.ts",
   // Exercises backend normalization through the renderer's pipeline adapter.
   "tests/unit/lib/opencode-pipeline-transcript.test.ts",

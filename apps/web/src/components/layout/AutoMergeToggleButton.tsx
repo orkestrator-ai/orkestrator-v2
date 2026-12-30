@@ -7,6 +7,7 @@ import type { EnvironmentPrDestination } from "@/lib/backend/config-integrations
 import { useAutoMergeConfirmation } from "./useAutoMergeConfirmation";
 import { cn } from "@/lib/utils";
 import { useEnvironmentStore } from "@/stores";
+import { monitoredPrTitle, usePrMonitorStore } from "@/stores/prMonitorStore";
 import { useAutoMergeToggle } from "./useAutoMergeToggle";
 
 /**
@@ -26,7 +27,10 @@ export function AutoMergeToggleButton({
 }) {
   const environment = useEnvironmentStore((state) => state.getEnvironmentById(environmentId));
   const autoMerge = useAutoMergeToggle(environment ?? null);
-  const confirmation = useAutoMergeConfirmation(environmentId, destination, autoMerge);
+  const prTitle = usePrMonitorStore((state) =>
+    monitoredPrTitle(state.states.get(environmentId), destination?.expectedPrUrl),
+  );
+  const confirmation = useAutoMergeConfirmation(environmentId, destination, autoMerge, prTitle);
   const { mismatch } = confirmation;
   const hold = useAutoMergeHold(environmentId, environment);
   if (!environment?.prUrl || environment.prState !== "open") return null;

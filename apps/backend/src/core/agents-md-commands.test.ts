@@ -270,7 +270,7 @@ describe("AGENTS.md command credential wiring", () => {
     }
   });
 
-  test("merging passes exactly what was approved and the project's base branch", async () => {
+  test("merging passes exactly what was approved, and the project's base branch only without one", async () => {
     const answer = { status: "merged" as const, mergeSha: "b".repeat(40) };
     const merge = spyOn(agentsMdMerge, "mergeAgentsMdPullRequest").mockResolvedValue(answer);
     const key = agentsMdRequestKey("approved-request");
@@ -288,9 +288,12 @@ describe("AGENTS.md command credential wiring", () => {
         url,
         headSha,
       });
+      // The approved branch wins over the project's current one.
+      await run({ ...args, changes: proposal.changes, baseBranch: "release" }, context);
+      expect(merge.mock.lastCall?.[1].baseBranch).toBe("release");
       // Without the approved entries there is nothing to compare the commit with.
       await expect((async () => run(args, context))()).rejects.toThrow();
-      expect(merge).toHaveBeenCalledTimes(1);
+      expect(merge).toHaveBeenCalledTimes(2);
     } finally {
       merge.mockRestore();
     }

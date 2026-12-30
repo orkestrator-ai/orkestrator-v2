@@ -465,6 +465,27 @@ export function isGitHubPullRequestRef(value: unknown): value is GitHubPullReque
   );
 }
 
+/** GitHub allows 39 characters for an owner and 100 for a repository. */
+const MAX_REPOSITORY_PART = 100;
+
+/**
+ * A pull request reference that another machine sent, or null: checked,
+ * bounded, and holding nothing but the owner, repository and number.
+ */
+export function boundedGitHubPullRequestRef(value: unknown): GitHubPullRequestRef | null {
+  if (!isGitHubPullRequestRef(value)) return null;
+  const { owner, repo, number } = value;
+  if (owner.length > MAX_REPOSITORY_PART || repo.length > MAX_REPOSITORY_PART) return null;
+  return { owner, repo, number };
+}
+
+/** The reference in a pull request URL an environment recorded, or null for any other text. */
+export function recordedGitHubPullRequestRef(
+  prUrl: string | null | undefined,
+): GitHubPullRequestRef | null {
+  return prUrl ? boundedGitHubPullRequestRef(parseGitHubPullRequestLink(prUrl)) : null;
+}
+
 export const MERGE_METHOD_ORDER: GitHubPullRequestMergeMethod[] = ["squash", "merge", "rebase"];
 
 /** The method the primary Merge button uses: the first allowed in GitHub's menu order. */

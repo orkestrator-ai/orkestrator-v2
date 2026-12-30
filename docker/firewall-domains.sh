@@ -39,6 +39,9 @@ ORK_STATE_DIR=/var/lib/orkestrator
 ORK_ADDRESSES="$ORK_STATE_DIR/domain-addresses"
 ORK_GITHUB_ACTIVE="$ORK_STATE_DIR/github-ranges-active"
 ORK_GITHUB_SEED=/etc/orkestrator-seed/github-ranges
+# Beside the seed: until when the backend asks boots not to fetch the ranges
+# (init-firewall.sh). Only an isolated test profile's backend writes it.
+ORK_GITHUB_HOLD=/etc/orkestrator-seed/github-ranges-hold
 ORK_GITHUB_CACHE="$ORK_STATE_DIR/github-ranges"
 # The live set's members when it was last applied. The kernel drops an
 # expired address on its own, between refreshes, so the live set alone cannot

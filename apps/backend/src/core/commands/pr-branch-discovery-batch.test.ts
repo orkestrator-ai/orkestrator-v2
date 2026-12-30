@@ -30,6 +30,7 @@ function answer(args: readonly string[], leaveOut?: string): string {
                 {
                   url: `https://github.com/acme/repo/pull/${branch.length}`,
                   state: "MERGED",
+                  title: `feat: ${branch}`,
                   headRefName: branch,
                   baseRefName: "main",
                   isCrossRepository: false,
@@ -50,6 +51,7 @@ describe("branch discovery batch", () => {
     expect(query).toContain("headRefName: $h1");
     expect(query).toContain("states: [OPEN, CLOSED, MERGED]");
     expect(query).toContain("first: 30");
+    expect(query).toMatch(/\btitle\b/);
     expect(args).toContain("h1=feature/b");
     expect(args.slice(0, 4)).toEqual(["api", "graphql", "--hostname", "github.com"]);
   });
@@ -65,6 +67,7 @@ describe("branch discovery batch", () => {
       {
         url: "https://github.com/acme/repo/pull/9",
         state: "MERGED",
+        title: "feat: feature/a",
         headRefName: "feature/a",
         baseRefName: "main",
         isCrossRepository: false,
@@ -234,6 +237,7 @@ describe("terminal discovery through the batch", () => {
     expect(detection).toMatchObject({
       url: "https://github.com/acme/repo/pull/7",
       state: "merged",
+      title: "feat: feature/login",
     });
     expect(queries).toHaveLength(1);
     expect(queries[0]).toContain("h0=feature/login");

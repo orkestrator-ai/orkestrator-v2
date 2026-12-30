@@ -221,6 +221,9 @@ const PullRequestFailedChecksFixture = lazy(async () => {
   fixture.installPullRequestFailedChecksFixture();
   return { default: fixture.PullRequestFailedChecksFixture };
 });
+const PullRequestEnvironmentsFixture = lazy(async () => ({
+  default: (await import("./PullRequestEnvironmentsFixture")).PullRequestEnvironmentsFixture,
+}));
 const PullRequestNotFoundFixture = lazy(async () => ({
   default: (await import("./PullRequestNotFoundFixture")).PullRequestNotFoundFixture,
 }));
@@ -229,6 +232,9 @@ const MarkdownEditorDiagramFixture = lazy(async () => ({
 }));
 const RichBlockNoticesFixture = lazy(async () => ({
   default: (await import("./RichBlockNoticesFixture")).RichBlockNoticesFixture,
+}));
+const TestListBlockFixture = lazy(async () => ({
+  default: (await import("./TestListBlockFixture")).TestListBlockFixture,
 }));
 const ExpandedViewersFixture = lazy(async () => ({
   default: (await import("./ExpandedViewersFixture")).ExpandedViewersFixture,
@@ -2690,6 +2696,12 @@ function fixtureForPath() {
         <RichBlockNoticesFixture />
       </Suspense>
     );
+  if (window.location.pathname === "/test-list-block")
+    return (
+      <Suspense fallback={null}>
+        <TestListBlockFixture />
+      </Suspense>
+    );
   if (window.location.pathname === "/markdown-editor-diagram")
     return (
       <Suspense fallback={null}>
@@ -2803,6 +2815,13 @@ function fixtureForPath() {
     return (
       <Suspense fallback={null}>
         <PullRequestNotFoundFixture />
+      </Suspense>
+    );
+  }
+  if (window.location.pathname === "/pull-request-environments") {
+    return (
+      <Suspense fallback={null}>
+        <PullRequestEnvironmentsFixture />
       </Suspense>
     );
   }

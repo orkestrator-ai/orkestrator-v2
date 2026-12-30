@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { CHANGE_TEST_RULES_PATH, defaultSuiteExceptions } from "../../scripts/change-test-rules";
 import { slowTestFiles } from "../../scripts/test-tiers";
+import { testSchedulingPolicy } from "../../packages/protocol/src/node/host-test-scheduler";
 import {
   matchesAny,
   parseChangeTestConfig,
@@ -27,6 +28,15 @@ describe("this repository's test rules (.orkestrator-change-tests.json)", () => 
   test("are readable", () => {
     expect(config.problem).toBeUndefined();
     expect(config.declared).toBe(true);
+  });
+
+  test("come with a scheduler file that the validation worker accepts", () => {
+    // The worker ignores the whole file when one rule breaks a limit, such as
+    // more than 32 patterns in an `onDemand.when`, or when it is over 16 KiB.
+    const scheduler = readFileSync(path.join(root, ".orkestrator-test-scheduler.json"), "utf8");
+    expect(Buffer.byteLength(scheduler)).toBeLessThanOrEqual(16_384);
+    const { profiles } = testSchedulingPolicy(JSON.parse(scheduler));
+    expect(Object.keys(profiles)).toContain("mise run test:agent:browser:isolated");
   });
 
   test("leave out of the default suite exactly what scripts/test-tiers.ts does", () => {

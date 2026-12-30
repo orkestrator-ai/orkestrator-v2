@@ -28,6 +28,7 @@ import {
 
 const startBuildMock = mock(async () => "pipeline-1" as string | undefined);
 const navigateToBuildMock = mock(() => {});
+const openInBrowserMock = mock(async (_url: string) => {});
 const mergeEnvironmentPrMock = mock(async () => ({ outcome: "merged" as const }));
 const setEnvironmentAutoMergeMock = mock(
   async (id: string, enabled: boolean, cleanupAfterMerge?: boolean) => ({
@@ -59,6 +60,7 @@ mock.module("@/lib/backend", () => ({
   getEnvironmentHead: mock(async () => null),
   getCachedOpenCodeModelCatalog: mock(async () => null),
   mergeEnvironmentPr: mergeEnvironmentPrMock,
+  openInBrowser: openInBrowserMock,
   setEnvironmentAutoMerge: setEnvironmentAutoMergeMock,
 }));
 
@@ -176,6 +178,7 @@ function withPullRequest(ready: boolean) {
           prState: "open",
           hasMergeConflicts: false,
           checkSummary: { passed: 3, total: 3, pending: 0 },
+          prTitle: "fix: a title",
         } as never,
       ],
     ]),
@@ -202,6 +205,7 @@ describe("the ticket view's tabs", () => {
     startBuildMock.mockClear();
     navigateToBuildMock.mockClear();
     mergeEnvironmentPrMock.mockClear();
+    openInBrowserMock.mockClear();
     setEnvironmentAutoMergeMock.mockClear();
     toastErrorMock.mockClear();
     toastSuccessMock.mockClear();
@@ -615,7 +619,13 @@ describe("the ticket view's tabs", () => {
     expect(within(bar).getByTestId("ticket-pr-state").textContent).toBe("Ready to merge");
     const merge = within(bar).getByRole("button", { name: "Merge" }) as HTMLButtonElement;
     expect(merge.disabled).toBe(false);
-    const { options } = openMergeOptions(bar);
+    const { dialog, options } = openMergeOptions(bar);
+    const link = within(dialog).getByRole("link", {
+      name: "#42 fix: a title (opens the pull request on GitHub)",
+    });
+    fireEvent.click(link);
+    expect(openInBrowserMock).toHaveBeenCalledWith(PR_URL);
+    expect(screen.getByRole("alertdialog", { name: "Merge pull request" })).toBeTruthy();
     expect(mergeEnvironmentPrMock).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(options.getByRole("button", { name: "Merge PR" }));

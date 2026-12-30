@@ -19,7 +19,7 @@ writes the transcript's scroll position; React Virtuoso renders and measures.
 | `apps/web/src/lib/transcript-scroll/arrivals.ts` | Live arrivals: which appended rows and group calls grow in, and their entrance |
 | `apps/web/src/hooks/useVirtuosoScrollState.ts` | Hook: lifetime, persistence, activation policy, compatible return shape |
 | `apps/web/src/hooks/useHeldTranscriptPlace.ts` | History paging: semantic place, source indexes, pre-commit re-capture |
-| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle; upward compensation that survives slow frames |
+| `patches/react-virtuoso@4.18.19.patch` | `cancelPendingNavigation()` on the Virtuoso handle; upward compensation that survives slow frames; rows measured before a browser clamp is reported |
 
 ## Intent and ownership
 
@@ -543,6 +543,20 @@ and `dist/index.d.ts`:
   `ToolGroupFold.spec.ts` (`a reader scrolling up into unmeasured rows keeps
   their place across slow frames`) slows the frames after each scroll; without
   this it failed 13 of 16 runs.
+- A `scroll` event that finds the list shorter than last measured, with the
+  offset at its end, measures the rows before it reports the offset
+  (`orkMeasured`). That is a browser clamp: rows mount at an estimate (320 px),
+  measure shorter, and the browser moves the offset to the new end at once, but
+  dispatches the event before the animation frame in which Virtuoso measures.
+  Reading the new offset against the old sizes unmounted the last rows, and the
+  late measurement then compensated for the shrink a second time. While a
+  transcript opened, a tool group that a reader had just focused or selected text
+  in was remounted, which lost both and left the list 800 to 1,100 px above the
+  end. In WebKit this window lasted over 100 ms, in Chromium about 15 ms. Away
+  from the end nothing is measured early: doing so moved a reader above a folding
+  group by 698 px in Chromium (8 of 30 runs).
+  `ToolGroupFold.spec.ts` (`taken as a transcript opens`) covers it in both
+  engines, and CI's Mobile shell job runs it.
 
 The dependency is pinned exactly. [`virtuoso-cancellation.test.tsx`](../../apps/web/src/lib/transcript-scroll/virtuoso-cancellation.test.tsx) exercises
 the real patched library (a control run proves the retry and the queued

@@ -13,6 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import type { AutoMergeHold } from "@/lib/pr-merge-readiness";
 import type { PrMergeability, PrTargetMismatch } from "@/lib/pr-target-mismatch";
+import { MergePullRequestLink, type MergePullRequest } from "./MergePullRequestLink";
 import { NonTargetBranchConfirmation } from "./NonTargetBranchConfirmation";
 import { cn } from "@/lib/utils";
 
@@ -23,6 +24,8 @@ export interface MergePrDialogProps {
   sourceBranch: ReactNode;
   /** The branch the PR merges into; render it red when `targetMismatch` is set. */
   targetBranch: ReactNode;
+  /** Names the PR and links to its page on GitHub, here and in the confirmation. */
+  pullRequest?: MergePullRequest | null;
   prIdentity?: string;
   prLabel?: string;
   /**
@@ -77,6 +80,7 @@ export function MergePrDialog({
   mergeability,
   sourceBranch,
   targetBranch,
+  pullRequest = null,
   prIdentity,
   prLabel,
   targetMismatch = null,
@@ -133,6 +137,7 @@ export function MergePrDialog({
         <NonTargetBranchConfirmation
           mismatch={targetMismatch}
           later={pendingConfirm.kind === "auto-merge-cleanup"}
+          pullRequest={pullRequest}
           prLabel={prLabel}
           // The option can stop being available while the question is open.
           acceptDisabled={
@@ -154,6 +159,7 @@ export function MergePrDialog({
       <AlertDialogContent className="max-h-[calc(100vh-2rem)] overflow-y-auto">
         <AlertDialogHeader>
           <AlertDialogTitle>Merge pull request</AlertDialogTitle>
+          {pullRequest && <MergePullRequestLink pullRequest={pullRequest} />}
           <AlertDialogDescription>
             {destinationUnknown ? (
               destinationMessage

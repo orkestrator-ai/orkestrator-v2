@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { scrollQuiet } from "./scroll-quiet";
 
 test("live transcript follow releases on scroll-up and re-engages at bottom", async ({
   page,
@@ -23,6 +24,8 @@ test("live transcript follow releases on scroll-up and re-engages at bottom", as
   await page.mouse.wheel(0, -600);
   await expect(atBottom).toHaveText("false");
   await expect.poll(() => distanceFromBottom(scroller)).toBeGreaterThan(50);
+  // WebKit animates a wheel over several frames; the place is where it ends.
+  await scrollQuiet(scroller);
   const releasedScrollTop = await scroller.evaluate((element) => element.scrollTop);
 
   await page.getByRole("button", { name: "Append message" }).click();
@@ -86,6 +89,7 @@ test("a small wheel release stays unfollowed through growth inside the bottom ba
   await expect(atBottom).toHaveText("false");
   await expect.poll(() => distanceFromBottom(scroller)).toBeGreaterThanOrEqual(1);
   await expect.poll(() => distanceFromBottom(scroller)).toBeLessThan(50);
+  await scrollQuiet(scroller);
   const releasedScrollTop = await scroller.evaluate((element) => element.scrollTop);
 
   await page.getByRole("button", { name: "Append message" }).click();

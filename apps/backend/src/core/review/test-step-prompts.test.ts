@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { newChangeTestState } from "@orkestrator/protocol/change-tests";
+import { TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import { testList } from "../build-pipeline/test-step-test-support.js";
 import {
   BUILD_HANDOVER_INSTRUCTION,
@@ -11,7 +12,6 @@ import {
   multiReviewGraphPreparationPrompt,
   multiReviewPreparationPrompt,
   readHandedOverTestList,
-  TEST_LIST_BLOCK,
 } from "./test-step-prompts.js";
 import { listBlock } from "./test-step-test-support.js";
 
@@ -70,6 +70,7 @@ describe("the prompts of a review that tests after its fixes", () => {
     // Where the answer is text, its example shows the field.
     for (const prompt of [BUILD_HANDOVER_INSTRUCTION, multiReviewFixPrompt(review, "excuse")]) {
       expect(prompt).toContain('"fullSuiteRequest":null');
+      expect(prompt).toContain('"cannotRunHere":[]');
     }
     expect(TEST_LIST_RULES).toContain("they win over Orkestrator's wish for a small list");
     expect(TEST_LIST_RULES).toContain("does not ask for it");

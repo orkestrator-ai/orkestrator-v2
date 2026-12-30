@@ -119,13 +119,17 @@ export function registerReviewWorkflowCommands(
       { resultId: asNonBlankString(resultId, "resultId") },
     ),
   );
-  register(getReviewValidationTestsCommand, ({ environmentId, runId, resultId }, context) =>
-    readReviewValidationTests(
-      asNonBlankString(environmentId, "environmentId"),
-      asNonBlankString(runId, "runId"),
-      asNonBlankString(resultId, "resultId"),
-      context,
-    ),
+  register(
+    getReviewValidationTestsCommand,
+    ({ environmentId, runId, resultId, lookFor }, context) =>
+      readReviewValidationTests(
+        asNonBlankString(environmentId, "environmentId"),
+        asNonBlankString(runId, "runId"),
+        asNonBlankString(resultId, "resultId"),
+        context,
+        undefined,
+        lookFor,
+      ),
   );
   register(scanChangeTestsCommand, ({ environmentId, targetBranch, listed, since }, context) =>
     scanEnvironmentTests(

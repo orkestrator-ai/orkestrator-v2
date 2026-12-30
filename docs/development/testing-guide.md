@@ -105,7 +105,18 @@ can affect instead of always running every suite:
   live agents for many minutes. Never add them by default, including for
   renderer or design-canvas changes. Add one only when the ticket or user asks
   for real-stack qualification, or the change edits the real-stack harness
-  itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`).
+  itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`) or
+  a file outside that folder that the browser suite loads, such as
+  `e2e/transcript-hold.ts`. The browser suite's `onDemand.when` rule covers each
+  of those files, and `apps/desktop/scripts/dev/isolated-browser.test.ts` fails
+  when it misses one. A rule takes at most 32 patterns, and Orkestrator ignores
+  the whole scheduler file when one has more, so some patterns cover a group of
+  files and match a few that the suite does not load. That test follows the
+  relative imports of the specs, the Playwright config and its global setup,
+  teardown and reporter to any depth.
+  From a workspace package such as `@orkestrator/protocol` it counts only the
+  files that code in the folder imports directly, not what those import in turn,
+  so most protocol changes do not start the suite.
   Spec names (`mise run test:agent:browser:isolated <name>.spec.ts`) are for your
   own runs while you work on a spec. A review plan or a pipeline's list still
   takes the whole suite, also when only one spec changed.
@@ -506,7 +517,8 @@ such as `-webkit-app-region` only run under Chromium.
 CI runs `MobileAppShellLayout.spec.ts` in Chromium and WebKit, including native
 touch compatibility-event suppression and Chromium's CDP pen input. The same
 matrix also runs the overview scroll-preservation cases from `PipelineFlow.spec.ts`
-and `GraphRunFlow.spec.ts` in both viewport layouts. Other component specs and
+and `GraphRunFlow.spec.ts`, and the cases of `ToolGroupFold.spec.ts` that keep a
+reader's place, focus and selection, in both viewport layouts. Other component specs and
 alternate-engine qualification remain opt-in. When an engine
 run finds a bug, also add a unit test that fails without the fix. Touch handling
 is the usual case:
@@ -780,7 +792,11 @@ ten files, ten minutes of running in all, five per file, and ten more minutes of
 waiting for the machine), and prints a verdict per file:
 `PASSED ALONE` (likely a load flake: record it in the flaky-test register, never
 skip it) or `FAILED ALONE` (a real failure). The files come from Bun's
-`<file>:` header before each `(fail)` line, per Turbo task; a group that failed
+`<file>:` header before each `(fail)` line, per Turbo task. An error can quote
+such a line, from a nested `bun test` for example, so a header counts only when
+the suite has that file, and a stack frame in a file seen earlier decides over a
+later header. A quoted `(fail)` line under the name of a real test file adds
+that file to the reruns, beside the file that really failed. A group that failed
 without one (a crash, a build error) is named as having nothing to rerun. The
 exit status stays the failure. `ORKESTRATOR_TEST_RERUN_FAILED=0` turns the
 reruns off.
@@ -1271,7 +1287,14 @@ retired generations and abandoned staging copies. This is also required with
 `--force --prune` to migrate an older private cache containing a real WebKit
 directory instead of a symlink. Do not prune during browser tests. If a setup
 process crashes while holding `.prepare-lock`, confirm that process has stopped
-before removing that lock directory and retrying setup.
+before removing that lock directory and retrying setup. A setup stopped with
+SIGTERM or Ctrl-C removes its own lock and partial copy.
+
+The transcript-artifact engine tests (`content-server.engines-webkit-*.test.ts`)
+need no variable: when the installed WebKit cannot start for lack of libraries,
+they prepare this copy themselves (about 25 MB of downloads the first time) and
+run from it. If that fails they fail, naming the missing libraries and the
+command above. They are skipped only when WebKit is not installed at all.
 
 The preview suite uses a browser-local loopback proxy, throwaway certificates
 and fresh contexts; it changes neither system DNS nor the trust store. Chromium

@@ -9,7 +9,6 @@
  */
 import type { AddressFindingsPreExistingFailurePolicy } from "@orkestrator/protocol/address-findings-pre-existing";
 import {
-  parseSubmittedTestList,
   requiresChangeTests,
   type ChangeTestState,
   type SubmittedTestList,
@@ -25,10 +24,12 @@ import {
   wrapSystemInstructions,
 } from "@orkestrator/protocol/review-evidence-frames";
 import { structuredReviewFindings } from "@orkestrator/protocol/structured-review";
+import { readTestListBlock, TEST_LIST_BLOCK } from "@orkestrator/protocol/test-list-block";
 import {
   addressFindingsPrompt,
   currentListSection,
   failedTestRules,
+  refusedClaimsSection,
   FINDING_LINES,
   NO_TESTS_BETWEEN_FIXES,
   REFERENCE_UPDATE_RULE,
@@ -37,9 +38,6 @@ import {
   testResultsSection,
 } from "../build-pipeline/index.js";
 import { consolidatedReportIsClean } from "./auto-pr.js";
-
-/** Info string of the code block an Address Findings turn ends with. */
-export const TEST_LIST_BLOCK = "orkestrator-test-list";
 
 /** Named in the review package, where reviewers look for validation results. */
 export const MULTI_REVIEW_TESTS_NOT_RUN_LIMITATION =
@@ -72,7 +70,7 @@ export function multiReviewPreparationPrompt(targetBranch: string): string {
 const LIST_BLOCK = `one fenced code block with the info string \`${TEST_LIST_BLOCK}\` and only this JSON object in it:
 
 \`\`\`${TEST_LIST_BLOCK}
-{"tests":[{"kind":"file","target":"src/app.test.ts","reason":"..."}],"checks":["..."],"testFilesCommand":null,"fullSuiteCommand":"...","fullSuiteRequest":null,"notCovered":[],"noTestsReason":null}
+{"tests":[{"kind":"file","target":"src/app.test.ts","reason":"..."}],"checks":["..."],"testFilesCommand":null,"fullSuiteCommand":"...","fullSuiteRequest":null,"notCovered":[],"noTestsReason":null,"cannotRunHere":[]}
 \`\`\``;
 
 /**
@@ -121,6 +119,7 @@ export function multiReviewFixPrompt(
     ? [
         testResultsSection(state, testing?.resultPackage?.filePath),
         failedTestRules(targetBranch, preExisting, requiresChangeTests(state)),
+        refusedClaimsSection(state),
       ]
     : [];
   const listProblem = state?.listProblem;
@@ -173,14 +172,7 @@ export function readHandedOverTestList(
     : blocks.filter((block) => /^json$/i.test(block[2]!) && block[3]!.includes('"tests"'));
   for (const block of candidates) {
     try {
-      const value: unknown = JSON.parse(block[3]!);
-      return {
-        list: parseSubmittedTestList(
-          typeof value === "object" && value !== null && "testList" in value
-            ? value.testList
-            : value,
-        ),
-      };
+      return { list: readTestListBlock(block[3]!) };
     } catch (error) {
       if (named) {
         return {

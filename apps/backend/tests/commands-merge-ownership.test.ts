@@ -177,6 +177,7 @@ for (const scenario of [
       calls.push(command);
       let stdout = "";
       if (command.includes("isDraft")) stdout = "false";
+      else if (command.includes("statusCheckRollup")) stdout = '{"statusCheckRollup":[]}';
       else if (command.includes("/reviews"))
         stdout =
           scenario.reviews === "unreadable"

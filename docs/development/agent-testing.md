@@ -88,8 +88,9 @@ not in `playwright.browser.config.ts`, or whose file is gone, fails before any
 profile starts. A named spec skips the same cases as in the whole suite: its
 `Docker fixture` cases need `test:agent:docker:isolated`, and its live cases
 their own opt-in. The design and Docker tasks take no names. Pipelines and review plans do not choose names
-by themselves: a change under `e2e/agent-testing/` still runs the whole suite
-there.
+by themselves: a change under `e2e/agent-testing/`, or to a file outside it that
+the suite loads (the `onDemand.when` rule in `.orkestrator-test-scheduler.json`
+covers them), still runs the whole suite there.
 
 A fixed `--agent-tools-port <n>` can be bound by only one
 backend, so that run keeps every spec in one profile. The design task runs one
@@ -156,6 +157,11 @@ hung test still reaches its own deadline and reports its failure: the longest
 are eight minutes (the coordinator view, the Cursor fake-engine cell and the
 rebuild cycle). The annotation cleanup case no longer waits out a 100-tick
 garbage-collection period, so its deadline dropped from nine minutes to four.
+The profiles take GitHub's address ranges from the copy this machine's test
+profiles share, so repeated runs ask GitHub at most once an hour between them
+while it answers, and with a copy under a week old restricted containers still
+start while its hourly limit is used up
+([how](../architecture/container-lifecycle.md#environment-networks-network-policy2)).
 It changes no daemon settings and deletes no foreign resources. Without `ip`
 for the route check, automatic-pool exhaustion remains a hard failure. Ambient live-review/Docker opt-ins are disabled
 inside these one-shot tasks.

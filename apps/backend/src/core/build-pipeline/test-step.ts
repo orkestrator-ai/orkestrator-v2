@@ -30,6 +30,7 @@ import {
   PIPELINE_ADDRESS_FINDINGS_REPORT_KIND,
 } from "@orkestrator/protocol/build-pipeline-address-findings-report";
 import {
+  askFixFor,
   handOverTests,
   needsChangeTestPass,
   newChangeTestState,
@@ -516,7 +517,7 @@ export class BuildPipelineTestStep {
     items: ChangeTestItem[],
   ): Promise<void> {
     if (requiresChangeTests(state)) {
-      for (const item of items) if (!item.alreadyBroken) item.fixAsked = true;
+      askFixFor(items);
     }
     state.repair = {
       headRef: state.headRef!,

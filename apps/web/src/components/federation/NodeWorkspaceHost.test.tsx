@@ -584,19 +584,23 @@ const beforeLink = () => ({
   environmentId: "shown-before",
 });
 
+/** For each time the link's `onOpened` ran: whether the environment was on show by then. */
+let opened: boolean[] = [];
+
 /**
  * Clicks a link to one of the node's environments, as the window hands it
  * over. The window selects the environment at once; the named board tab shows
  * whether the host has applied the request.
  */
 function openLink(target: Environment) {
+  opened = [];
   resetSonnerMocks();
   return open(
     {
       projectId: project.id,
       environmentId: target.id,
       boardTab: "kanban",
-      link: { previous: beforeLink() },
+      link: { previous: beforeLink(), onOpened: () => opened.push(linkApplied()) },
     },
     <NodeWorkspaceHost />,
   );
@@ -637,6 +641,7 @@ test.each([
     ]),
   );
   expect(getWindowScope().selection.get()).toEqual(beforeLink());
+  expect(opened).toEqual([]);
 });
 
 test("a link opens over cached rows once its machine confirms the environment", async () => {
@@ -652,8 +657,10 @@ test("a link opens over cached rows once its machine confirms the environment", 
   openLink(environment);
   await settle();
   expect(linkApplied()).toBe(false);
+  expect(opened).toEqual([]);
   await act(async () => listed.resolve([environment]));
   await waitFor(() => expect(linkApplied()).toBe(true));
+  expect(opened).toEqual([true]);
   expect(mockToastInfo).not.toHaveBeenCalled();
 });
 
@@ -671,6 +678,7 @@ test("a link to an environment its machine is deleting opens nothing", async () 
     ]),
   );
   expect(getWindowScope().selection.get()).toEqual(beforeLink());
+  expect(opened).toEqual([]);
 });
 
 test.each([

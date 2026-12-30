@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MISSING_TOOL_LIMITATION, missingToolLimitation } from "./missing-tool.js";
+import { MISSING_TOOL_LIMITATION, missingToolLimitation, shownToolName } from "./missing-tool.js";
 
 describe("telling a missing tool from a failure", () => {
   test.each([
@@ -34,4 +34,18 @@ describe("telling a missing tool from a failure", () => {
   ])("exit %p of %s stays the command's own result", (exitCode, command, output) => {
     expect(missingToolLimitation(exitCode, command, output)).toBeNull();
   });
+});
+
+test("a shown path never names the user whose home folder it is in", () => {
+  for (const [name, home, shown] of [
+    ["ffmpeg", "/home/alice", "ffmpeg"],
+    ["/opt/browsers/webkit-1/pw_run.sh", "/home/alice", "webkit-1/pw_run.sh"],
+    ["/home/alice/ffmpeg", "/home/alice", "~/ffmpeg"],
+    ["/home/alice/ffmpeg", "", "~/ffmpeg"],
+    ["/Users/alice/tools/bin/ffmpeg", "", "bin/ffmpeg"],
+    ["/srv/people/alice/ffmpeg", "/srv/people/alice/", "~/ffmpeg"],
+    ["/srv/alice-tools/ffmpeg", "/srv/alice", "alice-tools/ffmpeg"],
+  ] as const) {
+    expect([name, shownToolName(name, home)]).toEqual([name, shown]);
+  }
 });

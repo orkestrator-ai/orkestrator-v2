@@ -16,7 +16,7 @@ import { clearMarkdownSearchCache } from "@/lib/chat/rich-markdown/markdown-sear
 import { richRenderScheduler } from "@/lib/chat/rich-render-cache";
 import type { NativeMessage as NativeMessageType } from "@/lib/chat/native-message-types";
 import { useRichContentViewStore } from "@/stores/richContentViewStore";
-import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
+import { RichTranscriptScopeContext, WritingMessageContext } from "@/lib/chat/rich-identity";
 import { mockWriteText } from "../../../../../../tests/mocks/clipboard";
 import { NativeMessage } from "../NativeMessage";
 import { TextPart } from "../NativeMessage.file-parts";
@@ -405,6 +405,220 @@ describe("fence routing", () => {
     const searchText = getNativeMessageSearchText(msg);
     expect(searchText).toBe(renderedSearchText(container));
     expect(searchText).toContain("Alpha team");
+  });
+});
+
+describe("test list block", () => {
+  const list = (overrides: Record<string, unknown> = {}) =>
+    JSON.stringify({
+      tests: [
+        { kind: "file", target: "src/cart.test.ts", reason: "Covers the <b>cart</b> total" },
+        { kind: "command", target: "bun run test:browser cart", reason: "" },
+      ],
+      checks: ["bun run lint"],
+      testFilesCommand: "bun test {files}",
+      fullSuiteCommand: "bun run test:all",
+      fullSuiteRequest: null,
+      notCovered: ["The printed receipt"],
+      noTestsReason: null,
+      ...overrides,
+    });
+  const reply = (body: string) => `Fixed.\n\n\`\`\`orkestrator-test-list\n${body}\n\`\`\``;
+  const show = (body: string) =>
+    renderInAppCommandScope(<NativeMessage message={message(reply(body))} />).container;
+  /** What is on screen: hidden find mirrors left out. */
+  const visibleText = (container: HTMLElement) => {
+    const copy = container.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll("[hidden]").forEach((element) => element.remove());
+    return copy.textContent ?? "";
+  };
+  const expectFindAgrees = (container: HTMLElement, body: string) =>
+    expect(getNativeMessageSearchText(message(reply(body)))).toBe(renderedSearchText(container));
+
+  test("is one closed line that opens into the list and copies the original", async () => {
+    const body = list();
+    const container = show(body);
+    const line = screen.getByRole("button", { name: /Test list handed over/ });
+    expect(line.textContent).toBe("Test list handed over: 2 tests, 1 check");
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(visibleText(container)).not.toContain("{");
+    expect(visibleText(container)).not.toMatch(/passed|ran\b/);
+    expect(container.querySelector('[data-rich-block="code"]') === null).toBe(true);
+    expectFindAgrees(container, body);
+
+    fireEvent.click(line);
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    const entries = (name: string) =>
+      within(screen.getByRole("list", { name }))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent);
+    expect(entries("Tests")).toEqual([
+      "src/cart.test.ts\nCovers the <b>cart</b> total\n",
+      "bun run test:browser cart\n",
+    ]);
+    expect(entries("Checks")).toEqual(["bun run lint\n"]);
+    expect(entries("Not covered")).toEqual(["The printed receipt\n"]);
+    // Recorded, but not asked for.
+    expect(screen.queryByText("bun run test:all") === null).toBe(true);
+    // Plain text: no element or link comes from the list.
+    expect(container.querySelector('[data-rich-block="test-list"] :is(a, b)') === null).toBe(true);
+    expectFindAgrees(container, body);
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy original text" }));
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(body));
+  });
+
+  test("names the full suite with its request when the list asks for it", () => {
+    const body = list({ fullSuiteRequest: "Run everything.", notCovered: [] });
+    const container = show(body);
+    fireEvent.click(screen.getByRole("button", { name: /Test list handed over/ }));
+    expect(screen.getByRole("list", { name: "Full test suite" }).textContent).toBe(
+      "bun run test:all\nRun everything.\n",
+    );
+    expect(screen.queryByText("Not covered") === null).toBe(true);
+    expectFindAgrees(container, body);
+  });
+
+  test("an empty list says that no tests are needed, and why", () => {
+    const body = list({ tests: [], noTestsReason: "Only a comment changed." });
+    const container = show(body);
+    expect(screen.getByRole("button", { name: /Test list/ }).textContent).toBe(
+      "Test list handed over: no tests needed, 1 check. Only a comment changed.",
+    );
+    expectFindAgrees(container, body);
+  });
+
+  test("a list that cannot be read says so and opens the original text", () => {
+    for (const [body, problem] of [
+      ['{"tests": [', "It is not valid JSON."],
+      ["{}", "testList.tests must be an array of at most 400 entries."],
+      [`{"tests": "${"x".repeat(20_000)}"}`, "testList.tests must be an array"],
+    ] as const) {
+      const container = show(body);
+      const line = screen.getByRole("button", { name: "The test list could not be read" });
+      expect(visibleText(container)).not.toContain("handed over");
+      expectFindAgrees(container, body);
+      fireEvent.click(line);
+      expect(container.querySelector("pre")!.textContent).toBe(body);
+      expect(visibleText(container)).toContain(problem);
+      expectFindAgrees(container, body);
+      cleanup();
+      useRichContentViewStore.getState().reset();
+    }
+  });
+
+  test("a list still arriving shows a waiting line, also while the output pauses", async () => {
+    const partial = message(reply(list()).slice(0, 90));
+    const view = renderInAppCommandScope(
+      <WritingMessageContext value={partial.id}>
+        <NativeMessage message={partial} />
+      </WritingMessageContext>,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Writing the test list…");
+    expect(visibleText(view.container)).not.toContain("{");
+    expect(screen.queryByRole("button", { name: /test list/i }) === null).toBe(true);
+
+    view.rerender(
+      <WritingMessageContext value={partial.id}>
+        <NativeMessage message={message(reply(list()))} />
+      </WritingMessageContext>,
+    );
+    expect(await screen.findByRole("button", { name: /Test list handed over/ })).toBeTruthy();
+  });
+
+  test("a list still arriving after a tool step waits too, in a row named after its message", () => {
+    // Text after thinking or a tool gets a row of its own; its part keeps the message's id.
+    const row = message(reply(list()).slice(0, 90), "m1:text-block:1");
+    const later: NativeMessageType = {
+      ...row,
+      parts: row.parts.map((part) => ({ ...part, sourceMessageId: "m1" })),
+    };
+    const whileWriting = (rowId: string) => (
+      <WritingMessageContext value={rowId}>
+        <NativeMessage message={later} />
+      </WritingMessageContext>
+    );
+    const view = renderInAppCommandScope(whileWriting(later.id));
+    expect(screen.getByRole("status").textContent).toBe("Writing the test list…");
+    // Another row of the same message is not the one being written.
+    view.rerender(whileWriting("m1:text-block:3"));
+    expect(screen.getByRole("button", { name: "The test list could not be read" })).toBeTruthy();
+  });
+
+  test("a list past the render cap is read, found and copied in full", async () => {
+    const tests = Array.from({ length: 300 }, (_, index) => ({
+      kind: "file",
+      target: `src/cart-${index}.test.ts`,
+      reason: `Covers the cart total ${"x".repeat(80)}`,
+    }));
+    const body = list({ tests });
+    expect(body.length).toBeGreaterThan(32_000);
+    const container = show(body);
+    const line = screen.getByRole("button", { name: /Test list/ });
+    expect(line.textContent).toBe("Test list handed over: 300 tests, 1 check");
+    expectFindAgrees(container, body);
+    fireEvent.click(line);
+    expect(screen.getByText("src/cart-299.test.ts")).toBeTruthy();
+    expectFindAgrees(container, body);
+    fireEvent.click(screen.getByRole("button", { name: "Copy original text" }));
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(body));
+  });
+
+  test("an unreadable list past the render cap shows its start and copies all of it", async () => {
+    const body = `{"tests": "${"x".repeat(40_000)}"}`;
+    const container = show(body);
+    fireEvent.click(screen.getByRole("button", { name: "The test list could not be read" }));
+    expect(visibleText(container)).toContain("only the start of the list is below");
+    const shown = container.querySelector("pre")!.textContent!;
+    expect(shown.length).toBeLessThan(32_000);
+    expect(body.startsWith(shown)).toBe(true);
+    expectFindAgrees(container, body);
+    fireEvent.click(screen.getByRole("button", { name: "Copy original text" }));
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith(body));
+  });
+
+  test("a name the backend does not read stays a code block, on the page and in find", () => {
+    for (const name of ["ORKESTRATOR-TEST-LIST", "orkestrator-test-list,"]) {
+      const row = message(`Fixed.\n\n\`\`\`${name}\n${list()}\n\`\`\``);
+      const { container } = renderInAppCommandScope(<NativeMessage message={row} />);
+      expect(container.querySelector("[data-rich-code-body]")!.textContent).toBe(list());
+      expect(container.querySelector('[data-rich-block="test-list"]') === null).toBe(true);
+      expect(getNativeMessageSearchText(row)).toBe(renderedSearchText(container));
+      cleanup();
+    }
+  });
+
+  test("a list cut off when its turn ended is not shown as handed over", () => {
+    const partial = message(reply(list()).slice(0, 90));
+    renderInAppCommandScope(
+      <WritingMessageContext value="a-later-message">
+        <NativeMessage message={partial} />
+      </WritingMessageContext>,
+    );
+    expect(screen.getByRole("button", { name: "The test list could not be read" })).toBeTruthy();
+  });
+
+  test("find opens a closed list on its match and closes it again", () => {
+    const container = show(list());
+    const block = container.querySelector<HTMLElement>('[data-rich-block="test-list"]')!;
+    const key = block.dataset.richBlockKey!;
+    const line = screen.getByRole("button", { name: /Test list handed over/ });
+    expect(block.querySelector<HTMLElement>("[data-rich-reveal-key]")!.dataset.richRevealKey).toBe(
+      key,
+    );
+    act(() => revealRichBlockForFind(key, "find"));
+    expect(line.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("src/cart.test.ts")).toBeTruthy();
+    act(() => restoreRichFindReveals("find"));
+    expect(line.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("the same JSON in a json block stays a code block", () => {
+    const { container } = renderInAppCommandScope(
+      <NativeMessage message={message(`Fixed.\n\n\`\`\`json\n${list()}\n\`\`\``)} />,
+    );
+    expect(container.querySelector("[data-rich-code-body]")!.textContent).toBe(list());
+    expect(container.querySelector('[data-rich-block="test-list"]') === null).toBe(true);
   });
 });
 

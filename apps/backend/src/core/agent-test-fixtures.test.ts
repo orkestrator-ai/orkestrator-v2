@@ -2,7 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { agentTestTerminalSurvival, TERMINAL_SURVIVAL_FIXTURE_DIR } from "./agent-test-fixtures.js";
+import {
+  agentTestGithubRangesDirectory,
+  agentTestTerminalSurvival,
+  TERMINAL_SURVIVAL_FIXTURE_DIR,
+} from "./agent-test-fixtures.js";
+import { defaultDataDir } from "../data-dir.js";
 import { setupTerminalSessionId } from "./commands/terminal.js";
 import type { PtyProcess } from "./pty.js";
 import { TerminalRuntime } from "./terminals/runtime.js";
@@ -35,6 +40,28 @@ function fakeProcess(onTerminate: () => void): PtyProcess {
     },
   };
 }
+
+test("only an isolated test profile shares GitHub's ranges with other profiles", async () => {
+  const root = await dataDir();
+  const env = {
+    HOME: path.join(root, "home"),
+    ORKESTRATOR_AGENT_TEST_ISOLATED: "1",
+    ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR: "/shared/github-ranges",
+  };
+  expect(agentTestGithubRangesDirectory(root, env)).toBe("/shared/github-ranges");
+  expect(
+    agentTestGithubRangesDirectory(root, { ...env, ORKESTRATOR_AGENT_TEST_ISOLATED: undefined }),
+  ).toBeUndefined();
+  expect(
+    agentTestGithubRangesDirectory(root, {
+      ...env,
+      ORKESTRATOR_AGENT_TEST_GITHUB_RANGES_DIR: "relative",
+    }),
+  ).toBeUndefined();
+  expect(agentTestGithubRangesDirectory(defaultDataDir(process.platform, env), env)).toBe(
+    undefined,
+  );
+});
 
 describe("agent-test terminal survival fixture", () => {
   test("is off outside agent-test profiles", async () => {

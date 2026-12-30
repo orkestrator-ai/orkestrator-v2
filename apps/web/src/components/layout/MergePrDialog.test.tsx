@@ -1,5 +1,7 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, mock, spyOn, test, type Mock } from "bun:test";
+import { toast } from "sonner";
+import { invoke } from "@/lib/native/backend";
 import { MergePrDialog, type MergePrDialogProps } from "./MergePrDialog";
 
 import { prMergeability } from "@/lib/pr-target-mismatch";
@@ -31,6 +33,141 @@ function props(overrides: Partial<MergePrDialogProps> = {}): MergePrDialogProps 
 function options() {
   return within(screen.getByRole("group", { name: "Merge options" }));
 }
+
+const invokeMock = invoke as unknown as Mock<(...args: unknown[]) => Promise<unknown>>;
+const pullRequest = {
+  url: "https://github.com/acme/repo/pull/3100",
+  title: "fix(tests): cut timing flakes and name isolated browser specs",
+};
+
+describe("the pull request link", () => {
+  const link = () => screen.getByTestId("merge-pull-request-link");
+
+  afterEach(() => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(() => Promise.resolve());
+  });
+
+  test("names the number and title, and opens GitHub with the window left open", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async () => undefined);
+    const onOpenChange = mock((_open: boolean) => {});
+    const onMerge = mock(() => {});
+    render(
+      <MergePrDialog
+        {...props({ pullRequest, onOpenChange, merge: { disabledReason: null, onMerge } })}
+      />,
+    );
+    expect(
+      screen.getByRole("link", {
+        name: `#3100 ${pullRequest.title} (opens the pull request on GitHub)`,
+      }),
+    ).toBe(link());
+    expect(link().getAttribute("href")).toBe(pullRequest.url);
+    // The desktop window refuses new windows, so the browser must not try one.
+    let followed = true;
+    await act(async () => {
+      followed = fireEvent.click(link());
+    });
+    expect(followed).toBe(false);
+    await waitFor(() =>
+      expect(invokeMock.mock.calls).toContainEqual(["open_in_browser", { url: pullRequest.url }]),
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onMerge).not.toHaveBeenCalled();
+    expect(options().getByRole("button", { name: "Merge PR" })).toBeTruthy();
+  });
+
+  test("a middle-click opens GitHub too, and a right-click does not", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async () => undefined);
+    const onOpenChange = mock((_open: boolean) => {});
+    render(<MergePrDialog {...props({ pullRequest, onOpenChange })} />);
+    const press = (button: number) =>
+      fireEvent(link(), new MouseEvent("auxclick", { button, bubbles: true, cancelable: true }));
+    const opened = () => invokeMock.mock.calls.filter(([command]) => command === "open_in_browser");
+    expect(press(2)).toBe(true);
+    expect(press(1)).toBe(false);
+    await waitFor(() => expect(opened()).toEqual([["open_in_browser", { url: pullRequest.url }]]));
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(options().getByRole("button", { name: "Merge PR" })).toBeTruthy();
+  });
+
+  test("always leads to the pull request's own page on github.com", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async () => undefined);
+    const url = `${pullRequest.url.replace("github.com", "www.github.com")}/files?w=1#top`;
+    render(<MergePrDialog {...props({ pullRequest: { ...pullRequest, url } })} />);
+    expect(link().getAttribute("href")).toBe(pullRequest.url);
+    fireEvent.click(link());
+    await waitFor(() =>
+      expect(invokeMock.mock.calls).toContainEqual(["open_in_browser", { url: pullRequest.url }]),
+    );
+  });
+
+  test.each([
+    "https://example.invalid/github.com/acme/repo/pull/3100",
+    "https://github.com@example.invalid/acme/repo/pull/3100",
+    "http://github.com/acme/repo/pull/3100",
+    "not a url",
+  ])("offers no link for %s, which is not a GitHub pull request", (url) => {
+    render(<MergePrDialog {...props({ pullRequest: { ...pullRequest, url } })} />);
+    expect(screen.queryByRole("link") === null).toBe(true);
+    expect(screen.queryByTestId("merge-pull-request-link") === null).toBe(true);
+    expect(screen.getByRole("alertdialog").textContent).toContain(pullRequest.title);
+    expect(screen.getByRole("alertdialog").textContent).not.toContain("on GitHub");
+  });
+
+  test("shows the number alone while the title is not known", () => {
+    const view = render(
+      <MergePrDialog {...props({ pullRequest: { url: pullRequest.url, title: null } })} />,
+    );
+    expect(
+      screen.getByRole("link", { name: "#3100 (opens the pull request on GitHub)" }),
+    ).toBeTruthy();
+    view.rerender(<MergePrDialog {...props({ pullRequest: null })} />);
+    expect(screen.queryByRole("link") === null).toBe(true);
+  });
+
+  test("says so when the browser cannot be opened", async () => {
+    invokeMock.mockReset();
+    invokeMock.mockImplementation(async () => {
+      throw new Error("no browser");
+    });
+    const error = spyOn(toast, "error").mockImplementation(() => "toast");
+    try {
+      render(<MergePrDialog {...props({ pullRequest })} />);
+      fireEvent.click(link());
+      await waitFor(() => expect(error).toHaveBeenCalledWith("Could not open the pull request"));
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  test("Cancel keeps the first focus, in the options and in the confirmation", async () => {
+    render(
+      <MergePrDialog
+        {...props({ pullRequest, targetMismatch: { actual: "dev", configured: "main" } })}
+      />,
+    );
+    const cancelFocused = () =>
+      waitFor(() =>
+        expect(document.activeElement === screen.getByRole("button", { name: "Cancel" })).toBe(
+          true,
+        ),
+      );
+    await cancelFocused();
+    link().focus();
+    expect(document.activeElement === link()).toBe(true);
+
+    fireEvent.click(options().getByRole("button", { name: "Merge PR" }));
+    const confirmation = screen.getByTestId("merge-non-target-confirmation");
+    expect(within(confirmation).getByTestId("merge-pull-request-link").textContent).toContain(
+      `#3100 ${pullRequest.title}`,
+    );
+    await cancelFocused();
+  });
+});
 
 describe("prMergeability", () => {
   test("maps GitHub's conflict reading onto the button's three states", () => {

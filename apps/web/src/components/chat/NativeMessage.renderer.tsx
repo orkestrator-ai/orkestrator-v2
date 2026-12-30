@@ -235,6 +235,7 @@ export const MessagePart = memo(function MessagePart(
       sourceMessageId && displayMessage
         ? {
             messageId: sourceMessageId,
+            rowId: displayMessage.rowId ?? displayMessage.messageId,
             role: displayMessage.role,
             ...(displayMessage.createdAt ? { createdAt: displayMessage.createdAt } : {}),
           }

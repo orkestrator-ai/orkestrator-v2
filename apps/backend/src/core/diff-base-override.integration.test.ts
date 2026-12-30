@@ -11,73 +11,11 @@ import { createEnvironment } from "./storage/service.js";
 import { createPublicApiHarness, headCommit } from "./public-api/test-support.js";
 import { environmentBaselineCommit } from "@orkestrator/protocol/diff-stats";
 import { discardedRuntimeSetupUpdates } from "./commands/environment.js";
-
-/** Steps kept per test (the oldest go first) and characters kept per step name. */
-const MAX_TIMED_STEPS = 64;
-const MAX_STEP_NAME_LENGTH = 80;
-
-/**
- * Names each await of a test so a deadline miss says which one it was waiting
- * on. Bun's deadline fails the test without settling the body, so the report
- * comes from `onTestFinished`, which still runs then, and stays silent once
- * `passed()` was reached. It holds literal step names and times only: never a
- * command's arguments, output or error text, or a file's contents.
- */
-function createStepTimings(
-  write: (report: string) => void = (report) => console.error(report),
-  now: () => number = () => performance.now(),
-) {
-  type Step = { index: number; name: string; startedAt: number; ms?: number; rejected?: boolean };
-  const startedAt = now();
-  const steps: Step[] = [];
-  let started = 0;
-  let didPass = false;
-  let reported = false;
-  return {
-    async step<T>(name: string, work: () => Promise<T>): Promise<T> {
-      const record: Step = {
-        index: ++started,
-        name: name.slice(0, MAX_STEP_NAME_LENGTH),
-        startedAt: now(),
-      };
-      steps.push(record);
-      if (steps.length > MAX_TIMED_STEPS) steps.shift();
-      try {
-        return await work();
-      } catch (error) {
-        record.rejected = true;
-        throw error;
-      } finally {
-        record.ms = now() - record.startedAt;
-      }
-    },
-    passed() {
-      didPass = true;
-    },
-    report() {
-      if (didPass || reported) return;
-      reported = true;
-      const at = now();
-      const waiting = steps.filter((step) => step.ms === undefined);
-      const lines = steps.map((step) => {
-        const state = step.ms === undefined ? "WAITING" : step.rejected ? "rejected" : "ok";
-        const ms = Math.round(step.ms ?? at - step.startedAt);
-        return `  #${step.index} ${state} ${ms} ms ${step.name}`;
-      });
-      const summary = waiting.length
-        ? `waiting on ${waiting.map((step) => `#${step.index} ${step.name}`).join(", ")}`
-        : "no step unfinished";
-      const dropped = started - steps.length;
-      write(
-        [
-          `[step timings] test did not pass after ${Math.round(at - startedAt)} ms; ${summary}`,
-          ...(dropped > 0 ? [`  (${dropped} earlier steps dropped)`] : []),
-          ...lines,
-        ].join("\n"),
-      );
-    },
-  };
-}
+import {
+  MAX_STEP_NAME_LENGTH,
+  MAX_TIMED_STEPS,
+  createStepTimings,
+} from "../testing/step-timings.js";
 
 // Exercise real Git, storage, command registration, scan targeting and file restoration.
 test("saved/reset overrides retarget real scans and reverts; replacement drops an unpushed base", async () => {
@@ -304,38 +242,24 @@ test("step timings name the unfinished step and every step's time, and only when
   );
 });
 
-// Run only in a child selected by the parent test below. An actual Bun deadline
-// exercises onTestFinished even though the awaited step never settles.
-const timingProbe = process.env.ORKESTRATOR_DIFF_TIMINGS_PROBE;
-if (timingProbe) {
-  test("step timings lifecycle probe", async () => {
-    const timings = createStepTimings();
-    onTestFinished(() => timings.report());
-    await timings.step("probe completed", async () => undefined);
-    if (timingProbe === "deadline") {
-      await timings.step("probe stalled", () => new Promise<void>(() => undefined));
-    }
-    timings.passed();
-  }, 100);
-}
-
+// The probe runs in a child, because only a real Bun deadline shows that
+// onTestFinished still runs when the awaited step never settles. It loads the
+// step timings and nothing else of the backend, and its run has no deadline
+// here: it ends by itself, and one that hangs is stopped with this test.
 test("step timings report through Bun's deadline hook and stay silent on success", async () => {
+  const stop = new AbortController();
+  onTestFinished(() => stop.abort());
   for (const outcome of ["deadline", "passed"]) {
     let exitCode = 0;
     const result = await shell
       .runCommand(
         process.execPath,
-        [
-          "test",
-          import.meta.path,
-          "--test-name-pattern",
-          "^step timings lifecycle probe$",
-          "--parallel=1",
-        ],
+        ["test", path.join(import.meta.dir, "../testing/step-timings-probe.ts"), "--parallel=1"],
         {
           cwd: import.meta.dir,
-          env: { ...process.env, ORKESTRATOR_DIFF_TIMINGS_PROBE: outcome },
-          timeoutMs: 10_000,
+          env: { ...process.env, ORKESTRATOR_STEP_TIMINGS_PROBE: outcome },
+          signal: stop.signal,
+          timeoutMs: 0,
         },
       )
       .catch((error: unknown) => {
@@ -352,10 +276,11 @@ test("step timings report through Bun's deadline hook and stay silent on success
       expect(output).toMatch(/#2 WAITING \d+ ms probe stalled/);
       expect(output.match(/\[step timings\]/g)).toHaveLength(1);
     } else {
+      expect(output).toMatch(/^ 1 pass$/m);
       expect(output).not.toContain("[step timings]");
     }
   }
-}, 25_000);
+});
 
 test("container Git quotes arguments, selects /workspace and rejects stopped runtimes", async () => {
   const environment = {

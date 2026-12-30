@@ -379,6 +379,26 @@ test("timeout and output overflow become incomplete evidence, never assertion fa
 });
 
 const watchdogEnv = { ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS: "1000" };
+/**
+ * For commands that go on printing. On a busy host each round takes longer.
+ * Counted rounds then ran into the fixture's 5 s limit (0302), and a second
+ * without a print would be real silence. So they print for a time that outlasts
+ * the watchdog, however few rounds fit in, without that limit, and the silence
+ * has to last nearly three rounds. A round is longer than the watchdog's look
+ * every 0.5 s, so some looks find no new output and only the time of the last
+ * one keeps the command alive.
+ */
+const patientEnv = { ORKESTRATOR_TEST_NO_PROGRESS_TIMEOUT_MS: "2000" };
+const printing = (id: string, target = "") =>
+  command(
+    id,
+    `end=$((SECONDS+4)); rounds=0; while [ $SECONDS -lt $end ]; do printf progress${target}; rounds=$((rounds+1)); sleep 0.7; done; printf $rounds > .orkestrator/rounds-${id}`,
+    { timeoutMs: 60_000 },
+  );
+/** What it printed, by its own count. */
+const printedBytes = async (root: string, id: string) =>
+  "progress".length *
+  Number(await readFile(path.join(root, ".orkestrator", `rounds-${id}`), "utf8"));
 
 async function watchdogFixture(commands: Parameters<typeof fixture>[0], loginDelaySeconds = 1.5) {
   const { root, run } = await fixture(commands);
@@ -442,43 +462,40 @@ test("a ready foreground service is stopped by the no-output watchdog before its
 test("stdout and stderr progress reset the ordinary command watchdog", async () => {
   // Each command outlasts the silence window using just one stream.
   const { root, run, env, loginStarted } = await watchdogFixture([
-    command("stdout", "for i in 1 2 3 4 5 6; do printf progress; sleep 0.3; done"),
-    command("stderr", "for i in 1 2 3 4 5 6; do printf progress >&2; sleep 0.3; done"),
+    printing("stdout"),
+    printing("stderr", " >&2"),
   ]);
-  await control(root, run, "start", env);
+  await control(root, run, "start", { ...env, ...patientEnv });
   const result = await completed(root, run);
   for (const progress of result.results) {
-    expect(progress.status).toBe("passed");
+    expect(progress).toMatchObject({ status: "passed", limitation: null });
     expect(progress.lastOutputAt).toBeDefined();
   }
-  expect(result.results[0]!.stdoutBytes).toBe(48);
-  expect(result.results[1]!.stderrBytes).toBe(48);
+  expect(result.results[0]!.stdoutBytes).toBe(await printedBytes(root, "stdout"));
+  expect(result.results[1]!.stderrBytes).toBe(await printedBytes(root, "stderr"));
   expect(existsSync(loginStarted!)).toBe(true);
 });
 
 test("the watchdog drains pending progress after a busy worker misses a silence window", async () => {
-  const { root, run, env } = await watchdogFixture(
-    [command("busy", "for i in {1..10}; do printf progress >&2; sleep 0.3; done")],
-    0,
-  );
+  const { root, run, env } = await watchdogFixture([printing("busy", " >&2")], 0);
   // Stall the first eligible timer callback while the real child keeps
   // writing. Record the injection so a missing stall cannot pass the test.
   const busyWorker = REVIEW_VALIDATION_WORKER.replace(
     "if (performance.now() - lastOutputAt >= noProgressMs)",
     `if (result.lastOutputAt && !globalThis.stalled) {
       globalThis.stalled = true;
-      Bun.sleepSync(1200);
+      Bun.sleepSync(2200);
       fs.writeFileSync(path.join(directory, "stalled"), "");
     }
     $&`,
   );
-  await control(root, run, "start", env, undefined, busyWorker);
+  await control(root, run, "start", { ...env, ...patientEnv }, undefined, busyWorker);
   const result = await completed(root, run);
   expect(existsSync(path.join(root, ".orkestrator", "review-artifacts", run.id, "stalled"))).toBe(
     true,
   );
-  expect(result.results[0]!.status).toBe("passed");
-  expect(result.results[0]!.stderrBytes).toBe(80);
+  expect(result.results[0]).toMatchObject({ status: "passed", limitation: null });
+  expect(result.results[0]!.stderrBytes).toBe(await printedBytes(root, "busy"));
 });
 
 test("a login shell that never reaches the command is stopped by the absolute timeout, not the watchdog", async () => {

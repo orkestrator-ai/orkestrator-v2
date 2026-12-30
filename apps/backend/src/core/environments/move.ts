@@ -10,6 +10,13 @@ import {
 import { assertEnvironmentDeletionNotRequested, type CommandContext } from "../commands/index.js";
 import { stopLocalServersForEnvironmentUnlocked } from "../commands/local-server-lifecycle.js";
 import { enqueueEnvironmentLifecycleOperation } from "../commands/environment.js";
+import {
+  assertWorktreePathUnclaimed,
+  hasMoveLock,
+  lockWorktreeForMove,
+  lockWorktreeForRepair,
+  unlockMovedWorktree,
+} from "./move-lock.js";
 import type { EnvironmentMutationFence } from "./replacement-fence.js";
 import { stopGitFsmonitorDaemon } from "../git/index.js";
 import {
@@ -235,9 +242,12 @@ async function moveEnvironmentOnce(
   });
 
   let moved = false;
-  let movedByRename = false;
   let committed = false;
   let commitAttempted = false;
+  let rolledBack = false;
+  let lockAttempted = false;
+  // Git's record may name the copy that was just removed again.
+  let sourceUnrepaired = false;
   try {
     await assertFreshAgentIdle(environmentId, context);
     await quiesceLocalEnvironment(environment, context, options);
@@ -248,6 +258,8 @@ async function moveEnvironmentOnce(
     const current = await storage.getEnvironment(environment.id);
     if (current && isAgentActive(current)) throw new Error(AGENT_ACTIVE_MOVE_ERROR);
 
+    lockAttempted = true;
+    await lockWorktreeForMove(projectPath, environment.id, from, to);
     const recheckDestination = captureWorktreePathIdentity(destinationRoot);
     await fs.mkdir(destinationRoot, { recursive: true });
     recheckDestination();
@@ -265,14 +277,10 @@ async function moveEnvironmentOnce(
             record,
             recheckDestination,
             onRecord: (next) => (record = next),
-            onRenamed: () => {
-              moved = true;
-              movedByRename = true;
-            },
+            onRenamed: () => (moved = true),
           });
     if (viaGit.moved || viaRename.renamed) {
       moved = true;
-      movedByRename = viaRename.renamed;
     } else {
       const staging = path.join(
         destinationRoot,
@@ -296,7 +304,9 @@ async function moveEnvironmentOnce(
       } catch (error) {
         await removeInside(destinationRoot, staging).catch(() => undefined);
         if (renamed) await removeInside(destinationRoot, to).catch(() => undefined);
+        sourceUnrepaired = renamed;
         await repairWorktree(projectPath, from);
+        sourceUnrepaired = false;
         await relinkSubmodules(from, submodules).catch(() => undefined);
         throw error;
       }
@@ -339,7 +349,7 @@ async function moveEnvironmentOnce(
     // both paths instead of interpreting a nonzero exit as no side effect.
     const fromExists = await pathExists(from);
     const toExists = await pathExists(to);
-    let rolledBack = !moved && fromExists && !toExists && rollbackAllowed;
+    rolledBack = !moved && !sourceUnrepaired && fromExists && !toExists && rollbackAllowed;
     if (moved && rollbackAllowed && record.removeSource && fromExists) {
       try {
         // Recovery must prefer the authoritative source before rollback can
@@ -354,13 +364,14 @@ async function moveEnvironmentOnce(
         rolledBack = false;
       }
     } else if (moved && !record.removeSource && rollbackAllowed) {
-      // git refuses to move a worktree with submodules, so a rename is undone by hand.
-      rolledBack = await (
-        movedByRename
-          ? restoreRenamedWorktree(projectPath, to, from, record.submodules)
-          : runCommand("git", ["-C", projectPath, "worktree", "move", to, from], {
-              timeoutMs: GIT_TIMEOUT_MS,
-            })
+      // Undone by hand, also after Git's own move: Git moves a locked worktree
+      // only with a force that drops whatever else it has registered at `from`.
+      rolledBack = await restoreRenamedWorktree(
+        projectPath,
+        environment.id,
+        to,
+        from,
+        record.submodules,
       ).then(
         () => true,
         () => false,
@@ -379,6 +390,11 @@ async function moveEnvironmentOnce(
       .catch(() => undefined);
     await context.runtime.diffStats.sync(context).catch(() => undefined);
     throw error;
+  } finally {
+    // A move that is neither committed nor undone keeps the lock for recovery:
+    // Git's record may name a folder that is gone, and a prune would delete it.
+    if (lockAttempted && (committed || rolledBack))
+      await unlockMovedWorktree(projectPath, environment.id);
   }
 }
 
@@ -424,9 +440,12 @@ async function tryGitWorktreeMove(
   to: string,
 ): Promise<{ moved: true } | { moved: false; crossDevice: boolean }> {
   try {
-    await runCommand("git", ["-C", projectPath, "worktree", "move", from, to], {
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
+    // This move holds the worktree's lock, which Git moves only when told so twice.
+    await runCommand(
+      "git",
+      ["-C", projectPath, "worktree", "move", "--force", "--force", from, to],
+      { timeoutMs: GIT_TIMEOUT_MS },
+    );
     return { moved: true };
   } catch (error) {
     const message = errorMessage(error);
@@ -485,13 +504,18 @@ async function renameWorktree(
   return { renamed: true };
 }
 
-/** Undoes `renameWorktree`: the folder goes back and git and submodules follow it. */
+/**
+ * Undoes a rename, Git's or `renameWorktree`'s: the folder goes back and git and
+ * submodules follow it. Throws before that when `from` belongs to something else now.
+ */
 async function restoreRenamedWorktree(
   projectPath: string,
+  environmentId: string,
   to: string,
   from: string,
   submodules: readonly WorktreeMoveSubmodule[] | undefined,
 ): Promise<void> {
+  await assertWorktreePathUnclaimed(projectPath, environmentId, from);
   await fs.rename(to, from);
   await repairWorktree(projectPath, from);
   await relinkSubmodules(from, submodules);
@@ -716,6 +740,42 @@ export async function recoverInterruptedEnvironmentMove(
 ): Promise<void> {
   const record = environment.worktreeMove;
   if (!record) return;
+  const project = await storage.getProject(environment.projectId).catch(() => null);
+  const projectPath = project?.localPath?.trim() || null;
+  await settleInterruptedMove(
+    environment,
+    record,
+    projectPath,
+    storage,
+    worktreeRoot,
+    fence,
+    sessionHomes,
+  );
+  // Only now, and not when it threw: the lock keeps Git from pruning the
+  // worktree until a later start has repaired Git's record of it.
+  if (projectPath) await unlockMovedWorktree(projectPath, environment.id);
+}
+
+/**
+ * Whether the folder at `to` is the source itself, renamed. A folder at `from`
+ * is then somebody else's, made after the worktree left.
+ */
+async function isRenamedSource(record: WorktreeMoveRecord): Promise<boolean> {
+  const identity = record.sourceIdentity;
+  if (!identity) return false;
+  const stats = await fs.stat(record.to).catch(() => null);
+  return stats?.dev === identity.dev && stats.ino === identity.ino;
+}
+
+async function settleInterruptedMove(
+  environment: Environment,
+  record: WorktreeMoveRecord,
+  projectPath: string | null,
+  storage: StorageService,
+  worktreeRoot: string,
+  fence: EnvironmentMutationFence,
+  sessionHomes?: SessionRelocationHomes,
+): Promise<void> {
   fence.setMoveRecoveryPending(environment.id, true);
   fence.bindMovePaths(environment.id, [
     record.from,
@@ -727,10 +787,12 @@ export async function recoverInterruptedEnvironmentMove(
     pathExists(record.from),
     pathExists(record.to),
   ]);
-  const project = await storage.getProject(environment.projectId).catch(() => null);
-  const projectPath = project?.localPath?.trim() || null;
   const adopt =
-    toExists && (record.phase === "committed" || record.phase === "copied" || !fromExists);
+    toExists &&
+    (record.phase === "committed" ||
+      record.phase === "copied" ||
+      !fromExists ||
+      (await isRenamedSource(record)));
   if (adopt) {
     const committedRecord: WorktreeMoveRecord = {
       ...record,
@@ -740,6 +802,7 @@ export async function recoverInterruptedEnvironmentMove(
       phase: "committed",
     };
     if (!projectPath) throw new Error("Project checkout is unavailable for Git repair");
+    await lockWorktreeForRepair(projectPath, environment.id, record.to, record.from);
     await repairWorktree(projectPath, record.to);
     await relinkSubmodules(record.to, record.submodules);
     await commitMove(storage, environment.id, committedRecord, destinationRoot);
@@ -752,6 +815,8 @@ export async function recoverInterruptedEnvironmentMove(
   if (record.staging) await removeInside(destinationRoot, record.staging).catch(() => undefined);
   // A copy may have been repaired just before the backend stopped.
   if (fromExists) {
+    if (projectPath)
+      await lockWorktreeForRepair(projectPath, environment.id, record.from, record.to);
     await repairWorktree(projectPath, record.from);
     await relinkSubmodules(record.from, record.submodules);
   }
@@ -793,5 +858,31 @@ export async function recoverInterruptedEnvironmentMoves(
         error: formatLogError(error),
       });
     });
+  }
+}
+
+/**
+ * Startup: takes away the lock of a move that finished, when its unlock failed or
+ * the backend stopped just before it. No journal names such a lock, and Git would
+ * refuse to remove the worktree for as long as it stays. Runs in the environment's
+ * lifecycle queue, so that it never takes the lock of a move that is running.
+ */
+export async function releaseStrandedMoveLocks(
+  context: Pick<CommandContext, "storage" | "runtime" | "environmentLifecycleTasks">,
+): Promise<void> {
+  const { storage, runtime } = context;
+  for (const { id, projectId, worktreePath } of await storage.loadEnvironments()) {
+    if (!worktreePath || !(await hasMoveLock(id, worktreePath))) continue;
+    const projectPath = (await storage.getProject(projectId))?.localPath?.trim();
+    if (!projectPath) continue;
+    await runtime.environments.enqueueLifecycleOperation(
+      id,
+      context.environmentLifecycleTasks,
+      async () => {
+        const current = await storage.getEnvironment(id);
+        // A move that still waits for recovery needs its lock.
+        if (current && !current.worktreeMove) await unlockMovedWorktree(projectPath, id);
+      },
+    );
   }
 }

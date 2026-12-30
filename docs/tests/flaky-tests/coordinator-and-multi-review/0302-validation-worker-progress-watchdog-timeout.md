@@ -1,7 +1,7 @@
 # Validation worker progress-watchdog case exceeds the aggregate deadline
 
 - **ID:** 0302
-- **Status:** open
+- **Status:** resolved
 
 Observed: 2026-10-17
 
@@ -120,3 +120,21 @@ workspaces were building on, reported two cases incomplete instead of passed:
 The runner then ran the owning file alone and it passed in 24.1 s. The other two
 runs passed both cases. The load average during the run was not recorded; it was
 85 to 110 less than an hour later. The cause was not investigated.
+
+### Resolution (2026-12-30)
+
+- **Root cause:** the test, not the watchdog. The commands of both tests had the
+  fixture's 5 s limit (`command()`), and their work was a fixed number of rounds of
+  `sleep 0.3`, after a login shell that is 1.5 s late in one of them. A
+  quarter of a second more per round ends them at 5 s as `incomplete`. The recorded
+  durations, 5,146 and 5,559 ms, are that limit plus the start of the fixture.
+- **Fix:** the commands print for 4 s, however few rounds fit in, compare their output
+  with their own count, and have a limit of 60 s. The silence window of these two
+  tests is 2 s, because a round that takes a second is real silence for a window
+  of one. The watchdog did not change; the test of the ready service still uses 1 s.
+- **Reproduced:** yes. With 0.25 s added to every `sleep`, both old tests failed after
+  5,111 and 5,109 ms. The new ones passed with 0.25, 0.8 and 1.1 s added.
+- **Still caught:** a worker that does not reset its clock on output fails the first
+  test, and one that does not look twice before it stops a command fails the second.
+- **Stress:** the whole file passed 6 of 6 times. The load was 24 busy loops on the
+  same four cores as the test (`taskset`), on Linux arm64 with 18 cores. macOS was not tested.

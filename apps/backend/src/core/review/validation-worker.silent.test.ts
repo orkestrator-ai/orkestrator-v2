@@ -90,6 +90,10 @@ async function frozenRun(commands = [command("endless", ENDLESS, { timeoutMs: 60
   const { root, run } = await fixture(commands);
   await control(root, run);
   const running = await processIn(root, "endless");
+  // The command can speak before its worker has recorded it. The next heartbeat
+  // comes after that, so what is frozen is a worker that knows its command.
+  const spoken = Date.now();
+  await until(() => stateOf(root, run).heartbeat > spoken);
   const { pid, identity } = stateOf(root, run);
   expect(workerIdentity(runtimeRequire, pid)).toBe(identity);
   freeze(pid);
@@ -323,6 +327,8 @@ admission.close(); process.exitCode = results.some(result => result.status !== 0
       directory: path.join(root, ".orkestrator", "scheduler"),
       workers: 8,
       memoryMiB: 16_384,
+      // The first to open the queue sets its size, which this machine would cap.
+      hardware: { cores: 8, memoryMiB: 32_768 },
     });
     // One slot stays free: enough for the small group, never for the large one.
     const blocker = scheduler.enqueue({ owner: "b".repeat(64), workers: 7, memoryMiB: 1 });

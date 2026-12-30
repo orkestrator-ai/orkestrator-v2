@@ -16,6 +16,7 @@ import {
   type EnvironmentCleanupEntry,
   type EnvironmentCleanupStep,
 } from "./cleanup-ledger.js";
+import { unlockMovedWorktree } from "./move-lock.js";
 import { environmentStateDirectories } from "./state-paths.js";
 import { dockerOwnerNamespace } from "../containers/index.js";
 import { removeEnvironmentNetwork } from "../containers/network.js";
@@ -373,6 +374,11 @@ async function cleanupWorktree(
       throw Object.assign(new Error("Something is mounted in the worktree"), { code: "EBUSY" });
     }
   };
+  // A move that did not finish leaves its lock, and Git neither removes nor
+  // prunes a locked worktree. Only this environment's own lock is taken away.
+  const releaseMoveLock = async (): Promise<void> => {
+    if (projectPath) await unlockMovedWorktree(projectPath, entry.environmentId, run);
+  };
   // One lookup for all of this: git must not run on a folder that came back after
   // the check for mounts was skipped. Such a folder is left to the removal below.
   if (await directoryExists(worktreePath)) {
@@ -382,6 +388,7 @@ async function cleanupWorktree(
     // Git goes into a mounted volume and deletes what is on it before it fails on
     // the mount point, so this must be known before git runs.
     await refuseMounts();
+    await releaseMoveLock();
     if (projectPath) {
       await run("git", ["-C", projectPath, "worktree", "remove", "--force", worktreePath], {
         timeoutMs: 120_000,
@@ -393,6 +400,8 @@ async function cleanupWorktree(
         });
       });
     }
+  } else {
+    await releaseMoveLock();
   }
   throwIfStopped(signal);
   if (await directoryExists(worktreePath)) {

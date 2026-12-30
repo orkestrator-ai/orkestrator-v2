@@ -293,19 +293,25 @@ test("a slow evidence collector leaves command status, heartbeat, timeout and ca
     () => JSON.stringify("Bun.sleepSync(10000);\n" + REVIEW_VALIDATION_TEST_COLLECTOR),
   );
   await control(root, run, "start", { ORKESTRATOR_TEST_HOST_WORKERS: "16" }, undefined, slowWorker);
+  // The commands start independently: the third can wait for memory that "fast"
+  // held, and for its look at older reports, until after "deadline" was over.
   const settled = await observeUntil(
     root,
     run,
-    (next) => next.results[0]?.status === "passed" && next.results[1]?.status === "incomplete",
+    (next) =>
+      next.results[0]?.status === "passed" &&
+      next.results[1]?.status === "incomplete" &&
+      next.results[2]?.status === "running",
     8_000,
   );
   expect(settled.results[0]!.durationMs).toBeLessThan(4_000);
   expect(settled.results[1]!.limitation).toMatch(/timed out/i);
-  expect(settled.results[2]!.status).toBe("running");
   const stateFile = path.join(root, ".orkestrator", "review-artifacts", run.id, "state.json");
-  const initial = JSON.parse(await readFile(stateFile, "utf8")).heartbeat;
-  await Bun.sleep(1_050);
-  expect(JSON.parse(await readFile(stateFile, "utf8")).heartbeat).toBeGreaterThan(initial);
+  const heartbeat = async () => JSON.parse(await readFile(stateFile, "utf8")).heartbeat as number;
+  const initial = await heartbeat();
+  const deadline = Date.now() + 5_000;
+  while ((await heartbeat()) <= initial && Date.now() < deadline) await Bun.sleep(20);
+  expect(await heartbeat()).toBeGreaterThan(initial);
   await control(root, run, "cancel");
   const cancelled = await observeUntil(root, run, (next) => next.status === "cancelled", 4_000);
   expect(cancelled.results[0]!.status).toBe("passed");

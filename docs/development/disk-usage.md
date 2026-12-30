@@ -111,6 +111,12 @@ ignored files. The project home cannot be moved.
   earlier conversations are not resumed in the new folder.
 - The environment records the new folder as its `worktreeBaseDir`, so
   deletion removes the worktree from there.
+- The move holds Git's own lock on the worktree (`environments/move-lock.ts`), so
+  that no `git worktree prune` drops the worktree while Git's record of it is
+  rewritten. A worktree that somebody else locked is not moved. A move that could
+  be neither finished nor undone keeps the lock until recovery has repaired the
+  record. A lock left behind is taken away at the next start or when the
+  environment is deleted.
 - Progress is recorded on the environment (`worktreeMove`). If Orkestrator
   stops mid-move, the next start adopts a move that completed and otherwise
   leaves the worktree where it was and removes the unfinished copy. Once the

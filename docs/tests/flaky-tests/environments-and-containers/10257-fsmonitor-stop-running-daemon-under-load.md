@@ -1,7 +1,7 @@
 # fsmonitor stop test sees the daemon still running after a timed-out stop
 
 - **ID:** 10257
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-11
 - **Test:** `git fsmonitor > stops a running daemon`
 - **File:** `apps/backend/src/core/git/fsmonitor.test.ts:431`
@@ -112,3 +112,28 @@ daemon stops, including cleanup. All 48 took 5.0–64.5 ms on the internal disk,
 duration, exit or timeout and daemon state on the affected external-volume host running
 Git 2.56.0. A hung stop is deliberately bounded in production. There is no evidence here
 for changing that bound.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a fault in the backend. `git fsmonitor--daemon stop` sends `quit`
+  and then waits for up to 30 s until the daemon accepts no more connections.
+  The backend ended that wait after 5 s and said nothing. "Is watching" means only
+  that a connection is accepted, so a daemon that takes longer to end is still
+  watching for Git, and the worktree it was stopped for kept it.
+- **Fix:** after a stop that timed out, `stopGitFsmonitorDaemon` removes the daemon's
+  socket. Git finds no daemon from then on, and the daemon ends by itself: once a
+  minute it checks that the socket is still its own. The socket is looked at before
+  the stop, and one that another daemon has bound since stays. The 5 s are unchanged.
+- **Reproduced:** yes, with a real daemon of Git 2.56.0 on Linux that was held with
+  `SIGSTOP`: the stop ran into its 5 s and `status` still said "is watching" with
+  exit 0, as recorded. After the socket was removed `status` exited 1, and the
+  daemon was gone 60 s after it was let go. Why a daemon needs
+  more than 5 s on the Mac with the external volume was not examined.
+- **Tests:** `a stop that times out takes the daemon's socket away`, one that shows
+  that a stop that failed for another reason leaves it, and one that shows that the
+  socket of a daemon that came after it stays.
+- **Not covered:** a checkout on a network disk keeps the socket elsewhere
+  (`fsmonitor.socketDir`), and there it stays.
+- **Stress** (before the socket was also compared with the one seen before the stop):
+  the whole file, real-daemon tests included, passed 15 of 15 times with Git 2.56.0. The load was 24 busy loops on the
+  same four cores as the test (`taskset`), on Linux arm64 with 18 cores. macOS was not tested.

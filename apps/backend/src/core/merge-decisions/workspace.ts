@@ -37,7 +37,7 @@ export interface TargetMerge {
 
 interface MergeCommit {
   message: string;
-  /** Options for Git where it has no identity of its own (`commitIdentityArgs`). */
+  /** Goes before Git's command where Git has no identity of its own (`commitIdentityArgs`). */
   identity: string[];
   /** The project's `commit.gpgsign`, which `git merge` follows by itself. */
   signs: boolean;
@@ -46,8 +46,16 @@ interface MergeCommit {
 const COMMIT = /^[a-f0-9]{40}$/;
 /** GitHub's words when a rule for the branch asks for signatures. */
 const SIGNATURE_REQUIRED = /must have (?:verified|valid) signatures/i;
-/** Git's own words when `gpg`, `gpgsm` or `ssh-keygen` made no signature. */
-const SIGNING_FAILED = /failed to sign|gpg\.ssh|user\.signingkey|ssh-keygen|signing key/i;
+/**
+ * The words of Git, `gpg`, `gpgsm` or `ssh-keygen` when there is no signature.
+ * Git passes on what `ssh-keygen` said, and `git merge` adds only that it could
+ * not write the commit. Read only where the project signs.
+ */
+const SIGNING_FAILED =
+  /failed to sign|gpg\.ssh|user\.signingkey|ssh-keygen|signing key|couldn't load public key|no private key found|load key "|failed to write commit object/i;
+/** A change can be a local file with secrets that setup copied, so never "commit everything". */
+const REVIEW_CHANGES =
+  "Look at each change, and commit and push only those that belong in the pull request. Keep local setup files such as .env out of the commit, and save a copy of anything you still need before you undo it.";
 /** An untracked file of these types can change what a build or a test does. */
 const SOURCE_CODE =
   /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|kts|swift|m|mm|c|cc|cpp|h|hpp|cs|php|scala|ex|exs|dart|lua|sh|sql|vue|svelte)$/;
@@ -175,7 +183,7 @@ export class MergeWorkspace {
       : new Set<string>();
     if (changes.some((change) => !setup.has(change.file)))
       throw new MergeWorkspaceError(
-        "The workspace has changes that are not committed. Commit and push them, or discard them.",
+        `The workspace has changes that are not committed. ${REVIEW_CHANGES}`,
       );
   }
 
@@ -184,7 +192,7 @@ export class MergeWorkspace {
       return await this.readSetupFiles(environment);
     } catch {
       throw new MergeWorkspaceError(
-        "The files that setup copied into the workspace could not be compared. If this goes on, commit and push the workspace's changes, or discard them.",
+        `The files that setup copied into the workspace could not be compared, so its changes may be setup's or somebody's work. The comparison is tried again by itself. If it keeps failing, settle them yourself. ${REVIEW_CHANGES}`,
       );
     }
   }

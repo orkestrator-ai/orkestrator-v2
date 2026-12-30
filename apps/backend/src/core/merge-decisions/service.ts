@@ -49,6 +49,7 @@ import {
 } from "../test-selection/index.js";
 import { withdrawnRequest } from "./authorization.js";
 import { mergeGapLine, readPipelineEvidence, type PipelineEvidence } from "./evidence.js";
+import { errorLine, gitErrorLine } from "./git-error.js";
 import { MergeLanes } from "./lane.js";
 import {
   MERGE_CHECK_VERSION,
@@ -182,20 +183,6 @@ function boundedReport(lines: string[]): string[] {
   return unique.length <= max
     ? unique
     : [...unique.slice(0, max - 1), `And ${unique.length - max + 1} more.`];
-}
-
-function errorLine(error: unknown): string {
-  return clip((error instanceof Error ? error.message : String(error)).split("\n")[0]!, 300);
-}
-
-/** Git's own line about what went wrong, which other output can come before. */
-function gitErrorLine(error: unknown): string {
-  const lines = (error instanceof Error ? error.message : String(error))
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const line = lines.find((entry) => /^(?:fatal:|error:|remote: error:|! \[)/.test(entry));
-  return clip((line ?? lines[0] ?? "no reason was given").replace(/[\s.:]+$/, ""), 300);
 }
 
 /** Why the workspace never got as far as a test, and what to do. */

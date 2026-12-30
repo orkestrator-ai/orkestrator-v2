@@ -35,17 +35,35 @@ export function rawGit(root: string, ...args: string[]): string {
   );
 }
 
+/** Keeps this machine's Git config out; its variables are left out too (`fromMachine`). */
+const NO_MACHINE_CONFIG = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const fromMachine = (name: string) => name === "EMAIL" || name.startsWith("GIT_");
+
+/**
+ * The same isolation for the Git commands that backend code starts with this
+ * process's own environment, as `recordSetupFiles` does. Returns what undoes it.
+ */
+export function isolateProcessGit(): () => void {
+  const machine = Object.entries(process.env).filter(([name]) => fromMachine(name));
+  const clear = () => {
+    for (const name of Object.keys(process.env)) if (fromMachine(name)) delete process.env[name];
+  };
+  clear();
+  Object.assign(process.env, NO_MACHINE_CONFIG);
+  return () => {
+    clear();
+    Object.assign(process.env, Object.fromEntries(machine));
+  };
+}
+
 /** Git that knows only the identity these variables give it, never this machine's config. */
 export function gitWith(identity: Record<string, string>, root: string, ...args: string[]): string {
-  const inherited = Object.entries(process.env).filter(
-    ([name]) => name !== "EMAIL" && !name.startsWith("GIT_"),
-  );
+  const inherited = Object.entries(process.env).filter(([name]) => !fromMachine(name));
   const result = Bun.spawnSync(["git", ...args], {
     cwd: root,
     env: {
       ...Object.fromEntries(inherited),
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
+      ...NO_MACHINE_CONFIG,
       ...identity,
     },
   });

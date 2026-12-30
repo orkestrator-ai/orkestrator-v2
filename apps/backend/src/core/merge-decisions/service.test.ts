@@ -863,6 +863,66 @@ describe("a target branch that moved", () => {
     expect(await harness.finishCheck()).toMatchObject({ outcome: "passed", headSha: sha("c") });
   });
 
+  const heldAfter = async (mergeError: string): Promise<string> => {
+    relevant();
+    harness.mergeError = mergeError;
+    await harness.decide();
+    for (let count = 0; count < MERGE_CHECK_MAX_ERRORS; count += 1)
+      await harness.service.pass("env-1");
+    return harness.check!.hold!.reason;
+  };
+
+  test.each([
+    [
+      "a hook's own words, not that the push failed",
+      "pre-push hook rejected the branch policy\nerror: failed to push some refs to '/origin'",
+      "pre-push hook rejected the branch policy",
+    ],
+    [
+      "what the remote's hook said",
+      "remote: \nremote: Name the branch after its ticket.        \nTo /origin\n ! [remote rejected] work -> work (pre-receive hook declined)\nerror: failed to push some refs to '/origin'",
+      "remote: Name the branch after its ticket",
+    ],
+    [
+      "that the push failed, where nothing else was said",
+      "To /origin\nerror: failed to push some refs to '/origin'",
+      "error: failed to push some refs to '/origin'",
+    ],
+    [
+      "the files Git lists",
+      "error: The following untracked working tree files would be overwritten by merge:\n\tnotes.md\n\tdata.json\nPlease move or remove them before you merge.\nAborting",
+      "error: The following untracked working tree files would be overwritten by merge: notes.md, data.json",
+    ],
+  ])("a hold names %s", async (_case, output, reason) => {
+    expect(await heldAfter(output)).toStartWith(
+      `The pull request could not be prepared for merging: ${reason}. Put that right`,
+    );
+  });
+
+  test("the end of a hook's long output is kept", async () => {
+    const reason = await heldAfter(
+      `${"checked a file\n".repeat(100)}lint found 2 errors\nerror: failed to push some refs to '/origin'`,
+    );
+    expect(reason).toContain("lint found 2 errors. Put that right");
+    expect(reason.length).toBeLessThan(500);
+  });
+
+  test("a hold keeps no credentials of a remote", async () => {
+    const token = `ghp_${"a1".repeat(18)}`;
+    const reason = await heldAfter(
+      `warning: harmless\nfatal: unable to access 'https://someone:hunter2hunter2@example.com/repo.git/': refused ${token}, Authorization: Basic c29tZW9uZTpwYXNz`,
+    );
+    expect(reason).toContain("fatal: unable to access");
+    const shown = JSON.stringify([
+      harness.check,
+      harness.environment.prPipelineResult,
+      await harness.decide(),
+    ]);
+    expect(shown).toContain("fatal: unable to access");
+    for (const secret of ["someone", "hunter2", token, "c29tZW9uZTpwYXNz"])
+      expect(shown).not.toContain(secret);
+  });
+
   test("a branch that was reset to before that merge is decided anew", async () => {
     relevant();
     await harness.decide();

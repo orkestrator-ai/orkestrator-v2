@@ -220,20 +220,31 @@ a person resets them.
 ### Who the merge commit is from
 
 Git's own settings decide: the environment's variables, the repository's
-config, then the machine's. Where they give no name and email, the commit is
-from `Orkestrator <orkestrator@localhost>`, passed for that one command
+config, then the machine's. The author and the committer are looked at one by
+one. Where the settings do not give one of them both a name and an email, that
+one is `Orkestrator <orkestrator@localhost>`, passed for that one command
 (`commitIdentityArgs`, `apps/backend/src/core/git/commit-identity.ts`). No Git
-config is ever written. An address that Git would make up from the login and
-host name does not count as an identity.
+config is ever written. A name or address that Git would make up from the login
+and host name does not count, and half an identity, such as `EMAIL` without a
+name, is never mixed with Orkestrator's.
 
-Signing and hooks stay as the project has them. A project that signs its commits
+Signing stays as the project has it. A project that signs its commits
 (`commit.gpgsign`) gets no commit from Orkestrator's own identity: the check
 holds and asks for a name and email. It also holds, with the reason, when Git
 could not sign, or when the remote takes only signed commits.
 
+Which hooks run depends on how the merge is made:
+
+| Merge | Commit hooks (`pre-merge-commit`, `commit-msg`) | Push hooks |
+| --- | --- | --- |
+| `git merge` in the checkout, the usual way | Run, and can refuse it | Run |
+| Beside the checkout, [around setup's own files](#files-that-setup-copied) | Do not run | Run |
+
 **When the merge cannot be prepared**, the hold says "The pull request could not
-be prepared for merging", with Git's own line and what to do. Only what goes
-wrong after that is said to have kept the tests from running.
+be prepared for merging", with the reason and what to do. The reason is Git's
+own line and the files it lists, or what a hook said when Git only reports that
+the push failed (`git-error.ts`). Credentials are removed from it. Only what
+goes wrong after that is said to have kept the tests from running.
 
 **The request behind it.** A check stores who asked (`origin`: this Auto-merge
 switch, a coordinator and its mode, or a coordinator on another machine).

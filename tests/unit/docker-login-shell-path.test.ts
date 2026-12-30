@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CONTAINER_ROOT_PATH } from "../../apps/backend/src/core/containers/index.js";
 
 const repoRoot = join(import.meta.dir, "..", "..");
 const dockerfile = readFileSync(join(repoRoot, "docker/Dockerfile"), "utf8");
@@ -23,6 +22,9 @@ const step = /^RUN (printf '%s\\n' \\\n {4}'# Written from ENV PATH[\s\S]*?)\n\n
 const DEBIAN_USER_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games";
 // And uid 0.
 const DEBIAN_ROOT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+// The PATH the backend gives root. container-root-boundary.test.ts compares the
+// smoke's copy of it with the backend's CONTAINER_ROOT_PATH.
+const BACKEND_ROOT_PATH = "/usr/sbin:/usr/bin:/sbin:/bin";
 const IMAGE_PATH =
   "/usr/local/share/npm-global/bin:/home/node/.opencode/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/share/npm-global/bin";
 
@@ -287,7 +289,7 @@ exit 0
     expect(result.saved("node.args")).toMatch(/^exec -i -u node \S+ bash -s -- node\n$/);
     // Root starts nothing through the image's PATH, which node can write.
     const [before, after] = result.saved("root.args")!.split(/ork-image-smoke-\S+/);
-    expect(before).toBe(`exec -i --env PATH=${CONTAINER_ROOT_PATH} -u root `);
+    expect(before).toBe(`exec -i --env PATH=${BACKEND_ROOT_PATH} -u root `);
     expect(after).toBe(" /bin/bash -s -- root\n");
   });
 

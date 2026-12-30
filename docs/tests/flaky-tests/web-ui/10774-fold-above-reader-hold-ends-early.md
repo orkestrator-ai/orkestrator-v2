@@ -160,3 +160,7 @@
   every frame WebKit takes none, and 16 of 16 runs failed (15 on that wait, one on
   the test's time limit). `main` has the same wait. No WebKit run of this branch
   failed on it without the added work.
+- **With both fixes committed:** the plain WebKit command passed 96 of 96 five
+  times, and once in Chromium. The 800-run repeat passed 800 of 800 in each
+  engine, run side by side (16 workers each, load average up to 75). WebKit ran
+  from a freshly prepared private browsers directory.

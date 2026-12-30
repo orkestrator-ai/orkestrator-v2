@@ -1,7 +1,8 @@
 /**
  * Real-Docker qualification of the egress gateway's name checks
  * (`egress-filter=1`, security finding M12): TLS SNI and HTTP Host checked
- * against the allowlist, DNS answered only for allowlisted names, live edits,
+ * against the allowlist, DNS answered only for allowlisted names, addresses
+ * opened by those answers, live edits,
  * failing closed when the daemon dies, a full-mode runtime unaffected, the
  * rollback switch, and an older image under this backend.
  *
@@ -172,8 +173,16 @@ Bun.listen({ hostname: "0.0.0.0", port: 2525, socket: {
 } });
 `;
 
-/** Starts the fixture on the gateway's network, under both names. */
-async function startFixture(gateway: string, suffix: string): Promise<string> {
+/**
+ * Starts the fixture on the gateway's network, under both names. It also
+ * answers on `publicAddresses`: they exist only on the fixture's own interface
+ * and in a route inside the gateway's namespace, so nothing leaves the network.
+ */
+async function startFixture(
+  gateway: string,
+  suffix: string,
+  publicAddresses: string[] = [],
+): Promise<string> {
   const network = await docker(["inspect", "--format", "{{.HostConfig.NetworkMode}}", gateway]);
   const name = `ork-${RUN}-${suffix}-fixture`;
   await docker([
@@ -189,12 +198,25 @@ async function startFixture(gateway: string, suffix: string): Promise<string> {
     FIXTURE,
     "--network-alias",
     ALIAS,
+    ...(publicAddresses.length > 0 ? ["--cap-add", "NET_ADMIN"] : []),
     "--entrypoint",
     "bun",
     IMAGE,
     "-e",
     FIXTURE_SERVER,
   ]);
+  if (publicAddresses.length > 0) {
+    const via = await docker([
+      "inspect",
+      "--format",
+      `{{(index .NetworkSettings.Networks "${network}").IPAddress}}`,
+      name,
+    ]);
+    for (const address of publicAddresses) {
+      await docker(["exec", "-u", "root", name, "ip", "addr", "add", `${address}/32`, "dev", "lo"]);
+      await inGateway(gateway, "ip", "route", "add", `${address}/32`, "via", via);
+    }
+  }
   return name;
 }
 
@@ -831,6 +853,207 @@ describe("M12 name checks at the egress gateway", () => {
   );
 
   live(
+    "an address only the runtime's own lookup returned is opened for allowed names on the entry's ports, and nothing else",
+    async () => {
+      const { applyEnvironmentAllowedDomains } = await import("../src/core/containers/network");
+      const site = `site.${RUN}.test`;
+      // Not private, and routed nowhere but to the fixture (startFixture).
+      const [first, second] = ["11.22.33.44", "11.22.33.55"];
+      const { environment, context, containerId, gateway } = await createRuntime("answers", {
+        domains: ["registry.npmjs.org", `${site}:8080`, `${site}:2525`, `${site}:2526/udp`],
+      });
+      await startRuntime(containerId);
+      const fixture = await startFixture(gateway, "answers", [first, second]);
+      const opened = async (set: string) =>
+        (await inGateway(gateway, "ipset", "list", set))
+          .split("\n")
+          .flatMap((line) => /^(\S+,(?:tcp|udp):\d+) timeout/.exec(line)?.[1] ?? [])
+          .sort();
+      /** Waits, within ten seconds, until the daemon's own set is empty. */
+      const closed = async () => {
+        for (let i = 0; i < 100 && (await opened("allowed-answers")).length > 0; i++) {
+          await Bun.sleep(100);
+        }
+        return opened("allowed-answers");
+      };
+      const fetchCode = (args: string) =>
+        inRuntime(containerId, `curl -sS -o /dev/null -w '%{http_code}' --max-time 15 ${args}`);
+
+      // A real site: forget every address the firewall's own lookups returned
+      // for it, as if its delivery network had moved on.
+      const npm = (await inGateway(gateway, "cat", "/var/lib/orkestrator/domain-addresses"))
+        .split("\n")
+        .flatMap((line) => /^registry\.npmjs\.org (\S+) /.exec(line)?.[1] ?? []);
+      expect(npm.length).toBeGreaterThan(0);
+      for (const address of npm) {
+        await inGateway(gateway, "ipset", "del", "allowed-domains", `${address},tcp:443`);
+      }
+      await inGateway(gateway, "ipset", "flush", "allowed-answers");
+      // Without a lookup the address is refused by the final rule...
+      expect(
+        await fetchCode(`--resolve registry.npmjs.org:443:${npm[0]} https://registry.npmjs.org/`),
+      ).toMatch(/rc=7$/);
+      // ...and a rewritten list makes the daemon write its addresses again.
+      await inGateway(
+        gateway,
+        "sh",
+        "-c",
+        "f=/run/orkestrator-firewall/egress-names; cp $f $f.new && mv $f.new $f",
+      );
+      expect(await fetchCode("https://registry.npmjs.org/")).toMatch(/^200\nrc=0$/);
+
+      // From here every lookup goes to a resolver this test runs in the
+      // gateway. It gives the site the addresses in /tmp/site-answers, behind
+      // a CNAME as a delivery network does.
+      await docker([
+        "exec",
+        "-d",
+        "-u",
+        "root",
+        gateway,
+        "perl",
+        "-MSocket",
+        "-e",
+        `socket(my $udp, PF_INET, SOCK_DGRAM, 0) or die $!;
+         bind($udp, sockaddr_in(53, inet_aton('127.0.0.3'))) or die $!;
+         open(my $ready, '>', '/tmp/site-dns.ready'); print {$ready} 'ready'; close $ready;
+         while (my $from = recv($udp, my $query, 4096, 0)) {
+           my ($end, @labels) = (12);
+           while (my $size = ord(substr($query, $end, 1))) { push @labels, substr($query, $end + 1, $size); $end += $size + 1; }
+           my $type = unpack('n', substr($query, $end + 1, 2)); $end += 5;
+           my $body = '';
+           my $count = 0;
+           if ($type == 1 && lc(join('.', @labels)) eq $ARGV[0]) {
+             my $edge = "\\x04edge\\x04test\\x00";
+             $body = pack('n n n N n', 0xc00c, 5, 1, 30, length $edge) . $edge; $count = 1;
+             open(my $f, '<', '/tmp/site-answers'); chomp(my @addresses = <$f>); close $f;
+             for (@addresses) { $body .= $edge . pack('n n N n', 1, 1, 30, 4) . inet_aton($_); $count++; }
+           }
+           send($udp, substr($query, 0, 2) . pack('n5', 0x8180, 1, $count, 0, 0) . substr($query, 12, $end - 12) . $body, 0, $from);
+         }`,
+        site,
+      ]);
+      const answerWith = (...addresses: string[]) =>
+        inGateway(gateway, "sh", "-c", `printf '%s\\n' ${addresses.join(" ")} > /tmp/site-answers`);
+      await answerWith(first);
+      for (let i = 0; i < 50; i++) {
+        const ready = await inGateway(gateway, "cat", "/tmp/site-dns.ready").catch(() => "");
+        if (ready === "ready") break;
+        await Bun.sleep(100);
+      }
+      await inGateway(
+        gateway,
+        "sh",
+        "-c",
+        `printf 'nameserver 127.0.0.3\n' > /etc/orkestrator/trusted-network/resolv.conf
+         p=$(cat /run/orkestrator-firewall/egress-filter.pid); w=$(cat /run/orkestrator-firewall/egress-filter.ready)
+         test "$(awk '/PPid:/ {print $2}' /proc/$w/status)" = "$p" && grep -q orkestrator-egress-filter /proc/$w/cmdline && kill -TERM "$w"`,
+      );
+      // A new worker starts from an empty set.
+      expect(await closed()).toEqual([]);
+
+      // The first connection after the lookup works, at an address the
+      // firewall's own set has never held.
+      expect(await inRuntime(containerId, `curl -sS --max-time 15 http://${site}:8080/`)).toContain(
+        `"host":"${site}:8080"`,
+      );
+      expect(await opened("allowed-domains")).not.toContain(`${first},tcp:8080`);
+      // The entry's TCP ports and no other; nothing for its UDP port.
+      expect(await opened("allowed-answers")).toEqual([`${first},tcp:2525`, `${first},tcp:8080`]);
+      expect(await fetchCode(`http://${first}:2526/`)).toMatch(/rc=7$/);
+
+      // Another site at the same address is refused by name, and its lookup too.
+      const before = await fixtureRequests(fixture);
+      expect(await fetchCode(`-H 'Host: tenant.${RUN}.invalid' http://${first}:8080/`)).toMatch(
+        /^403\nrc=0$/,
+      );
+      expect(await dig(containerId, `tenant.${RUN}.invalid A`)).toContain("status: REFUSED");
+      expect(await fixtureRequests(fixture)).toBe(before);
+      // A protocol that carries no name gets nothing there: no banner from the
+      // server, and no byte to it.
+      expect(
+        await inRuntime(
+          containerId,
+          `timeout 5 bash -c 'exec 3<>/dev/tcp/${first}/2525; printf "EHLO mail.test\\r\\n" >&3; cat <&3'`,
+        ),
+      ).not.toMatch(/220|EHLO/);
+
+      // A connection opened now is used again after each change below.
+      await docker([
+        "exec",
+        "-d",
+        "-u",
+        "node",
+        containerId,
+        "perl",
+        "-MIO::Socket::INET",
+        "-e",
+        `$SIG{PIPE} = 'IGNORE'; alarm 120;
+         my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0], PeerPort => 8080, Timeout => 5) or die $!;
+         $s->autoflush(1);
+         my $ask = sub {
+           print {$s} "GET / HTTP/1.1\\r\\nHost: $ARGV[1]:8080\\r\\n\\r\\n"; my $head = '';
+           while ($head !~ /\\r\\n\\r\\n/) { sysread($s, my $byte, 1) == 1 or return 'closed'; $head .= $byte; }
+           my ($size) = $head =~ /content-length: (\\d+)/i; read($s, my $body, $size) == $size or return 'closed';
+           return 'answered';
+         };
+         for my $step (1 .. 3) {
+           select undef, undef, undef, 0.05 until $step == 1 || -e "/tmp/held.go$step";
+           my $result = $ask->(); open(my $f, '>', "/tmp/held.tmp"); print {$f} $result; close $f;
+           rename '/tmp/held.tmp', "/tmp/held.$step";
+         }`,
+        first,
+        site,
+      ]);
+      const held = async (step: number) => {
+        await inRuntime(containerId, `touch /tmp/held.go${step}`);
+        return inRuntime(
+          containerId,
+          `for i in $(seq 1 100); do [ -s /tmp/held.${step} ] && break; sleep 0.1; done; cat /tmp/held.${step}`,
+        );
+      };
+      expect(await held(1)).toMatch(/^answered\nrc=0$/);
+
+      // The answer rotates and carries addresses that are no public host: only
+      // the public one is opened.
+      const fixtureAddress = (await inGateway(gateway, "ip", "route", "get", first)).split(" ")[2]!;
+      await answerWith(second, fixtureAddress, "127.0.0.1", "169.254.169.254", "168.63.129.16");
+      expect(await fetchCode(`http://${site}:8080/`)).toMatch(/^200\nrc=0$/);
+      expect(await opened("allowed-answers")).toEqual([
+        `${first},tcp:2525`,
+        `${first},tcp:8080`,
+        `${second},tcp:2525`,
+        `${second},tcp:8080`,
+      ]);
+
+      // The first address runs out: new connections are refused, the open one
+      // goes on, and a refresh of the firewall's own set changes neither.
+      await answerWith(second);
+      await inGateway(
+        gateway,
+        "sh",
+        "-c",
+        `ipset -exist add allowed-answers ${first},tcp:8080 timeout 1`,
+      );
+      await Bun.sleep(2_500);
+      await inGateway(gateway, "/usr/local/bin/update-firewall.sh", "--refresh");
+      expect(await fetchCode(`-H 'Host: ${site}' http://${first}:8080/`)).toMatch(/rc=7$/);
+      expect(await held(2)).toMatch(/^answered\nrc=0$/);
+      expect(await opened("allowed-answers")).toContain(`${second},tcp:8080`);
+
+      // Removing the site closes its addresses and its open connection.
+      await context.storage.updateEnvironment(environment.id, {
+        allowedDomains: ["registry.npmjs.org"],
+      });
+      expect((await applyEnvironmentAllowedDomains(environment.id, context)).kind).toBe("applied");
+      expect(await closed()).toEqual([]);
+      expect(await held(3)).toMatch(/^closed\nrc=0$/);
+      expect(await fetchCode(`-H 'Host: ${site}' http://${second}:8080/`)).toMatch(/rc=7$/);
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  live(
     "the firewall report counts refused connections and queries since boot, and keeps no name",
     async () => {
       const { environmentNetworkPolicy } = await import("../src/core/containers/network");
@@ -1008,6 +1231,21 @@ describe("M12 name checks at the egress gateway", () => {
       ).toContain(`"host":"tenant.${RUN}.invalid"`);
       expect(await fixtureRequests(fixture)).toBe(before + 1);
       expect(await dig(containerId, `${BLOCKED} A`)).not.toContain("EDE");
+      // Without the checks an answer opens nothing: an address the firewall's
+      // own lookups did not return stays refused after a lookup returned it.
+      expect(await inGateway(gateway, "iptables-save")).not.toContain("allowed-answers");
+      await inGateway(
+        gateway,
+        "sh",
+        "-c",
+        'awk \'$1 == "registry.npmjs.org" { print $2 }\' /var/lib/orkestrator/domain-addresses | while read -r a; do ipset del allowed-domains "$a,tcp:443"; done',
+      );
+      expect(
+        await inRuntime(
+          containerId,
+          "getent ahostsv4 registry.npmjs.org >/dev/null && curl -sS -o /dev/null --max-time 10 https://registry.npmjs.org/",
+        ),
+      ).toMatch(/rc=7$/);
       // A restart with the switch gone keeps what the gateway recorded.
       await restart(containerId);
       expect(

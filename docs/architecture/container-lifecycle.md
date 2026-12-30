@@ -1764,6 +1764,9 @@ Docker's own DNS rules:
 - ACCEPT rules for TCP to the allowed set and for DNS to the resolvers that
   match only the daemon's `SO_MARK` (`0x6f726b`). The workload cannot set a
   mark (no `NET_ADMIN`, `NET_RAW` dropped). UDP entries stay address-only.
+- the same pair of rules for the addresses the daemon's own DNS answers
+  opened, with a port and a mark of their own
+  ([answer addresses](#answer-addresses)).
 
 It fails closed: the boot fails (`state: failed`, no workload start) when the
 daemon does not start, and a daemon that dies leaves redirected connections
@@ -1785,9 +1788,9 @@ report carries `egressFilter` (`enforced`, `off`, `unavailable`), which the
 Network section shows. A start or a read never changes it. A gateway from an
 older image has no record and no field, reads as address-only enforcement,
 and keeps it until it is rebuilt; an in-container firewall and full mode
-never run it. The daemon listens on 31443 and 31453 in the shared namespace,
-so a workload cannot listen there, and a connection to them that was not
-redirected is refused.
+never run it. The daemon listens on 31443, 31444 and 31453 in the shared
+namespace, so a workload cannot listen there, and a connection to them that
+was not redirected is refused.
 
 The daemon counts what it refuses since the gateway booted: connections (a
 name off the list in the ClientHello or Host, another protocol on TCP 443,
@@ -1845,6 +1848,56 @@ privileges drop, and an in-container runtime gets `NET_ADMIN` only for that
 firewall. `no-new-privileges` stays off: the image's entrypoint is `sudo
 network-policy-entrypoint.sh` as `node`, which it would break, and starting
 runtimes as root instead would make every `docker exec` default to root.
+
+#### Answer addresses
+
+`allowed-domains` holds what the firewall's own lookups returned. A site
+behind a delivery network, such as `deb.debian.org`, answers with other
+addresses all the time, so a container was refused ("No route to host") at an
+address its own lookup had just returned (flaky case
+[9818](../tests/flaky-tests/environments-and-containers/9818-apt-packages-debian-archive-unreachable-from-gateway.md)).
+The daemon sees every answer, so before it relays one it adds the answer's
+addresses to a second set, `allowed-answers`, and the container can connect as
+soon as it reads the answer.
+
+What an answer opens:
+
+- Only an A answer, without error, to a name on the allowlist (exact), and
+  only the records of that name or of its CNAMEs in the same answer.
+- Only the TCP ports that name's entries give. A UDP entry opens nothing, nor
+  does a name staged during an edit, nor one of GitHub's built-in names
+  without an entry of its own (GitHub's published ranges cover those).
+- Only public addresses: never a private, loopback, link-local, shared,
+  documentation, benchmarking, multicast or reserved one, a cloud metadata
+  service (Azure's `168.63.129.16` included), or an address on one of the
+  gateway's own networks.
+- Only for connections that name an allowed site. They go to a separate port
+  (31444), where the daemon relays TLS or HTTP asking for a name allowed on
+  that port and refuses everything else on **any** port, not only on 443. It
+  passes nothing from the server to the client first. Another site at the
+  same address is therefore refused by name, and an SSH or database entry
+  still works only at addresses the firewall itself looked up. The limits
+  above on what a name check can see apply here as well.
+
+An address stays open for its record's TTL, but at least one hour and at most
+six, after the last answer that held it, by a kernel timeout. Up to 32 addresses
+of one answer are opened, 512 tuples per name and 4096 in all; at a bound the
+tuple that would expire first is closed. Running out closes an address to new
+connections only: a connection in use goes on, and a refresh, which rebuilds
+`allowed-domains`, leaves this set alone. An address that `allowed-domains` holds
+too is matched there first and keeps that set's rules, revocation after its
+expiry included. Removing a name closes its addresses and its open connections.
+A restarted daemon starts from an empty set, which the next answers fill. If
+`ipset` fails, the answer is still relayed and the address stays closed.
+`update-firewall.sh --list` prints both sets.
+
+Without enforced name checks nothing is opened this way, because there would be
+nothing to tell two sites at one address apart: a gateway created with
+`ORKESTRATOR_EGRESS_FILTER=off`, an in-container firewall, network policies 1
+and 2, and a gateway from an earlier image, until it is rebuilt, all keep only
+the addresses their own lookups return. The gateway's own lookups are not
+filtered by address range, so an allowlisted intranet name still works at a
+private address.
 
 ### Isolation constraints
 

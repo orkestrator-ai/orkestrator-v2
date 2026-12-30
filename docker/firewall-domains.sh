@@ -86,6 +86,15 @@ ORK_FILTER_MARK=0x6f726b
 # was not redirected.
 ORK_FILTER_PROXY_PORT=31443
 ORK_FILTER_DNS_PORT=31453
+# Addresses the daemon hands out for an allowed name, on that entry's TCP
+# ports (orkestrator-egress-filter, "Answer addresses"). Only the daemon
+# writes this set, and only while it enforces names: a connection to one of
+# its tuples goes to the daemon's name-only port, and the connection that
+# leaves carries its own mark. ORK_SET stays what the firewall's own lookups
+# returned, and is matched first.
+ORK_ANSWER_SET=allowed-answers
+ORK_FILTER_NAMED_PORT=31444
+ORK_FILTER_NAMED_MARK=0x6f726c
 ORK_FILTER_NAMES="$ORK_STATUS_DIR/egress-names"
 ORK_FILTER_READY="$ORK_STATUS_DIR/egress-filter.ready"
 ORK_FILTER_PID="$ORK_STATUS_DIR/egress-filter.pid"
@@ -183,6 +192,8 @@ ork_start_filter() {
             --names "$ORK_FILTER_NAMES" --resolv "$ORK_RESOLV_CONF" --mark "$ORK_FILTER_MARK" \
             --proxy-port "$ORK_FILTER_PROXY_PORT" --dns-port "$ORK_FILTER_DNS_PORT" \
             --ready "$ORK_FILTER_READY" --counts "$ORK_FILTER_COUNTS" --quiet "$ORK_FILTER_QUIET" \
+            --answers "$ORK_ANSWER_SET" --named-port "$ORK_FILTER_NAMED_PORT" \
+            --named-mark "$ORK_FILTER_NAMED_MARK" \
             </dev/null >/dev/null 2>&1 8>&- 9>&- &
         printf '%s\n' "$!" > "$ORK_FILTER_PID"
     )

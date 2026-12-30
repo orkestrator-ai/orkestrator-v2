@@ -31,12 +31,24 @@
 #   and Docker's `*.docker.internal` names are forwarded; anything else is
 #   answered REFUSED, with an Extended DNS Error (18, Prohibited) when the
 #   query carried EDNS.
+# - Addresses in those answers: a site behind a delivery network answers with
+#   addresses the firewall's own lookups never returned. Before an A answer
+#   for an allowlisted entry is relayed, its public addresses are added to
+#   the --answers set, on the TCP ports the entry names, for a limited time
+#   ("Answer addresses" below). The firewall redirects a connection to one of
+#   them, unless its own set holds the tuple too, to the --named-port
+#   listener. There the name is the whole permission: only TLS or HTTP asking
+#   for an allowed name is relayed, on any port, and nothing the server sends
+#   reaches the client before that. An address opened by an answer therefore
+#   never carries a protocol whose name cannot be checked.
 #
 # The daemon's own sockets carry SO_MARK, which needs CAP_NET_ADMIN or
 # CAP_NET_RAW. The gateway has the first and the workload neither (it drops
 # NET_RAW), so only these sockets match the firewall's marked ACCEPT rules
-# and escape the redirects. Failure is closed: with the daemon gone a
-# redirected connection is refused and a query gets no answer.
+# and escape the redirects. Connections from the --named-port listener carry
+# --named-mark instead, the only mark accepted for the --answers set. Failure
+# is closed: with the daemon gone a redirected connection is refused and a
+# query gets no answer.
 #
 # What a name check cannot see: an encrypted ClientHello (ECH) hides the
 # inner name behind an outer one; domain fronting sends an allowed SNI and a
@@ -53,6 +65,7 @@
 # Usage (init-firewall.sh starts it):
 #   orkestrator-egress-filter --names FILE --resolv FILE --mark N
 #       --proxy-port N --dns-port N --ready FILE
+#       --answers SET --named-port N --named-mark N
 #       [--counts FILE] [--quiet FILE] [--supervise]
 use strict;
 use warnings;
@@ -60,9 +73,9 @@ use Socket qw(:DEFAULT inet_aton inet_ntoa pack_sockaddr_in unpack_sockaddr_in
     IPPROTO_IP IPPROTO_TCP SOL_SOCKET SO_ERROR SO_LINGER SO_REUSEADDR SO_KEEPALIVE
     SOMAXCONN INADDR_LOOPBACK);
 use IO::Poll qw(POLLIN POLLOUT POLLERR POLLHUP POLLNVAL);
-use POSIX qw(EAGAIN EWOULDBLOCK EINPROGRESS EINTR);
+use POSIX qw(EAGAIN EWOULDBLOCK EINPROGRESS EINTR WNOHANG);
 use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK);
-use Time::HiRes qw(time);
+use Time::HiRes qw(time clock_gettime CLOCK_MONOTONIC);
 
 use constant SO_MARK         => 36;
 use constant SO_ORIGINAL_DST => 80;
@@ -82,9 +95,19 @@ use constant MAX_NAMES         => 4096;
 use constant RELOAD_INTERVAL   => 1;
 use constant MAX_COUNT         => 999_999_999_999_999;    # 15 digits, below 2**53
 use constant QUIET_LIMIT       => 120;    # seconds a --quiet marker mutes counting
+use constant ANSWER_ADDRESSES  => 32;     # opened per answer, as firewall-domains.sh takes per lookup
+use constant ANSWER_RECORDS    => 256;    # records read per answer
+use constant ANSWERS_PER_NAME  => 512;    # open tuples one name may hold
+use constant MAX_ANSWERS       => 4096;   # open tuples in all
+use constant ANSWER_MIN_LIFE   => 3600;   # seconds a tuple stays open after its last answer:
+use constant ANSWER_MAX_LIFE   => 21600;  # the record's TTL within these bounds
+use constant ANSWER_RENEW      => 300;    # an answer renews a tuple at most this often
+use constant IPSET_TIMEOUT     => 1;      # seconds one ipset call may take
+use constant IPSET_LINES       => 500;    # lines per ipset call, below a pipe's capacity
+use constant IPSET_PAUSE       => 10;     # seconds without new tuples after a failed call
 
 # Package variable, so a test that loads this file can point it at fixtures.
-our %opt = (supervise => 0);
+our %opt = (supervise => 0, ipset => 'ipset');
 
 # ---------------------------------------------------------------------------
 # Allowlist
@@ -92,13 +115,14 @@ our %opt = (supervise => 0);
 
 my %allowed_ports;    # "name\ttcp:port" => 1
 my %allowed_names;    # name => 1 (DNS: any port or protocol)
+my %tcp_ports;        # name => [TCP ports its entries name], for its answers
 my $names_stamp = '';
 
 sub load_names {
     my @stat = stat($opt{names});
     my $stamp = @stat ? join(':', @stat[0, 1, 7, 9]) : 'missing';
     return 0 if $stamp eq $names_stamp;
-    my (%ports, %names);
+    my (%ports, %names, %tcp);
     if (open(my $fh, '<', $opt{names})) {
         my $count = 0;
         while (my $line = <$fh>) {
@@ -111,20 +135,26 @@ sub load_names {
             next unless $line =~ /^([a-z0-9][a-z0-9.-]{0,252}) (tcp|udp):(\d{1,5})$/;
             last if ++$count > MAX_NAMES;
             $names{$1} = 1;
+            # Port 53 goes to the DNS checks, never to an address.
+            push @{$tcp{$1}}, $3 if $2 eq 'tcp' && $3 != 53 && !$ports{"$1\t$2:$3"};
             $ports{"$1\t$2:$3"} = 1;
         }
         close $fh;
     }
     %allowed_ports = %ports;
     %allowed_names = %names;
+    %tcp_ports = %tcp;
     $names_stamp = $stamp;
     return 1;
 }
 
 # Checked before every decision, so an edit applies to the next query or
-# connection; a name that left also loses its open connections.
+# connection; a name that left also loses its open connections and the
+# addresses its answers opened.
 sub refresh_names {
-    revoke_connections() if load_names();
+    return unless load_names();
+    revoke_connections();
+    prune_answers();
 }
 
 # GitHub's ranges are allowed by address on TCP 443 and 22 without a domain
@@ -260,11 +290,11 @@ sub nonblocking {
 }
 
 sub marked_socket {
-    my ($type) = @_;
+    my ($type, $mark) = @_;
     socket(my $fh, PF_INET, $type, 0) or return undef;
     # A socket that cannot carry the mark would be rejected by the firewall;
     # refuse it here instead of trying.
-    unless (setsockopt($fh, SOL_SOCKET, SO_MARK, pack('L', $opt{mark}))) {
+    unless (setsockopt($fh, SOL_SOCKET, SO_MARK, pack('L', $mark // $opt{mark}))) {
         close $fh;
         return undef;
     }
@@ -463,8 +493,10 @@ sub refuse_connection {
     }
 }
 
+# `$named_only`: the destination is open only because an answer held it, so
+# the connection must prove an allowed name before anything is relayed.
 sub accept_connections {
-    my ($listener) = @_;
+    my ($listener, $named_only) = @_;
     while (1) {
         my $address = accept(my $client, $listener);
         last unless $address;
@@ -478,13 +510,13 @@ sub accept_connections {
         # A direct connection to the listener has no original destination
         # beyond the listener itself; only redirected connections proceed.
         if (!$ip || $connection_count >= MAX_CONNECTIONS || inet_ntoa($ip) =~ /^127\./
-            || $port == $opt{proxy_port} || $port == $opt{dns_port}) {
+            || $port == $opt{proxy_port} || $port == $opt{dns_port} || $port == $opt{named_port}) {
             hard_close($client);
             next;
         }
         nonblocking($client);
         setsockopt($client, SOL_SOCKET, SO_KEEPALIVE, 1);
-        my $upstream = marked_socket(SOCK_STREAM);
+        my $upstream = marked_socket(SOCK_STREAM, $named_only ? $opt{named_mark} : $opt{mark});
         if (!$upstream) {
             hard_close($client);
             next;
@@ -501,6 +533,7 @@ sub accept_connections {
             client     => $client,
             upstream   => $upstream,
             port       => $port,
+            named_only => $named_only ? 1 : 0,
             connecting => $connected ? 0 : 1,
             classified => 0,
             peek       => '',
@@ -529,7 +562,8 @@ sub update_masks {
     if ($c->{connecting}) {
         $upstream_mask = POLLOUT;
     } else {
-        $upstream_mask |= POLLIN if !$c->{upstream_eof} && length($c->{to_client}) < BUFFER_LIMIT;
+        $upstream_mask |= POLLIN if !$c->{upstream_eof} && length($c->{to_client}) < BUFFER_LIMIT
+            && ($c->{classified} || !$c->{named_only});
         $upstream_mask |= POLLOUT if length $c->{to_upstream};
     }
     $poll->mask($c->{upstream} => $upstream_mask);
@@ -545,8 +579,9 @@ sub decide {
         return;
     }
     if ($kind eq 'other') {
-        # Not TLS and not HTTP: only an explicitly named port carries it.
-        return refuse_connection($c, 'other') if $c->{port} == 443;
+        # Not TLS and not HTTP: only an explicitly named port carries it, and
+        # only to an address the firewall's own lookups returned.
+        return refuse_connection($c, 'other') if $c->{port} == 443 || $c->{named_only};
     } elsif ($result ne 'ok' || !name_allowed_on_port($name, $c->{port})) {
         return refuse_connection($c, $kind);
     } else {
@@ -596,6 +631,9 @@ sub proxy_event {
         }
     }
     if ($events & (POLLIN | POLLHUP)) {
+        # A hangup is reported unasked. Nothing may be read from this server
+        # before the client's name is checked, so the connection just ends.
+        return drop_connection($c, 1) if !$is_client && $c->{named_only} && !$c->{classified};
         my $read = sysread($fh, my $data, READ_CHUNK);
         if (!defined $read) {
             return drop_connection($c, 1) unless transient();
@@ -646,7 +684,7 @@ sub expire_connections {
         return if $c->{classified};
         if ($c->{first_byte} && $now - $c->{first_byte} > CLASSIFY_TIMEOUT) {
             decide($c, 1);
-        } elsif (!$c->{first_byte} && $c->{port} == 443 && $now - $c->{created} > FIRST_BYTE_TIMEOUT) {
+        } elsif (!$c->{first_byte} && ($c->{port} == 443 || $c->{named_only}) && $now - $c->{created} > FIRST_BYTE_TIMEOUT) {
             refuse_connection($c, 'other');
         }
     });
@@ -658,6 +696,245 @@ sub revoke_connections {
         my ($c) = @_;
         drop_connection($c, 1) if defined $c->{name} && !name_allowed_on_port($c->{name}, $c->{port});
     });
+}
+
+# ---------------------------------------------------------------------------
+# Answer addresses
+# ---------------------------------------------------------------------------
+
+# The tuples (`address,tcp:port`) that answers opened, as the kernel's
+# --answers set holds them. Each entry has a kernel timeout, so an address no
+# longer handed out leaves on its own even if this worker dies; an open
+# connection is unaffected, because the firewall accepts tracked connections
+# before it looks at the set. The set is this daemon's alone: a refresh
+# rebuilds and swaps the firewall's own set beside it.
+my %answers;              # tuple => { until, confirmed, names => { name => 1 } }
+my $answers_reset = 1;    # the kernel's set may hold tuples %answers does not
+my $answers_paused = 0;   # no new tuples before this time
+
+sub monotonic { return clock_gettime(CLOCK_MONOTONIC); }
+
+# Never opened by an answer: addresses that are not a public host. That is
+# this host and its networks, and the cloud metadata services, which all
+# answer on link-local, shared or special-purpose addresses except Azure's.
+my @CLOSED_RANGES = map {
+    my ($base, $bits) = split m{/};
+    my $mask = (0xffffffff << (32 - $bits)) & 0xffffffff;
+    [unpack('N', inet_aton($base)) & $mask, $mask];
+} qw(
+    0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12
+    192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15
+    198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4 168.63.129.16/32
+);
+
+# The namespace's own networks, which a Docker host may take from any range.
+# /proc/net/route prints each address as a host-order word.
+my @local_networks;
+
+sub load_local_networks {
+    my ($file) = @_;
+    @local_networks = ();
+    open(my $fh, '<', $file) or return;
+    while (my $line = <$fh>) {
+        my @field = split ' ', $line;
+        next unless @field >= 8 && $field[1] =~ /^[0-9A-F]{8}$/ && $field[7] =~ /^[0-9A-F]{8}$/;
+        my ($network, $mask) = map { unpack('N', pack('L', hex $_)) } @field[1, 7];
+        # On-link only: the default route and a route through a gateway (0x2)
+        # lead to other hosts.
+        push @local_networks, [$network, $mask] if $mask && !(hex($field[3]) & 0x2);
+    }
+    close $fh;
+}
+
+sub public_address {
+    my ($packed) = @_;
+    my $address = unpack('N', $packed);
+    return !grep { ($address & $_->[1]) == $_->[0] } @CLOSED_RANGES, @local_networks;
+}
+
+# (name in lower-case wire form, offset after it), or () when it is malformed.
+sub wire_name {
+    my ($message, $at) = @_;
+    my ($name, $after, $limit) = ('', undef, $at);
+    while (1) {
+        return () if $at >= length($message);
+        my $size = ord(substr($message, $at, 1));
+        if ($size >= 0xc0) {
+            return () if $at + 2 > length($message);
+            my $target = unpack('n', substr($message, $at, 2)) & 0x3fff;
+            $after //= $at + 2;
+            # Each pointer goes further back, so a loop is impossible.
+            return () if $target >= $limit;
+            $at = $limit = $target;
+            next;
+        }
+        return () if $size > 63 || $at + 1 + $size > length($message);
+        $name .= lc substr($message, $at, 1 + $size);
+        return () if length($name) > 255;
+        $at += 1 + $size;
+        return ($name, $after // $at) if $size == 0;
+    }
+}
+
+# [packed address, TTL] for every address an answer gives the name its
+# question asks for, directly or through CNAMEs in the same answer. Nothing
+# from an answer that is an error, malformed or not about an address.
+sub answer_addresses {
+    my ($message, $question_end) = @_;
+    my (undef, $flags, undef, $count) = unpack('n4', $message);
+    return () if $flags & 0x780f;
+    my ($type, $class) = unpack('n n', substr($message, $question_end - 4, 4));
+    return () unless $type == 1 && $class == 1;
+    return () if $count > ANSWER_RECORDS;
+    my ($name) = wire_name($message, 12) or return ();
+    my ($at, %alias, @records) = ($question_end);
+    for (1 .. $count) {
+        my ($owner, $after) = wire_name($message, $at) or return ();
+        return () if $after + 10 > length($message);
+        my ($record_type, $record_class, $ttl, $size) = unpack('n n N n', substr($message, $after, 10));
+        $at = $after + 10 + $size;
+        return () if $at > length($message);
+        next unless $record_class == 1;
+        if ($record_type == 1) {
+            return () unless $size == 4;
+            push @records, [$owner, substr($message, $after + 10, 4), $ttl & 0x80000000 ? 0 : $ttl];
+        } elsif ($record_type == 5) {
+            my ($target, $end) = wire_name($message, $after + 10) or return ();
+            return () unless $end == $at;
+            $alias{$owner} = $target;
+        }
+    }
+    my %asked;
+    while (defined $name && !$asked{$name}) {
+        $asked{$name} = 1;
+        $name = $alias{$name};
+    }
+    return map { [@$_[1, 2]] } grep { $asked{$_->[0]} } @records;
+}
+
+# Runs one `ipset restore`. The wait is short and bounded, because nothing is
+# relayed meanwhile. True when every line was applied.
+sub ipset_restore {
+    my ($text) = @_;
+    pipe(my $reader, my $writer) or return 0;
+    my $pid = fork();
+    return 0 unless defined $pid;
+    if ($pid == 0) {
+        open(STDIN, '<&', $reader) or POSIX::_exit(127);
+        close $writer;
+        no warnings 'exec';
+        exec { $opt{ipset} } 'ipset', '-exist', 'restore';
+        POSIX::_exit(127);
+    }
+    close $reader;
+    my $sent = syswrite($writer, $text);
+    close $writer;
+    my $deadline = monotonic() + IPSET_TIMEOUT;
+    while (1) {
+        my $done = waitpid($pid, WNOHANG);
+        return $? == 0 && defined $sent && $sent == length($text) if $done == $pid;
+        return 0 if $done < 0;
+        last if monotonic() > $deadline;
+        select undef, undef, undef, 0.001;
+    }
+    kill 'KILL', $pid;
+    waitpid($pid, 0);
+    return 0;
+}
+
+# Applies lines to the --answers set. After a failure what the set holds is
+# unknown, so it is forgotten here and emptied by the next call that works.
+sub change_answers {
+    my (@lines) = @_;
+    unshift @lines, "flush $opt{answers}\n" if $answers_reset;
+    while (my @batch = splice(@lines, 0, IPSET_LINES)) {
+        next if ipset_restore(join('', @batch));
+        %answers = ();
+        $answers_reset = 1;
+        $answers_paused = monotonic() + IPSET_PAUSE;
+        return 0;
+    }
+    $answers_reset = 0;
+    return 1;
+}
+
+sub drop_expired_answers {
+    my ($now) = @_;
+    delete @answers{grep { $answers{$_}{until} <= $now } keys %answers};
+}
+
+# The tuples to close so that `$adding` more fit in `$limit`, soonest to
+# expire first and never one of the answer being applied.
+sub answers_over {
+    my ($limit, $adding, $keep, @held) = @_;
+    my $over = @held + $adding - $limit;
+    return () if $over <= 0;
+    my @close = sort { $answers{$a}{until} <=> $answers{$b}{until} } grep { !$keep->{$_} } @held;
+    return splice(@close, 0, $over);
+}
+
+# Opens the public addresses of an answer to an allowlist entry, before the
+# answer is relayed, so the client can connect as soon as it reads it. When
+# this cannot be done the answer still goes out and the address stays closed.
+sub admit_answer {
+    my ($name, $message, $question_end) = @_;
+    # An entry's own TCP ports. A name that is only staged for lookups, one
+    # allowed for UDP alone and GitHub's built-in names have none.
+    my $ports = defined $name ? $tcp_ports{$name} : undef;
+    return unless $ports;
+    my $now = monotonic();
+    return if $now < $answers_paused;
+    my @found = grep { public_address($_->[0]) } answer_addresses($message, $question_end);
+    splice(@found, ANSWER_ADDRESSES) if @found > ANSWER_ADDRESSES;
+    return unless @found;
+    drop_expired_answers($now);
+    my (%current, %open);
+    for my $record (@found) {
+        my ($address, $ttl) = @$record;
+        my $life = $ttl < ANSWER_MIN_LIFE ? ANSWER_MIN_LIFE : $ttl > ANSWER_MAX_LIFE ? ANSWER_MAX_LIFE : $ttl;
+        for my $port (@$ports) {
+            my $tuple = inet_ntoa($address) . ",tcp:$port";
+            last if keys(%current) >= ANSWERS_PER_NAME;
+            $current{$tuple} = 1;
+            my $held = $answers{$tuple};
+            $held->{names}{$name} = 1 if $held;
+            next if $held && $held->{confirmed} && $held->{until} >= $now + $life - ANSWER_RENEW;
+            $open{$tuple} = $life if ($open{$tuple} // 0) < $life;
+        }
+    }
+    return unless %open;
+    my $adding = grep { !$answers{$_} } keys %open;
+    my %close = map { $_ => 1 }
+        answers_over(ANSWERS_PER_NAME, $adding, \%current, grep { $answers{$_}{names}{$name} } keys %answers);
+    $close{$_} = 1 for answers_over(MAX_ANSWERS, $adding, \%current, grep { !$close{$_} } keys %answers);
+    my @lines = ((map { "del $opt{answers} $_\n" } keys %close),
+        (map { "add $opt{answers} $_ timeout " . int($open{$_}) . "\n" } sort keys %open));
+    delete @answers{keys %close};
+    return unless change_answers(@lines);
+    for my $tuple (keys %open) {
+        my $held = $answers{$tuple} //= { names => {} };
+        $held->{names}{$name} = 1;
+        $held->{until} = $now + $open{$tuple};
+        $held->{confirmed} = 1;
+    }
+}
+
+# After an edit: closes the tuples no remaining entry asks for. The rest are
+# written again by their next answer, since the firewall's setup, which also
+# rewrites the names, starts from an empty set.
+sub prune_answers {
+    $answers_paused = 0;
+    my @close;
+    for my $tuple (keys %answers) {
+        my $held = $answers{$tuple};
+        my ($spec) = $tuple =~ /,(.*)$/;
+        delete @{$held->{names}}{grep { !$allowed_ports{"$_\t$spec"} } keys %{$held->{names}}};
+        $held->{confirmed} = 0;
+        push @close, $tuple unless %{$held->{names}};
+    }
+    return unless @close;
+    delete @answers{@close};
+    change_answers(map { "del $opt{answers} $_\n" } @close);
 }
 
 # ---------------------------------------------------------------------------
@@ -750,7 +1027,7 @@ sub dns_udp_query {
             $upstream_id = unpack('n', $bytes);
         } while exists $pending{$upstream_id};
         $pending{$upstream_id} = {
-            client => $from, id => $id, message => $message, flags => $flags,
+            client => $from, id => $id, name => $name, message => $message, flags => $flags,
             question_end => $question_end, edns => $edns,
             resolvers => \@resolvers, attempt => 0, sent => time,
         };
@@ -808,6 +1085,7 @@ sub dns_udp_answer {
         next unless dns_response_matches($message, $query, $upstream_id);
         delete $pending{$upstream_id};
         close_query_socket($query);
+        admit_answer($query->{name}, $message, $query->{question_end});
         send($dns_udp, pack('n', $query->{id}) . substr($message, 2), 0, $query->{client});
         last;
     }
@@ -895,7 +1173,7 @@ sub dns_tcp_next {
         $c->{to_client} .= pack('n', length $reply) . $reply;
         return;
     }
-    $c->{query} = { message => $message, flags => $flags, question_end => $question_end, edns => $edns };
+    $c->{query} = { name => $name, message => $message, flags => $flags, question_end => $question_end, edns => $edns };
     $c->{resolvers} = \@resolvers;
     $c->{attempt} = 0;
     dns_tcp_attempt($c);
@@ -971,6 +1249,7 @@ sub dns_tcp_event {
             if (length($c->{answer}) >= 2 && length($c->{answer}) >= 2 + unpack('n', $c->{answer})) {
                 my $reply = substr($c->{answer}, 2, unpack('n', $c->{answer}));
                 return dns_tcp_attempt($c) unless dns_response_matches($reply, $c->{query}, unpack('n', $c->{query}{message}));
+                admit_answer($c->{query}{name}, $reply, $c->{query}{question_end});
                 $c->{to_client} .= pack('n', length $reply) . $reply;
                 delete $c->{query};
                 $c->{deadline} = time + DNS_TCP_TIMEOUT;
@@ -1002,13 +1281,17 @@ sub expire_dns_tcp {
 # ---------------------------------------------------------------------------
 
 sub run_worker {
-    my ($proxy, $udp, $dns_tcp) = @_;
+    my ($proxy, $udp, $dns_tcp, $named) = @_;
     $dns_udp = $udp;
     load_resolvers();
     load_names();
     load_refusals();
     write_refusals();
-    $poll->mask($_ => POLLIN) for $proxy, $dns_udp, $dns_tcp;
+    # A previous worker's connections ended with it, and what it opened is
+    # not known here: start from an empty set, which the next answers fill.
+    load_local_networks('/proc/net/route');
+    change_answers();
+    $poll->mask($_ => POLLIN) for $proxy, $dns_udp, $dns_tcp, $named;
     my $tmp = "$opt{ready}.tmp.$$";
     open(my $ready, '>', $tmp) or die "ready: $!\n";
     print {$ready} "$$\n";
@@ -1020,7 +1303,8 @@ sub run_worker {
         for my $fh ($poll->handles(POLLIN | POLLOUT | POLLERR | POLLHUP | POLLNVAL)) {
             my $events = $poll->events($fh);
             next unless $events;
-            if ($fh == $proxy) { accept_connections($proxy); next; }
+            if ($fh == $proxy) { accept_connections($proxy, 0); next; }
+            if ($fh == $named) { accept_connections($named, 1); next; }
             if ($fh == $dns_udp) { dns_udp_query(); next; }
             if (exists $udp_sockets{fileno($fh)}) { dns_udp_answer($fh); next; }
             if ($fh == $dns_tcp) { accept_dns_tcp($dns_tcp); next; }
@@ -1063,16 +1347,22 @@ sub parse_options {
         elsif ($arg eq '--proxy-port') { $opt{proxy_port} = $value; }
         elsif ($arg eq '--dns-port')   { $opt{dns_port} = $value; }
         elsif ($arg eq '--ready')      { $opt{ready} = $value; }
+        elsif ($arg eq '--answers')    { $opt{answers} = $value; }
+        elsif ($arg eq '--named-port') { $opt{named_port} = $value; }
+        elsif ($arg eq '--named-mark') { $opt{named_mark} = $value; }
         elsif ($arg eq '--counts')     { $opt{counts} = $value; }
         elsif ($arg eq '--quiet')      { $opt{quiet} = $value; }
         else { die "usage: unknown option $arg\n"; }
     }
-    for my $key (qw(names resolv mark proxy_port dns_port ready)) {
+    for my $key (qw(names resolv mark proxy_port dns_port ready answers named_port named_mark)) {
         die "usage: --" . ($key =~ s/_/-/r) . " is required\n" unless defined $opt{$key};
     }
-    $opt{mark} = $opt{mark} =~ /^0x([0-9a-f]+)$/i ? hex($1) : $opt{mark};
-    die "invalid mark\n" unless $opt{mark} =~ /^\d+$/ && $opt{mark} > 0 && $opt{mark} < 2**32;
-    for my $key (qw(proxy_port dns_port)) {
+    for my $key (qw(mark named_mark)) {
+        $opt{$key} = $opt{$key} =~ /^0x([0-9a-f]+)$/i ? hex($1) : $opt{$key};
+        die "invalid $key\n" unless $opt{$key} =~ /^\d+$/ && $opt{$key} > 0 && $opt{$key} < 2**32;
+    }
+    die "invalid answers\n" unless $opt{answers} =~ /^[a-z][a-z-]{0,30}$/;
+    for my $key (qw(proxy_port dns_port named_port)) {
         die "invalid $key\n" unless $opt{$key} =~ /^\d+$/ && $opt{$key} > 0 && $opt{$key} < 65536;
     }
 }
@@ -1083,7 +1373,8 @@ sub main {
     # The supervisor holds these for its entire lifetime, including worker
     # restart gaps. In particular, UDP must never permit a second bind.
     my @listeners = (listener(SOCK_STREAM, $opt{proxy_port}),
-        listener(SOCK_DGRAM, $opt{dns_port}), listener(SOCK_STREAM, $opt{dns_port}));
+        listener(SOCK_DGRAM, $opt{dns_port}), listener(SOCK_STREAM, $opt{dns_port}),
+        listener(SOCK_STREAM, $opt{named_port}));
 
     # Restarts the worker when it exits, so one crash costs a second of
     # egress rather than all of it. The namespace stays closed in between.

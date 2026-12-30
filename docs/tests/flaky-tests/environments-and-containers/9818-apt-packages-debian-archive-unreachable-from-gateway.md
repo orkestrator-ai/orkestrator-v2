@@ -1,8 +1,8 @@
 # Declared Debian packages: Debian's archive unreachable from a gateway runtime on CI
 
 - **ID:** 9818
-- **Status:** open
-- **Date observed:** 2026-11-14 (first), 2026-11-23 (latest)
+- **Status:** resolved
+- **Date observed:** 2026-11-14 (first), 2026-12-30 (latest)
 - **Test:** `declared Debian packages (#2220) > a restricted gateway runtime installs a declared package and refuses denied ones`
 - **File:** `apps/backend/tests/container-live-apt-packages.test.ts`
 - **Host:** GitHub Actions, workflow "Container live qualification", step
@@ -128,3 +128,47 @@ builds a restricted gateway and the proposed policy change modifies its firewall
 Neither is permitted here. Needs CI evidence of the two installer outcomes, attempted
 address and gateway decision at failure, then a decision on how the gateway admits
 rotating archive addresses.
+
+## Recurrence (2026-12-30)
+
+[Run 52854356556, job 163619675529](https://github.com/orkestrator-ai/orkestrator-v2/actions/runs/52854356556/job/163619675529),
+Linux x64, head `b96faf29d`: "Live declared Debian packages" failed after
+65.8 s (`Installed: hello` missing) with the retries exhausted. The recurrence
+check against origin/main reported open.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a gateway opened only the addresses its own lookups had
+  returned. The container's lookup, through the same gateway, could return
+  another one, and the final rule refused it.
+- **Fix:** the gateway's name-check daemon opens the public addresses of an
+  A answer for an allowlisted name, on that entry's TCP ports, before it
+  relays the answer. Connections there are relayed only when they ask for an
+  allowed name over TLS or HTTP
+  ([answer addresses](../../../architecture/container-lifecycle.md#answer-addresses)).
+  Gateways without enforced name checks, and gateways created from an earlier
+  image until they are rebuilt, behave as before; the installer's retries stay
+  for them.
+- **Reproduced:** yes, in real gateway and workload containers on Docker
+  Desktop (arm64). With every `deb.debian.org` address of the firewall's own
+  lookups removed from its set, `apt-get update` in the workload failed on the
+  image before the change with `Could not connect to deb.debian.org:443
+  (151.101.2.132). - connect (113: No route to host)`, for all four addresses.
+  On the changed image, under the same condition, it fetched the lists at the
+  first attempt.
+- **Tried in real containers:** the comparison above, with the live
+  `registry.npmjs.org` as a second site; and
+  `apps/backend/tests/container-live-egress-filter.test.ts` (6 passed, 1
+  skipped: no older image). Its new case uses a local server at public-looking
+  addresses that exist only on the test's own network, and a resolver the test
+  runs. The image was the previous development image with the changed `docker/`
+  scripts copied over it, not a full build.
+- **Tried with stand-ins only:** the parsing limits, the bounds of the set, the
+  renewal timing and a failing `ipset` (`tests/unit/egress-filter-answers.test.ts`,
+  the real daemon with a scripted `ipset`), and the boot's rules
+  (`tests/unit/firewall-egress-filter.test.ts`). A real expiry was shortened
+  to one second by hand; no run waited an hour.
+- **Not run:** `container-live-apt-packages.test.ts` itself, Linux Engine and
+  x64. "Container live qualification" runs them on the pull request. The CDN's
+  own rotation was not waited for.
+- **Stress:** none. The condition was forced, not raced.

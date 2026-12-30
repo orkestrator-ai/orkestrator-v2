@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile, readFile, rm, access } from "node:fs/promise
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
 import { resolveElectronHeadless } from "./lifecycle.js";
 import { parseAgentTestArguments } from "./arguments.js";
@@ -19,6 +20,7 @@ import {
   resolveBrowserSpecs,
   runIsolatedBrowser,
   splitSpecArguments,
+  startupTimeoutMessage,
 } from "./isolated-browser.js";
 
 const repositoryRoot = path.resolve(import.meta.dir, "../../../..");
@@ -73,6 +75,12 @@ if (task === "dev:test") {
   const received = fs.statSync(count).size * 1000000;
   if (received >= 4000000) fs.writeFileSync(path.join(root, "downloaded"), "yes");
   console.log(JSON.stringify({ profile, status: "starting", live: { launcher: true }, toolDownload: { tools: ["codex"], bytesReceived: received, bytesTotal: 9000000 } }));
+} else if (task === "dev:status" && mode === "launcher-unseen") {
+  // Ready, and the launcher runs, but it is not the start the profile recorded.
+  const ready = fs.existsSync(readyFile(profile));
+  const launcher = ready ? Number(fs.readFileSync(path.join(root, "launcher"), "utf8")) : undefined;
+  console.log(JSON.stringify({ profile, status: ready ? "ready" : "starting", pids: { launcher }, processStartTimes: { launcher: 1000 }, live: { launcher: false, vite: ready, electron: ready, backend: ready } }));
+  if (ready) fs.writeFileSync(path.join(root, "answered-ready"), "yes");
 } else if (task === "dev:status") {
   const ready = fs.existsSync(readyFile(profile));
   console.log(JSON.stringify({ profile, status: ready ? "ready" : "starting", live: { launcher: ready, vite: ready, electron: ready, backend: ready } }));
@@ -542,6 +550,53 @@ test("a status probe cut short by the startup deadline reports the deadline", as
   const events = await f.events();
   expect(events.some((event) => event.task === "playwright")).toBe(false);
   expect(events.slice(-2).map((event) => event.task)).toEqual(["dev:stop", "dev:reset"]);
+});
+
+test("a profile that says it is ready but is not seen as live names the process", async () => {
+  const f = await fixture("launcher-unseen");
+  const startupTimeoutMs = 60_000;
+  // The limit passes once a probe has answered "ready", which the runner reads
+  // before it looks at the clock again.
+  const restoreClock = jumpClockWhen(
+    () => existsSync(path.join(f.root, "answered-ready")),
+    startupTimeoutMs + 1,
+  );
+  try {
+    await expect(
+      runIsolatedBrowser({ ...f, profile: "qa-unseen", startupTimeoutMs }),
+    ).rejects.toThrow(
+      /^Isolated profile startup timed out: qa-unseen last reported ready; not seen as live: launcher \(PID \d+ runs; its start time differs from the recorded one by \d+ ms\)$/,
+    );
+  } finally {
+    restoreClock();
+  }
+  expect((await f.events()).some((event) => event.task === "playwright")).toBe(false);
+});
+
+test("a startup timeout says only what it can tell about a process it did not see", () => {
+  const recorded = 1_700_000_000_000;
+  const reason = (pid: number, started: number | null) =>
+    startupTimeoutMessage(
+      "qa",
+      {
+        status: "ready",
+        live: { vite: true, electron: true, backend: true },
+        pids: { launcher: pid },
+        processStartTimes: { launcher: recorded },
+      },
+      () => started,
+    ).replace(/^.*not seen as live: launcher /, "");
+  const running = `(PID ${process.pid} runs`;
+  // `ps` failing says nothing about whether the process exited.
+  expect(reason(process.pid, null)).toBe(`${running}, but its start time could not be read)`);
+  for (const started of [recorded, recorded + 999])
+    expect(reason(process.pid, started)).toBe(
+      `${running} and matches its record now, although the last status did not see it)`,
+    );
+  expect(reason(process.pid, recorded - 1_000)).toBe(
+    `${running}; its start time differs from the recorded one by 1000 ms)`,
+  );
+  expect(reason(fakePid(1), recorded)).toBe(`(PID ${fakePid(1)} is not running)`);
 });
 
 test("a companion profile must not repeat the main one", async () => {

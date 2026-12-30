@@ -30,7 +30,9 @@
  * unsandboxed) to show the sink or observer would see the prohibited event.
  * Sinks are observed from outside the page. An engine whose browser is not
  * installed is skipped with a printed reason (`bunx playwright install
- * firefox webkit` for the repository's pinned playwright-core).
+ * firefox webkit` for the repository's pinned playwright-core). An installed
+ * WebKit whose libraries this machine lacks runs from a prepared copy instead
+ * (`webkit-host-libraries-test-support.ts`), or fails naming them.
  *
  * Shared by the `content-server.engines-<engine>-<n>.test.ts` parts: one file per engine and
  * lane, so `bun test --parallel` overlaps the engines' fixed negative-observation windows. Each
@@ -59,6 +61,11 @@ import { resolveDesignChromiumPath } from "../design/index.js";
 import { LoopbackArtifactContentServer } from "./content-server.js";
 import { mergeIntoEngineReport } from "./content-server.engines-report-test-support.js";
 import { TranscriptInteractivePreparer } from "./interactive-prepare.js";
+import {
+  launchWebkit,
+  WEBKIT_HOOK_TIMEOUT_MS,
+  WEBKIT_LAUNCH_TIMEOUT_MS,
+} from "./webkit-host-libraries-test-support.js";
 
 export const CANARY = `canary${Math.random().toString(36).slice(2, 12)}`;
 
@@ -794,11 +801,13 @@ export function useEngineBrowser(
 
   // A cold browser launch on a CI runner takes longer than Bun's 5 s default
   // hook timeout (flake 0507); the tests themselves already allow 60 s.
-  beforeAll(async () => {
-    if (!engine.executablePath) return;
-    browser = await engine.type.launch({
+  // WebKit's launch keeps that bound itself; its hook also leaves time to make
+  // the copy it needs on a machine without its libraries.
+  const launch = (executablePath?: string) =>
+    engine.type.launch({
       headless: true,
-      ...(engine.name === "chromium" ? { executablePath: engine.executablePath } : {}),
+      ...(executablePath ? { executablePath } : {}),
+      ...(engine.name === "webkit" ? { timeout: WEBKIT_LAUNCH_TIMEOUT_MS } : {}),
       // Firefox's own UI fetches a page's /favicon.ico, sometimes after the
       // page's context has closed, so the request lands in a later
       // observation (flake 0697). It is the browser's request, not the
@@ -808,9 +817,15 @@ export function useEngineBrowser(
         ? { firefoxUserPrefs: { "browser.chrome.site_icons": false, ...firefoxUserPrefs } }
         : {}),
     });
+  const hookTimeoutMs = engine.name === "webkit" ? WEBKIT_HOOK_TIMEOUT_MS : 60_000;
+  beforeAll(async () => {
+    const { executablePath } = engine;
+    if (!executablePath) return;
+    if (engine.name === "webkit") browser = await launchWebkit({ executablePath, launch });
+    else browser = await launch(engine.name === "chromium" ? executablePath : undefined);
     results.version = browser.version();
     report[engine.name] = results;
-  }, 60_000);
+  }, hookTimeoutMs);
   /** Contexts opened by `openIsolated`, closed by `closeIsolated`. */
   const isolated: BrowserContext[] = [];
   afterAll(async () => {

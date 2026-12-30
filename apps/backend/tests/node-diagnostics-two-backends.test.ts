@@ -9,7 +9,11 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { CONTROLLER_HEADER, type NodeView } from "@orkestrator/protocol/command-nodes";
+import {
+  CONTROLLER_HEADER,
+  type NodeStatus,
+  type NodeView,
+} from "@orkestrator/protocol/command-nodes";
 import type { NodeDiagnostics } from "@orkestrator/protocol/contract/domains/nodes";
 import { unknownCommand } from "@orkestrator/protocol/contract/errors";
 
@@ -59,11 +63,17 @@ function diagnosticsTool(command: OrkestratorBackend, timeoutMs?: number) {
   return async (input: Input) => (await tools.get(COMMAND)!(input)).structuredContent;
 }
 
+/** The snapshot, or the text of the error a coordinator would see instead. */
+const answer = (command: OrkestratorBackend, input: Input) =>
+  diagnosticsTool(command)(input).catch((error: Error) => error.message);
+
+/** The link is up and the command node has recorded it, so it is in command mode. */
 async function connected(command: OrkestratorBackend) {
   const deadline = Date.now() + 10_000;
   for (;;) {
     const { nodes } = await command.invoke<{ nodes: NodeView[] }>("list_nodes");
-    if (nodes[0]?.connection.state === "connected") return;
+    const { mode } = await command.invoke<NodeStatus>("get_node_status");
+    if (mode === "command" && nodes[0]?.connection.state === "connected") return;
     if (Date.now() > deadline) throw new Error("The leaf did not connect.");
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -89,20 +99,16 @@ async function pair() {
     remote,
     command: () => command,
     writeLog: (text: string) => writeFile(path.join(logs, "node.log"), text),
-    attach: async () =>
-      (
-        await command.invoke<NodeView>("add_node", {
-          routes: [
-            {
-              id: "primary",
-              kind: "https",
-              enabled: true,
-              origin: new URL(remote.info.url).origin,
-            },
-          ],
-          token: remote.info.token,
-        })
-      ).nodeId,
+    attach: async () => {
+      const { nodeId } = await command.invoke<NodeView>("add_node", {
+        routes: [
+          { id: "primary", kind: "https", enabled: true, origin: new URL(remote.info.url).origin },
+        ],
+        token: remote.info.token,
+      });
+      await connected(command);
+      return nodeId;
+    },
     /** A new process over the same data; its gateway binds after the link is up. */
     restartCommand: async () => {
       await command.shutdown();
@@ -135,11 +141,11 @@ test("a coordinator reads a leaf's diagnostics, also after links that opened bef
       logs: [`${STAMP} info [backend] one`, `${STAMP} info [backend] two`],
       truncated: false,
     };
-    expect(await diagnosticsTool(nodes.command())({ nodeId, lines: 5 })).toEqual(
+    expect(await answer(nodes.command(), { nodeId, lines: 5 })).toEqual(
       expect.objectContaining(expected),
     );
     await nodes.restartCommand();
-    expect(await diagnosticsTool(nodes.command())({ nodeId, lines: 5 })).toEqual(
+    expect(await answer(nodes.command(), { nodeId, lines: 5 })).toEqual(
       expect.objectContaining(expected),
     );
   } finally {
@@ -173,7 +179,7 @@ test("a leaf bound to an older command node's lost proof recovers on the next at
     expect(bound.status).toBe(200);
     gatewayBound(nodes.command());
     const nodeId = await nodes.attach();
-    expect((await diagnosticsTool(nodes.command())({ nodeId })).version).toBeTruthy();
+    expect(await answer(nodes.command(), { nodeId })).toEqual(expect.objectContaining({ nodeId }));
   } finally {
     await nodes.stop();
   }
@@ -208,15 +214,15 @@ test("long logs and many failures are cut and marked; a failed read names its re
     // Refused by the leaf's own rules, across the wire.
     await expect(read({ nodeId, since: "monday" })).rejects.toThrow("refused the filters");
 
-    let answer: () => Promise<unknown> = async () => {
+    let reply: () => Promise<unknown> = async () => {
       throw unknownCommand(COMMAND);
     };
     const override = spyOn(leaf, "invoke").mockImplementation((async (
       ...args: Parameters<typeof real>
-    ) => (args[0] === COMMAND ? answer() : real(...args))) as typeof leaf.invoke);
+    ) => (args[0] === COMMAND ? reply() : real(...args))) as typeof leaf.invoke);
     await expect(read({ nodeId })).rejects.toThrow("without this read");
 
-    answer = async () => {
+    reply = async () => {
       throw new Error("ENOENT: /home/someone/.config/token=hunter2");
     };
     const hidden = await read({ nodeId }).catch((error: Error) => error.message);
@@ -224,7 +230,7 @@ test("long logs and many failures are cut and marked; a failed read names its re
     expect(hidden).not.toMatch(/ENOENT|someone|hunter2/);
 
     let release = () => {};
-    answer = () => new Promise<void>((resolve) => (release = resolve));
+    reply = () => new Promise<void>((resolve) => (release = resolve));
     await expect(diagnosticsTool(nodes.command(), 100)({ nodeId })).rejects.toThrow(
       "did not answer within 0.1 seconds",
     );

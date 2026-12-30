@@ -1095,7 +1095,7 @@ when a link connected before the gateway had bound. The leaf kept that proof,
 so every read after the next restart was refused. A command node now says that
 its proof is stable (`x-orkestrator-node-link-stable`), and the leaf records it
 (`linkStable`). The first stable proof replaces a binding without that mark,
-once. This gives a holder of the leaf's gateway bearer nothing new: it could
+once, when the link next connects (within about 30 seconds of the leaf's restart). This gives a holder of the leaf's gateway bearer nothing new: it could
 already detach the controller and attach in its place. A signing key trusted for
 shells stays trusted and is still required. A leaf that has not been updated
 keeps its old binding: update it, or forget the machine and add it again.

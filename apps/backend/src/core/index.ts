@@ -1143,9 +1143,11 @@ export class OrkestratorBackend {
         // Followed pull requests: the monitor's announced state, never a GitHub call.
         prMonitorHealth: (environment) => {
           const announced = this.runtime.prMonitor.announcedStates();
+          const state = announced.get(environment.id);
           return {
             ...this.runtime.prMonitor.relayedHealth(environment, announced),
-            lastSuccessfulCheckAt: announced.get(environment.id)?.lastSuccessfulCheckAt ?? null,
+            lastSuccessfulCheckAt: state?.lastSuccessfulCheckAt ?? null,
+            lastSuccessfulCheckStartedAt: state?.lastSuccessfulCheckStartedAt ?? null,
           };
         },
         workerGoal: (environmentId, tabId) => workerSessionGoal(storage, environmentId, tabId),

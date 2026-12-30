@@ -328,6 +328,23 @@ describe("mergeAgentsMdPullRequest", () => {
       expect(github.writes).toEqual([]);
     });
 
+  for (const [name, arrange] of [
+    ["conflicts", () => Object.assign(github.pull, { mergeable: false, mergeable_state: "dirty" })],
+    ["is blocked", () => (github.pull.mergeable_state = "blocked")],
+    ["has a running check", () => (github.checkRuns = [check("unit", null)])],
+  ] as const)
+    test(`another target branch is named first when the merge into it ${name}`, async () => {
+      github.requiresChecks = true;
+      github.pull.base = { repo, ref: "release" };
+      arrange();
+      expect(await merge({ now: later })).toEqual({
+        status: "refused",
+        reason: "The pull request targets release now, not main.",
+        pullRequest: "open",
+      });
+      expect(github.writes).toEqual([]);
+    });
+
   test("a pull request closed while the merge was about to go out is closed, not open", async () => {
     github.beforeRead = (target) => {
       if (target.pathname.endsWith("/reviews")) github.pull.state = "closed";
@@ -432,6 +449,26 @@ describe("mergeAgentsMdPullRequest", () => {
     // Nothing further appeared within the short wait.
     github.checkRuns = [check("build", "success", now - 1_000)];
     expect((await at(now + CHECKS_SETTLE_MS)).status).toBe("merged");
+  });
+
+  test("the wait counts from before the checks were read, not from when slower reads ended", async () => {
+    github.requiresChecks = true;
+    let clock = later();
+    github.pull.created_at = gitHubTime(clock - 10 * 60_000);
+    const build = check("build", "success", clock - CHECKS_SETTLE_MS + 2_000);
+    github.checkRuns = [build];
+    // The reviews take so long that the wait would be over by the time they are here.
+    github.beforeRead = (target) => {
+      if (target.pathname.endsWith("/reviews")) clock += 5_000;
+    };
+    expect(await merge({ now: () => clock })).toMatchObject({
+      status: "waiting",
+      waitingFor: "checks",
+    });
+    // The job that was listed meanwhile is seen by the next attempt.
+    github.checkRuns = [build, check("test", null)];
+    expect((await merge({ now: () => clock })).status).toBe("waiting");
+    expect(github.writes).toEqual([]);
   });
 
   test("where checks do not decide, a check that just passed delays nothing", async () => {

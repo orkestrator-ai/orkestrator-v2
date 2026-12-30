@@ -185,19 +185,21 @@ function openedBy(pull: Record<string, unknown>): { author: string | null; creat
 }
 
 /**
- * After an Autonomous refusal for requested changes, the PR's follows hold
- * their ready wake until the review clears (`CoordinatorStatusWakes`), so the
- * coordinator hears once when it can try again instead of never.
+ * After a refusal that ends without this coordinator, the PR's follows hold
+ * their ready wake (`CoordinatorStatusWakes`), so it hears once when it can try
+ * again instead of never: `reviewBlockedAt` until the requested changes clear,
+ * `checksPendingAt` until a reading that began after the check was seen running.
  */
-async function watchBlockingReview(
+async function holdReadyWake(
   context: CommandContext,
   caller: CoordinatorCaller,
   url: string,
+  hold: "reviewBlockedAt" | "checksPendingAt",
 ): Promise<void> {
   const follows = await context.storage.coordinators.listCoordinatorWorkflowAssociations(
     caller.projectId,
   );
-  const blockedAt = new Date().toISOString();
+  const heldAt = new Date().toISOString();
   for (const item of follows) {
     const prUrl = item.pullRequest?.prUrl;
     if (
@@ -209,8 +211,9 @@ async function watchBlockingReview(
     )
       continue;
     await context.storage.coordinators.updateCoordinatorWorkflowAssociation(item.id, (current) => {
-      if (!current.pullRequest || current.pullRequest.reviewBlockedAt) return false;
-      current.pullRequest = { ...current.pullRequest, reviewBlockedAt: blockedAt };
+      if (!current.pullRequest) return false;
+      if (hold === "reviewBlockedAt" && current.pullRequest.reviewBlockedAt) return false;
+      current.pullRequest = { ...current.pullRequest, [hold]: heldAt };
       return true;
     });
   }
@@ -228,9 +231,18 @@ export async function mergeCoordinatorPr(
   if (!ref) throw new Error("Invalid project pull request.");
   const watchIfBlocked = async (error: unknown) => {
     if (mode === "autonomous" && isChangesRequestedError(error))
-      await watchBlockingReview(context, caller, url).catch((watchError: unknown) => {
+      await holdReadyWake(context, caller, url, "reviewBlockedAt").catch((watchError: unknown) => {
         log.warn("pr.review-watch-failed", { error: formatLogError(watchError) });
       });
+  };
+  const watchPendingChecks = async (error: unknown) => {
+    if (!mergeChecksOf(error)?.pending.length) return;
+    // The monitor may still show every check passed, and the job may end before
+    // it reads again. Marked first, so that the reading asked for here counts.
+    await holdReadyWake(context, caller, url, "checksPendingAt").catch((watchError: unknown) => {
+      log.warn("pr.checks-watch-failed", { error: formatLogError(watchError) });
+    });
+    void refreshMonitoredPullRequest(ref, context);
   };
   // The ready pull requests of one repository merge one after another, each
   // against the target branch the one before left behind. Waiting for a check
@@ -283,10 +295,7 @@ export async function mergeCoordinatorPr(
               notBefore(prior.mergedAt, receipt.createdAt, 1_000)
             )
               return merged(prior.method, prior.sha, true);
-            // The monitor may still show every check passed. Once it saw them
-            // running, the notice that the pull request is ready is sent again.
-            if (mergeChecksOf(error)?.pending.length)
-              void refreshMonitoredPullRequest(ref, context);
+            await watchPendingChecks(error);
             await watchIfBlocked(error);
             throw error;
           }

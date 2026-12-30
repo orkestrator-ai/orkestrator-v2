@@ -1441,6 +1441,14 @@ async function prepareMergeDispatch(
   }
   if (guard?.refuseRequestedChanges) await verifyNoRequestedChanges(prUrl, runGh);
   await guard?.verifyChecks?.(prUrl, runGh, expectedHeadSha);
+  // The merge pins the head, not the base, and those reads take a while: the
+  // pull request may point at another branch by now.
+  if (
+    guard?.expectedBaseRef !== undefined &&
+    (guard.refuseRequestedChanges || guard.verifyChecks) &&
+    (await verifyPullRequestDestination(prUrl, runGh, guard.expectedBaseRef)) !== expectedHeadSha
+  )
+    throw new PrDestinationChangedError();
   await guard?.beforeDispatch?.();
   return expectedHeadSha;
 }

@@ -50,13 +50,15 @@ needs checks. No person has to act in any of them:
 
 | Merge | How it waits |
 | --- | --- |
-| A coordinator's own | Inside the merge call, up to four times, without holding its [turn](#one-after-another). It then reads everything again. When a job appeared and still runs, the call is refused and the next `pr-ready` notice says when it can merge |
+| A coordinator's own | Inside the merge call, without holding its [turn](#one-after-another), as long as the call stays under 50 seconds (`CHECKS_SETTLE_CALL_MS`), because providers give up on a tool call after about a minute. It then reads everything again. When a longer wait is needed it answers that nothing merged and that asking again is safe. When a job appeared and still runs, the call is refused and the next `pr-ready` notice says when it can merge |
 | The Auto-merge switch | It reads the checks once more right before the merge, then tries again after a minute without showing an error |
 | An approved AGENTS.md proposal | The attempt answers `waiting`, and the next pass asks again |
 
 The wait covers GitHub's delay in listing a job, nothing longer: a job that
 appears later than that is not seen. It compares GitHub's finish time with this
-machine's clock, and ignores a finish time more than five minutes ahead. Off,
+machine's clock right before the checks were asked for, and passes over a finish
+time more than five minutes ahead. An answer that does not list the checks at all
+is an error, not a pull request without checks. Off,
 nothing here applies. The Merge PR button never waits. The green name and the
 `pr-ready` notice do not wait either, so they can show a moment early.
 

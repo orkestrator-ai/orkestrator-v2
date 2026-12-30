@@ -745,10 +745,11 @@ export async function loadChecks(
   ref: GitHubPullRequestRef,
   sha: string,
   strict = false,
+  now = Date.now(),
 ): Promise<{
   checks: GitHubPullRequestCheck[];
   unreadable: boolean;
-  /** When a check last started, finished or changed; null without a time. */
+  /** When a check last started, finished or changed; null without a usable time. */
   latestAt: string | null;
 }> {
   if (!isCommitSha(sha)) return { checks: [], unreadable: false, latestAt: null };
@@ -803,20 +804,23 @@ export async function loadChecks(
   return {
     checks: mergeChecks(runs, statuses),
     unreadable,
-    latestAt: latestCheckTime(runs, statuses),
+    latestAt: latestCheckTime(runs, statuses, now),
   };
 }
 
-/** The newest time GitHub gives for any of these checks. */
-function latestCheckTime(checkRuns: unknown[], statuses: unknown[]): string | null {
-  return latestCheckAt([
-    ...checkRuns.map((run) =>
-      isRecord(run) ? stringValue(run.completed_at) || stringValue(run.started_at) : "",
-    ),
-    ...statuses.map((status) =>
-      isRecord(status) ? stringValue(status.updated_at) || stringValue(status.created_at) : "",
-    ),
-  ]);
+/** The newest usable time GitHub gives for any of these checks. */
+function latestCheckTime(checkRuns: unknown[], statuses: unknown[], now: number): string | null {
+  return latestCheckAt(
+    [
+      ...checkRuns.map((run) =>
+        isRecord(run) ? stringValue(run.completed_at) || stringValue(run.started_at) : "",
+      ),
+      ...statuses.map((status) =>
+        isRecord(status) ? stringValue(status.updated_at) || stringValue(status.created_at) : "",
+      ),
+    ],
+    now,
+  );
 }
 
 /**
@@ -1257,7 +1261,7 @@ export async function pullRequestChangesRequested(
 }
 
 /**
- * Whether a pull request still goes on, and how it ended. `unconfirmed`:
+ * Whether a pull request still goes on, and into which branch, or how it ended. `unconfirmed`:
  * GitHub says it merged but does not name the merge commit yet.
  */
 export async function readPullRequestEnding(
@@ -1265,21 +1269,23 @@ export async function readPullRequestEnding(
   ref: GitHubPullRequestRef,
   options: GitHubPullRequestRequestOptions,
 ): Promise<
-  | { state: "open" }
+  | { state: "open"; baseRef: string }
   | { state: "closed" }
   | { state: "unconfirmed" }
   | { state: "merged"; sha: string; headSha: string; baseRef: string }
 > {
   assertPullRequestRef(ref);
   const pull = await loadPullRequestRecord(pullRequestClient(token, options), ref);
-  if (pull.merged !== true) return { state: pull.state === "closed" ? "closed" : "open" };
+  const baseRef = isRecord(pull.base) ? stringValue(pull.base.ref) : "";
+  if (pull.merged !== true)
+    return pull.state === "closed" ? { state: "closed" } : { state: "open", baseRef };
   const sha = optionalString(pull.merge_commit_sha);
   if (!sha || !isCommitSha(sha)) return { state: "unconfirmed" };
   return {
     state: "merged",
     sha,
     headSha: pullHeadSha(pull),
-    baseRef: isRecord(pull.base) ? stringValue(pull.base.ref) : "",
+    baseRef,
   };
 }
 
@@ -1329,12 +1335,14 @@ export async function readReadyMerge(
   const pull = await loadPullRequestRecord(client, ref);
   const { expectedHeadSha, expectedBaseRef, mergeable } = verifyMergeCandidate(ref, pull, policy);
   const checksDecide = policy.requireChecks !== false;
+  // Before the reads: a job listed while the slower ones still run is not in the answer.
+  const askedAt = now();
   const [identity, reviews, checks] = await Promise.all([
     loadViewerIdentity(client, ref),
     loadReviews(client, ref),
     // Checks that do not decide are only reported, so no failure to read them matters.
     checksDecide
-      ? loadChecks(client, ref, expectedHeadSha, true)
+      ? loadChecks(client, ref, expectedHeadSha, true, askedAt)
       : loadChecks(client, ref, expectedHeadSha).catch(() => ({
           checks: [],
           unreadable: true,
@@ -1371,7 +1379,7 @@ export async function readReadyMerge(
   if (!method || !identity.canWrite)
     throw new Error("The GitHub credential has no permitted merge method.");
   // Last, so whatever refuses the merge for good is said at once.
-  const settleMs = checksDecide ? checksSettleWait(checks.latestAt, now()) : 0;
+  const settleMs = checksDecide ? checksSettleWait(checks.latestAt, askedAt) : 0;
   if (settleMs > 0) throw new ChecksUnsettledError(undefined, settleMs);
   return {
     method,

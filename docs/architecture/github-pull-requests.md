@@ -711,6 +711,10 @@ to a minute for the next throttled read. `decideAutoMerge` uses
   once more right before an automatic merge (`commands/merge-checks.ts`) and refuses
   until [the short wait](merge-decisions.md#after-the-last-finished-check) is over. No
   error is recorded, and the merge is tried again after the base delay.
+- **Base read again last.** GitHub's merge request pins the head commit, not the
+  base branch. So after an automatic merge has read the checks or the reviews, it
+  reads the pull request's base once more, and a pull request that points at
+  another branch by then is not merged.
 - **Anything else** (stale, mergeability unknown, draft, blocked, behind,
   no merge permission, and checks pending or failing when checks are
   required): it waits for the next reading.

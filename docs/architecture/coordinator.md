@@ -3083,7 +3083,8 @@ that in the review window, whatever the setting is, Off included
 **What makes the PR good to merge** is the Require checks to pass setting of the
 machine its environment is on ([merge decisions](merge-decisions.md)). On,
 GitHub's checks have to pass, and the tool waits up to 45 seconds after the last one
-finished, because a job that depends on it may not be listed yet
+finished, because a job that depends on it may not be listed yet. One call takes at
+most 50 seconds for this; after that it says that nothing merged and to ask again
 ([the wait](merge-decisions.md#after-the-last-finished-check)). Off, the pipeline's own results decide and failed
 checks are only reported. When affected tests have to run first, the tool says so
 and starts them; the coordinator does not retry and is woken with `pr-ready` or
@@ -3105,6 +3106,12 @@ coordinator action receipt and emits the `coordinator` log event `pr.merged`.
   then held, and GitHub's reviews are read at most once a minute
   (`pullRequestChangesRequested`); once the change request clears, the
   ready notice is sent once more. Any other state change ends the hold.
+- **A check that runs again after the ready notice.** A merge that finds one
+  running marks the PR's live follows `checksPendingAt` and asks the PR monitor to
+  read again. Readings that began before the mark are not news; the first later one
+  that is ready sends the notice once more, also when the check ended before any
+  reading saw it. A machine that does not say when it read gets two minutes
+  (`COORDINATOR_CHECKS_REREAD_MS`).
 - **A merge whose answer is lost.** When the merge was sent but GitHub's
   answer was lost or said `merged: false`, the PR is read back; merged at the
   pinned head by the same account, it counts as this merge (`pr.merge-reconciled`,
@@ -5646,7 +5653,7 @@ covers the change the user read and nothing else:
   that branch, against the approved base branch and with one changed file. The approved
   base branch is the one the pull request was opened against, stored on the request
   and sent with each attempt. When the pull request targets another one it is not
-  merged and the reason names both, also when the project's base branch was changed to match. The merge request
+  merged and the reason names both, before any conflict or check of that branch, also when the project's base branch was changed to match. The merge request
   pins the commit. Anything else is not merged, a commit with the same text included,
   and without a record of the pushed commit nothing merges.
 - **Require checks to pass** of the machine with the project copy decides about

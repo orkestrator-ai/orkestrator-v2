@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import * as shell from "../src/core/shell";
 import * as containerExec from "../src/core/commands/container-exec";
+import { PrDestinationChangedError } from "../src/core/commands/review";
 import { ChecksUnsettledError } from "../src/core/git";
 import { createCommandFixtures } from "./command-fixtures";
 
@@ -27,11 +28,14 @@ type Merge = {
   automatic?: boolean;
   requireChecks?: boolean;
   headRefOid?: string;
+  /** The base GitHub names on each read of the destination, checked against `main`. */
+  bases?: string[];
 };
 
 /** Runs `merge_environment_pr` against those checks; `merged` says whether GitHub was asked to. */
 async function merge(checks: unknown, options: Merge = {}) {
   const { mode = "local", automatic = true, requireChecks = true, headRefOid = sha } = options;
+  const bases = [...(options.bases ?? [])];
   const { context } = createContext(
     createEnvironment({
       id: environmentId,
@@ -48,6 +52,8 @@ async function merge(checks: unknown, options: Merge = {}) {
   const respond = (command: string) => {
     calls.push(command);
     if (command.includes("isDraft")) return "false";
+    if (command.includes("baseRefName"))
+      return JSON.stringify({ baseRefName: bases.shift(), headRefOid });
     if (command.includes("statusCheckRollup"))
       return JSON.stringify({ headRefOid, statusCheckRollup: checks });
     if (command.includes("/reviews")) return "";
@@ -61,6 +67,8 @@ async function merge(checks: unknown, options: Merge = {}) {
       stderr: "",
     })),
     spyOn(containerExec, "dockerExec").mockImplementation(async (_id, command) => respond(command)),
+    // A refused destination asks the monitor to read again; nothing here polls GitHub.
+    spyOn(context.runtime.prMonitor, "requestRefresh").mockImplementation(async () => undefined),
     spyOn(context.runtime.prMonitor, "followMergeIntoProjectCheckout").mockImplementation(
       () => undefined,
     ),
@@ -75,6 +83,7 @@ async function merge(checks: unknown, options: Merge = {}) {
           deleteBranch: false,
           expectedHeadSha: sha,
           ...(automatic ? { autoMergeEnabledAt: "automatic-generation" } : {}),
+          ...(options.bases ? { expectedPrUrl: prUrl, expectedBaseRef: "main" } : {}),
         },
         context,
       );
@@ -126,6 +135,26 @@ test("it is not held without checks, where they do not decide, or for a person's
     merged: true,
     readChecks: false,
   });
+});
+
+for (const mode of ["local", "container"] as const)
+  test(`a pull request retargeted while the checks are read is not merged (${mode})`, async () => {
+    const passed = [job("build", "SUCCESS", ago(60_000))];
+    for (const requireChecks of [true, false]) {
+      const moved = await merge(passed, { mode, requireChecks, bases: ["main", "release"] });
+      expect(moved.failure).toBeInstanceOf(PrDestinationChangedError);
+      expect(moved.merged).toBe(false);
+      const kept = await merge(passed, { mode, requireChecks, bases: ["main", "main"] });
+      expect(kept).toMatchObject({ failure: null, merged: true });
+    }
+  });
+
+test("an answer without a list of checks is not a pull request without checks", async () => {
+  for (const checks of [undefined, {}, "SUCCESS"]) {
+    const result = await merge(checks);
+    expect(result.failure).toMatchObject({ message: expect.stringContaining("does not say") });
+    expect([result.readChecks, result.merged]).toEqual([true, false]);
+  }
 });
 
 test("checks of another commit, or an answer nobody can read, do not let it merge", async () => {

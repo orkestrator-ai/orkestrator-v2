@@ -123,6 +123,9 @@ const refused = (
   ...(pullRequest ? { pullRequest } : {}),
 });
 
+const retargeted = (baseRef: string, approved: string): AgentsMdMergeResult =>
+  refused(`The pull request targets ${baseRef} now, not ${approved}.`, "open");
+
 /** GitHub did not answer, or answered that something changed under the merge. */
 function isTransient(error: unknown): boolean {
   // A local Git command that failed says nothing about the pull request.
@@ -185,7 +188,7 @@ const approvedCommit = async (
   input.headSha ??
   (await readRecordedCommit({ root: input.root, key: input.key, deps: depsOf(context, input) }));
 
-/** The answer for a pull request that ended, or null while it is open. */
+/** The answer for a pull request that ended or left the approved base branch, or null. */
 type EndingReader = () => Promise<AgentsMdMergeResult | null>;
 
 /** A merge counts only for the approved commit on the approved base branch, whoever made it. */
@@ -200,7 +203,11 @@ function endingReader(
       fetchImpl: input.fetchImpl,
       cache: null,
     });
-    if (ending.state === "open") return null;
+    // Said before anything GitHub finds wrong with a merge into the other branch.
+    if (ending.state === "open")
+      return ending.baseRef && ending.baseRef !== input.baseBranch
+        ? retargeted(ending.baseRef, input.baseBranch)
+        : null;
     if (ending.state === "unconfirmed")
       return waiting("github", "GitHub does not name the merge commit yet.");
     if (ending.state === "closed") return refused("It was closed without merging.", "closed");
@@ -300,9 +307,7 @@ async function mergeApproved(at: {
   if (ready.expectedHeadSha !== headSha)
     return refused("The pull request no longer holds exactly the approved commit.");
   if (ready.expectedBaseRef !== input.baseBranch)
-    return refused(
-      `The pull request targets ${ready.expectedBaseRef} now, not ${input.baseBranch}.`,
-    );
+    return retargeted(ready.expectedBaseRef, input.baseBranch);
   if (requireChecks && checksMayAppear(ready.createdAt))
     return waiting("checks", "GitHub's checks may not have started yet.");
 

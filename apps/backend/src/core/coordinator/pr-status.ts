@@ -57,6 +57,8 @@ export interface CoordinatorPrReading {
   mergeReport: string[];
   /** When this node's monitor last had an answer from GitHub (ms); unknown for other nodes. */
   lastCheckAt?: number;
+  /** When the check behind that answer began (ms): it saw nothing older. */
+  lastCheckStartedAt?: number;
 }
 
 /** What a node summary or `RelayedPrMonitorHealth` carries about the monitor. */
@@ -66,6 +68,7 @@ export interface CoordinatorPrHealth {
   prViewerCanMerge?: boolean | null;
   prRequireChecks?: boolean;
   lastSuccessfulCheckAt?: string | null;
+  lastSuccessfulCheckStartedAt?: string | null;
 }
 
 const PR_STATES: ReadonlySet<unknown> = new Set(["open", "closed", "merged"]);
@@ -95,10 +98,8 @@ function checkSummaryFrom(value: unknown): PrCheckSummary | null {
  */
 export function prReadingFrom(environment: JsonRecord, health: CoordinatorPrHealth = {}) {
   const conflicts = environment.hasMergeConflicts ?? environment.prHasMergeConflicts;
-  const lastCheck =
-    typeof health.lastSuccessfulCheckAt === "string"
-      ? Date.parse(health.lastSuccessfulCheckAt)
-      : Number.NaN;
+  const lastCheck = Date.parse(health.lastSuccessfulCheckAt ?? "");
+  const lastCheckStarted = Date.parse(health.lastSuccessfulCheckStartedAt ?? "");
   // Another machine's row names no pull request, neither its own nor the result's.
   const own = parsePrPipelineResult(environment.prPipelineResult);
   const pipelineResult = own
@@ -132,6 +133,7 @@ export function prReadingFrom(environment: JsonRecord, health: CoordinatorPrHeal
       ? environment.prMergeReport.filter((line): line is string => typeof line === "string")
       : [],
     ...(Number.isFinite(lastCheck) ? { lastCheckAt: lastCheck } : {}),
+    ...(Number.isFinite(lastCheckStarted) ? { lastCheckStartedAt: lastCheckStarted } : {}),
   };
   return reading;
 }

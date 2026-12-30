@@ -7,7 +7,7 @@ import type { CommandHandler } from "../commands/context.js";
 import { registrarFrom } from "../commands/registry-contracts.js";
 import { registerControllerWorkflowCommands } from "../commands/registry-controller-workflows.js";
 import { mergeCoordinatorPr } from "./authorized-merge.js";
-import { CHECKS_SETTLE_MS } from "../git/index.js";
+import { CHECKS_SETTLE_CALL_MS, CHECKS_SETTLE_MS } from "../git/index.js";
 import { MergeLanes, type MergeDecision } from "../merge-decisions/index.js";
 import type { ApprovedAgentsMdPullRequest } from "../nodes/node-action-requests.js";
 import { MergeReports } from "../merge-decisions/reports.js";
@@ -33,6 +33,7 @@ function fixture() {
       publication?: { tabId: string; requestedAt: string };
       reviewAssociationId?: string;
       reviewBlockedAt?: string;
+      checksPendingAt?: string;
     };
   }[] = [];
   const pipelines: unknown[] = [];
@@ -740,18 +741,56 @@ test("the wait after the last finished check ends by itself, and starts again wh
   expect(alone.waits[0]).toBeGreaterThan(CHECKS_SETTLE_MS - 10_000);
   expect(alone.waits[0]).toBeLessThanOrEqual(CHECKS_SETTLE_MS);
 
+  // A second wait would outlast the tool call, so the call answers first and is repeated.
   const quick = withChecks([
     [checkRun("build", 1)],
     [checkRun("build", 60), checkRun("test", 1)],
     [checkRun("build", 120), checkRun("test", 60)],
   ]);
-  await quick.merge();
-  expect([quick.waits.length, quick.writes.length]).toEqual([2, 1]);
+  await expect(quick.merge()).rejects.toThrow(
+    /^Not merged yet: .*may not be listed yet.* repeating it is safe/,
+  );
+  expect(quick.waits.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(CHECKS_SETTLE_CALL_MS);
+  expect([quick.waits.length, quick.writes.length]).toEqual([1, 0]);
+  quick.waits.push(0);
+  expect(await quick.merge()).toMatchObject({ method: "merge" });
+  expect(quick.writes).toHaveLength(1);
+});
 
-  // Checks that never stop finishing end in an answer, not in an endless call.
-  const endless = withChecks([[checkRun("build", 1)]]);
-  await expect(endless.merge()).rejects.toThrow("may not be listed yet");
-  expect(endless.writes).toEqual([]);
+test("a job found running holds the ready wake, then has the monitor read again", async () => {
+  const start = (rounds: unknown[][]) => {
+    const f = withChecks(rounds);
+    f.follows.push({
+      id: "follow",
+      coordinatorId: "coord",
+      kind: "pull-request",
+      pullRequest: { source: "build-pipeline", prUrl: url },
+    });
+    const held = () => f.follows[0]?.pullRequest?.checksPendingAt;
+    const refreshed: unknown[] = [];
+    Object.assign(f.context.runtime, {
+      prMonitor: {
+        requestRefresh: async (environmentId: string) =>
+          void refreshed.push([environmentId, held() !== undefined]),
+      },
+    });
+    return { ...f, held, refreshed };
+  };
+  const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+  const running = start([[checkRun("build", 1)], [checkRun("build", 60), checkRun("test", null)]]);
+  await expect(running.merge()).rejects.toThrow("failing or pending");
+  await settled();
+  expect(running.held()).toBeString();
+  // Held before the reading was asked for, so that reading is a later one.
+  expect(running.refreshed).toEqual([["env-1", true]]);
+
+  // A failed check is news of its own; nothing comes that would send the wake again.
+  const failed = start([[{ ...checkRun("build", 60), conclusion: "failure" }]]);
+  await expect(failed.merge()).rejects.toThrow("failing or pending");
+  await settled();
+  expect(failed.held()).toBeUndefined();
+  expect(failed.refreshed).toEqual([]);
 });
 
 test("no wait without checks, long after them, or where checks do not decide", async () => {

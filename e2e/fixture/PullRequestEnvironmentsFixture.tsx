@@ -4,6 +4,7 @@ import type { GitHubPullRequestDetail } from "@orkestrator/protocol/github-pull-
 import { toNodeEnvironmentSummary, type NodeSummary } from "@orkestrator/protocol/node-summaries";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import { PullRequestHeader } from "@/components/pull-requests/PullRequestHeader";
+import { Button } from "@/components/ui/button";
 import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { useWindowSelection } from "@/stores/windowSelectionStore";
@@ -18,6 +19,10 @@ import { appCommandStore } from "../../apps/web/src/test/app-command-store";
  * (a long name on a machine with a long name), `many`, `closed` (one being
  * deleted, one whose deletion failed, one on a machine that is not connected)
  * or `none`.
+ *
+ * `e2e/PullRequestHeaderRow.spec.ts` measures the header's first row with
+ * `?number=`, `?state=` (`open`, `draft`, `merged` or `closed`), `?refreshing`
+ * and `?expand`, which adds the right panel's "Open in main area" button.
  */
 const ref = { owner: "acme", repo: "widget-dashboard", number: 42 };
 const LONG = "usage-history-tab-with-daily-weekly-and-monthly-totals-for-every-workspace";
@@ -157,15 +162,37 @@ function install(name: string) {
 export function PullRequestEnvironmentsFixture() {
   useState(() => install(new URLSearchParams(window.location.search).get("case") ?? "one"));
   const selection = useWindowSelection();
+  const params = new URLSearchParams(window.location.search);
+  const number = Number(params.get("number") ?? ref.number);
+  const state = params.get("state") ?? "open";
+  const pullRequest = { ...ref, number };
   return (
     <FederationProvider>
       <main className="h-dvh bg-background text-foreground">
         <PullRequestHeader
-          pullRequest={ref}
-          detail={detail}
+          pullRequest={pullRequest}
+          detail={{
+            ...detail,
+            ref: pullRequest,
+            htmlUrl: `https://github.com/acme/widget-dashboard/pull/${number}`,
+            state: state === "draft" ? "open" : (state as GitHubPullRequestDetail["state"]),
+            isDraft: state === "draft",
+          }}
           layout="sidebar"
+          headerActions={
+            params.has("expand") ? (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7"
+                aria-label="Open in main area"
+              >
+                <span aria-hidden>⤢</span>
+              </Button>
+            ) : undefined
+          }
           onRefresh={() => {}}
-          refreshing={false}
+          refreshing={params.has("refreshing")}
         />
         <output className="sr-only" data-testid="selected-environment">
           {selection?.environmentId ?? ""}

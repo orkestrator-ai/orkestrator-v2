@@ -38,14 +38,17 @@ Still open. The earlier failure did not reproduce. On recurrence retain the trac
   the end with nobody scrolling, so the controller released follow and the list
   stopped 87 px short (318 px in another capture).
 - **Fix:** `apps/web/src/lib/transcript-scroll/transcript-scroll-controller.ts`
-  remembers the end at the last layout delivery. A movement with no reader input
-  releases follow only when the end has not moved since. Movements are judged on
-  the geometry at the event, before Virtuoso reacts to it.
+  remembers the end at the last layout delivery. When the end has moved since, a
+  movement with no reader input keeps follow if it stopped at that delivered end
+  or within a viewport of the current one; a longer jump still releases it.
+  Movements are judged on the geometry at the event, before Virtuoso reacts to it.
   `StreamingTranscript.spec.ts` and the controller's unit tests reproduce the
   order of events.
 - **Reproduced:** yes — random frame delays broke 2 of 480 rounds on the old build
   and 0 of 960 after. The new browser test failed 10 of 10 on the old build (249
-  px short) and passed 10 of 10 after. The original test itself failed 2 of 2 in
+  px short) and passed 10 of 10 after; review then replaced it with two tests
+  whose order of events a loaded host cannot change, which these counts do not
+  cover. The original test itself failed 2 of 2 in
   desktop WebKit under load on the old build.
 - **Stress:** `bunx playwright test --config e2e/playwright.config.ts
   e2e/ToolGroupFold.spec.ts e2e/StreamingTranscript.spec.ts

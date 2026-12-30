@@ -47,12 +47,16 @@ operation owns it) or **inactive**.
   down" button) or mount rows above that measure shorter, which clamps the
   offset to the end for a frame. Judged after that, a small upward move read as
   growth or as still being at the end, and the reader was pulled back.
-- Idle movement that comes with a layout change is not the reader's. The
-  browser reports a clamp only in the next frame's `scroll` event; when the
+- A clamp that growth follows is not the reader's movement. The browser
+  reports a clamp only in the next frame's `scroll` event; when the
   list shrank, clamped a follower and grew again before it, the one event
   showed a lower offset with a gap below it and released follow short of the
-  latest row (flake 1601). An idle departure therefore needs the end to be
-  where the last resize delivery or pin left it (`laidOutEnd`).
+  latest row (flake 1601). So while the end is not where the last resize
+  delivery or pin left it (`laidOutEnd`), idle movement keeps follow when it
+  stops at that delivered end, which is a clamp, or within one viewport of the
+  current end, since a shorter list laid out twice in one frame is never
+  delivered. A longer jump (browser find, focus navigation) releases follow
+  whether or not the layout change has been delivered.
 - A growth pin retires the library's pending navigation first
   (`cancelPendingNavigation`). Virtuoso retries its last index navigation when
   rows refresh within 150 ms, and after a remount that is the restored offset:

@@ -313,8 +313,15 @@ function FlowNode({
   const errorId = useId();
   const [errorTooltipOpen, setErrorTooltipOpen] = useState(false);
   const failure = node.state === "failed" && node.error?.trim() ? node.error : undefined;
-  // A step that restarted closes its error for good, not until it fails again.
-  if (failure === undefined && errorTooltipOpen) setErrorTooltipOpen(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  // A step that restarts has no error to show, but Radix closes its tooltip when
+  // the reader leaves the step: only that close gives the application-wide hover
+  // delay back. A reader who had already left (their pointer was on the tooltip)
+  // sends no such event, and a later failure must not open it on its own.
+  if (failure === undefined && errorTooltipOpen && !hovered && !focused) {
+    setErrorTooltipOpen(false);
+  }
   const openHint = node.canOpen
     ? (node.openHint ?? "Double-click or press Enter to open the session")
     : undefined;
@@ -476,9 +483,34 @@ function FlowNode({
           arrow keys that walk the graph show the whole error too. */}
       <Tooltip
         open={errorTooltipOpen}
-        onOpenChange={(open) => setErrorTooltipOpen(open && failure !== undefined)}
+        onOpenChange={setErrorTooltipOpen}
+        // Without content there is nothing to move the pointer onto, so leaving
+        // the step closes at once.
+        disableHoverableContent={failure === undefined}
       >
-        <TooltipTrigger asChild>{trigger}</TooltipTrigger>
+        {/* A step without an error asks for no tooltip. Refusing the open in
+            `onOpenChange` is too late: Radix has by then turned the shared hover
+            delay off and counted this hover, so a failure under the pointer
+            would show nothing. Radix skips its handler for a prevented event. */}
+        <TooltipTrigger
+          asChild
+          onPointerMove={(event) => {
+            setHovered(true);
+            // Touch and a pressed pen go on to the context menu trigger, whose
+            // long press a movement cancels.
+            const pressing =
+              event.pointerType === "touch" || (event.pointerType === "pen" && event.buttons !== 0);
+            if (failure === undefined && !pressing) event.preventDefault();
+          }}
+          onPointerLeave={() => setHovered(false)}
+          onFocus={(event) => {
+            setFocused(true);
+            if (failure === undefined) event.preventDefault();
+          }}
+          onBlur={() => setFocused(false)}
+        >
+          {trigger}
+        </TooltipTrigger>
         {failure ? (
           <TooltipContent
             side="bottom"

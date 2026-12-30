@@ -153,20 +153,27 @@ describe("transcript at-bottom UI state", () => {
     expect(view.controller.getSnapshot().isAtBottom).toBe(true);
   });
 
-  test("a shrinking end preserves follow for compensation but releases a real departure", () => {
-    controlledFrames();
-    const view = harness();
-    view.grow(-120);
-    view.scrollTo(4280);
-    expect(view.controller.wantsFollow).toBe(true);
-    expect(view.controller.getSnapshot().isAtBottom).toBe(true);
-    view.grow(-120);
-    // The browser delivers the shrink before a later movement's `scroll`.
-    view.controller.notifyLayout("resize");
-    view.scrollTo(2000);
-    expect(view.controller.wantsFollow).toBe(false);
-    expect(view.controller.getSnapshot().isAtBottom).toBe(false);
-  });
+  test.each(["before", "after"])(
+    "a shrinking end preserves follow for compensation but releases a real departure %s its resize delivery",
+    (order) => {
+      const frame = controlledFrames();
+      const view = harness();
+      view.grow(-120);
+      view.scrollTo(4280);
+      expect(view.controller.wantsFollow).toBe(true);
+      expect(view.controller.getSnapshot().isAtBottom).toBe(true);
+      view.grow(-120);
+      if (order === "after") view.controller.notifyLayout("resize");
+      view.scrollTo(2000);
+      expect(view.controller.wantsFollow).toBe(false);
+      expect(view.controller.getSnapshot().isAtBottom).toBe(false);
+      // The delivery that follows must not pin the reader back to the end.
+      view.controller.notifyLayout("resize");
+      frame();
+      expect(view.scroller.scrollTop).toBe(2000);
+      expect(view.controller.wantsFollow).toBe(false);
+    },
+  );
 
   test("a list that shrinks and grows again before its scroll event keeps the follower", () => {
     const frame = controlledFrames();
@@ -192,6 +199,20 @@ describe("transcript at-bottom UI state", () => {
     view.controller.notifyLayout("resize");
     frame();
     expect(view.scroller.scrollTop).toBe(4114);
+  });
+
+  test("a clamp to a delivered shorter end keeps the follower however much the list regrows", () => {
+    const frame = controlledFrames();
+    const view = harness();
+    view.grow(-1000);
+    view.scroller.scrollTop = 3400;
+    view.controller.notifyLayout("resize");
+    view.grow(800); // More than the 600 px viewport.
+    view.scroller.dispatchEvent(new Event("scroll"));
+    expect(view.controller.wantsFollow).toBe(true);
+    view.controller.notifyLayout("resize");
+    frame();
+    expect(view.scroller.scrollTop).toBe(4200);
   });
 
   test("pinning growth retires the virtualizer's pending navigation first", () => {

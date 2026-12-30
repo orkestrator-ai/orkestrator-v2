@@ -1661,13 +1661,10 @@ export class TranscriptScrollController {
       // idle viewport without a classified input event. Upward movement that
       // increases the gap without end growth is a departure too. Comparing
       // gaps also excludes shrinking-content compensation at the end.
-      // An end that moved since layout was last delivered is not a departure
-      // either: a list that shrinks and grows again before its `scroll` event
-      // reports the browser's clamp and the new growth as one upward move
-      // (flake 1601). The resize delivery of that growth pins the follower.
+      // A clamp followed by growth is not a departure either.
       if (
         moved.maxScrollTop <= previousEnd &&
-        Math.abs(moved.maxScrollTop - this.laidOutEnd) < STICK_RELEASE_DISTANCE_PX &&
+        !this.clampedThenRegrown(moved) &&
         moved.scrollTop < previous - POINTER_SCROLL_UP_TOLERANCE_PX &&
         moved.distanceFromEnd >= STICK_RELEASE_DISTANCE_PX &&
         moved.distanceFromEnd > Math.max(0, previousEnd - previous) + POINTER_SCROLL_UP_TOLERANCE_PX
@@ -1688,6 +1685,27 @@ export class TranscriptScrollController {
     // The first departure changes follow intent inside evaluateMovement.
     // Capture only after that transition so a single scroll establishes a place.
     this.scheduleAnchorCapture();
+  }
+
+  /**
+   * Whether an idle upward movement is the browser's clamp to a list that
+   * shrank and has grown again since. Both reach the controller as the one
+   * `scroll` event of the clamp, which shows a lower offset with a gap below it
+   * (flake 1601); the resize delivery of that growth pins the follower.
+   *
+   * Only an end that moved since layout was last delivered can hide a clamp.
+   * The offset then sits exactly at the shorter end when that end was
+   * delivered. When it was not (a script laid the list out twice within one
+   * frame), nothing recorded where the clamp was, so a movement that stays
+   * within a viewport of the end is taken for one; a longer jump is the reader's
+   * (browser find, focus navigation) and must not be pinned back.
+   */
+  private clampedThenRegrown(moved: ScrollMetrics): boolean {
+    if (Math.abs(moved.maxScrollTop - this.laidOutEnd) < STICK_RELEASE_DISTANCE_PX) return false;
+    return (
+      Math.abs(moved.scrollTop - this.laidOutEnd) < STICK_RELEASE_DISTANCE_PX ||
+      moved.distanceFromEnd < moved.clientHeight
+    );
   }
 
   /** `moved` is the geometry the movement itself left; `metrics` is current. */

@@ -123,5 +123,9 @@ Reproduced at `fb076263b`, stressed at `8997172a5`; macOS 27.3 arm64, external A
   uptime, was reproduced only by injection.
 
 The file also gained `a write made as its ignore rule is removed is reported`: a file
-is written under `node_modules` at the same moment as the rule that hides it goes. It
-failed 5 of 5 with the watcher's report of a tree it puts back switched off.
+is written under `node_modules` at the same moment as the rule that hides it goes. As
+first written it failed 5 of 5 on macOS with the watcher's report of a tree it puts
+back switched off. It repeated that write until the tree was visible, though, so on
+Linux, or on a slow Mac, a later ordinary write could have passed it. It now holds
+Git's answer until the last such write is done and accepts only the report of the tree
+put back, on both platforms. The switched-off check was not repeated on this version.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { promises as fs, readdirSync, readFileSync, watch } from "node:fs";
+import { promises as fs, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   worktreeWatchPlanIo,
@@ -43,8 +43,17 @@ const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   // Only this test's own: a hook that times out keeps running, and would go on
   // to close the next test's watcher and remove its worktree (flake 9821).
-  const own = cleanups.splice(0);
-  while (own.length) await own.pop()?.();
+  const own = cleanups.splice(0).reverse();
+  const failures: unknown[] = [];
+  // Nothing else can reach these now, so one that fails must not skip the rest.
+  for (const cleanup of own) {
+    try {
+      await cleanup();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length > 0) throw failures[0];
 });
 
 function git(cwd: string, ...args: string[]): string {
@@ -182,17 +191,22 @@ async function expectNoticed(
 /**
  * The real plan, handing each dependency proof it reads to `onProof`. Linux
  * reads it through `listIgnoredTrees`, macOS through `listExcluded`, so both
- * are wrapped.
+ * are wrapped. A read first waits for `held`, when given.
  */
-function provingPlan(onProof: (proof: readonly string[] | undefined) => void): WorktreeWatchPlanIo {
+function provingPlan(
+  onProof: (proof: readonly string[] | undefined) => void,
+  held?: () => Promise<void> | undefined,
+): WorktreeWatchPlanIo {
   return {
     ...worktreeWatchPlanIo,
     listExcluded: async (root) => {
+      await held?.();
       const proof = await listIgnoredDependencyTrees(root);
       onProof(proof);
       return proof;
     },
     listIgnoredTrees: async (root) => {
+      await held?.();
       const trees = await listIgnoredTrees(root);
       onProof(trees?.dependencies);
       return trees;
@@ -208,6 +222,7 @@ function isUnder(parent: string, candidate: string): boolean {
 async function watchProof(worktree: string) {
   const raw = new Set<string>();
   let proof: readonly string[] | undefined;
+  let held: Promise<void> | undefined;
   const result = await watchWorktree(worktree, {
     startWatch: (target, listener, options) =>
       watchDirectory(
@@ -219,11 +234,20 @@ async function watchProof(worktree: string) {
         },
         options,
       ),
-    plan: provingPlan((read) => {
-      proof = read;
-    }),
+    plan: provingPlan(
+      (read) => {
+        proof = read;
+      },
+      () => held,
+    ),
   });
-  return { ...result, raw, proof: () => proof };
+  /** Keeps the current proof in force: later reads wait for the returned release. */
+  const holdProof = (): (() => void) => {
+    const gate = Promise.withResolvers<void>();
+    held = gate.promise;
+    return gate.resolve;
+  };
+  return { ...result, raw, proof: () => proof, holdProof };
 }
 
 async function refreshUntil(mutate: () => Promise<void>, ready: () => boolean) {
@@ -375,9 +399,7 @@ describe("worktree watcher on this platform's real watch", () => {
             plan: worktreeWatchPlanIo,
             onCoverageChange: () => coverageChanges++,
             startWatch: (target, listener, settings) => {
-              const handle = watch(target, { ...settings, persistent: false }, (event, name) =>
-                listener(event, name?.toString() ?? null),
-              );
+              const handle = watchDirectory(target, listener, settings);
               handle.on("error", (error: NodeJS.ErrnoException) => permissionErrors.push(error));
               return handle;
             },
@@ -577,30 +599,43 @@ describe("worktree watcher on this platform's real watch", () => {
   );
 
   // The write can arrive while its tree is still left out. It is dropped then,
-  // and must be made up for once Git says the tree is visible.
+  // and must be made up for once Git says the tree is visible. A write made
+  // after that is reported by name the ordinary way and would prove nothing, so
+  // Git's answer is held back until the last write under the tree is done.
   test(
     "a write made as its ignore rule is removed is reported",
     async () => {
       const worktree = await makeWorktree();
-      const { seen, hints, raw, proof } = await watchProof(worktree);
+      const { seen, hints, raw, proof, holdProof } = await watchProof(worktree);
       await expectNoticed(worktree, seen, "src");
       expect(proof()).toContain("node_modules");
       const file = "node_modules/pkg-3/lib/same-moment.js";
       const before = hints.length;
+      const releaseProof = holdProof();
+      await Promise.all([write(worktree, file), write(worktree, ".gitignore", "\n")]);
+      // One recursive watch sees the write and drops it, so wait for that; a
+      // repeat for a lost event is dropped too. Linux has no watch there at all.
+      if (process.platform !== "linux") {
+        await refreshUntil(
+          () => write(worktree, file),
+          () => raw.has(file),
+        );
+      }
+      releaseProof();
       await refreshUntil(
-        async () => {
-          await Promise.all([write(worktree, file), write(worktree, ".gitignore", "\n")]);
-        },
-        () => raw.has(file) && raw.has(".gitignore") && !proof()!.includes("node_modules"),
+        () => write(worktree, ".gitignore", "\n"),
+        () => proof() !== undefined && !proof()!.includes("node_modules"),
       );
-      // A hint that names no paths means any of them may have changed.
-      const reported = () =>
-        hints.slice(before).some((hint) => !hint.paths || hint.paths.includes(file));
+      // Only the report of a tree put back counts: the whole tree, naming no
+      // paths. A hint naming the file could be a repeat's event arriving late,
+      // and one for Git metadata alone names no paths but leaves `tree` unset.
+      const madeUpFor = () =>
+        hints.slice(before).some((hint) => hint.fileList && hint.tree && !hint.paths);
       const deadline = Date.now() + DELIVERY_DEADLINE_MS;
-      while (!reported() && Date.now() < deadline) await Bun.sleep(10);
-      expect(reported()).toBe(true);
+      while (!madeUpFor() && Date.now() < deadline) await Bun.sleep(10);
+      expect(madeUpFor()).toBe(true);
     },
-    DELIVERY_DEADLINE_MS * 3,
+    DELIVERY_DEADLINE_MS * 4,
   );
 
   test(

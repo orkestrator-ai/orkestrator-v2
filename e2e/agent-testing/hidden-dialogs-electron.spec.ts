@@ -236,28 +236,28 @@ test("a hidden macOS profile cancels every native dialog without UI or focus", a
   // here cannot lose its modules to host network churn (flake 2340). The
   // backend binds its own gateway port (`gatewayPort` 0).
   const pageServer = await listenEphemeral(createServer());
-  const profile = resolveRuntimeProfile({
-    repositoryRoot,
-    requestedId: "electron-hidden-dialogs",
-    flavor: "agent-test",
-    rendererPort: pageServer.port,
-    roots: {
-      developmentRoot: path.join(temporaryRoot, "dev"),
-      productionDataDir: path.join(temporaryRoot, "production"),
-      homeDir: temporaryRoot,
-    },
-  });
-  pageServer.server.on("request", (_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end(`<!doctype html><title>${profile.electronTitle}</title>`);
-  });
-  const profilePath = await initializeProfile(profile);
-  const holdStartup = path.join(temporaryRoot, "hold-startup.cjs");
-  await writeFile(holdStartup, HOLD_STARTUP_PRELOAD);
-  const rendererUrl = `http://127.0.0.1:${pageServer.port}`;
   let app: ElectronApplication | null = null;
   let output = "";
   try {
+    const profile = resolveRuntimeProfile({
+      repositoryRoot,
+      requestedId: "electron-hidden-dialogs",
+      flavor: "agent-test",
+      rendererPort: pageServer.port,
+      roots: {
+        developmentRoot: path.join(temporaryRoot, "dev"),
+        productionDataDir: path.join(temporaryRoot, "production"),
+        homeDir: temporaryRoot,
+      },
+    });
+    pageServer.server.on("request", (_request, response) => {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      response.end(`<!doctype html><title>${profile.electronTitle}</title>`);
+    });
+    const profilePath = await initializeProfile(profile);
+    const holdStartup = path.join(temporaryRoot, "hold-startup.cjs");
+    await writeFile(holdStartup, HOLD_STARTUP_PRELOAD);
+    const rendererUrl = `http://127.0.0.1:${pageServer.port}`;
     app = await electron.launch({
       executablePath: electronExecutable,
       args: [

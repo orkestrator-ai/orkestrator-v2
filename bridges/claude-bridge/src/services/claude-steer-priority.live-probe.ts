@@ -428,7 +428,8 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
     },
   });
 
-  async function act(): Promise<void> {
+  /** Waits for the message until `giveUpAt` only: the command is held meanwhile. */
+  async function act(giveUpAt: number): Promise<void> {
     if (!scenario.act) return;
     try {
       if (scenario.act === "background") {
@@ -441,8 +442,13 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
           control as unknown as { cancelAsyncMessage: (uuid: string) => Promise<boolean> }
         ).cancelAsyncMessage(uuid);
       if (scenario.act === "take-back-once-read") {
-        await control.backgroundTasks("toolu_fixture_0");
-        while (!steerSeen) await Bun.sleep(5);
+        // Not moved, the command keeps the message unread for as long as it is held.
+        const moved = await control.backgroundTasks("toolu_fixture_0");
+        while (moved && !steerSeen && Date.now() < giveUpAt) await Bun.sleep(5);
+        if (!steerSeen) {
+          outcome.act = `not read while the command ran; moved: ${String(moved)}`;
+          return;
+        }
         outcome.act = `withdrawn: ${String(await takeBack(STEER_UUID))}`;
         return;
       }
@@ -482,6 +488,7 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
   async function drive(): Promise<void> {
     await until(() => existsSync(join(cwd, STARTED_FILE)));
     const startedAt = Date.now();
+    const releaseBy = startedAt + RELEASE_BOUND_MS;
     const sendsLater = scenario.act?.endsWith("then-send") === true;
     if (scenario.act === "take-back-interrupt-send-again") {
       await Bun.sleep(STEER_AFTER_MS / 2);
@@ -499,7 +506,8 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
     if (!scenario.disableBackgroundTasks) {
       await until(() => commandRegistered, startedAt + ACT_BOUND_MS);
     }
-    if (scenario.act) await Promise.race([act(), until(() => false)]);
+    // An action the CLI never answers must not keep the command from ending.
+    if (scenario.act) await Promise.race([act(releaseBy), until(() => false, releaseBy)]);
 
     // The command may end once the step under test is over. Where nothing makes
     // the CLI read the message early, that is its shortest run.
@@ -509,7 +517,7 @@ async function runScenario(scenario: Scenario): Promise<SteerPriorityOutcome> {
       !scenario.disableBackgroundTasks;
     // The turn that reads it ends first, so the report of a moved command starts
     // a turn of its own.
-    await until(() => !readsEarly || (steerSeen && !turnOpen), startedAt + RELEASE_BOUND_MS);
+    await until(() => !readsEarly || (steerSeen && !turnOpen), releaseBy);
     await rm(join(cwd, HOLD_FILE), { force: true });
 
     // An interrupted command that survived would end by now, so look after it.

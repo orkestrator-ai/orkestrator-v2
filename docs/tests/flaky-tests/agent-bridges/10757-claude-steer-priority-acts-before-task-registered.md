@@ -40,7 +40,10 @@
   seconds. `steerReadBeforeCommandEnd` now asks whether the command had ended,
   not how much time had passed. Every scenario, every compared field, the exact
   comparison and all recorded outcomes are unchanged. A CLI that never gets
-  there runs into a bound and its outcome is still reported.
+  there runs into a bound and its outcome is still reported. The command is
+  let go 25 seconds after it started at the latest, also when the action is
+  still waiting: a refused move leaves the message unread until the command
+  ends, so the two would otherwise wait for each other.
 - **Still fails on a real difference:** copies of the probe in which the move
   was refused, the interrupt or the cancel was ignored, a `next` message was
   sent as `now`, the command was moved early, or the message was lost each

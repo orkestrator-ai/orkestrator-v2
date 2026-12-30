@@ -62,6 +62,11 @@ Still open. The earlier failure did not reproduce. On recurrence retain the trac
   e2e/VirtuosoFollow.spec.ts e2e/GraphRunFlow.spec.ts --workers=14
   --repeat-each=10 --retries=0` against a prebuilt fixture, both Chromium
   projects, load average 78 to 137 on 16 cores: 860 passed, 20 existing skips,
-  none failed. In WebKit the reflow, clamp and reopen tests passed 120 of 120; on
-  the original build 29 of 120 failed. CI does not run this spec in WebKit. macOS
-  was not tested.
+  none failed. In WebKit the reflow and reopen tests passed; on the
+  original build 29 of 120 failed. An earlier version of this entry said that the
+  clamp tests passed there too (120 of 120 in all). That does not hold for the
+  two "before the scroll event" tests: they failed every time in WebKit, because
+  they shrank the list in a task and relied on Chromium delivering the resize
+  before the clamp's `scroll` event. They now shrink it in an animation frame
+  callback, which gives both engines that order. CI does not run this spec in
+  WebKit. macOS was not tested.

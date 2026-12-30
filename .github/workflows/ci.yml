@@ -173,7 +173,7 @@ jobs:
     needs: changes
     if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) && needs.changes.outputs.mobile-shell == 'true' }}
     runs-on: ubuntu-latest
-    # The tests take about 2.5 minutes; the rest is headroom for the browser
+    # The tests take about 5 minutes; the rest is headroom for the browser
     # install, which is bounded separately below.
     timeout-minutes: 20
     permissions:
@@ -320,6 +320,13 @@ jobs:
       - name: Test inspector transcript preservation and settling
         env: *component-fixture
         run: mise run test:logged -- --name inspector-transcript-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/InspectorTranscriptHide.spec.ts --workers=1
+
+      # Folding moves rows while Virtuoso measures them, and WebKit reports a
+      # clamped offset in another order than Chromium, so a fault there shows
+      # in no other job. The rest of the spec is opt-in.
+      - name: Test tool group folding
+        env: *component-fixture
+        run: mise run test:logged -- --name tool-group-fold-${{ matrix.browser }} -- bunx playwright test --config e2e/playwright.config.ts e2e/ToolGroupFold.spec.ts --grep 'crossing the fold threshold|released reader preserves|taken as a transcript opens|automatic folding|1,500-call group opens' --workers=1
 
       # Chromium enforces the pages' network block and starts them by itself;
       # WebKit does not, so there each page has to wait for the reader.

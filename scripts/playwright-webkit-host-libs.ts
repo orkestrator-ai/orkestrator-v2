@@ -28,7 +28,13 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants as fsConstants, createWriteStream, existsSync, realpathSync } from "node:fs";
+import {
+  constants as fsConstants,
+  createWriteStream,
+  existsSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import {
   chmod,
   cp,
@@ -619,6 +625,31 @@ export interface PrepareOptions {
   log: (message: string) => void;
 }
 
+/** What a stopped setup must not leave behind; the lock is first in, so removed last. */
+const unfinished = new Set<string>();
+
+/**
+ * Makes SIGTERM and SIGINT remove the lock and partial copy before exiting. A
+ * lock left behind would hold up every later setup until someone removed it.
+ */
+export function removeUnfinishedSetupOnSignal(): void {
+  for (const [signal, code] of [
+    ["SIGTERM", 143],
+    ["SIGINT", 130],
+  ] as const) {
+    process.once(signal, () => {
+      for (const entry of [...unfinished].reverse()) {
+        try {
+          rmSync(entry, { recursive: true, force: true });
+        } catch {
+          // A copy still being written can refuse; the lock must still go.
+        }
+      }
+      process.exit(code);
+    });
+  }
+}
+
 export async function preparePrivateBrowsers(options: PrepareOptions): Promise<string> {
   validatePrivateDirectory(options.directory, options.shared);
   await mkdir(options.directory, { recursive: true, mode: 0o700 });
@@ -637,10 +668,12 @@ export async function preparePrivateBrowsers(options: PrepareOptions): Promise<s
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   }
+  unfinished.add(lock);
   try {
     return await prepareLocked(options);
   } finally {
     await rm(lock, { recursive: true, force: true });
+    unfinished.delete(lock);
   }
 }
 
@@ -666,6 +699,8 @@ async function prepareLocked(options: PrepareOptions): Promise<string> {
       `.${webkitName}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`,
     );
     const downloads = await mkdtemp(path.join(os.tmpdir(), "orkestrator-webkit-debs-"));
+    unfinished.add(staging);
+    unfinished.add(downloads);
     try {
       log(`copying ${sharedWebkit} (reflinked where the filesystem allows)`);
       await cp(sharedWebkit, staging, {
@@ -704,6 +739,8 @@ async function prepareLocked(options: PrepareOptions): Promise<string> {
     } finally {
       await rm(staging, { recursive: true, force: true });
       await rm(downloads, { recursive: true, force: true });
+      unfinished.delete(staging);
+      unfinished.delete(downloads);
     }
   }
 
@@ -865,6 +902,7 @@ export async function main(
 }
 
 if (import.meta.main) {
+  removeUnfinishedSetupOnSignal();
   main().catch((error) => {
     console.error(`[webkit-host-libs] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

@@ -680,6 +680,45 @@ describe("review regressions", () => {
     }
   });
 
+  test("a setup stopped by a signal gives up its lock and partial copy", async () => {
+    const base = await tempDir();
+    try {
+      const shared = path.join(base, "shared");
+      const directory = path.join(base, "private");
+      await mkdir(path.join(shared, "webkit-1", WEBKIT_LIBRARY_DIRECTORY), { recursive: true });
+      await writeFile(path.join(shared, "webkit-1", "INSTALLATION_COMPLETE"), "source");
+      const setup = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `const { preparePrivateBrowsers, removeUnfinishedSetupOnSignal } = await import(${JSON.stringify(path.join(root, "scripts/playwright-webkit-host-libs.ts"))});
+           removeUnfinishedSetupOnSignal();
+           setInterval(() => {}, 1000);
+           await preparePrivateBrowsers({
+             directory: ${JSON.stringify(directory)}, shared: ${JSON.stringify(shared)}, revision: "1",
+             packages: [{ name: "stalled", version: "1", filename: "stalled.deb", size: 1, sha256: "" }],
+             fetchImpl: () => { console.log("downloading"); return new Promise(() => {}); },
+             log: () => {},
+           });`,
+        ],
+        { env: { ...process.env, TMPDIR: base }, stdout: "pipe", stderr: "inherit" },
+      );
+      try {
+        // Its first output is the stalled download, with the lock held and the copy staged.
+        await setup.stdout.getReader().read();
+        expect((await readdir(directory)).some((name) => name === ".prepare-lock")).toBe(true);
+        setup.kill("SIGTERM");
+        expect(await setup.exited).toBe(143);
+      } finally {
+        if (setup.exitCode === null) setup.kill("SIGKILL");
+      }
+      expect(await readdir(directory)).toEqual([]);
+      expect((await readdir(base)).sort()).toEqual(["private", "shared"]);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   test("legacy directories migrate only during an explicit idle prune", async () => {
     const base = await tempDir();
     try {

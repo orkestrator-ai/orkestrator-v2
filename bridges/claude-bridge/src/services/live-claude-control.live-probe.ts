@@ -9,6 +9,7 @@ import { createSession, sessions } from "./session-manager-core.js";
 import { getAvailableModelCatalog } from "./session-manager-interactions.js";
 import { readClaudeAuthStatus, resetClaudeSignInForTesting } from "./claude-sign-in.js";
 import { liveInitializationResult } from "./live-claude-control.js";
+import { LIVE_CONTROL_PROXY_ENV, reportStep } from "./live-claude-control.live-fixture.js";
 
 const open = new Set<Query>();
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
@@ -22,6 +23,7 @@ const root = await mkdtemp(join(tmpdir(), "claude-live-control-"));
 const cwd = join(root, "project");
 const home = join(root, "home");
 const config = join(home, ".claude");
+const proxy = process.env[LIVE_CONTROL_PROXY_ENV];
 const env = {
   PATH: process.env.PATH,
   HOME: home,
@@ -31,6 +33,7 @@ const env = {
   DISABLE_TELEMETRY: "1",
   DISABLE_AUTOUPDATER: "1",
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
+  ...(proxy ? { HTTPS_PROXY: proxy } : {}),
 };
 
 // The bridge's fallback probes use process.env; isolate those too.
@@ -66,13 +69,17 @@ try {
     JSON.stringify({ availableModels: ["haiku"] }),
   );
 
+  reportStep("the first Claude CLI to start (user and project settings)");
   const unrestricted = launch(["user", "project"]);
   const unrestrictedModels = await unrestricted.supportedModels();
   const session = register(unrestricted, ["user", "project"]);
+  reportStep("the second Claude CLI to start (the SDK's default settings sources)");
   const probe = launch();
   const restrictedModels = await probe.supportedModels();
+  reportStep("the third Claude CLI to start (the bridge's own model catalog probe)");
   const skippedCatalog = await getAvailableModelCatalog();
 
+  reportStep("the fourth Claude CLI to start (user, project and local settings)");
   const sources: SettingSource[] = ["user", "project", "local"];
   const matching = launch(sources);
   sessions.delete(session.id);
@@ -80,6 +87,7 @@ try {
   const initialization = await liveInitializationResult(matching);
   const sdkAccount = await matching.accountInfo();
   const sdkModels = await matching.supportedModels();
+  reportStep("the bridge to read models and account from the fourth CLI");
   let initializationReads = 0;
   const initialize = matching.initializationResult.bind(matching);
   matching.initializationResult = () => {

@@ -1253,7 +1253,14 @@ retired generations and abandoned staging copies. This is also required with
 `--force --prune` to migrate an older private cache containing a real WebKit
 directory instead of a symlink. Do not prune during browser tests. If a setup
 process crashes while holding `.prepare-lock`, confirm that process has stopped
-before removing that lock directory and retrying setup.
+before removing that lock directory and retrying setup. A setup stopped with
+SIGTERM or Ctrl-C removes its own lock and partial copy.
+
+The transcript-artifact engine tests (`content-server.engines-webkit-*.test.ts`)
+need no variable: when the installed WebKit cannot start for lack of libraries,
+they prepare this copy themselves (about 25 MB of downloads the first time) and
+run from it. If that fails they fail, naming the missing libraries and the
+command above. They are skipped only when WebKit is not installed at all.
 
 The preview suite uses a browser-local loopback proxy, throwaway certificates
 and fresh contexts; it changes neither system DNS nor the trust store. Chromium

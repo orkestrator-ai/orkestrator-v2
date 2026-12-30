@@ -11,15 +11,21 @@
  * fingerprints these values and restarts the child when they change — see
  * `fingerprintRuntimeEnvironment`.
  */
-import { execFile as execFileCallback } from "node:child_process";
 import { createHash } from "node:crypto";
-import { promisify } from "node:util";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
-import { RUNTIME_ENV_REREAD_BACKSTOP_MS, runtimeEnvironmentInputs } from "./runtime-env-inputs.js";
+import {
+  RUNTIME_ENV_REREAD_BACKSTOP_MS,
+  runtimeEnvironmentInputs,
+  type RuntimeEnvironmentInputs,
+} from "./runtime-env-inputs.js";
+import {
+  RUNTIME_ENV_READ_TIMEOUT_MS,
+  isRuntimeEnvironmentTimeout,
+  runRuntimeEnvironmentShell,
+  type RuntimeEnvironmentShell,
+} from "./runtime-env-shell.js";
 
 const log = createLogger("bridge.codex");
-
-const execFile = promisify(execFileCallback);
 
 export const RUNTIME_ENV_SCRIPT_ENV = "ORKESTRATOR_RUNTIME_ENV_SCRIPT";
 export const DEFAULT_RUNTIME_ENV_SCRIPT = "/usr/local/bin/orkestrator-runtime-env.sh";
@@ -104,29 +110,47 @@ export function applyRuntimeEnvironmentOutput(output: string): string[] {
   return updated;
 }
 
+/** `inputs` is undefined when they could not be read safely in full. */
 interface RuntimeEnvironmentRead {
-  files: string;
-  env: string;
+  inputs: RuntimeEnvironmentInputs | undefined;
   at: number;
 }
 
-/**
- * The inputs the last successful read saw, per executor (so a test's own
- * executor never inherits another's), for skipping an unchanged re-read.
- */
-const lastReads = new WeakMap<object, RuntimeEnvironmentRead>();
+interface RuntimeEnvironmentReads {
+  /** The last successful read. */
+  good?: RuntimeEnvironmentRead;
+  /** The last read, when it was cut off. Never a reason to trust the environment. */
+  cutOff?: RuntimeEnvironmentRead;
+  running?: { inputs: RuntimeEnvironmentInputs; done: Promise<void> };
+}
+
+/** Per executor, so a test's own executor never inherits another's. */
+const readsByShell = new WeakMap<RuntimeEnvironmentShell, RuntimeEnvironmentReads>();
+
+function sameInputs(
+  left: RuntimeEnvironmentInputs | undefined,
+  right: RuntimeEnvironmentInputs | undefined,
+): boolean {
+  return left?.files === right?.files && left?.env === right?.env;
+}
 
 /**
  * Re-read the managed runtime environment into `process.env`.
  *
- * Runs before every prompt dispatch. The shell spawn is skipped when nothing
- * the script reads or probes has changed since the last successful read
- * (`runtime-env-inputs.ts`) and that read is younger than
- * `RUNTIME_ENV_REREAD_BACKSTOP_MS` (efficiency item 2006, B-11).
+ * Runs before every prompt dispatch, and never fails or holds one for longer
+ * than `RUNTIME_ENV_READ_TIMEOUT_MS`. The shell spawn is skipped when nothing
+ * the script reads or probes has changed (`runtime-env-inputs.ts`) since:
+ *
+ * - the last successful read (efficiency item 2006, B-11), or
+ * - a read that was cut off, so a script that keeps hanging does not hold up
+ *   each prompt in turn. The environment stays as it was.
+ *
+ * Either is trusted for `RUNTIME_ENV_REREAD_BACKSTOP_MS`. A prompt that arrives
+ * while a read of the same inputs is running waits for that one.
  */
 export async function refreshRuntimeEnvironment(
-  run: typeof execFile = execFile,
-  options: { now?: () => number } = {},
+  run: RuntimeEnvironmentShell = runRuntimeEnvironmentShell,
+  options: { now?: () => number; timeoutMs?: number } = {},
 ): Promise<void> {
   const now = options.now ?? Date.now;
   const runtimeEnvScript = getRuntimeEnvironmentScriptPath();
@@ -135,26 +159,38 @@ export async function refreshRuntimeEnvironment(
     [RUNTIME_ENV_SCRIPT_ENV]: runtimeEnvScript,
   });
   // Never throws, but a refresh must not fail a dispatch even if it did.
-  const before = await runtimeEnvironmentInputs(runtimeEnvScript, scriptEnv()).catch(
-    () => undefined,
-  );
-  const previous = lastReads.get(run);
-  if (
-    before &&
-    previous &&
-    previous.files === before.files &&
-    previous.env === before.env &&
-    now() - previous.at < RUNTIME_ENV_REREAD_BACKSTOP_MS
-  ) {
-    return;
+  const readInputs = () =>
+    runtimeEnvironmentInputs(runtimeEnvScript, scriptEnv()).catch(() => undefined);
+  const before = await readInputs();
+
+  const reads = readsByShell.get(run) ?? {};
+  readsByShell.set(run, reads);
+  const isCurrent = (read: RuntimeEnvironmentRead | undefined) =>
+    read !== undefined &&
+    sameInputs(read.inputs, before) &&
+    now() - read.at < RUNTIME_ENV_REREAD_BACKSTOP_MS;
+  if ((before && isCurrent(reads.good)) || isCurrent(reads.cutOff)) return;
+  if (before && reads.running && sameInputs(reads.running.inputs, before)) {
+    return reads.running.done;
   }
-  lastReads.delete(run);
-  try {
-    const { stdout } = await run(
-      "/bin/sh",
-      [
-        "-c",
-        `if [ ! -f "$${RUNTIME_ENV_SCRIPT_ENV}" ]; then
+
+  const done = readRuntimeEnvironment();
+  if (!before) return done;
+  const running = { inputs: before, done };
+  reads.running = running;
+  await done;
+  if (reads.running === running) delete reads.running;
+
+  async function readRuntimeEnvironment(): Promise<void> {
+    delete reads.good;
+    delete reads.cutOff;
+    const timeoutMs = options.timeoutMs ?? RUNTIME_ENV_READ_TIMEOUT_MS;
+    try {
+      const { stdout } = await run(
+        "/bin/sh",
+        [
+          "-c",
+          `if [ ! -f "$${RUNTIME_ENV_SCRIPT_ENV}" ]; then
            printf '%s\\n' '${RUNTIME_ENV_READ_OK}'
          elif . "$${RUNTIME_ENV_SCRIPT_ENV}" 2>/dev/null &&
               orkestrator_source_runtime_env 2>/dev/null &&
@@ -162,31 +198,38 @@ export async function refreshRuntimeEnvironment(
            printf '%s\\n' '${RUNTIME_ENV_READ_OK}'
          fi
          env`,
-      ],
-      {
-        env: scriptEnv(),
-        maxBuffer: 256 * 1024,
-      },
-    );
+        ],
+        { env: scriptEnv(), timeoutMs },
+      );
 
-    const updated = applyRuntimeEnvironmentOutput(stdout);
-    if (updated.length > 0) {
-      // Names only. These values contain private paths and credentials.
-      log.info("runtime-env.refreshed", { names: updated.join(", ") });
+      const updated = applyRuntimeEnvironmentOutput(stdout);
+      if (updated.length > 0) {
+        // Names only. These values contain private paths and credentials.
+        log.info("runtime-env.refreshed", { names: updated.join(", ") });
+      }
+      // Remembered as of after the read, because applying the output moves this
+      // process's own environment. When a file or directory moved while the
+      // script ran (the script itself may create `bash-env.sh`, or the applied
+      // PATH changes which directories are probed), nothing is remembered and
+      // the next dispatch reads again, rather than trusting a read that may
+      // predate the change.
+      if (!before || !stdout.startsWith(`${RUNTIME_ENV_READ_OK}\n`)) return;
+      const after = await readInputs();
+      if (after?.files === before.files) reads.good = { inputs: after, at: now() };
+    } catch (error) {
+      if (!isRuntimeEnvironmentTimeout(error)) {
+        log.warn("runtime-env.refresh-failed", { error: formatLogError(error) });
+        return;
+      }
+      // No error field: what the script wrote before the limit can hold values.
+      log.warn("runtime-env.refresh-timed-out", {
+        timeoutMs,
+        retryAfterMs: RUNTIME_ENV_REREAD_BACKSTOP_MS,
+      });
+      // As of after the read, so files the script itself touches before it
+      // hangs do not make the next prompt wait for it again.
+      reads.cutOff = { inputs: await readInputs(), at: now() };
     }
-    // Remembered as of after the read, because applying the output moves this
-    // process's own environment. When a file or directory moved while the
-    // script ran (the script itself may create `bash-env.sh`, or the applied
-    // PATH changes which directories are probed), nothing is remembered and
-    // the next dispatch reads again, rather than trusting a read that may
-    // predate the change.
-    if (!before || !stdout.startsWith(`${RUNTIME_ENV_READ_OK}\n`)) return;
-    const after = await runtimeEnvironmentInputs(runtimeEnvScript, scriptEnv());
-    if (after?.files === before.files) {
-      lastReads.set(run, { files: after.files, env: after.env, at: now() });
-    }
-  } catch (error) {
-    log.warn("runtime-env.refresh-failed", { error: formatLogError(error) });
   }
 }
 

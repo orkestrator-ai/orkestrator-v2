@@ -162,8 +162,8 @@ const quoted = (names: readonly string[]): string => {
 };
 
 /** "The tools `a` and `b` are missing on this machine." */
-export function missingSentence(tests: readonly FailingTest[]): string {
-  const missing = unique(tests.flatMap((test) => test.lacks));
+export function missingWords(names: readonly ReviewValidationMissing[]): string {
+  const missing = unique(names);
   const sentences: string[] = [];
   for (const [kind, one, many] of [
     ["program", "tool", "tools"],
@@ -178,6 +178,9 @@ export function missingSentence(tests: readonly FailingTest[]): string {
   }
   return sentences.join(" ");
 }
+
+const missingSentence = (tests: readonly FailingTest[]): string =>
+  missingWords(tests.flatMap((test) => test.lacks));
 
 const keyOf = (test: { file?: string | null; title: string }): string =>
   `${test.file ?? ""}\0${clip(test.title, CHANGE_TEST_LIMITS.testName)}`;

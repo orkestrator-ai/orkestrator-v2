@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Ticket } from "lucide-react";
 import type { NativeToolInvocationPart } from "@/lib/chat/native-message-types";
 import { useRichTranscriptScope } from "@/lib/chat/rich-identity";
@@ -5,6 +6,7 @@ import { createdTicket } from "@/lib/chat/ticket-creation";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { openTicketOnScopeBoard } from "@/lib/open-ticket-on-board";
 import { useEnvironmentStore } from "@/stores/environmentStore";
+import { useKanbanStore } from "@/stores/kanbanStore";
 import { useToolDetails } from "./NativeMessage.shared";
 
 function text(value: unknown) {
@@ -20,10 +22,16 @@ export function CreatedTicketLink({ part }: { part: NativeToolInvocationPart }) 
     (state) => state.environments.find((env) => env.id === environmentId)?.projectId,
   );
   const { details } = useToolDetails(part.detailRef, true);
-  if (details?.toolError) return null;
-  const ticket = createdTicket(details?.toolOutput ?? part.toolOutput);
-  if (!ticket) return null;
-  const { id, ticketNumber: number, title } = ticket;
+  const output = details?.toolOutput ?? part.toolOutput;
+  const ticket = useMemo(() => createdTicket(output), [output]);
+  // The board's number, where it is loaded: the tool may have answered with a
+  // temporary reference, before the command node numbered the ticket.
+  const current = useKanbanStore((state) =>
+    ticket ? state.tasks.find((task) => task.id === ticket.id)?.ticketNumber : undefined,
+  );
+  if (details?.toolError || !ticket) return null;
+  const { id, title } = ticket;
+  const number = current ?? ticket.ticketNumber;
   const projectId = ticket.projectId || text(part.toolArgs?.projectId) || environmentProject;
   if (!projectId || (!number && !title)) return null;
   return (

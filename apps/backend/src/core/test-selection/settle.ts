@@ -39,13 +39,19 @@ import {
   failingNames,
   judgeClaims,
   judgeWithMachine,
+  missingWords,
   noteFailures,
   samePath,
   seenTests,
   vanishedFailures,
   type SeenTests,
 } from "./failing-tests.js";
-import { lackingOnMachine, MISSED_GROUPS_LIMITATION, NO_TESTS_LIMITATION } from "./missing-tool.js";
+import {
+  lackingOnMachine,
+  MISSED_GROUPS_LIMITATION,
+  MISSING_TOOL_LIMITATION,
+  NO_TESTS_LIMITATION,
+} from "./missing-tool.js";
 import { keepPassesBesideSkips, skipCheckGoesOn } from "./skip-check.js";
 
 /** Runs a test that gives no result may have at one commit. */
@@ -230,6 +236,43 @@ const failedWithoutFailure = (
   !showsAnyFailure(report) &&
   (result.testSummary?.failed ?? 0) === 0;
 
+/** Ends what is said of a command that seems to have stopped for a tool, without proof. */
+const UNCONFIRMED = "Nothing confirms that only a missing tool stopped it.";
+
+/**
+ * What this machine lacks for a command that ran, in words: what the command's
+ * own output names, once that was looked up, or Docker that cannot be used. The
+ * worker's word on a missing tool is no proof, because it only read the output
+ * and the exit code, so it never counts without that look.
+ */
+function lackedBy(
+  { limitation }: ReviewValidationResult,
+  report: ReviewValidationTestReport | undefined,
+): string | undefined {
+  const stopped = report?.stoppedBy;
+  if (stopped && !stopped.refused) return missingWords(stopped.missing);
+  const said = lackingOnMachine(limitation);
+  return said && MISSING_TOOL_LIMITATION.test(said) ? undefined : said;
+}
+
+/**
+ * What to say of a failed command that seems to have stopped for something
+ * missing while no look proves it: the look refused it, or there was nothing to
+ * look up. It stays a failure, and a part of it may not have run.
+ */
+function unconfirmedStop(
+  result: ReviewValidationResult,
+  report: ReviewValidationTestReport | undefined,
+): string | undefined {
+  if (result.status !== "failed" || lackedBy(result, report) !== undefined) return undefined;
+  const code = `Exit code ${result.exitCode}.`;
+  if (report?.stoppedBy?.refused) return `${code} ${report.stoppedBy.refused}`;
+  const said = MISSING_TOOL_LIMITATION.exec(result.limitation?.trim() ?? "")?.[0];
+  if (!said) return undefined;
+  const name = /`[^`]+`/.exec(said)?.[0];
+  return `${code} ${name ? `Its output says that ${name} is missing. ` : ""}${UNCONFIRMED}`;
+}
+
 /**
  * What on the machine kept a command from giving a result: a missing tool,
  * Docker that cannot be used, a lost worker, a run that was cut off. Undefined
@@ -247,7 +290,7 @@ function machineProblemOf(
     // result keeps its own count, for when the detailed report cannot be read.
     return showsFailure(report) || (result.testSummary?.failed ?? 0) > 0
       ? undefined
-      : lackingOnMachine(limitation);
+      : lackedBy(result, report);
   }
   if (result.status === "passed" || result.status === "skipped") return undefined;
   if (run.status === "cancelled" || /HEAD changed/.test(run.error ?? "")) return undefined;
@@ -328,7 +371,12 @@ function settleCommand(
   strict: boolean,
   claims: ChangeTestState["cannotRunHere"],
 ): void {
-  const limitation = result.limitation?.trim();
+  const lacked = strict ? lackedBy(result, report) : undefined;
+  const unconfirmed = strict ? unconfirmedStop(result, report) : undefined;
+  // A look on the machine knows better than what the worker read from the output.
+  const said = result.limitation?.trim();
+  const limitation =
+    unconfirmed ?? (lacked && MISSING_TOOL_LIMITATION.test(said ?? "") ? lacked : said);
   const covering = coveringResult(result, run);
   // Only a test has to run tests; a type check passes without any.
   const judgesTests = strict && items.some((item) => item.kind !== "check");
@@ -390,16 +438,13 @@ function settleCommand(
   const verdicts = failedVerdicts(report);
   if (!files) {
     const judgement = judged(verdicts);
-    // Beside a failure what the machine lacks still kept a part of the command from running.
-    const missing = missedGroups(result)
-      ? `${limitation}.`
-      : strict
-        ? lackingOnMachine(limitation)
-        : undefined;
+    // Beside a failure what the machine lacks still kept a part of the command
+    // from running, and so may what only seems to be missing.
+    const missing = missedGroups(result) ? `${limitation}.` : (lacked ?? unconfirmed);
     // Failures only the result's own count knows. Said first, so that the entry
     // does not read as one that only lacked its tool or Docker.
     const unnamed =
-      verdicts.length === 0 && lackingOnMachine(limitation) !== undefined
+      verdicts.length === 0 && (lacked ?? unconfirmed ?? lackingOnMachine(limitation)) !== undefined
         ? (report?.summary?.failed ?? result.testSummary?.failed ?? 0)
         : 0;
     const seen = strict ? seenTests(report, claims) : undefined;
@@ -414,14 +459,13 @@ function settleCommand(
       const machine = judgeWithMachine(
         seen,
         item.failures,
-        missedGroups(result) ? limitation : undefined,
+        missedGroups(result) ? limitation : unconfirmed,
       );
       // Where a part of the command never ran, more is wrong than what fails anyway.
       if (machine && !(machine.verdict === "unrelated" && missing)) {
         // Another part of the command ended for a tool of its own.
-        const also = strict ? lackingOnMachine(limitation) : undefined;
         const field = machine.machineProblem ? "machineProblem" : "detail";
-        if (also && !machine[field]?.includes(also)) machine[field] += ` ${also}`;
+        if (lacked && !machine[field]?.includes(lacked)) machine[field] += ` ${lacked}`;
         const known = machine.verdict === "unrelated" ? judgement : {};
         settle(item, result, run, { status: "failed", ...known, ...machine }, seen);
         continue;
@@ -442,7 +486,7 @@ function settleCommand(
             named.length > 0
               ? `${failingNames(named)}${missing ? `. ${missing}` : ""}`
               : unnamed > 0
-                ? `${unnamed} ${unnamed === 1 ? "test" : "tests"} failed, but no name was recorded. ${limitation}`
+                ? `${unnamed} ${unnamed === 1 ? "test" : "tests"} failed, but no name was recorded. ${limitation || lacked}`
                 : limitation === NO_TESTS_LIMITATION
                   ? `${limitation}. Exit code ${result.exitCode}.`
                   : limitation || `${none ? "Ran no tests. " : ""}Exit code ${result.exitCode}.`,
@@ -832,9 +876,9 @@ export function judgeAgain(
 ): void {
   const file = item.kind === "file" ? item.target : undefined;
   const seen = seenTests(report, state.cannotRunHere, file);
-  const cutShort = item.detail?.includes(MISSED_GROUPS_LIMITATION)
-    ? MISSED_GROUPS_LIMITATION
-    : undefined;
+  const cutShort =
+    (file ? undefined : report.stoppedBy?.refused) ??
+    [MISSED_GROUPS_LIMITATION, UNCONFIRMED].find((words) => item.detail?.includes(words));
   const machine = judgeWithMachine(seen, item.failures, cutShort);
   if (!seen || !machine) return;
   // Something else in the command keeps it from being the target branch's own failure.
@@ -1003,7 +1047,8 @@ export function settleTestRun(
     if (!suite) continue;
     // Its files cannot stand for a part of it that never ran.
     const cutShort =
-      missedGroups(result) || (strict && lackingOnMachine(result.limitation) !== undefined);
+      missedGroups(result) ||
+      (strict && (lackedBy(result, report) ?? unconfirmedStop(result, report)) !== undefined);
     if (suite.status === "failed" && !cutShort) {
       splitSuiteFailure(state, suite, result, run, report, strict);
     }

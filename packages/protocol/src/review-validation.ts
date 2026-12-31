@@ -1,6 +1,8 @@
 import { isHostTestQueueWait, type HostTestQueueWait } from "./host-test-queue.js";
 import {
+  isReviewValidationMissingList,
   isReviewValidationTestSummary,
+  type ReviewValidationMissing,
   type ReviewValidationTestSummary,
 } from "./review-validation-tests.js";
 
@@ -177,6 +179,11 @@ export interface ReviewValidationResult {
    * `get_review_validation_tests`. Absent when the command named no tests.
    */
   testSummary?: ReviewValidationTestSummary;
+  /**
+   * What a failed command's output names as missing where it stopped, as printed
+   * and not looked up: evidence for the per-test reader and never a reason itself.
+   */
+  stoppedBy?: ReviewValidationMissing[];
   limitation: string | null;
 }
 
@@ -366,6 +373,7 @@ export function isReviewValidationRun(value: unknown): value is ReviewValidation
       (r.cpuMs === undefined || uint(r.cpuMs)) &&
       (r.testsRun === undefined || uint(r.testsRun)) &&
       (r.testSummary === undefined || isReviewValidationTestSummary(r.testSummary)) &&
+      (r.stoppedBy === undefined || isReviewValidationMissingList(r.stoppedBy)) &&
       (r.reservedWorkers === undefined ||
         (Number.isSafeInteger(r.reservedWorkers) && (r.reservedWorkers as number) >= 1)) &&
       (r.queueReason === undefined || text(r.queueReason, 1024)) &&

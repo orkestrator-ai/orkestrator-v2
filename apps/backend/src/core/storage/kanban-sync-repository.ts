@@ -26,8 +26,10 @@ import {
   controllerHasFeature,
   journalTicketOp,
   mergeSnapshotImages,
+  newTicketStamp,
   pendingTicketFields,
   recordConflict,
+  releaseReplica,
   replicaLinkForProject,
   replicaLinkKey,
   replicaUpdatedAt,
@@ -68,8 +70,17 @@ export class KanbanSyncRepository {
   /**
    * Command node: one project's changes after `cursor`, in change order. A
    * cursor from another epoch, or older than a pruned tombstone, gets a full
-   * resync (`reset`, with the ids that exist). Rows written before sync existed
-   * are stamped on the first read, so every ticket has a place in the order.
+   * resync (`reset`, with the ids that exist). Rows written before sync existed,
+   * and copies kept from a command node by a version that did not stamp them
+   * (`releaseReplica`), are stamped on the first read, so every ticket has a
+   * place in the order.
+   *
+   * A resync takes several pages when the board is large. The pages after the
+   * first have cursors that may still be older than the pruned tombstone, so
+   * the caller passes the `prunedThrough` its `reset` page answered as
+   * `resyncedThrough`, and they go on instead of starting again. If more was
+   * pruned since, a deletion may be missing and it does start again. The last
+   * page's cursor is at least `prunedThrough`: everything up to it was sent.
    */
   async ticketSyncChangesSince(
     projectId: string,
@@ -78,12 +89,14 @@ export class KanbanSyncRepository {
     limit: number = TICKET_SYNC_LIMITS.maxBatchItems,
     /** This node's id: with it, snapshots carry image references (`ticketSnapshot`). */
     selfId?: string,
+    resyncedThrough?: number,
   ): Promise<{
     epoch: string;
     items: TicketSyncItem[];
     cursor: number;
     more: boolean;
     reset: boolean;
+    prunedThrough: number;
     liveIds?: string[];
   }> {
     return this.board.enqueue(async () => {
@@ -91,19 +104,17 @@ export class KanbanSyncRepository {
       const loaded = await this.board.loadSyncStore();
       const { store } = loaded;
       const own = tasks.filter((task) => task.projectId === projectId && !task.sync?.replica);
-      const unstamped = own.filter((task) => !task.sync);
-      for (const task of unstamped) {
-        const seq = store.nextSeq;
-        store.nextSeq += 1;
-        task.sync = { seq, revs: { title: seq, content: seq, status: seq, priority: seq } };
-      }
+      const unstamped = own.filter((task) => !task.sync?.seq);
+      for (const task of unstamped) task.sync = { ...task.sync, ...newTicketStamp(store) };
       if (unstamped.length || loaded.fresh) {
         await this.context.atomically(async () => {
           if (unstamped.length) await this.context.saveJson(this.files.kanbanFile(), tasks);
           await this.context.saveJson(this.files.kanbanSyncFile(), store);
         });
       }
-      const reset = epoch !== store.epoch || cursor < (store.prunedThrough[projectId] ?? 0);
+      const prunedThrough = store.prunedThrough[projectId] ?? 0;
+      const reset =
+        epoch !== store.epoch || (cursor < prunedThrough && resyncedThrough !== prunedThrough);
       const from = reset ? 0 : cursor;
       const changed = own.filter((task) => (task.sync?.seq ?? 0) > from);
       const held = changed.length ? await this.board.ticketsHeldByBuilds() : undefined;
@@ -119,12 +130,15 @@ export class KanbanSyncRepository {
               .map(([id, tombstone]) => ticketTombstone(id, tombstone))),
       ].sort((left, right) => left.seq - right.seq);
       const page = items.slice(0, Math.max(1, limit));
+      const more = items.length > page.length;
+      const sentThrough = page.at(-1)?.seq ?? from;
       return {
         epoch: store.epoch,
         items: page,
-        cursor: page.at(-1)?.seq ?? from,
-        more: items.length > page.length,
+        cursor: more ? sentThrough : Math.max(sentThrough, prunedThrough),
+        more,
         reset,
+        prunedThrough,
         ...(reset ? { liveIds: own.map((task) => task.id) } : {}),
       };
     });
@@ -221,6 +235,7 @@ export class KanbanSyncRepository {
           sourceProjectId: input.sourceProjectId,
           seq: item.seq,
           revs: item.revs,
+          ...(item.ticketNumber ? { ticketNumber: item.ticketNumber } : {}),
         };
         const content = {
           description: item.description,
@@ -347,16 +362,14 @@ export class KanbanSyncRepository {
             : Math.max(link.cursor, input.cursor),
         appliedAt: now,
       };
+      let changed = applied > 0;
       await this.context.atomically(async () => {
-        if (applied) {
-          this.board.numberTickets(
-            next.filter((task) => !task.ticketNumber && task.projectId === input.projectId),
-          );
-          await this.context.saveJson(this.files.kanbanFile(), next);
-        }
+        // Also without an item: the first sync makes older tickets here temporary.
+        if (this.board.settleTicketNumbers(next, [input.projectId], store)) changed = true;
+        if (changed) await this.context.saveJson(this.files.kanbanFile(), next);
         await this.context.saveJson(this.files.kanbanSyncFile(), store);
       });
-      if (applied) this.context.changes.announce("kanban", input.projectId);
+      if (changed) this.context.changes.announce("kanban", input.projectId);
       await this.board.removeImageFilesBestEffort(removedImages);
       return { cursor: store.replicas[key]!.cursor, applied };
     });
@@ -401,10 +414,16 @@ export class KanbanSyncRepository {
   }
 
   /**
-   * When a command node first declares priority, its copies here are read
-   * again from the start: snapshots it sent before carried no priority this
-   * node kept (it was older, or the command node was), so those copies show
-   * Medium whatever the board says until each ticket is sent again.
+   * When a command node first declares priority or ticket numbers, its copies
+   * here are read again from the start: snapshots it sent before carried none
+   * this node kept (it was older, or the command node was). Until each ticket
+   * is sent again its copy shows Medium whatever the board says. With numbers,
+   * the ones this node gave become temporary references in the same commit, so
+   * a sync that stops halfway leaves no number that is another ticket's.
+   *
+   * When it stops declaring ticket numbers (it went back to an older version)
+   * no number will come from it, so unless another command node numbers the
+   * board, tickets with a temporary reference get a number of this board's.
    */
   private async recordControllerFeatures(
     controllerId: string,
@@ -416,15 +435,30 @@ export class KanbanSyncRepository {
     if (JSON.stringify(current.features[controllerId] ?? []) === JSON.stringify(declared)) return;
     await this.board.enqueue(async () => {
       const { store } = await this.board.loadSyncStore();
-      const hadPriority = controllerHasFeature(store, controllerId, TICKET_SYNC_FEATURES.priority);
+      const { priority, ticketNumbers } = TICKET_SYNC_FEATURES;
+      const first = (feature: string) =>
+        declared.includes(feature) && !controllerHasFeature(store, controllerId, feature);
+      const numbered = first(ticketNumbers);
+      const unnumbered =
+        !declared.includes(ticketNumbers) &&
+        controllerHasFeature(store, controllerId, ticketNumbers);
+      const resend = numbered || first(priority);
       if (declared.length) store.features[controllerId] = declared;
       else delete store.features[controllerId];
-      if (!hadPriority && declared.includes(TICKET_SYNC_FEATURES.priority)) {
-        for (const link of Object.values(store.replicas)) {
-          if (link.controllerId === controllerId) link.cursor = 0;
-        }
-      }
-      await this.context.saveJson(this.files.kanbanSyncFile(), store);
+      const links = Object.values(store.replicas).filter(
+        (link) => link.controllerId === controllerId,
+      );
+      if (resend) for (const link of links) link.cursor = 0;
+      const projectIds = numbered || unnumbered ? links.map((link) => link.projectId) : [];
+      const tasks = projectIds.length ? await this.board.loadTasks() : [];
+      let changed = false;
+      await this.context.atomically(async () => {
+        changed = this.board.settleTicketNumbers(tasks, projectIds, store);
+        if (changed) await this.context.saveJson(this.files.kanbanFile(), tasks);
+        await this.context.saveJson(this.files.kanbanSyncFile(), store);
+      });
+      if (!changed) return;
+      for (const projectId of projectIds) this.context.changes.announce("kanban", projectId);
     });
   }
 
@@ -460,14 +494,14 @@ export class KanbanSyncRepository {
       for (const task of tasks) {
         const replica = task.sync?.replica;
         if (replica?.controllerId !== controllerId || !gone.has(replica.sourceProjectId)) continue;
-        const { replica: _replica, work: _work, ...meta } = task.sync!;
-        task.sync = meta;
+        releaseReplica(store, task);
         released.add(task.projectId);
       }
       if (gone.size && !fresh) {
         for (const [key, link] of Object.entries(store.replicas)) {
           if (link.controllerId !== controllerId || !gone.has(link.sourceProjectId)) continue;
           delete store.replicas[key];
+          released.add(link.projectId);
           syncChanged = true;
         }
         if (outbox) {
@@ -480,7 +514,10 @@ export class KanbanSyncRepository {
       }
       if (released.size || syncChanged) {
         await this.context.atomically(async () => {
-          if (released.size) await this.context.saveJson(this.files.kanbanFile(), tasks);
+          if (released.size) {
+            this.board.settleTicketNumbers(tasks, released, store);
+            await this.context.saveJson(this.files.kanbanFile(), tasks);
+          }
           await this.context.saveJson(this.files.kanbanSyncFile(), store);
         });
         for (const projectId of released) this.context.changes.announce("kanban", projectId);
@@ -499,37 +536,44 @@ export class KanbanSyncRepository {
 
   /**
    * Leaf: a command node detached. Its copies become this node's own tickets,
-   * keeping what they say now, and nothing more is queued for it.
+   * keeping what they say and their numbers, and nothing more is queued for
+   * it. Tickets it never numbered get a number of this board's.
    */
   async forgetTicketSyncController(controllerId: string): Promise<void> {
     await this.board.enqueue(async () => {
       const tasks = await this.board.loadTasks();
       const { store, fresh } = await this.board.loadSyncStore();
       if (fresh) return;
-      let changed = false;
+      const released = new Set<string>();
       for (const task of tasks) {
         if (task.sync?.replica?.controllerId !== controllerId) continue;
-        const { replica: _replica, work: _work, ...meta } = task.sync;
-        task.sync = meta;
-        changed = true;
+        releaseReplica(store, task);
+        released.add(task.projectId);
       }
       const links = Object.keys(store.replicas).filter(
         (key) => store.replicas[key]!.controllerId === controllerId,
       );
-      if (!changed && !links.length && !store.outbox[controllerId] && !store.features[controllerId])
+      if (
+        !released.size &&
+        !links.length &&
+        !store.outbox[controllerId] &&
+        !store.features[controllerId]
+      )
         return;
-      for (const key of links) delete store.replicas[key];
+      for (const key of links) {
+        released.add(store.replicas[key]!.projectId);
+        delete store.replicas[key];
+      }
       delete store.outbox[controllerId];
       delete store.features[controllerId];
       await this.context.atomically(async () => {
-        if (changed) await this.context.saveJson(this.files.kanbanFile(), tasks);
+        if (released.size) {
+          this.board.settleTicketNumbers(tasks, released, store);
+          await this.context.saveJson(this.files.kanbanFile(), tasks);
+        }
         await this.context.saveJson(this.files.kanbanSyncFile(), store);
       });
-      if (changed) {
-        for (const projectId of new Set(tasks.map((task) => task.projectId))) {
-          this.context.changes.announce("kanban", projectId);
-        }
-      }
+      for (const projectId of released) this.context.changes.announce("kanban", projectId);
     });
   }
 
@@ -897,7 +941,12 @@ export class KanbanSyncRepository {
       }
       await this.context.atomically(async () => {
         if (changes.size) {
-          this.board.numberTickets(tasks.filter((task) => createdAs.has(task.id)));
+          const created = tasks.filter((task) => createdAs.has(task.id));
+          this.board.settleTicketNumbers(
+            tasks,
+            created.map((task) => task.projectId),
+            store,
+          );
           await this.context.saveJson(this.files.kanbanFile(), tasks);
         }
         await this.context.saveJson(this.files.kanbanSyncFile(), store);

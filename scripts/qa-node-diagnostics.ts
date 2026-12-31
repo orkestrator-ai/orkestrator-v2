@@ -77,7 +77,7 @@ async function main() {
   const desk = await makeNode("Desk", true);
   const leaf = await makeNode("Leaf", false);
   try {
-    await Promise.all([desk, leaf].map((node) => start(node, { isolateHome: true })));
+    await Promise.all([desk, leaf].map((node) => start(node)));
     const nodeId = (await addNode(desk, leaf)).nodeId;
     const read = async (when: string) => {
       const connected = async () =>
@@ -93,10 +93,10 @@ async function main() {
     };
     await read("right after it was attached");
     await stop(desk);
-    await start(desk, { isolateHome: true, preload: SLOW_GATEWAY });
+    await start(desk, { preload: SLOW_GATEWAY });
     await read("after a slow restart of the command node");
     await stop(leaf);
-    await start(leaf, { isolateHome: true });
+    await start(leaf);
     await read("after the leaf restarted");
     log(`${results.length} checks passed`);
   } finally {

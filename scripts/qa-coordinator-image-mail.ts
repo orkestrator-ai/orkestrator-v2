@@ -145,7 +145,7 @@ async function withOrigin(checkout: string): Promise<void> {
 /**
  * A local worker with an agent tab to receive mail, its worktree ready. The
  * tab is an Agent (native) tab; no agent ever starts in it, because these
- * backends have no toolchain and no credentials (`isolateHome`).
+ * backends have no toolchain and no credentials (`nodeEnvironment`).
  */
 async function worker(node: Node, projectId: string, name: string) {
   const created = await invoke<{ id: string }>(node, "create_environment", {
@@ -224,7 +224,6 @@ async function main() {
     await Promise.all(
       nodes.map((node) =>
         start(node, {
-          isolateHome: true,
           hide: nodes.filter((other) => other !== node).map((other) => other.dir),
         }),
       ),

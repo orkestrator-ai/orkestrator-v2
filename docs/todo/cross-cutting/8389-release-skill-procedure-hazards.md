@@ -11,16 +11,17 @@ from `origin/main`, stop on a failed `release:version`, clean tree and limited
 staging, relaying the merge confirmation to the worker) were fixed in that change.
 Line references are to the skill at that change. Tasks 2 and 5 were done on
 2026-12-29, with the rule that every link for the user is posted in both the
-coordinator's and the release worker's conversation.
+coordinator's and the release worker's conversation. Tasks 3, 4 and 6 were done on
+2026-12-31, when the release script took over choosing the Linux builder.
 
 ### Tasks
 
 1. **Delegated launch frame still forbids the bump PR.** Status: open (depends on the next delegated release).
 2. **A preflight `check` must not start a Linux build.** Status: done (2026-12-29, wording only; not yet seen in a real release).
-3. **Linux builds the tagged commit and a retry never kills a running build.** Status: open.
-4. **Name only the designated Linux builder.** Status: open.
+3. **Linux builds the tagged commit and a retry never kills a running build.** Status: done (2026-12-31, not yet seen in a real release).
+4. **Name only the designated Linux builder.** Status: done (2026-12-31, by choosing among configured machines).
 5. **Keep the preflight approval attempt alive for the stated window.** Status: done (2026-12-29, wording only; not yet seen in a real release).
-6. **Create the log directory before redirecting into it.** Status: open.
+6. **Create the log directory before redirecting into it.** Status: done (2026-12-31).
 7. **Release notes edit exactly one draft.** Status: open.
 8. **Surface the Stable-only installer pin.** Status: open.
 9. **Check a clean, tagged checkout before the default publish.** Status: open.
@@ -101,24 +102,24 @@ build again. It needs no `ssh -A`.
 
 ### 4. Name only the designated Linux builder
 
-**Problem.** The description, overview and preflight list `beelink`, `beelink2`
-and `omarchy-hp`, but `docs/development/releasing.md` (Linux builder section)
-names `omarchy-hp` and excludes the other tailnet machines.
+**Problem.** The description, overview and preflight list three machines, but
+`docs/development/releasing.md` (Linux builder section) names one and excludes the
+other tailnet machines.
 
-**Context.** `DEFAULT_LINUX_BUILDER_HOST` is `omarchy-hp`.
+**Context.** `DEFAULT_LINUX_BUILDER_HOST` is the one the guide names.
 
-**Investigation.** Compared the skill with the guide; step 3 already uses `omarchy-hp`.
+**Investigation.** Compared the skill with the guide; step 3 already uses that one.
 
 **Decisions.**
 
 - **Fix.**
-  - **Name `omarchy-hp` only and say the other machines are not builders (recommended).**
+  - **Name the designated one only and say the other machines are not builders (recommended).**
     - Pros: matches the guide and the helper.
     - Cons: none found.
 
 ### 5. Keep the preflight approval attempt alive for the stated window
 
-**Problem.** The preflight's `timeout 25 ssh … omarchy-hp` ended the connection
+**Problem.** The preflight's `timeout 25 ssh …` ended the connection
 after 25 s, while the user was told a Tailscale link lasts two to three minutes;
 an approval after that landed on a dead attempt. The preflight now runs
 `release:linux -- check` in the background under the approval-link procedure.
@@ -266,6 +267,27 @@ build is already going.
 A passing `check` in section 3 leads back to the command that updates the
 builder's checkout, not straight to the build. `check` updates nothing, so if that
 command had stopped for the approval, the build would have run on an older commit.
+
+### Task 3: the skill's Linux build goes through `release:linux`
+
+Chose the recommended replacement of the ssh and tmux recipe with
+`release:linux -- build` and `-- attach`.
+
+### Task 4: several builders, named outside the repository
+
+The recommendation, one designated machine, no longer holds: the maintainer wants
+that machine kept for low-importance work, so there are preferred builders and a last
+resort. Their names are private and this repository is public, so the release Mac
+keeps them in `~/.config/orkestrator-release/linux-builders.json`, which
+`scripts/release-linux-builders.ts` reads. The skill, the script's help and the guide
+give only the order and the file, and
+`tests/unit/release/release-linux-agreement.test.ts` compares them.
+
+### Task 6: every logged command makes its directory
+
+Chose the recommended `mkdir -p`, joined to the command with `&&` so that a failure
+stops it, in the approval-link, Linux build and publish recipes.
+`tests/unit/release/release-linux-agreement.test.ts` runs all three with an empty home.
 
 ### Task 5: an unapproved check does not hold up the bump PR
 

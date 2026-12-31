@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   TICKET_SYNC_FEATURES,
   TICKET_SYNC_LIMITS,
+  isTicketNumber,
   parseTicketSyncOp,
   ticketUpdatedAt,
   parseTicketSyncImageRef,
@@ -386,6 +387,21 @@ function nextSeq(store: KanbanSyncStore): number {
   return seq;
 }
 
+/** The stamp of a ticket that is new in this board's change order: every field changed now. */
+export function newTicketStamp(store: KanbanSyncStore): Pick<TicketSyncMeta, "seq" | "revs"> {
+  const seq = nextSeq(store);
+  return { seq, revs: { title: seq, content: seq, status: seq, priority: seq } };
+}
+
+/**
+ * Makes a leaf's copy the leaf's own ticket, keeping what it says and its
+ * number. The snapshots it came from moved no sequence here, so it is stamped
+ * as new: this node's own leaves, if it becomes a command node, then get it.
+ */
+export function releaseReplica(store: KanbanSyncStore, task: KanbanTask): void {
+  task.sync = newTicketStamp(store);
+}
+
 /*
  * The leaf outbox.
  */
@@ -539,12 +555,7 @@ export function stampTicketChange(
     return replica ? [replica.controllerId] : [];
   }
   if (!before) {
-    const seq = nextSeq(store);
-    const meta: TicketSyncMeta = {
-      seq,
-      revs: { title: seq, content: seq, status: seq, priority: seq },
-    };
-    stored.sync = meta;
+    stored.sync = newTicketStamp(store);
     const link = replicaLinkForProject(store, after.projectId);
     if (link) shareTicket(store, link, after, stored, now);
     return link ? [link.controllerId] : [];
@@ -769,6 +780,7 @@ export function ticketSnapshot(task: KanbanTask, selfId?: string): TicketSnapsho
     id: task.id,
     seq: task.sync?.seq ?? 0,
     revs: task.sync?.revs ?? {},
+    ...(isTicketNumber(task.ticketNumber) ? { ticketNumber: task.ticketNumber } : {}),
     title: task.title,
     status: task.status,
     ...(task.sync?.rejectedStatusRevision !== undefined

@@ -1466,6 +1466,16 @@ test("a change to this runner selects the Docker fixture validation", async () =
   ).toBe(true);
 });
 
+test("Docker qualification names the missing program in a form validation reads", async () => {
+  const f = await fixture();
+  await rm(path.join(f.root, "docker"));
+  f.env.PATH = f.root;
+  await expect(runIsolatedBrowser({ ...f, docker: true })).rejects.toThrow(
+    'Executable not found in $PATH: "docker"',
+  );
+  expect(existsSync(path.join(f.root, "events"))).toBe(false);
+});
+
 test("Docker qualification refuses companion profiles", async () => {
   const f = await fixture();
   await expect(

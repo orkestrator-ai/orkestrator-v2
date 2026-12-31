@@ -836,7 +836,11 @@ export interface PublicAggregateAttentionPage {
 
 export interface PublicTicketSummary {
   priority?: import("./ticket-priority.js").TicketPriority;
-  /** Board-local display number. Use id for operations and cross-node references. */
+  /**
+   * The number people quote, given by the command node (`ork-1290`), or a
+   * temporary reference (`temp-` and letters) until it has given one. Use id
+   * for operations.
+   */
   ticketNumber?: string;
   updatedAt?: string;
   id: string;

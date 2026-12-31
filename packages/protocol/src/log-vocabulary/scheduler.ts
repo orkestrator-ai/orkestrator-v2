@@ -6,6 +6,7 @@ export const SCHEDULER_LOG_AREAS = defineLogAreas({
     events: {
       "tick.failed": "A scheduler tick failed; the next tick retries.",
       "job.claim-failed": "A due job could not be claimed.",
+      "job.remove-failed": "An old finished job could not be removed.",
       "job.refresh-failed":
         "An automation could not take in what its event sources reported; the next sweep retries.",
       "fire.heartbeat-failed": "A running fire's heartbeat could not be recorded.",

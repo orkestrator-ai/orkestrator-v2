@@ -346,7 +346,8 @@ export function olderLeafTicketMessage(nodeName: string): string {
  */
 export function offlineLaunchMessage(nodeName: string): string {
   return (
-    `${nodeName} is not connected; changes to it are disabled. Nothing was started there: launches, builds and reviews on another machine are not queued. ` +
+    `${nodeName} is not connected; changes to it are disabled. Nothing was started there by this call: launches, builds and reviews on another machine are not queued. ` +
+    `If an earlier call with the same requestId got no answer, its work may have started: repeat that call once the machine is back before you start the work elsewhere. ` +
     `You will get one message when it reconnects; retry then with a fresh base from get_launch_options, or run the work on another machine now. Ticket tools still take its nodeId: their changes wait on this board until it reconnects.`
   );
 }

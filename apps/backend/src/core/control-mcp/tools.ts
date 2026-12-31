@@ -45,6 +45,7 @@ import { NODE_FILE_TOOL_CAPABILITIES } from "./node-files.js";
 import {
   COORDINATOR_AGENT_WORK,
   COORDINATOR_ENVIRONMENT_ACTIONS,
+  REMOTE_START_TOOLS,
 } from "./coordinator-environment-scope.js";
 import { coordinatorEnvironmentRefusals } from "../coordinator/index.js";
 import { COORDINATOR_SURFACE_TOOL_CAPABILITIES } from "./coordinator-surfaces.js";
@@ -62,6 +63,7 @@ import {
   type CoordinatorArtifacts,
 } from "./coordinator-artifacts.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
+import { REMOTE_ANSWER_MS, RemoteAnswer } from "../remote-answer.js";
 import {
   LAUNCH_DEFAULTS_GUIDANCE,
   registerLaunchOptionsTool,
@@ -365,6 +367,9 @@ export async function createControlMcp(
         (operator ? ` ${OPERATOR_INSTRUCTIONS}` : ""),
     },
   );
+  // One server serves one request, so its first remote start sets the deadline.
+  let answerBy: AbortSignal | undefined;
+  const remoteAnswerSignal = () => (answerBy ??= AbortSignal.timeout(REMOTE_ANSWER_MS));
   const withEnvironmentLinks = coordinatorScope ? environmentLinkFinisher(invoke) : undefined;
   const finishCoordinatorResult = withEnvironmentLinks
     ? (result: unknown, input: unknown) =>
@@ -396,8 +401,8 @@ export async function createControlMcp(
             typeof target?.workflowId !== "string"
           )
             return;
-          try {
-            await invoke("assert_coordinator_environment_scope", {
+          const scopeCheck = () =>
+            invoke("assert_coordinator_environment_scope", {
               scope: coordinatorScope,
               // Nested: the invoker's own environment check would look it up again.
               target: {
@@ -408,6 +413,11 @@ export async function createControlMcp(
                 ...(COORDINATOR_AGENT_WORK.has(tool) ? { agentWork: true } : {}),
               },
             });
+          try {
+            // This check reads the other machine too, so the call's time runs from here.
+            if (REMOTE_START_TOOLS.has(tool) && typeof target.nodeId === "string")
+              await new RemoteAnswer("The other machine", remoteAnswerSignal()).wait(scopeCheck());
+            else await scopeCheck();
           } catch (error) {
             // The command counted the refusal; this adds which tool it was.
             if (
@@ -533,6 +543,7 @@ export async function createControlMcp(
       environmentInvoker,
       onNodeResult,
       pollGuard,
+      remoteAnswerSignal,
     });
     if (artifacts) registerCoordinatorArtifactTools(server, artifacts, coordinatorScope);
   }

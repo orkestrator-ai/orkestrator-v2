@@ -633,7 +633,10 @@ incomplete envelope, a response over the size budget; NodeLink marks these
 `NodeInvalidResponseError`) and malformed project or pipeline records stop
 the launch, whichever machine sent them. Another machine that cannot answer
 (offline, a lost connection or timeout, a refusal, an HTTP error, a version
-incompatibility) is judged from what was last seen there: only evidence of
+incompatibility) is judged from what was last seen there. The machines are read
+together, and one that is not the destination has 10 seconds (`PEER_READ_MS`)
+before it counts as not answering, so a slow machine does not use up the time a
+coordinator's start may take. Only evidence of
 the same ticket attempt blocks the launch. Projects read in full earlier in
 the same scan keep that fresh read; the others use the saved evidence. A
 shared project, a missing first read or a truncated inventory alone cannot

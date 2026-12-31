@@ -152,6 +152,8 @@ export class MergeHarness {
   /** What merging the target branch gives: a commit, or null for a conflict. */
   merged: string | null = sha("c");
   checkoutError: string | null = null;
+  /** What Git says when the target branch cannot be merged in. */
+  mergeError: string | null = null;
   /** The workspace is no longer as the tests found it when they ended. */
   movedError: string | null = null;
   /** The pull request's commit already has the target branch's. */
@@ -256,6 +258,7 @@ export class MergeHarness {
         },
         mergeTarget: async (_environment, input) => {
           this.calls.push(`merge ${input.targetBranch} ${input.targetSha.slice(0, 1)}`);
+          if (this.mergeError) throw new Error(this.mergeError);
           if (!this.merged) return null;
           this.duringMerge();
           await input.beforePush(this.merged);

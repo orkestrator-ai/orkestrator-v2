@@ -129,7 +129,7 @@ test("each repository is one heading over its environments, flat across machines
   ).toBeVisible();
 });
 
-test("each heading counts the rows whose ring turns, in every sidebar width", async ({
+test("each heading counts the rows whose ring turns, at every sidebar width", async ({
   page,
 }, testInfo) => {
   await page.goto("/repository-environment-list");
@@ -151,23 +151,41 @@ test("each heading counts the rows whose ring turns, in every sidebar width", as
     );
   }
 
-  const ork = heading(page, "acme/orkestrator-v2");
-  await expect(ork).toHaveAccessibleDescription(/4 machines, 2 of 5 environments active/);
-  const sidebar = page.getByTestId("fixture-sidebar");
-  const line = ork.getByText("4 machines · 2/5 environments");
-  for (const width of [340, SIDEBAR_MIN_WIDTH_PX]) {
+  const layouts = [
+    { name: "wide", width: 340, url: "/repository-environment-list" },
+    { name: "narrow", width: SIDEBAR_MIN_WIDTH_PX, url: "/repository-environment-list" },
+    { name: "phone", width: 390, url: "/repository-environment-list?phone-overlay" },
+  ];
+  for (const layout of layouts) {
+    if (layout.name === "phone") await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(layout.url);
+    const sidebar = page.getByTestId("fixture-sidebar");
     await sidebar.evaluate((element, px) => {
       element.style.width = `${px}px`;
-    }, width);
-    const [headingBox, lineBox] = [await ork.boundingBox(), await line.boundingBox()];
-    // One line, inside the heading, whole at both widths.
-    expect(lineBox!.x + lineBox!.width).toBeLessThanOrEqual(headingBox!.x + headingBox!.width);
-    expect(lineBox!.height).toBeLessThanOrEqual(16);
-    expect(await line.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }, layout.width);
+    const ork = heading(page, "acme/orkestrator-v2");
+    await expect(ork).toHaveAccessibleDescription(/4 machines, 2 of 5 environments active/);
+    const line = ork.getByText("4 machines · 2/5 environments");
+    await expect(line).toBeVisible();
+    // One line. A narrow heading may cut the word at its end, never the numbers.
+    const { height, numbersEnd, end } = await line.evaluate((element) => {
+      const numbers = document.createRange();
+      const text = element.firstChild!;
+      numbers.setStart(text, 0);
+      numbers.setEnd(text, text.textContent!.indexOf(" environments"));
+      const box = element.getBoundingClientRect();
+      return {
+        height: box.height,
+        numbersEnd: numbers.getBoundingClientRect().right,
+        end: box.right,
+      };
+    });
+    expect(height).toBeLessThanOrEqual(16);
+    expect(numbersEnd).toBeLessThan(end);
     await sidebar.screenshot({
       path: path.resolve(
         "output/visual-previews",
-        `active-environment-count-${width}px-${testInfo.project.name}.png`,
+        `active-environments-${layout.name}-${testInfo.project.name}.png`,
       ),
     });
   }

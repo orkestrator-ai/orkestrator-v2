@@ -177,12 +177,15 @@ test("the repository coordinator ring animates around the tile without clipping 
 
 test("the Orkestrator row leads the headings' icon column and shows the totals", async ({
   page,
-}) => {
+}, testInfo) => {
   await open(page);
   const orkestrator = page.getByRole("button", { name: "Orkestrator", exact: true });
   const totals = "2 machines, 0 of 16 environments active";
   await expect(orkestrator).toContainText("2 machines · 0/16 environments");
   await expect(orkestrator).toHaveAttribute("aria-description", totals);
+  await page.screenshot({
+    path: `output/visual-previews/orkestrator-row-counts-${testInfo.project.name}.png`,
+  });
   // Its icon is the headings' 32 px icon, in the same column.
   const icon = await box(orkestrator.locator("img").locator(".."));
   const headingIcon = await box(heading(page, "acme/source").getByTestId("command-node-home-icon"));
@@ -216,7 +219,7 @@ test("the Orkestrator row leads the headings' icon column and shows the totals",
 
 test("the phone drawer's Orkestrator row keeps the icon column and the totals", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/sidebar-drag?header&drawer&groups=1&merged=1&alignment=1");
   const drawer = page.getByRole("dialog", { name: "Projects and environments" });
@@ -237,4 +240,7 @@ test("the phone drawer's Orkestrator row keeps the icon column and the totals", 
   // The totals stay on one line inside the drawer.
   const subtitle = await box(orkestrator.getByText("2 machines · 0/16 environments"));
   expect(subtitle.x + subtitle.width).toBeLessThanOrEqual(row.x + row.width);
+  await drawer.screenshot({
+    path: `output/visual-previews/orkestrator-row-counts-phone-${testInfo.project.name}.png`,
+  });
 });

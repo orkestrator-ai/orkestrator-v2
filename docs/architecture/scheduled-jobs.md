@@ -20,7 +20,8 @@ share (records, claims, actions, authority, surfaces);
 | `packages/protocol/src/scheduled-jobs.ts` | Record types, limits, trigger normalization, next-slot maths, owner keys |
 | `packages/protocol/src/schedule-time.ts` | Time zones, cron parsing, DST-aware next fire, one-shot time forms (`Intl` only, shared with the renderer's preview) |
 | `apps/backend/src/core/scheduled-jobs/model.ts` | Pure state transitions run inside one storage transaction: claim, heartbeat, settle, pause, resume, manual run |
-| `apps/backend/src/core/scheduled-jobs/store.ts`, `layout.ts` | The `scheduled-jobs` database store, one row per schedule |
+| `apps/backend/src/core/scheduled-jobs/store.ts`, `layout.ts` | The `scheduled-jobs` database store, one row per schedule, its limits, and `scheduled-job-receipts` for the finished ones that were removed |
+| `apps/backend/src/core/scheduled-jobs/retention.ts` | Which schedules count towards the limits, and which finished ones are removed |
 | `apps/backend/src/core/scheduled-jobs/service.ts` | Timer loop, claims, execution with heartbeats, CRUD with visibility rules, lifecycle hooks |
 | `apps/backend/src/core/scheduled-jobs/executor.ts` | Runs a fire as its owner; refuses at creation what the owner could not do |
 | `apps/backend/src/core/scheduled-jobs/tools.ts` | `create_schedule`, `list_schedules`, `cancel_schedule` for agents and coordinators; `pause_schedule`, `resume_schedule`, `update_schedule` for coordinators |
@@ -216,6 +217,51 @@ after now.
 - **A late timer says so.** A reminder delivered more than 10 minutes after it was
   due begins with when it was due. When its text leaves no room for that, its
   subject says it.
+
+## Finished schedules
+
+Only schedules that can still fire count towards the limits on how many an
+owner, or the data directory, may have (`canStillFire`): active ones, paused
+ones, and a finished one while a manual run of it waits or runs. A paused
+one-shot whose time has passed cannot be resumed, so it does not count, however
+it came to be paused. Giving such a schedule or a finished one a new time, or
+running it now, makes it count again, so that needs room as well. The check runs
+under the write lock of the row it admits, so two creations cannot pass it
+together.
+
+A finished schedule stays in every list with its last outcome, and the
+scheduler then removes it on its own:
+
+- **Which.** A one-shot whose last fire succeeded, and a one-time event
+  automation that fired or was called off and has nothing left to tell. One
+  that repeats, is paused, or whose last fire failed or was missed is never
+  removed on its own (`isRemovable`).
+- **When.** 7 days after its last change, or earlier when its owner has 50
+  newer ones or the data directory 1 000. The tick of the backend that fires
+  removes at most 50, each in its own transaction, which leaves the row alone
+  when it changed after it was picked. A finished schedule whose record has no
+  readable owner or time of last change is kept and logged once per run
+  (`job.remove-failed`); the others still go.
+- **What is kept adds up.** Failed ones, and paused ones whose time has passed,
+  do not count as able to fire, so a separate bound on stored rows (300 per
+  owner other than the operator, 3 000 in all) refuses new schedules until some
+  are deleted.
+
+**A repeated request stays a repeat.** The id of an agent's or coordinator's
+schedule comes from its owner and `requestId`, and its row is what recognises a
+repeat. The transaction that removes the row therefore writes a receipt under
+the same id: the owner key and project, nothing of the content. Creating a
+schedule whose id has a receipt is refused (`ScheduleConflictError`), before its
+time is read and again under the write lock. Receipts have no age limit, because
+"+2h" repeated a year later would be a new timer. They are read only by id, and
+are deleted with their owner: the environment, the side conversation or the
+project. A schedule that someone deletes leaves no receipt, as before.
+
+The operator's and a Control MCP credential's schedules leave no receipt. They
+are created through `schedule.create`, whose repeats the
+[operation ledger](public-cli.md) answers before the scheduler is asked. The key
+the scheduler gets is the operation's id, which is new for every admission and
+runs once, so a receipt could never match and nothing would ever delete it.
 
 ## Actions
 
@@ -567,10 +613,21 @@ Each decision lists the options, the choice and its trade-offs.
     `expectedRevision`: the coordinator's views do not carry the revision.
     Con: a coordinator and the user editing the same schedule at once resolve
     last-writer-wins.
+17. **Repeats of a removed schedule.** Options: keep the finished row for ever;
+    a receipt that expires; a receipt that lives as long as its owner.
+    **Chosen: a receipt that lives as long as its owner**, in its own store,
+    and a repeat is refused rather than answered with the old schedule. Pros:
+    a repeat never sets a second timer, and the scheduler, which reads
+    every schedule on each tick, never reads receipts. Cons: about a hundred
+    bytes stay for each removed schedule of a coordinator, and a very late
+    repeat gets an error instead of the first answer. The operator and Control
+    MCP credentials get none: the operation ledger recognises their repeats.
 
 ## Limits
 
-1 000 schedules per data directory; 50 per owner other than the operator; 20
+1 000 schedules that can still fire per data directory; 50 per owner other than
+the operator; the rest are kept and bounded separately
+([Finished schedules](#finished-schedules)); 20
 active self-timers per coordinator owner, each at most 7 days ahead; 20
 fires of history each; action input 64 KiB; prompt 100 000 characters;
 intervals 60 s to 366 days; catch-up 0 to 10 080 minutes; at most four fires
@@ -585,6 +642,9 @@ executing at once per backend.
   re-claiming an abandoned fire, exactly-once claims across two backends on
   one data directory, the writer gate, busy retries, run now, pause and
   resume, bounded history, visibility and lifecycle hooks.
+- `apps/backend/src/core/scheduled-jobs/retention.test.ts`: what counts towards
+  the limits, for one owner and in all, which finished schedules are removed and
+  when, months of use, and a repeated request after its schedule was removed.
 - `apps/backend/src/core/public-api/public-api-schedules.test.ts`: the real
   registry and storage with a scripted provider. A schedule fires each action
   kind (mail, a prompt that waits out a busy session, a launch whose base

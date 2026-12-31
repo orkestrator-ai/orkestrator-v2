@@ -38,10 +38,25 @@ export const SCHEDULED_JOB_RECORD_VERSION = 1;
 export const EVENT_JOB_RECORD_VERSION = 2;
 
 export const SCHEDULED_JOB_LIMITS = Object.freeze({
-  /** Schedules in one data directory. */
+  /**
+   * Schedules in one data directory that can still fire: active, paused with a
+   * time to come, or finished with a manual run waiting.
+   */
   maxSchedules: 1_000,
-  /** Schedules one owner (an environment, a coordinator, a credential) may hold. */
+  /** The same for one owner (an environment, a coordinator, a credential). */
   maxPerOwner: 50,
+  /** Finished one-shots are removed this long after their last change. */
+  finishedRetentionMs: 7 * 24 * 60 * 60_000,
+  /** Finished one-shots kept for one owner, and in all; the oldest are removed first. */
+  maxFinishedPerOwner: 50,
+  maxFinished: 1_000,
+  /**
+   * Stored schedules of any state, for one owner and in all. Only those that
+   * are never removed on their own (they failed, or are paused and their time
+   * has passed) can add up to this.
+   */
+  maxStoredPerOwner: 300,
+  maxStored: 3_000,
   /** Fires kept per schedule; pending and running fires are never dropped. */
   historyEntries: 20,
   nameMaxChars: 120,

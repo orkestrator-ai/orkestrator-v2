@@ -153,7 +153,7 @@ checklist, cited as `1000 (retired)` task 4.
 ### Timer limits (task 1)
 
 - **Options.** Maximum delay 24 hours, 7 days or 30 days; pending cap 10, 20 or the general 50.
-- **Choice.** 7 days ahead for a one-shot, 20 active self-timers per owner (the main coordinator, or each side agent); the general limits (50 per owner, 1 000 in all) still apply. Listing and cancelling are the existing `list_schedules` and `cancel_schedule`; persistence is the existing store.
+- **Choice.** 7 days ahead for a one-shot, 20 active self-timers per owner (the main coordinator, or each side agent); the general limits (50 per owner, 1 000 in all, counting only schedules that can still fire) still apply. Listing and cancelling are the existing `list_schedules` and `cancel_schedule`; persistence is the existing store.
 - **Why.** "Check in 2 hours" and "after the weekly reset" both fit in 7 days; a forgotten timer a month out is more likely a mistake. 20 leaves room for several workflows' checks while stopping a loop that sets a timer every turn.
 
 ### Firing while busy (task 1)

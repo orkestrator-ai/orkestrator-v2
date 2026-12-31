@@ -30,6 +30,7 @@ test("scheduled service warnings reach the production scheduler logger", async (
     const warnings: ScheduledJobWarning[] = [
       { event: "tick.failed" },
       { event: "job.claim-failed", jobId: "job-1" },
+      { event: "job.remove-failed", jobId: "job-1" },
       { event: "fire.heartbeat-failed", fireId: "fire-1" },
       { event: "fire.outcome-record-failed", fireId: "fire-1" },
     ];

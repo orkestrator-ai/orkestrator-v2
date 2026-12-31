@@ -304,17 +304,20 @@ function encodeXml(value: string): string {
     .replaceAll(">", "&gt;");
 }
 
+/** Stands in for the file of a test case that Bun reported without one. */
+export const NO_FILE_NAME = "(no file name)";
+
 /**
  * Per-file counts from Bun's JUnit report, keyed by the `file` attribute of
- * each test case (relative to the directory Bun ran in, without `./`).
+ * each test case (relative to the directory Bun ran in, without `./`), or by
+ * {@link NO_FILE_NAME}, so that no reported test is left out.
  */
 export function parseJunitFileCounts(xml: string): Map<string, FileTestCounts> {
   const counts = new Map<string, FileTestCounts>();
   const testcase = /<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g;
   for (const match of xml.matchAll(testcase)) {
     const file = /\sfile="([^"]*)"/.exec(match[1]!)?.[1];
-    if (file === undefined) continue;
-    const key = normalizeRelative(decodeXml(file));
+    const key = file === undefined ? NO_FILE_NAME : normalizeRelative(decodeXml(file));
     const entry = counts.get(key) ?? { tests: 0, failures: 0, skipped: 0 };
     entry.tests += 1;
     const body = match[3] ?? "";
@@ -365,7 +368,14 @@ export function restoreReportedNames(xml: string, cwd: string, files: readonly s
 
 /** What Bun's report says about the files of one run. */
 export interface RunResults {
+  /** The counts of the files the run named. */
   counts: Map<string, FileTestCounts>;
+  /**
+   * Tests under names that fit none of those files. They belong to one of
+   * them, so its own counts may be too low: a test that changes directory
+   * part-way through a file splits it over two names.
+   */
+  unattributed: Map<string, FileTestCounts>;
   /** Why a file without counts has no result; undefined when it had no tests. */
   unreadReason: (file: string) => string | undefined;
 }
@@ -376,34 +386,44 @@ export function readRunResults(
   files: readonly string[],
   status: number,
 ): RunResults {
-  if (xml === undefined) {
-    return {
-      counts: new Map(),
-      unreadReason: () => `Bun left no readable report, exit ${status}`,
-    };
-  }
+  const unread = (reason: string): RunResults => ({
+    counts: new Map(),
+    unattributed: new Map(),
+    unreadReason: () => reason,
+  });
+  if (xml === undefined) return unread(`Bun left no readable report, exit ${status}`);
   // Bun closes the document last, so one without the end was cut short. Its
   // counts would be too low, and a missing failure would go unnoticed.
   if (!xml.trimEnd().endsWith("</testsuites>")) {
-    return {
-      counts: new Map(),
-      unreadReason: () => `Bun's report is incomplete, exit ${status}`,
-    };
+    return unread(`Bun's report is incomplete, exit ${status}`);
   }
-  const counts = parseJunitFileCounts(xml);
-  const unmatched = [...counts.keys()].filter((name) => !files.includes(name));
-  // Bun lists a file it loaded even when the file held no tests.
-  const listed = new Set(
-    Array.from(xml.matchAll(/<testsuite\b[^>]*?\sfile="([^"]*)"/g), (match) =>
-      normalizeRelative(decodeXml(match[1]!)),
-    ),
-  );
+  const counts = new Map<string, FileTestCounts>();
+  const unattributed = new Map<string, FileTestCounts>();
+  for (const [name, count] of parseJunitFileCounts(xml)) {
+    (files.includes(name) ? counts : unattributed).set(name, count);
+  }
+  // Bun lists every file it loaded as a suite, with `tests="0"` when the file
+  // held no tests. Only that shows a file is empty.
+  const listedEmpty = new Map<string, boolean>();
+  for (const [suite] of xml.matchAll(/<testsuite\b[^>]*>/g)) {
+    const file = /\sfile="([^"]*)"/.exec(suite)?.[1];
+    if (file === undefined) continue;
+    const name = normalizeRelative(decodeXml(file));
+    listedEmpty.set(name, /\stests="0"/.test(suite) && (listedEmpty.get(name) ?? true));
+  }
   return {
     counts,
-    unreadReason: (file) =>
-      unmatched.length > 0 && !listed.has(file)
-        ? `Bun's report has tests under other names: ${unmatched.slice(0, 3).join(", ")}`
-        : undefined,
+    unattributed,
+    unreadReason: (file) => {
+      const empty = listedEmpty.get(file);
+      if (empty) return undefined;
+      if (unattributed.size > 0) {
+        return `Bun's report has tests under other names: ${[...unattributed.keys()].slice(0, 3).join(", ")}`;
+      }
+      return empty === undefined
+        ? `Bun's report does not mention this file, exit ${status}`
+        : `Bun's report lists this file without the results of its tests, exit ${status}`;
+    },
   };
 }
 
@@ -719,6 +739,7 @@ export async function runFocusedTests(
   delete env.ORKESTRATOR_BUILD_COMMIT;
 
   const verdicts: FileVerdict[] = [];
+  const unattributed: { suite: string; name: string; counts: FileTestCounts }[] = [];
   let failedStatus = 0;
   let interrupted = false;
   const notStarted = (run: FocusedRun, reason: string) => {
@@ -759,11 +780,14 @@ export async function runFocusedTests(
       const written = dependencies.readReport(report);
       const xml = written === undefined ? undefined : restoreReportedNames(written, cwd, names);
       if (xml !== undefined) keepReviewReport(env, run.owner.directory, xml, cwd);
-      const { counts, unreadReason } = readRunResults(xml, names, status);
+      const results = readRunResults(xml, names, status);
+      for (const [name, counts] of results.unattributed) {
+        unattributed.push({ suite: run.owner.directory, name, counts });
+      }
       for (const [position, file] of run.files.entries()) {
         const name = names[position]!;
-        const found = counts.get(name);
-        const reason = found ? undefined : unreadReason(name);
+        const found = results.counts.get(name);
+        const reason = found ? undefined : results.unreadReason(name);
         verdicts.push(
           fileVerdict(file, found, allowSkipped, reason ? { kind: "unread", reason } : undefined),
         );
@@ -773,32 +797,43 @@ export async function runFocusedTests(
     dependencies.removeReportDirectory(reportDirectory);
   }
 
-  const totals = verdicts.reduce(
-    (sum, { counts }) => {
+  const totals = [
+    ...verdicts.map(({ counts }) => ({ counts, named: true })),
+    ...unattributed.map(({ counts }) => ({ counts, named: false })),
+  ].reduce(
+    (sum, { counts, named }) => {
       if (!counts) return sum;
       const run = counts.tests - counts.skipped;
       return {
         run: sum.run + run,
         fail: sum.fail + counts.failures,
         skip: sum.skip + counts.skipped,
-        files: sum.files + (run > 0 ? 1 : 0),
+        files: sum.files + (named && run > 0 ? 1 : 0),
       };
     },
     { run: 0, fail: 0, skip: 0, files: 0 },
   );
   log(`\nFocused test files (${verdicts.length}):`);
   for (const verdict of verdicts) log(verdict.line);
+  for (const { suite, name, counts } of unattributed) {
+    const pass = counts.tests - counts.failures - counts.skipped;
+    log(
+      `  reported as ${name} in suite ${suite}, which fits no single named file: ` +
+        `${pass} pass, ${counts.failures} fail, ${counts.skipped} skip`,
+    );
+  }
   const unread = verdicts.filter(({ missing }) => missing === "unread").length;
   const unstarted = verdicts.filter(({ missing }) => missing === "not-started").length;
   // Review validation and `test:changed` read the total from "Focused tests: N
   // ran", and take 0 to mean that no tests ran. An unknown total must not match.
+  const uncertain = unread > 0 || unattributed.length > 0;
   log(
-    `Focused tests: ${unread > 0 ? "at least " : ""}${totals.run} ran across ${totals.files} of ${verdicts.length} files — ` +
+    `Focused tests: ${uncertain ? "at least " : ""}${totals.run} ran across ${totals.files} of ${verdicts.length} files — ` +
       `${totals.run - totals.fail} pass, ${totals.fail} fail, ${totals.skip} skip`,
   );
   const empty = verdicts.filter((verdict) => verdict.ranNothing);
   if (
-    unread > 0 ||
+    uncertain ||
     unstarted > 0 ||
     empty.length > 0 ||
     selection.refused.length > 0 ||
@@ -808,10 +843,15 @@ export async function runFocusedTests(
       unread > 0
         ? `the results of ${unread} file(s) could not be read, so whether their tests passed is unknown`
         : undefined,
+      unattributed.length > 0
+        ? "some tests were reported under a name that fits no single named file, so the counts above may be too low"
+        : undefined,
       unstarted > 0 ? `${unstarted} file(s) were not started` : undefined,
       empty.length > 0 ? `${empty.length} file(s) ran no tests` : undefined,
       selection.refused.length > 0 ? `${selection.refused.length} input(s) refused` : undefined,
-      totals.run === 0 && empty.length + unread + unstarted === 0 && !allowSkipped
+      totals.run === 0 &&
+      empty.length + unread + unattributed.length + unstarted === 0 &&
+      !allowSkipped
         ? "no tests ran"
         : undefined,
     ].filter(Boolean);

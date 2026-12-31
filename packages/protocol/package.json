@@ -314,6 +314,7 @@
     "./implementation-handover": "./src/implementation-handover.ts",
     "./initial-prompt-attachments": "./src/initial-prompt-attachments.ts",
     "./machine-load": "./src/machine-load.ts",
+    "./mac-install-failure": "./src/mac-install-failure.ts",
     "./macos-permissions": "./src/macos-permissions.ts",
     "./mcp-management": "./src/mcp-management.ts",
     "./capability-evidence": "./src/capability-evidence.ts",

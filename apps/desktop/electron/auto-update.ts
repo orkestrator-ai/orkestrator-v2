@@ -5,6 +5,7 @@ import {
   hostUpdateChannelOfVersion,
   type HostUpdateChannel,
 } from "@orkestrator/protocol/host-maintenance";
+import { macInstallFailureMessage, type MacUpdateInstall } from "./mac-update-install.js";
 import type { BrowserWindow, MessageBoxOptions, MessageBoxReturnValue } from "electron";
 import {
   createLogger,
@@ -102,6 +103,8 @@ export type AutoUpdateController = {
   installStaged(version: string): Promise<boolean>;
   /** Release the staged version after a remote job ends. */
   releaseRemoteStage(): void;
+  /** Tells the user when the last macOS install failed, and offers to try again. */
+  reportFailedInstall(): Promise<void>;
   /**
    * Follows `channel` from the next check. An update already downloaded from
    * the previous channel still installs on quit.
@@ -124,6 +127,8 @@ export type AutoUpdateOptions = {
   onCheckResult?(report: UpdateCheckReport): void;
   /** Linux installs the image first and restarts it through the desktop quit lifecycle. */
   installAppImage?(): boolean;
+  /** macOS: the separate installer that works after the app has quit. */
+  macInstall?: Pick<MacUpdateInstall, "isInstalling" | "recordStaged" | "takeFailure">;
 };
 
 function isTransientCheckFailure(error: Error, detail?: string): boolean {
@@ -164,6 +169,7 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
   let remoteStaging = 0;
   let remoteReserved = false;
   let progressListener: ((percent: number) => void) | null = null;
+  let failureNotice: AbortController | null = null;
 
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true;
@@ -205,7 +211,11 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
       message: `${productName} ${version} is ready to install`,
       detail:
         "Restart to finish updating. Choose Later to install it the next time you quit — " +
-        "running agent sessions are not interrupted until then.",
+        "running agent sessions are not interrupted until then." +
+        (options.macInstall
+          ? `\n\nInstalling can take several minutes. Please do not reopen ${productName} until it ` +
+            "has finished. After Restart Now it opens by itself."
+          : ""),
     });
     if (result.response === 0 && downloadedVersion === version && revision === readinessRevision) {
       if (options.installAppImage) {
@@ -223,6 +233,7 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
   updater.on("update-downloaded", (info) => {
     downloadedVersion = info.version;
     log.info("downloaded", { version: info.version });
+    options.macInstall?.recordStaged(info.version);
     if (!checkInFlight) offerRestart(info.version);
   });
   function offerRestart(version: string): void {
@@ -262,6 +273,9 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
   async function performCheck(generation: number): Promise<UpdateCheckResult | null> {
     let result: UpdateCheckResult | null;
     try {
+      // Preparing an update deletes the copy a running installer is reading.
+      if (options.macInstall?.isInstalling())
+        throw new Error("An update is still being installed. Try again in a few minutes.");
       result = await updater.checkForUpdates();
     } catch (error) {
       log.warn("check.failed", { error: formatLogError(error) });
@@ -314,6 +328,37 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
     }
   }
 
+  async function checkNow(): Promise<void> {
+    if (manualCheck || remoteReserved) return;
+    manualCheck = true;
+    try {
+      if (downloadedVersion && !checkInFlight) {
+        promptedVersion = null;
+        await promptToRestart(downloadedVersion);
+        return;
+      }
+      const result = await check();
+      if (!result?.isUpdateAvailable) {
+        await showMessageBox(getWindow(), {
+          type: "info",
+          message: `${productName} is up to date`,
+          detail: `Version ${currentVersion} is the latest version.`,
+        });
+      }
+    } catch (error) {
+      await showMessageBox(getWindow(), {
+        type: "error",
+        message:
+          error instanceof UpdateDownloadError
+            ? "Could not download or prepare the update"
+            : "Could not check for updates",
+        detail: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      manualCheck = false;
+    }
+  }
+
   return {
     start(): void {
       if (initialTimer || intervalTimer) return;
@@ -331,6 +376,8 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
     },
     async stageForRemote(onProgress?: (percent: number) => void): Promise<StagedUpdate> {
       remoteStaging += 1;
+      // Nobody may be here to close it, and the restart countdown needs its place.
+      failureNotice?.abort();
       if (onProgress) progressListener = onProgress;
       try {
         const result = !downloadedVersion || checkInFlight ? await check() : null;
@@ -369,35 +416,30 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
       initialTimer = null;
       intervalTimer = null;
     },
-    async checkNow(): Promise<void> {
-      if (manualCheck || remoteReserved) return;
-      manualCheck = true;
+    checkNow,
+    async reportFailedInstall(): Promise<void> {
       try {
-        if (downloadedVersion && !checkInFlight) {
-          promptedVersion = null;
-          await promptToRestart(downloadedVersion);
-          return;
-        }
-        const result = await check();
-        if (!result?.isUpdateAvailable) {
-          await showMessageBox(getWindow(), {
-            type: "info",
-            message: `${productName} is up to date`,
-            detail: `Version ${currentVersion} is the latest version.`,
-          });
-        }
-      } catch (error) {
-        await showMessageBox(getWindow(), {
-          type: "error",
-          message:
-            error instanceof UpdateDownloadError
-              ? "Could not download or prepare the update"
-              : "Could not check for updates",
-          detail: error instanceof Error ? error.message : String(error),
+        const failure = options.macInstall?.takeFailure();
+        if (!failure || remoteStaging > 0) return;
+        const notice = (failureNotice = new AbortController());
+        const { response } = await showMessageBox(getWindow(), {
+          type: "warning",
+          buttons: ["Try Again", "Later"],
+          defaultId: 0,
+          cancelId: 1,
+          ...macInstallFailureMessage(failure, productName),
+          signal: notice.signal,
         });
+        if (response !== 0 || notice.signal.aborted) return;
+      } catch (error) {
+        log.warn("install.prompt-failed", { error: formatLogError(error) });
+        return;
       } finally {
-        manualCheck = false;
+        failureNotice = null;
       }
+      // The periodic check may have prepared it already and be asking to restart.
+      if (downloadedVersion && promptedVersion === downloadedVersion) return;
+      await checkNow();
     },
   };
 }

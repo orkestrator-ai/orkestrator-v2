@@ -310,3 +310,21 @@ the fixes above and to reopen the case.
   reads that the test no longer fails on purpose were failing by then. Pages of
   the shard beside it showed host CPU at 96 to 99% earlier in the run.
 - **Not known:** why those reads failed. The case was not rerun alone.
+
+## Third recurrence on 2026-12-31
+
+Linux, the host and branch of the second, at `24846cacc`, which merges `main` at
+`6dfe89849` and still changes no file-tree, renderer, gateway or `e2e/` code.
+
+- **Observed:** the Test step ran `mise run test:agent:browser:isolated` once
+  (three shards, one worker each). `cap-source.ts` was again not visible within
+  30 s at `e2e/agent-testing/browser-gateway.spec.ts:1042`, the last assertion.
+  This time the shard finished (50 passed, 9 skipped, this case failed). The
+  trace exceeded the sanitizer's 64 MiB limit.
+- **Evidence:** the page snapshot shows `src` expanded with an empty list, and
+  `fresh.o` and `inactive.o` listed, as in both earlier runs of this date. A page
+  of the shard beside it showed host CPU at 98%. Three runs on two branches
+  have now stopped at this one step, so it looks like one cause of its own rather
+  than load hitting a random step.
+- **Not known:** why the list of `src` stays empty after the reload. The case was
+  not rerun alone.

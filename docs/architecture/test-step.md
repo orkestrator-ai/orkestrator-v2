@@ -158,7 +158,8 @@ when the list has only one entry for many refused commands.
 **A problem on this machine** is told apart from a failing product: a missing
 tool (`missing-tool.ts`), Docker that cannot be used (`docker-unavailable.ts`),
 a runner that was killed, a run that was cut off. A tool or Docker missing
-halfway through a command counts too, whatever tests passed before it. A command
+halfway through a command counts too, whatever tests passed before it. So does a command whose [output ends by naming a missing program or
+library](#a-command-that-stops-for-something-missing). A command
 that ran and in which only some tests need something this machine lacks is judged
 [test by test](#a-test-this-machine-cannot-run). Any other such entry
 is tried once more. If the problem remains it is a gap that names the tool or
@@ -185,7 +186,52 @@ hold, or the failure goes to Fix as any other:
   container is the command's own failure.
 
 The step only reports the problem. It never changes Docker or its permissions. A
-client library's own error, such as docker-py's, is not recognised.
+client library's own error, such as docker-py's, is not recognised. A `docker`
+program that is not installed is a missing tool like any other, below.
+
+### A command that stops for something missing
+
+A suite can end before its first test because a program or a shared library is
+missing, with any exit code and no failing test to name it. The same holds for a
+later part of a command whose first tests passed. That is a problem of the machine
+when all of this holds (`review/validation-stopped-by.ts`), and a failure for Fix
+otherwise:
+
+- **The output ends with it.** The last thing any program said names a program or
+  library as missing, in the forms listed under
+  [A test this machine cannot run](#a-test-this-machine-cannot-run). Or the last
+  thing said is that a program ended with exit code 127, which shells and the
+  dynamic loader answer for something missing: then the name can stand further up,
+  because a launcher prints the log of what it started first, unless the output
+  also calls something missing that is no tool, such as a script of the project. Stack frames, the
+  fields of a runtime's error and a task runner's own lines are not counted. A
+  command that went on after the message failed for something else.
+- **Nothing failed.** No line, no per-test result and no count says that a test or
+  a check failed, or that a program crashed for another reason.
+- **Every name is missing where a command looks.** Programs are looked up in the
+  `PATH` of a login shell, which commands run in, and in the usual folders. The
+  backend's own `PATH` does not count here: a service can have folders that no
+  command sees.
+- **The change cannot be why.** It stays a failure when the change's lines, outside
+  documentation, name the program or the library's package, or edit `PATH` or a
+  library path. So it does when the change edits a lock file, a dependency
+  manifest, a file that sets up the environment (`.tool-versions`, `Dockerfile`,
+  `orkestrator-ai.json` and the like) or anything but the tasks in `mise.toml`:
+  these provide programs under names they need not spell the same way. A library
+  the project builds itself is never the machine's, and an unknown merge base
+  counts as a yes.
+
+The worker notes the names (`stoppedBy` of a result), because only it sees both
+output streams in order. The per-test reader then looks them up and answers with
+`stoppedBy`, or with `refused` when they do not explain the failure. A refusal is
+the entry's detail, so Fix reads that the program is installed or that the change
+may be the cause. It also overrules the worker's own reading of an exit code of
+127, which looks nothing up.
+
+A launcher of a suite that needs a program should name it in one of the known
+forms, as `apps/desktop/scripts/dev/isolated-browser.ts` does for Docker:
+`Executable not found in $PATH: "docker"`. "This suite requires Docker" alone
+proves nothing.
 
 ### A test this machine cannot run
 
@@ -267,7 +313,7 @@ never as passed.
 | The file skipped every test in it | Nothing |
 | A command of the ticket that cannot run as written, or that an outside issue names and is not plainly a test | Nothing |
 | Failing tests whose own output names what is [missing on this machine](#a-test-this-machine-cannot-run) | Nothing |
-| A command stopped by a missing tool, Docker that cannot be used, a killed runner, a run that was cut off | One more try |
+| A command stopped by a missing tool or [library](#a-command-that-stops-for-something-missing), Docker that cannot be used, a killed runner, a run that was cut off | One more try |
 | A failure whose cause is unclear, a command that ran no tests, an entry without a result | One Fix |
 | A list that cannot run or names no test for a change to code | One correction |
 
@@ -1302,6 +1348,14 @@ machine.**
 - Read the forms in which programs report something missing, and look it up on
   the machine (chosen). An unusual wording is missed and costs a Fix, in which the
   agent can name the program for the same check.
+
+**A command that stops for something missing is told by where its output ends.**
+- Take any name in the output: catches every wording, but a script that only
+  tries a program and goes on would excuse whatever broke later.
+- Take the name only from the very end: safe, but a launcher that prints its logs
+  after the message, as this repository's Electron suites do, is missed.
+- Take it from the end, or from further up when the end reports exit code 127
+  (chosen). A launcher that says neither is missed and costs a Fix.
 
 **A name in the change's own lines is no automatic problem of the machine.**
 - Accept it: a change that touches a sandbox and its tool gets its gap at once,

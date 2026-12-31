@@ -150,7 +150,7 @@ record.
 
 5. What lacks a pass without such a failure is a test gap, which holds nothing:
    no result, a file that skipped itself, a command that ran no tests, a missing
-   tool. A gap the workflow left (`knownGaps`) that fails again with an unclear
+   tool or library. A gap the workflow left (`knownGaps`) that fails again with an unclear
    cause stays one; one that now fails because of the change holds the merge.
    So does a test the change broke that gives no result afterwards.
 

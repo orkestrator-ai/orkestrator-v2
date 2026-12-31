@@ -49,6 +49,8 @@ import {
   type PackageInstallInput,
 } from "./package-install.js";
 import { STATE_LOCK_WAIT_MS, withStateLock } from "./state-lock.js";
+import { namedAsMissing } from "./validation-missing-tools.js";
+import { createStoppedByScanner } from "./validation-stopped-by.js";
 import { createWorkerRecords } from "./validation-worker-record.js";
 import { createWorkspaceLock, WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
 import {
@@ -57,6 +59,7 @@ import {
 } from "./validation-test-counts.js";
 import {
   createDockerUnavailableScanner,
+  createOutputReader,
   MAX_CAPACITY_WAIT_MS,
   MISSED_GROUPS_LIMITATION,
   missingToolLimitation,
@@ -222,6 +225,9 @@ const createTestCountScanner = (${createValidationTestCountScanner.toString()});
 const changedScopeTestCountFailure = (${changedScopeTestCountFailure.toString()});
 const missingToolLimitation = (${missingToolLimitation.toString()});
 const createDockerUnavailableScanner = (${createDockerUnavailableScanner.toString()});
+const createStoppedByScanner = (${createStoppedByScanner.toString()});
+const createOutputReader = (${createOutputReader.toString()});
+const namedAsMissing = (${namedAsMissing.toString()});
 const NO_TESTS_LIMITATION = ${JSON.stringify(NO_TESTS_LIMITATION)};
 const collectorSource = ${JSON.stringify(REVIEW_VALIDATION_TEST_COLLECTOR)};
 const snapshotSource = ${JSON.stringify(REVIEW_VALIDATION_REPORT_SNAPSHOT)};
@@ -741,7 +747,8 @@ async function execute(cmd, index, readyAt) {
   const started = performance.now();
   let testCounts;
   try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
-  let dockerOutput = createDockerUnavailableScanner();
+  let dockerOutput = createDockerUnavailableScanner(createOutputReader);
+  let stoppedOutput = createStoppedByScanner(createOutputReader, namedAsMissing);
   // The end of the output, where a shell says which program it could not find.
   let outputTail = Buffer.alloc(0);
   // Each command gets its own folder for JUnit reports (ORKESTRATOR_TEST_REPORT_DIR).
@@ -913,6 +920,7 @@ async function execute(cmd, index, readyAt) {
       // Counting is evidence only; it must never stop the command.
       try { testCounts?.push(i, chunk); } catch { testCounts = undefined; }
       try { dockerOutput?.push(i, chunk); } catch { dockerOutput = undefined; }
+      try { stoppedOutput?.push(i, chunk); } catch { stoppedOutput = undefined; }
       outputTail = Buffer.concat([outputTail, chunk.subarray(-8192)]).subarray(-8192);
       if (chunk.length > 0) {
         silencePending = false;
@@ -997,6 +1005,12 @@ async function execute(cmd, index, readyAt) {
       // Whether Docker kept it from running. A group that failed is a result of its own.
       let noDocker = null;
       try { if (!unavailable && !missedGroups && !missingTool && code !== 0) noDocker = dockerOutput?.finish() ?? null; } catch {}
+      // Only what the output says. The per-test reader looks it up before anything counts on it.
+      delete result.stoppedBy;
+      try {
+        const names = !unavailable && !missedGroups && !noDocker && code !== 0 ? stoppedOutput?.finish() : null;
+        if (names) result.stoppedBy = names;
+      } catch {}
       // Other commands may have no tests to run, so only the record says so,
       // and an empty package of a longer run says nothing about the rest.
       const saidNoTests = !unavailable && !ranNoTests && counted?.testsRun === undefined && counted?.emptyRun ? NO_TESTS_LIMITATION : null;

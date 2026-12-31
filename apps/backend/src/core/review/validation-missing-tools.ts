@@ -158,11 +158,13 @@ export type Presence = "missing" | "installed" | "unknown";
 /**
  * Looks a program, a library or a system package up on this machine. Found
  * anywhere it is installed: a test that hides it from itself is not the
- * machine's problem.
+ * machine's problem. With `asCommand` a program counts only where a command finds
+ * it: a command runs in a login shell, which can drop folders this process has.
  */
 export function createPresenceCheck(
   root: string,
   req: (id: string) => any,
+  asCommand = false,
 ): (kind: ReviewValidationMissing["kind"], name: string) => Presence {
   const fs = req("node:fs");
   const path = req("node:path");
@@ -184,7 +186,7 @@ export function createPresenceCheck(
     const shell = String(login.stdout ?? "").split("\n@@")[1] ?? "";
     programs = [
       ...new Set([
-        ...(process.env.PATH ?? "").split(path.delimiter),
+        ...(asCommand && shell ? "" : (process.env.PATH ?? "")).split(path.delimiter),
         ...shell.split(path.delimiter),
         "/usr/local/bin",
         "/usr/bin",

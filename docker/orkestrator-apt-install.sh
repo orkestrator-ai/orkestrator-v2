@@ -150,10 +150,11 @@ run_apt() {
 }
 APT_OPTIONS=(-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o DPkg::Lock::Timeout=120)
 
-# Under Restricted the gateway opens the addresses deb.debian.org resolved to
-# when it last looked, and a CDN name can answer with another one: that
-# connection is rejected at once, and apt's own retries reuse the address. A
-# later run looks the name up again, so wait past the record's short TTL.
+# deb.debian.org is on a CDN whose addresses rotate. A gateway with name checks
+# opens the ones its DNS answers hand out. One without them (switched off)
+# holds only those it resolved itself: another is rejected at once, and apt's
+# own retries reuse it. A later run looks the name up again, so wait past the
+# record's short TTL.
 retry_archive() {
     local delay
     if run_apt apt-get "${APT_OPTIONS[@]}" "$@"; then return 0; fi

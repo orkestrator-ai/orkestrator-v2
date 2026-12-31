@@ -474,10 +474,22 @@ change together.
   quotes are listed as fixed references that can be removed; saving an
   unchanged edit rewrites nothing. An `@` mention keeps its full reference
   ([coordinator.md](coordinator.md)).
-- A composer transfer turns the quotes back into draft annotations
-  (`promptDraftWithAnnotations`). A prompt that quotes a browser page is moved
-  whole, because a draft hands such a quote to a web annotation thread and
-  would no longer send it.
+- Canvas instructions that a design workspace reference brought are tied to that
+  quote (`findDesignOpening`): removing the reference removes them. Other
+  guidance stays with the prompt.
+- A composer transfer saves the item's whole text, quotes included, because a
+  client that predates this reads only the text and would lose them. The native
+  composer takes the draft apart when it adopts it, directly or through
+  recovery (`transferredComposerDraft` in
+  `apps/web/src/lib/chat/transferred-draft.ts`): the input gets the person's
+  words, each quote becomes a draft annotation, a design reference gets the id
+  under which sending writes its canvas instructions, and other guidance is kept
+  in the draft's `guidance`. Sending puts all of it back once. Guidance leaves
+  the draft when the composer is emptied.
+- A browser page's quote returns to a draft with its note in `pageNote` and no
+  `source`. A `source: "browser"` note would be handed to a web annotation
+  thread and no longer sent; this one is sent again as the page's content, and
+  its note is never shown as the person's comment.
 - When in-place editing is unavailable the renderer checks for a safe
   composer transfer. Older nodes without it refuse the edit before removal.
 

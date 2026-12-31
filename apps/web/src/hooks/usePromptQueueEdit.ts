@@ -11,7 +11,7 @@ import {
   type PromptQueueEditFinish,
   type PromptQueueEditFinishResult,
   type PromptQueueEditRenewResult,
-  type QueuedPromptGuidance,
+  type QueuedPromptEditSource,
   type QueuedPromptStoredAttachment,
 } from "@/lib/prompt-queue-edit";
 import type { TranscriptAnnotation } from "@/lib/chat/transcript-annotations";
@@ -38,7 +38,9 @@ export interface PromptQueueEditSession {
   /** Whether the stored text hid a path-reference block the commit writes back. */
   referencesStripped: boolean;
   /** Guidance the stored text hid around the person's words; the commit writes it back. */
-  guidance: QueuedPromptGuidance;
+  guidance: QueuedPromptEditSource["guidance"];
+  /** The part of it a design reference brought, which goes when that quote is removed. */
+  designOpening?: QueuedPromptEditSource["designOpening"];
   /** What the edit began from, to tell whether anything changed. */
   initialText: string;
   initialAttachments: readonly QueuedPromptStoredAttachment[];
@@ -216,7 +218,9 @@ export function usePromptQueueEdit(api: PromptQueueEditApi): PromptQueueEditCont
       messageId: id,
       leaseId: result.lease.leaseId,
       referencesStripped: source.referencesStripped || Boolean(kept?.referencesStripped),
-      guidance: kept?.guidance ?? source.guidance,
+      // The kept quotes and their guidance belong together.
+      guidance: (kept ?? source).guidance,
+      designOpening: (kept ?? source).designOpening,
       initialText: source.text,
       initialAttachments: source.attachments,
       initialQuotes: source.quotes,

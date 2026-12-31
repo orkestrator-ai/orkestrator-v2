@@ -4,7 +4,6 @@ import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { parseNativeAgentCommandIntent } from "@orkestrator/protocol/agent-command-catalogue";
 import { queuedPromptEditText } from "@orkestrator/protocol/initial-prompt-attachments";
 import { parseClaudeTmuxStateKey } from "@orkestrator/protocol/tmux-prompt";
-import { promptDraftWithAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import { composeDraftHoldsQueue } from "../compose-draft-occupancy.js";
 import { isNonBlankString, isRecord } from "./shared.js";
 
@@ -70,11 +69,7 @@ export function transferDraftValue(
   if (!message.text.trim() && !attachments.length) throw new Error("Empty queued prompt");
   const base = { mentions: [], attachments, annotations: [], operationId };
   if (agent === "claude-tmux") return { ...base, text: message.text };
-  // The quotes go back to being draft annotations, so the composer shows the
-  // user's words and sends the quotes with them again.
-  const { text, annotations } = promptDraftWithAnnotations(
-    queuedPromptEditText(message.text, attachments),
-  );
+  const text = queuedPromptEditText(message.text, attachments);
   const command = parseNativeAgentCommandIntent(message.command);
   if (message.command !== undefined && !command) throw new Error("Invalid command");
   const token = parseCommandToken(text, ["/", "$"])?.token;
@@ -83,7 +78,6 @@ export function transferDraftValue(
   return {
     ...base,
     text,
-    annotations,
     metadata: {
       ...metadata,
       platform: agent,

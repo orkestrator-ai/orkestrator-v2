@@ -11,7 +11,6 @@ export {
   normalizeTranscriptAnnotationComment,
   normalizeTranscriptAnnotationText,
   parsePromptTranscriptReferences,
-  promptDraftWithAnnotations,
   sendableTranscriptAnnotations,
   stripTranscriptAnnotations,
   transcriptAnnotationsFromReferences,

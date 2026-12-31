@@ -275,13 +275,12 @@ import { webAnnotationQueueOrigin } from "@orkestrator/protocol/web-annotations"
 import { withNativeTerminalMessages } from "@orkestrator/protocol/native-terminal-rows";
 import {
   MAX_TRANSCRIPT_ANNOTATIONS,
-  isTranscriptAnnotation,
   normalizeTranscriptAnnotationComment,
   normalizeTranscriptAnnotationText,
-  promptDraftWithAnnotations,
   sendableTranscriptAnnotations,
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
+import { transferredComposerDraft } from "@/lib/chat/transferred-draft";
 import { toast } from "sonner";
 import { getNativeAgentAdapter, type AgentNativeTabProps } from "./adapter";
 import {
@@ -2877,7 +2876,7 @@ export function SharedNativeAgentController({
         : preparedPrompt
           ? text.trim()
           : buildInitialPromptWithAttachmentReferences(
-              serializeForLLM(text, draft.mentions).trim(),
+              serializeForLLM(text, draft.mentions).trim() + (draft.guidance?.after ?? ""),
               submittedAttachments.map(({ name, path }) => ({ name, path })),
             );
       if (
@@ -2889,7 +2888,8 @@ export function SharedNativeAgentController({
       const userPrompt =
         rawCommand || preparedPrompt
           ? basePrompt
-          : buildNativeComposerPrompt(basePrompt, tabId, draft.annotations);
+          : (draft.guidance?.before ?? "") +
+            buildNativeComposerPrompt(basePrompt, tabId, draft.annotations);
       if (!userPrompt.trim()) return false;
       if (
         !rawCommand &&
@@ -5402,24 +5402,18 @@ export function SharedNativeAgentController({
             latest.submissionPending
           )
             return false;
-          // A node that predates restoring quotes leaves them in the text.
-          const restored = promptDraftWithAnnotations(value.text);
+          const { text, annotations, metadata } = transferredComposerDraft(value, tabId);
           editComposerDraft(sessionKey, {
-            text: restored.text,
+            text,
             mentions: [],
             attachments: value.attachments,
-            annotations: [
-              ...(Array.isArray(value.annotations)
-                ? value.annotations.filter(isTranscriptAnnotation)
-                : []),
-              ...restored.annotations,
-            ],
+            annotations,
           });
           nativeComposePersistence(composeDrafts)
             .getState()
-            .setDraftMetadata?.(sessionKey, value.metadata);
-          inputRef.current?.focusAtEnd(restored.text);
-          return true;
+            .setDraftMetadata?.(sessionKey, metadata);
+          inputRef.current?.focusAtEnd(text);
+          return { text };
         },
         async () => {
           // Keep the queued item recoverable if restoring its settings fails.

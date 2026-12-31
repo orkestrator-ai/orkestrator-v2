@@ -3,6 +3,7 @@ import { designAgentInstructions } from "@orkestrator/protocol/design-operations
 import { buildInitialPromptWithAttachmentReferences } from "@orkestrator/protocol/initial-prompt-attachments";
 import { wrapSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { insertUserCommandContext } from "@orkestrator/protocol/user-commands";
+import { buildNativeComposerPrompt } from "@/lib/chat/design-opening-context";
 import {
   buildPromptWithTranscriptAnnotations,
   parsePromptTranscriptReferences,
@@ -135,6 +136,45 @@ describe("queued prompt edit with quotes and guidance", () => {
       buildPromptWithTranscriptAnnotations("Fix", quotes.slice(1)),
     );
     expect(queuedPromptEditCommit(source, "Fix", [], []).text).toBe("Fix");
+  });
+
+  describe("a design reference and the canvas instructions it brought", () => {
+    const starter: TranscriptAnnotation = {
+      id: "tab-design-context",
+      source: "design",
+      text: 'Design workspace\nCanvas: "Checkout"\nCanvas ID: cv_1',
+      comment: "",
+    };
+    const other: TranscriptAnnotation = { id: "o", text: "Passage", comment: "Keep this" };
+    const prompt = buildNativeComposerPrompt("Mock it up", "tab", [starter, other]);
+
+    test("removing the reference removes its instructions and nothing else", () => {
+      const text = insertUserCommandContext(prompt, commands);
+      const source = queuedPromptEditSource({ id: "m", text });
+      expect(source.text).toBe("Mock it up");
+      const sent = queuedPromptEditCommit(source, "Fix the tests", [], source.quotes.slice(1)).text;
+      expect(sent).not.toContain("cv_1");
+      expect(sent).toBe(
+        insertUserCommandContext(
+          buildPromptWithTranscriptAnnotations("Fix the tests", [other]),
+          commands,
+        ),
+      );
+    });
+
+    test("removing another quote keeps them", () => {
+      const source = queuedPromptEditSource({ id: "m", text: prompt });
+      expect(queuedPromptEditCommit(source, "New", [], source.quotes.slice(0, 1)).text).toBe(
+        buildNativeComposerPrompt("New", "tab", [starter]),
+      );
+    });
+
+    test("instructions worded by an earlier version still go with their reference", () => {
+      const text = prompt.replace("Use capture_frame to review", "Use capture to review");
+      expect(text).not.toBe(prompt);
+      const source = queuedPromptEditSource({ id: "m", text });
+      expect(queuedPromptEditCommit(source, "New", [], []).text).toBe("New");
+    });
   });
 
   test("a hand-written tag stays in the editor", () => {

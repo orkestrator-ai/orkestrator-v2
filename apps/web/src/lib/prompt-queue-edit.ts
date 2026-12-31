@@ -10,14 +10,12 @@ import {
   type PromptQueueEditView,
 } from "@orkestrator/protocol/prompt-queue-edit";
 import {
-  SYSTEM_INSTRUCTIONS_FRAME_CLOSE,
-  SYSTEM_INSTRUCTIONS_FRAME_OPEN,
-  stripSystemInstructions,
-} from "@orkestrator/protocol/review-evidence-frames";
-import {
-  USER_COMMAND_CONTEXT_CLOSE_TAG,
-  stripUserCommandContext,
-} from "@orkestrator/protocol/user-commands";
+  findDesignOpening,
+  splitPromptGuidance,
+  withoutDesignOpening,
+  type DesignOpening,
+  type PromptGuidance,
+} from "@/lib/chat/prompt-guidance";
 import { queuedPromptEditText } from "@/lib/chat/queued-prompt-text";
 import {
   buildPromptWithTranscriptAnnotations,
@@ -67,12 +65,6 @@ export interface QueuedPromptStoredAttachment {
   [key: string]: unknown;
 }
 
-/** Guidance Orkestrator wrapped around the user's words, kept out of the editor. */
-export interface QueuedPromptGuidance {
-  before: string;
-  after: string;
-}
-
 /** What the editor starts from: the text a person wrote, and what goes with it. */
 export interface QueuedPromptEditSource {
   /** The text without the attachment path-reference block, when that block was removable. */
@@ -82,7 +74,10 @@ export interface QueuedPromptEditSource {
   referencesStripped: boolean;
   /** The quotes the text carried. A commit writes the ones kept back. */
   quotes: TranscriptAnnotation[];
-  guidance: QueuedPromptGuidance;
+  /** Guidance Orkestrator wrapped around the user's words, kept out of the editor. */
+  guidance: PromptGuidance;
+  /** The part of `guidance` that one of the quotes brought, so removing it removes both. */
+  designOpening?: DesignOpening;
 }
 
 /** The stored attachments of a queued item, keeping only well-formed ones. */
@@ -104,46 +99,6 @@ export function queuedPromptAttachmentName(attachment: QueuedPromptStoredAttachm
   return attachment.filename || attachment.path.split(/[\\/]/).at(-1) || "attachment";
 }
 
-/** Whether `text` holds nothing but blocks the transcript hides. */
-function isGuidance(text: string): boolean {
-  return stripSystemInstructions(stripUserCommandContext(text)).trim() === "";
-}
-
-/**
- * Splits the complete guidance blocks at either end of a prompt from the words
- * between them. One the person typed around stays in the text.
- */
-function splitGuidance(prompt: string): { text: string; guidance: QueuedPromptGuidance } {
-  let start = 0;
-  for (const close of [USER_COMMAND_CONTEXT_CLOSE_TAG, SYSTEM_INSTRUCTIONS_FRAME_CLOSE]) {
-    for (let at = prompt.indexOf(close); at >= 0; at = prompt.indexOf(close, at + 1)) {
-      const end = at + close.length;
-      if (end > start && isGuidance(prompt.slice(0, end))) start = end;
-    }
-  }
-  let end = prompt.length;
-  for (
-    let at = prompt.indexOf(SYSTEM_INSTRUCTIONS_FRAME_OPEN, start);
-    at >= 0;
-    at = prompt.indexOf(SYSTEM_INSTRUCTIONS_FRAME_OPEN, at + 1)
-  ) {
-    if (isGuidance(prompt.slice(at))) {
-      end = at;
-      break;
-    }
-  }
-  if (start === 0 && end === prompt.length) {
-    return { text: prompt, guidance: { before: "", after: "" } };
-  }
-  return {
-    text: prompt.slice(start, end).trim(),
-    guidance: {
-      before: start > 0 ? `${prompt.slice(0, start)}\n\n` : "",
-      after: end < prompt.length ? `\n\n${prompt.slice(end)}` : "",
-    },
-  };
-}
-
 /**
  * The editor's starting point for a queued item. What Orkestrator added for the
  * agent is hidden and written back on commit: the quotes the item carries, a
@@ -156,11 +111,16 @@ export function queuedPromptEditSource(message: unknown): QueuedPromptEditSource
   const attachments = queuedPromptStoredAttachments(message);
   const { cleanPrompt, references } = parsePromptTranscriptReferences(raw);
   const withoutPaths = queuedPromptEditText(cleanPrompt, attachments);
+  const { text, guidance } = splitPromptGuidance(withoutPaths);
+  const quotes = transcriptAnnotationsFromReferences(references, "queued-quote");
+  const designOpening = findDesignOpening(guidance, quotes);
   return {
-    ...splitGuidance(withoutPaths),
+    text,
+    guidance,
+    ...(designOpening ? { designOpening } : {}),
     attachments,
     referencesStripped: withoutPaths !== cleanPrompt,
-    quotes: transcriptAnnotationsFromReferences(references, "queued-quote"),
+    quotes,
   };
 }
 
@@ -168,17 +128,22 @@ export function queuedPromptEditSource(message: unknown): QueuedPromptEditSource
  * What a commit sends: the edited text with everything the editor hid put back
  * around it in the order sending wrote it. The path-reference block is rebuilt
  * for the attachments still kept when the source had one, and the quotes for
- * those still kept. Text and attachments travel in one request, so they change
- * together.
+ * those still kept. The canvas instructions a design reference brought go with
+ * it when it was removed. Text and attachments travel in one request, so they
+ * change together.
  */
 export function queuedPromptEditCommit(
-  source: Pick<QueuedPromptEditSource, "referencesStripped" | "guidance">,
+  source: Pick<QueuedPromptEditSource, "referencesStripped" | "guidance" | "designOpening">,
   text: string,
   attachments: readonly QueuedPromptStoredAttachment[],
   quotes: readonly TranscriptAnnotation[] = [],
 ): { text: string; attachments: QueuedPromptStoredAttachment[] } {
   const kept = [...attachments];
-  const { before, after } = source.guidance;
+  const { designOpening } = source;
+  const { before, after } =
+    designOpening && !quotes.some(({ id }) => id === designOpening.quoteId)
+      ? withoutDesignOpening(source.guidance, designOpening)
+      : source.guidance;
   const guided = before || after ? `${before}${text.trim()}${after}`.trim() : text;
   const withPaths = source.referencesStripped
     ? buildInitialPromptWithAttachmentReferences(

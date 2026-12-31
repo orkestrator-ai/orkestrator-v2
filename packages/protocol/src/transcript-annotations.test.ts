@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildPromptWithTranscriptAnnotations,
+  isTranscriptAnnotation,
+  MAX_TRANSCRIPT_ANNOTATION_COMMENT_LENGTH,
   parsePromptTranscriptReferences,
-  promptDraftWithAnnotations,
   stripTranscriptAnnotations,
   transcriptAnnotationsFromReferences,
 } from "./transcript-annotations.js";
@@ -57,21 +58,22 @@ describe("restoring annotations from a sent prompt", () => {
     ).toBe(prompt);
   });
 
-  test("a draft holds the words and the quotes apart", () => {
-    const draft = promptDraftWithAnnotations(prompt);
-    expect(draft.text).toBe("Fix both");
-    expect(draft.annotations.map(({ text, comment }) => [text, comment])).toEqual([
-      ["First <passage>", "Too slow"],
-      ["Frame: Hero", ""],
+  test("a page quote that came back to a draft is sent as the page's content again", () => {
+    const quote = { id: "p", text: "Save", comment: "", pageNote: "page note" };
+    const { references } = parsePromptTranscriptReferences(
+      buildPromptWithTranscriptAnnotations("Fix", [quote, { ...quote, id: "q", pageNote: "" }]),
+    );
+    expect(references).toMatchObject([
+      { selectedText: "Save", userComment: "page note", source: "browser" },
+      { selectedText: "Save", userComment: null, source: "browser" },
     ]);
-    expect(buildPromptWithTranscriptAnnotations(draft.text, draft.annotations)).toBe(prompt);
   });
 
-  test("a prompt a draft could not send again is kept whole", () => {
-    const browser = buildPromptWithTranscriptAnnotations("Fix", [
-      { id: "p", text: "Save", comment: "page note", source: "browser" },
-    ]);
-    expect(promptDraftWithAnnotations(browser)).toEqual({ text: browser, annotations: [] });
-    expect(promptDraftWithAnnotations("  Plain ")).toEqual({ text: "  Plain ", annotations: [] });
+  test("a page note is bounded like a comment", () => {
+    const quote = { id: "p", text: "Save", comment: "" };
+    const longest = "x".repeat(MAX_TRANSCRIPT_ANNOTATION_COMMENT_LENGTH);
+    expect(isTranscriptAnnotation({ ...quote, pageNote: longest })).toBe(true);
+    expect(isTranscriptAnnotation({ ...quote, pageNote: `${longest}x` })).toBe(false);
+    expect(isTranscriptAnnotation({ ...quote, pageNote: 1 })).toBe(false);
   });
 });

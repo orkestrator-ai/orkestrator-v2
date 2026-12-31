@@ -161,20 +161,24 @@ test("native command keeps the selected binding and settings on reload", async (
   expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([message]);
 });
 
-test("a prompt with quotes becomes a draft of the user's words and the quotes", async () => {
+// Clients released before drafts were taken apart read only `text` and send it
+// as it stands, so the quotes must be in it.
+test("a prompt with quotes keeps them in the draft text for every client", async () => {
   const native = "codex\0env-env-1:one";
-  const quotes = [{ id: "a", text: "First", comment: "Too slow" }];
+  const quoted = buildPromptWithTranscriptAnnotations("Fix this", [
+    { id: "a", text: "First", comment: "Too slow" },
+  ]);
   await h.storage.savePromptQueue(native, environmentId, [
     {
       id: message.id,
-      text: buildPromptWithTranscriptAnnotations("Fix this", quotes),
+      text: quoted,
       command: { kind: "literal" },
     },
   ]);
   const queue = await h.storage.getPromptQueue(native);
   await start({ ...(await intent()), queueKey: native, queueRevision: queue!.revision });
   expect(await h.storage.getComposeDraft("codex:env-1:env-env-1%3Aone")).toMatchObject({
-    value: { text: "Fix this", annotations: [{ text: "First", comment: "Too slow" }] },
+    value: { text: quoted, annotations: [] },
   });
 });
 

@@ -24,6 +24,14 @@ export interface TranscriptAnnotation {
    * thread: sending one chat must not consume other drafts' copies of it.
    */
   migratedTo?: string;
+  /**
+   * Set on a quote of a browser page that was already sent with a queued prompt
+   * and came back to a draft: the note collected in that page, or "". It is sent
+   * again as the page's own content (`source: "browser"`). `source` is left out
+   * so no web annotation migration claims it, and `comment` stays empty because
+   * that field is the user's.
+   */
+  pageNote?: string;
 }
 
 export interface PromptTranscriptReference {
@@ -73,7 +81,10 @@ export function isTranscriptAnnotation(value: unknown): value is TranscriptAnnot
     (annotation.migratedTo === undefined ||
       (typeof annotation.migratedTo === "string" &&
         annotation.migratedTo.length > 0 &&
-        annotation.migratedTo.length <= 200))
+        annotation.migratedTo.length <= 200)) &&
+    (annotation.pageNote === undefined ||
+      (typeof annotation.pageNote === "string" &&
+        annotation.pageNote.length <= MAX_TRANSCRIPT_ANNOTATION_COMMENT_LENGTH))
   );
 }
 
@@ -109,10 +120,14 @@ export function buildPromptWithTranscriptAnnotations(
     .map((annotation, index) => ({
       reference: index + 1,
       selectedText: annotation.text,
-      userComment: normalizeTranscriptAnnotationComment(annotation.comment).trim() || null,
-      ...(annotation.source === "browser" || annotation.source === "design"
-        ? { source: annotation.source }
-        : {}),
+      userComment:
+        normalizeTranscriptAnnotationComment(annotation.pageNote ?? annotation.comment).trim() ||
+        null,
+      ...(annotation.pageNote !== undefined
+        ? { source: "browser" as const }
+        : annotation.source === "browser" || annotation.source === "design"
+          ? { source: annotation.source }
+          : {}),
     }));
   if (validAnnotations.length === 0) return prompt;
 
@@ -241,26 +256,4 @@ export function transcriptAnnotationsFromReferences(
     comment: reference.userComment ?? "",
     ...(reference.source ? { source: reference.source } : {}),
   }));
-}
-
-/**
- * A sent prompt as a composer draft holds it: the user's words, and each quote
- * as a draft annotation, which sending turns back into the envelope.
- *
- * A prompt that quotes a browser page is returned whole. A draft hands such a
- * quote over to a web annotation thread and no longer sends it, so taking it
- * out of the text would lose it for the agent.
- */
-export function promptDraftWithAnnotations(prompt: string): {
-  text: string;
-  annotations: TranscriptAnnotation[];
-} {
-  const { cleanPrompt, references } = parsePromptTranscriptReferences(prompt);
-  if (references.length === 0 || references.some(({ source }) => source === "browser")) {
-    return { text: prompt, annotations: [] };
-  }
-  return {
-    text: cleanPrompt,
-    annotations: transcriptAnnotationsFromReferences(references, "queued-reference"),
-  };
 }

@@ -29,7 +29,7 @@ export async function transferPrompt<T>(
   sessionKey: string,
   messageId: string | null,
   interrupt: boolean,
-  apply: (draft: TransferredDraft<T>) => boolean,
+  apply: (draft: TransferredDraft<T>) => boolean | { text: string },
   beforeStart?: () => Promise<void>,
   afterStart?: () => Promise<void>,
 ) {

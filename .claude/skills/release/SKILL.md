@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut an Orkestrator desktop release - bump the version through a PR, build and upload macOS on this Mac and Linux on beelink, beelink2 or omarchy-hp in parallel to the draft GitHub release, write release notes, then publish to GitHub and npm. Use when asked to cut a release, bump/roll the version, build release packages, or publish a release, whether run directly by a user or as a worker under an Orkestrator coordinator.
+description: Cut an Orkestrator desktop release - bump the version through a PR, build and upload macOS on this Mac and Linux on a Linux builder in parallel to the draft GitHub release, write release notes, then publish to GitHub and npm. Use when asked to cut a release, bump/roll the version, build release packages, or publish a release, whether run directly by a user or as a worker under an Orkestrator coordinator.
 ---
 
 # Orkestrator release
@@ -23,7 +23,8 @@ to end:
 
 1. Run the preflight, open the version-bump PR, then ask to merge it. No CI wait.
 2. Once merged, start the macOS build in the background. When it has pushed the tag
-   and created the draft, start the Linux build on beelink, beelink2 or omarchy-hp. Both run in parallel.
+   and created the draft, start the Linux build, which chooses its machine (section 3). Both run in
+   parallel.
 3. While they build, write the release notes onto the draft.
 4. When both have uploaded, verify the draft, then publish (GitHub + npm).
 
@@ -95,7 +96,7 @@ The user is usually **not at this Mac**. The desktop notification, terminal bell
 browser tab the release scripts raise for a `https://login.tailscale.com/a/...` link
 only reach someone sitting at the Mac, so they never count as asking. Every time a
 Tailscale link appears - preflight, `release:linux -- check`, `-- build`, `-- attach`,
-or any ad-hoc `ssh omarchy-hp` - do this:
+or any ad-hoc `ssh` to a builder - do this:
 
 1. Run the ssh/`release:linux` command as a **background task** writing to a log with
    `EXIT=` (never in the foreground): the link is only valid while that ssh attempt
@@ -105,7 +106,7 @@ or any ad-hoc `ssh omarchy-hp` - do this:
 
    ```bash
    F=~/.cache/orkestrator-release-notes/linux-<mode>.log
-   mise run release:linux -- check > "$F" 2>&1; echo "EXIT=$?" >> "$F"   # background
+   mkdir -p "${F%/*}" && { mise run release:linux -- check > "$F" 2>&1; echo "EXIT=$?" >> "$F"; }   # background
    ```
 
 2. Bounded poll for the link (about a minute), then extract the exact URL:
@@ -129,20 +130,19 @@ or any ad-hoc `ssh omarchy-hp` - do this:
    are ready. When the user says they approved a link (even one that had already
    timed out), just retry: on 2.39.1-beta a late approval of an expired link
    still let the next connection through without a new check.
-5. A passing `check` proves only that the builder is reachable and ready: it
+5. A passing `check` proves only that a builder is reachable and ready: it
    updates no checkout and starts no build. What comes next depends on where you
    were:
    - **Before section 3** (the preflight, waiting for the merge, or the Mac run has
      not yet pushed the tag and created the draft): carry on with the step you were
      at, which after the preflight is section 1, the bump PR. Never start a Linux
      build: before the merge it would build the commit before the bump.
-   - **In section 3, no Linux build running yet:** rerun section 3 from its
-     checkout command, even if you had run it before. The attempt that stopped for
-     approval pulled nothing, so the builder may still be on an older commit. Start
-     the build only as section 3 says, once that command has succeeded and printed
-     this version.
-   - **In section 3, a Linux build already running:** go back to watching its log.
-     Never run the build command again: it kills the running build.
+   - **In section 3, no Linux build running yet:** run section 3's build command,
+     even if you had run it before. The attempt that stopped for approval started
+     nothing.
+   - **In section 3, a Linux build already running:** go back to watching its log,
+     with `mise run release:linux -- attach` if the connection had dropped. Don't
+     run the build command again: the builder refuses a second build.
 
    Post any new link these print, the same way.
 
@@ -156,14 +156,16 @@ gh auth status | head -3                          # dispatching the npm workflow
 tailscale status | head -1                        # "Tailscale is stopped" after a network change
 ```
 
-Then check the Linux builder with `mise run release:linux -- check`, as a
+Then check the Linux builders with `mise run release:linux -- check`, as a
 background task with the log and link poll from "Tailscale SSH approval links"
 above. Never run it in the foreground or under a short `timeout`, which ends the
 connection, and the link with it, before the user can approve.
 
 The check does not hold up the bump PR:
 
-- `EXIT=0`: the builder is ready. Go on to section 1.
+- `EXIT=0`: a builder is ready (the log says which). Go on to section 1.
+- `EXIT=1`: no machine can build. **Ask the user** to install what the `not ready:`
+  or `cannot build now` lines name, and go on to section 1 meanwhile.
 - It printed a Tailscale link: post it and end the turn. On your **first wake after
   that**, do section 1, whether the check passed, expired or is still waiting.
 - The link expired unapproved: do not make a second one before the bump PR's link
@@ -185,7 +187,7 @@ The rest of the preflight:
   `npm-publish`. If not, send the user to the "Publishing the npm package from
   GitHub" setup in `docs/development/releasing.md`; do not change those
   settings yourself.
-- `tailscale status` says stopped, or `beelink`, `beelink2` or `omarchy-hp` doesn't resolve: **ask the user**
+- `tailscale status` says stopped, or ssh cannot resolve the builders: **ask the user**
   to turn Tailscale on.
 - ssh prints `# Tailscale SSH requires an additional check` and a
   `https://login.tailscale.com/a/...` URL: post that exact URL and end the turn,
@@ -274,7 +276,7 @@ mise run release:desktop > mac-release.log 2>&1; echo "EXIT=$?" >> mac-release.l
   long time; switching networks mid-upload is OK - electron-builder reopened its
   connections and finished. See "Recovery" if it fails after notarizing.
 
-## 3. Build + upload Linux (omarchy-hp, from the Mac)
+## 3. Build + upload Linux (on a builder, from the Mac)
 
 Same worker, in parallel with the Mac build. Start it only after the Mac run has
 pushed the tag and created the draft: `claimDraftRelease` fails if two drafts
@@ -285,34 +287,39 @@ git ls-remote --tags origin v<version>     # tag pushed
 grep -q 'bun install' mac-release.log      # past the draft claim
 ```
 
-Repo path there is `~/project/apps/orkestrator-v2` (singular `project`). Its git
-needs the forwarded agent to reach GitHub, so always use `ssh -A`.
-`scripts/download-bun.sh` needs `shasum`, which on Arch lives in
-`/usr/bin/core_perl` and is not on PATH.
+Then start the build from this checkout, still detached at the merged bump
+(step 1), as a background task:
 
 ```bash
-timeout 120 ssh -A -o BatchMode=yes omarchy-hp 'cd ~/project/apps/orkestrator-v2 \
-  && git status --short && git switch main && git pull --ff-only && grep "\"version\"" package.json'
+F=~/.cache/orkestrator-release-notes/linux-build.log
+mkdir -p "${F%/*}" && { mise run release:linux -- build > "$F" 2>&1; echo "EXIT=$?" >> "$F"; }   # background
 ```
 
-Go on to the build only when this exits 0 and prints **this release's** version. If
-it stopped for a Tailscale approval instead, run it again once the approval is
-through: a passing `release:linux -- check` does not update this checkout.
+Of the preferred Linux builders that pass the check, the one with the lowest load
+for its number of cores is used. The last resort is used only when no preferred one
+can build. The command asks them all, prints which one it chose and why, checks out
+this checkout's commit there in a checkout only releases use
+(`~/release-builds/orkestrator-v2`, made when missing), and follows the build's log.
+Don't pick a machine or prepare a checkout yourself.
 
-A pull there sometimes fails with `cannot lock ref 'refs/remotes/origin/main'`
-(a background fetch racing it); just pull again.
+The machines are named only on this Mac, in
+`~/.config/orkestrator-release/linux-builders.json`:
+`{ "preferred": ["<ssh-host>", "<ssh-host>"], "lastResort": "<ssh-host>" }`. If the
+command says the file does not exist, **ask the user** which machines to put in it.
+The repository is public: never write a machine's name in a commit, a pull request
+or the release notes.
 
-Run the build in tmux, so it survives the Mac's ssh dropping or the Mac changing
-networks. The forwarded agent is only needed for the tag check at the start
-(the uploads use `gh`'s token), so keep the ssh call open until the log is past
-that, then let it exit:
-
-```bash
-timeout 80 ssh -A -o BatchMode=yes omarchy-hp 'tmux kill-session -t ork-release 2>/dev/null; \
-  cd ~/project/apps/orkestrator-v2 && tmux new-session -d -s ork-release \
-  "PATH=\"\$PATH:/usr/bin/core_perl\" mise run release:desktop > ~/linux-release-<version>.log 2>&1; echo EXIT=\$? >> ~/linux-release-<version>.log" \
-  && sleep 20 && grep -nE "Releasing|Creating the draft|fatal|error:" ~/linux-release-<version>.log'
-```
+- Tell the user which machine it chose, and why if it is the last resort.
+- If the user names a machine, add `--host <machine>`. No other is used then: if it
+  cannot build, the command stops and says what is missing.
+- The build runs on by itself if the connection drops (`EXIT=255` after `started the
+  Linux release build`): follow it again with `mise run release:linux -- attach`, as
+  a background task with its own log. `attach` and a second `build` go back to the
+  machine this version was started on, and never start one on another.
+- `EXIT=5`: another computer or account is building this version. The log says since
+  when and how to find it. Tell the user; don't free the claim yourself with the command it prints.
+- `not ready:` lines name what a machine lacks, with the package to install.
+  Nothing is installed for you: **ask the user** to install it.
 
 It should print `Releasing v<version> ...` and must not print `Creating the draft`
 (it should find the Mac's). The first run after a Bun bump installs that Bun via
@@ -322,11 +329,11 @@ Watch both logs with bounded polls, e.g. a few minutes at a time:
 
 ```bash
 for i in $(seq 1 60); do grep -q 'EXIT=' mac-release.log && break; sleep 5; done; tail -5 mac-release.log
-timeout 30 ssh -o BatchMode=yes omarchy-hp 'grep -nE "retrying|EXIT=" ~/linux-release-<version>.log; tail -3 ~/linux-release-<version>.log'
+grep -nE "Chose|not ready|retrying|EXIT=" "$F"; tail -3 "$F"
 ```
 
-If ssh prints a Tailscale SSH login/auth URL, follow "Tailscale SSH approval links"
-above.
+If the log shows a Tailscale SSH login/auth URL, follow "Tailscale SSH approval
+links" above.
 
 ## 4. Release notes
 
@@ -408,7 +415,8 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    directory did exactly that.
 
    ```bash
-   F=~/.cache/orkestrator-release-notes/publish.log; mise run release:publish > "$F" 2>&1; echo "EXIT=$?" >> "$F"
+   F=~/.cache/orkestrator-release-notes/publish.log
+   mkdir -p "${F%/*}" && { mise run release:publish > "$F" 2>&1; echo "EXIT=$?" >> "$F"; }
    ```
 
 2. Poll every ~3 s for at most ~4 min for the workflow's review request or `EXIT=`:

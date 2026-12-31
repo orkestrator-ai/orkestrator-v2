@@ -18,7 +18,7 @@ What its tests printed and gave is kept beside it, in a store of its own: see
 | Field | Meaning |
 | --- | --- |
 | `kind`, `id`, `projectId`, `environmentId`, `environmentName` | What it was |
-| `ticket` | Id, number (board number, Linear identifier or GitHub issue number) and title. A Multi Review has the ticket of the build that made its environment, when that build has a record |
+| `ticket` | Id, number (board number, Linear identifier or GitHub issue number) and title. A read shows the board number the ticket has now, while the ticket exists. A Multi Review has the ticket of the build that made its environment, when that build has a record |
 | `startedAt`, `endedAt`, `elapsedMs` | A Multi Review ends with its [Test step](#a-multi-review-with-a-test-step). One that tests before its reviewers ends when its report is ready, and again when a step that ran after that ends |
 | `outcome` | `completed`, `failed`, `cancelled`, or `stopped` when its environment or record was deleted first |
 | `reachedStep`, `failureKind` | The step it was on when it ended, never a long check running beside it, and the kind of failure |

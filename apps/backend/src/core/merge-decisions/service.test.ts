@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/protocol/pr-monitor";
+import type { ReviewValidationStoppedBy } from "@orkestrator/protocol/review-workflow";
 import { PrAutoMergeController } from "../git/pr-auto-merge.js";
 import {
   buildPipelineRecord,
@@ -727,6 +728,32 @@ describe("test gaps and new failures in the check", () => {
     });
     // The same failure without that evidence is a new one, and still holds.
     expect(await run({ is: "undetermined" })).toBe("failed");
+  });
+
+  test("a suite that cannot start here does not hold the merge, one that could does", async () => {
+    const command = "make image-tests";
+    const docker = [{ kind: "program" as const, name: "docker" }];
+    const run = async (stoppedBy: ReviewValidationStoppedBy) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      harness.pipelines = [
+        buildPipelineRecord({
+          changeTests: finishedTests([testItem(command, { kind: "command" })], {
+            rules: "required",
+          }),
+        }),
+      ];
+      harness.repo.outcomes.set(command, "unclear");
+      harness.repo.stoppedBy.set(command, stoppedBy);
+      await harness.decide(sha("b"));
+      return (await harness.finishCheck()).outcome;
+    };
+    expect(await run({ missing: docker })).toBe("passed");
+    expect(await harness.decide(sha("b"))).toEqual({
+      kind: "ready",
+      report: [expect.stringContaining("The tool `docker` is missing on this machine")],
+    });
+    expect(await run({ missing: docker, refused: "It is installed here." })).toBe("failed");
   });
 
   test("what a Fix of the build said cannot run excuses nothing in the check", async () => {

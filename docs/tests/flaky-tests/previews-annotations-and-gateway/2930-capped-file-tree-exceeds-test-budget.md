@@ -272,3 +272,22 @@ case was not rerun alone on that commit.
   the pause the old steps passed 5 of 5. Dismissing the dialog over an open drawer
   left the drawer open, so that is not the cause.
 - **Stress:** none. The whole case was not run with this fix when it was written.
+
+## Recurrence and resolution (2026-12-31), `src` open but out of view
+
+- **Observed:** on `main` at `45a9b88dc` the case failed on every run, also
+  alone: after the last reload, at phone width, `cap-source.ts` was not visible
+  within 30 s. This was a steady failure, not a flake.
+- **Root cause:** in the test. Since `71df45594` (#3129) the file tree draws only
+  the rows near the view. After the reload `build` (5,000 rows) and `src` are
+  still open. The test's `expandFolder("src")` saw an open folder and did
+  nothing, so `src` stayed far below the view and its contents were not drawn.
+- **Fix:** `expandFolder` in `e2e/agent-testing/browser-gateway.spec.ts` focuses
+  the folder before it checks whether it is open. Focus scrolls to the folder, as
+  a person would. No app code, assertion or time limit changed.
+- **Reproduced:** yes, on one isolated profile with one worker. The old helper
+  failed at that wait and the new one passed. With the new helper and an app
+  temporarily changed not to draw the contents of `src` at phone width, the case
+  still failed at the same wait.
+- **Stress:** `mise run test:logged -- --name repeat3 -- bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts browser-gateway.spec.ts -g "capped file tree" --workers=1 --repeat-each=3`
+  passed 3 of 3 in 95 s (load average 44 to 62).

@@ -8,6 +8,8 @@ import type {
 } from "@orkestrator/protocol/native-agent";
 
 import { requestMcpServerSettings } from "@/lib/mcp-settings-navigation";
+import { isBackendOnAnotherDevice } from "@/lib/gateway-url";
+import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { listen } from "@/lib/native/events";
 import { dispatchResourceChange } from "@/lib/resource-sync";
 import { useEnvironmentStore } from "@/stores/environmentStore";
@@ -102,6 +104,13 @@ export function AgentInfoMcpSection({
   const unhealthy = servers?.some(
     (server) => server.status === "failed" || server.status === "needs-auth",
   );
+  // A server's sign-in returns to an address on the machine it connects from
+  // (Codex listens on that machine's loopback), said before one is started.
+  const { scope } = useScopesWithCommandFallback();
+  const signInElsewhere =
+    !readOnly &&
+    (environment?.environmentType === "containerized" || isBackendOnAnotherDevice(scope)) &&
+    servers?.some((server) => server.actions?.includes("sign-in"));
   // A row link carries the row's exact name and layer plus this session, so
   // the section can pick the saved row this session loads, not every row
   // that happens to share the name.
@@ -134,6 +143,13 @@ export function AgentInfoMcpSection({
       {unhealthy && environment ? (
         <p className="text-xs text-muted-foreground">
           Connects from {mcpExecutionLocationLabel(environment)}, not from this browser.
+        </p>
+      ) : null}
+      {signInElsewhere ? (
+        <p role="note" className="text-xs text-muted-foreground">
+          Signing in to a server may need a browser where it connects from: its last page returns to
+          an address there. If that page does not load here, give the server a token in its
+          configuration instead.
         </p>
       ) : null}
       <button

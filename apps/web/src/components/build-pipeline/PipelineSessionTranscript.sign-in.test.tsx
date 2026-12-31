@@ -545,6 +545,29 @@ test("leaf sign-in names the machine and requests a device code from its bridge"
   ).toBe(false);
 });
 
+test("Grok on another machine signs in from the card, not from a terminal over there", async () => {
+  const client = new FakeNodeClient({ invoke: {} });
+  portalStore.store.setState({
+    nodes: [{ nodeId: client.nodeId, view: { displayName: "QA leaf" } } as never],
+  });
+  const failure = row(
+    "native-terminal:error:1",
+    "system",
+    "Grok Build request failed: unauthorized",
+    { failure: { reason: "authentication" } },
+  );
+  renderStage(
+    [row("u1", "user", "Build the feature"), failure],
+    { label: RETRY, run: async () => null },
+    { agent: "grok", client },
+  );
+  await settle();
+  expect(screen.getByRole("region", { name: "Sign in to Grok Build on QA leaf" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
+  expect(screen.queryByText("grok login")).toBeFalsy();
+  expect(screen.getByRole("button", { name: RETRY })).toBeTruthy();
+});
+
 test.each(["signed-in", "unknown"])(
   "a cleared device grant after %s cannot confirm login",
   async (state) => {

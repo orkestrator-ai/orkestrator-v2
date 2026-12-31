@@ -8,13 +8,14 @@
  * on" picker) whose desktop nobody is looking at, so its login child opens no
  * browser; Cursor's sign-in polls for approval and completes from any browser.
  * The link goes through `openInBrowser` because the desktop window denies
- * `window.open` and `target="_blank"`; the copy button stays as a fallback.
+ * `window.open` and `target="_blank"`; the address and its copy button stay in
+ * view as a fallback.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
-import { Check, Copy, Loader2, LogIn, LogOut } from "lucide-react";
+import { Check, Loader2, LogIn, LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { writeText } from "@/lib/native/clipboard";
+import { SignInDetails } from "@/components/sign-in/SignInDetails";
 import { openInBrowser } from "@/lib/backend";
 import { useAccountMachine } from "@/components/settings/account-machine";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
@@ -49,7 +50,6 @@ export function CursorSdkSignIn({
   const [progress, setProgress] = useState<CursorSdkLoginProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   // Guards every setState against a poll that resolves after unmount, which is
   // ordinary here: the settings dialog closes while a login is still pending.
   const mounted = useRef(true);
@@ -117,7 +117,6 @@ export function CursorSdkSignIn({
   const signIn = async () => {
     setBusy(true);
     setError(null);
-    setCopied(false);
     try {
       // Opened here rather than by the backend's login child, which may run on
       // another machine. `openInBrowser` uses the desktop shell or this
@@ -125,25 +124,15 @@ export function CursorSdkSignIn({
       const { loginUrl } = await nodeBackend.cursorSdkLoginStart(machine);
       await refresh();
       if (loginUrl) {
-        await openInBrowser(loginUrl).catch((cause: unknown) => {
-          if (mounted.current) setError(cause instanceof Error ? cause.message : String(cause));
+        await openInBrowser(loginUrl).catch(() => {
+          if (mounted.current)
+            setError("Could not open the page here. Copy the link and open it in a browser.");
         });
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       if (mounted.current) setBusy(false);
-    }
-  };
-
-  const copyLoginUrl = async () => {
-    const loginUrl = progress?.loginUrl;
-    if (!loginUrl) return;
-    try {
-      await writeText(loginUrl);
-      if (mounted.current) setCopied(true);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
 
@@ -225,29 +214,12 @@ export function CursorSdkSignIn({
                 Waiting for you to finish signing in. If the browser did not open, open or copy this
                 link:
               </p>
-              {/*
-                Selectable text plus a copy button rather than a link. The desktop
-                window denies `window.open` and `target="_blank"` outright, so an
-                anchor here would look clickable and do nothing.
-              */}
-              <p className="select-all break-all font-mono text-xs text-muted-foreground">
-                {progress.loginUrl}
-              </p>
+              <SignInDetails url={progress.loginUrl} />
             </>
           ) : (
             <p className="text-xs text-muted-foreground">Starting Cursor sign-in…</p>
           )}
           <div className="flex flex-wrap gap-2">
-            {progress?.loginUrl && (
-              <Button type="button" variant="outline" size="sm" onClick={copyLoginUrl}>
-                {copied ? (
-                  <Check className="mr-1.5 h-3.5 w-3.5" />
-                ) : (
-                  <Copy className="mr-1.5 h-3.5 w-3.5" />
-                )}
-                {copied ? "Copied" : "Copy link"}
-              </Button>
-            )}
             <Button type="button" variant="ghost" size="sm" onClick={cancel}>
               Cancel
             </Button>

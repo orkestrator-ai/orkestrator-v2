@@ -1,15 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 
 import {
   agentAccountLoginCommand,
   beginAgentAccountLogin,
+  ensureBrowserShim,
+  envWithoutBrowser,
   loginFailureMessage,
   loginFailureReason,
   parseClaudeLoginOutput,
   parseCodexDeviceLoginOutput,
+  withoutSystemBrowserLaunch,
   type SpawnLike,
 } from "./login.js";
 
@@ -92,6 +98,7 @@ describe("agentAccountLoginCommand", () => {
     expect(command.args).toEqual(["auth", "login"]);
     expect(command.env.CLAUDE_CONFIG_DIR).toBe("/data/claude/one");
     expect(command.env.PATH).toBe("/data/.login-shim:/usr/bin");
+    expect(command.env.BROWSER).toBe("orkestrator-no-browser");
     expect(command.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(command.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
   });
@@ -107,6 +114,51 @@ describe("agentAccountLoginCommand", () => {
     expect(command.args).toEqual(["login", "--device-auth"]);
     expect(command.env.CODEX_HOME).toBe("/data/codex/one");
     expect(command.env.OPENAI_API_KEY).toBeUndefined();
+  });
+});
+
+describe("keeping a login CLI from opening a page on the host", () => {
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "login shim "));
+  });
+  afterEach(() => rm(root, { recursive: true, force: true }));
+
+  test("BROWSER still resolves to the no-op when a CLI splits it on spaces", async () => {
+    // The data directory's path contains a space on macOS ("Application Support").
+    const shim = await ensureBrowserShim(path.join(root, "Application Support", ".login-shim"));
+    const env = envWithoutBrowser({ PATH: "/usr/bin:/bin" }, shim);
+    for (const name of ["BROWSER", "GH_BROWSER"] as const) {
+      const [command, ...rest] = env[name]!.split(/\s+/);
+      expect(rest).toEqual([]);
+      expect(Bun.which(command!, { PATH: env.PATH })).toBe(path.join(shim, command!));
+    }
+    // A CLI that ignores both and runs the system's opener finds the no-op first.
+    for (const opener of ["open", "xdg-open", "x-www-browser", "www-browser"])
+      expect(Bun.which(opener, { PATH: env.PATH })).toBe(path.join(shim, opener));
+    const run = Bun.spawnSync([env.BROWSER!, "https://example.com/device"], { env });
+    expect(run.exitCode).toBe(0);
+  });
+
+  test("denies macOS's own page opener to a CLI that calls it directly", () => {
+    const command = { executable: "/bin/grok", args: ["login", "--device-auth"] };
+    const wrapped = withoutSystemBrowserLaunch(command, {
+      platform: "darwin",
+      exists: () => true,
+    });
+    expect(wrapped.executable).toBe("/usr/bin/sandbox-exec");
+    expect(wrapped.args).toEqual([
+      "-p",
+      "(version 1)(allow default)(deny lsopen)",
+      "/bin/grok",
+      "login",
+      "--device-auth",
+    ]);
+    // Linux has no such call, and a Mac without the tool still signs in.
+    expect(withoutSystemBrowserLaunch(command, { platform: "linux" })).toEqual(command);
+    expect(
+      withoutSystemBrowserLaunch(command, { platform: "darwin", exists: () => false }),
+    ).toEqual(command);
   });
 });
 

@@ -89,6 +89,8 @@ import {
   antigravityLoginStatus,
   hostPlatform,
   ensureBrowserShim,
+  envWithoutBrowser,
+  withoutSystemBrowserLaunch,
   applySharedUsageReadings,
   collectSharedUsageReadings,
 } from "../agent-accounts/index.js";
@@ -276,7 +278,11 @@ export function registerAgentAccountCommands(
       action,
       async () => {
         const cwd = context.storage.getDataDir();
-        const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1" };
+        // The client opens the page; nothing may open one on this machine.
+        const env = envWithoutBrowser(
+          { ...process.env, NO_COLOR: "1" },
+          await ensureBrowserShim(path.join(cwd, "agent-accounts", ".login-shim")),
+        );
         if (platform === "pi") {
           const bridge = await prepareBridgePath(context, "pi-bridge");
           return {
@@ -304,11 +310,6 @@ export function registerAgentAccountCommands(
           };
         }
         if (platform === "grok") {
-          const shim = await ensureBrowserShim(
-            path.join(cwd, "agent-accounts", ".grok-login-shim"),
-          );
-          env.PATH = [shim, env.PATH].filter(Boolean).join(path.delimiter);
-          env.BROWSER = path.join(shim, "open");
           delete env.XAI_API_KEY;
           delete env.GROK_AUTH_PROVIDER_COMMAND;
           delete env.GROK_AUTH_METHOD_ID;
@@ -317,14 +318,17 @@ export function registerAgentAccountCommands(
           if (store.active[platform]) throw new Error("Select the host login first.");
           stripInheritedAgentCredentials(env);
         }
+        const executable = resolveAgentBinary(context, platform);
+        // Only Grok signs in here; Claude and Codex sign in as accounts.
+        if (action === "oauth")
+          return {
+            ...withoutSystemBrowserLaunch({ executable, args: ["login", "--device-auth"] }),
+            env,
+            cwd,
+          };
         return {
-          executable: resolveAgentBinary(context, platform),
-          args:
-            action === "oauth"
-              ? ["login", "--device-auth"]
-              : platform === "claude"
-                ? ["auth", "logout"]
-                : ["logout"],
+          executable,
+          args: platform === "claude" ? ["auth", "logout"] : ["logout"],
           env,
           cwd,
         };

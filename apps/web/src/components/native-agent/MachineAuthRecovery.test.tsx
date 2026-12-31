@@ -38,11 +38,11 @@ afterEach(() => {
   nativeInvokeMock.mockImplementation(() => Promise.resolve());
 });
 
-function renderRecovery() {
+function renderRecovery(platform = "grok", containerId: string | null = "container-1") {
   return renderInAppCommandScope(
     <MachineAuthRecovery
-      platform="grok"
-      containerId="container-1"
+      platform={platform}
+      containerId={containerId ?? undefined}
       error="Grok needs you to sign in again."
     />,
   );
@@ -94,5 +94,38 @@ describe("MachineAuthRecovery for Grok", () => {
     reads = [{ state: "succeeded", operationId: "attempt-2", action: "oauth" }];
     fireEvent.click(signIn);
     expect(await screen.findByText(CHANGED, {}, { timeout: 3_000 })).toBeTruthy();
+  });
+
+  test("Antigravity in a worktree signs its machine in, without speaking of a container", async () => {
+    renderRecovery("antigravity", null);
+    const signIn = await screen.findByRole("button", { name: "Sign in to Antigravity" });
+    expect(screen.queryByText(/container/) === null).toBe(true);
+    started = {
+      state: "pending",
+      operationId: "attempt-3",
+      action: "oauth",
+      url: "https://accounts.google.com/o/oauth2/v2/auth?state=fixture",
+      needsCode: true,
+    };
+    reads = [{ state: "succeeded", operationId: "attempt-3", action: "oauth" }];
+    fireEvent.click(signIn);
+    expect(
+      await screen.findByText(
+        "Signed in. Resend your message to continue.",
+        {},
+        { timeout: 3_000 },
+      ),
+    ).toBeTruthy();
+  });
+
+  test("a host too old for this sign-in names the terminal command instead", async () => {
+    nativeInvokeMock.mockImplementation(async (command: string) =>
+      command === "get_agent_sign_in_status"
+        ? { state: "signed-out", signIn: { kind: "terminal" } }
+        : undefined,
+    );
+    renderRecovery("grok", null);
+    expect(await screen.findByText("grok login --device-auth")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in to Grok Build" }) === null).toBe(true);
   });
 });

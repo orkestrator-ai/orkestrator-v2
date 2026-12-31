@@ -70,7 +70,10 @@ async function openThroughGatewayProxy(url: string, scope: NodeScope): Promise<v
     return;
   }
   const openExternal = shellOpenExternal();
-  return openExternal ? openExternal(proxied) : backend.openInBrowser(proxied);
+  if (openExternal) return openExternal(proxied);
+  await backend.openInBrowser(proxied).catch((error: unknown) => {
+    toast.error("Could not open the link", { description: failureMessage(error) });
+  });
 }
 
 /**

@@ -205,7 +205,8 @@ describe("GitHub CLI setup", () => {
     expect(gitHubCliLoginCommand(gitHubCliSelection, "/shim", {}).command).toBe("/toolchain/gh");
     expect(command.env.GH_TOKEN).toBeUndefined();
     expect(command.env.GITHUB_TOKEN).toBeUndefined();
-    expect(command.env.GH_BROWSER).toBe("/shim/open");
+    // A bare name: gh splits GH_BROWSER on spaces, and the shim's path has one on macOS.
+    expect(command.env.GH_BROWSER).toBe("orkestrator-no-browser");
     expect(command.env.PATH).toBe(["/shim", "/usr/bin"].join(path.delimiter));
   });
 

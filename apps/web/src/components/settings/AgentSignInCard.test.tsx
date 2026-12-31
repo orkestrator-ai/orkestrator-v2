@@ -432,7 +432,7 @@ describe("AgentSignInCard", () => {
       </AccountMachineProvider>,
     );
     expect(await screen.findByText(/Google may log and review/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Unpaid Services terms" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unpaid Services terms" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
     expect(await screen.findByText("Cancelling…")).toBeTruthy();
   });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { Profiler } from "react";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { Profiler, type ReactElement } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { installControlledTimeout } from "../../../../../tests/helpers/controlled-timeout";
 import { paneLayoutStore } from "@/stores/paneLayoutStore";
@@ -5460,14 +5460,17 @@ describe("AgentInfoButton ACP agents", () => {
         id: string;
         duration: number;
         closeButton: boolean;
-        action: { label: string };
+        description: ReactElement;
       };
       expect(options.id).toContain(ENVIRONMENT_ID);
       expect(options.id).toContain("cursor");
       // Stable across reads and long-lived, but never outliving the bridge's login deadline.
       expect(options.duration).toBe(15 * 60_000);
       expect(options.closeButton).toBe(true);
-      expect(options.action.label).toBe("Open sign-in link");
+      const shown = render(options.description);
+      expect(shown.getByTestId("sign-in-address").textContent).toBe(pendingSignIn.url);
+      expect(shown.getByRole("button", { name: "Open sign-in page" })).toBeTruthy();
+      shown.unmount();
       expect(
         mockToastInfo.mock.calls.every(([, value]) => (value as { id: string }).id === options.id),
       ).toBe(true);

@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import {
   cancelHostProviderLogin,
   getHostProviderLogin,
+  openInBrowser,
   startHostProviderLogin,
   submitHostProviderLogin,
 } from "@/lib/backend";
@@ -319,14 +320,19 @@ function MachineHostProviderSignIn({
         <p className="text-muted-foreground">
           {progress.notice}{" "}
           {progress.noticeUrl ? (
-            <a
-              href={progress.noticeUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="underline underline-offset-2"
+            <Button
+              type="button"
+              variant="link"
+              size="sm"
+              className="h-auto p-0 text-xs text-muted-foreground underline underline-offset-2"
+              onClick={() =>
+                void openInBrowser(progress.noticeUrl!).catch(() =>
+                  setError(`Could not open the page here. Its address is ${progress.noticeUrl}`),
+                )
+              }
             >
               Unpaid Services terms
-            </a>
+            </Button>
           ) : null}
         </p>
       ) : null}

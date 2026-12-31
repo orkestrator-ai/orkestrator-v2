@@ -139,6 +139,26 @@ test("Grok device auth survives polling, feeds local and container logins, and s
   await expect(stage("second")).rejects.toThrow("ENOENT");
 });
 
+test("a Grok sign-in cannot open a page on the machine it runs on", async () => {
+  // Every way Grok has of opening one resolves to Orkestrator's no-op.
+  await fake(
+    "grok",
+    `
+ case "$BROWSER" in *" "*|"") exit 3;; esac
+ for opener in "$BROWSER" open xdg-open; do command -v "$opener" >> "$HOME/openers"; done
+ echo 'https://auth.x.ai/device' >&2
+ echo 'Then enter this code: ABCD-1234' >&2
+ `,
+  );
+  await call("start", "grok", { action: "oauth" });
+  expect((await completed("grok")).state).toBe("succeeded");
+  const openers = (await readFile(path.join(root, "openers"), "utf8")).trim().split("\n");
+  const shim = path.join(root, "agent-accounts", ".login-shim");
+  expect(openers).toEqual(
+    ["orkestrator-no-browser", "open", "xdg-open"].map((name) => path.join(shim, name)),
+  );
+});
+
 test("Antigravity uses no-browser, binds paste-back to one attempt and verifies status on the machine", async () => {
   await fake(
     "antigravity",

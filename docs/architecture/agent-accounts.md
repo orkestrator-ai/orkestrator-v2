@@ -183,8 +183,8 @@ and sends Claude's code with `submit_agent_account_login_code`.
 
 - **Claude:** `claude auth login` with `CLAUDE_CONFIG_DIR` set. It prints the
   authorize URL and reads the pasted code from stdin. `open`, `xdg-open` and
-  `BROWSER` point at a no-op shim so the CLI never opens a browser on the
-  backend's desktop.
+  `BROWSER` resolve to a no-op shim (`envWithoutBrowser`) so the CLI never
+  opens a browser on the backend's desktop.
 - **Codex:** `codex login --device-auth` with `CODEX_HOME` set. It prints a
   verification URL and a one-time code and exits once approved. Device code
   avoids the browser flow's fixed `127.0.0.1:1455` callback.
@@ -207,6 +207,31 @@ add.
 
 The same driver signs in the host GitHub CLI (kind `"github"`; see
 [github-cli.md](github-cli.md)).
+
+### Signing in from a client on another machine
+
+The page always opens on the client, never on the machine being signed in.
+Every sign-in shows the same block (`components/sign-in/SignInDetails`): the
+one-time code, the page's address as text, **Open sign-in page**, and a copy
+button for each. `openInBrowser` rejects when the client cannot open a page,
+and the block then says to copy the address; it asks the backend to open one
+only when that backend is on this computer.
+
+| Sign-in | From a client on another machine |
+| --- | --- |
+| GitHub, Codex, Cursor, Grok | Works: a code or approval in any browser |
+| Claude, Antigravity | Works: the page shows a code to paste back |
+| Pi | Works: a code, or the final address pasted back |
+| OpenCode | A device-code method or an API key works. A method whose page returns to `127.0.0.1` cannot (`openCodeSignInReach`), and the form says so before it is started |
+| An MCP server from the agent panel | May not: the last page returns to the machine the server connects from. The panel says so while a server offers a sign-in |
+
+Grok, Pi and Antigravity also have a terminal sign-in, which opens the page on
+the machine the terminal runs on. For a session outside a container on another
+machine, the tab, the pipeline card and the agent panel offer the Settings flow
+instead (`signsInThroughMachine`, `MachineAuthRecovery`), and Claude's card
+drops **Use a terminal instead**. On the machine itself the terminals stay. A
+host too old for the Settings flow reports a `terminal` route, and the card
+then names the terminal command.
 
 ### Signing an account in again
 
@@ -318,7 +343,7 @@ it is visible.
 | Shared containers other than Claude | Machine login as described below | Manual, except Codex after its sign-in and bridge check |
 | Codex, Cursor (local or isolated) | The tab's in-card sign-in through the step's bridge (`begin_native_agent_sign_in` with the step's session key; device code on a remote connection) | Automatic after a confirmed signed-out, needs-auth or expired status changes to signed in with no pending operation. Use Retry if the bridge cannot confirm the change |
 | OpenCode | The refused model provider's own sign-in (`OpenCodeAuthRecoveryAction`); without a known provider, Settings locally or `opencode auth login` in a container's terminal | Automatic after a local provider sign-in. For a container, retry after delivery |
-| Grok, Pi, Antigravity (local or isolated) | A terminal tab in the environment running the fixed login command (`agentTerminalSignInCommand`) | Use Retry after signing in |
+| Grok, Pi, Antigravity (local or isolated) | A terminal tab in the environment running the fixed login command (`agentTerminalSignInCommand`). For a local session on another machine, that machine's Settings sign-in (`MachineAuthRecovery`) | Use Retry after signing in |
 
 Every card keeps the Retry button. Pipeline controls share a pending state, and
 a failed retry keeps its error and the retry action in the card. When an in-card
@@ -366,7 +391,9 @@ session status (`NativeAgentReadiness`). The tab locks the send button and
 uses machine recovery for shared containers. Otherwise it shows the message with the route `signIn` names: an in-tab sign-in for
 `browser-url` and `device-code` (Codex, Cursor), and otherwise the hint plus a
 terminal tab running the platform's login command (`agent-sign-in.ts`; the
-commands are fixed in the renderer, never taken from a bridge). Claude shows
+commands are fixed in the renderer, never taken from a bridge). A session on
+another machine whose terminal would open the page there uses machine recovery
+too ([above](#signing-in-from-a-client-on-another-machine)). Claude shows
 `ClaudeAuthRecoveryCard` instead. A bridge or backend that predates `signIn`
 leaves it out, and the tab then reads the platform's auth status for the route.
 
@@ -540,7 +567,7 @@ device code (`deviceCode: true`, sent to the bridge as
 - the environment is containerized, which the backend decides itself.
 
 Otherwise it keeps the browser flow. The tab banner keeps the code visible
-beside the sign-in link, and the panel's code toast stays until a read finds
+beside the page's address, and the panel's code toast stays until a read finds
 the account signed in. Bridges without a device flow ignore the body.
 
 An abandoned sign-in is cancelled on Codex's side too. The bridge keeps the
@@ -566,6 +593,9 @@ hand to bridges:
   `CursorSdkSignIn`, which keeps its own sign-in and sign-out.
 - Grok: the bridge's checks before `authenticate` (a stored login,
   `XAI_API_KEY`, an auth-provider command). Settings starts `grok login --device-auth`.
+  On macOS Grok asks the system to open the page itself, past any `open` on
+  `PATH`, so it runs under `sandbox-exec` with only that request denied
+  (`withoutSystemBrowserLaunch`); it then prints the address as usual.
 - Antigravity: `login --status` on the selected machine, falling back to
   active local bridges when unknown. Settings uses `login --no-browser`.
 - Pi and OpenCode: the provider entries in `~/.pi/agent/auth.json` and
@@ -616,7 +646,8 @@ it. It calls OpenCode 2's integration and credential routes
   sign-in. One sign-in runs at a time and is given 16 minutes. A browser
   method whose callback is a loopback (ChatGPT's browser sign-in) only
   completes when the browser is on the backend's machine; the headless method
-  works from anywhere. Settings prefers a headless method for a selected leaf or remote browser.
+  works from anywhere. On a client whose OpenCode is on another machine the form
+  prefers a headless method and warns before a loopback one.
 - **Sign out:** the provider's credentials are removed through
   `/api/credential`.
 

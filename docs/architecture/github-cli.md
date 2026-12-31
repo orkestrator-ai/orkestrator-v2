@@ -61,9 +61,18 @@ code lasts 15 minutes; the login is given 16.
 - `GH_TOKEN` and `GITHUB_TOKEN` are removed from the login's environment.
   `gh` refuses to store a login while either is set, and a token the backend
   inherited is not the login being created.
-- `open`/`xdg-open`, `BROWSER` and `GH_BROWSER` point at a no-op shim, so the
-  renderer opens the page. That also works from a browser client on another
-  machine.
+- `open`/`xdg-open`, `BROWSER` and `GH_BROWSER` resolve to a no-op shim
+  (`envWithoutBrowser`), so nothing opens on the host. `BROWSER` and
+  `GH_BROWSER` hold a bare command name: `gh` splits them on spaces, and the
+  shim's path contains one on macOS. `gh` itself opens a page only when it runs
+  in a terminal, which this sign-in never gives it.
+- The client opens the page, with `openInBrowser`: the desktop shell, or
+  `window.open` in a browser. The backend's `open_in_browser` is used only by a
+  window without either whose backend is on the same computer. A backend on
+  another machine is never asked; the client then shows the address to copy.
+  The command stays registered for older clients.
+- Backend shutdown cancels a pending sign-in (`BackendRuntime.shutdown`), so
+  its `gh auth login` child does not outlive the backend.
 - `gh` stores the token where it always does. The backend never reads the
   token during sign-in, and the CLI output is never logged.
 - An agent-test profile isolates the host's GitHub configuration, so
@@ -79,8 +88,9 @@ On startup the renderer reads the status. When `gh` is missing, or signed out
 and `canSignIn`, and the reminder is not dismissed, it shows a non-blocking
 dialog (`App.tsx`):
 
-- **Sign in to GitHub** hosts `GitHubCliSetup`: the code with a copy button,
-  **Open sign-in page**, and a waiting state until `gh` exits. The close
+- **Sign in to GitHub** hosts `GitHubCliSetup`: the code and the page's
+  address, each with a copy button, **Open sign-in page** (`SignInDetails`),
+  and a waiting state until `gh` exits. The close
   button reads **Not now** until sign-in succeeds, then **Done**.
 - **GitHub CLI not found** (no managed copy and nothing on `PATH`) shows
   install commands, **Install instructions** and **Check again**.
@@ -210,6 +220,9 @@ read the file.
 - `apps/backend/src/core/git/github-clone-browser.test.ts` — selected PAT discovery
   and missing-PAT refusal before invoking `gh`.
 
+- `e2e/agent-testing/github-sign-in-electron.spec.ts` (`mise run
+  test:agent:electron`) — a real desktop client connected to a second backend
+  with a fake `gh`: the page opens on the client and nothing opens on the host.
 - `apps/backend/src/core/git/github-cli-setup.test.ts` — status, the login
   environment, the device flow, cancellation and the agent-test refusal.
 - `apps/web/src/components/github/GitHubCliSetup.test.tsx` and

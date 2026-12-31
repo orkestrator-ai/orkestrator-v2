@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 
 import type { AgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
@@ -125,18 +125,61 @@ export interface AgentAccountLoginCommand {
 }
 
 /**
+ * What a login CLI is told to run as its browser: a no-op in the shim
+ * directory. A bare name, found through PATH, because several CLIs split
+ * `BROWSER` on spaces and the data directory's path contains one on macOS.
+ */
+const NO_BROWSER_COMMAND = "orkestrator-no-browser";
+
+/**
  * A directory holding no-op `open`/`xdg-open` so the CLI does not open a
  * browser on the backend's desktop. The renderer opens the URL itself, which
  * also works when it is a browser client on another machine.
  */
 export async function ensureBrowserShim(directory: string): Promise<string> {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const name of ["open", "xdg-open"]) {
+  for (const name of ["open", "xdg-open", "x-www-browser", "www-browser", NO_BROWSER_COMMAND]) {
     const file = path.join(directory, name);
     await fs.writeFile(file, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     await fs.chmod(file, 0o700);
   }
   return directory;
+}
+
+/** `env` with every command a login CLI opens a page with replaced by the shim. */
+export function envWithoutBrowser(
+  env: NodeJS.ProcessEnv,
+  browserShimDirectory: string,
+): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    PATH: [browserShimDirectory, env.PATH].filter(Boolean).join(path.delimiter),
+    BROWSER: NO_BROWSER_COMMAND,
+    GH_BROWSER: NO_BROWSER_COMMAND,
+  };
+}
+
+const MACOS_SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+/** Everything is allowed except asking macOS to open a page or an app. */
+const MACOS_NO_OPEN_PROFILE = "(version 1)(allow default)(deny lsopen)";
+
+/**
+ * The command for a CLI that asks macOS itself to open the page, so no
+ * `open` on PATH and no `BROWSER` can stop it. Grok's `login --device-auth`
+ * does this; it still prints the address and the code. The wrapper replaces
+ * itself with the CLI, so signals reach the CLI directly. Not for a CLI whose
+ * login lives in the Keychain, which this has not been checked with.
+ */
+export function withoutSystemBrowserLaunch(
+  command: { executable: string; args: string[] },
+  options: { platform?: NodeJS.Platform; exists?: (file: string) => boolean } = {},
+): { executable: string; args: string[] } {
+  const { platform = process.platform, exists = existsSync } = options;
+  if (platform !== "darwin" || !exists(MACOS_SANDBOX_EXEC)) return command;
+  return {
+    executable: MACOS_SANDBOX_EXEC,
+    args: ["-p", MACOS_NO_OPEN_PROFILE, command.executable, ...command.args],
+  };
 }
 
 /** Credentials inherited from the backend would pre-empt the login being created. */
@@ -163,9 +206,11 @@ export function agentAccountLoginCommand(options: {
   for (const key of INHERITED_CREDENTIAL_ENV) delete env[key];
   if (options.platform === "claude") {
     if (options.accountHome) env.CLAUDE_CONFIG_DIR = options.accountHome;
-    env.PATH = [options.browserShimDirectory, env.PATH].filter(Boolean).join(path.delimiter);
-    env.BROWSER = path.join(options.browserShimDirectory, "open");
-    return { command: options.executable, args: ["auth", "login"], env };
+    return {
+      command: options.executable,
+      args: ["auth", "login"],
+      env: envWithoutBrowser(env, options.browserShimDirectory),
+    };
   }
   if (options.accountHome) env.CODEX_HOME = options.accountHome;
   return { command: options.executable, args: ["login", "--device-auth"], env };

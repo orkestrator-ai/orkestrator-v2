@@ -585,6 +585,20 @@ describe("two BackendRuntimes in one process", () => {
     expect(cancel).toHaveBeenCalledTimes(1);
   });
 
+  test("shutdown cancels a GitHub sign-in still waiting for approval", async () => {
+    const runtime = createRuntime();
+    const cancel = mock(() => undefined);
+    await runtime.localServers.gitHubCliLogin.start(async () => ({
+      url: "https://github.com/login/device",
+      needsCode: false,
+      completion: held<void>().promise,
+      submitCode: () => undefined,
+      cancel,
+    }));
+    runtime.shutdown();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   test("the OpenCode provider sign-in, login changes and list flight are per backend", async () => {
     const first = createRuntime();
     const second = createRuntime();

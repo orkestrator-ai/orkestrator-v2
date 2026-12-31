@@ -142,7 +142,7 @@ describe("the pending fallback", () => {
     fireEvent.click(screen.getByRole("button", { name: /Copy link/ }));
 
     await waitFor(() => expect(copied).toEqual([LOGIN_URL]));
-    await waitFor(() => expect(screen.getByRole("button", { name: /Copied/ })).toBeDefined());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Link copied/ })).toBeDefined());
   });
 
   test("disables the sign-in button while a login is already in flight", async () => {

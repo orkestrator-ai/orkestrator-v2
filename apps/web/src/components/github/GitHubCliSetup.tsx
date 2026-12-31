@@ -1,8 +1,8 @@
 import { startCoordinatedPoll } from "@/lib/coordinated-poll";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, Check, Copy, ExternalLink, Loader2 } from "lucide-react";
+import { AlertCircle, Check, ExternalLink, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { writeText } from "@/lib/native/clipboard";
+import { SignInDetails } from "@/components/sign-in/SignInDetails";
 import {
   cancelGitHubCliLogin,
   getGitHubCliLogin,
@@ -46,7 +46,6 @@ export function GitHubCliSetup({
   const [checking, setChecking] = useState(true);
   const [login, setLogin] = useState<GitHubCliLoginProgress>({ state: "idle" });
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
   const mounted = useRef(true);
   // Settings may point this at another machine; the startup reminder never does.
   const { machine } = useAccountMachine();
@@ -130,7 +129,6 @@ export function GitHubCliSetup({
 
   const beginLogin = () =>
     run(async () => {
-      setCopied(false);
       setLogin(await startGitHubCliLogin(machine));
     });
 
@@ -143,12 +141,6 @@ export function GitHubCliSetup({
   const cancelLogin = () =>
     run(async () => {
       setLogin(await cancelGitHubCliLogin(login.operationId, machine));
-    });
-
-  const copyCode = (code: string) =>
-    run(async () => {
-      await writeText(code);
-      setCopied(true);
     });
 
   const signingIn = login.state === "pending";
@@ -212,34 +204,9 @@ export function GitHubCliSetup({
         {login.url ? (
           <>
             <p className="text-xs text-muted-foreground">
-              Open the page, sign in to GitHub and enter this code:
+              Open the page in any browser, sign in to GitHub and enter this code:
             </p>
-            {login.userCode ? (
-              <div className="flex items-center gap-2">
-                <code className="rounded bg-zinc-900 px-2 py-1 font-mono text-sm tracking-widest text-foreground">
-                  {login.userCode}
-                </code>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  className="h-7 w-7"
-                  aria-label="Copy code"
-                  onClick={() => void copyCode(login.userCode!)}
-                >
-                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                </Button>
-              </div>
-            ) : null}
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void openInBrowser(login.url!)}
-            >
-              <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-              Open sign-in page
-            </Button>
+            <SignInDetails url={login.url} code={login.userCode} />
             <p className="flex items-center gap-2 text-xs text-muted-foreground">
               <Loader2 className="h-3 w-3 animate-spin" />
               Waiting for you to approve the sign-in…

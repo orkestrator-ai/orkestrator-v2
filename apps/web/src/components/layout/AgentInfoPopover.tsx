@@ -32,7 +32,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn, createSessionKey } from "@/lib/utils";
-import { isRemoteGatewayConnection } from "@/lib/gateway-url";
+import { isBackendOnAnotherDevice, isRemoteGatewayConnection } from "@/lib/gateway-url";
+import { signsInThroughMachine } from "@/lib/agent-sign-in";
+import {
+  dismissSignInToast,
+  openMcpSignIn,
+  showSignInToast,
+} from "@/components/sign-in/sign-in-toast";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import type { NodeScope } from "@/lib/node-scope/node-scope";
 import { getNativeAgentData, type TabInfo } from "@/types/paneLayout";
@@ -111,31 +117,6 @@ interface ControlUpdateState {
 
 /** Host-meter freshness requested while the agent-information popover is open. */
 export const AGENT_INFO_SYSTEM_USAGE_INTERVAL_MS = 3_000;
-
-/** Account auth is shared by tabs of one environment/provider, not by all accounts. */
-function deviceCodeToastId(environmentId: string, agent: string): string {
-  return `agent-info-device-code:${JSON.stringify([environmentId, agent])}`;
-}
-
-/** The device-code toast's cancel: abandons the login on the provider's side too. */
-function cancelDeviceCodeSignIn(
-  input: {
-    environmentId: string;
-    agent: AgentPlatform;
-    logicalSessionKey: string;
-  },
-  nodeScope: NodeScope,
-): { label: string; onClick: () => void } {
-  return {
-    label: "Cancel sign-in",
-    onClick: () => {
-      toast.dismiss(deviceCodeToastId(input.environmentId, input.agent));
-      void backendForScope(nodeScope)
-        .cancelNativeAgentSignIn(input)
-        .catch(() => toast.error("Could not cancel the sign-in"));
-    },
-  };
-}
 
 interface ActiveNativeSession {
   provider: AgentPlatform;
@@ -717,39 +698,27 @@ export function AgentInfoPopover({
         setAccountReadFailed(false);
         if (status.state === "signed-in") {
           signInReadsRemaining = 0;
-          toast.dismiss(deviceCodeToastId(accountEnvironmentId, accountAgent));
+          dismissSignInToast({ environmentId: accountEnvironmentId, agent: accountAgent });
         } else {
           const pending = normalizePendingSignIn(status.pendingSignIn);
           if (pending) {
             const identity = JSON.stringify([pending.code, pending.url, pending.expiresAt]);
             if (observedPendingSignIn !== identity)
-              toast.info(`Device code: ${pending.code}`, {
-                id: deviceCodeToastId(accountEnvironmentId, accountAgent),
-                duration: pending.expiresAt - Date.now(),
-                closeButton: true,
-                cancel: cancelDeviceCodeSignIn(
-                  {
-                    environmentId: accountEnvironmentId,
-                    agent: accountAgent,
-                    logicalSessionKey: accountSessionKey,
-                  },
-                  nodeScope,
-                ),
-                action: {
-                  label: "Open sign-in link",
-                  onClick: () => {
-                    void openInBrowser(pending.url).catch(() =>
-                      toast.error("Could not open the sign-in link"),
-                    );
-                  },
+              showSignInToast(
+                {
+                  environmentId: accountEnvironmentId,
+                  agent: accountAgent,
+                  logicalSessionKey: accountSessionKey,
                 },
-              });
+                { ...pending, durationMs: pending.expiresAt - Date.now() },
+                nodeScope,
+              );
             observedPendingSignIn = identity;
             signInReadsRemaining = Math.ceil((pending.expiresAt - Date.now()) / 2_000);
             signInDeadline = pending.expiresAt;
           } else if (observedPendingSignIn || status.pendingSignIn === null) {
             observedPendingSignIn = null;
-            toast.dismiss(deviceCodeToastId(accountEnvironmentId, accountAgent));
+            dismissSignInToast({ environmentId: accountEnvironmentId, agent: accountAgent });
           }
         }
       } catch {
@@ -1771,42 +1740,31 @@ export function AgentInfoPopover({
                                   ? { deviceCode: true }
                                   : {}),
                               });
-                              // The code is needed for as long as the sign-in takes.
-                              if (result.code) {
-                                toast.info(`Device code: ${result.code}`, {
-                                  id: deviceCodeToastId(
-                                    activeSession.environmentId,
-                                    activeSession.provider,
-                                  ),
-                                  duration: NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS,
-                                  closeButton: true,
-                                  cancel: cancelDeviceCodeSignIn(
-                                    {
-                                      environmentId: activeSession.environmentId,
-                                      agent: activeSession.provider,
-                                      logicalSessionKey: activeSession.sessionKey,
-                                    },
-                                    nodeScope,
-                                  ),
-                                  ...(result.url
-                                    ? {
-                                        action: {
-                                          label: "Open sign-in link",
-                                          onClick: () => {
-                                            void openInBrowser(result.url!).catch(() =>
-                                              toast.error("Could not open the sign-in link"),
-                                            );
-                                          },
-                                        },
-                                      }
-                                    : {}),
-                                });
-                              }
+                              // Needed for as long as the sign-in takes. Where this
+                              // client is not the backend's own computer, the address
+                              // stays in view even without a code: a browser may block
+                              // a page opened this long after the click.
+                              const showDetails = () =>
+                                showSignInToast(
+                                  {
+                                    environmentId: activeSession.environmentId,
+                                    agent: activeSession.provider,
+                                    logicalSessionKey: activeSession.sessionKey,
+                                  },
+                                  { ...result, durationMs: NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS },
+                                  nodeScope,
+                                );
+                              if (
+                                result.code ||
+                                (result.url && isBackendOnAnotherDevice(nodeScope))
+                              )
+                                showDetails();
                               reader?.watchSignIn();
                               // Opening a browser is independent of starting the login.
                               if (result.url) {
                                 void openInBrowser(result.url).catch(() => {
                                   toast.error("Could not open the sign-in link");
+                                  if (!result.code) showDetails();
                                 });
                               }
                             })
@@ -1816,10 +1774,15 @@ export function AgentInfoPopover({
                         </Button>
                       ) : null}
                     </div>
-                    {sessionContainerId &&
-                    loginScope === "shared" &&
-                    auth.state !== "signed-in" &&
-                    activeSession.provider !== "claude" ? (
+                    {(signsInThroughMachine(
+                      activeSession.provider,
+                      sessionContainerId,
+                      nodeScope,
+                    ) ||
+                      (sessionContainerId &&
+                        loginScope === "shared" &&
+                        activeSession.provider !== "claude")) &&
+                    auth.state !== "signed-in" ? (
                       <MachineAuthRecovery
                         platform={activeSession.provider}
                         containerId={sessionContainerId}
@@ -1834,7 +1797,14 @@ export function AgentInfoPopover({
                         <ClaudeAccountSignInAction containerId={sessionContainerId} />
                       </div>
                     ) : null}
-                    {loginScope !== "shared" && auth.signIn?.hint && auth.state !== "signed-in" ? (
+                    {loginScope !== "shared" &&
+                    auth.signIn?.hint &&
+                    auth.state !== "signed-in" &&
+                    !signsInThroughMachine(
+                      activeSession.provider,
+                      sessionContainerId,
+                      nodeScope,
+                    ) ? (
                       <p className="mt-2 leading-relaxed text-muted-foreground">
                         {auth.signIn.hint}
                       </p>
@@ -1857,9 +1827,8 @@ export function AgentInfoPopover({
                         serverId: server.id,
                         action,
                       });
-                      if (result.url) {
-                        window.open(result.url, "_blank", "noopener,noreferrer");
-                      }
+                      // Not `window.open`, which the desktop window denies.
+                      if (result.url) await openMcpSignIn(result.url, server.name, nodeScope);
                     })
                   }
                 />

@@ -508,7 +508,7 @@ describe("openLinkExternally", () => {
       });
     }
 
-    test("without a shell opener the fallback still addresses the leaf", async () => {
+    test("without a shell opener the other computer is never asked to open the page", async () => {
       identify(false);
       window.orkestrator = { ...window.orkestrator, shell: undefined } as typeof window.orkestrator;
       const leaf = openLeaf(leafClient());
@@ -520,7 +520,10 @@ describe("openLinkExternally", () => {
         scope: leaf,
       });
 
-      expect(invokeMock).toHaveBeenCalledWith("open_in_browser", { url: `${LEAF_PROXY}/3000` });
+      expect(invokeMock.mock.calls.some(([command]) => command === "open_in_browser")).toBe(false);
+      expect(error).toHaveBeenCalledWith("Could not open the link", {
+        description: "This window cannot open web pages. Copy the address into a browser.",
+      });
     });
 
     test("a client that cannot address the leaf's ports opens nothing and says so", async () => {

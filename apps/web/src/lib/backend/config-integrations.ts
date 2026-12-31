@@ -20,7 +20,11 @@ import {
   type SettingSourcesLayers,
 } from "@/lib/portal/command-node-config";
 import type { ResetSettingExpectation } from "@orkestrator/protocol/setting-sources";
-import { getGatewayBaseUrl, resolveGatewayLoopbackBaseUrl } from "@/lib/gateway-url";
+import {
+  backendOnThisDevice,
+  getGatewayBaseUrl,
+  resolveGatewayLoopbackBaseUrl,
+} from "@/lib/gateway-url";
 import { shellOpenExternal } from "@/lib/native/shell";
 import type {
   Environment,
@@ -770,6 +774,12 @@ export function createConfigIntegrationsApi(client: BackendClient) {
     });
   }
 
+  /**
+   * Opens a page for the person at this client. Rejects when this client
+   * cannot, so a caller that must get them there (a sign-in) shows the address
+   * too: a backend on another machine is never asked, because it would open
+   * the page on a desktop nobody is looking at.
+   */
   async function openInBrowser(url: string): Promise<void> {
     // The Electron main process always runs on the client, even when this
     // renderer's backend commands are routed to a remote Orkestrator server.
@@ -781,7 +791,11 @@ export function createConfigIntegrationsApi(client: BackendClient) {
       window.open(url, "_blank", "noopener,noreferrer");
       return;
     }
-    return native().open_in_browser({ url });
+    if (!backendOnThisDevice()) {
+      throw new Error("This window cannot open web pages. Copy the address into a browser.");
+    }
+    // The window's own backend, never the node this binding belongs to.
+    return nativeSessions(commandBackendClient).open_in_browser({ url });
   }
 
   async function revealInFileManager(path: string): Promise<void> {

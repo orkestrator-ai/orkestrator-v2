@@ -90,7 +90,9 @@ export {
 export {
   beginAgentAccountLogin,
   ensureBrowserShim,
+  envWithoutBrowser,
   INHERITED_CREDENTIAL_ENV,
+  withoutSystemBrowserLaunch,
   type AgentAccountLoginHandle,
   type SpawnLike,
 } from "./login.js";

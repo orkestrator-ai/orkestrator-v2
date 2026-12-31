@@ -83,7 +83,7 @@ function harness(options: { confirmed?: boolean; lifecycleHook?: boolean } = {})
   const exec = spyOn(backend, "exec").mockImplementation(async (args: string[]) => ({
     status: args.includes("set-hook") ? (options.lifecycleHook === false ? 1 : 0) : alive ? 0 : 1,
     stdout: "",
-    stderr: "",
+    stderr: alive || args.includes("set-hook") ? "" : "can't find session: ork-tab",
   }));
   /** Execs other than the one-off session-closed ring the loop arms at start. */
   const loopExecs = () => exec.mock.calls.filter(([args]) => !args.includes("set-hook"));
@@ -484,6 +484,79 @@ describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2
       expect(h.emitted.some((payload) => payload.kind === "stopped")).toBe(!serverRuns);
     },
   );
+
+  const MISSING_SOCKET = "error connecting to /tmp/tmux-501/default (No such file or directory)";
+  const EXITED_SERVER = "no server running on /tmp/tmux-501/default";
+
+  /** Answers `has-session` with `probe`, on a host without /proc that runs an unrelated tmux. */
+  const answerProbe = (
+    h: ReturnType<typeof harness>,
+    probe: () => { status: number; stderr: string },
+  ) => {
+    h.setAlive(false);
+    h.exec.mockImplementation(async (args: string[]) => {
+      if (args[0] === "ps") return { status: 0, stdout: "1 launchd\n7 tmux\n", stderr: "" };
+      if (args[0] === "sh") return { status: 3, stdout: "", stderr: "" };
+      return { stdout: "", ...probe() };
+    });
+  };
+  const stopped = (h: ReturnType<typeof harness>) =>
+    h.emitted.some((payload) => payload.kind === "stopped");
+
+  test.each([
+    ["a server that exited", EXITED_SERVER],
+    ["a refused connection", "error connecting to /tmp/tmux-501/default (Connection refused)"],
+    [
+      "a stopped container",
+      `Error response from daemon: container ${"c".repeat(64)} is not running`,
+    ],
+    ["a removed container", "Error response from daemon: No such container: cccccccccccc"],
+  ])("%s ends the session although an unrelated tmux process runs", async (_name, stderr) => {
+    const h = (active = harness());
+    await h.start();
+    await h.bindTranscript();
+    await h.reachIdle();
+    answerProbe(h, () => ({ status: 1, stderr }));
+    await h.ring();
+    if (!stopped(h)) await h.elapse();
+    expect(stopped(h)).toBe(true);
+    expect(h.sessions.get("env", "tab")).toBeUndefined();
+    // The answer is proof by itself; no process census is needed.
+    expect(h.exec.mock.calls.some(([args]) => args[0] === "ps")).toBe(false);
+  });
+
+  test("a probe that proves nothing keeps the session until one confirms it ended", async () => {
+    const h = (active = harness());
+    await h.start();
+    await h.bindTranscript();
+    await h.reachIdle();
+    let probes = 0;
+    let probe: () => { status: number; stderr: string } = () => ({ status: 0, stderr: "" });
+    answerProbe(h, () => {
+      probes += 1;
+      return probe();
+    });
+    /** Runs the loop until it has asked again, and reports whether it kept the session. */
+    const keeps = async (next: typeof probe) => {
+      probe = next;
+      const before = probes;
+      for (let read = 0; read < 4 && probes === before; read += 1) await h.elapse();
+      expect(probes).toBeGreaterThan(before);
+      return h.sessions.get("env", "tab") === h.session && !stopped(h);
+    };
+    expect(await keeps(() => ({ status: -1, stderr: "Command timed out" }))).toBe(true);
+    expect(
+      await keeps(() => {
+        throw new Error("spawn docker ENOENT");
+      }),
+    ).toBe(true);
+    expect(await keeps(() => ({ status: 1, stderr: MISSING_SOCKET }))).toBe(true);
+    expect(await keeps(() => ({ status: 1, stderr: "Cannot connect to the Docker daemon" }))).toBe(
+      true,
+    );
+    expect(await keeps(() => ({ status: 1, stderr: "can't find session: ork-tab" }))).toBe(false);
+    expect(stopped(h)).toBe(true);
+  });
 
   test.each([false, true])(
     "peer rings during death detection preserve the replacement fence (replaced: %s)",

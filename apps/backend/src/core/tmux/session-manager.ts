@@ -53,7 +53,8 @@ import {
   delay,
   existsSync,
   confirmTmuxSessionGone,
-  isTmuxNoServerMessage,
+  isTmuxContainerGoneMessage,
+  isTmuxServerExitedMessage,
   parseTmuxAgentObservation,
   parseTmuxSelectionPrompt,
   parseTmuxSessionNames,
@@ -1024,7 +1025,9 @@ export class TmuxSession {
         const sessions = context.runtime.tmux.sessions;
         await sessions.installLock(this.environmentId).runExclusive(async () => {
           if (this.stopRequested || sessions.get(this.environmentId, this.tabId) !== this) return;
-          if (await this.mayStillRun().catch(() => false)) return;
+          // A probe that could not run says nothing about the session: keep it,
+          // and ask again on the next liveness read.
+          if (!(await this.confirmedGone().catch(() => false))) return;
           if (this.stopRequested) return;
           removed = sessions.removeIfSame(this.environmentId, this.tabId, this);
           if (!removed) return;
@@ -1318,20 +1321,20 @@ export class TmuxSession {
   }
 
   /**
-   * Whether the session must be kept: it answers, or no server answers and a
-   * tmux process that might be its server still runs. A live server whose
-   * socket file was deleted gives the same error as one that exited, so the
-   * poll loop asks for the same proof as every other cleanup
-   * ({@link confirmTmuxSessionGone}) before it drops the hooks and the
-   * session's attribution.
+   * Whether the session is shown to have ended, which the poll loop needs
+   * before it drops the hooks and the session's attribution. The server
+   * saying the session is missing, a server that exited and a container that
+   * stopped are each proof. A missing socket file is not: a live server whose
+   * file was deleted gives the same error, so that answer takes the process
+   * census of every other cleanup ({@link confirmTmuxSessionGone}). A timeout
+   * or any other failure proves nothing.
    */
-  private async mayStillRun(): Promise<boolean> {
+  private async confirmedGone(): Promise<boolean> {
     const out = await this.backend.exec([this.tmuxCommand, "has-session", "-t", this.tmuxSession]);
-    if (out.status === 0) return true;
-    return (
-      isTmuxNoServerMessage(out.stderr) &&
-      !(await confirmTmuxSessionGone(out.stderr, (args) => this.backend.exec(args)))
-    );
+    if (out.status === 0) return false;
+    if (isTmuxServerExitedMessage(out.stderr)) return true;
+    if (this.backend.kind === "container" && isTmuxContainerGoneMessage(out.stderr)) return true;
+    return confirmTmuxSessionGone(out.stderr, (args) => this.backend.exec(args));
   }
 
   async tmuxAlive(): Promise<boolean> {
@@ -2262,7 +2265,7 @@ export async function killEnvironmentTmuxSessions(
     }
     const failure = shared.isTmuxNoServerMessage(listed.stderr)
       ? "The tmux socket is unreachable and a live server could not be ruled out. Check the tmux server and restore its socket before retrying."
-      : /container .* is not running|no such container/i.test(listed.stderr)
+      : isTmuxContainerGoneMessage(listed.stderr)
         ? "The container is unavailable. Check its state before retrying tmux cleanup."
         : `tmux list-sessions failed (status ${listed.status}). Check workspace and tmux socket permissions.`;
     return { killed: [], complete: false, failure };

@@ -192,6 +192,27 @@ export function isTmuxNoServerMessage(value: unknown): boolean {
   );
 }
 
+/**
+ * True when tmux found its socket file but nobody listening on it, which is
+ * what a server leaves behind when it exits. A live server whose socket file
+ * was deleted gives `(No such file or directory)` instead, so this answer
+ * needs no process census to show that a session ended.
+ */
+export function isTmuxServerExitedMessage(value: unknown): boolean {
+  return /no server running on \S|error connecting to \S.* \(connection refused\)/i.test(
+    String(value),
+  );
+}
+
+/**
+ * True when Docker answered that the container is stopped or gone, and every
+ * process in it with it. A paused or restarting container and an unreachable
+ * daemon do not match: none of them says that a session ended.
+ */
+export function isTmuxContainerGoneMessage(value: unknown): boolean {
+  return /container \S+ is not running|no such container/i.test(String(value));
+}
+
 /** True when tmux confirms that a target disappeared before cleanup reached it. */
 export function isMissingTmuxSessionError(value: unknown): boolean {
   return /can't find session|no sessions/i.test(String(value));

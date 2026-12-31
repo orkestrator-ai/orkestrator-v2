@@ -118,7 +118,10 @@ all_args="$*"
 case "$all_args" in
   "has-session -t "*" ; capture-pane -t "*)
     sequence_session="$3"
-    [ -n "$sequence_session" ] && [ -f "$FAKE_TMUX_ALIVE/$sequence_session" ] || exit 1
+    [ -n "$sequence_session" ] && [ -f "$FAKE_TMUX_ALIVE/$sequence_session" ] || {
+      printf "can't find session: %s\\n" "$sequence_session" >&2
+      exit 1
+    }
     shift 4
     exec "$0" "$@"
     ;;
@@ -141,6 +144,7 @@ done
 case "$command" in
   has-session)
     [ -n "$session_name" ] && [ -f "$FAKE_TMUX_ALIVE/$session_name" ] && exit 0
+    printf "can't find session: %s\\n" "$session_name" >&2
     exit 1
     ;;
   new-session)
@@ -607,6 +611,7 @@ async function main() {
       const sessionPath = path.join(aliveDir, sessionName);
       if (tmuxCommand === "has-session") {
         if (sessionName && fs.existsSync(sessionPath)) return;
+        process.stderr.write("can't find session: " + sessionName + "\\n");
         process.exitCode = 1;
         return;
       }

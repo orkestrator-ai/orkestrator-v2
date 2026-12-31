@@ -49,6 +49,7 @@ import {
   openCompressedEventStream,
   readGatewayMetrics,
   requestUrl,
+  runScenarioScript,
   startGateway,
   waitUntil,
 } from "./gateway-test-harness.js";
@@ -1065,7 +1066,8 @@ describe("remote gateway", () => {
       };
       const { OrkestratorGateway } = await import(${JSON.stringify(gatewayModule)});
       // Started once the gateway is loaded: on a starved host loading it takes
-      // longer than the whole scenario.
+      // longer than the whole scenario. A load that hangs is ended by the
+      // parent's limit on this process (runScenarioScript).
       setTimeout(() => { console.log("TIMED_OUT"); process.exit(1); }, 25000);
 
       const body = randomBytes(${streaming ? 256 * 1024 : 12 * 1024 * 1024}).toString("base64");
@@ -1220,20 +1222,29 @@ describe("remote gateway", () => {
     `,
       );
 
-      const scenario = Bun.spawn([process.execPath, scriptPath], {
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [exitCode, stdout, stderr] = await Promise.all([
-        scenario.exited,
-        new Response(scenario.stdout).text(),
-        new Response(scenario.stderr).text(),
-      ]);
+      const { exitCode, stdout, stderr } = await runScenarioScript(scriptPath);
       expect(stderr).toBe("");
       expect(stdout).toContain("SECOND_REQUEST_SERVED");
       expect(exitCode).toBe(0);
     });
   }
+
+  test("a scenario child whose import never finishes is killed, not left running", async () => {
+    const dataDir = await createTempDir("ork-gateway-stalled-import-");
+    await writeFile(
+      path.join(dataDir, "stalled-module.ts"),
+      "setInterval(() => {}, 1_000);\nawait new Promise(() => {});\nexport {};\n",
+    );
+    const scriptPath = path.join(dataDir, "stalled-scenario.ts");
+    await writeFile(
+      scriptPath,
+      'await import("./stalled-module.ts");\nsetTimeout(() => process.exit(1), 1);\n',
+    );
+    // It rejects only after the child has exited.
+    await expect(runScenarioScript(scriptPath, 1_000)).rejects.toThrow(
+      "did not exit within 1000 ms and was killed (SIGKILL)",
+    );
+  });
 
   test("serves renderer requests through a configured dev server proxy", async () => {
     const devServer = createServer((request, response) => {

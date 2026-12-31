@@ -651,6 +651,45 @@ export function stallSocket(ws: WebSocket) {
 
 export const HELD_INPUT = new TextEncoder().encode("held");
 
+/**
+ * How long a scenario child may live, its startup included. Shorter than the
+ * default test budget (`tests/default-test-timeout.ts`), so a child that hangs
+ * is killed and reaped before its test gives up on it.
+ */
+const SCENARIO_LIFETIME_MS = 55_000;
+
+/**
+ * Runs a scenario script in its own Bun process and collects its output. A
+ * script's own timer only covers what runs after its imports; this bounds the
+ * whole child, and rejects once a child that overran it has been killed.
+ */
+export async function runScenarioScript(
+  scriptPath: string,
+  lifetimeMs = SCENARIO_LIFETIME_MS,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const child = Bun.spawn([process.execPath, scriptPath], { stdout: "pipe", stderr: "pipe" });
+  let overran = false;
+  const watchdog = setTimeout(() => {
+    overran = true;
+    child.kill("SIGKILL");
+  }, lifetimeMs);
+  try {
+    const [exitCode, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    if (overran) {
+      throw new Error(
+        `Scenario did not exit within ${lifetimeMs} ms and was killed (${child.signalCode}): ${stdout}${stderr}`,
+      );
+    }
+    return { exitCode, stdout, stderr };
+  } finally {
+    clearTimeout(watchdog);
+  }
+}
+
 /** The first terminal operation blocks, so later ones wait on the session's ordering tail. */
 export function blockingTerminalBackend() {
   let release!: () => void;

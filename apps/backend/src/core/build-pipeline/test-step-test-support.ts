@@ -4,6 +4,7 @@ import {
   REVIEW_VALIDATION_WORKER_LOST,
   type ReviewValidationResult,
   type ReviewValidationRun,
+  type ReviewValidationStoppedBy,
   type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
 import type { StructuredReviewReport } from "@orkestrator/protocol/structured-review";
@@ -110,6 +111,8 @@ export class FakeRepository {
   outcomes = new Map<string, Outcome>();
   /** The tests of a command that runs a suite, which decide whether it passes. */
   suites = new Map<string, SuiteTest[]>();
+  /** What a failed command stopped for, as the reader finds it. */
+  stoppedBy = new Map<string, ReviewValidationStoppedBy>();
   /** Programs the machine has, whatever a Fix says of them. */
   installed: string[] = [];
   /** Every command the runner started, in order, with the commit. */
@@ -257,9 +260,16 @@ export class FakeRepository {
     const files = this.outcome(result.command).filter(
       (entry) => !["unclear", "missing-tool", "no-docker"].includes(entry.outcome),
     );
+    // A missing tool counts only once the reader looked it up.
+    const lacksTool = result.limitation?.startsWith("The tool `pytest` is missing") === true;
+    const stoppedBy =
+      lookFor &&
+      (this.stoppedBy.get(result.command) ??
+        (lacksTool ? { missing: [{ kind: "program" as const, name: "pytest" }] } : undefined));
     return {
       resultId,
       status: result.status,
+      ...(stoppedBy ? { stoppedBy } : {}),
       ...(files.length
         ? {
             summary: {

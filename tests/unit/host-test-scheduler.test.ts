@@ -1173,22 +1173,50 @@ test("a reused owner pid releases capacity instead of stranding it", async () =>
 test("admission queue time excludes runner setup and idle gaps", async () => {
   const { directory } = fixture();
   const channel = path.join(directory, "channel.json");
+  // Only the test moves this clock, so the time a busy host really takes to
+  // admit a group cannot reach the totals. Every span is a different power of
+  // ten: a wrong total shows which one was counted.
+  const SETUP_MS = 1,
+    WAIT_MS = 10,
+    RUN_MS = 100,
+    IDLE_MS = 1_000,
+    TEARDOWN_MS = 10_000;
+  let elapsed = 0;
   const admission = createTestAdmission(
     directory,
     {
       ORKESTRATOR_TEST_SCHEDULER_DIR: directory,
       ORKESTRATOR_VALIDATION_SCHEDULER_STATE: channel,
     },
-    () => {},
+    (line) => {
+      // The group has joined the queue here and is not admitted yet.
+      if (line === "QUEUED timing: waiting for host capacity") elapsed += WAIT_MS;
+    },
+    { clock: () => elapsed },
   );
+  const published = () => {
+    const { queuedMs, executionMs } = JSON.parse(readFileSync(channel, "utf8")) as {
+      queuedMs: number;
+      executionMs: number;
+    };
+    return { queuedMs, executionMs };
+  };
   const group = { name: "timing", command: "unused", args: [], exclusive: true };
-  await Bun.sleep(350); // setup before the first group
-  await admission.run(group, async () => ({ status: 0 }));
-  await Bun.sleep(350); // idle gap between groups
-  await admission.run(group, async () => ({ status: 0 }));
-  admission.close();
-  const value = JSON.parse(readFileSync(channel, "utf8")) as { queuedMs: number };
-  expect(value.queuedMs).toBeLessThan(200);
+  const execute = async () => {
+    elapsed += RUN_MS;
+    return { status: 0 };
+  };
+  try {
+    elapsed += SETUP_MS; // before the first group
+    expect((await admission.run(group, execute)).status).toBe(0);
+    expect(published()).toEqual({ queuedMs: WAIT_MS, executionMs: RUN_MS });
+    elapsed += IDLE_MS; // between groups
+    expect((await admission.run(group, execute)).status).toBe(0);
+    elapsed += TEARDOWN_MS; // after the last group
+  } finally {
+    admission.close();
+  }
+  expect(published()).toEqual({ queuedMs: 2 * WAIT_MS, executionMs: 2 * RUN_MS });
 });
 
 test("a failed publish in the admission finally does not discard a group's result", async () => {

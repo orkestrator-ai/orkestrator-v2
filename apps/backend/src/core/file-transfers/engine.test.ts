@@ -276,7 +276,7 @@ describe("paths", () => {
 describe("recovery", () => {
   const BLOCKS = 12;
 
-  /** A destination that loses its connection after `count` blocks. */
+  /** A destination that loses its connection after `count` blocks; which ones is up to timing. */
   function cutAfter(destination: TransferDestination, count: number) {
     let written = 0;
     return withMethods(destination, {
@@ -284,6 +284,25 @@ describe("recovery", () => {
         if (written >= count) throw transient("lost", "gone");
         written += 1;
         await destination.write(...args);
+      },
+    });
+  }
+
+  /** A destination that gets exactly `blocks` and loses its connection for every other one. */
+  function cutExcept(destination: TransferDestination, blocks: readonly number[]) {
+    const left = new Set(blocks);
+    const { promise: written, resolve } = Promise.withResolvers<void>();
+    return withMethods(destination, {
+      write: async (...args) => {
+        const block = args[2];
+        if (!blocks.includes(block)) {
+          // Not before the others are there: this failure ends the pump.
+          await written;
+          throw transient("lost", "gone");
+        }
+        await destination.write(...args);
+        left.delete(block);
+        if (left.size === 0) resolve();
       },
     });
   }
@@ -372,10 +391,17 @@ describe("recovery", () => {
     const data = noise(6 * BLOCK_BYTES);
     writeFileSync(from("a"), data);
     const first = await fixture.ends_(["a"]);
+    const held = [0, 1, 2, 3, 4];
     await failure(
-      pump({ source: first.source, destination: cutAfter(first.destination, 5), signal: never }),
+      pump({
+        source: first.source,
+        destination: cutExcept(first.destination, held),
+        signal: never,
+      }),
     );
     await fixture.restart();
+    // The damage has to hit a block that is there: in a gap it would be none.
+    expect(fixture.journal.blocks("t", 0, 0, 6)).toEqual(held);
     const [temp] = temporaries(fixture.to);
     const staged = readFileSync(to(temp!));
     staged[BLOCK_BYTES + 5]! ^= 0xff;
@@ -393,8 +419,7 @@ describe("recovery", () => {
       destination: second.destination,
       signal: never,
     });
-    expect(sent).toHaveLength(2);
-    expect(sent).toContain(1);
+    expect(sent.toSorted((a, b) => a - b)).toEqual([1, 5]);
     expect(sha256(readFileSync(to("a")))).toBe(sha256(data));
   });
 

@@ -7,6 +7,7 @@ import {
   NodeOutcomeUnknownError,
   NodeUnavailableError,
   type ContractEnvelope,
+  type NodeUnavailableReason,
 } from "./node-link.js";
 
 /**
@@ -299,6 +300,8 @@ export class NodeOutcomeLedger {
 
 export interface RoutableLink {
   readonly connected: boolean;
+  /** Why it is not connected, when the user has to act before it can be. */
+  readonly unavailableReason?: NodeUnavailableReason;
   invoke<T>(
     command: string,
     args?: Record<string, unknown>,
@@ -344,6 +347,7 @@ export async function routeToNode<T>(input: {
       read
         ? "That node is not connected; its last-known state is shown."
         : "That node is not connected, so changes to it are disabled.",
+      input.link?.unavailableReason,
     );
   }
   const signal = read ? input.signal : undefined;

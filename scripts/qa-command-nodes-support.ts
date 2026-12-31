@@ -2,19 +2,19 @@
  * Shared harness for the real-stack command-node QA scripts
  * (`qa-command-nodes.ts`, `qa-coordinator-image-mail.ts`).
  *
- * Each backend runs from source with a temporary data directory, a loopback
- * listener on an ephemeral port (never the fixed 34121/34122) and a private
- * random gateway token that is never printed. Only processes started here are
+ * Each backend runs from source with a temporary data directory, loopback
+ * listeners on free ports chosen before they are bound (never one of the
+ * harness's `FORBIDDEN_PORTS`) and a private random gateway token that is
+ * never printed. Only processes started here are
  * ever signalled, through the handle recorded at spawn time.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { DEFAULT_CONTROL_MCP_PORT, DEFAULT_GATEWAY_PORT } from "../apps/backend/src/fixed-ports.js";
+import { freePorts } from "./two-node/harness.js";
 
 const repo = path.resolve(import.meta.dir, "..");
 
@@ -42,25 +42,17 @@ export function qaRun(prefix: string): QaRun {
   };
 }
 
-async function freePort(): Promise<number> {
-  for (;;) {
-    const port = await new Promise<number>((resolve, reject) => {
-      const server = createServer();
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        const address = server.address();
-        server.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-      });
-    });
-    if (port !== DEFAULT_GATEWAY_PORT && port !== DEFAULT_CONTROL_MCP_PORT) return port;
-  }
-}
+/** Every port a node of this run was given, so no two listeners share one. */
+const takenPorts = new Set<number>();
 
 export type Node = {
   name: string;
   dir: string;
   token: string;
+  /** The client gateway's port. */
   port: number;
+  /** The backend's other listeners, which would otherwise take any port the OS offers. */
+  otherPorts: { control: number; controlMcp: number; agentTools: number };
   commandNode: boolean;
   child?: ChildProcess;
   output: string[];
@@ -68,11 +60,18 @@ export type Node = {
 };
 
 export async function makeNode(name: string, commandNode: boolean): Promise<Node> {
+  const [port, control, controlMcp, agentTools] = (await freePorts(4, takenPorts)) as [
+    number,
+    number,
+    number,
+    number,
+  ];
   return {
     name,
     dir: await mkdtemp(path.join(tmpdir(), `ork-cn-qa-${name.toLowerCase()}-`)),
     token: randomBytes(24).toString("base64url"),
-    port: await freePort(),
+    port,
+    otherPorts: { control, controlMcp, agentTools },
     commandNode,
     output: [],
   };
@@ -90,12 +89,15 @@ export async function makeNode(name: string, commandNode: boolean): Promise<Node
  * namespace needs no privilege and changes nothing on the host: no network,
  * firewall or Docker state. `unshare` and `sh` exec in place, so the recorded
  * child is the backend itself.
+ *
+ * `preload` is a module Bun loads into the backend first, to change its timing.
  */
 export function start(
   node: Node,
-  options: { isolateHome?: boolean; hide?: string[] } = {},
+  options: { isolateHome?: boolean; hide?: string[]; preload?: string } = {},
 ): Promise<void> {
   const args = [
+    ...(options.preload ? ["--preload", options.preload] : []),
     "apps/backend/src/main.ts",
     "--data-dir",
     path.join(node.dir, "data"),
@@ -105,6 +107,10 @@ export function start(
     "--port",
     String(node.port),
     "--strict-gateway-port",
+    "--control-port",
+    String(node.otherPorts.control),
+    "--agent-tools-port",
+    String(node.otherPorts.agentTools),
     "--runtime-flavor",
     "agent-test",
     "--worktree-dir",
@@ -142,7 +148,7 @@ export function start(
         ? { HOME: node.dir, XDG_CONFIG_HOME: path.join(node.dir, "xdg-config") }
         : {}),
       ORKESTRATOR_GATEWAY_TOKEN: node.token,
-      ORKESTRATOR_CONTROL_MCP_PORT: "0",
+      ORKESTRATOR_CONTROL_MCP_PORT: String(node.otherPorts.controlMcp),
     },
   });
   node.child = child;

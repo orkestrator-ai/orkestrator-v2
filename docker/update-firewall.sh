@@ -228,6 +228,11 @@ list_entries() {
     echo "Current allowed-domains ipset entries:"
     echo "========================================"
     ipset list allowed-domains
+    # Addresses the name checks opened from their own DNS answers.
+    if ipset list "$ORK_ANSWER_SET" &>/dev/null; then
+        echo
+        ipset list "$ORK_ANSWER_SET"
+    fi
 }
 
 # Replace the host service ports of a policy 2 or 3 firewall. The new chain is

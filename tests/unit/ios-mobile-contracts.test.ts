@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   availableSimulatorNames,
   builtApplicationPath,
   compareRuntimeDescending,
+  firstLaunchProblem,
   parseSimulatorArguments,
   runtimeVersion,
   selectFirstAvailableSimulator,
@@ -100,6 +103,55 @@ describe("iOS simulator orchestration", () => {
       "/tmp/derived/Build/Products/Debug-iphonesimulator/OrkestratorMobile.app",
     );
   });
+
+  test("names an unfinished Xcode setup and lets a finished one through", () => {
+    expect(firstLaunchProblem(() => ({ status: 0, stderr: "" }))).toBeUndefined();
+
+    const unfinished = firstLaunchProblem(() => ({ status: 69, stderr: "needs components\n" }));
+    expect(unfinished).toContain("first-launch setup is not complete");
+    expect(unfinished).toContain("exited with status 69");
+    expect(unfinished).toContain("sudo xcodebuild -runFirstLaunch");
+    expect(unfinished).toContain("needs components");
+
+    expect(
+      firstLaunchProblem(() => ({ status: null, stderr: "", error: new Error("no xcodebuild") })),
+    ).toBe("Could not run xcodebuild: no xcodebuild");
+  });
+
+  // `simctl` never returns while that setup is unfinished, so both commands have
+  // to stop before their first call to it.
+  test.each(["scripts/test-ios.ts", "scripts/run-ios-simulator.ts"])(
+    "%s stops before simctl while Xcode's setup is unfinished",
+    (script) => {
+      const directory = mkdtempSync(path.join(tmpdir(), "ork-ios-setup-"));
+      try {
+        const bin = path.join(directory, "bin");
+        const simctlCalled = path.join(directory, "simctl-called");
+        mkdirSync(bin);
+        writeFileSync(path.join(bin, "xcodebuild"), "#!/bin/sh\nexit 69\n", { mode: 0o755 });
+        writeFileSync(path.join(bin, "xcrun"), '#!/bin/sh\n: > "$SIMCTL_CALLED"\nexit 1\n', {
+          mode: 0o755,
+        });
+        const result = spawnSync(process.execPath, [path.join(root, script)], {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            DEVELOPER_DIR: directory,
+            PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+            SIMCTL_CALLED: simctlCalled,
+          },
+        });
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(
+          process.platform === "darwin" ? "first-launch setup is not complete" : "requires macOS",
+        );
+        expect(existsSync(simctlCalled)).toBe(false);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("uses argument-array process spawning and fails closed on malformed simulator JSON", () => {
     const source = read("scripts/run-ios-simulator.ts");

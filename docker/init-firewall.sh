@@ -33,6 +33,10 @@ IFS=$'\n\t'       # Stricter word splitting
 # are marked, and only marked TCP and DNS leave the namespace. With the daemon
 # gone, redirected traffic has nowhere to go: the namespace stays closed.
 #
+# The daemon also opens the public addresses its DNS answers give an allowed
+# name, in a set of its own (allowed-answers). A connection to one of those is
+# relayed only when it asks for an allowed name over TLS or HTTP.
+#
 # Allowed domains are resolved into a set whose addresses expire (see
 # firewall-domains.sh); a root refresher re-resolves them on their TTL, and
 # `update-firewall.sh --set-domains` replaces the list in place, durably.
@@ -132,6 +136,7 @@ iptables -t mangle -F
 iptables -t mangle -X
 ipset destroy allowed-domains 2>/dev/null || true
 ipset destroy "$ORK_NEXT_SET" 2>/dev/null || true
+ipset destroy "$ORK_ANSWER_SET" 2>/dev/null || true
 
 # 2. Selectively restore ONLY internal Docker DNS resolution
 if [ -n "$DOCKER_DNS_RULES" ]; then
@@ -164,6 +169,9 @@ FILTER_STATE=$(ork_filter_state)
 FILTER_MATCH=()
 if [ "$FILTER_STATE" = enforced ]; then
     echo "Starting name checks (SNI, Host and DNS)"
+    # Before the names: rewriting them makes a daemon that is already running
+    # write its addresses again.
+    ork_create_set "$ORK_ANSWER_SET"
     ork_write_filter_names "$DOMAINS_CSV"
     if ! ork_start_filter; then
         echo "ERROR: the name-check daemon did not start"
@@ -206,6 +214,7 @@ if [ "$FILTER_STATE" = enforced ]; then
     # with the output interface it was first routed to, not loopback, so it
     # is admitted by its new destination.
     iptables -A OUTPUT -p tcp -d "$FILTER_ADDRESS" --dport "$ORK_FILTER_PROXY_PORT" -j ACCEPT
+    iptables -A OUTPUT -p tcp -d "$FILTER_ADDRESS" --dport "$ORK_FILTER_NAMED_PORT" -j ACCEPT
     iptables -A OUTPUT -p tcp -d "$FILTER_ADDRESS" --dport "$ORK_FILTER_DNS_PORT" -j ACCEPT
     iptables -A OUTPUT -p udp -d "$FILTER_ADDRESS" --dport "$ORK_FILTER_DNS_PORT" -j ACCEPT
 fi
@@ -239,9 +248,14 @@ ork_create_set allowed-domains
 if [ "$FILTER_STATE" = enforced ]; then
     # Every new TCP connection the workload opens to an allowed tuple goes to
     # the daemon first; the daemon's own, marked, connection is the one that
-    # leaves.
+    # leaves. Each rule goes in ahead of the last, so they are read in the
+    # opposite order: the daemon's name-checked connections pass, then the
+    # tuples of the firewall's own lookups, then those only an answer opened.
+    iptables -t nat -I OUTPUT 1 -p tcp ! --dport 53 -m mark ! --mark "$ORK_FILTER_MARK" \
+        -m set --match-set "$ORK_ANSWER_SET" dst,dst -j DNAT --to-destination "$FILTER_ADDRESS:$ORK_FILTER_NAMED_PORT"
     iptables -t nat -I OUTPUT 1 -p tcp ! --dport 53 -m mark ! --mark "$ORK_FILTER_MARK" \
         -m set --match-set allowed-domains dst,dst -j DNAT --to-destination "$FILTER_ADDRESS:$ORK_FILTER_PROXY_PORT"
+    iptables -t nat -I OUTPUT 1 -p tcp -m mark --mark "$ORK_FILTER_NAMED_MARK" -j RETURN
 fi
 
 # Bootstrap only the GitHub metadata endpoint needed to discover the complete
@@ -258,6 +272,9 @@ if [ "$FILTER_STATE" = enforced ]; then
     # UDP entries (`host:port/udp`) carry no name the daemon could check.
     iptables -A OUTPUT -p tcp "${FILTER_MATCH[@]}" -m set --match-set allowed-domains dst,dst -j ACCEPT
     iptables -A OUTPUT -p udp -m set --match-set allowed-domains dst,dst -j ACCEPT
+    # An address only an answer opened: no UDP, and only a connection the
+    # daemon holds to an allowed name.
+    iptables -A OUTPUT -p tcp -m mark --mark "$ORK_FILTER_NAMED_MARK" -m set --match-set "$ORK_ANSWER_SET" dst,dst -j ACCEPT
 elif [ "$ORK_TUPLES" = 1 ]; then
     iptables -A OUTPUT -m set --match-set allowed-domains dst,dst -j ACCEPT
 else

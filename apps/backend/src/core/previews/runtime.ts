@@ -61,6 +61,8 @@ export interface PreviewRuntimeOptions {
    * never attributed and seeded worktree services wait for confirmation.
    */
   managedProcessRoots?: () => readonly ManagedProcessRoot[];
+  /** Test seam: how long each `lsof` or `ps` may take (2 s when not given). */
+  listenerCheckTimeoutMs?: number;
   /** Test seam replacing the `lsof`/`ps` listener check. */
   listenerOwnership?: ConstructorParameters<typeof PreviewTargetResolver>[0]["listenerOwnership"];
 }
@@ -114,7 +116,10 @@ export class PreviewRuntime {
       listenerOwnership:
         options.listenerOwnership ??
         (options.managedProcessRoots
-          ? new LoopbackListenerOwnership({ roots: options.managedProcessRoots })
+          ? new LoopbackListenerOwnership({
+              roots: options.managedProcessRoots,
+              timeoutMs: options.listenerCheckTimeoutMs,
+            })
           : undefined),
       relay: {
         // Owned containers only; worktrees and backend-host targets never relay.

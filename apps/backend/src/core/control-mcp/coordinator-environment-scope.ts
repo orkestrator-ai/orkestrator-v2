@@ -76,6 +76,15 @@ export const COORDINATOR_AGENT_WORK: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Tools that start work on another node and answer what they know before the
+ * agent CLI gives up on them (`remote-answer.ts`).
+ */
+export const REMOTE_START_TOOLS: ReadonlySet<string> = new Set([
+  "start_build_pipeline",
+  "restart_build_pipeline_step",
+]);
+
+/**
  * `send_message` is checked by its commands (`send_coordinator_agent_mail`,
  * `send_coordinator_node_mail`), because a reply's real destination is resolved
  * inside the tool, and the addresses that are coordinators are not environments.

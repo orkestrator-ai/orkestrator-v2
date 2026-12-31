@@ -83,8 +83,15 @@ async function setup(options: { olderTicketFields?: boolean; secondController?: 
   const registerScratch = registrarFrom((name, handler) => scratch.set(name, handler));
   registerProjectCommands(registerScratch, passThrough);
   registerBuildPipelineCommands(registerScratch, passThrough);
-  for (const name of ["get_projects", "list_build_pipelines", "get_ticket_build_outcome"])
+  for (const name of [
+    "get_projects",
+    "list_build_pipelines",
+    "get_build_pipeline",
+    "get_ticket_build_outcome",
+  ])
     leafCommands.set(name, scratch.get(name)!);
+  // The leaf's project has no checkout to verify a launch base in.
+  leafCommands.set("verify_project_launch_base", async () => ({ contained: true }));
   const leafContext = {
     storage: leaf,
     nodes: {
@@ -482,6 +489,22 @@ test("remote admission uses completed sync and leaf copy despite unrelated behin
   };
   await f.build("racing-status", task.id);
   await concurrent;
+  expect(f.started).toHaveLength(1);
+});
+
+test("a repeated build is found although ticket sync has fallen behind since", async () => {
+  const f = await setup();
+  const task = await f.world.storage.kanban.addKanbanTask(f.scope.projectId, "Target", "");
+  const first = await f.build("repeat-behind", task.id);
+  await f.leaf.saveBuildPipeline(String(first.id), f.leafProject.id, "", 1, {
+    id: first.id,
+    projectId: f.leafProject.id,
+    phase: "building",
+  });
+  f.ticketSync.sync = async () => null as never;
+  expect(await f.build("repeat-behind", task.id)).toMatchObject({ id: first.id, replayed: true });
+  // A new launch still needs the ticket on the leaf.
+  await expect(f.build("new-behind", task.id)).rejects.toThrow("Nothing was started");
   expect(f.started).toHaveLength(1);
 });
 

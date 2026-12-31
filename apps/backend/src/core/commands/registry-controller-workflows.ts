@@ -363,6 +363,9 @@ export function registerControllerWorkflowCommands(
       undefined,
       isReviewTestCoverageMode(args.reviewTestCoverage) ? args.reviewTestCoverage : undefined,
       isPipelineTestOrder(args.pipelineTestOrder) ? args.pipelineTestOrder : undefined,
+      // The command node's caller is waiting on the link: creating the
+      // environment can outlast it, and the saved pipeline is the answer.
+      true,
     );
   });
 

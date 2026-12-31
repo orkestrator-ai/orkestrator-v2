@@ -206,6 +206,73 @@ function remember(context: RecoveryContext, entry: CopyEvidence) {
 }
 
 /**
+ * How long a machine other than the destination has to list its copies before
+ * it counts as one that cannot answer. A coordinator's start waits for this scan
+ * within `REMOTE_ANSWER_MS`, so one slow machine must not use up that time.
+ */
+export const PEER_READ_MS = 10_000;
+
+/** One peer's copies: each project read in full, and what stopped the rest. */
+interface PeerAnswer {
+  readonly nodeId: string;
+  readonly reads: readonly { row: CopyEvidence; copies: readonly Copy[] }[];
+  readonly failure?: { readonly error: unknown };
+}
+
+/** Reads and remembers one peer's copies, within `limitMs` in all. Never rejects. */
+async function readPeer(
+  context: CommandContext,
+  nodeId: string,
+  matches: (hint: string | undefined, nodeId: string, projectId: string) => boolean,
+  limitMs: number | undefined,
+): Promise<PeerAnswer> {
+  const until = limitMs === undefined ? undefined : Date.now() + limitMs;
+  const timeLeft = () =>
+    until === undefined ? {} : { timeoutMs: Math.max(1, until - Date.now()) };
+  // A failure to get an answer (offline, lost, refused, an HTTP or version
+  // error) is the peer's; an answer it gave that cannot be read is not.
+  const ask = async <T>(read: () => Promise<T>): Promise<T> => {
+    try {
+      return await read();
+    } catch (error) {
+      throw isInvalidNodeResponse(error) ? error : new UnreadablePeer(error);
+    }
+  };
+  const reads: { row: CopyEvidence; copies: readonly Copy[] }[] = [];
+  try {
+    // Project summaries may be initialising or truncated: read the list itself.
+    const target = isBackendId(nodeId) && context.nodes?.link(nodeId);
+    if (!target) throw new UnreadablePeer(new NodeUnavailableError(unavailable));
+    const projects: unknown = await ask(() =>
+      target.invokeCommand(getProjectsCommand, {}, timeLeft()),
+    );
+    if (!Array.isArray(projects)) throw new Error(unavailable);
+    for (const project of projects as { id?: unknown; gitUrl?: unknown }[]) {
+      if (typeof project?.id !== "string") throw new Error(unavailable);
+      const projectId = project.id;
+      const hint = repositoryHint(typeof project.gitUrl === "string" ? project.gitUrl : "");
+      if (!matches(hint, nodeId, projectId)) continue;
+      // Taken before the read: a build recorded after it is newer than this evidence.
+      const readAt = Date.now();
+      const records = await ask(() =>
+        target.invokeCommand(
+          listBuildPipelinesCommand,
+          { projectId, omitDetail: true },
+          timeLeft(),
+        ),
+      );
+      const copies = readCopies(nodeId, projectId, records);
+      const row = evidenceRow(nodeId, projectId, hint, readAt, copies);
+      remember(context, row);
+      reads.push({ row, copies });
+    }
+    return { nodeId, reads };
+  } catch (error) {
+    return { nodeId, reads, failure: { error } };
+  }
+}
+
+/**
  * Throws when another copy of this ticket attempt is active (or may be, on
  * a machine that cannot answer). Returns the failed and complete copies that
  * the new admission must fence. Only the destination project's own active
@@ -252,50 +319,29 @@ export async function checkOtherCopies(
   if (!context.nodePortal || context.nodes?.mode() !== "command") return fences;
   const evidence = await context.storage.publicOperations.ticketOperations(evidenceStore);
   const admissions = await context.storage.publicOperations.ticketOperations("ticket-admissions");
-  for (const node of (await context.nodePortal.summaries()).nodes) {
-    const nodeId = node.nodeId;
-    if (explicit && nodeId !== destination) continue;
-    // Project summaries may be initialising or truncated: read the list itself.
-    const target = isBackendId(nodeId) && context.nodes.link(nodeId);
-    // A failure to get an answer (offline, lost, refused, an HTTP or version
-    // error) is the peer's; an answer it gave that cannot be read is not.
-    const ask = async <T>(read: () => Promise<T>): Promise<T> => {
-      try {
-        return await read();
-      } catch (error) {
-        throw isInvalidNodeResponse(error) ? error : new UnreadablePeer(error);
-      }
-    };
-    // Projects this pass read in full, judged online already.
+  const peers = (await context.nodePortal.summaries()).nodes
+    .map((node) => node.nodeId)
+    .filter((nodeId) => !explicit || nodeId === destination);
+  // Read together, so several slow machines cost one wait rather than one each.
+  const answers = await Promise.all(
+    peers.map((nodeId) =>
+      readPeer(context, nodeId, matches, nodeId === destination ? undefined : PEER_READ_MS),
+    ),
+  );
+  for (const { nodeId, reads, failure } of answers) {
+    // Projects this pass read in full, judged online.
     const fresh = new Map<string, CopyEvidence>();
-    try {
-      if (!target) throw new UnreadablePeer(new NodeUnavailableError(unavailable));
-      const projects: unknown = await ask(() => target.invokeCommand(getProjectsCommand, {}));
-      if (!Array.isArray(projects)) throw new Error(unavailable);
-      for (const project of projects as { id?: unknown; gitUrl?: unknown }[]) {
-        if (typeof project?.id !== "string") throw new Error(unavailable);
-        const projectId = project.id;
-        const hint = repositoryHint(typeof project.gitUrl === "string" ? project.gitUrl : "");
-        if (!matches(hint, nodeId, projectId)) continue;
-        // Taken before the read: a build recorded after it is newer than this evidence.
-        const readAt = Date.now();
-        const records = await ask(() =>
-          target.invokeCommand(listBuildPipelinesCommand, { projectId, omitDetail: true }),
-        );
-        const copies = readCopies(nodeId, projectId, records);
-        const row = evidenceRow(nodeId, projectId, hint, readAt, copies);
-        remember(context, row);
-        fresh.set(projectId, row);
-        judge(nodeId, projectId, copies, true);
-      }
-      continue;
-    } catch (error) {
-      // The destination must answer, and an answer that cannot be read, a
-      // malformed record or an actual conflict stops the launch. Any other
-      // peer that cannot answer falls back to what was last seen there.
-      const unreadable = error instanceof UnreadablePeer;
-      if (nodeId === destination || !unreadable) throw unreadable ? error.original : error;
+    for (const { row, copies } of reads) {
+      fresh.set(row.projectId, row);
+      judge(nodeId, row.projectId, copies, true);
     }
+    if (!failure) continue;
+    // The destination must answer, and an answer that cannot be read or a
+    // malformed record stops the launch. Any other peer that cannot answer
+    // falls back to what was last seen there.
+    const { error } = failure;
+    const unreadable = error instanceof UnreadablePeer;
+    if (nodeId === destination || !unreadable) throw unreadable ? error.original : error;
     // A shared repository or incomplete inventory is not a claim on every
     // ticket. Only positive evidence of this attempt can block another node.
     // A project read in full before the connection failed keeps that read.

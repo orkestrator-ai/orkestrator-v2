@@ -24,8 +24,12 @@ let scope: CoordinatorControlScope;
 let leafProjectId: string;
 let restarts: Array<{ node: string; pipelineId: string; stageId?: string; selection?: unknown }>;
 let resumes: Array<{ node: string; pipelineId: string }>;
+/** Per restart, whether the pipeline service was asked to answer before the step starts. */
+let answersEarly: Array<{ node: string; answerWhenRecorded: boolean }>;
 let olderNode: boolean;
 const loseAnswer = new Set<string>();
+/** Runs before the node takes a command: a slow or silent machine. */
+let beforeNode: (command: string) => Promise<void>;
 
 const tool = (name: string, input: Record<string, unknown>) =>
   mcp.callCoordinatorTool(scope, name, input);
@@ -42,6 +46,7 @@ function fakePipelines(node: string, storage: () => StorageService) {
       stageId?: string,
       selection?: unknown,
       requestId?: string,
+      answerWhenRecorded = false,
     ) => {
       const record = (await storage().getBuildPipeline(pipelineId))!;
       const snapshot = record.snapshot as Record<string, unknown>;
@@ -51,6 +56,7 @@ function fakePipelines(node: string, storage: () => StorageService) {
         throw new Error('This build pipeline has no step "missing".');
       }
       restarts.push({ node, pipelineId, stageId, selection });
+      answersEarly.push({ node, answerWhenRecorded });
       // The restarted pipeline is running its step again, as the service leaves it.
       const result = {
         pipeline: { id: pipelineId, phase: "reworking" },
@@ -107,8 +113,10 @@ beforeEach(async () => {
   leafProjectId = project.id;
   restarts = [];
   resumes = [];
+  answersEarly = [];
   olderNode = false;
   loseAnswer.clear();
+  beforeNode = async () => undefined;
   await savePipeline(world.storage, world.projectId, "pipe-local");
   await savePipeline(leaf, leafProjectId, "pipe-remote");
   const commands = createCommandRegistry();
@@ -145,6 +153,7 @@ beforeEach(async () => {
         if (olderNode && command === "restart_controller_build_pipeline_step") {
           throw new Error(unknownBackendCommandMessage(command));
         }
+        await beforeNode(command);
         const handler = commands.get(command) as CommandHandler;
         const result = await handler(args, leafContext);
         if (loseAnswer.delete(command)) return { outcome: "unknown" };
@@ -155,7 +164,8 @@ beforeEach(async () => {
   } as unknown as CommandContext;
   mcp = new ControlMcpServer(
     world.root,
-    async <T>(command: string, args = {}) => (await commands.get(command)!(args, rootContext)) as T,
+    async <T>(command: string, args = {}, options?: { signal?: AbortSignal }) =>
+      (await commands.get(command)!(args, rootContext, options)) as T,
   );
   const snapshot = await world.coordinator.ensure(world.projectId);
   const conversation = snapshot.workspace.conversations[0]!;
@@ -288,6 +298,134 @@ test("restarts on a connected node and replays after a lost answer", async () =>
     restarted: true,
     replayed: true,
   });
+  expect(restarts).toHaveLength(1);
+});
+
+test("only a restart for another machine is answered before its step starts, and says so", async () => {
+  const local = await tool("restart_build_pipeline_step", {
+    requestId: "restart-here",
+    pipelineId: "pipe-local",
+  });
+  const remote = await tool("restart_build_pipeline_step", {
+    requestId: "restart-there",
+    pipelineId: "pipe-remote",
+    nodeId: "bk_leaf",
+  });
+  expect(answersEarly).toEqual([
+    { node: "local", answerWhenRecorded: false },
+    { node: "leaf", answerWhenRecorded: true },
+  ]);
+  // Nothing wakes this conversation, so the result says where a failure shows.
+  const early = "a step that fails at once does not show in this result";
+  expect(remote.structuredContent).toMatchObject({ followed: false });
+  expect(remote.text).toContain(early);
+  expect(remote.text).toContain("read it with get_build_pipeline and the same nodeId");
+  expect(local.text).not.toContain(early);
+});
+
+test("a confirmed remote restart is answered while a status read of that machine hangs", async () => {
+  await world.storage.coordinators.saveCoordinatorWorkflowAssociation({
+    id: "follow-remote",
+    projectId: world.projectId,
+    coordinatorId: world.coordinatorId,
+    conversationId: scope.conversationId,
+    kind: "build-pipeline",
+    resourceId: "pipe-remote",
+    nodeId: "bk_leaf",
+    requestId: "build-remote",
+    createdAt: new Date().toISOString(),
+    terminalNotifiedAt: new Date().toISOString(),
+  });
+  const observe = spyOn(world.coordinator.statusWakes, "observeWorkflow").mockImplementation(
+    () => new Promise(() => {}),
+  );
+  try {
+    const input = { requestId: "restart-read", pipelineId: "pipe-remote", nodeId: "bk_leaf" };
+    const restarted = await tool("restart_build_pipeline_step", input);
+    expect(restarted.isError).toBe(false);
+    expect(restarted.structuredContent).toMatchObject({ restarted: true, followed: true });
+    expect(restarted.text).toContain("The status wake reports it");
+    expect(observe).toHaveBeenCalledWith("build-pipeline", "pipe-remote", "bk_leaf");
+    // The follow is reopened before the answer, whatever the read does.
+    const [follow] = await world.storage.coordinators.listCoordinatorWorkflowAssociations(
+      world.projectId,
+    );
+    expect(follow?.terminalNotifiedAt).toBeUndefined();
+    const repeated = await tool("restart_build_pipeline_step", input);
+    expect(repeated.structuredContent).toMatchObject({ restarted: true, replayed: true });
+    expect(restarts).toHaveLength(1);
+  } finally {
+    observe.mockRestore();
+  }
+});
+
+/** Holds one command on the node, and lets the test end the tool's wait for it. */
+function silentNode(held: string) {
+  const deadline = new AbortController();
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => deadline.signal);
+  const reached = Promise.withResolvers<void>();
+  const hold = Promise.withResolvers<void>();
+  beforeNode = async (command) => {
+    if (command !== held) return;
+    reached.resolve();
+    await hold.promise;
+  };
+  return {
+    reached: reached.promise,
+    expire: () => deadline.abort(),
+    /** The machine answers again, and later calls get their full time. */
+    answer: () => {
+      timeout.mockRestore();
+      hold.resolve();
+    },
+    askedMs: () => timeout.mock.calls.map(([ms]) => ms),
+  };
+}
+
+test("a restart with no answer in time says it may have run, and the same request finds it", async () => {
+  const input = { requestId: "restart-slow", pipelineId: "pipe-remote", nodeId: "bk_leaf" };
+  const node = silentNode("restart_controller_build_pipeline_step");
+  try {
+    const waiting = tool("restart_build_pipeline_step", input);
+    await node.reached;
+    // Well inside the 60 s after which the agent CLI drops the call itself.
+    expect(node.askedMs()).toEqual([45_000]);
+    node.expire();
+    const late = await waiting;
+    expect(late.isError).toBe(true);
+    expect(late.text).toContain("Build node did not answer in time");
+    expect(late.text).toContain("may have started");
+    expect(late.text).toContain("same requestId");
+  } finally {
+    node.answer();
+  }
+  const repeated = await tool("restart_build_pipeline_step", input);
+  expect(repeated.structuredContent).toMatchObject({
+    nodeId: "bk_leaf",
+    restarted: true,
+    replayed: true,
+    step: { phase: "fix", round: 2 },
+  });
+  expect(restarts).toHaveLength(1);
+});
+
+test("a machine silent before the restart is sent gets no restart later", async () => {
+  const input = { requestId: "restart-silent", pipelineId: "pipe-remote", nodeId: "bk_leaf" };
+  const node = silentNode("get_build_pipeline");
+  try {
+    const waiting = tool("restart_build_pipeline_step", input);
+    await node.reached;
+    node.expire();
+    const late = await waiting;
+    expect(late.isError).toBe(true);
+    expect(late.text).toContain("may be slow or unreachable");
+    expect(late.text).toContain("none will be sent later");
+  } finally {
+    node.answer();
+  }
+  await Bun.sleep(0);
+  expect(restarts).toEqual([]);
+  expect((await tool("restart_build_pipeline_step", input)).isError).toBe(false);
   expect(restarts).toHaveLength(1);
 });
 

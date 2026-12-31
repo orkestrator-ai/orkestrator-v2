@@ -560,6 +560,11 @@ export class BuildPipelineLifecycle {
     /** The mode of the project another machine started this build for. */
     launchReviewTestCoverage?: ReviewTestCoverageMode,
     launchTestOrder?: PipelineTestOrder,
+    /**
+     * Answer as soon as the pipeline is saved, before its environment exists. The
+     * same pass carries on in the background and records a failure on the pipeline.
+     */
+    answerWhenRecorded = false,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) throw new Error("Invalid build pipeline start request");
     const unqualified = unqualifiedPipelineAgent(input);
@@ -573,19 +578,28 @@ export class BuildPipelineLifecycle {
     const release = input.existingEnvironmentId?.trim()
       ? this.ctx.options.environmentFence?.beginMutation(input.existingEnvironmentId.trim())
       : undefined;
-    try {
-      return await this.startAdmitted(
-        input,
-        coordinatorLaunchId,
-        completedBuild,
-        ticketOperationId,
-        reservedId,
-        launchReviewTestCoverage,
-        launchTestOrder,
-      );
-    } finally {
-      release?.();
-    }
+    const recorded = Promise.withResolvers<BuildPipeline>();
+    let savedId: string | undefined;
+    const started = this.startAdmitted(
+      input,
+      coordinatorLaunchId,
+      completedBuild,
+      ticketOperationId,
+      reservedId,
+      launchReviewTestCoverage,
+      launchTestOrder,
+      (pipeline) => {
+        savedId = pipeline.id;
+        recorded.resolve(pipeline);
+      },
+    ).finally(() => release?.());
+    if (!answerWhenRecorded) return started;
+    // A refusal before the save rejects this; a later failure is the pipeline's own.
+    started.then(recorded.resolve, (error: unknown) => {
+      if (savedId === undefined) recorded.reject(error);
+      else log.warn("start.failed", { pipelineId: savedId, error: formatLogError(error) });
+    });
+    return recorded.promise;
   }
 
   private async startAdmitted(
@@ -596,6 +610,7 @@ export class BuildPipelineLifecycle {
     reservedId?: string,
     launchReviewTestCoverage?: ReviewTestCoverageMode,
     launchTestOrder?: PipelineTestOrder,
+    onRecorded?: (pipeline: BuildPipeline) => void,
   ): Promise<BuildPipeline> {
     if (!isStartBuildPipelineInput(input)) {
       throw new Error("Invalid build pipeline start request");
@@ -716,6 +731,7 @@ export class BuildPipelineLifecycle {
         }
         return existing;
       }
+      onRecorded?.(admitted.snapshot as BuildPipeline);
     } catch (error) {
       this.ctx.provisioningPrompts.delete(pipeline.id);
       throw error;
@@ -1029,6 +1045,8 @@ export class BuildPipelineLifecycle {
     stageId: string | undefined,
     selection?: BuildPipelineRestartSelection,
     requestId?: string,
+    /** Answer once the restart is saved; the step starts in the background. */
+    answerWhenRecorded = false,
   ): Promise<{
     pipeline: BuildPipeline;
     step: CoordinatorRestartedStep;
@@ -1096,6 +1114,7 @@ export class BuildPipelineLifecycle {
       },
       {
         ...(selection ? { selection } : {}),
+        answerWhenRecorded,
         recordRestart: requestKey
           ? (candidate) => {
               (candidate.coordinatorRestarts ??= []).push({ key: requestKey, intent, step });
@@ -1240,6 +1259,8 @@ export class BuildPipelineLifecycle {
     options: {
       expectedHead?: string;
       recordRestart?: (candidate: BuildPipeline) => void;
+      /** Do not wait for the pass that starts the step; it records its own failure. */
+      answerWhenRecorded?: boolean;
       /** Prepares the reset intent. Git changes only after the restart is saved. */
       resetCode?: (
         candidate: BuildPipeline,
@@ -1644,7 +1665,10 @@ export class BuildPipelineLifecycle {
       );
     });
     if (rejection) throw rejection;
-    if (!satisfied) await this.stageSupervisor.runLocked(pipelineId);
+    if (!satisfied) {
+      const pass = this.stageSupervisor.runLocked(pipelineId);
+      if (!options.answerWhenRecorded) await pass;
+    }
     return (await this.ctx.requireRecord(pipelineId)).snapshot as BuildPipeline;
   }
 

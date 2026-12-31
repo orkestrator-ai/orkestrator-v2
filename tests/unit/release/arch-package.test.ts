@@ -463,7 +463,8 @@ describe("the Check Arch package workflow", () => {
       "${{ inputs.asset_id }}": inputs.asset_id,
       "${{ inputs.sha256 }}": inputs.sha256,
     };
-    let exitCode = 0;
+    // Null when a signal ended the step.
+    let exitCode: number | null = 0;
     for (const step of workflow.jobs.release.steps) {
       if (!step.run || exitCode !== 0) continue;
       const env = Object.entries(step.env ?? {}).map(([name, value]) => [name, values[value]]);

@@ -43,6 +43,14 @@
   500 ms; a running worker is still covered by the `exit fallback` cases. All
   the evidence is compared as one value, so a failure shows whether the server
   survived.
+- **Tightened in review:** the runner now sends each signal before it records
+  it, and a failed write cannot stop the cleanup. Before that, a server that
+  Playwright stopped during startup, before it had written its group id, could
+  be left running. Both paths also require that the runner sent itself the
+  SIGINT. An immediate exit, which the handler chooses when nothing listens for
+  SIGINT, has the same status as the fallback and also kills the server during
+  the exit, so the `exit fallback` cases could not tell the two apart. The
+  broken-handler and stress results below are from before this change.
 - **Still catches a broken handler:** at least one of the two
   `e2e/playwright.config.ts` cases failed with each of these: no handler, no
   SIGINT shutdown, no fallback exit, a fallback after the SIGKILL, a fallback

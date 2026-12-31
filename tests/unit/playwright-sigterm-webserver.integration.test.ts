@@ -35,9 +35,12 @@ import { PARENT_TMPDIR_ENV } from "../temp-sweep";
 //   `terminate`'s SIGKILL a second after the SIGTERM. Whether the runner gets
 //   as far as that global teardown within the 500 ms does not matter.
 //
-// The path is read from the runner itself: it records whether it SIGKILLed the
-// server's group before or during its own exit. That is the order of events, not
-// a guess from how far a slow runner got in a given time.
+// The path is read from the runner itself: it records whether it sent itself the
+// SIGINT, and whether it SIGKILLed the server's group before or during its own
+// exit. That is the order of events, not a guess from how far a slow runner got
+// in a given time. The SIGINT tells the fallback from the handler's immediate
+// exit, which has the same status and happens when Playwright no longer listens
+// for SIGINT.
 //
 // The server is started the way the production commands start Vite: a shell
 // leads the group and runs a launcher (`bunx`) that spawns the server, so the
@@ -53,10 +56,26 @@ const PLAYWRIGHT_INTERRUPTED_EXIT_CODE = 130;
 
 type ShutdownPath = "sigint" | "exit fallback";
 
-/** What each path leaves behind: when the runner killed the server's group, and its exit status. */
-const EVIDENCE: Record<ShutdownPath, { serverKilled: string; runnerExit: number }> = {
-  sigint: { serverKilled: "before exit", runnerExit: PLAYWRIGHT_INTERRUPTED_EXIT_CODE },
-  "exit fallback": { serverKilled: "during exit", runnerExit: RUNNER_SIGTERM_EXIT_CODE },
+interface ShutdownEvidence {
+  /** When the runner sent itself the SIGINT that starts Playwright's shutdown. */
+  sigintSent: string;
+  /** When the runner SIGKILLed the server's group. */
+  serverKilled: string;
+  runnerExit: number;
+}
+
+/** What each path leaves behind. */
+const EVIDENCE: Record<ShutdownPath, ShutdownEvidence> = {
+  sigint: {
+    sigintSent: "before exit",
+    serverKilled: "before exit",
+    runnerExit: PLAYWRIGHT_INTERRUPTED_EXIT_CODE,
+  },
+  "exit fallback": {
+    sigintSent: "before exit",
+    serverKilled: "during exit",
+    runnerExit: RUNNER_SIGTERM_EXIT_CODE,
+  },
 };
 
 const roots: string[] = [];
@@ -105,6 +124,16 @@ function readNumber(file: string): number | undefined {
   return text === undefined ? undefined : Number(text);
 }
 
+/** When the runner sent `signal` to `target`, from the `signal target phase` lines it recorded. */
+function signalPhase(file: string, signal: string, target: string): string {
+  const prefix = `${signal} ${target} `;
+  const phases = (readText(file) ?? "")
+    .split("\n")
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length));
+  return phases.join(", ") || "not recorded";
+}
+
 describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner", () => {
   const cases: Array<[string, ShutdownPath]> = [];
   for (const config of ["e2e/playwright.config.ts", "e2e/public-site/playwright.config.ts"]) {
@@ -124,7 +153,7 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
       const serverPgidFile = path.join(root, "server.pgid");
       const startedFile = path.join(root, "started");
       const runnerExitFile = path.join(root, "runner.exit");
-      const serverKilledFile = path.join(root, "server.killed");
+      const runnerSignalsFile = path.join(root, "runner.signals");
 
       const serverFile = path.join(fixture, "server.ts");
       writeFileSync(
@@ -181,27 +210,38 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
           : `globalSetup: undefined, globalTeardown: ${JSON.stringify(stallTeardownFile)}`;
       // Load the real config, so its SIGTERM handling is what runs. Only the
       // server, tests, hooks and output move into this fixture. The runner
-      // records when it kills the server's group and its exit status, which
-      // tell the two shutdown paths apart. Playwright adds its own `exit`
-      // handler when it starts the server, so this one runs before it.
+      // records the signals it sent and its exit status, which tell the two
+      // shutdown paths apart. Playwright adds its own `exit` handler when it
+      // starts the server, so this one runs before it. Recording must never
+      // stop the cleanup it observes: a signal is sent before it is recorded,
+      // and a failed write only leaves evidence missing, which fails the test.
+      // The server's PGID is matched here in the test, because Playwright may
+      // kill a server that has not written it yet.
       const generatedConfig = path.join(fixture, "playwright.config.ts");
       writeFileSync(
         generatedConfig,
         `
-        import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+        import { appendFileSync } from "node:fs";
         import actual from ${JSON.stringify(path.join(repository, config))};
         import { isPlaywrightRunnerProcess } from ${JSON.stringify(sigtermModule)};
         if (isPlaywrightRunnerProcess()) {
           let phase = "before exit";
+          const record = (file, text) => {
+            try {
+              appendFileSync(file, text + "\\n");
+            } catch {}
+          };
           const kill = process.kill;
           process.kill = (pid, signal) => {
-            if (signal === "SIGKILL" && pid === -Number(readFileSync(${JSON.stringify(serverPgidFile)}, "utf8")))
-              appendFileSync(${JSON.stringify(serverKilledFile)}, phase + "\\n");
-            return kill.call(process, pid, signal);
+            const sent = kill.call(process, pid, signal);
+            if ((signal === "SIGINT" && pid === process.pid) || (signal === "SIGKILL" && pid < 0))
+              record(${JSON.stringify(runnerSignalsFile)},
+                signal + " " + (pid === process.pid ? "runner" : pid) + " " + phase);
+            return sent;
           };
           process.on("exit", (code) => {
             phase = "during exit";
-            writeFileSync(${JSON.stringify(runnerExitFile)}, String(code));
+            record(${JSON.stringify(runnerExitFile)}, String(code));
           });
         }
         export default { ...actual, ${globalHooks},
@@ -273,7 +313,8 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
         {
           serverGone,
           serverGroupGone,
-          serverKilled: readText(serverKilledFile),
+          sigintSent: signalPhase(runnerSignalsFile, "SIGINT", "runner"),
+          serverKilled: signalPhase(runnerSignalsFile, "SIGKILL", String(-serverPgid!)),
           runnerExit: readNumber(runnerExitFile),
         },
         result.output,

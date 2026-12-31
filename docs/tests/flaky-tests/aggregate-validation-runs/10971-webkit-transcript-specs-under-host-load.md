@@ -44,3 +44,21 @@ three and the last run in the page, and the wheel turns before any probe starts.
   row's height away. Whether a reader sees that frame in Safari was not
   established.
 - **The wheel and the prompt rail.** Seen in the runs above only; not explained.
+
+## The Test step's WebKit runs (2026-12-31)
+
+At `fec8608d4`, same base, the build's Test step ran the six specs in WebKit with
+`mise run test:browser:files`, in three commands. All three passed.
+`ToolGroupFold.spec.ts` passed 68 of 68 without a retry. In the others, seven
+runs failed once and passed on their retry. The load average was not recorded.
+
+| Test | File | First failure |
+| --- | --- | --- |
+| `error notice clears a long transcript and preserves the history anchor through growth` (mobile), and the same for `desync` | `e2e/NativeChatShellDockNotice.spec.ts` | `probe.missing` 19 and 21, 0 expected |
+| `native: find reaches a prepended row after the base index moved` (mobile and desktop), and the same for `reviewer` (desktop) | `e2e/TranscriptPaging.spec.ts` | twice the found row had left the page when it was measured; once its index was 74, below 10 expected |
+| `native: widening the first window holds a reader who scrolled up` (mobile) | `e2e/TranscriptPaging.spec.ts` | `maxError` 246, as above |
+| `native: paging before prose in a byte-bounded view holds the original tool position` (desktop) | `e2e/TranscriptPaging.spec.ts` | `maxError` 213.25, as above |
+
+The first two rows are new here and not explained. They were not run on the
+base's code. The find case starts no probe, and the dock case names no animation,
+so the sampling rule it runs under is the base's.

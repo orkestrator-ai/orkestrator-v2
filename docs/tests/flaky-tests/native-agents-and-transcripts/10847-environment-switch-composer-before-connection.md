@@ -59,11 +59,12 @@ seed, which carries both parts, was accepted first.
   stays in the composer
   ([native-transcripts.md](../../../architecture/native-transcripts.md#the-composer-before-the-connection)).
 - **Fix:** the trace records which of the two came first. The harness waits for
-  the connection, within the switch's existing time limit, and
+  the connection, within the switch's existing time limit from the click, and
   `agentPaintFaults` accepts either order. It still fails when the connection
-  never follows, when the state read or the ensure or adopt behind it is
-  missing, when the composer painted on a failed connection, and when it led the
-  connection with no saved conversation accepted. The suite also gained two page
+  does not follow in time or fails before it follows, when the state read or
+  the ensure or adopt behind it is missing, when the composer painted on a
+  failed connection, and when it led the connection with no saved conversation
+  accepted. The suite also gained two page
   loads that hold the state read and type, or type and send, before the
   connection. No assertion was dropped and no startup budget changed.
 - **Reproduced:** yes — with `switch-d`'s state reads delayed by 500 ms in the
@@ -76,7 +77,10 @@ seed, which carries both parts, was accepted first.
   `mise run timing:interactions -- --environment-switch --focused-tabs --runs 6`
   passed once. In two of those 16 first visits the composer led the connection,
   by 76 and 78 ms, which the old assertion rejects. Both early-composer page
-  loads passed in all 11 invocations.
+  loads passed in all 11 invocations. These runs came before the review of the
+  fix, which made the check stricter: the time limit runs from the click, a
+  connection that fails and recovers is a fault, and an early message must make
+  exactly one model call.
 - **Not covered:** Linux, a slow link, and providers other than Claude. The
   order was not seen in eight visits of the production renderer at `e8955630f`,
   which is too few to rule it out there.

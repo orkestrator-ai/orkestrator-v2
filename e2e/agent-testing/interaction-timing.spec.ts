@@ -1238,7 +1238,7 @@ test("environment switch timing", async ({ browser }) => {
           page: early.page,
           environmentId: id,
           act,
-          modelCalled: (marker) => finishedModel.callsWith(marker).length > 0,
+          modelCalls: (marker) => finishedModel.callsWith(marker).length,
           timeoutMs: RESULT_TIMEOUT_MS,
         });
       } catch (error) {

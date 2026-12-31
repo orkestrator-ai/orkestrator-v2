@@ -425,11 +425,14 @@ async function holdMessage(text: string) {
   await waitFor(() =>
     expect(screen.getByText(/Connecting to .+… your message sends/)).toBeTruthy(),
   );
+  expect(currentDraft().text).toBe(text);
   expect(dispatched).toEqual([]);
 }
 
-async function expectUnsent(feedback: RegExp) {
+/** The hold ended without a send, and `text` is still the draft. */
+async function expectUnsent(feedback: RegExp, text: string) {
   await waitFor(() => expect(screen.getByText(feedback)).toBeTruthy());
+  expect(currentDraft().text).toBe(text);
   expect(currentDraft().heldSubmit).toBeUndefined();
   expect(screen.queryByText(/your message sends as soon as the session is ready/) === null).toBe(
     true,
@@ -756,6 +759,31 @@ describe("AgentNativeTab progressive controller", () => {
     expect(screen.queryByText(/Connecting to Codex…/) === null).toBe(true);
   });
 
+  test("the connection neither sends nor clears text that was only typed", async () => {
+    const heldState = deferred<NativeAgentSessionStateUpdate>();
+    transcriptUpdates = [
+      async () => transcriptSnapshot("transcript-1", [message("m1", "Readable")]),
+    ];
+    stateUpdates = [() => heldState.promise];
+    renderTab();
+    await waitFor(() => expect(screen.getByText("Readable")).toBeTruthy());
+    // The button is named "Send" only once the session is connected.
+    const sendButton = () => screen.queryByRole("button", { name: "Send" });
+    expect(sendButton() === null).toBe(true);
+    fireEvent.input(screen.getByRole("textbox"), { target: { textContent: "still typing" } });
+    await waitFor(() => expect(currentDraft().text).toBe("still typing"));
+
+    await act(async () => {
+      heldState.resolve(stateSnapshot("state-1"));
+      await heldState.promise;
+    });
+    await waitFor(() => expect(sendButton() === null).toBe(false));
+    expect(currentDraft().text).toBe("still typing");
+    expect(screen.getByRole("textbox").textContent).toBe("still typing");
+    expect(currentDraft().heldSubmit).toBeUndefined();
+    expect(dispatched).toEqual([]);
+  });
+
   test("editing the draft withdraws a held send", async () => {
     let releaseState!: () => void;
     const heldState = new Promise<NativeAgentSessionStateUpdate>((resolve) => {
@@ -805,11 +833,8 @@ describe("AgentNativeTab progressive controller", () => {
       failState();
       await heldState.catch(() => undefined);
     });
-    await waitFor(() =>
-      expect(screen.getByText(/Couldn't read the Codex session, so nothing was sent/)).toBeTruthy(),
-    );
+    await expectUnsent(/Couldn't read the Codex session, so nothing was sent/, "never sent");
     expect(screen.queryByText(/Connecting to Codex…/) === null).toBe(true);
-    expect(dispatched).toEqual([]);
   });
 
   test("replays a held submit as a sent row while its check runs", async () => {
@@ -881,7 +906,7 @@ describe("AgentNativeTab progressive controller", () => {
       await act(async () => {
         await clock.advance(1);
       });
-      await expectUnsent(/Codex did not respond in time, so nothing was sent/);
+      await expectUnsent(/Codex did not respond in time, so nothing was sent/, "expired message");
       await act(async () => {
         heldState.resolve(stateSnapshot("state-late"));
         await heldState.promise;
@@ -947,7 +972,10 @@ describe("AgentNativeTab progressive controller", () => {
     try {
       stateUpdates = [async () => stateSnapshot("state-ready")];
       view.rerender(<AgentNativeTab tabId="tab-progressive" data={tabData()} isActive />);
-      await expectUnsent(/Codex did not respond in time, so nothing was sent/);
+      await expectUnsent(
+        /Codex did not respond in time, so nothing was sent/,
+        "expired while hidden",
+      );
       await act(async () => {
         heldState.resolve(stateSnapshot("state-late"));
         await heldState.promise;
@@ -1011,7 +1039,7 @@ describe("AgentNativeTab progressive controller", () => {
         );
         await heldState.promise;
       });
-      await expectUnsent(/Nothing was sent\./);
+      await expectUnsent(/Nothing was sent\./, "refused message");
     },
   );
 
@@ -1036,7 +1064,10 @@ describe("AgentNativeTab progressive controller", () => {
       await act(async () => {
         await clock.advance(15_000);
       });
-      await expectUnsent(/Codex did not respond in time, so nothing was sent/);
+      await expectUnsent(
+        /Codex did not respond in time, so nothing was sent/,
+        "waiting for recovery",
+      );
     } finally {
       restore();
     }
@@ -1091,7 +1122,7 @@ describe("AgentNativeTab progressive controller", () => {
     await holdMessage("only for A");
     fireEvent.click(screen.getByText("Resume session").closest("button")!);
     fireEvent.click(await screen.findByRole("button", { name: /Conversation B/ }));
-    await expectUnsent(/The conversation changed, so nothing was sent/);
+    await expectUnsent(/The conversation changed, so nothing was sent/, "only for A");
     expect(resumeSessionMock).toHaveBeenCalledTimes(1);
     await act(async () => {
       heldState.resolve(stateSnapshot("state-A"));
@@ -1180,8 +1211,10 @@ describe("AgentNativeTab progressive controller", () => {
       );
       await heldState.promise;
     });
-    await expectUnsent(/The conversation changed, so nothing was sent/);
-    expect(currentDraft().text).toBe("only for original session");
+    await expectUnsent(
+      /The conversation changed, so nothing was sent/,
+      "only for original session",
+    );
   });
 
   test("missing-session replacement cancels a held send before replacement state arrives", async () => {
@@ -1204,7 +1237,7 @@ describe("AgentNativeTab progressive controller", () => {
       adoption.reject(new Error("provider session was not found"));
       await adoption.promise.catch(() => undefined);
     });
-    await expectUnsent(/The conversation changed, so nothing was sent/);
+    await expectUnsent(/The conversation changed, so nothing was sent/, "only for missing A");
     await act(async () => {
       heldState.resolve(
         stateSnapshot("replacement-state", {
@@ -1273,7 +1306,10 @@ describe("AgentNativeTab progressive controller", () => {
       );
       await heldState.promise;
     });
-    await expectUnsent(/not supported by the selected agent and model: image.png/);
+    await expectUnsent(
+      /not supported by the selected agent and model: image.png/,
+      "inspect this image",
+    );
     expect(currentDraft().attachments.length).toBe(1);
   });
 

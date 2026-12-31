@@ -75,8 +75,10 @@ interface AgentPaintTrace {
    * is as valid as `connected`: a send is held until the state read lands.
    */
   composerFrame: "connected" | "connecting" | "failed" | null;
-  /** The commit the composer painted with, or the first one after a `connecting` frame. */
+  /** The commit the composer painted with, or else the first one after it within the time limit. */
   connectedAt: number | null;
+  /** The connection failed after the composer's frame and before `connectedAt`. */
+  failedBeforeConnection: boolean;
   /** Saved rows or state of the established session were accepted before the composer's frame. */
   projectionBeforePaint: boolean;
   /** An ensure or adopt was answered before both the composer's frame and the connection. */
@@ -108,14 +110,16 @@ export async function installAgentPaintTrace(context: BrowserContext, environmen
   );
 }
 
-async function readAgentPaintTrace(
-  page: Page,
-  inputEpochMs: number,
-  paintMs: number | null,
-  timeoutMs: number,
-) {
-  // The parts can all paint before the state read lands. A connection that
-  // never comes is a fault `agentPaintFaults` names, not an error here.
+/**
+ * Waits for the agent's connection for what is left of the switch's time
+ * limit, which runs from the click. The parts can all paint before the state
+ * read lands. A connection that never comes is a fault `agentPaintFaults`
+ * names, not an error here.
+ */
+async function waitForAgentConnection(page: Page, inputEpochMs: number, timeoutMs: number) {
+  const remainingMs = Math.ceil(inputEpochMs + timeoutMs - Date.now());
+  // Playwright reads a timeout of 0 as no limit.
+  if (remainingMs <= 0) return;
   await page
     .waitForFunction(
       () => {
@@ -123,11 +127,20 @@ async function readAgentPaintTrace(
         return last?.kind === "connection" && last.connected;
       },
       undefined,
-      { timeout: timeoutMs },
+      { timeout: remainingMs },
     )
     .catch((error: unknown) => {
       if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
     });
+}
+
+async function readAgentPaintTrace(
+  page: Page,
+  inputEpochMs: number,
+  paintMs: number | null,
+  timeoutMs: number,
+) {
+  await waitForAgentConnection(page, inputEpochMs, timeoutMs);
   const events = await page.evaluate((input) => {
     const inputAt = input - performance.timeOrigin;
     const relative = (at: number) => at - inputAt;
@@ -148,12 +161,14 @@ async function readAgentPaintTrace(
         : {}),
     }));
   }, inputEpochMs);
-  return agentPaintDependencies(events, paintMs);
+  return agentPaintDependencies(events, paintMs, timeoutMs);
 }
 
+/** `limitMs`: the switch's time limit from the input. A later connection does not count. */
 export function agentPaintDependencies(
   events: readonly TimedFocusedVisitEvent[],
   paintMs: number | null,
+  limitMs: number,
 ) {
   const beforePaint = events.filter(({ at }) => paintMs !== null && at <= paintMs);
   const atPaint = beforePaint.findLast((event) => event.kind === "connection");
@@ -165,19 +180,23 @@ export function agentPaintDependencies(
         : atPaint.failed
           ? "failed"
           : "connecting";
+  const paintedAt = paintMs ?? -Infinity;
+  const afterPaint = events.filter(({ at }) => at > paintedAt && at <= limitMs);
   const connection =
     composerFrame === "connected"
       ? atPaint
-      : composerFrame === "connecting"
-        ? events.find(
-            (event) => event.kind === "connection" && event.connected && event.at > paintMs!,
-          )
-        : undefined;
+      : afterPaint.find((event) => event.kind === "connection" && event.connected);
   const connectedAt = connection?.at ?? null;
+  const failedBeforeConnection =
+    composerFrame !== "connected" &&
+    afterPaint.some(
+      (event) =>
+        event.kind === "connection" && event.failed && event.at <= (connectedAt ?? limitMs),
+    );
   const gating =
     connectedAt === null
       ? beforePaint
-      : events.filter(({ at }) => at <= Math.max(paintMs!, connectedAt));
+      : events.filter(({ at }) => at <= Math.max(paintedAt, connectedAt));
   const state = gating.findLast(
     (event) => event.kind === "state" && connectedAt !== null && event.at <= connectedAt,
   );
@@ -220,6 +239,7 @@ export function agentPaintDependencies(
     events,
     composerFrame,
     connectedAt,
+    failedBeforeConnection,
     projectionBeforePaint: beforePaint.some(({ kind }) => kind === "projection"),
     establishedFirst: beforePaint.some(
       ({ kind, at }) =>
@@ -239,7 +259,8 @@ export function agentPaintDependencies(
 /**
  * What is wrong with a first visit's agent tab; empty when nothing is. The
  * composer and the connection may come in either order, but the connection
- * must come, and a composer that leads it needs a saved conversation behind it
+ * must come within the switch's time limit and without failing first, and a
+ * composer that leads it needs a saved conversation behind it
  * (docs/architecture/native-transcripts.md, "The composer before the
  * connection").
  */
@@ -251,7 +272,11 @@ export function agentPaintFaults(trace: AgentPaintTrace | undefined): string[] {
   if (trace.composerFrame === "failed") faults.push("the composer painted on a failed connection");
   if (trace.composerFrame === "connecting" && !trace.projectionBeforePaint)
     faults.push("the composer painted before the connection without a saved conversation");
-  if (trace.connectedAt === null) faults.push("the agent never connected");
+  // A failed frame is already named, and its error can be recorded again.
+  if (trace.failedBeforeConnection && trace.composerFrame !== "failed")
+    faults.push("the connection failed after the composer painted");
+  if (trace.connectedAt === null)
+    faults.push("no connection followed the composer within the time limit");
   else {
     if (!trace.state) faults.push("no accepted state read before the connection");
     if (!trace.establishedFirst)
@@ -668,7 +693,10 @@ export function fileTabSubjects(
   };
 }
 
-/** Waits for gateway traffic to settle, then counts requests in the switch window. */
+/**
+ * Waits for gateway traffic to settle, then counts requests in the switch
+ * window: until it is quiet, and never past `READ_WINDOW_MAX_MS`.
+ */
 export async function requestsSince(
   page: Page,
   requests: ReadonlyArray<RecordedRequest>,
@@ -681,7 +709,26 @@ export async function requestsSince(
     if (quietFor >= READ_QUIET_MS || Date.now() >= deadline) break;
     await page.waitForTimeout(Math.min(250, READ_QUIET_MS - quietFor));
   }
-  return summarizeRequests(requests.filter((request) => request.at >= start));
+  return summarizeRequests(requests.filter(({ at }) => at >= start && at <= deadline));
+}
+
+/**
+ * What a switch sent and, for the agent-focused visit, its renderer trace. The
+ * requests are read first: the connection can take longer than the request
+ * window, and traffic during that wait is not the switch's.
+ */
+export async function readSwitchTraffic(
+  page: Page,
+  requests: ReadonlyArray<RecordedRequest>,
+  start: number,
+  agent: { paintMs: number | null; timeoutMs: number } | null,
+) {
+  const requestCounts = await requestsSince(page, requests, start);
+  const entries = waterfallSince(requests, start);
+  const agentPaintTrace = agent
+    ? await readAgentPaintTrace(page, start, agent.paintMs, agent.timeoutMs)
+    : undefined;
+  return { requestCounts, entries, agentPaintTrace };
 }
 
 /** The requests sent since `start` as a waterfall, times relative to `start`. */
@@ -945,15 +992,6 @@ export async function performSwitchRun(context: SwitchRunContext) {
         });
       }
     }
-    const agentPaintTrace =
-      step.to === "d"
-        ? await readAgentPaintTrace(
-            page,
-            start,
-            partsMs[SWITCH_PARTS.indexOf("agent")] ?? null,
-            context.resultTimeoutMs,
-          )
-        : undefined;
     if (step.to === "d" || step.to === "e") {
       const tabId = paneTab(
         switchEnvironmentId(environments, step.to),
@@ -970,7 +1008,17 @@ export async function performSwitchRun(context: SwitchRunContext) {
     const lastPaintMs = partsMs.some((value) => value === null)
       ? null
       : Math.max(...(partsMs as number[]));
-    const requestCounts = await requestsSince(page, requests, start);
+    const { requestCounts, entries, agentPaintTrace } = await readSwitchTraffic(
+      page,
+      requests,
+      start,
+      step.to === "d"
+        ? {
+            paintMs: partsMs[SWITCH_PARTS.indexOf("agent")] ?? null,
+            timeoutMs: context.resultTimeoutMs,
+          }
+        : null,
+    );
     if (step.to === "b") {
       // After the provider takes over, the saved prompt must still appear
       // exactly once and no preview controls may remain locked.
@@ -981,9 +1029,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       );
       await expect(panel.locator("[data-chat-message-key] [inert]")).toHaveCount(0);
     }
-    const waterfall = visited.has(step.to)
-      ? null
-      : describeWaterfall(waterfallSince(requests, start), step.to, partsMs);
+    const waterfall = visited.has(step.to) ? null : describeWaterfall(entries, step.to, partsMs);
     const terminalContentConsistent = visited.has(step.to)
       ? null
       : await fillTailConsistent(page, switchIds(step.to).firstTerminal);
@@ -1210,8 +1256,22 @@ export interface EarlyComposerResult {
   editableWhileConnecting: boolean;
   /** Until the state read landed nothing reached the model and the text stayed in the composer. */
   keptWhileConnecting: boolean;
-  /** The message reached the transcript exactly once and left the composer. */
+  /** One model call and one transcript row carried the message, and it left the composer. */
   sentOnce: boolean;
+}
+
+/** How long after its turn an early message may still be sent a second time. */
+const DUPLICATE_SEND_GRACE_MS = 2_000;
+
+/** A duplicate can reach the model without a second row, so both are counted. */
+export function deliveredOnce(delivery: {
+  marker: string;
+  modelCalls: number;
+  rows: number;
+  composerText: string | null;
+}) {
+  const { marker, modelCalls, rows, composerText } = delivery;
+  return modelCalls === 1 && rows === 1 && !(composerText ?? "").includes(marker);
 }
 
 /**
@@ -1224,11 +1284,11 @@ export async function followEarlyComposer(options: {
   page: Page;
   environmentId: string;
   act: "draft" | "send";
-  /** Whether a prompt holding `marker` reached the model. */
-  modelCalled: (marker: string) => boolean;
+  /** How many model calls carried a prompt holding `marker`. */
+  modelCalls: (marker: string) => number;
   timeoutMs: number;
 }): Promise<EarlyComposerResult> {
-  const { page, environmentId, act, modelCalled, timeoutMs: timeout } = options;
+  const { page, environmentId, act, modelCalls, timeoutMs: timeout } = options;
   const marker = act === "send" ? "SWEARLYSENDX" : "SWEARLYDRAFTX";
   const panel = page.locator(agentPanel(environmentId, "d", switchIds("d").firstAgent));
   const composeBar = panel.getByTestId("shared-native-compose-bar");
@@ -1275,12 +1335,12 @@ export async function followEarlyComposer(options: {
     const keptWhileConnecting =
       ((await composer.textContent()) ?? "").includes(marker) &&
       (await row.count()) === 0 &&
-      !modelCalled(marker);
+      modelCalls(marker) === 0;
     release();
     if (act === "draft") {
       await expect(send).toBeEnabled({ timeout });
       await expect(composer).toHaveText(marker);
-      expect(modelCalled(marker), "a draft is not sent by the connection").toBe(false);
+      expect(modelCalls(marker), "a draft is not sent by the connection").toBe(0);
       await composer.press("Enter");
     }
     await expect(row).toHaveCount(1, { timeout });
@@ -1288,13 +1348,18 @@ export async function followEarlyComposer(options: {
     await expect(composeBar.getByRole("button", { name: "Stop current query" })).toHaveCount(0, {
       timeout,
     });
+    // A second send queued behind the first turn starts only once it ends.
+    const graceEnd = Date.now() + DUPLICATE_SEND_GRACE_MS;
+    while (modelCalls(marker) < 2 && Date.now() < graceEnd) await page.waitForTimeout(100);
     return {
       editableWhileConnecting,
       keptWhileConnecting,
-      sentOnce:
-        modelCalled(marker) &&
-        (await row.count()) === 1 &&
-        !((await composer.textContent()) ?? "").includes(marker),
+      sentOnce: deliveredOnce({
+        marker,
+        modelCalls: modelCalls(marker),
+        rows: await row.count(),
+        composerText: await composer.textContent(),
+      }),
     };
   } finally {
     release();

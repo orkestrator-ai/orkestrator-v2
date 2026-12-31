@@ -268,9 +268,11 @@ For every switch it records:
   what the connection was in the composer's first frame (`composerFrame`).
   Saved rows can bring the composer up before the state read lands
   ([either order is intended](../architecture/native-transcripts.md#the-composer-before-the-connection)),
-  so the harness waits for the connection, up to the switch's own time limit,
-  before it reads the trace. If a cached projection lets the state read run
-  beside adoption, the trace links the read to the response that supplied
+  so the harness waits for the connection before it reads the trace. The wait
+  starts after the requests above are read, so it adds nothing to their
+  counts or the waterfall, and it ends at the switch's own time limit, counted
+  from the click. A connection after that limit does not count. If a cached
+  projection lets the state read run beside adoption, the trace links the read to the response that supplied
   that projection's session identity. The report counts dependent request
   waves only when the trace links them. When the state comes from
   `open_environment`, the seed starts alongside layout hydration. The tab
@@ -278,9 +280,11 @@ For every switch it records:
   layout and establishment chain once, with no extra wave for the parallel seed. A layout reply already available at
   input contributes zero wait. Times are relative to the same input event.
   The probe records transition names and timestamps for one fixture tab.
-  `agentPaintFaults` names what is wrong with a trace: a connection that never
-  follows, a composer on a failed connection (an error surface has a textbox
-  too), or one that leads the connection with no saved conversation accepted;
+  `agentPaintFaults` names what is wrong with a trace: a connection that does
+  not follow in time, or that fails between the composer and the connection
+  even if it recovers, a composer on a failed connection (an error surface has
+  a textbox too), or one that leads the connection with no saved conversation
+  accepted;
 - on a first visit, whether the first terminal ends up showing its last fill
   lines once each, in order (**terminal content consistent**): what a full
   state snapshot paints, so a seeded paint followed by its delta must paint
@@ -315,8 +319,9 @@ session-state reads held in the browser, so the composer leads the connection
 every time. One types a draft, the other also presses Enter. The report's
 `earlyComposer` says for each whether the composer took the text, whether the
 text stayed there and nothing reached the model until the read was released,
-and whether the message then arrived exactly once. The command fails unless
-all of them hold.
+and whether the message then arrived exactly once: one model call, watched for
+two seconds after the turn ends in case a duplicate was queued behind it, and
+one transcript row. The command fails unless all of them hold.
 
 Use `mise run test:agent:environment-switch` for a single-run validation of
 paint order, restored focus, five heap readings and the inactive path with a

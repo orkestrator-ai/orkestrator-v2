@@ -39,4 +39,7 @@
   passed; the complete owner passed (`owner-7341`, 5.4 s).
 - **Related (2026-12-31):** the command itself also starts with the wrapper's
   trap, which is how a stop signal was lost and `docker events` left running;
-  see [4471](4471-spawn-parent-bound-wrapper-termination-timeout.md).
+  see [4471](4471-spawn-parent-bound-wrapper-termination-timeout.md). The
+  watcher is now forked by a fresh shell without that trap, and the wrapper no
+  longer signals it: it ends when the backend closes the pipe. Its stderr still
+  goes to `/dev/null`.

@@ -39,6 +39,57 @@ export function spawnCommand(
 }
 
 /**
+ * Shell functions of `PARENT_BOUND_SCRIPT`. They hold no single quote, because
+ * the script embeds them in one.
+ *
+ * `born` prints when a process started, and `end` stops the command `c` only
+ * while that still equals `i`, the start time noted when the command was
+ * started. `end` keeps signalling for seconds, and a PID is free for any new
+ * process as soon as the command has been reaped, so the number alone could
+ * come to name an unrelated process. Linux gives the start time in `/proc`
+ * (field 22, counted here after the parenthesised name); elsewhere `ps` does,
+ * in a fixed time zone so that a change of zone does not look like another
+ * process. Where neither works both are empty, and the command is still stopped.
+ */
+export const PARENT_BOUND_FUNCTIONS = [
+  "born() {",
+  'if [ -r "/proc/$1/stat" ]; then',
+  'read -r l <"/proc/$1/stat" && set -- ${l##*) } && echo "${20}"',
+  'else TZ=UTC LC_ALL=C ps -o lstart= -p "$1"',
+  "fi 2>/dev/null",
+  "}",
+  "end() {",
+  "n=0",
+  'while [ "$n" -lt 25 ] && kill -0 "$c" 2>/dev/null; do',
+  'b=$(born "$c")',
+  'if [ "$b" = "$i" ]; then',
+  'if [ "$n" -lt 20 ]; then kill "$c"; else kill -KILL "$c"; fi 2>/dev/null',
+  'elif [ -n "$b" ]; then return',
+  "fi",
+  "n=$((n+1))",
+  "sleep 0.1",
+  "done",
+  "}",
+].join("\n");
+
+/**
+ * Starts the stdin watcher, then becomes the command. Runs as its own shell, so
+ * `$$` is the PID the command will have.
+ *
+ * The watcher ignores the signals that stop a follower: it has to outlast the
+ * wrapper. It ends once the backend closes the pipe, which it also does when it
+ * sees the wrapper exit. It holds neither of the command's output pipes, so it
+ * never delays the wrapper's `close`.
+ */
+const PARENT_BOUND_LAUNCHER = [
+  PARENT_BOUND_FUNCTIONS,
+  "c=$$",
+  'i=$(born "$c")',
+  '( trap "" HUP INT TERM; while read -r _; do :; done; end ) <&3 >/dev/null 2>&1 &',
+  'exec "$@" 3<&-',
+].join("\n");
+
+/**
  * Runs `"$@"` until it exits, this backend closes the wrapper's stdin, or the
  * wrapper is signalled. The backend never writes to that pipe, so EOF means the
  * backend is gone: a SIGKILL skips every shutdown path, and a follower that
@@ -47,11 +98,16 @@ export function spawnCommand(
  * An asynchronous list's stdin is /dev/null in a non-interactive shell, so the
  * pipe is kept on fd 3 for the watcher.
  *
+ * The command never runs without its watcher: the process that becomes the
+ * command starts it first. A wrapper killed with SIGKILL, at any moment, leaves
+ * either no command or one whose watcher sees the backend close the pipe.
+ *
  * The trap is installed before the command starts. The command can run, and
  * print, before this shell reaches its next line, so a signal sent as soon as
  * the command is seen used to kill the wrapper by default and orphan the
  * command (flake case 4471). A signal that arrives before `c` is known is
- * remembered and delivered once it is.
+ * remembered and delivered once it is; `i` is set first, because `end` signals
+ * nothing without it.
  *
  * One signal is not enough to end the command, and the wrapper never exits on
  * the strength of having sent one. A freshly forked command still carries this
@@ -61,39 +117,21 @@ export function spawnCommand(
  * milliseconds of starting on a busy macOS host (seen as
  * `docker events` left behind by backend test runs, flake case 4471). `end`
  * repeats the signal until the command is gone and turns to SIGKILL after about
- * two seconds, so a command that ignores SIGTERM ends too. Both the trap and
- * the stdin watcher use it; the watcher also covers a killed wrapper, whose
- * stdin the backend closes when it sees the exit.
- *
- * The watcher's own stderr is discarded. A quick command makes the wrapper
- * `kill "$w"` right after forking the watcher, and a SIGTERM that lands while
- * Bash is still resetting the inherited trap in that subshell makes it print
- * `run_pending_traps: bad value in trap_list[15]` warnings, which would
- * otherwise reach the command's stderr (flake case 7341).
+ * two seconds, so a command that ignores SIGTERM ends too.
  */
 export const PARENT_BOUND_SCRIPT = [
+  PARENT_BOUND_FUNCTIONS,
   "c=",
   "stop=",
-  "end() {",
-  "n=0",
-  'while [ "$n" -lt 25 ] && kill -0 "$c" 2>/dev/null; do',
-  'if [ "$n" -lt 20 ]; then kill "$c"; else kill -KILL "$c"; fi 2>/dev/null',
-  "n=$((n+1))",
-  "sleep 0.1",
-  "done",
-  "}",
   "trap 'stop=1; [ -z \"$c\" ] || end' HUP INT TERM",
   "exec 3<&0",
-  '"$@" </dev/null 3<&- &',
+  `/bin/sh -c '${PARENT_BOUND_LAUNCHER}' "$0" "$@" </dev/null &`,
+  'i=$(born "$!")',
   "c=$!",
   '[ -z "$stop" ] || end',
-  "( while read -r _; do :; done; end ) <&3 2>/dev/null &",
-  "w=$!",
   "exec 3<&-",
   'wait "$c"',
-  "s=$?",
-  'kill "$w" 2>/dev/null',
-  'exit "$s"',
+  'exit "$?"',
 ].join("\n");
 
 /**

@@ -262,8 +262,19 @@ within milliseconds of starting could lose the signal and run on with parent
 PID 1 and no wrapper, mostly after backend test runs on macOS
 ([flake case 4471](../tests/flaky-tests/environments-and-containers/4471-spawn-parent-bound-wrapper-termination-timeout.md)).
 The wrapper now repeats the signal until the command is gone and uses SIGKILL
-after about two seconds. A follower can still be left only if its wrapper and
-the wrapper's stdin watcher are both killed with SIGKILL and it is not.
+after about two seconds. It checks the start time of the process before each
+signal, so a later process that got the same PID is left alone.
+
+The follower's own process starts the stdin watcher before it becomes the
+follower, so a wrapper killed with SIGKILL at any moment, also while it starts,
+leaves nothing behind. The watcher ignores SIGTERM, SIGINT and SIGHUP. A
+follower can still be left in two cases:
+
+- Its stdin watcher was killed with SIGKILL, and then the wrapper was killed
+  with SIGKILL too, or the backend ended without stopping the follower. In the
+  second case the wrapper is left as well.
+- It outlived about five SIGKILLs sent over half a second, as a process stuck
+  in the kernel does.
 
 To list the ones left by older builds on Linux:
 
@@ -276,7 +287,9 @@ done
 Kill a leftover `docker events --filter event=oom` only if its scope's
 `orkestrator-v2` main process is gone. On macOS, a leftover is a
 `docker events` process whose parent PID is 1; one that belongs to a running
-backend has the `orkestrator-follower` shell as its parent. Stop a leftover by
+backend has the `orkestrator-follower` shell as its parent. (A second
+`orkestrator-follower` shell, a child of the `docker` process, is the stdin
+watcher.) Stop a leftover by
 its PID, never by name: a running app follows events with the same command.
 
 ## 7. A native dialog during a quit (macOS SIGSEGV)

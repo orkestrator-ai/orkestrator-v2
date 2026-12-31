@@ -69,6 +69,12 @@ as 48 `docker events` processes left on a macOS host by backend test runs.
 - **Fix:** the wrapper repeats the signal until the command is gone, turns to
   SIGKILL after about two seconds, and only then exits. The stdin watcher does
   the same. After the fix the same reproductions left none.
+- **Hardening from review:** the command's own process now starts the stdin
+  watcher before it becomes the command. Before, a wrapper killed with SIGKILL
+  between starting the command and starting the watcher still orphaned it. Each
+  signal is also preceded by a check of the process's start time, because the
+  repeats last long enough for the PID to be reused.
 - **Tests:** `apps/backend/tests/parent-bound-command.test.ts` covers each way
-  a follower ends, with commands that lose the first SIGTERM or ignore it.
+  a follower ends, with commands that lose the first SIGTERM or outlast it, and
+  stops the wrapper in deliberately slowed start phases.
   Against the old script the cases for those commands and the start race fail.

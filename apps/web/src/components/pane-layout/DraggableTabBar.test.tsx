@@ -28,6 +28,7 @@ beforeEach(() => {
     tabReselection: null,
   });
   appCommandStore(multiReviewStore).setState({ workflows: new Map() });
+  mockToastError.mockClear();
   (invoke as unknown as { mockClear: () => void }).mockClear();
   (
     invoke as unknown as {
@@ -416,12 +417,9 @@ describe("DraggableTabBar", () => {
             try {
               await act(async () => reject(new Error("discard unavailable")));
               await waitFor(() =>
-                kind === "file"
-                  ? expect(String(warn.mock.calls[0]?.[0])).toContain("draft.discard-failed")
-                  : expect(mockToastError).toHaveBeenCalledWith(
-                      "Could not close Multi Review",
-                      expect.anything(),
-                    ),
+                expect(String(warn.mock.calls[0]?.[0])).toContain(
+                  kind === "file" ? "draft.discard-failed" : "multi-review.close-failed",
+                ),
               );
             } finally {
               warn.mockRestore();
@@ -518,6 +516,40 @@ describe("DraggableTabBar", () => {
 
         await held.succeed(0);
         await expectClosedWithoutMovingFocus();
+      });
+
+      test("a late failure stays silent while Close all still waits for another review", async () => {
+        const held = await renderHeldClose("review");
+        act(() =>
+          appCommandStore(paneLayoutStore)
+            .getState()
+            .addTab(
+              "default",
+              {
+                id: "other-review",
+                type: "multi-review",
+                multiReviewTabData: { environmentId, workflowId: "other" },
+              },
+              environmentId,
+            ),
+        );
+        appCommandStore(multiReviewStore).setState((state) => ({
+          workflows: new Map(state.workflows).set("other", { phase: "cancelled" } as never),
+        }));
+        await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));
+        held.closeWithPointer();
+        await held.discard(0);
+
+        fireEvent.contextMenu(screen.getByRole("tab", { name: "Terminal 1" }));
+        fireEvent.click(await screen.findByText(/close all/i), { detail: 1 });
+        await held.succeed(1);
+        await held.discard(2);
+        expect(paneTabIds()).toEqual(["one", "other-review"]);
+        await held.fail(0);
+        expect(mockToastError).not.toHaveBeenCalled();
+
+        await held.succeed(2);
+        await waitFor(() => expect(paneTabIds()).toEqual([]));
       });
 
       test("a late failure does not cancel the focus handoff of a newer keyboard close", async () => {

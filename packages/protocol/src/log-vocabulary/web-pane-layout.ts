@@ -25,6 +25,8 @@ export const WEB_PANE_LAYOUT_LOG_AREAS = defineLogAreas({
       "pane.edge-split-failed": "An edge split was refused; `reason` says which lookup failed.",
       "pane.close-refused": "Closing the only pane in a layout was refused.",
       "draft.discard-failed": "A closing tab's draft could not be discarded; the tab stayed open.",
+      "multi-review.close-failed":
+        "Deleting a closing tab's Multi Review failed; `tabOpen` says whether the tab was still open.",
       "draft.file-conflict-resolve-failed": "Discarding a newer saved file draft failed.",
       "draft.compose-conflict-resolve-failed": "Discarding a newer saved compose draft failed.",
     },

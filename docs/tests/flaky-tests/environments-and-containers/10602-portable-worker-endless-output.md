@@ -44,3 +44,50 @@ when rerun alone (98.1 s).
   everything as it is` fails with the old clean-up. Two more cover a check that
   prints without end and cannot be stopped, and the shortened output. In CI, with
   bash 5.3.9, the job passed at `b993c41f7` and `ab37e9987`.
+
+## Follow-up: the guard under Bash 3.2 (2026-12-31)
+
+From to-do 8413 (retired;
+`git show fadb1cdfaa:docs/todo/cross-cutting/8413-portable-worker-check-under-bash-3-2.md`).
+
+- **Symptom:** `a subshell under bash that runs the EXIT trap of check.sh leaves
+  everything as it is` failed every time, with `FAILED: a subshell cleaned up`, where
+  the first `bash` on `PATH` was Bash 3.2, the system Bash of macOS. It passed under
+  Bash 5.3.
+- **Cause:** the guard that the fix above added to `finish` compared `BASHPID` with
+  the value noted at the start. Bash 3.2 has no `BASHPID`, so both sides were empty
+  and the subshell removed the fixture.
+- **Fix:** `finish` compares the PID that a child reports as its parent with `$$`,
+  which names the owner also in a subshell. It ignores signals before it asks, so that
+  a stop cannot cut the answer off. Without an answer nothing is cleaned up, and the
+  check fails with `cannot tell a subshell from its owner`. When a test started the
+  check, its watcher then stops and removes what is left. The watcher takes its own
+  PID from a file that the check writes when it starts it, and asks a child only
+  without that file. Until it knows its PID it kills no single process: it would kill
+  itself before the clean-up.
+- **Tests:** the subshell test now runs under dash too, and `a check under ... that
+  cannot tell a subshell from its owner fails and says so` covers the missing answer:
+  the child that has to tell is killed, for the check and for its watcher, which still
+  has to stop a helper.
+- **Runs:** on macOS the whole file passed with Bash 3.2.57 and with Bash 5.3.20 first
+  on `PATH`, each time also with dash. Without the guard, both tests failed under all
+  three. That was before the watcher had its file, when the second test only left the
+  answer empty, and only in the check.
+- **Not tested:** whether a signal can make Bash 3.2 run an inherited trap by itself.
+  The tests call `finish` in a subshell directly. Nor a watcher that has neither the
+  file nor an answer, which takes a check that is killed right after it started it.
+
+## Follow-up: the check without end was stopped too early (2026-12-31)
+
+- **Symptom:** `a check under bash that prints without end and does not stop is killed,
+  and says so` failed after 3.8 s on macOS with Bash 3.2 first on `PATH`, at a load
+  average above 100. The check ended with `after "its start": FAILED: stopped by a
+  signal` instead of being killed. It passed minutes earlier with Bash 5.3.
+- **Cause:** the test stopped the check three seconds after it started it, and that
+  included building the fixture. On that host this took longer, so the stop came before
+  the check ignored signals, and it ended as any other check does. The time limit does
+  not depend on the shell.
+- **Fix:** the test's limit counts from the first line that the check prints
+  (`talking` in `checks.ts`). By then the check ignores signals. The start still has the
+  60 silent seconds that every check has.
+- **Runs:** on the same busy host, the case passed once with Bash 3.2 and once with dash.

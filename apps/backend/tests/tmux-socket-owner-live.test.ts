@@ -5,6 +5,7 @@
  * whenever no tmux server listened on the backend's socket and any other tmux
  * process ran on the host. The census these cases feed is limited to the
  * servers this file starts, so other work on the host cannot change the result.
+ * One case also pins what a real server without sessions answers.
  */
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -94,6 +95,23 @@ describe.skipIf(process.platform !== "linux" || !hasTmux)("unreachable tmux sock
     const diagnostic = unreachable(socket);
     expect(diagnostic).toContain("No such file or directory");
     expect(await confirmTmuxSessionGone(diagnostic, execWithCensus([pid]))).toBe(false);
+  });
+
+  test("a server kept up after its last session closed proves that session ended", async () => {
+    const socket = path.join(scratchDir(), "default");
+    startServer([], socket);
+    // What `tmuxLifecycleRingArgs` sets in a container.
+    expect(run(["tmux", "-S", socket, "set-option", "-s", "exit-empty", "off"]).status).toBe(0);
+    expect(run(["tmux", "-S", socket, "kill-session", "-t", "owner"]).status).toBe(0);
+    for (const command of ["has-session", "kill-session"]) {
+      const probe = run(["tmux", "-S", socket, command, "-t", "owner"]);
+      expect(probe.status).toBe(1);
+      expect(probe.stderr).toBe("no current target\n");
+      const census = async (): Promise<ExecOutput> => {
+        throw new Error("the server answered; no census is needed");
+      };
+      expect(await confirmTmuxSessionGone(probe.stderr, census)).toBe(true);
+    }
   });
 
   test.skipIf(!canUnshare)(

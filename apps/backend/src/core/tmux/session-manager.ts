@@ -1323,11 +1323,13 @@ export class TmuxSession {
   /**
    * Whether the session is shown to have ended, which the poll loop needs
    * before it drops the hooks and the session's attribution. The server
-   * saying the session is missing, a server that exited and a container that
-   * stopped are each proof. A missing socket file is not: a live server whose
-   * file was deleted gives the same error, so that answer takes the process
-   * census of every other cleanup ({@link confirmTmuxSessionGone}). A timeout
-   * or any other failure proves nothing.
+   * saying the session is missing (`can't find session`, or `no current
+   * target` when it was the last one and `exit-empty off` kept the server up),
+   * a server that exited and a container that stopped are each proof. A
+   * missing socket file is not: a live server whose file was deleted gives the
+   * same error, so that answer takes the process census of every other cleanup
+   * ({@link confirmTmuxSessionGone}). A timeout or any other failure proves
+   * nothing.
    */
   private async confirmedGone(): Promise<boolean> {
     const out = await this.backend.exec([this.tmuxCommand, "has-session", "-t", this.tmuxSession]);

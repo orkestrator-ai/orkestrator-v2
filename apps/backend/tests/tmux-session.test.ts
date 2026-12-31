@@ -258,9 +258,14 @@ test("Claude tmux selects the agent tool endpoint for its execution backend", ()
 
 describe("tmux session cleanup helpers", () => {
   test("recognizes tmux's ordinary missing-session diagnostics", () => {
-    for (const diagnostic of ["can't find session: missing", "no sessions"]) {
+    for (const [diagnostic, noServer] of [
+      ["can't find session: missing", false],
+      ["no sessions", true],
+      // A running server whose last session ended, kept up by `exit-empty off`.
+      ["no current target", false],
+    ] as const) {
       expect(isMissingTmuxSessionError(diagnostic)).toBe(true);
-      expect(isTmuxNoServerMessage(diagnostic)).toBe(!diagnostic.startsWith("can't find"));
+      expect(isTmuxNoServerMessage(diagnostic)).toBe(noServer);
     }
     for (const diagnostic of [
       "permission denied",

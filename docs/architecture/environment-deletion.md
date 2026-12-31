@@ -254,7 +254,11 @@ still be alive with the socket file deleted, so `confirmTmuxSessionGone`
 possible owner unless it is ruled out. A tab's poll loop makes the same check
 before it forgets a session and removes its hooks, but takes `no server running`
 and a stopped container as proof by themselves, and keeps the session when the
-probe fails or times out. On Linux, `tmux/socket-owner.ts` rules
+probe fails or times out. A server that answers is proof in both places:
+`can't find session` while it has others, and `no current target` when it has
+none left but stays up, as `exit-empty off` makes it do in a container with a
+[hook doorbell](container-lifecycle.md#claude-tmux-hook-doorbell-tmux-hook-signal1).
+On Linux, `tmux/socket-owner.ts` rules
 out a process that shares the backend's network namespace while
 `/proc/net/unix` does not list the socket path, one that sees a different
 directory where the socket lives (a container's own `/tmp`), and one that has

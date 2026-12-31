@@ -2728,7 +2728,8 @@ efficiency plan 3003): `set-option -s exit-empty
 off` and a global `session-closed[4711]` hook that runs the same
 `orkestrator-state-signal hook` (if present, in the background). tmux runs it
 when any session on the server ends, by exit or `kill-session`, the last one
-included (exit-empty off keeps the server up to run it). With that armed, a
+included (exit-empty off keeps the server up to run it; that empty server then
+answers `has-session` with `no current target`, not `can't find session`). With that armed, a
 bound idle tab whose last liveness read said alive waits 30 s between safety
 reads instead of 2.5 s: a session ending rings within the ring's latency, and
 anything Claude does rings through its own hooks. Mail presence takes the

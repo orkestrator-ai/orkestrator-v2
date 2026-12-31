@@ -4,7 +4,8 @@ name: Container live qualification
 # against a real Linux Engine on both published architectures. A fake
 # `docker` cannot prove filesystem retention, packet rules, mount
 # permissions, name conflicts or signal delivery, so these run weekly, on
-# demand, and on pull requests that change the suites or this workflow.
+# demand, and on pull requests that change the suites, this workflow or the
+# product files listed below.
 on:
   schedule:
     - cron: "17 4 * * 1"
@@ -24,6 +25,13 @@ on:
       - "apps/backend/tests/claude-state-signal-docker.test.ts"
       - "apps/backend/tests/claude-terminal-failed-turn-docker.test.ts"
       - "apps/backend/tests/tmux-hook-signal-docker.test.ts"
+      # The claude-tmux tab loop that suite runs against a real tmux server.
+      # Named files, so a change to a unit test beside them starts nothing.
+      - "apps/backend/src/core/tmux/backend.ts"
+      - "apps/backend/src/core/tmux/hooks.ts"
+      - "apps/backend/src/core/tmux/session-manager.ts"
+      - "apps/backend/src/core/tmux/shared.ts"
+      - "apps/backend/src/core/tmux/transcript-reader.ts"
       - "apps/backend/tests/container-worktree-signal-docker.test.ts"
       - "apps/backend/tests/container-start-docker.test.ts"
       - "apps/backend/tests/project-git-mirror-docker.test.ts"

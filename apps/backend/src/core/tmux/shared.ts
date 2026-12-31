@@ -213,9 +213,17 @@ export function isTmuxContainerGoneMessage(value: unknown): boolean {
   return /container \S+ is not running|no such container/i.test(String(value));
 }
 
-/** True when tmux confirms that a target disappeared before cleanup reached it. */
+/**
+ * True when a running tmux server confirms that a target session is gone.
+ *
+ * A server that still has other sessions says `can't find session: <name>`. One
+ * with none left, kept up by `exit-empty off` (`tmuxLifecycleRingArgs` sets it
+ * in containers), says `no current target` to `has-session` and `kill-session`
+ * alike. Only a server that answered prints either, so neither needs a process
+ * census.
+ */
 export function isMissingTmuxSessionError(value: unknown): boolean {
-  return /can't find session|no sessions/i.test(String(value));
+  return /can't find session|no sessions|no current target/i.test(String(value));
 }
 
 /**

@@ -295,8 +295,12 @@ describe("recovery", () => {
     return withMethods(destination, {
       write: async (...args) => {
         const block = args[2];
+        const signal = args[5];
         if (!blocks.includes(block)) {
-          // Not before the others are there: this failure ends the pump.
+          // Not before the others are there: this failure ends the pump. When one of
+          // them fails for good, the pump stops, and must not wait here for it.
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", () => resolve(), { once: true });
           await written;
           throw transient("lost", "gone");
         }
@@ -392,13 +396,15 @@ describe("recovery", () => {
     writeFileSync(from("a"), data);
     const first = await fixture.ends_(["a"]);
     const held = [0, 1, 2, 3, 4];
-    await failure(
+    const cut = await failure(
       pump({
         source: first.source,
         destination: cutExcept(first.destination, held),
         signal: never,
       }),
     );
+    // Any other error is one of a block that should have arrived.
+    expect(cut).toMatchObject({ kind: "transient", code: "lost" });
     await fixture.restart();
     // The damage has to hit a block that is there: in a gap it would be none.
     expect(fixture.journal.blocks("t", 0, 0, 6)).toEqual(held);

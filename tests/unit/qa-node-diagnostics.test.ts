@@ -4,8 +4,9 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 
-import { qaRun } from "../../scripts/qa-command-nodes-support";
+import { nodeEnvironment, qaRun } from "../../scripts/qa-command-nodes-support";
 import { checkRead, diagnosticsTool } from "../../scripts/qa-node-diagnostics";
+import { enterPortableWorkerShell } from "../helpers/child-environment";
 
 let restore = () => {};
 afterEach(() => restore());
@@ -41,4 +42,20 @@ test("an answer that is not a snapshot is not printed either", async () => {
   const output = await printed(() => ({ outcome: "ok", result: { logs: "/home/someone" } }));
   expect(output).toContain("FAIL ND-01");
   expect(output).not.toContain("someone");
+});
+
+test("the script's backends are ordinary installs when it runs inside a portable worker", () => {
+  restore = enterPortableWorkerShell();
+  const env = nodeEnvironment({
+    dir: "/tmp/node",
+    token: "private",
+    otherPorts: { control: 1, controlMcp: 2, agentTools: 3 },
+  });
+  expect(env).not.toHaveProperty("ORKESTRATOR_PORTABLE_WORKER");
+  expect(env).toMatchObject({
+    PATH: process.env.PATH,
+    ORKESTRATOR_GATEWAY_TOKEN: "private",
+    ORKESTRATOR_CONTROL_MCP_PORT: "2",
+    ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
+  });
 });

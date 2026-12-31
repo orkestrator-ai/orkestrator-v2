@@ -14,6 +14,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { childEnvironment } from "../tests/helpers/child-environment.js";
 import { freePorts } from "./two-node/harness.js";
 
 const repo = path.resolve(import.meta.dir, "..");
@@ -75,6 +76,23 @@ export async function makeNode(name: string, commandNode: boolean): Promise<Node
     commandNode,
     output: [],
   };
+}
+
+/**
+ * A node's backend is an ordinary install, also when the script is run inside a
+ * portable worker, which cannot register machines. Its boot Docker probe is off:
+ * each node is a new Docker owner, so nothing would reap the probe's network.
+ */
+export function nodeEnvironment(
+  node: Pick<Node, "dir" | "token" | "otherPorts">,
+  isolateHome = false,
+): NodeJS.ProcessEnv {
+  return childEnvironment({
+    ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
+    ...(isolateHome ? { HOME: node.dir, XDG_CONFIG_HOME: path.join(node.dir, "xdg-config") } : {}),
+    ORKESTRATOR_GATEWAY_TOKEN: node.token,
+    ORKESTRATOR_CONTROL_MCP_PORT: String(node.otherPorts.controlMcp),
+  });
 }
 
 /**
@@ -142,14 +160,7 @@ export function start(
   const child = spawn(command[0], command[1], {
     cwd: repo,
     stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      ...(options.isolateHome
-        ? { HOME: node.dir, XDG_CONFIG_HOME: path.join(node.dir, "xdg-config") }
-        : {}),
-      ORKESTRATOR_GATEWAY_TOKEN: node.token,
-      ORKESTRATOR_CONTROL_MCP_PORT: String(node.otherPorts.controlMcp),
-    },
+    env: nodeEnvironment(node, options.isolateHome),
   });
   node.child = child;
   children.push(child);

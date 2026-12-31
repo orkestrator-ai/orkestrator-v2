@@ -123,7 +123,8 @@ function MachineCursorSdkSignIn({
     },
     onState: (state) => {
       if (state.status === "current") {
-        if (state.value.readAt > startedAt.current) apply(state.value.value);
+        const answer = state.value;
+        if (answer && answer.readAt > startedAt.current) apply(answer.value);
       } else if (state.status === "error" && mounted.current) {
         const cause = state.error;
         setError(cause instanceof Error ? cause.message : String(cause));

@@ -28,7 +28,9 @@ const ignoreSettledResult = () => undefined;
 const MACHINE_SIGN_IN_PLATFORMS: readonly string[] = ["grok", "pi", "antigravity"];
 
 type MachineSignIn =
-  | { state: "checking" | "failed" | "ready" }
+  | { state: "checking" }
+  | { state: "failed" }
+  | { state: "ready" }
   /** The machine must not or cannot run it; `reason` says why and what to do. */
   | { state: "blocked"; reason: string }
   /** The machine predates signing in from a client. */

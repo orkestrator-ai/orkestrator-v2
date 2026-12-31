@@ -105,7 +105,7 @@ export async function startGitHubCliLogin(
 ): Promise<GitHubCliLoginProgress> {
   assertSignInAllowed(context);
   return context.runtime.localServers.gitHubCliLogin.start(
-    async () => {
+    async (signal) => {
       const shim = await ensureBrowserShim(
         options.shimDirectory ??
           path.join(context.storage.agentAccounts.agentAccountsDirectory(), ".login-shim"),
@@ -116,6 +116,7 @@ export async function startGitHubCliLogin(
         {
           spawnImpl: options.spawnImpl,
           totalTimeoutMs: LOGIN_TOTAL_TIMEOUT_MS,
+          signal,
         },
       );
     },

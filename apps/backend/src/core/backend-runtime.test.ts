@@ -19,7 +19,7 @@ import type { PtyProcess } from "./pty.js";
 import type { StorageService } from "./storage/service.js";
 import type { DockerCleanupGrant } from "./containers/cleanup-grants.js";
 import type { CursorSdkLoginHandle } from "./cursor-sdk-bridge.js";
-import type { AgentAccountLoginHandle } from "./agent-accounts/login.js";
+import { beginAgentAccountLogin, type AgentAccountLoginHandle } from "./agent-accounts/login.js";
 import type { runCommand } from "./shell.js";
 import type { KanbanTask } from "./storage/shared.js";
 import { TmuxBackend } from "./tmux/backend.js";
@@ -597,6 +597,35 @@ describe("two BackendRuntimes in one process", () => {
     }));
     runtime.shutdown();
     expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  test("shutdown stops a GitHub sign-in that has shown no code yet", async () => {
+    const runtime = createRuntime();
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: new PassThrough(),
+      exitCode: null as number | null,
+      signalCode: null as NodeJS.Signals | null,
+      kill: mock((signal: NodeJS.Signals): boolean => {
+        child.signalCode = signal;
+        child.emit("exit", null, signal);
+        return true;
+      }),
+    });
+    const outcome = runtime.localServers.gitHubCliLogin
+      .start((signal) =>
+        beginAgentAccountLogin(
+          "github",
+          { command: "gh", args: [], env: {} },
+          { signal, spawnImpl: () => child as unknown as ChildProcessWithoutNullStreams },
+        ),
+      )
+      .catch((error: unknown) => error);
+    runtime.shutdown();
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    expect(child.signalCode).toBe("SIGTERM");
+    expect(await outcome).toMatchObject({ message: "The sign-in was cancelled" });
   });
 
   test("the OpenCode provider sign-in, login changes and list flight are per backend", async () => {

@@ -7,12 +7,12 @@ import {
   cancelGitHubCliLogin,
   getGitHubCliLogin,
   getGitHubCliStatus,
-  openInBrowser,
   setGitHubCliReminderDismissed,
   startGitHubCliLogin,
   type GitHubCliLoginProgress,
   type GitHubCliStatus,
 } from "@/lib/backend";
+import { openPageOrShowAddress } from "@/lib/open-page";
 import { cn } from "@/lib/utils";
 import { useAccountMachine } from "@/components/settings/account-machine";
 
@@ -180,7 +180,7 @@ export function GitHubCliSetup({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => void openInBrowser(GITHUB_CLI_INSTALL_URL)}
+            onClick={() => void openPageOrShowAddress(GITHUB_CLI_INSTALL_URL)}
           >
             <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
             Install instructions

@@ -2,7 +2,8 @@
  * GitHub sign-in from a desktop client whose backend is on another host: the
  * code and the address reach the client, the page opens there, and the host
  * opens nothing. `gh` is a fake on the host's side that prints what the real
- * one prints; the host's page openers are fakes that record being called.
+ * one prints and, as the real one does in a terminal, runs the browser command
+ * it is given; the host's page openers are fakes that record being called.
  */
 import { spawnSync, type ChildProcess } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -60,14 +61,24 @@ test("a GitHub sign-in started on a client opens its page there and nothing on t
   };
   for (const name of ["open", "xdg-open"])
     await script(name, `echo "opened a page" >> "${hostLog}"`);
+  // Split on spaces, as `gh` does, so a browser command with one in it is not
+  // found. Without a usable command the host's own opener runs: by its path, so
+  // a fake answers it whatever PATH says.
   await script(
     "gh",
     `echo "gh $1 $2" >> "${hostLog}"
+open_page() {
+  set -- \${GH_BROWSER:-$BROWSER}
+  browser=$(command -v "\${1:-none}") || browser="${hostBin}/open"
+  case "$browser" in */.login-shim/*) echo "used the no-op browser" >> "${hostLog}" ;; esac
+  "$browser" "${ADDRESS}"
+}
 case "$1 $2" in
   "--version ") echo "gh version 2.108.0" ;;
   "auth login")
     echo "! First copy your one-time code: ${CODE}" >&2
     echo "Open this URL to continue in your web browser: ${ADDRESS}" >&2
+    open_page
     exec sleep 120 ;;
   *) exit 1 ;;
 esac`,
@@ -100,6 +111,9 @@ esac`,
         HOME: hostRoot,
         SHELL: "/bin/bash",
         GH_CONFIG_DIR: path.join(hostRoot, "gh-config"),
+        // Not this machine's: only the sign-in may choose a browser.
+        BROWSER: "",
+        GH_BROWSER: "",
         PATH: [hostBin, process.env.PATH].join(path.delimiter),
       },
     );
@@ -172,6 +186,7 @@ esac`,
     await window.getByRole("button", { name: "Open sign-in page" }).click();
     await expect.poll(clientOpened).toEqual([ADDRESS]);
     expect(await hostCalls()).toContain("gh auth login");
+    await expect.poll(hostCalls).toContain("used the no-op browser");
     expect(await hostCalls()).not.toContain("opened a page");
   } finally {
     await closeElectronWithin(app).catch(() => undefined);

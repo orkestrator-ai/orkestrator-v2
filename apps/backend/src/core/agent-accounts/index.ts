@@ -89,11 +89,14 @@ export {
 } from "./containers.js";
 export {
   beginAgentAccountLogin,
+  canPreventSystemBrowserLaunch,
   ensureBrowserShim,
   envWithoutBrowser,
   INHERITED_CREDENTIAL_ENV,
+  THIS_LOGIN_HOST,
   withoutSystemBrowserLaunch,
   type AgentAccountLoginHandle,
+  type LoginHost,
   type SpawnLike,
 } from "./login.js";
 export { agentAccountLoginKey, parseAgentAccountStore, type AgentAccountStore } from "./store.js";

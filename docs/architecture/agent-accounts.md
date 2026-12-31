@@ -215,7 +215,9 @@ Every sign-in shows the same block (`components/sign-in/SignInDetails`): the
 one-time code, the page's address as text, **Open sign-in page**, and a copy
 button for each. `openInBrowser` rejects when the client cannot open a page,
 and the block then says to copy the address; it asks the backend to open one
-only when that backend is on this computer.
+only when that backend is on this computer. Other links use
+`openPageOrShowAddress` (`lib/open-page.ts`), which shows a page's address when
+it cannot be opened.
 
 | Sign-in | From a client on another machine |
 | --- | --- |
@@ -229,9 +231,22 @@ Grok, Pi and Antigravity also have a terminal sign-in, which opens the page on
 the machine the terminal runs on. For a session outside a container on another
 machine, the tab, the pipeline card and the agent panel offer the Settings flow
 instead (`signsInThroughMachine`, `MachineAuthRecovery`), and Claude's card
-drops **Use a terminal instead**. On the machine itself the terminals stay. A
-host too old for the Settings flow reports a `terminal` route, and the card
-then names the terminal command.
+drops **Use a terminal instead**. On the machine itself the terminals stay.
+
+A sign-in for these three starts only after its machine has said that it can
+run one. `get_agent_sign_in_status` answers with `hostSignIn: { available,
+reason? }`, decided by the same checks that `start_host_provider_login`
+repeats (`relocatedStoreReason`, `pageLaunchReason`), and the client shows the
+reason instead of the controls. While the answer is on its way or cannot be
+read, `MachineAuthRecovery` offers no sign-in, only **Check again**. A host too
+old to answer:
+
+- reports a `terminal` route if it also predates the Settings flow, and the
+  card names the terminal command (for Pi, with the `/login` that follows it);
+- otherwise signs Pi and Antigravity in as before, but not Grok from a client
+  on another machine, because an older Mac lets Grok open its page there
+  (`machineSignInBlock`). The card says to update that machine or to run
+  `grok login --device-auth` in a terminal on it.
 
 ### Signing an account in again
 
@@ -568,15 +583,23 @@ device code (`deviceCode: true`, sent to the bridge as
 
 Otherwise it keeps the browser flow. The tab banner keeps the code visible
 beside the page's address, and the panel's code toast stays until a read finds
-the account signed in. Bridges without a device flow ignore the body.
+the account signed in or no code pending. A sign-in with only an address is
+never listed as pending, so its toast has its own id and stays until the
+account reads as signed in, or the sign-in is cancelled or replaced. The panel
+shows that toast from the start in a browser client, where a blocked popup
+reports nothing, and for a backend on another machine. Bridges without a
+device flow ignore the body.
 
-An abandoned sign-in is cancelled on Codex's side too. The bridge keeps the
-`loginId` of the browser or device-code login it started (never logged or
-returned), and `POST /global/auth/login/cancel` sends
-`account/login/cancel` and answers only `{ cancelled }`. The backend command
-is `cancel_native_agent_sign_in`; on a bridge without the route it is a no-op.
-The tab banner's **Cancel sign-in** and the panel's device-code toast call it,
-and a device code that lapses cancels its login on the bridge by itself.
+An abandoned sign-in is cancelled on the provider's side too, for Codex and
+Cursor. The Codex bridge keeps the `loginId` of the browser or device-code
+login it started (never logged or returned), and
+`POST /global/auth/login/cancel` sends `account/login/cancel`; the Cursor
+bridge stops the login it is waiting on and keeps a stored one. Both answer
+only `{ cancelled }`. The backend command is `cancel_native_agent_sign_in`; on
+a bridge without the route it answers `cancelled: false`, and the client then
+says that nothing was cancelled. The tab banner's **Cancel sign-in**, the
+pipeline card's and the panel's toast call it, and a Codex device code that
+lapses cancels its login on the bridge by itself.
 
 ## Settings sign-in card
 
@@ -595,7 +618,9 @@ hand to bridges:
   `XAI_API_KEY`, an auth-provider command). Settings starts `grok login --device-auth`.
   On macOS Grok asks the system to open the page itself, past any `open` on
   `PATH`, so it runs under `sandbox-exec` with only that request denied
-  (`withoutSystemBrowserLaunch`); it then prints the address as usual.
+  (`withoutSystemBrowserLaunch`); it then prints the address as usual. A Mac
+  without `sandbox-exec` refuses the sign-in (`hostSignIn`) rather than run
+  Grok bare.
 - Antigravity: `login --status` on the selected machine, falling back to
   active local bridges when unknown. Settings uses `login --no-browser`.
 - Pi and OpenCode: the provider entries in `~/.pi/agent/auth.json` and

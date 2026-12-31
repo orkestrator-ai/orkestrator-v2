@@ -27,7 +27,12 @@ export function SignInDetails({
 }) {
   // What was copied, not whether: a new code or address starts uncopied.
   const [copied, setCopied] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // Belongs to the code and address it happened with, like `copied`: a failure
+  // to open an expired address says nothing about its replacement.
+  const shown = JSON.stringify([url, code]);
+  const [failure, setFailure] = useState<{ shown: string; message: string } | null>(null);
+  const setError = (message: string | null) => setFailure(message ? { shown, message } : null);
+  const error = failure?.shown === shown ? failure.message : null;
 
   const copy = async (value: string) => {
     try {

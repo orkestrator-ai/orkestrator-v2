@@ -2,6 +2,7 @@ import { previewErrorFromUnknown } from "@orkestrator/protocol/preview-services"
 import { toast } from "sonner";
 
 import * as backend from "@/lib/backend";
+import { openPageOrShowAddress, showPageAddress } from "@/lib/open-page";
 import { backendOnThisDevice, isRemoteGatewayConnection } from "@/lib/gateway-url";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { openServiceExternally } from "@/lib/preview-external";
@@ -39,15 +40,20 @@ function failureMessage(error: unknown): string {
 }
 
 /**
- * Open a link exactly as written, in this computer's browser. A loopback link
- * from a worktree whose backend runs on this computer already names a port
- * this browser can reach; rewriting it through the command node's gateway
- * would send it to another machine's port, behind a sign-in the external
- * browser does not have.
+ * Opens an address exactly as given, in this computer's browser, and shows it
+ * when it cannot, so no caller has a rejection to handle. A loopback link from
+ * a worktree whose backend runs on this computer already names a port this
+ * browser can reach; rewriting it through the command node's gateway would
+ * send it to another machine's port, behind a sign-in the external browser
+ * does not have.
  */
-function openAsWritten(url: string): Promise<void> {
+async function openAsWritten(address: string): Promise<void> {
   const openExternal = shellOpenExternal();
-  return openExternal ? openExternal(url) : backend.openInBrowser(url);
+  try {
+    await (openExternal ? openExternal(address) : backend.openInBrowser(address));
+  } catch {
+    showPageAddress(address);
+  }
 }
 
 /**
@@ -59,7 +65,7 @@ function openAsWritten(url: string): Promise<void> {
  * would answer with its own port.
  */
 async function openThroughGatewayProxy(url: string, scope: NodeScope): Promise<void> {
-  if (scope.role !== "leaf" || !isLoopbackUrl(url)) return backend.openInBrowser(url);
+  if (scope.role !== "leaf" || !isLoopbackUrl(url)) return openPageOrShowAddress(url);
   const resolve = externalLoopbackResolver(scope.client);
   let proxied: string;
   try {
@@ -69,11 +75,7 @@ async function openThroughGatewayProxy(url: string, scope: NodeScope): Promise<v
     toast.error("Could not open the link", { description: failureMessage(error) });
     return;
   }
-  const openExternal = shellOpenExternal();
-  if (openExternal) return openExternal(proxied);
-  await backend.openInBrowser(proxied).catch((error: unknown) => {
-    toast.error("Could not open the link", { description: failureMessage(error) });
-  });
+  await openAsWritten(proxied);
 }
 
 /**
@@ -99,7 +101,8 @@ function opensAsWritten(scope: NodeScope, environment: Environment | undefined):
  * be registered. A link from a worktree (or an environment the window does
  * not know) whose node is this computer opens as written; a container's link
  * still resolves to its service. Everything else, and every failure, uses the
- * gateway proxy of the environment's node.
+ * gateway proxy of the environment's node. A page that cannot be opened has its
+ * address shown instead, so this does not reject for one.
  */
 export async function openLinkExternally({
   environmentId,

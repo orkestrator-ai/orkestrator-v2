@@ -32,10 +32,12 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn, createSessionKey } from "@/lib/utils";
-import { isBackendOnAnotherDevice, isRemoteGatewayConnection } from "@/lib/gateway-url";
+import { isRemoteGatewayConnection } from "@/lib/gateway-url";
 import { signsInThroughMachine } from "@/lib/agent-sign-in";
 import {
+  dismissDeviceCodeToast,
   dismissSignInToast,
+  mayBlockSignInPage,
   openMcpSignIn,
   showSignInToast,
 } from "@/components/sign-in/sign-in-toast";
@@ -718,7 +720,9 @@ export function AgentInfoPopover({
             signInDeadline = pending.expiresAt;
           } else if (observedPendingSignIn || status.pendingSignIn === null) {
             observedPendingSignIn = null;
-            dismissSignInToast({ environmentId: accountEnvironmentId, agent: accountAgent });
+            // Only device codes are listed as pending, so an address-only
+            // sign-in stays in view until it finishes or is cancelled.
+            dismissDeviceCodeToast({ environmentId: accountEnvironmentId, agent: accountAgent });
           }
         }
       } catch {
@@ -1711,6 +1715,11 @@ export function AgentInfoPopover({
                                 agent: activeSession.provider,
                                 logicalSessionKey: activeSession.sessionKey,
                               });
+                              // Signing out abandons a sign-in still under way.
+                              dismissSignInToast({
+                                environmentId: activeSession.environmentId,
+                                agent: activeSession.provider,
+                              });
                               toast.success(`Signed out of ${activeSession.providerLabel}`);
                               await reader?.refresh();
                             })
@@ -1740,10 +1749,8 @@ export function AgentInfoPopover({
                                   ? { deviceCode: true }
                                   : {}),
                               });
-                              // Needed for as long as the sign-in takes. Where this
-                              // client is not the backend's own computer, the address
-                              // stays in view even without a code: a browser may block
-                              // a page opened this long after the click.
+                              // Needed for as long as the sign-in takes, even without
+                              // a code where the page may be blocked without an error.
                               const showDetails = () =>
                                 showSignInToast(
                                   {
@@ -1754,10 +1761,7 @@ export function AgentInfoPopover({
                                   { ...result, durationMs: NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS },
                                   nodeScope,
                                 );
-                              if (
-                                result.code ||
-                                (result.url && isBackendOnAnotherDevice(nodeScope))
-                              )
+                              if (result.code || (result.url && mayBlockSignInPage(nodeScope)))
                                 showDetails();
                               reader?.watchSignIn();
                               // Opening a browser is independent of starting the login.

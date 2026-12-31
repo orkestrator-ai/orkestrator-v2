@@ -24,6 +24,7 @@ import type { PluggableList } from "unified";
 import { toast } from "sonner";
 import { useOptionalTerminalContext } from "@/contexts";
 import { openInBrowser } from "@/lib/backend";
+import { showPageAddress } from "@/lib/open-page";
 import { openEnvironmentLink } from "@/lib/open-environment-link";
 import {
   hasEnvironmentLinkScheme,
@@ -320,6 +321,7 @@ function ExternalMarkdownLink({
           : openInBrowser(href);
       void opened.catch((error) => {
         log.error("message.link-open-failed", { error: formatLogError(error) });
+        showPageAddress(href);
       });
     },
     [

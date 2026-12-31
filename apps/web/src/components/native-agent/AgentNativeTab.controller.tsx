@@ -326,6 +326,7 @@ import {
   signsInThroughMachine,
 } from "@/lib/agent-sign-in";
 import { SignInDetails } from "@/components/sign-in/SignInDetails";
+import { SIGN_IN_NOT_CANCELLED } from "@/components/sign-in/sign-in-toast";
 import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { ThreadChangesHeader } from "@/components/changes/ThreadChangesHeader";
 import { queuedPromptEditNote } from "@/lib/prompt-queue-edit";
@@ -1793,6 +1794,9 @@ export function SharedNativeAgentController({
         environmentId: data.environmentId,
         agent: platform,
         logicalSessionKey: sessionKey,
+      })
+      .then((result) => {
+        if (!result?.cancelled) toast.warning(SIGN_IN_NOT_CANCELLED);
       })
       .catch((error: unknown) => {
         toast.error(

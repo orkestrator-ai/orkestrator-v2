@@ -546,7 +546,34 @@ test("leaf sign-in names the machine and requests a device code from its bridge"
 });
 
 test("Grok on another machine signs in from the card, not from a terminal over there", async () => {
-  const client = new FakeNodeClient({ invoke: {} });
+  const client = new FakeNodeClient({
+    invoke: {
+      get_agent_sign_in_status: {
+        state: "signed-out",
+        signIn: { kind: "device-code" },
+        hostSignIn: { available: true },
+      },
+    },
+  });
+  // The command node routes the login to the machine it is for; anything it is
+  // asked to do itself for this card is a sign-in on the wrong machine.
+  const routed: Array<{ nodeId: string; command: string; args: Record<string, unknown> }> = [];
+  let slot: Record<string, unknown> = { state: "idle" };
+  nativeInvokeMock.mockImplementation(async (command: string, args: unknown) => {
+    if (command !== "invoke_on_node") return undefined;
+    const call = args as (typeof routed)[number];
+    routed.push({ nodeId: call.nodeId, command: call.command, args: call.args });
+    if (call.command === "start_host_provider_login")
+      slot = {
+        state: "pending",
+        operationId: "leaf-login",
+        action: "oauth",
+        url: "https://auth.x.ai/device",
+        userCode: "LEAF-CODE",
+      };
+    if (call.command === "cancel_host_provider_login") slot = { state: "idle" };
+    return { outcome: "ok", result: slot };
+  });
   portalStore.store.setState({
     nodes: [{ nodeId: client.nodeId, view: { displayName: "QA leaf" } } as never],
   });
@@ -563,9 +590,47 @@ test("Grok on another machine signs in from the card, not from a terminal over t
   );
   await settle();
   expect(screen.getByRole("region", { name: "Sign in to Grok Build on QA leaf" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
+  expect(client.calls("get_agent_sign_in_status").map(({ args }) => args)).toEqual([
+    { platform: "grok" },
+  ]);
   expect(screen.queryByText("grok login")).toBeFalsy();
   expect(screen.getByRole("button", { name: RETRY })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Grok Build" }));
+  expect(await screen.findByText("LEAF-CODE")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
+  expect(await screen.findByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
+  const sent = (command: string) => routed.filter((call) => call.command === command);
+  expect(sent("start_host_provider_login")).toMatchObject([
+    { nodeId: client.nodeId, args: { platform: "grok", action: "oauth" } },
+  ]);
+  expect(sent("cancel_host_provider_login")).toMatchObject([
+    { nodeId: client.nodeId, args: { platform: "grok", operationId: "leaf-login" } },
+  ]);
+  expect(sent("get_host_provider_login").length).toBeGreaterThan(0);
+  expect(new Set(routed.map(({ nodeId }) => nodeId))).toEqual(new Set([client.nodeId]));
+  expect(
+    nativeInvokeMock.mock.calls.filter(([command]) =>
+      String(command).endsWith("_host_provider_login"),
+    ),
+  ).toEqual([]);
+});
+
+test("a sign-in its machine could not cancel is not reported as cancelled", async () => {
+  const client = new FakeNodeClient({
+    invoke: {
+      begin_native_agent_sign_in: { url: "https://auth.example.test/device", code: "FAKE-CODE" },
+      cancel_native_agent_sign_in: { cancelled: false },
+    },
+  });
+  renderStage(
+    [],
+    { label: RETRY, run: async () => null },
+    { agent: "codex", error: CODEX_REFUSAL, client },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Sign in to Codex" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Cancel sign-in" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Nothing was cancelled");
 });
 
 test.each(["signed-in", "unknown"])(

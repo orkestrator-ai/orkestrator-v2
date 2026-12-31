@@ -49,3 +49,12 @@ test("a client that cannot open a page keeps the address and says to copy it", a
   expect((await screen.findByRole("alert")).textContent).toContain("Copy the address");
   expect(screen.getByText(ADDRESS)).toBeTruthy();
 });
+
+test("a failure to open one address is not shown for the next", async () => {
+  window.orkestrator = { ...orkestrator, shell: undefined } as typeof window.orkestrator;
+  const view = render(<SignInDetails url={ADDRESS} code="WDJB-MJHT" />);
+  fireEvent.click(screen.getByRole("button", { name: "Open sign-in page" }));
+  await screen.findByRole("alert");
+  view.rerender(<SignInDetails url={`${ADDRESS}?retry=1`} code="ABCD-EFGH" />);
+  expect(screen.queryByRole("alert") === null).toBe(true);
+});

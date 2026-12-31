@@ -72,7 +72,8 @@ code lasts 15 minutes; the login is given 16.
   another machine is never asked; the client then shows the address to copy.
   The command stays registered for older clients.
 - Backend shutdown cancels a pending sign-in (`BackendRuntime.shutdown`), so
-  its `gh auth login` child does not outlive the backend.
+  its `gh auth login` child does not outlive the backend, including one that
+  has not printed its code yet.
 - `gh` stores the token where it always does. The backend never reads the
   token during sign-in, and the CLI output is never logged.
 - An agent-test profile isolates the host's GitHub configuration, so

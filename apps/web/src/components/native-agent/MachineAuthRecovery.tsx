@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound } from "lucide-react";
+import { KeyRound, Loader2 } from "lucide-react";
 import { AGENT_PLATFORM_LABELS, isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
-import { agentTerminalSignInCommand } from "@/lib/agent-sign-in";
+import type { NativeAgentAuthStatus } from "@orkestrator/protocol/native-agent";
+import { agentTerminalSignInCommand, machineSignInBlock } from "@/lib/agent-sign-in";
 import { isBackendOnAnotherDevice } from "@/lib/gateway-url";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
@@ -24,26 +25,62 @@ type Retry = {
 /** The card reports successes only; other settled results need no refresh here. */
 const ignoreSettledResult = () => undefined;
 
-/** The terminal command a machine needs because it cannot run the sign-in itself. */
-function useTerminalOnlySignIn(platform: string, enabled: boolean): string | undefined {
+const MACHINE_SIGN_IN_PLATFORMS: readonly string[] = ["grok", "pi", "antigravity"];
+
+type MachineSignIn =
+  | { state: "checking" | "failed" | "ready" }
+  /** The machine must not or cannot run it; `reason` says why and what to do. */
+  | { state: "blocked"; reason: string }
+  /** The machine predates signing in from a client. */
+  | { state: "terminal"; command: string };
+
+/**
+ * Whether the session's machine can sign `platform` in for this client. A
+ * sign-in may start only once the machine has said so: an old one could open
+ * the page on its own desktop. The answer belongs to the machine, platform and
+ * attempt that asked, so a changed scope starts over at "checking".
+ */
+function useMachineSignIn(platform: string): { signIn: MachineSignIn; checkAgain: () => void } {
   const nodeBackend = useScopeBackend();
-  const [command, setCommand] = useState<string>();
+  const { scope } = useScopesWithCommandFallback();
+  const [attempt, setAttempt] = useState(0);
+  const [answer, setAnswer] = useState<{
+    nodeBackend: typeof nodeBackend;
+    platform: string;
+    attempt: number;
+    status: NativeAgentAuthStatus | null;
+  } | null>(null);
   useEffect(() => {
-    if (!enabled || !isAgentPlatform(platform)) return;
+    if (!MACHINE_SIGN_IN_PLATFORMS.includes(platform) || !isAgentPlatform(platform)) return;
     let active = true;
+    const settle = (status: NativeAgentAuthStatus | null) => {
+      if (active) setAnswer({ nodeBackend, platform, attempt, status });
+    };
     void nodeBackend
       .getAgentSignInStatus(platform)
-      .then((status) => {
-        if (active && status?.signIn?.kind === "terminal")
-          setCommand(agentTerminalSignInCommand(platform, { awayFromBrowser: true }));
-      })
-      // An unreadable status leaves the card's own sign-in, which reports errors.
-      .catch(() => undefined);
+      .then((status) => settle(typeof status?.state === "string" ? status : null))
+      .catch(() => settle(null));
     return () => {
       active = false;
     };
-  }, [enabled, nodeBackend, platform]);
-  return command;
+  }, [attempt, nodeBackend, platform]);
+  const checkAgain = useCallback(() => setAttempt((count) => count + 1), []);
+
+  const read = (): MachineSignIn => {
+    if (
+      answer?.nodeBackend !== nodeBackend ||
+      answer.platform !== platform ||
+      answer.attempt !== attempt
+    )
+      return { state: "checking" };
+    const { status } = answer;
+    if (!status) return { state: "failed" };
+    const command = agentTerminalSignInCommand(platform, { awayFromBrowser: true });
+    if (status.signIn?.kind === "terminal" && command) return { state: "terminal", command };
+    const reason = machineSignInBlock(platform, status, scope);
+    return reason ? { state: "blocked", reason } : { state: "ready" };
+  };
+  return { signIn: read(), checkAgain };
 }
 
 /**
@@ -74,8 +111,7 @@ export function MachineAuthRecovery({
   const [updated, setUpdated] = useState(false);
   const markUpdated = useCallback(() => setUpdated(true), []);
   const clearUpdated = useCallback(() => setUpdated(false), []);
-  // A host older than the sign-in this card runs reports a terminal route.
-  const terminalOnly = useTerminalOnlySignIn(platform, !containerId);
+  const { signIn, checkAgain } = useMachineSignIn(platform);
   const [since] = useState(() => new Date().toISOString());
   if (platform === "codex" || platform === "claude")
     return (
@@ -92,6 +128,7 @@ export function MachineAuthRecovery({
   const label = AGENT_PLATFORM_LABELS[platform];
   // The machine the session runs on, which may not be the one in front of the user.
   const elsewhere = isBackendOnAnotherDevice(scope);
+  const thatMachine = elsewhere ? "that machine" : "this machine";
   const heading = `Sign in to ${label} on ${name ?? (elsewhere ? "the host" : "this machine")}`;
   return (
     <section
@@ -110,21 +147,47 @@ export function MachineAuthRecovery({
       <AccountMachineProvider value={{ machine, name }}>
         {platform === "cursor" ? (
           <CursorSdkSignIn credentialRevision={containerId ?? machine ?? ""} recovery />
-        ) : terminalOnly ? (
-          <p>
-            Orkestrator on that machine is too old to sign in from here. Update it, or open a
-            terminal in this environment and run{" "}
-            <code className="rounded bg-background/70 px-1.5 py-0.5">{terminalOnly}</code>. The page
-            may open on that machine.
-          </p>
         ) : platform === "pi" || platform === "grok" || platform === "antigravity" ? (
-          <HostProviderSignIn
-            platform={platform}
-            status={{ state: "needs-auth" }}
-            onChange={ignoreSettledResult}
-            onSucceeded={markUpdated}
-            onAttemptStart={clearUpdated}
-          />
+          signIn.state === "ready" ? (
+            <HostProviderSignIn
+              platform={platform}
+              status={{ state: "needs-auth" }}
+              onChange={ignoreSettledResult}
+              onSucceeded={markUpdated}
+              onAttemptStart={clearUpdated}
+            />
+          ) : signIn.state === "checking" ? (
+            <p role="status" className="flex items-center gap-2 text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              Checking how {thatMachine} signs in…
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {signIn.state === "failed" ? (
+                <p role="alert" className="text-failure">
+                  Could not ask {thatMachine} how it signs in.
+                </p>
+              ) : signIn.state === "blocked" ? (
+                <p>{signIn.reason}</p>
+              ) : (
+                <p>
+                  Orkestrator on {thatMachine} is too old to sign in from here. Update it, or open a
+                  terminal on {thatMachine} and run{" "}
+                  <code className="rounded bg-background/70 px-1.5 py-0.5">{signIn.command}</code>
+                  {platform === "pi" ? (
+                    <>
+                      , then enter{" "}
+                      <code className="rounded bg-background/70 px-1.5 py-0.5">/login</code> in Pi
+                    </>
+                  ) : null}
+                  . The page may open on {thatMachine}.
+                </p>
+              )}
+              <Button type="button" size="sm" variant="outline" onClick={checkAgain}>
+                Check again
+              </Button>
+            </div>
+          )
         ) : (
           <Button size="sm" onClick={() => requestGlobalSettings("opencode", machine)}>
             Open provider sign-in

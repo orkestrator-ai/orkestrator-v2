@@ -15,6 +15,7 @@ import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS } from "@orkestrator/protocol/native-agent";
 import { Button } from "@/components/ui/button";
 import { SignInDetails } from "@/components/sign-in/SignInDetails";
+import { SIGN_IN_NOT_CANCELLED } from "@/components/sign-in/sign-in-toast";
 import { ClaudeAuthRecoveryCard } from "@/components/claude/ClaudeAuthRecoveryCard";
 import { OpenCodeAuthRecoveryAction } from "@/components/opencode/OpenCodeAuthRecoveryAction";
 import { useSessionMachineName } from "@/components/layout/AgentInfoAccountSection";
@@ -314,11 +315,12 @@ function AgentSignInRecoveryCard({
     setStarting(true);
     setError(null);
     try {
-      await nodeBackend.cancelNativeAgentSignIn({
+      const result = await nodeBackend.cancelNativeAgentSignIn({
         environmentId,
         agent: platform,
         logicalSessionKey: sessionKey,
       });
+      if (operation.current === version && !result?.cancelled) setError(SIGN_IN_NOT_CANCELLED);
     } catch (cause) {
       if (operation.current === version)
         setError(`Could not cancel ${label} sign-in: ${messageOf(cause)}`);

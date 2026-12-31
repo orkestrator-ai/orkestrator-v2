@@ -163,19 +163,36 @@ const MACOS_SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 /** Everything is allowed except asking macOS to open a page or an app. */
 const MACOS_NO_OPEN_PROFILE = "(version 1)(allow default)(deny lsopen)";
 
+/** What decides how a login CLI is kept from opening a page on this machine. */
+export interface LoginHost {
+  platform: NodeJS.Platform;
+  exists: (file: string) => boolean;
+}
+
+export const THIS_LOGIN_HOST: LoginHost = { platform: process.platform, exists: existsSync };
+
+/** Whether `withoutSystemBrowserLaunch` can keep its promise on this machine. */
+export function canPreventSystemBrowserLaunch(host: LoginHost = THIS_LOGIN_HOST): boolean {
+  return host.platform !== "darwin" || host.exists(MACOS_SANDBOX_EXEC);
+}
+
 /**
  * The command for a CLI that asks macOS itself to open the page, so no
  * `open` on PATH and no `BROWSER` can stop it. Grok's `login --device-auth`
  * does this; it still prints the address and the code. The wrapper replaces
  * itself with the CLI, so signals reach the CLI directly. Not for a CLI whose
  * login lives in the Keychain, which this has not been checked with.
+ *
+ * Throws on a Mac without the wrapper: running the CLI bare would open the
+ * page on this machine, which is what the caller asked to prevent.
  */
 export function withoutSystemBrowserLaunch(
   command: { executable: string; args: string[] },
-  options: { platform?: NodeJS.Platform; exists?: (file: string) => boolean } = {},
+  host: LoginHost = THIS_LOGIN_HOST,
 ): { executable: string; args: string[] } {
-  const { platform = process.platform, exists = existsSync } = options;
-  if (platform !== "darwin" || !exists(MACOS_SANDBOX_EXEC)) return command;
+  if (host.platform !== "darwin") return command;
+  if (!canPreventSystemBrowserLaunch(host))
+    throw new Error("This Mac cannot stop the sign-in from opening a page.");
   return {
     executable: MACOS_SANDBOX_EXEC,
     args: ["-p", MACOS_NO_OPEN_PROFILE, command.executable, ...command.args],
@@ -245,8 +262,14 @@ export async function beginAgentAccountLogin(
     spawnImpl?: SpawnLike;
     startupTimeoutMs?: number;
     totalTimeoutMs?: number;
+    /**
+     * Cancels a login that has not shown its prompt yet, when there is no
+     * handle to cancel. Ignored once the handle is returned.
+     */
+    signal?: AbortSignal;
   } = {},
 ): Promise<AgentAccountLoginHandle> {
+  if (options.signal?.aborted) throw new Error("The sign-in was cancelled");
   const spawnImpl: SpawnLike = options.spawnImpl ?? spawn;
   const child = spawnImpl(command.command, command.args, {
     env: command.env,
@@ -332,7 +355,8 @@ export async function beginAgentAccountLogin(
     settleCompletion(code === 0 && !cancelled ? undefined : error);
   });
 
-  const parsed = await prompt;
+  options.signal?.addEventListener("abort", cancel, { once: true });
+  const parsed = await prompt.finally(() => options.signal?.removeEventListener("abort", cancel));
   return {
     url: parsed.url!,
     ...(parsed.userCode ? { userCode: parsed.userCode } : {}),

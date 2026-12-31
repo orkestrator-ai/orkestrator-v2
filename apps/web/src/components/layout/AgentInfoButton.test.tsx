@@ -5529,6 +5529,173 @@ describe("AgentInfoButton ACP agents", () => {
     }
   });
 
+  describe("a sign-in with an address and no code", () => {
+    const ADDRESS = "https://cursor.example.test/login?challenge=abc";
+    const TITLE = "Finish signing in in your browser";
+    type AddressToast = {
+      id: string;
+      description: ReactElement;
+      cancel: { onClick: () => void };
+    };
+    const shownToast = () =>
+      mockToastInfo.mock.calls.find(([message]) => message === TITLE)?.[1] as
+        AddressToast | undefined;
+    const dismissed = (id: string) => mockToastDismiss.mock.calls.some(([value]) => value === id);
+    const { orkestrator, orkestratorGateway } = window;
+    let signedIn = false;
+    let statusReads = 0;
+    let cancelled: unknown = { cancelled: true };
+
+    beforeEach(() => {
+      signedIn = false;
+      statusReads = 0;
+      cancelled = { cancelled: true };
+      nativeInvokeMock.mockImplementation(async (command: string) => {
+        if (command === "get_native_agent_auth_status") {
+          statusReads += 1;
+          // Only device codes are ever pending: `null` is all a bridge says here.
+          return signedIn
+            ? { state: "signed-in", signOut: true, pendingSignIn: null }
+            : { state: "signed-out", signIn: { kind: "browser-url" }, pendingSignIn: null };
+        }
+        if (command === "begin_native_agent_sign_in") return { url: ADDRESS };
+        if (command === "cancel_native_agent_sign_in") return cancelled;
+        if (command === "open_in_browser") throw new Error("No browser");
+        return command === "get_cursor_account_usage" ? new Promise(() => undefined) : {};
+      });
+      appCommandStore(nativeAgentProjectionStore)
+        .getState()
+        .setProjection(ACP_KEY, acpProjection("cursor"));
+    });
+    afterEach(() => {
+      window.orkestrator = orkestrator;
+      window.orkestratorGateway = orkestratorGateway;
+    });
+
+    const begin = async () => {
+      renderInAppCommandScope(<AgentInfoButton activeTab={acpTab("cursor")} />);
+      open();
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+      await waitFor(() => expect(shownToast()).toBeTruthy());
+      return shownToast()!;
+    };
+    /** Another status read, answered and applied. */
+    const readAgain = async () => {
+      const before = statusReads;
+      fireEvent.focus(window);
+      await waitFor(() => expect(statusReads).toBeGreaterThan(before));
+      await act(async () => {
+        for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      });
+    };
+
+    test("a page that did not open here leaves its address until the sign-in finishes", async () => {
+      const toast = await begin();
+      expect(mockToastError).toHaveBeenCalledWith("Could not open the sign-in link");
+      const shown = render(toast.description);
+      expect(shown.getByTestId("sign-in-address").textContent).toBe(ADDRESS);
+      shown.unmount();
+      await readAgain();
+      expect(dismissed(toast.id)).toBe(false);
+      signedIn = true;
+      await readAgain();
+      expect(dismissed(toast.id)).toBe(true);
+    });
+
+    test.each([
+      ["another machine's desktop client", { enabled: true, desktop: true }],
+      // A blocked popup reports nothing, on this computer's gateway as well.
+      ["a browser on this computer", { enabled: true, backendOnThisDevice: true }],
+    ])("%s shows the address even when the page seemed to open", async (_name, gateway) => {
+      const openExternal = mock(async (_url: string) => undefined);
+      const popup = mock((..._args: unknown[]) => null);
+      const originalOpen = window.open;
+      window.open = popup as unknown as typeof window.open;
+      try {
+        window.orkestratorGateway = gateway as typeof window.orkestratorGateway;
+        window.orkestrator = (
+          "desktop" in gateway ? { ...orkestrator, shell: { openExternal } } : undefined
+        ) as typeof window.orkestrator;
+        const toast = await begin();
+        await waitFor(() =>
+          expect(openExternal.mock.calls.length + popup.mock.calls.length).toBe(1),
+        );
+        expect(mockToastError).not.toHaveBeenCalled();
+        await readAgain();
+        expect(dismissed(toast.id)).toBe(false);
+      } finally {
+        window.open = originalOpen;
+      }
+    });
+
+    test.each([
+      [{ cancelled: true }, 0],
+      [{ cancelled: false }, 1],
+    ])("a cancel answered with %o warns %d times", async (answer, warnings) => {
+      cancelled = answer;
+      const toast = await begin();
+      toast.cancel.onClick();
+      expect(dismissed(toast.id)).toBe(true);
+      await waitFor(() =>
+        expect(
+          nativeInvokeMock.mock.calls.some(
+            ([command]) => command === "cancel_native_agent_sign_in",
+          ),
+        ).toBe(true),
+      );
+      await act(async () => {
+        for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      });
+      expect(
+        mockToastWarning.mock.calls.filter(([message]) =>
+          String(message).startsWith("Nothing was cancelled"),
+        ),
+      ).toHaveLength(warnings);
+    });
+  });
+
+  test("an MCP server's sign-in page opens on this client, with its address beside it", async () => {
+    const { orkestrator, orkestratorGateway } = window;
+    const openExternal = mock(async (_url: string) => undefined);
+    const url = "https://linear.example.test/authorize?state=abc";
+    window.orkestratorGateway = { enabled: true, desktop: true };
+    window.orkestrator = { ...orkestrator, shell: { openExternal } } as typeof window.orkestrator;
+    try {
+      seedMcp([
+        {
+          id: "linear-id",
+          name: "linear",
+          status: "needs-auth",
+          toolCount: 12,
+          actions: ["sign-in"],
+        },
+      ]);
+      const answer = nativeInvokeMock.getMockImplementation()!;
+      nativeInvokeMock.mockImplementation(async (command: string, input: unknown) =>
+        command === "perform_native_agent_mcp_action" ? { url } : answer(command, input),
+      );
+      renderInAppCommandScope(<AgentInfoButton activeTab={acpTab("cursor")} />);
+      open();
+      fireEvent.click(await waitFor(() => screen.getByRole("button", { name: /Tools 12/ })));
+      fireEvent.click(screen.getByRole("button", { name: /^linear/ }));
+
+      await waitFor(() => expect(openExternal).toHaveBeenCalledWith(url));
+      expect(mcpActionCalls()).toMatchObject([{ serverId: "linear-id", action: "sign-in" }]);
+      expect(nativeInvokeMock.mock.calls.some(([command]) => command === "open_in_browser")).toBe(
+        false,
+      );
+      const options = mockToastInfo.mock.calls.find(
+        ([message]) => message === "Sign in to linear in your browser",
+      )?.[1] as { description: ReactElement };
+      const shown = render(options.description);
+      expect(shown.getByTestId("sign-in-address").textContent).toBe(url);
+      shown.unmount();
+    } finally {
+      window.orkestrator = orkestrator;
+      window.orkestratorGateway = orkestratorGateway;
+    }
+  });
+
   test.each(["environment", "provider"])(
     "an authenticated unrelated %s cannot dismiss another login's toast",
     async (change) => {

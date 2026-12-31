@@ -52,6 +52,11 @@ export function HostProviderSignIn(props: {
   onSucceeded?: (operationId: string | undefined) => void;
   /** The user started a new sign-in, sign-out or key change here. */
   onAttemptStart?: () => void;
+  /**
+   * Why no sign-in can start here, shown instead of its controls. Signing out
+   * follows `status.signOut`; one already pending still shows, with its cancel.
+   */
+  blocked?: string | null;
 }) {
   const { machine } = useAccountMachine();
   return (
@@ -69,6 +74,7 @@ function MachineHostProviderSignIn({
   onChange,
   onSucceeded,
   onAttemptStart,
+  blocked,
   machine,
 }: {
   platform: HostProviderPlatform;
@@ -76,6 +82,7 @@ function MachineHostProviderSignIn({
   onChange: () => void;
   onSucceeded?: (operationId: string | undefined) => void;
   onAttemptStart?: () => void;
+  blocked?: string | null;
   machine: ReturnType<typeof useAccountMachine>["machine"];
 }) {
   const api = useMemo(
@@ -121,7 +128,8 @@ function MachineHostProviderSignIn({
   const pi = platform === "pi";
   const label = AGENT_PLATFORM_LABELS[platform];
   const canLogin =
-    pi || ((platform === "grok" || platform === "antigravity") && status.state !== "signed-in");
+    !blocked &&
+    (pi || ((platform === "grok" || platform === "antigravity") && status.state !== "signed-in"));
   const needsTerminal = pi && useKey && PI_MULTI_STEP_KEY_PROVIDERS.includes(provider.trim());
 
   // A late read cannot replace a newer write. A lost reply to a write
@@ -217,7 +225,10 @@ function MachineHostProviderSignIn({
         <p role="status">{progress.action === "logout" ? "Signing out…" : "Saving key…"}</p>
       ) : (
         <>
-          {pi && (
+          {blocked && (pi || status.state !== "signed-in") ? (
+            <p className="text-muted-foreground">{blocked}</p>
+          ) : null}
+          {pi && !blocked && (
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <label htmlFor={choices + "-provider"}>Pi provider</label>
@@ -290,7 +301,8 @@ function MachineHostProviderSignIn({
               </Button>
             )}
             {pi
-              ? status.providers?.map(({ id }) => (
+              ? !blocked &&
+                status.providers?.map(({ id }) => (
                   <Button
                     key={id}
                     type="button"

@@ -25,6 +25,13 @@ import { SettingsSectionHeader } from "../SettingsPageLayout";
 /** How often to ask the backend whether the browser flow has finished. */
 const POLL_INTERVAL_MS = 1_500;
 
+/**
+ * Orders status reads and login starts. One count for every view, because
+ * views of one machine share the coordinator's reads.
+ */
+let steps = 0;
+const nextStep = () => (steps += 1);
+
 interface CursorSdkSignInProps {
   recovery?: boolean;
   /** Changes after a stored API key is saved or cleared. */
@@ -42,7 +49,16 @@ function credentialStateKey(progress: CursorSdkLoginProgress | null): string {
   return auth?.authenticated ? `authenticated:${auth.source}:${auth.email ?? ""}` : "signed-out";
 }
 
-export function CursorSdkSignIn({
+/**
+ * Each machine has its own login, so switching machines remounts: no address,
+ * error or late reply of the previous one carries over.
+ */
+export function CursorSdkSignIn(props: CursorSdkSignInProps) {
+  const { machine } = useAccountMachine();
+  return <MachineCursorSdkSignIn key={machine ?? ""} {...props} />;
+}
+
+function MachineCursorSdkSignIn({
   recovery = false,
   credentialRevision,
   onCredentialChange,
@@ -50,6 +66,12 @@ export function CursorSdkSignIn({
   const [progress, setProgress] = useState<CursorSdkLoginProgress | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Kept apart from `error`, which every status read clears, and shown only
+  // beside the address it is about.
+  const [unopenedUrl, setUnopenedUrl] = useState<string | null>(null);
+  // When this view last started a login (`nextStep`). A read that began before
+  // it describes the login before, and would take the new address off screen.
+  const startedAt = useRef(0);
   // Guards every setState against a poll that resolves after unmount, which is
   // ordinary here: the settings dialog closes while a login is still pending.
   const mounted = useRef(true);
@@ -91,14 +113,18 @@ export function CursorSdkSignIn({
   const loginPending = progress?.state === "pending";
   const nodeBackend = useScopeBackend();
   const { machine } = useAccountMachine();
-  const status = useCoordinatedRead<CursorSdkLoginProgress | null>({
+  const status = useCoordinatedRead<{ readAt: number; value: CursorSdkLoginProgress | null }>({
     key: { resource: "cursor-sdk-login", target: machine ?? "backend" },
     readOnSubscribe: false,
     demand: { intervalMs: loginPending ? POLL_INTERVAL_MS : null, priority: "standard" },
-    read: () => nodeBackend.cursorSdkLoginStatus(machine),
+    read: async () => {
+      const readAt = nextStep();
+      return { readAt, value: await nodeBackend.cursorSdkLoginStatus(machine) };
+    },
     onState: (state) => {
-      if (state.status === "current") apply(state.value);
-      else if (state.status === "error" && mounted.current) {
+      if (state.status === "current") {
+        if (state.value.readAt > startedAt.current) apply(state.value.value);
+      } else if (state.status === "error" && mounted.current) {
         const cause = state.error;
         setError(cause instanceof Error ? cause.message : String(cause));
       }
@@ -122,13 +148,21 @@ export function CursorSdkSignIn({
       // another machine. `openInBrowser` uses the desktop shell or this
       // browser, never `window.open` from the desktop window.
       const { loginUrl } = await nodeBackend.cursorSdkLoginStart(machine);
-      await refresh();
-      if (loginUrl) {
-        await openInBrowser(loginUrl).catch(() => {
-          if (mounted.current)
-            setError("Could not open the page here. Copy the link and open it in a browser.");
+      startedAt.current = nextStep();
+      if (!mounted.current) return;
+      // The address is on screen, and the status polled, from this answer on:
+      // neither may wait for a status read, which can fail.
+      setUnopenedUrl(null);
+      setProgress((current) => ({
+        auth: current?.auth ?? { authenticated: false, source: "none" },
+        state: "pending",
+        ...(loginUrl ? { loginUrl } : {}),
+      }));
+      void refresh();
+      if (loginUrl)
+        void openInBrowser(loginUrl).catch(() => {
+          if (mounted.current) setUnopenedUrl(loginUrl);
         });
-      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -215,6 +249,11 @@ export function CursorSdkSignIn({
                 link:
               </p>
               <SignInDetails url={progress.loginUrl} />
+              {unopenedUrl === progress.loginUrl && (
+                <p role="alert" className="text-xs text-amber-500">
+                  Could not open the page here. Copy the link and open it in a browser.
+                </p>
+              )}
             </>
           ) : (
             <p className="text-xs text-muted-foreground">Starting Cursor sign-in…</p>

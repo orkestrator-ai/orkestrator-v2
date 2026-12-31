@@ -3,7 +3,8 @@
  *
  * The credential runtime is injected with canary credentials shaped like the
  * real thing (`tests/helpers/auth-secret-canaries.ts`), then the real router
- * answers `/global/auth`, `/global/auth/login` and `/global/auth/logout`.
+ * answers `/global/auth`, `/global/auth/login`, its cancel and
+ * `/global/auth/logout`.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import * as realCursorSdk from "@cursor/sdk";
@@ -30,6 +31,7 @@ interface StoredCredential {
 
 let stored: StoredCredential | undefined;
 let finishLogin: (() => void) | undefined;
+let logins: Array<{ cancelled: boolean }> = [];
 let server: Server;
 let baseUrl: string;
 let restoreCredentialRuntime: () => void;
@@ -49,9 +51,15 @@ beforeAll(() => {
     auth: {
       // Publishes the URL, then holds the flow open the way a user who has not
       // finished in the browser does. Completing it mints and stores a key.
-      login: (options: { onLoginUrl: (url: string) => void }) => {
+      login: (options: { onLoginUrl: (url: string) => void; signal: AbortSignal }) => {
+        const login = { cancelled: false };
+        logins.push(login);
         options.onLoginUrl(CANARY_LOGIN_URL);
-        return new Promise<void>((resolve) => {
+        return new Promise<void>((resolve, reject) => {
+          options.signal.addEventListener("abort", () => {
+            login.cancelled = true;
+            reject(new Error("aborted"));
+          });
           finishLogin = () => {
             stored = { apiKey: AUTH_SECRET_CANARIES.cursorApiKey, email: "user@example.test" };
             resolve();
@@ -81,6 +89,7 @@ afterAll(() => {
 beforeEach(async () => {
   stored = undefined;
   finishLogin = undefined;
+  logins = [];
   delete process.env.CURSOR_API_KEY;
   server = createServer((request, response) => {
     void route(request, response, new AbortController().signal);
@@ -132,6 +141,25 @@ describe("Cursor sign-in routes carry no credential", () => {
     expectAuthStatusShape(body.status);
     expectNoCanary(body.status, "Cursor auth status after sign-in");
     expectNothingSecretLogged(output, "Cursor sign-in");
+  });
+
+  test("POST /global/auth/login/cancel stops the sign-in and keeps a stored login", async () => {
+    stored = { apiKey: AUTH_SECRET_CANARIES.cursorApiKey };
+    expect(await call("/global/auth/login/cancel", "POST")).toEqual({ cancelled: false });
+
+    await call("/global/auth/login", "POST");
+    // One at a time: a second start joins the first.
+    await call("/global/auth/login", "POST");
+    expect(logins).toEqual([{ cancelled: false }]);
+    expect(await call("/global/auth/login/cancel", "POST")).toEqual({ cancelled: true });
+    expect(logins).toEqual([{ cancelled: true }]);
+    expect(stored).toEqual({ apiKey: AUTH_SECRET_CANARIES.cursorApiKey });
+
+    // The next start is a new sign-in, which the cancelled one cannot displace.
+    await call("/global/auth/login", "POST");
+    await call("/global/auth/login", "POST");
+    expect(logins).toEqual([{ cancelled: true }, { cancelled: false }]);
+    expect(await call("/global/auth/login/cancel", "POST")).toEqual({ cancelled: true });
   });
 
   test("POST /global/auth/logout answers with the signed-out status only", async () => {

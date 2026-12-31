@@ -360,6 +360,30 @@ esac
     expect(fake.child().signalCode).toBe("SIGTERM");
   });
 
+  test("cancelling stops a gh that has printed nothing yet", async () => {
+    const fake = fakeSpawn();
+    const outcome = startGitHubCliLogin(contextFor(), {
+      spawnImpl: fake.spawnImpl,
+      shimDirectory: path.join(root, "shim"),
+    }).catch((error: unknown) => error);
+    await waitForSpawn(fake.calls);
+
+    expect(cancelGitHubCliLogin(contextFor())).toEqual({ state: "idle" });
+    expect(fake.child().signalCode).toBe("SIGTERM");
+    expect(await outcome).toMatchObject({ message: "The sign-in was cancelled" });
+  });
+
+  test("cancelling before gh was started never starts it", async () => {
+    const fake = fakeSpawn();
+    const outcome = startGitHubCliLogin(contextFor(), {
+      spawnImpl: fake.spawnImpl,
+      shimDirectory: path.join(root, "shim"),
+    }).catch((error: unknown) => error);
+    cancelGitHubCliLogin(contextFor());
+    expect(await outcome).toMatchObject({ message: "The sign-in was cancelled" });
+    expect(fake.calls).toHaveLength(0);
+  });
+
   test("refuses sign-in in an isolated agent-test profile", async () => {
     const fake = fakeSpawn();
     await expect(

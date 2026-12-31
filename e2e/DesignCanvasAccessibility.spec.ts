@@ -207,9 +207,10 @@ const pause = (page: Page, ms: number) =>
  * Records every time focus rests on <body> for two or more consecutive
  * animation frames and at least 100 ms after having been on a control.
  * Installed after the page loads (a load starts on <body>). A brief stay is
- * tolerated: Radix dialogs restore focus from a zero-delay timer after
- * unmounting, on every dialog, and on a loaded host that timer can run a few
- * frames late.
+ * tolerated: Radix menus and dialogs restore focus from a zero-delay timer
+ * after unmounting. On a loaded host that timer can wait far longer than
+ * 100 ms, so the time counts from the page's first idle moment: by then the
+ * work that was already queued has run, and focus should be back.
  */
 async function watchFocus(page: Page) {
   await page.evaluate(() => {
@@ -220,7 +221,8 @@ async function watchFocus(page: Page) {
       last: "<body>",
       paused: false,
       onBody: 0,
-      since: 0,
+      /** When the page was first idle during this stay on <body>. */
+      idleSince: null as number | null,
       from: "",
       tabbedOut: false,
     };
@@ -239,6 +241,7 @@ async function watchFocus(page: Page) {
       },
       true,
     );
+    let stays = 0;
     const tick = () => {
       const active = document.activeElement;
       if (state.paused || state.tabbedOut) {
@@ -246,11 +249,25 @@ async function watchFocus(page: Page) {
         state.onBody = 0;
       } else if (!active || active === document.body) {
         if (state.last !== "<body>") {
+          const stay = ++stays;
           state.from = state.last;
-          state.since = performance.now();
+          state.idleSince = null;
+          // A page that never comes to rest still gets a verdict.
+          requestIdleCallback(
+            () => {
+              if (stay === stays) state.idleSince = performance.now();
+            },
+            { timeout: 2_000 },
+          );
         }
         state.last = "<body>";
-        if (state.from && ++state.onBody >= 2 && performance.now() - state.since >= 100) {
+        const idleSince = state.idleSince;
+        if (
+          state.from &&
+          idleSince !== null &&
+          ++state.onBody >= 2 &&
+          performance.now() - idleSince >= 100
+        ) {
           state.losses.push(`lost after ${state.from}`);
           state.from = "";
         }
@@ -266,8 +283,12 @@ async function watchFocus(page: Page) {
 }
 
 async function expectFocusNeverLost(page: Page) {
-  // Give a late unmount or focus fixup a few frames to show up.
+  // Give a late unmount or focus fixup a few frames to show up, and let the
+  // watcher decide about a stay on <body> that it is still timing.
   await pause(page, 150);
+  await page.waitForFunction(
+    () => !(window as unknown as { __focusWatch: { from: string } }).__focusWatch.from,
+  );
   expect(
     await page.evaluate(
       () => (window as unknown as { __focusWatch: { losses: string[] } }).__focusWatch.losses,

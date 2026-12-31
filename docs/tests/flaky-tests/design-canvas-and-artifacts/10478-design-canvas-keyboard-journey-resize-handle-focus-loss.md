@@ -65,6 +65,25 @@
   project with five workers on seven busy cores: 84 passed and none failed. The 12
   skips are the tests of this file that run on desktop only.
 
+## The same watcher misjudged a stalled page (2026-12-31)
+
+- **Observed on:** `98bc933bc`, in the run of the tests this change needs, four
+  workers: `400% zoom: controls stay reachable and the keyboard journey works`
+  failed with `lost after div[Exit preview mode]`. The runner's retry passed.
+- **Cause:** the watcher. A closing menu gives focus back from a zero-delay timer.
+  The trace shows about 450 ms between the end of the Enter press on that item and
+  the next step, against a few milliseconds elsewhere, and focus on the menu's
+  button when that step looked. The watcher allowed 100 ms of clock time, however
+  little the page could do in it.
+- **Fix:** the 100 ms count from the page's first idle moment after the focus went,
+  when work that was already queued has run. After 2 s without one they count
+  anyway, and the final check waits for a verdict that is still pending.
+- **Reproduced:** yes, in a small page with the watcher of each version, five runs
+  per case. Focus handed back late by a stalled page: the old watcher reported a
+  loss 5 of 5, the new one 0 of 5. Both reported 5 of 5 for focus that never came
+  back, also on a page that is never idle, and for focus that came back only after
+  400 ms on an idle page. The journey itself was not repeated under load.
+
 **Still open because** of the mobile record of 2026-12-22, where ArrowDown did not
 move focus to the `title (h1)` row. It did not happen in eleven mobile runs under
 load and has no known cause.

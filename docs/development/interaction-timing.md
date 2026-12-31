@@ -264,8 +264,12 @@ For every switch it records:
   prints one row per first visit and pane;
 - for the agent-focused first visit, a renderer trace records the layout
   response used for hydration (prefetch or direct), successful ensure/adopt
-  responses, the accepted state read and the authoritative connection commit
-  before the composer frame. If a cached projection lets the state read run
+  responses, the accepted state read, the authoritative connection commit and
+  what the connection was in the composer's first frame (`composerFrame`).
+  Saved rows can bring the composer up before the state read lands
+  ([either order is intended](../architecture/native-transcripts.md#the-composer-before-the-connection)),
+  so the harness waits for the connection, up to the switch's own time limit,
+  before it reads the trace. If a cached projection lets the state read run
   beside adoption, the trace links the read to the response that supplied
   that projection's session identity. The report counts dependent request
   waves only when the trace links them. When the state comes from
@@ -274,7 +278,9 @@ For every switch it records:
   layout and establishment chain once, with no extra wave for the parallel seed. A layout reply already available at
   input contributes zero wait. Times are relative to the same input event.
   The probe records transition names and timestamps for one fixture tab.
-  An error surface with a textbox cannot satisfy the readiness assertion;
+  `agentPaintFaults` names what is wrong with a trace: a connection that never
+  follows, a composer on a failed connection (an error surface has a textbox
+  too), or one that leads the connection with no saved conversation accepted;
 - on a first visit, whether the first terminal ends up showing its last fill
   lines once each, in order (**terminal content consistent**): what a full
   state snapshot paints, so a seeded paint followed by its delta must paint
@@ -304,12 +310,21 @@ if any first visit has a missing paint milestone or incomplete terminal content,
 or if a complete sample shows the sidebar highlight or tab bar arriving
 with or after a pane body.
 
+With `--focused-tabs`, two further page loads open `switch-d` with its
+session-state reads held in the browser, so the composer leads the connection
+every time. One types a draft, the other also presses Enter. The report's
+`earlyComposer` says for each whether the composer took the text, whether the
+text stayed there and nothing reached the model until the read was released,
+and whether the message then arrived exactly once. The command fails unless
+all of them hold.
+
 Use `mise run test:agent:environment-switch` for a single-run validation of
 paint order, restored focus, five heap readings and the inactive path with a
 credential-free loopback model. The task enables `--focused-tabs` and checks
 that the renderer focuses D's first agent tab and E's file tab on their
-first visits, checks that D paints a populated row and verifies the state response that supplied the connected
-composer before its measured paint.
+first visits, checks that D paints a populated row, verifies the state response
+behind D's connection and checks that text typed or sent before that connection
+is not lost.
 The review scheduler lists this command for changes to the switch surfaces
 and the timing harness.
 
@@ -360,7 +375,8 @@ in bridge startup.
   measurements (with each first visit's `waterfall`, which names its
   `focus` and `focusedTabId`, and `terminalContentConsistent`), their
   summary, `focusedFirstVisits` (the by-saved-focus table), the heap readings by
-  environments visited and the inactive-path result;
+  environments visited, the inactive-path result and, with `--focused-tabs`,
+  `earlyComposer`;
 - `errors`: interaction names and error classes only;
 - `table`: the printed table.
 

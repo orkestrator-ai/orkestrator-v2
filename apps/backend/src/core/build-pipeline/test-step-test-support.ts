@@ -260,7 +260,12 @@ export class FakeRepository {
     const files = this.outcome(result.command).filter(
       (entry) => !["unclear", "missing-tool", "no-docker"].includes(entry.outcome),
     );
-    const stoppedBy = lookFor && this.stoppedBy.get(result.command);
+    // A missing tool counts only once the reader looked it up.
+    const lacksTool = result.limitation?.startsWith("The tool `pytest` is missing") === true;
+    const stoppedBy =
+      lookFor &&
+      (this.stoppedBy.get(result.command) ??
+        (lacksTool ? { missing: [{ kind: "program" as const, name: "pytest" }] } : undefined));
     return {
       resultId,
       status: result.status,

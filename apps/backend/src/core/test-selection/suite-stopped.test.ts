@@ -95,8 +95,46 @@ describe("a suite that stops before its first test", () => {
       detail: `Exit code 127. ${PRESENT.refused}`,
     });
     expect(ending({ ...empty, stoppedBy: DOCKER }, said).item.gap).toStartWith(said.limitation);
-    // Without a look the worker's word stands, as before.
-    expect(ending(empty, said).item.gap).toStartWith(said.limitation);
+  });
+
+  const SILENT = "A tool this command needs is missing on this machine.";
+  test.each([
+    ["the general words for exit code 127", SILENT],
+    ["another tool, which nobody looked up", "The tool `zork` is missing on this machine."],
+  ])("the names that were looked up count, not %s", (_, limitation) => {
+    const { state, item } = ending({ ...empty, stoppedBy: GTK }, { exitCode: 127, limitation });
+    const words = "The library `libgtk-3.so.0` is missing on this machine.";
+    expect(item.gap).toBe(`${words} A second try gave the same.`);
+    expect(testGapSection(state)).toContain(words);
+    expect(testGapSection(state)).not.toContain(limitation);
+  });
+
+  test.each([
+    ["names nothing", SILENT, ""],
+    [
+      "names one that was not looked up",
+      "The tool `zork` is missing on this machine.",
+      "Its output says that `zork` is missing. ",
+    ],
+  ])("an exit code of 127 whose output %s proves nothing", (_, limitation, named) => {
+    const { item, runs } = ending(empty, { exitCode: 127, limitation });
+    expect(item).toMatchObject({ status: "failed", verdict: "undetermined" });
+    expect(item.detail).toBe(
+      `Exit code 127. ${named}Nothing confirms that only a missing tool stopped it.`,
+    );
+    expect(item.machineProblem).toBeUndefined();
+    expect(item.gap).toBeUndefined();
+    expect(needsChangeTestPass(item)).toBe(false);
+    expect(runs).toBe(1);
+  });
+
+  test("Docker's own refusal needs no look, and one about a tool does not overrule it", () => {
+    const limitation = "Docker cannot be used on this machine: its socket does not exist.";
+    for (const found of [empty, { ...empty, stoppedBy: PRESENT }]) {
+      const { item, runs } = ending(found, { limitation });
+      expect(item.gap).toBe(`${limitation} A second try gave the same.`);
+      expect(runs).toBe(2);
+    }
   });
 
   test("without anything named it is a failure like any other", () => {
@@ -122,6 +160,30 @@ describe("a suite in which a test ran and failed", () => {
     expect(item.detail).toBe("Failed: tools > adds. The tool `docker` is missing on this machine.");
     expect(needsChangeTestPass(item)).toBe(true);
     expect(item.gap).toBeUndefined();
+  });
+
+  test("is not excused as known when a part may have stopped for something else", () => {
+    const known = suiteReport([
+      { test: "adds", is: "unrelated", reasons: ["failed-on-merge-base"] },
+    ]);
+    const limitation = "The tool `zork` is missing on this machine.";
+    expect(ending(known).item).toMatchObject({ verdict: "unrelated" });
+    for (const [found, outcome] of [
+      [known, { exitCode: 127, limitation }],
+      [{ ...known, stoppedBy: PRESENT }, {}],
+    ] as const) {
+      expect(ending(found, outcome).item).toMatchObject({
+        status: "failed",
+        verdict: "undetermined",
+      });
+    }
+    // Nor when every test that failed lacks a tool here.
+    const lacking = suiteReport([{ test: "adds", is: "undetermined", lacks: ["bwrap"] }]);
+    expect(ending(lacking).item.gap).toBeDefined();
+    const { item } = ending(lacking, { exitCode: 127, limitation });
+    expect(item.gap).toBeUndefined();
+    expect(item.machineProblem).toBeUndefined();
+    expect(item.detail).toContain("Its output says that `zork` is missing.");
   });
 
   test("also when only the count of the result knows of it", () => {

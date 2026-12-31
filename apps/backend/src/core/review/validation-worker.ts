@@ -748,7 +748,7 @@ async function execute(cmd, index, readyAt) {
   let testCounts;
   try { testCounts = createTestCountScanner(cmd.command, cwd); } catch {}
   let dockerOutput = createDockerUnavailableScanner(createOutputReader);
-  let stoppedOutput = createStoppedByScanner(createOutputReader, namedAsMissing);
+  let stoppedOutput = createStoppedByScanner(createOutputReader, namedAsMissing, missingToolLimitation);
   // The end of the output, where a shell says which program it could not find.
   let outputTail = Buffer.alloc(0);
   // Each command gets its own folder for JUnit reports (ORKESTRATOR_TEST_REPORT_DIR).
@@ -1008,7 +1008,7 @@ async function execute(cmd, index, readyAt) {
       // Only what the output says. The per-test reader looks it up before anything counts on it.
       delete result.stoppedBy;
       try {
-        const names = !unavailable && !missedGroups && !noDocker && code !== 0 ? stoppedOutput?.finish() : null;
+        const names = !unavailable && !missedGroups && !noDocker && code !== 0 ? stoppedOutput?.finish(code) : null;
         if (names) result.stoppedBy = names;
       } catch {}
       // Other commands may have no tests to run, so only the record says so,

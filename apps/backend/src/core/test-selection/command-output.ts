@@ -1,6 +1,6 @@
 /**
  * Reads the output of a command line by line, for the scanners that say why it
- * ended: `docker-unavailable.ts` and `stopped-by.ts`. `createOutputReader` is
+ * ended: `docker-unavailable.ts` and `review/validation-stopped-by.ts`. `createOutputReader` is
  * embedded in the detached worker via toString(), so it must stay
  * self-contained.
  */
@@ -28,9 +28,11 @@ export interface OutputReader {
 /**
  * Calls `read` with each line that says something, and with the time its newest
  * text arrived. A line that waited for its end has an older time than what the
- * other stream said since, so it does not follow that.
+ * other stream said since, so it does not follow that. `stream` is the one it is of.
  */
-export function createOutputReader(read: (line: OutputLine, at: number) => void): OutputReader {
+export function createOutputReader(
+  read: (line: OutputLine, at: number, stream: number) => void,
+): OutputReader {
   // Enough to tell any of these lines apart, and short enough to stay cheap.
   const MAX_LINE = 1_024;
   const decoders = [new TextDecoder(), new TextDecoder()];
@@ -77,30 +79,30 @@ export function createOutputReader(read: (line: OutputLine, at: number) => void)
   ];
   let npmScript = false;
 
-  const line = (raw: string, at: number) => {
+  const line = (raw: string, at: number, stream: number) => {
     const text = raw.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, "").trimEnd();
     if (!text || runnerNote.test(text)) return;
     let runnerFailed = programFailed.test(text);
     if (npmLine.test(text)) {
       if (npmFailed.test(text)) {
-        read({ kind: "failed", text }, at);
+        read({ kind: "failed", text }, at, stream);
         return;
       }
       if (!npmScriptFailed.test(text)) {
         // The details of a script that failed, or an error of npm's own.
-        if (!npmScript) read({ kind: "failed", text }, at);
+        if (!npmScript) read({ kind: "failed", text }, at, stream);
         return;
       }
       npmScript = true;
       runnerFailed = true;
     }
     if (runnerFailed) {
-      read({ kind: "ended", text }, at);
+      read({ kind: "ended", text }, at, stream);
       return;
     }
     // Task runners name the task before each line; Docker and its callers "ERROR: ".
     const body = text.replace(/^(?:\[[^\]\s]+\] |@?[\w./-]+:[\w:-]+: |[\w@./-]+ [\w:.-]+: )/, "");
-    read({ kind: "text", text, body, task: text.slice(0, text.length - body.length) }, at);
+    read({ kind: "text", text, body, task: text.slice(0, text.length - body.length) }, at, stream);
   };
 
   return {
@@ -109,7 +111,7 @@ export function createOutputReader(read: (line: OutputLine, at: number) => void)
       const pieces = decoders[stream]!.decode(chunk, { stream: true }).split("\n");
       pieces.forEach((piece, index) => {
         if (index > 0) {
-          line(partial[stream]!, arrived[stream]!);
+          line(partial[stream]!, arrived[stream]!, stream);
           partial[stream] = "";
         }
         // A line break alone ends the line but adds nothing to it.
@@ -120,7 +122,7 @@ export function createOutputReader(read: (line: OutputLine, at: number) => void)
     },
     end() {
       for (const stream of arrived[0]! <= arrived[1]! ? [0, 1] : [1, 0]) {
-        line(partial[stream]! + decoders[stream]!.decode(), arrived[stream]!);
+        line(partial[stream]! + decoders[stream]!.decode(), arrived[stream]!, stream);
         partial[stream] = "";
       }
     },

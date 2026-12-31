@@ -156,7 +156,7 @@ over: as a test, a check, the full suite or the command for test files, and also
 when the list has only one entry for many refused commands.
 
 **A problem on this machine** is told apart from a failing product: a missing
-tool (`missing-tool.ts`), Docker that cannot be used (`docker-unavailable.ts`),
+tool ([confirmed on the machine](#a-command-that-stops-for-something-missing)), Docker that cannot be used (`docker-unavailable.ts`),
 a runner that was killed, a run that was cut off. A tool or Docker missing
 halfway through a command counts too, whatever tests passed before it. So does a command whose [output ends by naming a missing program or
 library](#a-command-that-stops-for-something-missing). A command
@@ -199,34 +199,57 @@ otherwise:
 
 - **The output ends with it.** The last thing any program said names a program or
   library as missing, in the forms listed under
-  [A test this machine cannot run](#a-test-this-machine-cannot-run). Or the last
-  thing said is that a program ended with exit code 127, which shells and the
+  [A test this machine cannot run](#a-test-this-machine-cannot-run), or as make or
+  Python do for a program or a test tool. Or the last thing said is that a program
+  ended with exit code 127, or the command itself did, which shells and the
   dynamic loader answer for something missing: then the name can stand further up,
   because a launcher prints the log of what it started first, unless the output
   also calls something missing that is no tool, such as a script of the project. Stack frames, the
-  fields of a runtime's error and a task runner's own lines are not counted. A
+  fields of a runtime's error, the lines that go on with the same error (macOS's
+  `Referenced from:` and `Reason:`, Java's `Caused by:` for the same system error)
+  and a task runner's own lines are not counted. A
   command that went on after the message failed for something else.
+- **It ends every program a task runner reports as failed.** make, mise and Bun can
+  run several at once or go on after a failure. One that failed without naming
+  anything missing is the command's own failure, before or after the one that
+  lacks a tool. A runner around another one only reports the same failure again.
 - **Nothing failed.** No line, no per-test result and no count says that a test or
   a check failed, or that a program crashed for another reason.
 - **Every name is missing where a command looks.** Programs are looked up in the
   `PATH` of a login shell, which commands run in, and in the usual folders. The
   backend's own `PATH` does not count here: a service can have folders that no
-  command sees.
+  command sees. A login shell that does not answer leaves a program that is not
+  found unknown, and unknown is not missing. A program in one of the project's own
+  tool folders (`.venv/bin`, `venv/bin`, `vendor/bin`, `node_modules/.bin`, beside
+  any of its manifests) is installed: the command only did not use it.
 - **The change cannot be why.** It stays a failure when the change's lines, outside
-  documentation, name the program or the library's package, or edit `PATH` or a
-  library path. So it does when the change edits a lock file, a dependency
+  documentation, name the program or the library's package, edit `PATH` or a
+  library path, enter or set up an environment (`. .venv/bin/activate`, `nvm`,
+  `nix develop`) or install packages. So it does when the change edits a lock file, a dependency
   manifest, a file that sets up the environment (`.tool-versions`, `Dockerfile`,
   `orkestrator-ai.json` and the like) or anything but the tasks in `mise.toml`:
-  these provide programs under names they need not spell the same way. A library
-  the project builds itself is never the machine's, and an unknown merge base
-  counts as a yes.
+  these provide programs under names they need not spell the same way. Of a
+  `package.json` its packages and install scripts count, whatever lock file the
+  repository has. A program or library the project builds itself is never the
+  machine's: a build file on either side of the change has it as a target, it has
+  a source under `cmd/`, `bin/` or `crates/`, or the change edits a file or
+  removes a folder of its name. An unknown merge base, and a search that takes too
+  long, count as a yes.
 
 The worker notes the names (`stoppedBy` of a result), because only it sees both
 output streams in order. The per-test reader then looks them up and answers with
 `stoppedBy`, or with `refused` when they do not explain the failure. A refusal is
 the entry's detail, so Fix reads that the program is installed or that the change
-may be the cause. It also overrules the worker's own reading of an exit code of
-127, which looks nothing up.
+may be the cause.
+
+The worker's own reading of an exit code of 127 (`missing-tool.ts`) looks nothing
+up, so in a workflow with required checks it is no proof. Without a confirmed
+`stoppedBy` the entry stays a failure, and its detail says that nothing confirms a
+missing tool. With one, the gap names what was looked up and not what the worker
+read. Beside tests that fail without the change too, such an unconfirmed stop
+keeps the entry open, because a part of the command may not have run. Docker that
+cannot be used is Docker's own answer and needs no look. More than eight missing
+names are not looked up and stay a failure.
 
 A launcher of a suite that needs a program should name it in one of the known
 forms, as `apps/desktop/scripts/dev/isolated-browser.ts` does for Docker:
@@ -252,7 +275,7 @@ One failing test counts as a problem of the machine when both of these hold
   up in the `PATH` of the process and of a login shell and in the usual folders,
   libraries with `ldconfig` and in the library folders, packages with
   `dpkg-query`. What cannot be looked up counts as present, such as a package whose
-  database cannot be read. So does a path inside the repository or a temporary
+  database cannot be read, or a program when the login shell does not answer. So does a path inside the repository or a temporary
   folder: those are the project's files. The answer always comes from this look,
   never from the saved results. A path is recorded without the home folder of a
   user.
@@ -1356,6 +1379,12 @@ machine.**
   after the message, as this repository's Electron suites do, is missed.
 - Take it from the end, or from further up when the end reports exit code 127
   (chosen). A launcher that says neither is missed and costs a Fix.
+
+**An exit code of 127 alone proves nothing.**
+- Accept it, as before: a machine without the tool never costs a Fix, but a script
+  that ends with 127 for its own reasons, or after a crash, passes as a gap.
+- Ask for a name that was looked up (chosen). A tool whose absence nothing prints
+  costs a Fix. Workflows from before the required checks keep the old reading.
 
 **A name in the change's own lines is no automatic problem of the machine.**
 - Accept it: a change that touches a sandbox and its tool gets its gap at once,

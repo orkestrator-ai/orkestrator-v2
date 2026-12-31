@@ -4,6 +4,7 @@ import path from "node:path";
 import process from "node:process";
 import {
   availableSimulatorNames,
+  firstLaunchProblem,
   selectFirstAvailableSimulator,
   selectSimulatorDevice,
   type SimulatorList,
@@ -36,6 +37,8 @@ function capture(command: string, args: string[]): string {
 
 if (process.platform !== "darwin") fail("The iOS test suite requires macOS.");
 if (!existsSync(developerDirectory)) fail(`Xcode was not found at ${developerDirectory}.`);
+const setupProblem = firstLaunchProblem();
+if (setupProblem) fail(`${setupProblem}\nNo iOS test ran.`);
 
 let simulatorList: SimulatorList;
 try {

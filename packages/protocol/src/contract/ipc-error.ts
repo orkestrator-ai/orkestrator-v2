@@ -94,6 +94,10 @@ export const REGISTERED_ERROR_CODES = {
   "node-scope-closed": {},
   /** Desktop main's node IPC: the node is known but its workspace could not open. */
   "node-unavailable": {},
+  /** A leaf refused `get_node_diagnostics` because of its filters. */
+  "node-diagnostics-filters": {},
+  /** A leaf refused `get_node_diagnostics`: the caller did not prove it is an attached command node. */
+  "node-diagnostics-link": {},
 } as const satisfies Record<string, Readonly<Record<string, ErrorDetailKind>>>;
 
 export type RegisteredErrorCode = keyof typeof REGISTERED_ERROR_CODES;

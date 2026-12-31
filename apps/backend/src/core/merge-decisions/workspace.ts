@@ -12,11 +12,12 @@
  * in the workspace as it is when a commit that changed it comes in.
  */
 import type { Environment } from "../models.js";
+import { commitIdentityArgs } from "../git/index.js";
 import type { GraphEnvironmentShell } from "../graph/index.js";
 
 export type MergeWorkspaceShell = Pick<GraphEnvironmentShell, "git" | "remoteGit">;
 
-/** The workspace cannot be used as it is; the message says what is in the way. */
+/** The workspace cannot be used as it is; the message says what is in the way and what to do. */
 export class MergeWorkspaceError extends Error {}
 
 export interface TargetMerge {
@@ -34,7 +35,27 @@ export interface TargetMerge {
   beforePush(merged: string): Promise<void>;
 }
 
+interface MergeCommit {
+  message: string;
+  /** Goes before Git's command where Git has no identity of its own (`commitIdentityArgs`). */
+  identity: string[];
+  /** The project's `commit.gpgsign`, which `git merge` follows by itself. */
+  signs: boolean;
+}
+
 const COMMIT = /^[a-f0-9]{40}$/;
+/** GitHub's words when a rule for the branch asks for signatures. */
+const SIGNATURE_REQUIRED = /must have (?:verified|valid) signatures/i;
+/**
+ * The words of Git, `gpg`, `gpgsm` or `ssh-keygen` when there is no signature.
+ * Git passes on what `ssh-keygen` said, and `git merge` adds only that it could
+ * not write the commit. Read only where the project signs.
+ */
+const SIGNING_FAILED =
+  /failed to sign|gpg\.ssh|user\.signingkey|ssh-keygen|signing key|couldn't load public key|no private key found|load key "|failed to write commit object/i;
+/** A change can be a local file with secrets that setup copied, so never "commit everything". */
+const REVIEW_CHANGES =
+  "Look at each change, and commit and push only those that belong in the pull request. Keep local setup files such as .env out of the commit, and save a copy of anything you still need before you undo it.";
 /** An untracked file of these types can change what a build or a test does. */
 const SOURCE_CODE =
   /\.(?:[cm]?[jt]sx?|py|go|rs|rb|java|kt|kts|swift|m|mm|c|cc|cpp|h|hpp|cs|php|scala|ex|exs|dart|lua|sh|sql|vue|svelte)$/;
@@ -124,7 +145,9 @@ export class MergeWorkspace {
         "The workspace has commits that are not in the pull request. Push them first.",
       );
     if (!(await this.contains(environment, headSha, head)))
-      throw new MergeWorkspaceError("The workspace is not on the pull request's branch.");
+      throw new MergeWorkspaceError(
+        "The workspace is not on the pull request's branch: each has commits the other lacks. Merge the pull request's commits in and push.",
+      );
     await this.move(environment, head, headSha, ["merge", "--ff-only", "--no-autostash", headSha]);
   }
 
@@ -139,7 +162,9 @@ export class MergeWorkspace {
   private async requireBranch(environment: Environment): Promise<void> {
     // Empty while no branch is checked out.
     if ((await this.git(environment, "branch", "--show-current")) !== environment.branch)
-      throw new MergeWorkspaceError("The workspace is not on the pull request's branch.");
+      throw new MergeWorkspaceError(
+        `The workspace is not on the pull request's branch. Check out ${environment.branch} there.`,
+      );
   }
 
   private async requireClean(environment: Environment): Promise<void> {
@@ -157,7 +182,9 @@ export class MergeWorkspace {
       ? await this.setupFiles(environment)
       : new Set<string>();
     if (changes.some((change) => !setup.has(change.file)))
-      throw new MergeWorkspaceError("The workspace has changes that are not committed.");
+      throw new MergeWorkspaceError(
+        `The workspace has changes that are not committed. ${REVIEW_CHANGES}`,
+      );
   }
 
   private async setupFiles(environment: Environment): Promise<ReadonlySet<string>> {
@@ -165,7 +192,7 @@ export class MergeWorkspace {
       return await this.readSetupFiles(environment);
     } catch {
       throw new MergeWorkspaceError(
-        "The files that setup copied into the workspace could not be compared.",
+        `The files that setup copied into the workspace could not be compared, so its changes may be setup's or somebody's work. The comparison is tried again by itself. If it keeps failing, settle them yourself. ${REVIEW_CHANGES}`,
       );
     }
   }
@@ -226,7 +253,7 @@ export class MergeWorkspace {
         else if (type === "blob") await index("--add", "--cacheinfo", `${mode},${blob},${file}`);
         else
           throw new MergeWorkspaceError(
-            `${file}, which setup copied into the workspace, is a folder in the new commit.`,
+            `${file}, which setup copied into the workspace, is a folder in the new commit. Move that file away.`,
           );
       }
       // Compares files whose times alone changed; status 1 names the edited ones.
@@ -248,7 +275,7 @@ export class MergeWorkspace {
     environment: Environment,
     headSha: string,
     targetSha: string,
-    message: string,
+    { message, identity, signs }: MergeCommit,
   ): Promise<"merged" | "conflict" | "none"> {
     if ((await this.setupFiles(environment)).size === 0) return "none";
     // Exit status 1 is a conflict, which adds the files in question to the output.
@@ -264,13 +291,11 @@ export class MergeWorkspace {
     if (tree === null) return "none";
     if (!COMMIT.test(tree)) return "conflict";
     if ((await this.setupFilesBetween(environment, headSha, tree)).length === 0) return "none";
-    const signs = await this.git(environment, "config", "--type=bool", "commit.gpgsign").catch(
-      () => "",
-    );
     const merged = await this.git(
       environment,
+      ...identity,
       "commit-tree",
-      ...(signs === "true" ? ["-S"] : []),
+      ...(signs ? ["-S"] : []),
       "-p",
       headSha,
       "-p",
@@ -292,17 +317,27 @@ export class MergeWorkspace {
   async mergeTarget(environment: Environment, input: TargetMerge): Promise<string | null> {
     const { headSha, targetSha, targetBranch, createdMerge } = input;
     if (environment.branch === targetBranch)
-      throw new MergeWorkspaceError("The workspace is on the target branch itself.");
+      throw new MergeWorkspaceError(
+        "The workspace is on the target branch itself. Check out the pull request's branch there.",
+      );
     await this.requireBranch(environment);
     let merged = await this.head(environment);
     if (createdMerge === undefined || merged !== createdMerge) {
       await this.checkoutHead(environment, headSha);
       if (await this.contains(environment, headSha, targetSha)) return headSha;
-      const message = `Merge branch '${targetBranch}' before merging the pull request`;
-      const around = await this.mergeAroundSetupFiles(environment, headSha, targetSha, message);
-      if (around === "conflict") return null;
-      if (around === "none" && !(await this.mergeInCheckout(environment, targetSha, message)))
-        return null;
+      const commit = await this.mergeCommit(environment, targetBranch);
+      try {
+        const around = await this.mergeAroundSetupFiles(environment, headSha, targetSha, commit);
+        if (around === "conflict") return null;
+        if (around === "none" && !(await this.mergeInCheckout(environment, targetSha, commit)))
+          return null;
+      } catch (error) {
+        if (commit.signs && error instanceof Error && SIGNING_FAILED.test(error.message))
+          throw new MergeWorkspaceError(
+            `This project signs its commits, and Git could not sign the merge of ${targetBranch}. Check the signing key Git uses where this environment runs, or merge ${targetBranch} into the branch yourself and push it.`,
+          );
+        throw error;
+      }
       merged = await this.head(environment);
     }
     await input.beforePush(merged);
@@ -316,24 +351,57 @@ export class MergeWorkspace {
       // The answer may be lost although the push arrived, now or before a restart.
       const tip = await this.fetch(environment, environment.branch);
       if (tip === merged) return merged;
-      if (tip === headSha) throw error;
+      const signature = error instanceof Error && SIGNATURE_REQUIRED.test(error.message);
+      if (tip === headSha && !signature) throw error;
+      // The next try makes the merge anew, on the newer commit or signed.
       await this.undoMerge(environment, merged, headSha);
+      if (tip === headSha)
+        throw new MergeWorkspaceError(
+          `This repository takes only signed commits, and the merge of ${targetBranch} has no signature it accepts. Set up commit signing for Git where this environment runs, or merge ${targetBranch} into the branch yourself and push it.`,
+        );
       throw new MergeWorkspaceError(
-        "The pull request got a new commit while the target branch was merged in.",
+        "The pull request got a new commit while the target branch was merged in. Merge it again.",
       );
     }
     return merged;
+  }
+
+  /**
+   * How the merge commit is made here. A project that signs its commits gets no
+   * commit from Orkestrator's own identity: no key can vouch for that one.
+   */
+  private async mergeCommit(environment: Environment, targetBranch: string): Promise<MergeCommit> {
+    const identity = await commitIdentityArgs((args) => this.shell.git(environment, args));
+    const signs =
+      (await this.git(
+        environment,
+        "config",
+        "--type=bool",
+        "--default=false",
+        "--get",
+        "commit.gpgsign",
+      )) === "true";
+    if (signs && identity.length > 0)
+      throw new MergeWorkspaceError(
+        `This project signs its commits, and Git has no name and email to sign the merge of ${targetBranch} with. Set user.name and user.email for Git where this environment runs, or merge ${targetBranch} into the branch yourself and push it.`,
+      );
+    return {
+      message: `Merge branch '${targetBranch}' before merging the pull request`,
+      identity,
+      signs,
+    };
   }
 
   /** `git merge` of the target; false when the two conflict, with the branch as it was. */
   private async mergeInCheckout(
     environment: Environment,
     targetSha: string,
-    message: string,
+    { message, identity }: MergeCommit,
   ): Promise<boolean> {
     try {
       await this.git(
         environment,
+        ...identity,
         "merge",
         "--no-ff",
         "--no-edit",

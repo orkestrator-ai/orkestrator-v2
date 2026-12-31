@@ -128,6 +128,10 @@ declare global {
      * size before recording one.
      */
     fittedBreakpointTerminalSize?: () => Promise<{ cols: number; rows: number }>;
+    /** Empties `breakpointTerminalResizes` and records the shell terminal's resizes there. */
+    recordBreakpointTerminalResizes?: () => void;
+    /** Every size the shell terminal took since recording began, in order. */
+    breakpointTerminalResizes?: { cols: number; rows: number }[];
   }
 }
 
@@ -331,6 +335,15 @@ function installBackend() {
       reference.terminal.dispose();
       host.remove();
     }
+  };
+  let resizeRecorder: { dispose(): void } | undefined;
+  window.recordBreakpointTerminalResizes = () => {
+    const instance = terminal();
+    if (!instance) throw new Error("The shell pane has no terminal yet");
+    resizeRecorder?.dispose();
+    const resizes: { cols: number; rows: number }[] = [];
+    window.breakpointTerminalResizes = resizes;
+    resizeRecorder = instance.onResize(({ cols, rows }) => resizes.push({ cols, rows }));
   };
   window.breakpointTerminalState = () => {
     const instance = terminal();

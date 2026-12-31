@@ -10,7 +10,8 @@
 The nightly run on macOS failed at phone size: the test expected 44 x 37 and
 read 43 x 35 until its 120 s limit. The file failed the same way when run
 alone, with the same numbers. Host load was high. The run the night before, on
-`e08e6a906`, passed.
+`e08e6a906`, passed. The report of the failure gave neither the command nor the
+worker count, for the nightly run or for the rerun, so they are not known.
 
 ## Resolution (2026-12-31)
 
@@ -36,6 +37,12 @@ alone, with the same numbers. Host load was high. The run the night before, on
   through the late-font order. After each switch it waits three frames before
   reading the size once: a refit runs on the frame after a switch, and the
   earlier read could come before it. No timeout or tolerance changed.
+- **Added in review:** the app's stylesheet prefers an installed copy of the
+  font, which needs no download to hold back. The test now removes those
+  `local()` sources from the stylesheet and waits until both font requests are
+  held. It also records every resize of the terminal from the settled size on
+  (`window.recordBreakpointTerminalResizes`), so one that is undone before the
+  size is read fails it too.
 - **Same race elsewhere:** the Nerd Font icon cases in `e2e/StartupShape.spec.ts`
   recorded the columns once the font was usable, which can be a frame or two
   before the refit. They wait for the fitted size too. They were not seen
@@ -46,9 +53,15 @@ alone, with the same numbers. Host load was high. The run the night before, on
 - **Still catches a real resize:** the new test failed against each of four
   temporary faults in the app: the hidden pane 60 px shorter, the shown terminal
   shorter than the hidden one, no refit for a font that arrives while hidden,
-  and no fit at all while hidden.
-- **Stress:** 30 of 30 with three workers and no added load, and 15 of 15
-  (with the 60 icon cases) with four workers beside twelve busy loops
-  (`scripts/test-under-contention.ts --burners 12`). The 18-core host was
-  shared, with a load average near 40 during both. Chromium on macOS only; not
-  run on Linux or in WebKit.
+  and no fit at all while hidden. This was before the additions made in review.
+- **Stress:** two runs, both before the additions made in review. They served a
+  fixture built beforehand (`ORKESTRATOR_E2E_FIXTURE_SERVER=prebuilt`) and also
+  set a line reporter and an output folder, which are left out here.
+  - `mise run test:browser:files -- e2e/PaneBreakpoint.spec.ts --project=mobile-chromium --grep "switching panes" --workers=3 --repeat-each=30 --retries=0`
+    passed 30 of 30 (37.2 s), with no added load.
+  - `bun scripts/test-under-contention.ts --burners 12 --duration 240 -- mise run test:browser:files -- e2e/PaneBreakpoint.spec.ts e2e/StartupShape.spec.ts --grep "switching panes|Nerd Font icon" --workers=4 --repeat-each=15 --retries=0`
+    passed 75 (48.4 s): this test 15 of 15 and the icon cases 60 of 60. The 15
+    skips are this phone-only test in the desktop project.
+
+  The 18-core host was shared, with a load average near 40 during both.
+  Chromium on macOS only; not run on Linux or in WebKit.

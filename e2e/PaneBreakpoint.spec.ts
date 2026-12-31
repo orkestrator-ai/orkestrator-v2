@@ -89,6 +89,37 @@ async function isSameElement(locator: Locator, name: string): Promise<boolean> {
 }
 
 /**
+ * Makes the terminal font come from its download alone. The app's stylesheet
+ * prefers an installed copy (`local()`), which needs no request, so on a
+ * machine that has one a test could not hold the font back.
+ */
+async function ignoreInstalledTerminalFont(page: Page) {
+  await page.route(/\.css(?:\?|$)/, async (route) => {
+    const response = await route.fetch();
+    const css = await response.text();
+    // The dev server sends the stylesheet as a JavaScript string, so its line
+    // breaks can be escaped.
+    const body = css.replace(/local\([^)]*FiraCode[^)]*\)(?:\s|\\n)*,/g, "");
+    await route.fulfill({
+      status: response.status(),
+      contentType: response.headers()["content-type"],
+      body,
+    });
+  });
+}
+
+/** The `src` of each terminal font face the page declares. */
+function terminalFontSources(page: Page): Promise<string[]> {
+  return page.evaluate(() =>
+    Array.from(document.styleSheets)
+      .flatMap((sheet) => Array.from(sheet.cssRules))
+      .filter((rule) => rule instanceof CSSFontFaceRule)
+      .map((rule) => rule.style.getPropertyValue("src"))
+      .filter((src) => src.includes("FiraCodeNerdFont")),
+  );
+}
+
+/**
  * The pane tree alone, and inside the real `AppShell`, which moves its own
  * content host between layouts at the same breakpoint the pane tree moves its
  * pane hosts at.
@@ -190,13 +221,16 @@ test("switching panes on a phone keeps each pane's scroll position and the termi
   // The bundled font can arrive after the terminal opened, which then refits
   // from the fallback font's cells to the font's own (flake 10931). Hold it
   // back so that every run goes through that order.
+  const regular = /FiraCodeNerdFont-Regular[^/]*\.woff2(?:\?|$)/;
+  const bold = /FiraCodeNerdFont-Bold[^/]*\.woff2(?:\?|$)/;
   const releaseFont = Promise.withResolvers<void>();
-  await page.route(/FiraCodeNerdFont-(?:Regular|Bold)[^/]*\.woff2(?:\?|$)/, async (route) => {
-    await releaseFont.promise;
-    await route.fallback();
-  });
-  // A held font can hold back the load event too, so wait for the document only.
-  await page.goto("/pane-breakpoint", { waitUntil: "domcontentloaded" });
+  await ignoreInstalledTerminalFont(page);
+  for (const font of [regular, bold]) {
+    await page.route(font, async (route) => {
+      await releaseFont.promise;
+      await route.fallback();
+    });
+  }
   const transcript = page.locator('[data-pane-host="agent-pane"]').getByTestId("virtuoso-scroller");
   const terminalRows = page.locator('[data-pane-host="terminal-pane"] .xterm-rows');
   const terminalState = async () => (await page.evaluate(() => window.breakpointTerminalState!()))!;
@@ -216,17 +250,34 @@ test("switching panes on a phone keeps each pane's scroll position and the termi
     });
   };
 
-  // The shell pane starts hidden behind the Codex pane, yet its terminal is
-  // already fitted to the pane: hidden panes stay laid out at full size.
-  await expect(page.locator('[data-pane-host="terminal-pane"] .xterm')).toHaveCount(1);
-  // Fitted to the phone-width pane, not left at xterm's default 80 columns.
-  await expect.poll(async () => (await terminalState()).cols).toBeLessThan(80);
-  releaseFont.resolve();
+  try {
+    // Both fonts are asked for, and held, before the first fit is checked. A
+    // held font can hold back the load event too, so wait for the document only.
+    await Promise.all([
+      page.waitForRequest(regular),
+      page.waitForRequest(bold),
+      page.goto("/pane-breakpoint", { waitUntil: "domcontentloaded" }),
+    ]);
+    const sources = await terminalFontSources(page);
+    expect(sources.length).toBeGreaterThan(0);
+    expect(sources.filter((src) => src.includes("local("))).toEqual([]);
+    // The shell pane starts hidden behind the Codex pane, yet its terminal is
+    // already fitted to the pane: hidden panes stay laid out at full size.
+    await expect(page.locator('[data-pane-host="terminal-pane"] .xterm')).toHaveCount(1);
+    // Fitted to the phone-width pane, not left at xterm's default 80 columns.
+    await expect.poll(async () => (await terminalState()).cols).toBeLessThan(80);
+  } finally {
+    releaseFont.resolve();
+  }
   // The font's refit happens while the pane is still hidden. Only the size after
   // it is the terminal's settled one, which switching panes must not change.
   const settledSize = await page.evaluate(() => window.fittedBreakpointTerminalSize!());
   expect(settledSize.cols).toBeGreaterThan(30);
   await expect.poll(terminalSize).toEqual(settledSize);
+  // From here on any resize is wrong, also one that is undone before the size
+  // is next read.
+  await page.evaluate(() => window.recordBreakpointTerminalResizes!());
+  const terminalResizes = () => page.evaluate(() => window.breakpointTerminalResizes);
   await page.evaluate(
     (count) =>
       window.writeBreakpointTerminal!(
@@ -240,6 +291,7 @@ test("switching panes on a phone keeps each pane's scroll position and the termi
   for (let round = 0; round < 2; round += 1) {
     await selectPane(/Shell/);
     expect(await terminalSize()).toEqual(settledSize);
+    expect(await terminalResizes()).toEqual([]);
     await expect(async () => {
       const shown = await terminalState();
       expect(shown.viewportY).toBe(TERMINAL_TOP_LINE);
@@ -251,6 +303,7 @@ test("switching panes on a phone keeps each pane's scroll position and the termi
     await selectPane(/Codex/);
     // Hidden again, the terminal keeps the size it has on screen.
     expect(await terminalSize()).toEqual(settledSize);
+    expect(await terminalResizes()).toEqual([]);
     expect((await terminalState()).viewportY).toBe(TERMINAL_TOP_LINE);
     await expect.poll(() => firstVisibleMessage(transcript)).toBe(transcriptTop);
   }

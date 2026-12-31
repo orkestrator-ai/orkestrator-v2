@@ -22,6 +22,7 @@ import {
   parseArguments,
   parseJunitFileCounts,
   planFocusedRuns,
+  restoreReportedNames,
   rootSuiteOwner,
   runFocusedTests,
   selectFocusedFiles,
@@ -40,7 +41,8 @@ const ROOT_GROUP = "root and agent-support tests";
 const ROOT_NODE_GROUP = "root node-only tests";
 const WORKSPACE_GROUP = "workspace (web, backend, desktop, web-public, cli, protocol, toolchain)";
 
-function junit(cases: { file: string; body?: string }[]): string {
+/** Bun lists a file it loaded without tests as an empty suite: `emptyFiles`. */
+function junit(cases: { file: string; body?: string }[], emptyFiles: string[] = []): string {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<testsuites name="bun test">',
@@ -49,6 +51,7 @@ function junit(cases: { file: string; body?: string }[]): string {
         ? `<testcase name="t" file="${file}" line="1" />`
         : `<testcase name="t" file="${file}" line="1">${body}</testcase>`,
     ),
+    ...emptyFiles.map((file) => `<testsuite name="${file}" file="${file}" tests="0"></testsuite>`),
     "</testsuites>",
   ].join("\n");
 }
@@ -196,6 +199,36 @@ describe("counting tests per file", () => {
   });
 });
 
+describe("restoring the names of files Bun reported from another working directory", () => {
+  const cwd = path.join(repositoryRoot, "bridges/cursor-bridge");
+  const reportedAs = (name: string, files = ["src/http.test.ts", "src/config.test.ts"]) =>
+    [...parseJunitFileCounts(restoreReportedNames(junit([{ file: name }]), cwd, files)).keys()][0];
+
+  test.each([
+    ["a parent directory", "bridges/cursor-bridge/src/http.test.ts"],
+    ["a child directory", "http.test.ts"],
+    ["an unrelated directory", path.join(cwd, "src/http.test.ts")],
+    ["the directory Bun started in", "src/http.test.ts"],
+  ])("recognises a file named from %s", (_, name) => {
+    expect(reportedAs(name)).toBe("src/http.test.ts");
+  });
+
+  test("never takes another file, or a name that fits two files, for a named one", () => {
+    // An existing file of the package that this run did not name.
+    expect(reportedAs("src/index.ts", ["other/src/index.ts"])).toBe("src/index.ts");
+    expect(reportedAs("tp.test.ts")).toBe("tp.test.ts");
+    expect(reportedAs("/elsewhere/src/http.test.ts")).toBe("/elsewhere/src/http.test.ts");
+    expect(reportedAs("same.test.ts", ["a/same.test.ts", "b/same.test.ts"])).toBe("same.test.ts");
+  });
+
+  test("rewrites suites too, and keeps names XML has to escape", () => {
+    const xml = '<testsuite name="s" file="up/a&amp;b.test.ts" tests="0"></testsuite>';
+    expect(restoreReportedNames(xml, "/up", ["a&b.test.ts"])).toBe(
+      '<testsuite name="s" file="a&amp;b.test.ts" tests="0"></testsuite>',
+    );
+  });
+});
+
 function focusedDependencies(
   reports: Record<string, string | undefined>,
   statusByDirectory: Record<string, number> = {},
@@ -243,7 +276,7 @@ describe("running focused tests", () => {
 
   test("fails loudly when Bun exits 0 but a named file ran no tests", async () => {
     const { dependencies, logs } = focusedDependencies({
-      "apps/backend": junit([]),
+      "apps/backend": junit([], ["src/core/build-pipeline/skip.test.ts"]),
       ".": junit([{ file: ROOT_TEST }]),
     });
     expect(await runFocusedTests([BACKEND_TEST, ROOT_TEST], dependencies)).toBe(1);
@@ -253,10 +286,112 @@ describe("running focused tests", () => {
     expect(logs.at(-1)).toStartWith("FAIL: 1 file(s) ran no tests.");
   });
 
-  test("fails when Bun wrote no report at all, and keeps Bun's own failure status", async () => {
-    const { dependencies, logs } = focusedDependencies({}, { ".": 3 });
-    expect(await runFocusedTests([ROOT_TEST], dependencies)).toBe(3);
-    expect(logs).toContain("Bun wrote no per-file report for . (exit 3).");
+  test("counts a file whose tests Bun reported from another working directory", async () => {
+    const { dependencies, logs } = focusedDependencies({
+      "apps/backend": junit([{ file: BACKEND_TEST }, { file: BACKEND_TEST }]),
+    });
+    expect(await runFocusedTests([BACKEND_TEST], dependencies)).toBe(0);
+    expect(logs).toContain(`  ${BACKEND_TEST}: 2 tests ran (2 pass, 0 fail, 0 skip)`);
+  });
+
+  test.each([
+    ["no report", undefined, 0, "Bun left no readable report, exit 0"],
+    ["no report and a failure status", undefined, 3, "Bun left no readable report, exit 3"],
+    [
+      "a report that was cut short",
+      junit([{ file: ROOT_TEST }]).replace("</testsuites>", ""),
+      0,
+      "Bun's report is incomplete, exit 0",
+    ],
+    [
+      "tests it cannot attribute",
+      junit([{ file: "/elsewhere/x.test.ts" }]),
+      0,
+      "Bun's report has tests under other names: /elsewhere/x.test.ts",
+    ],
+    [
+      "a report that names no file",
+      junit([]),
+      0,
+      "Bun's report does not mention this file, exit 0",
+    ],
+    [
+      "a suite whose results are missing",
+      junit([], [ROOT_TEST]).replace('tests="0"', 'tests="2"'),
+      0,
+      "Bun's report lists this file without the results of its tests, exit 0",
+    ],
+    [
+      "tests reported without a file",
+      junit([{ file: ROOT_TEST }]).replace(` file="${ROOT_TEST}"`, ""),
+      0,
+      "Bun's report has tests under other names: (no file name)",
+    ],
+  ])("fails on %s and names that as the reason", async (_, report, status, reason) => {
+    const { dependencies, logs } = focusedDependencies({ ".": report }, { ".": status });
+    // Allowing skipped tests must not allow unknown results.
+    expect(await runFocusedTests([ROOT_TEST, ALLOW_SKIPPED_FLAG], dependencies)).toBe(status || 1);
+    expect(logs).toContain(`  ${ROOT_TEST}: results could not be read (${reason})`);
+    expect(logs.at(-1)).toStartWith("FAIL: the results of 1 file(s) could not be read");
+    expect(logs.join("\n")).not.toMatch(/no tests|0 tests ran/);
+    // Review validation reads "Focused tests: 0 ran" as a run without tests.
+    expect(logs.join("\n")).not.toMatch(/^Focused tests: \d+ ran/m);
+  });
+
+  test("a file Bun loaded without tests is empty even beside tests under other names", async () => {
+    const { dependencies, logs } = focusedDependencies({
+      ".": junit([{ file: "/elsewhere/x.test.ts" }], [ROOT_TEST]),
+    });
+    expect(await runFocusedTests([ROOT_TEST], dependencies)).toBe(1);
+    expect(logs).toContain(`  ${ROOT_TEST}: 0 tests ran (Bun collected no tests from this file)`);
+  });
+
+  test("a file the report leaves out is unread, not empty, beside one that ran", async () => {
+    const other = "tests/unit/root-test-sets.test.ts";
+    expect(isRootNodeTestFile(other)).toBe(isRootNodeTestFile(ROOT_TEST));
+    const { dependencies, logs, calls } = focusedDependencies({
+      ".": junit([{ file: ROOT_TEST }]),
+    });
+    expect(await runFocusedTests([ROOT_TEST, other], dependencies)).toBe(1);
+    expect(calls).toHaveLength(1);
+    expect(logs).toContain(`  ${ROOT_TEST}: 1 test ran (1 pass, 0 fail, 0 skip)`);
+    expect(logs).toContain(
+      `  ${other}: results could not be read (Bun's report does not mention this file, exit 0)`,
+    );
+  });
+
+  test.each([
+    ["failing", "<failure />", "0 pass, 1 fail, 0 skip", "1 pass, 1 fail, 0 skip"],
+    ["passing", undefined, "1 pass, 0 fail, 0 skip", "2 pass, 0 fail, 0 skip"],
+  ])(
+    "a %s test under an unknown name fails the run beside counted tests",
+    async (_, body, detail, total) => {
+      const { dependencies, logs } = focusedDependencies({
+        ".": junit([{ file: ROOT_TEST }, { file: "/elsewhere/x.test.ts", body }]),
+      });
+      expect(await runFocusedTests([ROOT_TEST], dependencies)).toBe(1);
+      expect(logs).toContain(`  ${ROOT_TEST}: 1 test ran (1 pass, 0 fail, 0 skip)`);
+      expect(logs).toContain(
+        `  reported as /elsewhere/x.test.ts in suite ., which fits no single named file: ${detail}`,
+      );
+      // Not an exact total, which review validation would accept as evidence.
+      expect(logs).toContain(`Focused tests: at least 2 ran across 1 of 1 files — ${total}`);
+      expect(logs.at(-1)).toStartWith("FAIL: some tests were reported under a name");
+    },
+  );
+
+  test("files after an interruption are reported as not started", async () => {
+    const { dependencies, logs } = focusedDependencies({}, { "apps/backend": 143 });
+    expect(await runFocusedTests([BACKEND_TEST, ROOT_TEST], dependencies)).toBe(143);
+    expect(logs).toContain(`  ${ROOT_TEST}: not started (the run was interrupted)`);
+    expect(logs.at(-1)).toContain("1 file(s) were not started");
+  });
+
+  test("a failing test fails the run even when Bun exited 0", async () => {
+    const { dependencies } = focusedDependencies({
+      ".": junit([{ file: ROOT_TEST }, { file: ROOT_TEST, body: "<failure />" }]),
+    });
+    expect(await runFocusedTests([ROOT_TEST], dependencies)).toBe(1);
   });
 
   test("refuses every input that cannot run, without starting Bun", async () => {
@@ -696,6 +831,81 @@ test("the focused runner rejects a stale workspace install before Bun starts the
     const current = await run();
     expect(current.status).toBe(0);
     expect(current.output).toContain("1 pass, 0 fail");
+  }));
+
+test("real Bun runs are counted wherever a test moves the process", () =>
+  withFocusedFixture(async (root) => {
+    const bridge = path.join(root, "bridges/moving");
+    await mkdir(path.join(bridge, "src"), { recursive: true });
+    // Neither above nor below the package, so Bun reports absolute names from it.
+    const reports = path.join(root, "reports");
+    await mkdir(reports);
+    await writeFile(
+      path.join(bridge, "package.json"),
+      JSON.stringify({
+        scripts: { "test:bridge": "bun ../../scripts/bun-test-tier.ts bridges/moving src --" },
+      }),
+    );
+    const write = (name: string, directory: string, tests: string) =>
+      writeFile(
+        path.join(bridge, "src", name),
+        `import { expect, test } from "bun:test"; process.chdir(${JSON.stringify(directory)}); ${tests}`,
+      );
+    const passing = 'test("one", () => {}); test("two", () => {});';
+    await write("parent.test.ts", root, passing);
+    await write("child.test.ts", path.join(bridge, "src"), passing);
+    await write("outside.test.ts", reports, passing);
+    await write("failing.test.ts", root, 'test("one", () => expect(1).toBe(2));');
+    await write("empty.test.ts", root, "");
+    const run = async (...names: string[]) => {
+      const runner = Bun.spawn(
+        [
+          process.execPath,
+          "scripts/test-files.ts",
+          "--parallel=1",
+          ...names.map((name) => `bridges/moving/src/${name}.test.ts`),
+        ],
+        {
+          cwd: root,
+          env: { ...process.env, ORKESTRATOR_TEST_REPORT_DIR: reports },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [output] = await Promise.all([
+        new Response(runner.stdout).text(),
+        new Response(runner.stderr).text(),
+      ]);
+      return { output, status: await runner.exited };
+    };
+
+    const [moved, failing, empty] = await Promise.all([
+      run("parent", "child", "outside"),
+      run("failing"),
+      run("empty"),
+    ]);
+    for (const name of ["parent", "child", "outside"]) {
+      expect(moved.output).toContain(`src/${name}.test.ts: 2 tests ran (2 pass, 0 fail, 0 skip)`);
+    }
+    expect(moved.status).toBe(0);
+    expect(failing.output).toContain("src/failing.test.ts: 1 test ran (0 pass, 1 fail, 0 skip)");
+    expect(failing.status).toBe(1);
+    expect(empty.output).toContain("src/empty.test.ts: 0 tests ran (Bun collected no tests");
+    expect(empty.status).toBe(1);
+
+    // The copy for review validation names files from the package as well.
+    const copies = await Promise.all(
+      Array.from(new Bun.Glob("*.xml").scanSync(reports), (name) =>
+        readFile(path.join(reports, name), "utf8"),
+      ),
+    );
+    const names = copies.flatMap((xml) => [...parseJunitFileCounts(xml).keys()]).sort();
+    expect(names).toEqual([
+      "src/child.test.ts",
+      "src/failing.test.ts",
+      "src/outside.test.ts",
+      "src/parent.test.ts",
+    ]);
   }));
 
 test("the focused CLI suite restores and invalidates its preview-worker artifacts", () =>

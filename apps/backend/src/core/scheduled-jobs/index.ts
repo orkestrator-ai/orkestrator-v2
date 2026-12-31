@@ -11,11 +11,10 @@ export { ScheduleStateError } from "./model.js";
 export {
   defaultOwnerLabel,
   normalizeAction,
-  ScheduleConflictError,
   ScheduledJobService,
   ScheduleNotFoundError,
   type ScheduleCreateInput,
   type ScheduleListFilter,
   type ScheduleUpdateInput,
 } from "./service.js";
-export { ScheduledJobCapacityError, ScheduledJobStore } from "./store.js";
+export { ScheduleConflictError, ScheduledJobCapacityError, ScheduledJobStore } from "./store.js";

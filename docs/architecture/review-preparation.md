@@ -437,6 +437,12 @@ readable owner or state for 30 seconds. An owner that wrote nothing for 2 minute
 although its process is there is ended first, by the rules above. Any other owner
 that may still live keeps it.
 
+A run is settled once. The control that saw its worker fail to start and one that
+cancels can act at the same moment, so each looks at `state.json` and replaces it
+under a lock of its own run (`state-lock`, `review/state-lock.ts`), and keeps what
+the other settled first. The system frees that lock when its holder ends. The worker
+does not take it: the `fenced` mark keeps out one whose run was given up.
+
 ## Evidence and sealing
 
 The worker streams stdout and stderr directly into private files under

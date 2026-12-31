@@ -379,3 +379,115 @@ test.each(["stage", "interaction"] as const)(
     });
   },
 );
+
+describe("answering a command node once the request is recorded", () => {
+  test("a start answers while its environment is still being created, and starts one build", async () => {
+    const hold = Promise.withResolvers<void>();
+    let creations = 0;
+    await withService(
+      async (service, storage) => {
+        const input = startInput({
+          existingEnvironmentId: undefined,
+          delegationBaseBranch: "main",
+          delegationBaseCommit: "a".repeat(40),
+        });
+        const start = () =>
+          service.start(input, "launch-1", undefined, undefined, undefined, undefined, true);
+        try {
+          const started = await start();
+          expect(started).toMatchObject({
+            phase: "creating-environment",
+            environmentId: "",
+            coordinatorLaunchId: "launch-1",
+          });
+          expect(await pipeline(storage, started.id)).toMatchObject({ id: started.id });
+          // A repeat while the environment is still being created finds the same build.
+          expect((await start()).id).toBe(started.id);
+          hold.resolve();
+          await service.advanceNow(started.id);
+          expect((await pipeline(storage, started.id)).environmentId).toBe("env-1");
+          expect(creations).toBe(1);
+        } finally {
+          hold.resolve();
+        }
+      },
+      {
+        intercept: async (command) => {
+          if (command !== "create_environment") return undefined;
+          creations += 1;
+          await hold.promise;
+          return { id: "env-1", environmentType: "local" };
+        },
+      },
+    );
+  });
+
+  test("a start whose environment then fails keeps the failure on the pipeline", async () => {
+    await withService(async (service, storage, _provider, _invocations, controls) => {
+      controls.failCommands.add("create_environment");
+      const started = await service.start(
+        startInput({ existingEnvironmentId: undefined }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+      await service.advanceNow(started.id);
+      expect(await pipeline(storage, started.id)).toMatchObject({
+        phase: "failed",
+        error: expect.stringContaining("create_environment failed"),
+      });
+    });
+  });
+
+  test("a start refused before it is recorded still rejects", async () => {
+    await withService(async (service, storage) => {
+      await expect(
+        service.start(
+          startInput({ existingEnvironmentId: "missing" }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          true,
+        ),
+      ).rejects.toThrow("does not belong to this project");
+      expect(await storage.listBuildPipelines("project-1")).toEqual([]);
+    });
+  });
+
+  test("a restart answers before the step's agent has started", async () => {
+    await withService(async (service, storage, provider) => {
+      const { started, session } = await startBuilding(service, storage);
+      await failCurrentStep(storage, started.id, "Claude usage limit reached");
+      const hold = Promise.withResolvers<void>();
+      const create = provider.createSession.bind(provider);
+      provider.createSession = async (...args) => {
+        await hold.promise;
+        return create(...args);
+      };
+      const created = provider.created.length;
+      const restart = () =>
+        service.restartForCoordinator(started.id, undefined, undefined, "restart-1", true);
+      try {
+        const answered = await restart();
+        expect(answered).toMatchObject({
+          alreadyRestarted: false,
+          step: { phase: "build", sessionKey: session.sessionKey },
+          pipeline: { phase: "building" },
+        });
+        expect(provider.created).toHaveLength(created);
+      } finally {
+        hold.resolve();
+      }
+      await service.advanceNow(started.id);
+      expect(provider.created).toHaveLength(created + 1);
+      // The same request again describes that restart and starts nothing.
+      expect((await restart()).alreadyRestarted).toBe(true);
+      expect(provider.created).toHaveLength(created + 1);
+    });
+  });
+});

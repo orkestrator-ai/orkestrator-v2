@@ -19,7 +19,6 @@ import {
   reviewLensInstructionError,
   reviewLensLabelError,
 } from "@orkestrator/protocol/review-lens";
-import type { ControlMcpInvoker } from "../control-shared-actions.js";
 
 /**
  * The field every environment and workflow tool takes to act on another node.
@@ -41,45 +40,6 @@ export function isRecord(value: unknown): value is JsonRecord {
 
 export function nonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
-}
-
-/**
- * A coordinator launch must name a real branch that contains the commit.
- *
- * That admits the base branch's tip and the checkout's own HEAD alike, and
- * rejects a commit copied from somewhere else or a branch that has moved away
- * from it, instead of silently starting the worker somewhere unexpected.
- */
-export async function assertCoordinatorLaunchBaseOnBranch(
-  invoke: ControlMcpInvoker,
-  projectId: string,
-  input: { baseBranch?: string; baseCommit?: string },
-): Promise<void> {
-  if (!input.baseBranch || !input.baseCommit) {
-    throw new Error("Coordinator launches require an explicit baseBranch and baseCommit");
-  }
-  let verified: unknown;
-  try {
-    verified = await invoke<unknown>("verify_project_launch_base", {
-      projectId,
-      branch: input.baseBranch,
-      commit: input.baseCommit,
-    });
-  } catch (error) {
-    throw new Error(
-      `Coordinator launch base could not be verified: ${
-        error instanceof Error ? error.message : "git verification failed"
-      }. Refresh get_launch_options and retry.`,
-    );
-  }
-  if (!isRecord(verified) || verified.contained !== true) {
-    const reason = isRecord(verified) ? nonEmptyString(verified.reason) : null;
-    throw new Error(
-      `Coordinator launch base ${input.baseBranch} @ ${input.baseCommit} is not valid${
-        reason ? ` (${reason})` : ""
-      }. Refresh get_launch_options and retry.`,
-    );
-  }
 }
 
 export function asArray(value: unknown): JsonRecord[] {

@@ -60,16 +60,17 @@ test("without a store that protects it the key stays in memory", async () => {
 test("a saved key that cannot be read now is replaced for this run, never on disk", async () => {
   const dataDir = await directory();
   const saved = await new RemoteAccessControllerKey({ dataDir, secureStorage: storage() }).load();
-  const load = (secureStorage: SecureStorage) =>
-    new RemoteAccessControllerKey({ dataDir, secureStorage, timeoutMs: 20 }).load();
+  const load = (secureStorage: SecureStorage, timeoutMs?: number) =>
+    new RemoteAccessControllerKey({ dataDir, secureStorage, timeoutMs }).load();
   const locked = storage({
     decryptStringAsync: async () => {
       throw new Error("locked");
     },
   });
   const silent = storage({ decryptStringAsync: () => new Promise(() => {}) });
-  for (const unavailable of [locked, silent]) {
-    const pair = await load(unavailable);
+  // Only the store that never answers gets a short wait. A busy machine can take
+  // longer than that to read a good key, which then looks like an unreadable one.
+  for (const pair of [await load(locked), await load(silent, 20)]) {
     expect(isBridgeAuthorityKeyPair(pair)).toBe(true);
     expect(pair).not.toEqual(saved);
   }

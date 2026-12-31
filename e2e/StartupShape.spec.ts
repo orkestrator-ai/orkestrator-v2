@@ -149,8 +149,9 @@ for (const weight of [400, 700] as const) {
       .poll(() => page.evaluate(() => document.fonts.check('400 16px "FiraCode Nerd Font"')))
       .toBe(true);
     await expect.poll(grid).toBeGreaterThan(2);
-    await expect.poll(() => page.evaluate(() => !!window.writeBreakpointTerminal)).toBe(true);
-    const columns = await grid();
+    // The font being usable is not yet the terminal refitted to it.
+    const { cols: columns } = await page.evaluate(() => window.fittedBreakpointTerminalSize!());
+    await expect.poll(grid).toBe(columns);
     expect(iconRequests).toHaveLength(0);
 
     await page.evaluate(

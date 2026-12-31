@@ -200,6 +200,8 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     launchReviewTestCoverage?: ReviewTestCoverageMode,
     /** That project's test order; else this machine's project setting decides. */
     launchTestOrder?: PipelineTestOrder,
+    /** Answer once the pipeline is saved, before its environment is created. */
+    answerWhenRecorded?: boolean,
   ): Promise<BuildPipeline> {
     return this.lifecycle.start(
       input,
@@ -209,6 +211,7 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
       reservedId,
       launchReviewTestCoverage,
       launchTestOrder,
+      answerWhenRecorded,
     );
   }
 
@@ -300,13 +303,21 @@ export class BuildPipelineService implements KeyedWorkflowOwner {
     stageId: string | undefined,
     selection?: BuildPipelineRestartSelection,
     requestId?: string,
+    /** Answer once the restart is saved, before the step starts. */
+    answerWhenRecorded?: boolean,
   ): Promise<{
     pipeline: BuildPipeline;
     step: CoordinatorRestartedStep;
     alreadyRestarted: boolean;
   }> {
     return this.reactivate(pipelineId, () =>
-      this.lifecycle.restartForCoordinator(pipelineId, stageId, selection, requestId),
+      this.lifecycle.restartForCoordinator(
+        pipelineId,
+        stageId,
+        selection,
+        requestId,
+        answerWhenRecorded,
+      ),
     );
   }
 

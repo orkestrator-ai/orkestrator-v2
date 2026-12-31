@@ -59,6 +59,29 @@ runs failed once and passed on their retry. The load average was not recorded.
 | `native: widening the first window holds a reader who scrolled up` (mobile) | `e2e/TranscriptPaging.spec.ts` | `maxError` 246, as above |
 | `native: paging before prose in a byte-bounded view holds the original tool position` (desktop) | `e2e/TranscriptPaging.spec.ts` | `maxError` 213.25, as above |
 
-The first two rows are new here and not explained. They were not run on the
-base's code. The find case starts no probe, and the dock case names no animation,
-so the sampling rule it runs under is the base's.
+The first two rows are new here. They were not run on the base's code. The find
+case is not explained; it starts no probe. The dock case is explained below; it
+names no animation, so the sampling rule it runs under is the base's.
+
+## The dock notice case failed its retry too (2026-12-31)
+
+At `bca8fb33a` the Test step ran the same command again. `refresh notice clears a
+long transcript and preserves the history anchor through growth` (mobile) failed
+twice: `probe.missing` 29, 0 expected, then `maxError` 2.5 on the retry, at most 2
+expected. The other 75 cases passed without a retry. The load average was not
+recorded.
+
+- **Cause, read from the two traces:** the test's setup, not the dock notice.
+  `readHistory` turns the wheel by 1600 px, waits for the scroll button and for
+  any whole row on screen, and starts the probe on that row. WebKit animates a
+  wheel, so the list can still be moving then. In the first trace the row was
+  picked about 90 ms after the wheel. The screencast shows rows 93 to 99 about
+  30 ms later, and rows 85 to 87 another 60 ms later, before the test clicked
+  `refresh`. The list came to rest on rows 81 to 87. A row picked among the first
+  ends up below the view, where the list can unmount it. The trace does not say
+  which row it was. On the retry the last ten probe entries hold one offset, so
+  the row had moved 2.5 px earlier and then stood still.
+- **Not proved by a rerun:** no run with a changed test was made.
+- **Likely fix:** `scrollQuiet` (`e2e/scroll-quiet.ts`) after the wheel, before
+  the row is picked, as `VirtuosoFollow.spec.ts` does. It loosens no check. It was
+  left out of this branch, which does not cause the failure.

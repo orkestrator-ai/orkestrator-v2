@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type { CDPSession, Page } from "@playwright/test";
 import {
   agentPaintDependencies,
+  agentPaintFaults,
   describeWaterfall,
   fileTabSubjects,
   fillTailConsistent,
@@ -44,7 +45,7 @@ describe("agent paint dependencies", () => {
       establishedAt: 200,
       at: 390,
     },
-    { kind: "connection", connected: true, at: 400 },
+    { kind: "connection", connected: true, failed: false, at: 400 },
     {
       kind: "state",
       command: "get_native_agent_live_update",
@@ -101,12 +102,103 @@ describe("agent paint dependencies", () => {
     expect(trace.dependentRoundTrips).toBe(4);
   });
 
-  test("a connecting or failed composer frame has no verified state gate", () => {
-    expect(agentPaintDependencies(events, 397).state).toBeNull();
+  // The recorded failure: the transcript answered before the state read, so its
+  // rows brought the composer up at 262 ms and the connection followed at 307 ms.
+  const rowsFirst = [
+    { kind: "layout", source: "prefetch", startedAt: 5, answeredAt: 70, at: 75 },
+    { kind: "connection", connected: false, failed: false, at: 137 },
+    { kind: "ensure", startedAt: 160, answeredAt: 175, at: 175 },
+    {
+      kind: "projection",
+      command: "get_native_agent_transcript_update",
+      startedAt: 185,
+      establishedAt: 175,
+      acceptedAt: 224,
+      at: 224,
+    },
+    { kind: "adopt", startedAt: 252, answeredAt: 304, at: 304 },
+    {
+      kind: "state",
+      command: "get_native_agent_session_state_update",
+      startedAt: 252,
+      projectionAt: 224,
+      at: 304,
+    },
+    { kind: "connection", connected: true, failed: false, at: 307 },
+  ] as const satisfies Parameters<typeof agentPaintDependencies>[0];
+
+  test("a composer that saved rows brought up before the connection is not a fault", () => {
+    const trace = agentPaintDependencies(rowsFirst, 262);
+    expect(trace.composerFrame).toBe("connecting");
+    expect(trace.connectedAt).toBe(307);
+    expect(trace.state).toEqual(rowsFirst[5]);
+    expect(trace.awaitedEstablishment).toEqual(rowsFirst[2]);
+    expect(agentPaintFaults(trace)).toEqual([]);
+  });
+
+  test("a connected composer is not a fault", () => {
+    const trace = agentPaintDependencies(
+      [
+        events[0],
+        events[1],
+        { ...rowsFirst[3], startedAt: 210, establishedAt: 200, acceptedAt: 260, at: 260 },
+        ...events.slice(3),
+      ],
+      500,
+    );
+    expect(trace.composerFrame).toBe("connected");
+    expect(agentPaintFaults(trace)).toEqual([]);
+  });
+
+  test("a composer whose connection never follows is a fault", () => {
+    const trace = agentPaintDependencies(rowsFirst.slice(0, -1), 262);
+    expect(trace.connectedAt).toBeNull();
+    expect(trace.state).toBeNull();
+    expect(agentPaintFaults(trace)).toEqual(["the agent never connected"]);
+  });
+
+  test("a composer on a failed connection is a fault, even if it recovers later", () => {
+    const failed = { kind: "connection", connected: false, failed: true, at: 250 } as const;
+    const trace = agentPaintDependencies(
+      [...rowsFirst.slice(0, 4), failed, ...rowsFirst.slice(4)],
+      262,
+    );
+    expect(trace.composerFrame).toBe("failed");
+    expect(trace.state).toBeNull();
+    expect(agentPaintFaults(trace)).toContain("the composer painted on a failed connection");
+    // The same for a connection that was there and was lost by the composer's frame.
+    expect(agentPaintDependencies([...events, { ...failed, at: 490 }], 500).state).toBeNull();
+  });
+
+  test("a composer that leads the connection with no saved conversation is a fault", () => {
+    const trace = agentPaintDependencies(
+      rowsFirst.filter(({ kind }) => kind !== "projection"),
+      262,
+    );
+    expect(agentPaintFaults(trace)).toEqual([
+      "the composer painted before the connection without a saved conversation",
+    ]);
+  });
+
+  test("a connection without its state read or establishment is a fault", () => {
     expect(
-      agentPaintDependencies([...events, { kind: "connection", connected: false, at: 490 }], 500)
-        .state,
-    ).toBeNull();
+      agentPaintFaults(
+        agentPaintDependencies(
+          rowsFirst.filter(({ kind }) => kind !== "state"),
+          262,
+        ),
+      ),
+    ).toEqual(["no accepted state read before the connection"]);
+    expect(
+      agentPaintFaults(
+        agentPaintDependencies(
+          rowsFirst.filter(({ kind }) => kind !== "ensure"),
+          262,
+        ),
+      ),
+    ).toEqual(["no ensure or adopt before the composer and connection"]);
+    expect(agentPaintFaults(agentPaintDependencies(rowsFirst, null))).not.toEqual([]);
+    expect(agentPaintFaults(undefined)).toEqual(["no trace was recorded"]);
   });
 });
 

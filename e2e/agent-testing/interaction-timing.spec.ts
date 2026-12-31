@@ -41,11 +41,13 @@ import {
 } from "./interaction-timing-probe";
 import { formatTable, median, reduceTimings } from "./interaction-timing-reducer";
 import {
+  agentPaintFaults,
   WINDOW_MARKER,
   CHAT_OPEN_MARKER,
   COLD_CHAT_MARKER,
   COLD_VISIT_MILESTONES,
   fillCommand,
+  followEarlyComposer,
   followInactivePath,
   formatFocusedFirstVisits,
   formatFocusedTranscripts,
@@ -64,6 +66,7 @@ import {
   switchLayout,
   switchSequence,
   waitForSwitchEnvironment,
+  type EarlyComposerResult,
   type InactivePathResult,
   type SwitchEnvironments as SwitchEnvironmentsOf,
   type SwitchHeapReading,
@@ -1060,6 +1063,7 @@ test("environment switch timing", async ({ browser }) => {
   const samples: Parameters<typeof reduceTimings>[0][number][] = [];
   const errors: Array<{ interaction: string; run: number; kind: string }> = [];
   let inactivePath: InactivePathResult | null = null;
+  const earlyComposer: Record<string, EarlyComposerResult> = {};
   if (FRAMES_DIR) await fs.mkdir(FRAMES_DIR, { recursive: true });
   try {
     const control = await browser.newContext({ viewport: VIEWPORT });
@@ -1221,6 +1225,29 @@ test("environment switch timing", async ({ browser }) => {
     } finally {
       await context.close().catch(() => undefined);
     }
+
+    for (const act of environments.d ? (["draft", "send"] as const) : []) {
+      progress(`environment switch: ${act} before the connection`);
+      const { id } = environments.d!;
+      await seedLayout(invoke, id, switchLayout(id, "d"), switchFocusedPane("d"));
+      const early = await newRunPage(browser, gatewayUrl, project);
+      contexts.push(early.context);
+      try {
+        await settle(early.page);
+        earlyComposer[act] = await followEarlyComposer({
+          page: early.page,
+          environmentId: id,
+          act,
+          modelCalled: (marker) => finishedModel.callsWith(marker).length > 0,
+          timeoutMs: RESULT_TIMEOUT_MS,
+        });
+      } catch (error) {
+        const kind = error instanceof Error ? error.name : "Error";
+        errors.push({ interaction: `${act} before the connection`, run: 0, kind });
+      } finally {
+        await early.context.close().catch(() => undefined);
+      }
+    }
   } catch (error) {
     errors.push({
       interaction: "setup",
@@ -1271,6 +1298,7 @@ test("environment switch timing", async ({ browser }) => {
       ...formatWaterfalls(measurements),
       "",
       `Inactive path: ${inactivePath ? JSON.stringify(inactivePath) : "not completed"}`,
+      ...(FOCUSED_TABS ? [`Composer before the connection: ${JSON.stringify(earlyComposer)}`] : []),
     ].join("\n");
     const report = {
       schemaVersion: 1,
@@ -1301,6 +1329,7 @@ test("environment switch timing", async ({ browser }) => {
         heap,
         heapByVisited,
         inactivePath,
+        ...(FOCUSED_TABS && { earlyComposer }),
       },
       errors,
       table,
@@ -1312,16 +1341,10 @@ test("environment switch timing", async ({ browser }) => {
   // Check the trace in each completed sample even if a separate fixture run failed.
   for (const { run, agentPaintTrace, firstRowMs } of measurements.filter(({ to }) => to === "d")) {
     expect(firstRowMs, `run ${run}: populated transcript painted`).toEqual(expect.any(Number));
-    expect(agentPaintTrace, `run ${run}: focused agent paint dependencies`).toMatchObject({
-      layout: { kind: "layout" },
-      state: { kind: "state" },
-      connectedAt: expect.any(Number),
-    });
-    const { events, connectedAt } = agentPaintTrace!;
     expect(
-      events.some(({ kind, at }) => (kind === "ensure" || kind === "adopt") && at <= connectedAt!),
-      `run ${run}: successful agent establishment before the connected commit`,
-    ).toBe(true);
+      agentPaintFaults(agentPaintTrace),
+      `run ${run}: focused agent paint dependencies`,
+    ).toEqual([]);
   }
   expect(errors, "every run completed").toEqual([]);
   const cold = samples.filter(({ interaction }) => interaction.startsWith("Cold agent visit:"));
@@ -1344,6 +1367,13 @@ test("environment switch timing", async ({ browser }) => {
     terminalCompleteAfterReload: true,
     agentCompleteAfterReload: true,
   });
+  if (FOCUSED_TABS) {
+    const safe = { editableWhileConnecting: true, keptWhileConnecting: true, sentOnce: true };
+    expect(
+      earlyComposer,
+      "text typed or sent before the connection is kept, then sent once",
+    ).toEqual({ draft: safe, send: safe });
+  }
   const firstVisits = measurements.filter(({ to }) => to !== "a");
   expect(firstVisits, "every first visit was sampled in each run").toHaveLength(
     RUNS * SWITCH_STEPS.filter(({ to }) => to !== "a").length,

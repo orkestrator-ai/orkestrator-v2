@@ -706,7 +706,7 @@ raw_args = true
 run = "bun scripts/release-desktop.ts build"
 
 [tasks."release:linux"]
-description = "Run the Linux release build on the Linux builder over SSH (check | build [--no-publish] | attach)"
+description = "Run the Linux release build on a chosen Linux builder over SSH (check | build [--no-publish] | attach; --help)"
 raw_args = true
 run = "bun scripts/release-linux-remote.ts"
 

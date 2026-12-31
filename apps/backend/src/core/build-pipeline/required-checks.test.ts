@@ -290,6 +290,25 @@ describe("a build with required checks", () => {
     );
   });
 
+  test("a suite that cannot start asks no Fix, and the pull request names what is missing", async () => {
+    const repo = repository();
+    const check = "make image-tests";
+    repo.outcomes.set(check, "unclear");
+    repo.stoppedBy.set(check, { missing: [{ kind: "library", name: "libgtk-3.so.0" }] });
+    await withNewOrderBuild(
+      repo,
+      async (build) => {
+        const done = await build.until(complete);
+        expect(stages(done)).toEqual(["build", "review", "verify", "pr"]);
+        const words = "The library `libgtk-3.so.0` is missing on this machine.";
+        expect(item(done, check).gap).toBe(`${words} A second try gave the same.`);
+        expect(prompt(build, "pr")).toContain(words);
+        expect(prompt(build, "pr")).not.toContain("the cause is unclear");
+      },
+      ticket(check),
+    );
+  });
+
   test("a machine problem never uses up the rounds a real failure needs", async () => {
     const repo = repository(["src/app.test.ts", "src/other.test.ts"]);
     repo.handovers = ["a", "b", "c"].map((name) => ({

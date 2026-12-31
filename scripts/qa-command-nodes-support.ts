@@ -14,6 +14,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { isolatedBackendEnvironment } from "../tests/helpers/child-environment.js";
 import { freePorts } from "./two-node/harness.js";
 
 const repo = path.resolve(import.meta.dir, "..");
@@ -78,9 +79,22 @@ export async function makeNode(name: string, commandNode: boolean): Promise<Node
 }
 
 /**
- * Start a backend. `isolateHome` points `HOME` (and so every agent CLI's
- * credential lookup) at the node's temporary directory, for scripts that open
- * agent tabs and must make no provider request even by accident.
+ * A node's backend is an ordinary install, also when the script is run inside a
+ * portable worker, which cannot register machines. Its home and every agent
+ * CLI's are in the node's temporary directory, so it never uses or rewrites the
+ * account of the agent whose shell runs the script.
+ */
+export function nodeEnvironment(
+  node: Pick<Node, "dir" | "token" | "otherPorts">,
+): NodeJS.ProcessEnv {
+  return isolatedBackendEnvironment(node.dir, {
+    ORKESTRATOR_GATEWAY_TOKEN: node.token,
+    ORKESTRATOR_CONTROL_MCP_PORT: String(node.otherPorts.controlMcp),
+  });
+}
+
+/**
+ * Start a backend with the environment of {@link nodeEnvironment}.
  *
  * `hide` runs the backend in its own unprivileged user and mount namespace
  * (`unshare`) with each listed directory covered by an empty tmpfs, so it
@@ -94,7 +108,7 @@ export async function makeNode(name: string, commandNode: boolean): Promise<Node
  */
 export function start(
   node: Node,
-  options: { isolateHome?: boolean; hide?: string[]; preload?: string } = {},
+  options: { hide?: string[]; preload?: string } = {},
 ): Promise<void> {
   const args = [
     ...(options.preload ? ["--preload", options.preload] : []),
@@ -142,14 +156,7 @@ export function start(
   const child = spawn(command[0], command[1], {
     cwd: repo,
     stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      ...(options.isolateHome
-        ? { HOME: node.dir, XDG_CONFIG_HOME: path.join(node.dir, "xdg-config") }
-        : {}),
-      ORKESTRATOR_GATEWAY_TOKEN: node.token,
-      ORKESTRATOR_CONTROL_MCP_PORT: String(node.otherPorts.controlMcp),
-    },
+    env: nodeEnvironment(node),
   });
   node.child = child;
   children.push(child);

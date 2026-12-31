@@ -1,0 +1,100 @@
+import { afterEach, expect, test } from "bun:test";
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { waitForFileScript } from "../helpers/fake-script-wait";
+
+const roots: string[] = [];
+const children: ChildProcess[] = [];
+afterEach(() => {
+  for (const child of children.splice(0)) child.kill("SIGKILL");
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+/** Below the test's own budget, so a fake that never starts is named as such. */
+const START_LIMIT_MS = 30_000;
+
+/**
+ * Starts `body` as a fake executable would be, and returns once it is running.
+ * Rejects when the fake cannot be started or ends first. `beforeStart` runs
+ * ahead of the line that reports the start.
+ */
+async function startFake(body: (release: string) => string, beforeStart = ":") {
+  const root = mkdtempSync(path.join(tmpdir(), "fake-script-wait-"));
+  roots.push(root);
+  const release = path.join(root, "release");
+  const started = path.join(root, "started");
+  const script = path.join(root, "fake");
+  writeFileSync(
+    script,
+    `#!/bin/sh\n${beforeStart}\n: > ${JSON.stringify(started)}\n${body(JSON.stringify(release))}\n`,
+    { mode: 0o755 },
+  );
+  const child = spawn(script, [], { stdio: ["ignore", "pipe", "ignore"] });
+  children.push(child);
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += String(chunk)));
+  // `close` also waits for a background part of the script that holds stdout.
+  const closed = new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code) => resolve({ code, output }));
+  });
+  let ended = false;
+  const markEnded = () => {
+    ended = true;
+  };
+  // Also handles a spawn error that comes before the caller has `closed`.
+  closed.then(markEnded, markEnded);
+  const deadline = Date.now() + START_LIMIT_MS;
+  // The file is looked for first: a short fake may have started and ended
+  // between two looks.
+  while (!existsSync(started)) {
+    if (ended) {
+      const { code } = await closed;
+      throw new Error(`The fake ended with status ${code} before it started`);
+    }
+    if (Date.now() >= deadline) throw new Error("The fake did not start in time");
+    await Bun.sleep(5);
+  }
+  return { root, release, child, closed };
+}
+
+test("goes on once the file is written", async () => {
+  const fake = await startFake((release) => `${waitForFileScript(release)}\necho released`);
+  expect(fake.child.exitCode).toBeNull();
+  writeFileSync(fake.release, "release");
+  expect(await fake.closed).toEqual({ code: 0, output: "released\n" });
+});
+
+test("ends by itself when its folder is removed before the file is written", async () => {
+  const fake = await startFake((release) => `${waitForFileScript(release)}\necho released`);
+  expect(fake.child.exitCode).toBeNull();
+  rmSync(fake.root, { recursive: true, force: true });
+  expect(await fake.closed).toEqual({ code: 1, output: "" });
+});
+
+test("a wait left in the background by a trap ends with the folder too", async () => {
+  const fake = await startFake(
+    (release) => `trap '(${waitForFileScript(release)}; echo released) & exit 0' TERM
+kill -TERM $$`,
+  );
+  await new Promise<void>((resolve) => {
+    if (fake.child.exitCode !== null) resolve();
+    else fake.child.once("exit", () => resolve());
+  });
+  rmSync(fake.root, { recursive: true, force: true });
+  expect(await fake.closed).toEqual({ code: 0, output: "" });
+});
+
+test("gives up after its number of looks when nothing removes the folder", async () => {
+  const fake = await startFake((release) => `${waitForFileScript(release, 3)}\necho released`);
+  expect(await fake.closed).toEqual({ code: 1, output: "" });
+  expect(existsSync(fake.root)).toBe(true);
+});
+
+test("a fake that ends before it starts is reported at once", async () => {
+  await expect(startFake(() => "echo started", "exit 3")).rejects.toThrow(
+    "The fake ended with status 3 before it started",
+  );
+});

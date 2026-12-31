@@ -65,6 +65,16 @@ export interface ReviewValidationLookedFor {
   projectDependency?: true;
 }
 
+/**
+ * What a failed command names as missing where it stopped, looked up on the
+ * machine and in the change.
+ */
+export interface ReviewValidationStoppedBy {
+  missing: ReviewValidationMissing[];
+  /** Why that does not explain the failure, in a sentence. Absent when it does. */
+  refused?: string;
+}
+
 export const REVIEW_VALIDATION_MISSING_MAX = 8;
 export const REVIEW_VALIDATION_LOOK_FOR_MAX = 50;
 export const REVIEW_VALIDATION_MISSING_NAME_MAX_LENGTH = 300;
@@ -163,6 +173,8 @@ export interface ReviewValidationTestReport {
   outsideTests?: true;
   /** One entry for each name in `lookFor`. */
   lookedFor?: ReviewValidationLookedFor[];
+  /** What the whole command stopped for. Only for a reader that asked (`lookFor`). */
+  stoppedBy?: ReviewValidationStoppedBy;
 }
 
 const object = (v: unknown): v is Record<string, unknown> =>
@@ -175,6 +187,21 @@ const missingName = (v: unknown): v is string =>
   bounded(v, REVIEW_VALIDATION_MISSING_NAME_MAX_LENGTH) && v.length > 0;
 const listOf = (v: unknown, max: number, check: (entry: unknown) => boolean): boolean =>
   v === undefined || (Array.isArray(v) && v.length <= max && v.every(check));
+
+/** Names of programs, libraries or packages that some output gives as missing. */
+export function isReviewValidationMissingList(value: unknown): value is ReviewValidationMissing[] {
+  return (
+    value !== undefined &&
+    listOf(
+      value,
+      REVIEW_VALIDATION_MISSING_MAX,
+      (entry) =>
+        object(entry) &&
+        ["program", "library", "package"].includes(String(entry.kind)) &&
+        missingName(entry.name),
+    )
+  );
+}
 
 export function isReviewValidationTestSummary(
   value: unknown,
@@ -214,14 +241,7 @@ export function isReviewValidationTestCase(value: unknown): value is ReviewValid
     (value.count === undefined || (uint(value.count) && value.count >= 1)) &&
     (value.message === undefined ||
       bounded(value.message, REVIEW_VALIDATION_TEST_MESSAGE_MAX_LENGTH)) &&
-    listOf(
-      value.missing,
-      REVIEW_VALIDATION_MISSING_MAX,
-      (entry) =>
-        object(entry) &&
-        ["program", "library", "package"].includes(String(entry.kind)) &&
-        missingName(entry.name),
-    ) &&
+    (value.missing === undefined || isReviewValidationMissingList(value.missing)) &&
     listOf(value.namesMissing, REVIEW_VALIDATION_MISSING_MAX, missingName) &&
     bounded(value.runner, REVIEW_VALIDATION_TEST_RUNNER_MAX_LENGTH)
   );
@@ -264,6 +284,10 @@ export function isReviewValidationTestReport(value: unknown): value is ReviewVal
         ["missing", "installed", "unknown"].includes(String(entry.state)) &&
         (entry.projectDependency === undefined || entry.projectDependency === true),
     ) &&
+    (value.stoppedBy === undefined ||
+      (object(value.stoppedBy) &&
+        isReviewValidationMissingList(value.stoppedBy.missing) &&
+        (value.stoppedBy.refused === undefined || bounded(value.stoppedBy.refused, 500)))) &&
     (value.verdicts === undefined ||
       (Array.isArray(value.verdicts) &&
         value.verdicts.length <= REVIEW_VALIDATION_TEST_VERDICTS_MAX &&

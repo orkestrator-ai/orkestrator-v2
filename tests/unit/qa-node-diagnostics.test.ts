@@ -3,9 +3,13 @@
  * itself needs two backends; its check runs here over a stand-in invoker.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
-import { qaRun } from "../../scripts/qa-command-nodes-support";
+import { nodeEnvironment, qaRun } from "../../scripts/qa-command-nodes-support";
 import { checkRead, diagnosticsTool } from "../../scripts/qa-node-diagnostics";
+import { enterPortableWorkerShell } from "../helpers/child-environment";
 
 let restore = () => {};
 afterEach(() => restore());
@@ -41,4 +45,36 @@ test("an answer that is not a snapshot is not printed either", async () => {
   const output = await printed(() => ({ outcome: "ok", result: { logs: "/home/someone" } }));
   expect(output).toContain("FAIL ND-01");
   expect(output).not.toContain("someone");
+});
+
+test("the scripts' backends are ordinary installs with their own agent homes", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "ork-qa-node-"));
+  const leaveWorker = enterPortableWorkerShell();
+  // An agent's shell names its own account folders, which win over `HOME`.
+  const homes = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
+  const saved = homes.map((name) => [name, process.env[name]] as const);
+  for (const name of homes) process.env[name] = "/nonexistent/running-agent-account";
+  restore = () => {
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    leaveWorker();
+    rmSync(dir, { recursive: true, force: true });
+  };
+  const env = nodeEnvironment({
+    dir,
+    token: "private",
+    otherPorts: { control: 1, controlMcp: 2, agentTools: 3 },
+  });
+  expect(env).not.toHaveProperty("ORKESTRATOR_PORTABLE_WORKER");
+  expect(env).toMatchObject({
+    PATH: process.env.PATH,
+    HOME: dir,
+    CLAUDE_CONFIG_DIR: path.join(dir, ".claude"),
+    CODEX_HOME: path.join(dir, ".codex"),
+    ORKESTRATOR_GATEWAY_TOKEN: "private",
+    ORKESTRATOR_CONTROL_MCP_PORT: "2",
+    ORKESTRATOR_HOST_REACHABILITY_CHECK: "off",
+  });
 });

@@ -41,4 +41,5 @@
   a portable worker. That file now calls `leavePortableWorker` too. The scripts that
   share `scripts/qa-command-nodes-support.ts` gave their backends the whole
   environment, so there `qa-node-diagnostics.ts` stopped with `Authentication
-  required`; the backends now get `childEnvironment`.
+  required`; the backends now get `isolatedBackendEnvironment`, which also
+  keeps them out of the running agent's account.

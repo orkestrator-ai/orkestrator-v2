@@ -9,15 +9,16 @@
 import { expect, test, type Page } from "./browser-test";
 import type { AgentInteractionRequest } from "@orkestrator/protocol/agent-interactions";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
-import { inContainer, invoke, type Environment } from "./container-wiring-support";
+import { inContainer, invoke, type CallLimit, type Environment } from "./container-wiring-support";
 import { hasNewCompletedReply, type RetentionMessage } from "./close-retention-replies";
 import { approvalOption } from "./paused-interactions-live-support";
 import {
-  describeUnansweredTurn,
+  diagnoseTurn,
+  EVIDENCE_TIMEOUT_MS,
   newTurnReads,
   recordRead,
   type InteractionAnswer,
-  type TurnReport,
+  type TurnWait,
 } from "./turn-diagnosis";
 
 export type Platform = "cursor" | "pi";
@@ -29,11 +30,11 @@ export type Projection = {
   interactions: AgentInteractionRequest[];
   policy?: Record<string, unknown>;
 } | null;
+/** Reads a session's projection, giving up after the limit when it has one. */
+export type ReadProjection = (limit?: CallLimit) => Promise<Projection>;
 export type PaneLayout = { revision?: number; [key: string]: unknown };
 
 export const TURN_TIMEOUT_MS = 90_000;
-/** Bounds each look at a turn that has already missed its time limit. */
-const EVIDENCE_TIMEOUT_MS = 10_000;
 /** Not on any default allowlist. */
 export const BLOCKED_URL = "https://example.com/";
 /** GitHub's published ranges are always allowed. */
@@ -159,7 +160,8 @@ export function tabSession(environment: Environment, platform: Platform, tabId: 
     agent: platform,
     logicalSessionKey: `env-${environment.id}:${tabId}`,
   };
-  const projection = () => invoke<Projection>("get_native_agent_projection", identity);
+  const projection: ReadProjection = (limit) =>
+    invoke<Projection>("get_native_agent_projection", identity, limit);
   /** A projection's tool card carries `detailRef`; its output is read here. */
   const toolDetails = (detailRef: string) =>
     invoke<{ toolOutput?: string; toolError?: string } | null>("get_native_agent_tool_details", {
@@ -233,86 +235,57 @@ export interface TurnEvidence {
   showText?: boolean;
 }
 
-/** Reads one piece of evidence; failing to is itself worth reporting. */
-async function evidence(read: () => string | Promise<string>): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<string>((resolve) => {
-    timer = setTimeout(
-      () => resolve(`unknown (no answer in ${EVIDENCE_TIMEOUT_MS} ms)`),
-      EVIDENCE_TIMEOUT_MS,
-    );
-  });
-  try {
-    return await Promise.race([Promise.resolve().then(read), limit]);
-  } catch (error) {
-    return `unknown (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function reportUnansweredTurn(
-  projection: () => Promise<Projection>,
-  report: Pick<TurnReport, "label" | "waitedMs" | "reads" | "previous">,
+function reportUnansweredTurn(
+  projection: ReadProjection,
+  wait: Omit<TurnWait, "answers" | "showText">,
   seen: TurnEvidence,
 ): Promise<string> {
-  let turn: TurnReport["turn"] = null;
-  const unreadable = await evidence(async () => {
-    turn = await projection();
-    return "";
-  });
   const { page, containerId, marker, bridgeLog } = seen;
-  return describeUnansweredTurn({
-    ...report,
-    // Copied: a read still in flight would go on changing it.
-    reads: { ...report.reads },
-    now: Date.now(),
-    turn: unreadable ? { unreadable } : turn,
-    showText: seen.showText === true,
-    ...(seen.answers ? { answers: seen.answers } : {}),
-    ...(containerId && marker
-      ? {
-          command: await evidence(() =>
-            inContainer(containerId, `test -e ${marker} && echo ran || echo not run`, {
-              timeoutMs: EVIDENCE_TIMEOUT_MS,
-            }).trim(),
-          ),
-        }
-      : {}),
-    ...(containerId
-      ? {
-          clock: await evidence(() => {
-            const before = Date.now();
-            const container = Number(
-              inContainer(containerId, "date +%s%3N", { timeoutMs: EVIDENCE_TIMEOUT_MS }),
-            );
-            const after = Date.now();
-            const ahead = Math.round(container - (before + after) / 2);
-            return `${ahead} ms ahead of this machine (within ${Math.ceil((after - before) / 2)} ms)`;
-          }),
-        }
-      : {}),
-    ...(page
-      ? {
-          screen: await evidence(async () => {
-            const cards = await page.locator("[data-interaction-id]").count();
-            const alerts = (await page.getByRole("alert").allTextContents())
-              .map((text) => text.trim())
-              .filter(Boolean);
-            return `${cards} interaction card(s), alerts ${JSON.stringify(alerts)}`;
-          }),
-        }
-      : {}),
-    ...(containerId && bridgeLog
-      ? {
-          bridgeLog: await evidence(() =>
-            inContainer(containerId, `tail -n 20 ${bridgeLog} | cut -c1-400`, {
-              timeoutMs: EVIDENCE_TIMEOUT_MS,
-            }).trim(),
-          ),
-        }
-      : {}),
-  });
+  const limit = { timeoutMs: EVIDENCE_TIMEOUT_MS };
+  return diagnoseTurn(
+    { ...wait, answers: seen.answers, showText: seen.showText === true },
+    {
+      turn: () => projection(limit),
+      ...(containerId && marker
+        ? {
+            command: () =>
+              inContainer(
+                containerId,
+                `test -e ${marker} && echo ran || echo not run`,
+                limit,
+              ).trim(),
+          }
+        : {}),
+      ...(containerId
+        ? {
+            clock: () => {
+              const before = Date.now();
+              const container = Number(inContainer(containerId, "date +%s%3N", limit));
+              const after = Date.now();
+              const ahead = Math.round(container - (before + after) / 2);
+              return `${ahead} ms ahead of this machine (within ${Math.ceil((after - before) / 2)} ms)`;
+            },
+          }
+        : {}),
+      ...(page
+        ? {
+            screen: async () => {
+              const cards = await page.locator("[data-interaction-id]").count();
+              const alerts = (await page.getByRole("alert").allTextContents())
+                .map((text) => text.trim())
+                .filter(Boolean);
+              return `${cards} interaction card(s), alerts ${JSON.stringify(alerts)}`;
+            },
+          }
+        : {}),
+      ...(containerId && bridgeLog
+        ? {
+            bridgeLog: () =>
+              inContainer(containerId, `tail -n 20 ${bridgeLog} | cut -c1-400`, limit).trim(),
+          }
+        : {}),
+    },
+  );
 }
 
 /**
@@ -321,7 +294,7 @@ async function reportUnansweredTurn(
  */
 export async function waitForReply(
   label: string,
-  projection: () => Promise<Projection>,
+  projection: ReadProjection,
   previous: ReadonlySet<string>,
   matches: (reply: string) => boolean,
   timeout = TURN_TIMEOUT_MS,
@@ -333,7 +306,11 @@ export async function waitForReply(
   await expect
     .poll(
       async () => {
-        const current = await recordRead(reads, projection);
+        // The profile lookup inside a read blocks this process, and with it the
+        // poll's own time limit, so a read may outlast that only by a little.
+        const current = await recordRead(reads, () =>
+          projection({ timeoutMs: Math.max(started + timeout - Date.now(), EVIDENCE_TIMEOUT_MS) }),
+        );
         if (current?.turn.phase === "error") {
           throw new Error(`${label} turn failed: ${current.turn.error ?? "no error"}`);
         }
@@ -351,7 +328,7 @@ export async function waitForReply(
     .catch(async (error: unknown) => {
       const report = await reportUnansweredTurn(
         projection,
-        { label, waitedMs: Date.now() - started, reads, previous },
+        { label, startedAt: started, reads, previous },
         seen,
       );
       const message = error instanceof Error ? error.message : String(error);
@@ -363,7 +340,7 @@ export async function waitForReply(
 export async function ask(
   page: Page,
   label: string,
-  projection: () => Promise<Projection>,
+  projection: ReadProjection,
   prompt: string,
   matches: (reply: string) => boolean,
 ) {

@@ -30,6 +30,7 @@ import {
   type ContainerScriptLaunch,
   isContainerBridgeKind,
   launchContainerScript,
+  containerBridgeIsGone,
   readContainerBridgeToken,
   recordLaunchedContainerBridge,
   stopContainerBridgeProcess,
@@ -132,6 +133,7 @@ import { portableWorker } from "../portable-worker.js";
 import {
   checkHttpHealth,
   confirmRunningServerHealth,
+  probeHttpHealth,
   waitForHealth,
   waitForLocalServerHealth,
   waitForUnhealthy,
@@ -934,17 +936,58 @@ export async function startContainerServer(
  * Whether a bridge this backend started in the container is still there to
  * reuse. As for local servers (`confirmRunningServerHealth`), one missed probe
  * on a busy machine is not a dead bridge, and replacing it would end its running
- * turn. A readable token is what makes the wait worthwhile: on a current image
- * it is handed out only while the recorded process holds the port.
+ * turn.
+ *
+ * After a miss, Docker is asked whether the bridge is gone, which ends the wait
+ * at once. The probes do not wait for that answer: Docker can be the slower of
+ * the two, and an answer it never gives is no reason to give up on the bridge.
  */
 export async function containerBridgeAnswers(
   containerId: string,
   kind: ContainerBridgeKind,
   hostPort: number,
+  dependencies: {
+    checkHealth?: typeof checkHttpHealth;
+    delay?: (milliseconds: number) => Promise<void>;
+    isGone?: typeof containerBridgeIsGone;
+  } = {},
 ): Promise<boolean> {
-  if (await checkHttpHealth(hostPort)) return true;
-  if (!(await readContainerBridgeToken(containerId, kind).catch(() => null))) return false;
-  return (await confirmRunningServerHealth(hostPort, undefined, () => true)).healthy;
+  const checkHealth = dependencies.checkHealth ?? checkHttpHealth;
+  const isGone = dependencies.isGone ?? containerBridgeIsGone;
+  if (await checkHealth(hostPort)) return true;
+  const stop = new AbortController();
+  const answers = confirmRunningServerHealth(hostPort, undefined, () => !stop.signal.aborted, {
+    checkHealth,
+    delay: dependencies.delay,
+  }).then(({ healthy }) => healthy);
+  const gone = isGone(containerId, kind, { signal: stop.signal }).catch(() => false);
+  try {
+    return await Promise.race([answers, gone.then((known) => (known ? false : answers))]);
+  } finally {
+    stop.abort();
+  }
+}
+
+/**
+ * Whether the bridge on `port` accepts `token`. A bridge that is slow to say so
+ * is asked again, as for its health; one that refuses it is believed at once.
+ */
+async function claudeBridgeAccepts(port: number, token: string): Promise<boolean> {
+  let refused = false;
+  const { healthy } = await confirmRunningServerHealth(
+    port,
+    claudeBridgeAuthHeaders(token),
+    () => !refused,
+    {
+      path: "/global/auth-check",
+      checkHealth: async (...probe) => {
+        const answer = await probeHttpHealth(...probe);
+        refused = answer === "refused";
+        return answer === "healthy";
+      },
+    },
+  );
+  return healthy;
 }
 
 export interface ContainerBridgeStart {
@@ -955,15 +998,19 @@ export interface ContainerBridgeStart {
 
 /**
  * Reuse the container's bridge, or launch one. Whichever way it goes, the token
- * returned is the one that bridge accepts.
+ * returned is the one that bridge accepts; when no such token can be had, the
+ * start fails.
  */
 export async function reuseOrStartContainerBridge(
   containerId: string,
   kind: ContainerBridgeKind,
   port: number,
   bridge: {
-    /** The running bridge's token, or null when that bridge must be replaced. */
-    reusableToken: () => Promise<string | null>;
+    /**
+     * The running bridge's token, or null when that bridge must be replaced.
+     * Read each time a bridge answers: an earlier read may be another bridge's.
+     */
+    reusableToken: (hostPort: number) => Promise<string | null>;
     replace: (hostPort: number) => Promise<void>;
     /** {@link startContainerServer} with a freshly minted token. */
     launch: () => Promise<ContainerBridgeStart>;
@@ -971,20 +1018,28 @@ export async function reuseOrStartContainerBridge(
 ): Promise<ContainerBridgeStart> {
   const hostPort = await getHostPort(containerId, port);
   if (hostPort && (await containerBridgeAnswers(containerId, kind, hostPort))) {
-    const authToken = await bridge.reusableToken();
+    const authToken = await bridge.reusableToken(hostPort);
     if (authToken) return { hostPort, wasRunning: true, authToken };
     await bridge.replace(hostPort);
   }
-  const started = await bridge.launch();
-  if (!started.wasRunning) return started;
-  // A bridge answered between the health check above and startContainerServer's
+  let started = await bridge.launch();
+  // A bridge can answer between the health check above and startContainerServer's
   // internal recheck: it was slow, or a prior start's bridge arrived late. The
   // fresh token was never written, so return the token that bridge actually
-  // holds, or replace the bridge if it has none.
-  const authToken = await bridge.reusableToken();
-  if (authToken) return { ...started, authToken };
-  await bridge.replace(started.hostPort);
-  return bridge.launch();
+  // holds, or replace the bridge if it has none. The launch after that can find
+  // a late bridge too, so its result is checked the same way.
+  for (let replaced = false; started.wasRunning; replaced = true) {
+    const authToken = await bridge.reusableToken(started.hostPort);
+    if (authToken) return { ...started, authToken };
+    if (replaced) {
+      throw retryableBridgeStartupError(
+        `The ${kind} bridge's port is still answered by a bridge with no usable token; retry the start`,
+      );
+    }
+    await bridge.replace(started.hostPort);
+    started = await bridge.launch();
+  }
+  return started;
 }
 
 export function containerServerLogFile(processName: LocalServerKind): string {
@@ -1021,12 +1076,11 @@ export async function startContainerClaudeServer(
   debugLogging = false,
   backgroundCommandLimitHours?: number,
   credentialMode: ContainerCredentialMode | (() => Promise<ContainerCredentialMode>) = "token-file",
-): Promise<{ hostPort: number; wasRunning: boolean; authToken: string }> {
+): Promise<ContainerBridgeStart> {
   const bashMaxTimeout = claudeBashMaxTimeoutEnvValue(backgroundCommandLimitHours);
   const expectedAgentToolsFingerprint = agentToolConnection
     ? agentToolConnectionFingerprint(agentToolConnection)
     : null;
-  const readPersistedToken = () => readContainerBridgeToken(containerId, "claude");
   const hasCurrentAgentTools = async (): Promise<boolean> => {
     if (!expectedAgentToolsFingerprint) return true;
     const persisted = (
@@ -1048,11 +1102,7 @@ export async function startContainerClaudeServer(
     await stopContainerBridgeProcess(containerId, "claude");
     await waitForUnhealthy(port);
   };
-  const startWithFreshToken = async (): Promise<{
-    hostPort: number;
-    wasRunning: boolean;
-    authToken: string;
-  }> => {
+  const startWithFreshToken = async (): Promise<ContainerBridgeStart> => {
     const credential = containerBridgeLaunch(
       "claude",
       typeof credentialMode === "function" ? await credentialMode() : credentialMode,
@@ -1115,47 +1165,21 @@ export async function startContainerClaudeServer(
     return { ...started, authToken };
   };
 
-  const hostPort = await getHostPort(containerId, CLAUDE_BRIDGE_PORT);
-  if (hostPort && (await containerBridgeAnswers(containerId, "claude", hostPort))) {
-    const persistedToken = await readPersistedToken();
-    if (
-      persistedToken &&
-      (await hasCurrentAgentTools()) &&
-      (await hasCurrentGitHubEnvironment()) &&
-      (await checkHttpHealth(
-        hostPort,
-        "/global/auth-check",
-        claudeBridgeAuthHeaders(persistedToken),
-      ))
-    ) {
-      return { hostPort, wasRunning: true, authToken: persistedToken };
-    }
+  return reuseOrStartContainerBridge(containerId, "claude", CLAUDE_BRIDGE_PORT, {
     // A bridge from before per-process authentication, or one whose live token
     // differs from the persisted file, cannot safely serve the renderer.
-    await replaceRunningBridge(hostPort);
-  }
-
-  const started = await startWithFreshToken();
-  if (!started.wasRunning) return started;
-  // A bridge came up between the health check above and startContainerServer's
-  // internal recheck (e.g. a prior start whose health wait timed out but whose
-  // bridge arrived late). The fresh token was never written, so return the
-  // token that bridge actually holds — or replace the bridge if it has none.
-  const persistedToken = await readPersistedToken();
-  if (
-    persistedToken &&
-    (await hasCurrentAgentTools()) &&
-    (await hasCurrentGitHubEnvironment()) &&
-    (await checkHttpHealth(
-      started.hostPort,
-      "/global/auth-check",
-      claudeBridgeAuthHeaders(persistedToken),
-    ))
-  ) {
-    return { ...started, authToken: persistedToken };
-  }
-  await replaceRunningBridge(started.hostPort);
-  return startWithFreshToken();
+    reusableToken: async (hostPort) => {
+      const persistedToken = await readContainerBridgeToken(containerId, "claude");
+      return persistedToken &&
+        (await hasCurrentAgentTools()) &&
+        (await hasCurrentGitHubEnvironment()) &&
+        (await claudeBridgeAccepts(hostPort, persistedToken))
+        ? persistedToken
+        : null;
+    },
+    replace: replaceRunningBridge,
+    launch: startWithFreshToken,
+  });
 }
 
 export type ClaudeBridgeModelCatalogResponse = {

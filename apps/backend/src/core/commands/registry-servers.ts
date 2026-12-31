@@ -46,6 +46,8 @@ import {
 } from "../containers/index.js";
 import {
   type ContainerBridgeKind,
+  CONTAINER_TOKEN_FILES,
+  containerBridgeIsGone,
   containerBridgeLaunch,
   readContainerBridgeToken,
   removeContainerBridgeCredential,
@@ -120,17 +122,28 @@ import {
  */
 function containerBridgeControl(
   containerId: string,
+  kind: ContainerBridgeKind,
   port: number,
   processPattern: string,
 ): ContainerBridgeControl {
   return {
     isRunning: async () => {
       const hostPort = await getHostPort(containerId, port);
-      return Boolean(hostPort && (await checkHttpHealth(hostPort)));
+      if (!hostPort) return false;
+      if (await checkHttpHealth(hostPort)) return true;
+      // Only an idle bridge is asked about, so there is no turn to wait for. One
+      // that is merely slow must count as running: left alone, it would be
+      // reused on its old login once the new account is marked as delivered.
+      return !(await containerBridgeIsGone(containerId, kind).catch(() => false));
     },
     stop: async () => {
       const hostPort = await getHostPort(containerId, port);
-      await dockerExec(containerId, `pkill -f '${processPattern}' || true`);
+      await dockerExec(
+        containerId,
+        `pkill -f '${processPattern}' || true; rm -f ${CONTAINER_TOKEN_FILES[kind]}`,
+      );
+      // Without its token, a bridge still busy exiting cannot be reused either.
+      await forgetContainerBridgeCredential(containerId, kind);
       if (hostPort) await waitForUnhealthy(hostPort);
     },
   };
@@ -266,7 +279,7 @@ export function registerServerCommands(
         context,
         id,
         "claude",
-        containerBridgeControl(id, CLAUDE_BRIDGE_PORT, "[c]laude-bridge/dist/index.js"),
+        containerBridgeControl(id, "claude", CLAUDE_BRIDGE_PORT, "[c]laude-bridge/dist/index.js"),
       );
       // The container's copy cannot refresh: hand it the host's current token.
       await syncContainerClaudeLoginUnlocked(context, id, { restrictWhenUnusable: true });
@@ -380,7 +393,7 @@ export function registerServerCommands(
         context,
         id,
         "codex",
-        containerBridgeControl(id, CODEX_BRIDGE_PORT, "[c]odex-bridge/dist/index.js"),
+        containerBridgeControl(id, "codex", CODEX_BRIDGE_PORT, "[c]odex-bridge/dist/index.js"),
       );
       const config = await context.storage.loadConfig();
       const maxConcurrentThreads = resolveCodexMaxConcurrentThreads(

@@ -5,8 +5,12 @@
  * a slow machine, and the isolated runner deletes the profile and its logs
  * afterwards. So the failure itself carries the turn's phase and messages,
  * whether an approval is still pending, what became of the click on its card
- * and whether the command ran. It only describes: it waits for nothing and
- * never turns a failure into a pass.
+ * and whether the command ran. It only describes: it never turns a failure into
+ * a pass.
+ *
+ * What the wait itself last saw comes first. The turn is read once more after
+ * it, but that read can fail, or find a turn that has finished since, so it is
+ * reported beside the earlier state and never in its place.
  */
 import type { Page, Request, Response } from "@playwright/test";
 import { invokeRequestBody } from "./invoke-request";
@@ -27,7 +31,7 @@ export interface InteractionAnswer {
   outcome?: string;
 }
 
-/** How the time-limited reads of the projection went. */
+/** How the time-limited reads of the projection went, and the last turn they saw. */
 export interface TurnReads {
   answered: number;
   failed: number;
@@ -35,15 +39,18 @@ export interface TurnReads {
   lastAnsweredAt?: number;
   /** Set while a read has not come back. */
   waitingSince?: number;
+  /** The last session a read returned. A later read that finds none keeps it. */
+  lastTurn?: { at: number; turn: NonNullable<DiagnosedTurn> };
 }
 
 export interface TurnReport {
   label: string;
+  /** When the wait gave up. Every age counts back from here. */
   now: number;
   waitedMs: number;
   reads: TurnReads;
-  /** The turn as read after the time limit, or why it could not be read. */
-  turn: DiagnosedTurn | { unreadable: string };
+  /** The turn as read once more after the wait, or why it could not be read. */
+  later: { at: number; turn: DiagnosedTurn } | { unreadable: string };
   previous: ReadonlySet<string>;
   /** Message text belongs in a report only when the model is a fake. */
   showText: boolean;
@@ -58,6 +65,8 @@ export interface TurnReport {
   bridgeLog?: string;
 }
 
+/** Bounds each look at a turn that has already missed its time limit. */
+export const EVIDENCE_TIMEOUT_MS = 10_000;
 const MAX_MESSAGES = 12;
 const MAX_TEXT = 200;
 
@@ -65,14 +74,18 @@ export function newTurnReads(): TurnReads {
   return { answered: 0, failed: 0, slowestMs: 0 };
 }
 
-/** Runs one read and records how long it took; its result and errors pass through. */
-export async function recordRead<T>(reads: TurnReads, read: () => Promise<T>): Promise<T> {
+/** Runs one read and records how it went and what it saw; its result and errors pass through. */
+export async function recordRead<T extends DiagnosedTurn>(
+  reads: TurnReads,
+  read: () => Promise<T>,
+): Promise<T> {
   const started = Date.now();
   reads.waitingSince = started;
   try {
     const value = await read();
     reads.answered += 1;
     reads.lastAnsweredAt = Date.now();
+    if (value) reads.lastTurn = { at: reads.lastAnsweredAt, turn: value };
     return value;
   } catch (error) {
     reads.failed += 1;
@@ -137,19 +150,46 @@ function describeAnswers(answers: readonly InteractionAnswer[], now: number): st
   if (answers.length === 0) return ["approval answer: the page never sent one"];
   return answers.map((answer) => {
     const sent = `approval answer: "${answer.action}" sent ${now - answer.sentAt} ms ago, `;
-    return answer.answeredAt === undefined
-      ? `${sent}no reply yet`
-      : `${sent}${answer.outcome ?? "unknown outcome"} after ${answer.answeredAt - answer.sentAt} ms`;
+    if (answer.answeredAt === undefined) return `${sent}no reply yet`;
+    const outcome = answer.outcome ?? "unknown outcome";
+    // The page goes on listening while the evidence is gathered.
+    return answer.answeredAt > now
+      ? `${sent}no reply until ${answer.answeredAt - now} ms after the wait: ${outcome}`
+      : `${sent}${outcome} after ${answer.answeredAt - answer.sentAt} ms`;
   });
+}
+
+function indent(lines: readonly string[]): string[] {
+  return lines.map((line) => `  ${line}`);
+}
+
+/** What the wait last saw, then what one more read found. */
+function describeBothTurns(report: TurnReport): string[] {
+  const { reads, later, now } = report;
+  const seen = reads.lastTurn && describeTurn(report, reads.lastTurn.turn);
+  const lines = seen
+    ? [`last seen ${now - reads.lastTurn!.at} ms before the wait ended:`, ...indent(seen)]
+    : [
+        reads.answered > 0
+          ? "during the wait: the backend held no such session"
+          : "during the wait: no read came back",
+      ];
+  if ("unreadable" in later) {
+    return [...lines, `read again after the wait: could not be read (${later.unreadable})`];
+  }
+  const again = `read again ${later.at - now} ms after the wait ended:`;
+  if (later.turn === null) return [...lines, `${again} the backend holds no such session`];
+  const found = describeTurn(report, later.turn);
+  return seen && found.join("\n") === seen.join("\n")
+    ? [...lines, `${again} no change`]
+    : [...lines, again, ...indent(found)];
 }
 
 /** The report as text, one fact per line. */
 export function describeUnansweredTurn(report: TurnReport): string {
-  const { reads, turn, now } = report;
+  const { reads, now } = report;
   const lines = [`${report.label} turn after ${Math.round(report.waitedMs / 1000)} s:`];
-  if (turn === null) lines.push("turn: the backend holds no such session");
-  else if ("unreadable" in turn) lines.push(`turn: could not be read (${turn.unreadable})`);
-  else lines.push(...describeTurn(report, turn));
+  lines.push(...describeBothTurns(report));
   if (report.answers) lines.push(...describeAnswers(report.answers, now));
   if (report.command !== undefined) lines.push(`command: ${report.command}`);
   if (report.clock) lines.push(`container clock: ${report.clock}`);
@@ -165,6 +205,84 @@ export function describeUnansweredTurn(report: TurnReport): string {
     lines.push("bridge log:", ...report.bridgeLog.split("\n").map((line) => `  ${line}`));
   }
   return lines.join("\n");
+}
+
+/** A wait that gave up, as it stood then. */
+export interface TurnWait extends Pick<
+  TurnReport,
+  "label" | "reads" | "previous" | "showText" | "answers"
+> {
+  startedAt: number;
+}
+
+/** Where the rest of the report comes from; each source is read once. */
+export interface TurnSources {
+  turn: () => Promise<DiagnosedTurn>;
+  command?: () => string | Promise<string>;
+  clock?: () => string | Promise<string>;
+  screen?: () => string | Promise<string>;
+  bridgeLog?: () => string | Promise<string>;
+}
+
+type Evidence<T> = { value: T } | { missing: string };
+
+/**
+ * Reads one piece of evidence; failing to is itself worth reporting. A source
+ * that blocks this process has to bound itself: the timer cannot run meanwhile.
+ */
+async function readEvidence<T>(
+  source: () => T | Promise<T>,
+  limitMs: number,
+): Promise<Evidence<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<Evidence<T>>((resolve) => {
+    timer = setTimeout(() => resolve({ missing: `no answer in ${limitMs} ms` }), limitMs);
+  });
+  try {
+    return await Promise.race([
+      Promise.resolve()
+        .then(source)
+        .then((value) => ({ value })),
+      limit,
+    ]);
+  } catch (error) {
+    return { missing: error instanceof Error ? error.message.split("\n")[0]! : String(error) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Gathers what can still be learned about a turn that did not answer, and describes it. */
+export async function diagnoseTurn(
+  wait: TurnWait,
+  sources: TurnSources,
+  limitMs = EVIDENCE_TIMEOUT_MS,
+): Promise<string> {
+  const { startedAt, ...known } = wait;
+  const now = Date.now();
+  // Copied: a read still in flight would go on changing it.
+  const reads = { ...wait.reads };
+  const turn = await readEvidence(
+    async () => ({ turn: await sources.turn(), at: Date.now() }),
+    limitMs,
+  );
+  const text = async (source?: () => string | Promise<string>) => {
+    if (!source) return undefined;
+    const found = await readEvidence(source, limitMs);
+    return "value" in found ? found.value : `unknown (${found.missing})`;
+  };
+  return describeUnansweredTurn({
+    ...known,
+    now,
+    waitedMs: now - startedAt,
+    reads,
+    later: "value" in turn ? turn.value : { unreadable: turn.missing },
+    // One after the other: most of them block this process.
+    command: await text(sources.command),
+    clock: await text(sources.clock),
+    screen: await text(sources.screen),
+    bridgeLog: await text(sources.bridgeLog),
+  });
 }
 
 type AnswerPage = Pick<Page, "on" | "off">;

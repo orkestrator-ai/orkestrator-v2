@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { ContainerLifecycleSnapshot } from "@orkestrator/protocol/container-lifecycle";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
+import { readProfileStatus } from "./profile-status";
 import { expandProjectUntilVisible } from "./sidebar-project";
 
 /**
@@ -32,23 +33,32 @@ export type Environment = {
   worktreePath?: string | null;
 };
 
-export function profileStatus(): Status {
-  const command = spawnSync("mise", ["run", "dev:status", "--profile", profile, "--json"], {
+/** How long a call may take, its profile lookup included. Without it there is no limit. */
+export type CallLimit = { timeoutMs?: number };
+
+export function profileStatus(limit: CallLimit = {}): Status {
+  return readProfileStatus<Status>(["mise", "run", "dev:status", "--profile", profile, "--json"], {
     cwd: repositoryRoot,
-    encoding: "utf8",
+    timeoutMs: limit.timeoutMs,
   });
-  if (!command.stdout.trim()) throw new Error(command.stderr || "dev:status returned no manifest");
-  return JSON.parse(command.stdout) as Status;
 }
 
 /** Calls a backend command with the owner token; keep traces off in callers. */
-export async function invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  const status = profileStatus();
+export async function invoke<T>(
+  command: string,
+  args: Record<string, unknown> = {},
+  limit: CallLimit = {},
+): Promise<T> {
+  const started = Date.now();
+  const status = profileStatus(limit);
   const token = (JSON.parse(readFileSync(status.authFile!, "utf8")) as { token: string }).token;
   const response = await fetch(new URL("/__orkestrator/invoke", status.browserUrl!), {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({ command, args }),
+    ...(limit.timeoutMs === undefined
+      ? {}
+      : { signal: AbortSignal.timeout(Math.max(1, started + limit.timeoutMs - Date.now())) }),
   });
   const payload = (await response.json()) as { result?: T; error?: string };
   if (!response.ok || payload.error) throw new Error(payload.error ?? `${command} failed`);

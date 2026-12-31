@@ -30,9 +30,10 @@ run left nothing to check it against.
   Codex already returned the right token in the first case; Pi, Cursor and Grok
   did not.
 - **Fix 1:** `reuseOrStartContainerBridge` and `containerBridgeAnswers`
-  (`apps/backend/src/core/commands/containers.ts`). A bridge whose token is still
-  readable gets about 13 s more, as local servers already do, and a start always
-  returns the token its bridge accepts.
+  (`apps/backend/src/core/commands/containers.ts`). A bridge that Docker does not
+  report as gone gets about 13 s more, as local servers already do, and a start
+  always returns the token its bridge accepts, or fails. Claude's token check has
+  the same patience.
 - **Root cause 2, clocks that differ:** an answer dated before its request is
   refused. The request carries the container's clock and the answer the
   browser's or the backend's, so an answer sent sooner than the difference
@@ -68,6 +69,11 @@ failure.
 
 20 of the 30 loaded runs, the reload runs and the clock runs had only fix 2, as
 did 3 of the 8 runs of the real case and the whole spec file. The rest had both.
+
+These runs came before the changes made in review: the wait for a slow bridge no
+longer waits for Docker, every launch result is checked, Claude's token check is
+repeated, and the report keeps what the wait last saw. Only tests with a fake
+Docker or made-up turns cover those.
 
 ## Still open
 

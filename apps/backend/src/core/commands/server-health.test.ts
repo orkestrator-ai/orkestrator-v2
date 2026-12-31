@@ -13,6 +13,7 @@ import {
   localServerPollMs,
   OPENCODE_INSTANCE_WARM_TIMEOUT_MS,
   pollsForBudget,
+  probeHttpHealth,
   waitForHealth,
   waitForHttpServerExit,
   waitForUnhealthy,
@@ -44,6 +45,19 @@ describe("confirmRunningServerHealth", () => {
       LOCAL_SERVER_REUSE_FIRST_PROBE_TIMEOUT_MS,
     );
     expect(delay).not.toHaveBeenCalled();
+  });
+
+  test("does not probe again when the child dies during the pause", async () => {
+    let alive = true;
+    const checkHealth = mock(async () => false);
+    const delay = mock(async () => {
+      alive = false;
+    });
+
+    expect(
+      await confirmRunningServerHealth(1234, undefined, () => alive, { checkHealth, delay }),
+    ).toEqual({ healthy: false, failedProbes: 1 });
+    expect(checkHealth).toHaveBeenCalledTimes(1);
   });
 
   test("uses the longer timeout for retry probes and counts each failure", async () => {
@@ -114,6 +128,25 @@ describe("isHealthyHttpResponse", () => {
     expect(isHealthyHttpResponse(401, "application/json")).toBe(false);
     expect(isHealthyHttpResponse(503, undefined)).toBe(false);
     expect(isHealthyHttpResponse(undefined, undefined)).toBe(false);
+  });
+});
+
+describe("probeHttpHealth", () => {
+  test("tells a refusal from a server that is failing or not there", async () => {
+    let status = 200;
+    const server = createServer((_request, response) => response.writeHead(status).end());
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      expect(await probeHttpHealth(port)).toBe("healthy");
+      for (status of [401, 403, 404]) expect(await probeHttpHealth(port)).toBe("refused");
+      status = 503;
+      expect(await probeHttpHealth(port)).toBe("unhealthy");
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    expect(await probeHttpHealth(port)).toBe("unhealthy");
   });
 });
 

@@ -30,7 +30,7 @@ import {
 } from "../build-pipeline/index.js";
 import { pipelineWorkerTabId } from "@orkestrator/protocol/pipeline-worker-mail";
 import { boundedLine, PLAN_WAITING_HINT } from "./waiting-status.js";
-import { hash, MAX_DETAILS, record, stalledSession, text } from "./status-support.js";
+import { hash, MAX_DETAILS, record, stalledSession, text, unreadStop } from "./status-support.js";
 import { testGapNotice } from "./review-test-status.js";
 import type { CoordinatorStatus } from "./status-wakes.js";
 
@@ -195,8 +195,9 @@ export function buildPipelineStatus(
   // A pause the user (or the coordinator) asked for is not news to them; a
   // pause the supervisor took on an error needs a decision.
   if (phase === "paused" && snapshot.pauseCause === "supervisor") {
+    const cause = [text(snapshot.error) ?? "", unreadStop(snapshot)].filter(Boolean).join("\n");
     return {
-      key: `paused:${text(snapshot.pausedFromPhase) ?? ""}:${iteration}:${hash(text(snapshot.error) ?? "")}`,
+      key: `paused:${text(snapshot.pausedFromPhase) ?? ""}:${iteration}:${hash(cause)}`,
       state: "paused",
       tone: "attention",
       terminal: false,

@@ -13,7 +13,7 @@ import { buildPipelineStatus } from "./build-pipeline-status.js";
 import type { DelegationOutcome } from "./delegation-decision.js";
 import { runPhaseState } from "./pipeline-worker-runs.js";
 import { record } from "./status-support.js";
-import type { CoordinatorStatus } from "./status-wakes.js";
+import { type CoordinatorStatus, multiReviewStatus } from "./status-wakes.js";
 
 /**
  * How long work on a machine that does not answer is still presented as a sure
@@ -49,8 +49,8 @@ function stateOf(association: Followed, snapshot: unknown): RemoteWorkState | un
   // A phase this build does not know leaves the last answer to go stale.
   const state = runPhaseState(kind, snapshot.phase);
   if (state !== "paused") return state && { state };
-  const status =
-    kind === "build-pipeline" ? buildPipelineStatus(snapshot, association.resourceId) : null;
+  const read = kind === "build-pipeline" ? buildPipelineStatus : multiReviewStatus;
+  const status = read(snapshot, association.resourceId);
   return {
     state: "paused",
     ...(status ? { status: { key: status.key, mode: status.mode } } : {}),

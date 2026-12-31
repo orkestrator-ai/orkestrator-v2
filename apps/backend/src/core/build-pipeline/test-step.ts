@@ -359,6 +359,7 @@ export class BuildPipelineTestStep {
     const stopped = pipeline.changeTests?.capacityStop !== undefined;
     const advanced = await advanceChangeTests(this.subject(pipeline), {
       invoke: (command, args) => this.ctx.invoke(command, args),
+      environment: () => this.ctx.storage.getEnvironment(pipeline.environmentId),
       writeArtifact: async (environmentId, path, contents) => {
         const environment = await this.ctx.storage.getEnvironment(environmentId);
         if (!environment) throw new Error("The Test step's workspace is unavailable");

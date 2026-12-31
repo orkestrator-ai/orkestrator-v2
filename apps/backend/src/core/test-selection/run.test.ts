@@ -17,6 +17,7 @@ import {
   type ReviewValidationResult,
   type ReviewValidationRun,
 } from "@orkestrator/protocol/review-workflow";
+import { MAX_UNREAD_TRIES, ValidationUnreadError } from "../review/validation-status.js";
 import { lostWorkerNote } from "../review/validation-worker-ends.js";
 import { testGeneratedReviewPackage } from "../build-pipeline/test-fixtures.js";
 import { MAX_CAPACITY_WAIT_MS } from "./capacity.js";
@@ -37,6 +38,8 @@ function change(rules: ChangeTestRules = "required") {
     /** The worker's process: it reports, hangs or has ended. */
     worker: "answers" as "answers" | "hangs" | "ended",
     silentSince: 0,
+    /** Why no request about the run gets an answer. */
+    silent: undefined as string | undefined,
     /** Whether a cancel can end what is there. */
     ends: true,
     /** What the commands say once a cancel ended them. */
@@ -99,6 +102,7 @@ function change(rules: ChangeTestRules = "required") {
       return found;
     }
     host.calls.push(command);
+    if (host.silent) throw new Error(host.silent);
     if (command === "cancel_review_validation") {
       if (!host.ends) throw new Error("Validation cancellation has not settled");
       host.worker = "answers";
@@ -185,6 +189,41 @@ describe("a claim that a test cannot run here", () => {
       expect(state().cannotRunHere).toEqual([{ test: `${FAST} case`, missing: "ffmpeg" }]);
     },
   );
+});
+
+describe("a request the environment did not answer", () => {
+  test("is made again, and starts no second run", async () => {
+    const { host, subject, pass, state } = change();
+    host.results[FAST] = { status: "passed", exitCode: 0, stdoutPath: "out.txt" };
+    host.results[SLOW] = { status: "passed", exitCode: 0, stdoutPath: "out.txt" };
+    host.silent = "Command timed out";
+    expect(await pass()).toEqual({ kind: "waiting" });
+    expect(await pass()).toEqual({ kind: "waiting" });
+    const { id } = subject.run!;
+    expect(subject.run).toMatchObject({ status: "planned", unread: { tries: 1 } });
+    // Nothing is held against the runner: nobody could ask it.
+    expect(silentTestRunner(state())).toBeUndefined();
+    host.silent = undefined;
+    let last = await pass(6);
+    for (let count = 0; count < 5 && last.kind === "waiting"; count += 1) last = await pass(6);
+    expect(last).toEqual({ kind: "settled" });
+    expect(state().runs.map((run) => run.runId)).toEqual([id]);
+  });
+
+  test("ends the pass at the limit, with the run and its count saved", async () => {
+    const { host, subject, pass } = change();
+    await pass();
+    await pass();
+    host.silent = "Command timed out";
+    const asking = async () => {
+      for (let count = 0; count <= MAX_UNREAD_TRIES; count += 1) await pass(61);
+    };
+    const saves = host.saves;
+    await expect(asking()).rejects.toBeInstanceOf(ValidationUnreadError);
+    expect(subject.run).toMatchObject({ status: "running", unread: { exhausted: true } });
+    expect(host.saves).toBeGreaterThan(saves);
+    expect(host.calls).not.toContain("cancel_review_validation");
+  });
 });
 
 describe("a test runner that hangs", () => {
@@ -399,6 +438,24 @@ describe("a failure beside a test that still waits for room", () => {
     expect(await pass(60)).toEqual({ kind: "failures" });
     expect(cancels()).toBe(3);
     expect(entry(state(), SLOW)).toMatchObject({ status: "pending", attempts: 0 });
+  });
+
+  test("is not told again on a state nobody could read anew", async () => {
+    const { host, pass, cancels } = change();
+    await pass();
+    host.results = { [FAST]: failed, [SLOW]: queued(FAILURE_WAIT_MS) };
+    host.ends = false;
+    await pass();
+    expect(cancels()).toBe(1);
+    // It started meanwhile, while nobody got an answer.
+    host.results[SLOW] = { status: "running", startedAt: failed.startedAt };
+    host.ends = true;
+    host.silent = "Command timed out";
+    for (let count = 0; count < 3; count += 1) expect(await pass(60)).toEqual({ kind: "waiting" });
+    expect(cancels()).toBe(1);
+    host.silent = undefined;
+    expect(await pass(60)).toEqual({ kind: "waiting" });
+    expect(cancels()).toBe(1);
   });
 
   test("keeps the wait of a suite that was between two of its groups", async () => {

@@ -78,19 +78,48 @@ async function startFixtureServer(onExit: () => void): Promise<string> {
 describe.skipIf(process.platform === "win32")("the component suite's fixture server", () => {
   test("a real Node probe times out without interrupting and recovers on the next tick", async () => {
     // A separate Node process avoids the Bun suite's happy-dom fetch/AbortSignal
-    // replacements and uses the same runtime as Playwright's runner.
+    // replacements and uses the same runtime as Playwright's runner. The
+    // probe's deadline is Node's own and as long as the watch asks for, but it
+    // starts once the server has the request: started with the request, it
+    // can pass on a busy host before the request arrives (flaky-test 10801).
+    // Its abort waits for one round of I/O, so a stall of the whole process
+    // cannot abort a probe whose answer is already there to be read.
+    // The probe has a path of its own, so only its requests are counted.
     const script = `
       import assert from "node:assert/strict";
+      import { randomUUID } from "node:crypto";
       import { createServer } from "node:http";
       import { probeFixtureServer, watchFixtureServer } from ${JSON.stringify(path.join(repository, "tests/playwright-fixture-server-watch.ts"))};
       let answer = false;
       let requests = 0;
-      const server = createServer((_request, response) => {
+      const requestedDeadlines = [];
+      const startedDeadlines = [];
+      let startDeadline;
+      const nodeTimeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => {
+        requestedDeadlines.push(ms);
+        const controller = new AbortController();
+        startDeadline = () => {
+          startedDeadlines.push(ms);
+          const expired = nodeTimeout(ms);
+          expired.addEventListener("abort", () => {
+            setImmediate(() => controller.abort(expired.reason));
+          });
+        };
+        return controller.signal;
+      };
+      const probePath = "/probe-" + randomUUID();
+      const server = createServer((request, response) => {
+        if (request.url !== probePath) {
+          response.writeHead(404).end();
+          return;
+        }
         requests++;
+        startDeadline();
         if (answer) response.end("ok");
       });
       await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-      const url = "http://127.0.0.1:" + server.address().port;
+      const url = "http://127.0.0.1:" + server.address().port + probePath;
       let tick;
       let pending;
       let signals = 0;
@@ -120,6 +149,8 @@ describe.skipIf(process.platform === "win32")("the component suite's fixture ser
         await step();
         assert.equal(requests, 1, "server must accept the hanging request");
         assert.deepEqual(result, { outcome: "inconclusive" });
+        assert.deepEqual(requestedDeadlines, [100], "the probe's deadline must be one interval");
+        assert.deepEqual(startedDeadlines, [100], "the hanging probe's deadline must run");
         assert.ok(Date.now() - started < 3000, "probe must finish within its deadline budget");
         assert.equal(signals, 0);
         assert.equal(watch.stopReason, undefined);
@@ -127,6 +158,8 @@ describe.skipIf(process.platform === "win32")("the component suite's fixture ser
         await step();
         assert.deepEqual(result, { outcome: "up" });
         assert.equal(requests, 2, "the next tick must issue another request");
+        assert.deepEqual(requestedDeadlines, [100, 100], "every probe must have a deadline");
+        assert.deepEqual(startedDeadlines, [100, 100], "the answered probe's deadline must run");
         mode = "refused";
         await step(); await step();
         assert.equal(signals, 0, "successful recovery must clear the earlier refusals");

@@ -187,19 +187,46 @@ test("switching panes on a phone keeps each pane's scroll position and the termi
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== "mobile-chromium", "the pane switcher is phone-only");
-  await page.goto("/pane-breakpoint");
+  // The bundled font can arrive after the terminal opened, which then refits
+  // from the fallback font's cells to the font's own (flake 10931). Hold it
+  // back so that every run goes through that order.
+  const releaseFont = Promise.withResolvers<void>();
+  await page.route(/FiraCodeNerdFont-(?:Regular|Bold)[^/]*\.woff2(?:\?|$)/, async (route) => {
+    await releaseFont.promise;
+    await route.fallback();
+  });
+  // A held font can hold back the load event too, so wait for the document only.
+  await page.goto("/pane-breakpoint", { waitUntil: "domcontentloaded" });
   const transcript = page.locator('[data-pane-host="agent-pane"]').getByTestId("virtuoso-scroller");
   const terminalRows = page.locator('[data-pane-host="terminal-pane"] .xterm-rows');
   const terminalState = async () => (await page.evaluate(() => window.breakpointTerminalState!()))!;
-  const selectPane = (name: RegExp) => paneSwitcherTab(page, name).click();
+  const terminalSize = async () => {
+    const { cols, rows } = await terminalState();
+    return { cols, rows };
+  };
+  const selectPane = async (name: RegExp) => {
+    await paneSwitcherTab(page, name).click();
+    await expect(paneSwitcherTab(page, name)).toHaveAttribute("aria-selected", "true");
+    // A terminal refits on the frame after its pane changed. Let that pass, so
+    // that a size read next is not the one from before a wrong refit.
+    await page.evaluate(async () => {
+      for (let frame = 0; frame < 3; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+    });
+  };
 
   // The shell pane starts hidden behind the Codex pane, yet its terminal is
   // already fitted to the pane: hidden panes stay laid out at full size.
   await expect(page.locator('[data-pane-host="terminal-pane"] .xterm')).toHaveCount(1);
   // Fitted to the phone-width pane, not left at xterm's default 80 columns.
   await expect.poll(async () => (await terminalState()).cols).toBeLessThan(80);
-  const hiddenSize = await terminalState();
-  expect(hiddenSize.cols).toBeGreaterThan(30);
+  releaseFont.resolve();
+  // The font's refit happens while the pane is still hidden. Only the size after
+  // it is the terminal's settled one, which switching panes must not change.
+  const settledSize = await page.evaluate(() => window.fittedBreakpointTerminalSize!());
+  expect(settledSize.cols).toBeGreaterThan(30);
+  await expect.poll(terminalSize).toEqual(settledSize);
   await page.evaluate(
     (count) =>
       window.writeBreakpointTerminal!(
@@ -212,10 +239,9 @@ test("switching panes on a phone keeps each pane's scroll position and the termi
 
   for (let round = 0; round < 2; round += 1) {
     await selectPane(/Shell/);
-    await expect(paneSwitcherTab(page, /Shell/)).toHaveAttribute("aria-selected", "true");
+    expect(await terminalSize()).toEqual(settledSize);
     await expect(async () => {
       const shown = await terminalState();
-      expect([shown.cols, shown.rows]).toEqual([hiddenSize.cols, hiddenSize.rows]);
       expect(shown.viewportY).toBe(TERMINAL_TOP_LINE);
       expect(await terminalRows.locator(":scope > div").first().textContent()).toBe(
         `Breakpoint row ${TERMINAL_TOP_LINE}`,
@@ -223,14 +249,10 @@ test("switching panes on a phone keeps each pane's scroll position and the termi
     }).toPass();
 
     await selectPane(/Codex/);
-    await expect.poll(() => firstVisibleMessage(transcript)).toBe(transcriptTop);
     // Hidden again, the terminal keeps the size it has on screen.
-    const hidden = await terminalState();
-    expect([hidden.cols, hidden.rows, hidden.viewportY]).toEqual([
-      hiddenSize.cols,
-      hiddenSize.rows,
-      TERMINAL_TOP_LINE,
-    ]);
+    expect(await terminalSize()).toEqual(settledSize);
+    expect((await terminalState()).viewportY).toBe(TERMINAL_TOP_LINE);
+    await expect.poll(() => firstVisibleMessage(transcript)).toBe(transcriptTop);
   }
 });
 

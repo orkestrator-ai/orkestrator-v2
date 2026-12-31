@@ -12,6 +12,7 @@ import { TerminalProvider } from "../../apps/web/src/contexts";
 import { DockerAvailabilityProvider } from "../../apps/web/src/contexts/DockerAvailabilityContext";
 import { PaneTree } from "../../apps/web/src/components/pane-layout/PaneTree";
 import { TerminalPortalHost } from "../../apps/web/src/components/terminal/TerminalPortalHost";
+import { createXtermTerminal } from "../../apps/web/src/lib/terminal-xterm";
 import { useAlertsStore } from "../../apps/web/src/stores/alertsStore";
 import { useEnvironmentStore } from "../../apps/web/src/stores/environmentStore";
 import { usePaneLayoutStore } from "../../apps/web/src/stores/paneLayoutStore";
@@ -120,6 +121,13 @@ declare global {
       firstLine: string;
       lastLine: string;
     } | null;
+    /**
+     * The size a terminal fits to in the shell pane once the bundled font has
+     * loaded. The shell's own terminal opens in a fallback font with other cell
+     * sizes and is refitted when the font arrives, so wait for it to reach this
+     * size before recording one.
+     */
+    fittedBreakpointTerminalSize?: () => Promise<{ cols: number; rows: number }>;
   }
 }
 
@@ -295,6 +303,35 @@ function installBackend() {
       else instance.write(text, resolve);
     });
   window.scrollBreakpointTerminal = (line) => terminal()?.scrollToLine(line);
+  window.fittedBreakpointTerminalSize = async () => {
+    const instance = terminal();
+    const pane = instance?.element?.parentElement;
+    if (!instance || !pane) throw new Error("The shell pane has no open terminal yet");
+    const { fontFamily, fontSize } = instance.options;
+    await Promise.all(
+      [400, 700].map(async (weight) =>
+        document.fonts.load(`${weight} ${fontSize}px ${fontFamily}`),
+      ),
+    );
+    // Measured by a second terminal over the first, so a shell terminal that
+    // was not remeasured or refitted differs from it. Gone before it can paint.
+    const reference = createXtermTerminal({ fontSize }, instance.options.scrollback, {
+      environmentId: ENVIRONMENT_ID,
+      tabId: "breakpoint-reference",
+    });
+    const host = document.createElement("div");
+    host.style.cssText = "position: absolute; inset: 0";
+    pane.append(host);
+    try {
+      reference.terminal.options.fontFamily = fontFamily;
+      reference.terminal.open(host);
+      reference.fitAddon.fit();
+      return { cols: reference.terminal.cols, rows: reference.terminal.rows };
+    } finally {
+      reference.terminal.dispose();
+      host.remove();
+    }
+  };
   window.breakpointTerminalState = () => {
     const instance = terminal();
     const buffer = instance?.buffer.active;

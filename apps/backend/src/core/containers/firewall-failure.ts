@@ -85,7 +85,7 @@ const REASONS: readonly (readonly [RegExp, (match: RegExpExecArray) => string])[
   [
     // The check gave no answer either way: no evidence that anything got through.
     new RegExp(
-      `${VERIFICATION}the (?:blocked-host probe did not record a valid status|name-check probe did not finish)$`,
+      `${VERIFICATION}the (?:blocked-host probe did not record a valid status|name-check probe did not finish|DNS check gave no result \\(.*\\))$`,
     ),
     () => "The firewall's own check did not finish. Retry the start.",
   ],

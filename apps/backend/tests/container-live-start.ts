@@ -9,9 +9,12 @@ import { runCommand } from "../src/core/shell";
  * a refused start is rethrown with the end of the gateway's log, whose
  * `ERROR:` line names the check that failed.
  */
-export async function prepareGateway(containerId: string): Promise<void> {
+export async function prepareGateway(
+  containerId: string,
+  options?: Parameters<typeof prepareEgressGatewayForStart>[1],
+): ReturnType<typeof prepareEgressGatewayForStart> {
   try {
-    await prepareEgressGatewayForStart(containerId);
+    return await prepareEgressGatewayForStart(containerId, options);
   } catch (error) {
     const log = await networkOwnerContainer(containerId)
       .then((gateway) =>

@@ -47,6 +47,8 @@ describe("firewall failure reasons", () => {
     for (const line of [
       "the blocked-host probe did not record a valid status",
       "the name-check probe did not finish",
+      "the DNS check gave no result (the reply could not be read)",
+      "the DNS check gave no result (dig failed with status 10)",
     ]) {
       expect(firewallFailureReason(`${verification}${line}\n`), line).toBe(
         "The firewall's own check did not finish. Retry the start.",

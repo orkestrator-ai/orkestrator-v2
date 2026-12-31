@@ -29,6 +29,7 @@ import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
 import { restartRuntime, startRuntime as startRuntimeContainer } from "./container-live-start";
+import { directQueryPorts } from "./conntrack-records";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
 const OLDER_IMAGE = process.env.ORKESTRATOR_QUALIFICATION_OLDER_IMAGE?.trim() ?? "";
@@ -272,6 +273,80 @@ const dig = (containerId: string, args: string) =>
     containerId,
     `dig +time=3 +tries=1 ${args} | grep -E 'status:|EDE|no servers|communications error'`,
   );
+
+/**
+ * Sends one UDP question to port 53 of `address` from a chosen source port:
+ * as root with the daemon's mark, or as node without one. Returns the answer,
+ * or `nothing`.
+ */
+const askFrom = (
+  port: number,
+  container: string,
+  address: string,
+  question: string,
+  marked: boolean,
+) =>
+  docker([
+    "exec",
+    "-u",
+    marked ? "root" : "node",
+    container,
+    "perl",
+    "-MSocket",
+    "-e",
+    `socket(my $s, PF_INET, SOCK_DGRAM, 0) or die $!;
+     ${marked ? "setsockopt($s, SOL_SOCKET, 36, pack('L', 0x6f726b)) or die $!;" : ""}
+     bind($s, sockaddr_in(${port}, INADDR_ANY)) or die $!;
+     send($s, $ARGV[1], 0, sockaddr_in(53, inet_aton($ARGV[0])));
+     my $ready = ''; vec($ready, fileno($s), 1) = 1;
+     my $got = select($ready, undef, undef, 2) ? recv($s, my $answer, 99, 0) : undef;
+     print defined $got && length $got ? $answer : 'nothing';`,
+    address,
+    question,
+  ]);
+
+/**
+ * Gives the gateway's namespace a range of client ports, whatever the host's
+ * is, and restarts the daemon's worker, which reads it as it starts. The
+ * gateway cannot write the setting itself; a privileged container that joins
+ * its namespace can, and changes it there only. DNS flows from before are
+ * forgotten.
+ */
+async function useClientPorts(gateway: string, range: string): Promise<void> {
+  await docker([
+    "run",
+    "--rm",
+    "--privileged",
+    "--label",
+    `orkestrator-owner=${owner}`,
+    "--network",
+    `container:${gateway}`,
+    "--user",
+    "root",
+    "--entrypoint",
+    "sh",
+    IMAGE,
+    "-c",
+    `echo '${range}' > /proc/sys/net/ipv4/ip_local_port_range`,
+  ]);
+  const setting = await inGateway(gateway, "cat", "/proc/sys/net/ipv4/ip_local_port_range");
+  expect(setting.split(/\s+/).join(" ")).toBe(range);
+  const ready = () =>
+    inGateway(gateway, "cat", "/run/orkestrator-firewall/egress-filter.ready").catch(() => "");
+  const worker = await ready();
+  expect(worker).toMatch(/^\d+$/);
+  await inGateway(gateway, "kill", "-KILL", worker);
+  let restarted = "";
+  for (let i = 0; i < 50; i++) {
+    restarted = await ready();
+    if (/^\d+$/.test(restarted) && restarted !== worker) break;
+    await Bun.sleep(100);
+  }
+  expect(restarted).toMatch(/^\d+$/);
+  expect(restarted).not.toBe(worker);
+  // Finding none is an error to conntrack, and not one here.
+  await inGateway(gateway, "sh", "-c", "conntrack -D -p udp --orig-port-dst 53 || true");
+}
 
 describe("M12 name checks at the egress gateway", () => {
   live(
@@ -1234,88 +1309,90 @@ describe("M12 name checks at the egress gateway", () => {
     LIVE_TIMEOUT_MS,
   );
 
-  live(
-    "a client on the source port of the daemon's own query is not taken for the daemon",
-    async () => {
-      const { containerId, gateway } = await createRuntime("ports");
-      await startRuntime(containerId);
-      // A client never gets such a port from the kernel, so its question is
-      // never tracked as a part of the daemon's flow and rejected.
-      for (let i = 0; i < 5; i++) {
-        expect(await dig(containerId, "registry.npmjs.org A")).toContain("status: NOERROR");
-      }
-      const [low, high] = (
-        await inGateway(gateway, "cat", "/proc/sys/net/ipv4/ip_local_port_range")
-      )
-        .split(/\s+/)
-        .map(Number) as [number, number];
-      const ports = (await inGateway(gateway, "conntrack", "-L", "-p", "udp"))
-        .split("\n")
-        .flatMap(
-          (line) =>
-            // Docker's resolver answered: the daemon asked. The daemon itself
-            // answers a client from its own port, on loopback.
-            / dst=127\.0\.0\.11 sport=(\d+) dport=53 (?:\[UNREPLIED\] )?src=127\.0\.0\.11 /.exec(
-              line,
-            )?.[1] ?? [],
-        )
-        .map(Number);
-      expect(ports.length).toBeGreaterThanOrEqual(5);
-      expect(ports.filter((port) => port >= low && port <= high)).toEqual([]);
+  // The kernel's own range leaves the daemon ports no client gets. A range
+  // that leaves no room makes it use the kernel's, and only the rule holds.
+  for (const { range, separate } of [
+    { range: "32768 60999", separate: true },
+    { range: "1024 65535", separate: false },
+  ]) {
+    live(
+      `a client on the source port of the daemon's own query is not taken for the daemon (client ports ${range})`,
+      async () => {
+        const { containerId, gateway } = await createRuntime(separate ? "ports" : "ports-wide");
+        await startRuntime(containerId);
+        await useClientPorts(gateway, range);
+        for (let i = 0; i < 5; i++) {
+          expect(await dig(containerId, "registry.npmjs.org A")).toContain("status: NOERROR");
+        }
+        const [low, high] = range.split(" ").map(Number) as [number, number];
+        const ports = directQueryPorts(
+          await inGateway(gateway, "conntrack", "-L", "-p", "udp"),
+          "127.0.0.11",
+        );
+        expect(ports.length).toBeGreaterThanOrEqual(5);
+        // Apart, a client's question is never tracked as a part of the
+        // daemon's flow and rejected.
+        const shared = ports.filter((port) => port >= low && port <= high);
+        expect(shared).toEqual(separate ? [] : ports);
 
-      // A workload that takes the port on purpose, asking an upstream Docker
-      // names by address: the established flow must not carry its question out.
-      const upstream = await startFixture(gateway, "ports");
-      const address = await docker([
-        "inspect",
-        "--format",
-        "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-        upstream,
-      ]);
-      await docker([
-        "exec",
-        "-d",
-        "-u",
-        "root",
-        upstream,
-        "perl",
-        "-MSocket",
-        "-e",
-        `socket(my $s, PF_INET, SOCK_DGRAM, 0) or die $!;
-         bind($s, sockaddr_in(53, INADDR_ANY)) or die $!;
-         open(my $seen, '>', '/tmp/questions') or die $!; $seen->autoflush(1);
-         while (my $from = recv($s, my $question, 4096, 0)) {
-           print {$seen} "$question\\n"; send($s, 'answer', 0, $from);
-         }`,
-      ]);
-      const seen = () => docker(["exec", "-u", "root", upstream, "cat", "/tmp/questions"]);
-      for (let i = 0; i < 30 && (await seen().catch(() => null)) === null; i++) {
-        await Bun.sleep(100);
-      }
-      const accept = `OUTPUT 1 -p udp -d ${address} --dport 53 -m mark --mark 0x6f726b -j ACCEPT`;
-      await inGateway(gateway, "iptables", "-I", ...accept.split(" "));
-      const ask = (container: string, user: string, question: string, mark: boolean) =>
-        docker([
+        // A workload that takes the port on purpose, asking an upstream Docker
+        // names by address: the established flow must not carry its question out.
+        const upstream = await startFixture(gateway, separate ? "ports" : "ports-wide");
+        const address = await docker([
+          "inspect",
+          "--format",
+          "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+          upstream,
+        ]);
+        await docker([
           "exec",
+          "-d",
           "-u",
-          user,
-          container,
+          "root",
+          upstream,
           "perl",
           "-MSocket",
           "-e",
           `socket(my $s, PF_INET, SOCK_DGRAM, 0) or die $!;
-           ${mark ? "setsockopt($s, SOL_SOCKET, 36, pack('L', 0x6f726b)) or die $!;" : ""}
-           bind($s, sockaddr_in(20053, INADDR_ANY)) or die $!;
-           send($s, $ARGV[1], 0, sockaddr_in(53, inet_aton($ARGV[0])));
-           my $ready = ''; vec($ready, fileno($s), 1) = 1;
-           my $got = select($ready, undef, undef, 2) ? recv($s, my $answer, 99, 0) : undef;
-           print defined $got && length $got ? $answer : 'nothing';`,
-          address,
-          question,
+           bind($s, sockaddr_in(53, INADDR_ANY)) or die $!;
+           open(my $seen, '>', '/tmp/questions') or die $!; $seen->autoflush(1);
+           while (my $from = recv($s, my $question, 4096, 0)) {
+             print {$seen} "$question\\n"; send($s, 'answer', 0, $from);
+           }`,
         ]);
-      expect(await ask(gateway, "root", "daemon", true)).toBe("answer");
-      expect(await ask(containerId, "node", "workload", false)).toBe("nothing");
-      expect(await seen()).toBe("daemon");
+        const seen = () => docker(["exec", "-u", "root", upstream, "cat", "/tmp/questions"]);
+        for (let i = 0; i < 30 && (await seen().catch(() => null)) === null; i++) {
+          await Bun.sleep(100);
+        }
+        const accept = `OUTPUT 1 -p udp -d ${address} --dport 53 -m mark --mark 0x6f726b -j ACCEPT`;
+        await inGateway(gateway, "iptables", "-I", ...accept.split(" "));
+        expect(await askFrom(20053, gateway, address, "daemon", true)).toBe("answer");
+        expect(await askFrom(20053, containerId, address, "workload", false)).toBe("nothing");
+        expect(await seen()).toBe("daemon");
+      },
+      LIVE_TIMEOUT_MS,
+    );
+  }
+
+  live(
+    "a DNS flow tracked before the redirects is forgotten once they are in",
+    async () => {
+      const { containerId, gateway } = await createRuntime("old-flow");
+      await startRuntime(containerId);
+      // A marked question passes the redirects, so it is tracked with the
+      // direct route a lookup before them gets. It is kept for ten minutes:
+      // only a deletion can end it here.
+      await askFrom(20054, gateway, "127.0.0.11", "old", true);
+      const port = ["-p", "udp", "--orig-port-src", "20054"];
+      await inGateway(gateway, "conntrack", "-U", ...port, "--timeout", "600");
+      const tracked = async () =>
+        directQueryPorts(
+          await inGateway(gateway, "conntrack", "-L", "-p", "udp"),
+          "127.0.0.11",
+        ).includes(20054);
+      expect(await tracked()).toBe(true);
+      await inGateway(gateway, "/usr/local/bin/init-firewall.sh");
+      expect(await tracked()).toBe(false);
     },
     LIVE_TIMEOUT_MS,
   );

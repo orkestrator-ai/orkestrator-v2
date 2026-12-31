@@ -375,6 +375,31 @@ describe("the source port of a forwarded UDP query", () => {
     expect(taken[1]).toBeGreaterThan(0);
     expect(taken[1]).not.toBe(taken[0]);
   });
+
+  test("a port that is taken is passed over for the next one drawn", () => {
+    // Two ports from the kernel: the first stays held, the second is free again.
+    const [free, bound, draws] = runtimePerl(`
+      no warnings 'redefine';
+      my @sockets;
+      for (1 .. 2) {
+        socket(my $fh, PF_INET, SOCK_DGRAM, 0) or die $!;
+        bind($fh, pack_sockaddr_in(0, INADDR_ANY)) or die $!;
+        push @sockets, $fh;
+      }
+      my ($held, $free) = map { (unpack_sockaddr_in(getsockname($_)))[0] } @sockets;
+      close $sockets[1];
+      ($query_port_first, $query_port_count) = (1, 65535);
+      my @draws = ($held - 1, $free - 1);
+      my $drawn = 0;
+      *main::random_word = sub { return $draws[$drawn++] // die "drew again\\n"; };
+      socket(my $fh, PF_INET, SOCK_DGRAM, 0) or die $!;
+      bind_query_port($fh);
+      print join(' ', $free, (unpack_sockaddr_in(getsockname($fh)))[0], $drawn);`)
+      .split(" ")
+      .map(Number);
+    expect(bound).toBe(free!);
+    expect(draws).toBe(2);
+  });
 });
 
 describe("DNS reply authentication and failover", () => {

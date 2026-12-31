@@ -29,13 +29,24 @@ const NO_GNU_DATE = missingGnuTools("date");
 // SHELL_FIXTURE_TEST_TIMEOUT_MS.
 setDefaultTimeout(SHELL_FIXTURE_TEST_TIMEOUT_MS);
 
+/** What dig 9.20 prints, and its exit status, when there is no status to read. */
+const DIG_RESULTS = {
+  unreadable: [";; Got bad packet: bad label type", 0],
+  discarded: [
+    ";; ;; Question section mismatch: got foo/A/IN\\n;; communications error to 127.0.0.11#53: timed out\\n;; no servers could be reached",
+    9,
+  ],
+  broken: ["dig: isc_loopmgr_create failed: out of memory", 10],
+} as const;
+
 /**
  * Stubs for one init-firewall.sh boot on policy 3; `daemon` decides the filter,
  * `githubFailures` how many requests to github.com time out first, `record`
  * whether the gateway was created with the checks, and `answers` what DNS says
  * to each question for a name off the allowlist (the last one repeats): a
- * status, or why there is no answer. `sniAccepted` lets such a name through at
- * an allowed address.
+ * status, why there is no answer, or one of DIG_RESULTS. `sniAccepted` lets
+ * such a name through at an allowed address, and `resolvers` are the
+ * nameservers of the gateway's trusted snapshot.
  */
 function bootFixture(
   dir: string,
@@ -45,7 +56,8 @@ function bootFixture(
   {
     answers = ["REFUSED"],
     sniAccepted = false,
-  }: { answers?: readonly string[]; sniAccepted?: boolean } = {},
+    resolvers,
+  }: { answers?: readonly string[]; sniAccepted?: boolean; resolvers?: readonly string[] } = {},
 ) {
   const script = fixtureScript(dir, "init-firewall.sh");
   const filter = join(dir, "egress-filter-stub");
@@ -75,6 +87,12 @@ function bootFixture(
   );
   gatewayPolicy(dir, { record });
   const policy = join(dir, "policy");
+  if (resolvers) {
+    writeFileSync(
+      join(policy, "trusted-network", "resolv.conf"),
+      resolvers.map((resolver) => `nameserver ${resolver}\n`).join(""),
+    );
+  }
   const bin = join(dir, "bin");
   mkdirSync(bin);
   // Whether the daemon's quiet marker was held when a lookup or request ran.
@@ -105,6 +123,9 @@ function bootFixture(
       '    asked=$(grep -c orkestrator-dns-probe.invalid "$CALL_LOG")',
       '    [ "$asked" -gt $# ] && asked=$#',
       '    case "${!asked}" in',
+      ...Object.entries(DIG_RESULTS).map(
+        ([name, [text, code]]) => `      ${name}) printf '%b\\n' '${text}'; exit ${code} ;;`,
+      ),
       `      *' '*) echo ";; communications error to 127.0.0.11#53: \${!asked}"; echo ';; no servers could be reached'; exit 9 ;;`,
       `      *) echo ";; ->>HEADER<<- opcode: QUERY, status: \${!asked}, id: 1" ;;`,
       "    esac ;;",
@@ -360,6 +381,27 @@ describe("init-firewall.sh with name checks", () => {
       says: "did not answer",
     },
     {
+      name: "a reply that cannot be read",
+      answers: ["unreadable", "REFUSED"],
+      questions: 1,
+      line: "the DNS check gave no result (the reply could not be read)",
+      says: "did not finish",
+    },
+    {
+      name: "a reply dig discarded before it timed out",
+      answers: ["discarded", "REFUSED"],
+      questions: 1,
+      line: "the DNS check gave no result (the reply could not be read)",
+      says: "did not finish",
+    },
+    {
+      name: "a lookup that fails to run, after no answer",
+      answers: [REJECTED, "broken", "REFUSED"],
+      questions: 2,
+      line: "the DNS check gave no result (dig failed with status 10)",
+      says: "did not finish",
+    },
+    {
       name: "DNS that resolves a name off the allowlist",
       answers: ["NOERROR", "REFUSED"],
       questions: 1,
@@ -400,6 +442,34 @@ describe("init-firewall.sh with name checks", () => {
         if (says !== "not blocking") expect(reason).not.toContain("not blocking");
         // Never reported applied; the gateway entrypoint reports `failed`.
         expect(() => readFileSync(statusFile(dir), "utf8")).toThrow();
+      });
+    },
+  );
+
+  test.skipIf(Boolean(NO_GNU_DATE)).each([
+    { answers: [REJECTED, REJECTED, TIMED_OUT], exitCode: 1, asked: ["51", "52", "51"] },
+    { answers: [TIMED_OUT, "REFUSED"], exitCode: 0, asked: ["51", "52"] },
+  ])(
+    titleWithSkip(
+      "several resolvers take turns within the same three questions (exit $exitCode)",
+      NO_GNU_DATE,
+    ),
+    ({ answers, exitCode, asked }) => {
+      withDir((dir) => {
+        const result = bootFixture(dir, "ready", 0, "on", {
+          answers,
+          resolvers: ["192.0.2.51", "192.0.2.52"],
+        });
+        expect(result.exitCode).toBe(exitCode);
+        const questions = readFileSync(join(dir, "calls"), "utf8")
+          .split("\n")
+          .filter((call) => call.includes("orkestrator-dns-probe"));
+        expect(questions.map((call) => /@192\.0\.2\.(\d+) /.exec(call)?.[1])).toEqual(asked);
+        if (exitCode !== 0) {
+          expect(result.stdout.toString()).toContain(
+            "gave no answer to 3 DNS questions (the last: no reply within 3 seconds)",
+          );
+        }
       });
     },
   );

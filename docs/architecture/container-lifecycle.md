@@ -1786,9 +1786,11 @@ refused and queries unanswered. Its supervisor restarts a dead worker within
 a second, and the refresher restarts a dead supervisor. The boot's own
 checks require a name off the list to be REFUSED and an allowed address to
 refuse a foreign SNI before the report says `applied`. A DNS question that
-gets no answer shows no leak and is asked up to three times; an answer other
-than REFUSED fails the boot at once. The gateway's log says which of the two
-it was and what DNS answered, and the start error calls only the second "not
+gets no answer shows no leak and is asked again, three questions in all with
+the resolvers taking turns; an answer other than REFUSED fails the boot at
+once. So does a reply that cannot be read or a lookup that does not run: a
+later REFUSED must not cover it. The gateway's log says which of these it was
+and what DNS answered, and the start error calls only a wrong answer "not
 blocking".
 `update-firewall.sh --set-domains` stages the proposed names for DNS lookups
 while retaining the current connection permissions during resolution. A failed

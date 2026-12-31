@@ -499,44 +499,60 @@ for candidate in example.com example.net example.org; do
 done
 blocked_probe() { curl --connect-timeout 5 "https://$BLOCKED_PROBE" >/dev/null 2>&1; }
 # Without any answer from the name checks nothing is known about them, so that
-# question alone is asked again, this many times in all. An answer is final,
-# whatever it says. With a second between them, long enough for the supervisor
-# to restart a worker, the attempts take at most 11 s.
+# question alone is asked again, this many times in all, whatever the number of
+# resolvers. Anything that came back is final. With a second between them, long
+# enough for the supervisor to restart a worker, the questions take at most 11 s.
 DNS_ATTEMPTS=3
 DNS_RETRY_PAUSE=1
 
-# Asks DNS for a name off the allowlist and prints what came back: the
-# answer's status (REFUSED, NXDOMAIN ...), or why there was none.
+# Asks one resolver once for a name off the allowlist and prints what came
+# back. Returns 0 with the answer's status (REFUSED, NXDOMAIN ...), 1 with why
+# there was no reply, and 2 with why nothing can be said: a reply that could
+# not be read, or a lookup that did not run. +ignore shows a truncated reply as
+# it is; without it dig asks again over TCP and can end as if none had come.
 ask_blocked_name() {
-    local answer
-    answer=$(ork_dig +time=3 +tries=1 orkestrator-dns-probe.invalid A 2>&1 || true)
+    local answer code
+    answer=$(dig -r @"$1" +time=3 +tries=1 +ignore orkestrator-dns-probe.invalid A 2>&1) && code=0 || code=$?
     if [[ "$answer" =~ status:\ ([A-Z0-9]{1,16}), ]]; then
         printf '%s\n' "${BASH_REMATCH[1]}"
         return 0
     fi
-    case "$answer" in
-        *"connection refused"*) echo "the question was rejected" ;;
-        *"timed out"*) echo "no reply within 3 seconds" ;;
-        *) echo "the lookup failed" ;;
+    # dig exits 9 when no reply came. It also does after a reply it discarded,
+    # and names that one.
+    case "$code:$answer" in
+        0:* | 9:*mismatch* | 9:*"message received"*) echo "the reply could not be read"; return 2 ;;
+        9:*"connection refused"*) echo "the question was rejected" ;;
+        9:*"timed out"*) echo "no reply within 3 seconds" ;;
+        9:*) echo "the resolver could not be reached" ;;
+        *) echo "dig failed with status $code"; return 2 ;;
     esac
     return 1
 }
 
 # 0 passed; 1 DNS answered a name off the allowlist; 2 api.github.com did not
 # resolve; 3 an allowed address accepted a name off the allowlist; 4 DNS gave
-# no answer at all. What DNS said is left in "$PROBE_DIR/filter.dns".
+# no answer at all; 5 the DNS question could not be asked or its reply not read.
+# What DNS said is left in "$PROBE_DIR/filter.dns".
 filter_probe() {
-    local dns address attempt
+    local dns asked address attempt
+    local -a resolvers
+    mapfile -t resolvers < <(ork_resolvers)
+    if [ "${#resolvers[@]}" = 0 ]; then
+        echo "no resolver is configured" > "$PROBE_DIR/filter.dns"
+        return 5
+    fi
     # DNS refuses a name off the allowlist, and an allowed address asked
     # for a name off the allowlist refuses the connection.
     for ((attempt = 1; ; attempt++)); do
-        if dns=$(ask_blocked_name); then break; fi
+        # Each question goes to the next resolver in turn.
+        dns=$(ask_blocked_name "${resolvers[(attempt - 1) % ${#resolvers[@]}]}") && asked=0 || asked=$?
         printf '%s\n' "$dns" > "$PROBE_DIR/filter.dns"
+        if [ "$asked" = 0 ]; then break; fi
+        if [ "$asked" != 1 ]; then return 5; fi
         if [ "$attempt" -ge "$DNS_ATTEMPTS" ]; then return 4; fi
         echo "No answer from the name checks yet ($dns); asking again (attempt $((attempt + 1)) of $DNS_ATTEMPTS)"
         sleep "$DNS_RETRY_PAUSE"
     done
-    printf '%s\n' "$dns" > "$PROBE_DIR/filter.dns"
     if [ "$dns" != REFUSED ]; then return 1; fi
     address=$( { ork_dig +short A api.github.com || true; } | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')
     [ -n "$address" ] || return 2
@@ -612,6 +628,10 @@ if [ "$FILTER_STATE" = enforced ]; then
             ;;
         4)
             echo "ERROR: Firewall verification failed - the name checks gave no answer to $DNS_ATTEMPTS DNS questions (the last: $(cat "$PROBE_DIR/filter.dns"))"
+            exit 1
+            ;;
+        5)
+            echo "ERROR: Firewall verification failed - the DNS check gave no result ($(cat "$PROBE_DIR/filter.dns"))"
             exit 1
             ;;
         *)

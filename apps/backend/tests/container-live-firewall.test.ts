@@ -17,7 +17,7 @@ import { waitForContainerBoot } from "../src/core/containers/readiness";
 import { networkOwnerContainer } from "../src/core/containers/network-owner";
 import { getHostPort } from "../src/core/commands/container-exec";
 import { OPENCODE2_SERVER_PORT } from "../src/core/constants";
-import { prepareEgressGatewayForStart, stopRuntimeContainer } from "../src/core/egress-gateway";
+import { stopRuntimeContainer } from "../src/core/egress-gateway";
 import { prepareGateway } from "./container-live-start";
 import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
@@ -400,7 +400,7 @@ describe("C23 allowlist edits, refresh and revocation", () => {
         // the gateway's new boot applied its firewall.
         await docker(["restart", "-t", "5", firewall]);
         expect(await probe(containerId, "https://registry.npmjs.org/")).not.toBe(0);
-        expect(await prepareEgressGatewayForStart(containerId)).toBe("restarted-gateway");
+        expect(await prepareGateway(containerId)).toBe("restarted-gateway");
         await docker(["start", containerId]);
         await booted(containerId);
         expect(await probe(containerId, "https://registry.npmjs.org/")).toBe(0);

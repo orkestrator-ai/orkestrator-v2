@@ -28,7 +28,7 @@ import { runCommand } from "../src/core/shell";
 import { dockerOwnerNamespace } from "../src/core/containers/ownership";
 import { waitForContainerBoot } from "../src/core/containers/readiness";
 import { networkOwnerContainer } from "../src/core/containers/network-owner";
-import { prepareEgressGatewayForStart, stopRuntimeContainer } from "../src/core/egress-gateway";
+import { stopRuntimeContainer } from "../src/core/egress-gateway";
 import { prepareGateway } from "./container-live-start";
 import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
@@ -840,7 +840,7 @@ describe("Docker daemon restart", () => {
         await assertEnforced(containerId, gateway);
         await inGateway(gateway, "/usr/local/bin/update-firewall.sh", "--refresh");
         await assertEnforced(containerId, gateway);
-        expect(await prepareEgressGatewayForStart(containerId)).toBe("ready");
+        expect(await prepareGateway(containerId)).toBe("ready");
       } else {
         // No restart policy: Docker started neither again.
         expect(await running(gateway)).toBe(false);

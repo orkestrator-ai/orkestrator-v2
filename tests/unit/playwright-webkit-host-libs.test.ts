@@ -348,6 +348,39 @@ describe("private browsers directory", () => {
     }
   });
 
+  test("never links Playwright's install lock, and removes a link an earlier version left", async () => {
+    const base = await tempDir();
+    try {
+      const shared = path.join(base, "ms-playwright");
+      const lock = path.join(shared, "__dirlock");
+      await mkdir(path.join(shared, "webkit-9999"), { recursive: true });
+      await writeFile(path.join(shared, "webkit-9999", "INSTALLATION_COMPLETE"), "");
+      await mkdir(path.join(shared, "chromium-1"));
+      // Another checkout is installing a browser into the shared cache.
+      await mkdir(lock);
+      const directory = path.join(base, "private");
+      const options = { directory, shared, revision: "9999", packages: [], log: () => {} };
+      const browsers = async () =>
+        (await readdir(directory)).filter((name) => !name.startsWith(".")).sort();
+
+      await preparePrivateBrowsers(options);
+      expect(await browsers()).toEqual(["chromium-1", "webkit-9999"]);
+
+      // That install has ended, so a link to its lock points nowhere.
+      await rm(lock, { recursive: true });
+      await symlink(lock, path.join(directory, "__dirlock"));
+      await preparePrivateBrowsers(options);
+      expect(await browsers()).toEqual(["chromium-1", "webkit-9999"]);
+
+      // A lock Playwright holds in the private directory itself stays.
+      await mkdir(path.join(directory, "__dirlock"));
+      await preparePrivateBrowsers(options);
+      expect((await lstat(path.join(directory, "__dirlock"))).isDirectory()).toBe(true);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
   test("asks for the engine when the shared cache has no complete WebKit", async () => {
     const base = await tempDir();
     try {

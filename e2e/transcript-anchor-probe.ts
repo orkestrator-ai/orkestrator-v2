@@ -25,6 +25,10 @@ export interface AnchorProbeResult {
  * `anchor` is a source part id (`[data-transcript-part-id]`) or, prefixed
  * with `css:`, a selector resolved inside the scroller. The anchor must be
  * visible when the probe starts.
+ *
+ * `animationSelector` names the elements whose animations move the layout around
+ * the anchor. Samples taken during one are counted apart (`activeCount`), and
+ * their clocks decide whether a late sample still reads its frame's layout.
  */
 export async function startAnchorProbe(
   scroller: Locator,
@@ -51,6 +55,13 @@ export async function startAnchorProbe(
       const { __eachPaintedFrame: eachPaintedFrame } = window as unknown as {
         __eachPaintedFrame: EachPaintedFrame;
       };
+      const animations = () =>
+        animationSelector
+          ? Array.from(el.querySelectorAll(animationSelector)).flatMap((element) =>
+              element.getAnimations(),
+            )
+          : [];
+      const animationClocks = () => animations().map((animation) => Number(animation.currentTime));
       const stopSampling = eachPaintedFrame(() => {
         const anchor = resolve();
         const offset = anchor?.isConnected ? offsetOf(anchor) : Number.NaN;
@@ -61,18 +72,14 @@ export async function startAnchorProbe(
         samples[slot + 1] = offset;
         samples[slot + 2] = el.scrollTop;
         state.count += 1;
-        if (
-          animationSelector &&
-          Array.from(el.querySelectorAll(animationSelector)).some((element) =>
-            element.getAnimations().some((animation) => {
-              const progress = animation.effect?.getComputedTiming().progress;
-              return progress != null && progress > 0 && progress < 1;
-            }),
-          )
-        ) {
+        const active = animations().some((animation) => {
+          const progress = animation.effect?.getComputedTiming().progress;
+          return progress != null && progress > 0 && progress < 1;
+        });
+        if (active) {
           state.activeCount += 1;
         }
-      });
+      }, animationClocks);
       (window as unknown as { __anchorProbe: unknown }).__anchorProbe = {
         stop() {
           stopSampling();

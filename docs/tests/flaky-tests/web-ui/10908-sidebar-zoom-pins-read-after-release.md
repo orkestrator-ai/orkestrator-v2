@@ -1,6 +1,6 @@
 # Sidebar zoom test read the pinned width after its release
 
-- **ID:** 10829
+- **ID:** 10908
 - **Status:** resolved
 - **Date observed:** 2026-11-15
 - **Test:** `root CSS zoom 0.8 keeps pins in layout pixels`, `root CSS zoom 1.25 keeps

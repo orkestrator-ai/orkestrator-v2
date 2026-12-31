@@ -110,7 +110,7 @@ How the tests were run is in the
 | Test | Owner | Now |
 | --- | --- | --- |
 | `strips script, foreignObject and external references…` | `apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts` | Passed 5 of 5 under load. |
-| `copies the gateway token` | `tests/unit/components/GlobalSettings.test.tsx` | Fixed: [10848](../web-ui/10848-component-tests-one-second-waits.md) |
+| `copies the gateway token` | `tests/unit/components/GlobalSettings.test.tsx` | Fixed: [10916](../web-ui/10916-component-tests-one-second-waits.md) |
 | `kills live unready children after a bounded grace…` | `packages/cli/tests/launcher.test.ts` | Passed 4 of 4 under load. |
 | `environment teardown kills live sessions…` | `apps/backend/tests/tmux-commands-teardown.test.ts` | This test passed 5 of 5 under load. |
 | `an unlinked live socket retains session attribution…` (the same file; found in these runs) | `apps/backend/tests/tmux-commands-teardown.test.ts` | Fixed: [10872](../backend-services-and-tooling/10872-tmux-poll-drops-session-on-unlinked-socket.md) |

@@ -173,7 +173,7 @@ How the tests were run is in the
 | Test | Owner | Now |
 | --- | --- | --- |
 | `real panels restore width, bound reversal pins and release once` | `e2e/SidebarMotion.spec.ts` | Passed four repeats per project under load. |
-| `root CSS zoom 0.8` and `1.25 keeps pins in layout pixels` | `e2e/SidebarMotion.spec.ts` | Fixed: [10829](../web-ui/10829-sidebar-zoom-pins-read-after-release.md) |
+| `root CSS zoom 0.8` and `1.25 keeps pins in layout pixels` | `e2e/SidebarMotion.spec.ts` | Fixed: [10908](../web-ui/10908-sidebar-zoom-pins-read-after-release.md) |
 
 Every other test this file names is listed under **Covered** in the sweep note
 above: fixed, removed, not a flake, or in a case of its own.
@@ -185,6 +185,6 @@ The other 1 unit test file named here that still exists also ran under load; 0
 passed every run.
 
 - `coordinatorLaunchOverrideStore.test.ts`: fixed,
-  [10848](../web-ui/10848-component-tests-one-second-waits.md).
+  [10916](../web-ui/10916-component-tests-one-second-waits.md).
 
 Closed: nothing in this file is left without an owner.

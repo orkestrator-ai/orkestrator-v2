@@ -283,7 +283,7 @@ How the tests were run is in the
 | `a remount after a…` | `apps/web/src/hooks/useVirtuosoScrollState.return.test.ts` | Own case: [10686](../native-agents-and-transcripts/10686-scroll-return-outcome-read-before-settled.md) (resolved). |
 | `short and restored open groups have no mount animation` | `e2e/ToolGroupFold.spec.ts` | Passed four repeats per project under load. |
 | `each keeps its own prompt until its own…` | `apps/web/src/components/projects/CoordinatorPanel.concurrency.test.tsx` | Passed 5 of 5 under load. |
-| `a command window with a leaf selected only offers scheduling on the window machine` and its neighbours | `apps/web/src/components/settings/SettingsPage.machine-routing.test.tsx` | Fixed: [10848](../web-ui/10848-component-tests-one-second-waits.md) |
+| `a command window with a leaf selected only offers scheduling on the window machine` and its neighbours | `apps/web/src/components/settings/SettingsPage.machine-routing.test.tsx` | Fixed: [10916](../web-ui/10916-component-tests-one-second-waits.md) |
 
 Every other test this file names is listed under **Covered** in the sweep note
 above: fixed, removed, not a flake, or in a case of its own.

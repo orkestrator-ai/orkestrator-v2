@@ -239,6 +239,6 @@ passed every run.
   [10665](../coordinator-and-multi-review/10665-slow-collector-third-command-still-queued.md);
   passed every run on four busy cores.
 - `TerminalContainer.view.test.tsx`: fixed,
-  [10848](../web-ui/10848-component-tests-one-second-waits.md).
+  [10829](../web-ui/10829-terminal-setup-recovery-first-module-load.md).
 
 Closed: nothing in this file is left without an owner.

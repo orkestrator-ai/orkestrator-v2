@@ -175,7 +175,7 @@ How the tests were run is in the
 
 | Test | Owner | Now |
 | --- | --- | --- |
-| `copies the gateway token` | `tests/unit/components/GlobalSettings.test.tsx` | Fixed: [10848](../web-ui/10848-component-tests-one-second-waits.md) |
+| `copies the gateway token` | `tests/unit/components/GlobalSettings.test.tsx` | Fixed: [10916](../web-ui/10916-component-tests-one-second-waits.md) |
 
 Every other test this file names is listed under **Covered** in the sweep note
 above: fixed, removed, not a flake, or in a case of its own.

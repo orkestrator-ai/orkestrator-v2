@@ -151,7 +151,7 @@ The other 7 unit test files named here that still exist also ran under load; 6
 passed every run.
 
 - `HierarchicalSidebar.test.tsx`: fixed,
-  [10848](../web-ui/10848-component-tests-one-second-waits.md).
+  [10916](../web-ui/10916-component-tests-one-second-waits.md).
 
 **Still missing:** `content-server.engines-webkit-1.test.ts` was not run: it
 needs a machine with WebKit's libraries, and the entries the sink received.

@@ -1098,10 +1098,13 @@ export class TranscriptScrollController {
         return;
       }
       if (this.op !== op) return;
+      // One that only waits for the end of this frame to confirm it has converged.
+      const confirming = op.stableFrames === CONVERGED_FRAMES;
       if (
-        op.frames >= op.budget.maxFrames ||
-        (op.frames >= Math.min(MIN_FRAMES_BEFORE_DEADLINE, op.budget.maxFrames) &&
-          now() - op.startedAt >= op.budget.maxMs)
+        !confirming &&
+        (op.frames >= op.budget.maxFrames ||
+          (op.frames >= Math.min(MIN_FRAMES_BEFORE_DEADLINE, op.budget.maxFrames) &&
+            now() - op.startedAt >= op.budget.maxMs))
       ) {
         this.finish(
           op,
@@ -1111,12 +1114,12 @@ export class TranscriptScrollController {
         );
         return;
       }
+      this.schedule(op);
       // The library may still move the list in this frame, after this callback:
       // hold the place once more before paint. A curve has taken its step, and
       // a follower's end is pinned by growth, so neither needs it.
       if (this.scroller && !op.glide && op.target.kind !== "latest")
         this.frameSettle?.request(this.scroller);
-      this.schedule(op);
     });
   }
 
@@ -1388,6 +1391,7 @@ export class TranscriptScrollController {
       }
     }
     if (!rectOf) {
+      op.stableFrames = 0;
       if (phase === "frame") op.unmountedFrames += 1;
       // The target left the rendered window (estimates moved it): navigate by
       // index at once — pre-paint when this is a layout delivery. A box
@@ -1444,10 +1448,12 @@ export class TranscriptScrollController {
       if (phase === "frame") {
         op.stableFrames = heightStable && !op.measuredSinceFrame ? op.stableFrames + 1 : 0;
         op.measuredSinceFrame = false;
-        if (op.stableFrames >= CONVERGED_FRAMES) {
-          this.finish(op, Math.abs(error) > CONVERGENCE_TOLERANCE_PX ? "clamped" : "converged");
-        }
-      }
+      } else if (!heightStable) op.stableFrames = 0;
+      // The end of the frame confirms it: the library may still move the list
+      // after this callback. Undelivered (no box), one more stable frame does.
+      const needed = CONVERGED_FRAMES + (phase !== "settle" && this.frameSettle ? 1 : 0);
+      if (op.stableFrames >= needed)
+        this.finish(op, Math.abs(error) > CONVERGENCE_TOLERANCE_PX ? "clamped" : "converged");
       return;
     }
     op.stableFrames = 0;

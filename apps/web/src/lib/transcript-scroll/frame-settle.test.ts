@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { TranscriptScrollController } from "./transcript-scroll-controller";
+import { TranscriptScrollController, type OperationBudget } from "./transcript-scroll-controller";
 
 const disposals: Array<() => void> = [];
 afterEach(() => {
@@ -8,9 +8,10 @@ afterEach(() => {
 
 /**
  * One rendering step at a time: the frame callbacks, then the resize observers
- * whose observation began since their last delivery, then the paint.
+ * whose observation began since their last delivery, then the paint. Without
+ * `delivers` no observer reports, as for a scroller that has no box.
  */
-function renderingSteps() {
+function renderingSteps(delivers: boolean) {
   const { ResizeObserver, requestAnimationFrame, cancelAnimationFrame } = globalThis;
   const observers = new Set<{ pending: Set<Element>; deliver(): void }>();
   const callbacks = new Map<number, FrameRequestCallback>();
@@ -48,17 +49,21 @@ function renderingSteps() {
     for (const [frame, callback] of Array.from(callbacks)) {
       if (callbacks.delete(frame)) callback(performance.now());
     }
-    for (const observer of observers) observer.deliver();
+    if (delivers) for (const observer of observers) observer.deliver();
   };
 }
 
 /** A reader held 80 px below the top of the viewport by a history navigation. */
-function heldReader() {
-  const paint = renderingSteps();
+function heldReader({
+  delivers = true,
+  budget,
+}: { delivers?: boolean; budget?: OperationBudget } = {}) {
+  const paint = renderingSteps(delivers);
   let top = 1_920;
+  let height = 5_000;
   const scroller = document.createElement("div");
   Object.defineProperties(scroller, {
-    scrollHeight: { get: () => 5_000 },
+    scrollHeight: { get: () => height },
     clientHeight: { get: () => 600 },
     clientWidth: { get: () => 800 },
     scrollTop: {
@@ -82,7 +87,7 @@ function heldReader() {
         cancelPendingNavigation: mock(() => {}),
       },
     },
-    { initialWantsFollow: false },
+    { initialWantsFollow: false, budget },
   );
   controller.attachScroller(scroller);
   disposals.push(() => {
@@ -101,6 +106,11 @@ function heldReader() {
       requestAnimationFrame(() => {
         top += by;
       }),
+    /** Rows below the reader measuring taller, after the operation's own frame. */
+    growBelowNextFrame: (by: number) =>
+      requestAnimationFrame(() => {
+        height += by;
+      }),
   };
 }
 
@@ -110,6 +120,71 @@ describe("a held place at the end of a frame", () => {
     view.compensateNextFrame(-246);
     view.paint();
     expect(view.offset()).toBe(80);
+  });
+
+  test("a compensation in the frame that would converge is not painted either", () => {
+    const view = heldReader();
+    view.paint();
+    view.compensateNextFrame(-246);
+    view.paint();
+    expect(view.offset()).toBe(80);
+    // Moved, so not converged: two quiet frames have to pass again.
+    view.paint();
+    expect(view.controller.currentOwner).toBe("history");
+    view.paint();
+    expect(view.controller.currentOwner).toBeNull();
+    expect(view.controller.diagnostics()).toMatchObject({ converged: 1, writes: 1 });
+    expect(view.offset()).toBe(80);
+  });
+
+  test("a height change in the frame that would converge keeps the place held", () => {
+    const view = heldReader();
+    view.paint();
+    view.growBelowNextFrame(120);
+    view.paint();
+    expect(view.controller.currentOwner).toBe("history");
+    view.compensateNextFrame(-246);
+    view.paint();
+    expect(view.offset()).toBe(80);
+  });
+
+  test("the reader's own movement in the frame that would converge is left alone", () => {
+    const view = heldReader();
+    view.paint();
+    requestAnimationFrame(() => {
+      view.scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+      view.scroller.scrollTop -= 100;
+    });
+    view.paint();
+    expect(view.controller.diagnostics()).toMatchObject({ cancelled: 1, converged: 0, writes: 0 });
+    expect(view.offset()).toBe(180);
+  });
+
+  test("converging in the budget's last frame is not an expiry", () => {
+    const view = heldReader({ budget: { maxFrames: 2, maxMs: 750 } });
+    view.paint();
+    view.paint();
+    expect(view.controller.diagnostics()).toMatchObject({ converged: 1, expired: 0 });
+  });
+
+  test("a correction at the end of the budget's last frame does not extend it again", () => {
+    const view = heldReader({ budget: { maxFrames: 2, maxMs: 750 } });
+    view.paint();
+    view.compensateNextFrame(-246);
+    view.paint();
+    expect(view.offset()).toBe(80);
+    view.paint();
+    expect(view.controller.diagnostics()).toMatchObject({ converged: 0, expired: 1 });
+  });
+
+  test("without a delivery one more stable frame converges", () => {
+    const view = heldReader({ delivers: false });
+    view.paint();
+    view.paint();
+    expect(view.controller.currentOwner).toBe("history");
+    view.paint();
+    expect(view.controller.currentOwner).toBeNull();
+    expect(view.controller.diagnostics()).toMatchObject({ converged: 1, writes: 0 });
   });
 
   test("the reader's own movement in that frame is left alone", () => {

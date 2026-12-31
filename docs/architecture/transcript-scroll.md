@@ -181,6 +181,12 @@ its desired offset and writes at most one correction per phase per frame.
   measurement: it observes the scroller afresh, which both engines deliver after
   all of that frame's callbacks and before its paint. It may write one correction
   of its own. Glides and the journey to the latest message do not use it.
+- That measurement also confirms convergence. The list can still move after the
+  operation's callback in the second stable frame, so the operation ends only
+  once the end of that frame finds the target in place and the list's height
+  unchanged; a correction or a height change starts the two frames again. A
+  scroller with no box gets no delivery, and one more stable frame ends it. An
+  operation that its budget ends is not measured again.
 - A row target stays mounted while it converges, within the keep-mounted
   bound; beyond it the protection is released.
 - Protection overscan only grows for one protected row

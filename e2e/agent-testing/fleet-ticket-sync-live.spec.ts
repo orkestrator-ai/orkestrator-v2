@@ -6,8 +6,9 @@
  *
  * Covered, in order: a leaf ticket made before sync shared with Share; a
  * command-node ticket reaching the leaf and a leaf edit coming back without a
- * manual sync; an image read in each direction; a conflict made while the
- * link is disabled, with its comment, the sync line's count, the conflict
+ * manual sync; an image read in each direction; tickets created on both
+ * machines while the link is disabled, with one number each afterwards, the
+ * same on both; a conflict made meanwhile, with its comment, the sync line's count, the conflict
  * list and dismissal; edits that wait while the leaf is stopped; a
  * coordinator build refused while it is stopped and the one reconnect
  * message (task 8); a build started on the leaf with `nodeId` for a ticket of
@@ -79,6 +80,8 @@ const EVIDENCE_DIR = path.join(
   runId,
   "fleet-ticket-sync",
 );
+/** What a leaf shows for a ticket the command node has not numbered. */
+const TEMPORARY_NUMBER = /^temp-[a-z]+$/;
 const PREVIEWS = path.join(repositoryRoot, "output", "visual-previews");
 /** An 8×8 PNG, generated once; the backend stores it as WebP. */
 const PNG =
@@ -87,6 +90,7 @@ const PNG =
 type Project = { id: string; localPath?: string; gitUrl?: string };
 type Ticket = {
   id: string;
+  ticketNumber?: string;
   title: string;
   status: string;
   buildPipelineId?: string;
@@ -349,6 +353,12 @@ test.describe("fleet ticket sync over two dev:test profiles", () => {
         expect(
           (await tickets(command, commandProject.id)).map((entry) => entry.title),
         ).not.toContain("Made on the leaf before sync");
+        // It keeps no number another ticket may have on the command node.
+        await waitFor(
+          "the older leaf ticket to read as temporary",
+          () => ticket(leaf, leafProject.id, older.id),
+          (found) => TEMPORARY_NUMBER.test(found?.ticketNumber ?? ""),
+        );
       });
 
       const shared =
@@ -364,6 +374,7 @@ test.describe("fleet ticket sync over two dev:test profiles", () => {
             (found) => Boolean(found?.sync?.replica),
           );
           expect(value!.sync!.replica!.controllerId).toBe(commandNodeId);
+          expect(value!.ticketNumber).toBe(created.ticketNumber);
           record("commandToLeaf", { ticketId: created.id, ms });
           return created;
         });
@@ -475,6 +486,22 @@ test.describe("fleet ticket sync over two dev:test profiles", () => {
         );
         await leaf.invoke("update_kanban_task", { taskId: shared.id, title: "Leaf side" });
         await command.invoke("update_kanban_task", { taskId: shared.id, title: "Command side" });
+        const [offline] = await Promise.all([
+          leaf.invoke<Ticket>("add_kanban_task", {
+            projectId: leafProject.id,
+            title: "Created on the leaf while apart",
+            description: "",
+          }),
+          command.invoke("add_kanban_task", {
+            projectId: commandProject.id,
+            title: "Created on the command node while apart",
+            description: "",
+          }),
+        ]);
+        expect(offline.ticketNumber).toMatch(TEMPORARY_NUMBER);
+        await openBoard(page, leafProfile);
+        await expect(page.getByText(offline.ticketNumber!, { exact: true })).toBeVisible();
+        await shot(page, "temporary-number");
         await command.invoke("update_node", { nodeId: leafNodeId, enabled: true });
         const conflicted = await waitFor(
           "the conflict to be recorded",
@@ -491,6 +518,18 @@ test.describe("fleet ticket sync over two dev:test profiles", () => {
           ],
           ([onCommand, onLeaf]) => onCommand === onLeaf,
         );
+        const numbers = async (node: Gateway, projectId: string) =>
+          Object.fromEntries(
+            (await tickets(node, projectId)).map((entry) => [entry.id, entry.ticketNumber]),
+          );
+        const onCommand = await numbers(command, commandProject.id);
+        expect(onCommand[offline.id]).toMatch(/^[a-z][a-z0-9]*-\d+$/);
+        expect(new Set(Object.values(onCommand)).size).toBe(Object.keys(onCommand).length);
+        expect(await numbers(leaf, leafProject.id)).toEqual(onCommand);
+        // The open board follows by itself.
+        await expect(page.getByText(onCommand[offline.id]!, { exact: true })).toBeVisible();
+        await shot(page, "settled-number");
+        record("numbers", { tickets: Object.keys(onCommand).length, same: true });
         const comments = (await ticket(command, commandProject.id, shared.id))?.comments ?? [];
         expect(comments.some((comment) => /conflict/i.test(comment.text))).toBe(true);
         record("conflict", {

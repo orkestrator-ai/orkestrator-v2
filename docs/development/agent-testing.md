@@ -3335,8 +3335,10 @@ renames the profiles "QA command" and "QA leaf", gives both fixture projects
 one repository identity (`gitUrl`), makes a leaf ticket, then attaches the
 leaf. In order it checks: the first sync after attach; a ticket each way
 with no manual sync; Share of the older leaf ticket; an image read each way;
-both boards on screen (the sync line, the synced-from marks); a conflict made
-while the link is disabled (`update_node` `enabled: false`), with its comment,
+both boards on screen (the sync line, the synced-from marks); tickets created
+on both while the link is disabled (`update_node` `enabled: false`), the leaf's
+under a temporary reference until both show the command node's numbers; a
+conflict made meanwhile, with its comment,
 the conflict list and dismissal; a real disconnect (`dev:stop` on the leaf),
 edits that wait, a coordinator build with `nodeId` refused and the single
 "Machine … reconnected" message after the leaf is started again

@@ -133,8 +133,8 @@ export class StorageFiles {
 
   /**
    * Each local project's ticket stub and last ticket number; written whole,
-   * only under the Kanban lease, with the rows it numbers (`numberTickets`)
-   * or by a project removal (`removeTicketSequences`).
+   * only under the Kanban lease, with the rows it numbers
+   * (`KanbanBoardStore`) or by a project removal (`removeTicketSequences`).
    */
   kanbanNumbersFile(): string {
     return this.file("kanban-numbers.json");

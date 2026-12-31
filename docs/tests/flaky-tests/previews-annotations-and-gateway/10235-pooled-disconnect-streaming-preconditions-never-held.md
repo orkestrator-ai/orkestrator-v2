@@ -50,3 +50,21 @@
   three rounds: 12 of 12 passed (24 tests each).
   `mise run test:files -- apps/backend/tests/gateway-proxy.test.ts` passed
   (24 pass).
+
+## Recurrence and resolution (2026-12-31)
+
+- **Base:** `fb076263b`; `mise run flaky:recurrence -- 10235 --base fb076263b`
+  reported a real recurrence.
+- **Command:** `bun scripts/test-under-contention.ts --core <n> --burners 4 -- bun scripts/test-files.ts --parallel=1 apps/backend/tests/gateway-proxy.test.ts`:
+  one of two runs printed `PRECONDITIONS_NEVER_HELD` after 22 s.
+- **Root cause:** request A was held open for one second. On a busy machine
+  request B came later than that, so A had been answered in all five attempts.
+  The scenario's own 25 s limit also covered loading the gateway, which took 12
+  to 18 s there; the scenario itself took under 3 s.
+- **Fix:** A is held until its client has left, and B is sent only once A is
+  held. The 25 s limit starts after the gateway is loaded; the test kills a child
+  that has not exited after 55 s, loading included. The verdict and the
+  preconditions are unchanged.
+- **Reproduced:** yes — with B sent 1.2 s later the old test failed 2 of 2 and the
+  new one passed 2 of 2.
+- **Stress:** the complete owner passed 8 of 8 on one core shared with four busy loops.

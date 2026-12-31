@@ -277,3 +277,30 @@ Open on Linux at `fc552f5`. McpEditorFlows passed with three workers and
 McpEntryFlows passed with two. Recover the missing assertion text and Electron
 attachment poll state, plus the Docker seed check and unnamed owner failures. The
 recorded editor durations alone do not establish starvation.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `the shared preview is requested with save-and-apply, so the stdio warning shows` | `apps/web/src/components/settings/mcp-servers/McpEditorFlows.test.tsx` | Passed 5 of 5 under load. |
+| `disabling previews the fallback it reveals…`; `a toggle retried after a lost response keeps its request id…` | `apps/web/src/components/settings/mcp-servers/McpEntryFlows.test.tsx` | Passed 5 of 5 under load. |
+| The two-backend preview attachment URL poll | `e2e/agent-testing/service-preview-electron.spec.ts` | **Not run:** needs an Electron desktop. |
+| The command-only seed-file check | `e2e/agent-testing/browser-gateway.spec.ts` | **Not run:** needs the isolated gateway browser suite. |
+| Unnamed failures in the ACP bridge, `ActionBar`, `App`, `useTerminal`, `preview-runaway`, the validation worker and annotation capture | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[0506](../environments-and-containers/0506-container-settings-rebuild-operation-pending.md).
+
+The other 22 unit test files named here that still exist also ran under load;
+all passed every run.
+
+**Still missing:** the preview attachment URL poll was not run (it needs an
+Electron desktop), nor was the seed-file check (it needs the isolated gateway
+browser suite with its Docker fixture).

@@ -16,7 +16,7 @@
  * moves machines only by remote HTTPS or SSH routes; loopback routes stay),
  * and separate OS processes (`scripts/two-node/harness.ts`).
  */
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
@@ -32,6 +32,14 @@ import { requestUrl, startGateway } from "./gateway-test-harness.js";
 import { capabilityLaunchKey } from "../src/core/capabilities/launch-records.js";
 import { OrkestratorBackend } from "../src/core/index.js";
 import type { CapabilityService } from "../src/core/capabilities/service.js";
+import { leavePortableWorker } from "../src/core/portable-worker-test-support.js";
+
+// Both backends are ordinary installs; a portable worker cannot register machines.
+let restorePortableWorker: () => void;
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
+afterEach(() => restorePortableWorker());
 
 /** Events go to the gateway in front of the backend, as `main.ts` wires them. */
 function backend(

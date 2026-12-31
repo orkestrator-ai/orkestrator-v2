@@ -234,9 +234,25 @@ for (const zoom of [0.8, 1.25]) {
     const fullWidth = Math.round((await sidebar.boundingBox())!.width / zoom);
     expect(fullWidth).toBeGreaterThanOrEqual(280);
     expect(fullWidth).toBeLessThanOrEqual(400);
+    // The pin is gone a fifth of a second after the click, which a loaded host
+    // can spend on the round trip, so the page records it as it is set.
+    await main.evaluate((element) => {
+      const pins: number[] = [];
+      (window as unknown as { sidebarPins: number[] }).sidebarPins = pins;
+      new MutationObserver(() => {
+        if (element.style.width) pins.push(Number.parseFloat(element.style.width));
+      }).observe(element, { attributes: true, attributeFilter: ["style"] });
+    });
     await page.getByRole("button", { name: "compact", exact: true }).click();
-    const pin = await main.evaluate((element) => Number.parseFloat(element.style.width));
-    expect(pin).toBeLessThanOrEqual(page.viewportSize()!.width / zoom);
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as unknown as { sidebarPins: number[] }).sidebarPins.length),
+      )
+      .toBeGreaterThan(0);
+    const pins = await page.evaluate(
+      () => (window as unknown as { sidebarPins: number[] }).sidebarPins,
+    );
+    expect(Math.max(...pins)).toBeLessThanOrEqual(page.viewportSize()!.width / zoom);
     await expect(page.locator("[data-sidebar-width-animating]")).toHaveCount(0);
     await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width / zoom)).toBe(56);
     await page.getByRole("button", { name: "full", exact: true }).click();

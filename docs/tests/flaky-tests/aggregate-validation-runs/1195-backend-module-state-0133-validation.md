@@ -1,7 +1,7 @@
 # Backend module state (todo 0133) branch validation
 
 - **ID:** 1195
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0133-backend-module-state-3cc0d753a9d5` at `cc2cab60b`
   plus the `host-suspend-detector.test.ts` fix below, based on `863b5782`.
@@ -236,3 +236,35 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. electron-spec-process-ownership passed twice at three
 workers. Need the test name and whether the outer wrapper or the owner ended
 first. The existing 15 s bound applies to only part of the file.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Unnamed failure in the run its wrapper killed | `tests/unit/electron-spec-process-ownership.test.ts` | Passed 4 of 4 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[1145](../previews-annotations-and-gateway/1145-preview-local-discovery-terminal-exit.md).
+
+The other 20 unit test files named here that still exist also ran under load;
+all passed every run.
+
+- `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
+  command sandbox's tools; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+**The two verification items from retired to-do 0133** have left this file.
+The live backend check is now an item in the
+[manual-test checklist](../../../todo/manual-test/7568-manual-test-checklist.md),
+because it needs signed-in accounts. The other asked for one green full suite
+on the branch. That branch is on `main` since October 2026, so the item no
+longer has a subject: every later full run covers that code, and its failures
+have cases of their own.
+
+Closed: nothing in this file is left without an owner.

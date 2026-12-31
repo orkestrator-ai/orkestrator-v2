@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/build-pipeline/service-interactions.test.ts`.
 
 - **ID:** 1013
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26
 - **Parents:** feature `4401a71829fc3bf7c61b50366d443b57ea457ec8` and main `6048aad1ae77f4639e4ffbdc9a38837789137daa`.
 - **Original command:** `mise run test:logged -- --name merge-repository -- mise run test`; workspace/root/bridge/protocol reservations 4/1/2/1, including two backend workers. Component-browser validation also ran on the host.
@@ -219,3 +219,27 @@ Open on Linux at `fc552f5`. Ran the literal prompt and rootless budget cases in 
 two-worker backend selection with nine passes. Need the browser sandbox error and
 tmux and Tailscale process timelines to distinguish rejection from an expired
 watchdog.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `rechecks and retires an unchanged poll after…` | `apps/backend/tests/tmux-poll.test.ts` | Passed 5 of 5 under load. |
+| `a first prompt can be literal and carry…` | `apps/backend/src/core/public-api/public-api-command-surface.test.ts` | Passed 5 of 5 under load. |
+| Two memory budget cases | `apps/backend/tests/docker-image.test.ts` | Passed 5 of 5 under load. |
+| `runs inside a permitted…` | `apps/backend/src/core/transcript-artifacts/content-server.browser.test.ts` | Passed 5 of 5 under load. |
+| `runs the default command runner through an…` | `apps/backend/src/tailscale-serve.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 15 unit test files named here that still exist also ran under load; 14
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+
+Closed: nothing in this file is left without an owner.

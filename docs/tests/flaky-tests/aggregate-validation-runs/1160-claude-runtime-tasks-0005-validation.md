@@ -1,7 +1,7 @@
 # Claude runtime task ownership (todo 0005) branch validation
 
 - **ID:** 1160
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0005-mid-turn-steer-and-interrupt-78c91fda395a` at
   `dd187e995`, based on `origin/main` `863b57821`. The branch changes only
@@ -236,3 +236,30 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. The hung-frame desktop case passed in the two-worker
 selection. Need the unresponsive event time relative to the asserted wait and the
 separate launch hook log. The desktop assertion does not use the suite watchdog.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `a hung artifact frame after readiness is…` | `apps/desktop/tests/artifact-host-manager.test.ts` | Fixed: [10852](../design-canvas-and-artifacts/10852-hung-artifact-frame-fixed-sleep.md) |
+| Newest-commit case | `apps/backend/src/core/public-api/public-api-schedules.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 19 unit test files named here that still exist also ran under load; 17
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+- `conformance-execution-policy-live.test.ts`: two of its four cases need the command
+  sandbox's tools, which this host does not have; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+- `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
+  command sandbox's tools; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+Closed: nothing in this file is left without an owner.

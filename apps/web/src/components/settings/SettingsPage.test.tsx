@@ -18,6 +18,9 @@ import { useGlobalSettingsStore } from "@/stores/globalSettingsStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { useAccountMachineStore } from "./account-machine";
 import { appCommandStore } from "@/test/app-command-store";
+import { useAsyncUtilHangWatchdog } from "@/test/async-util-hang-watchdog";
+
+useAsyncUtilHangWatchdog();
 
 afterEach(() => {
   cleanup();
@@ -208,6 +211,15 @@ test("the Docker tab renders while global config is still loading", async () => 
   expect(screen.queryByText("Loading Docker stats...") === null).toBe(true);
 });
 
+/**
+ * Clicks a button once it can be clicked. The Docker panel disables its actions
+ * while one of them runs, and a click on a disabled button does nothing.
+ */
+async function clickOnceEnabled(button: () => HTMLElement) {
+  await waitFor(() => expect((button() as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button());
+}
+
 test("a remote workspace opens Docker in parent Settings and every action targets its selected host", async () => {
   const nodes = [
     {
@@ -303,16 +315,16 @@ test("a remote workspace opens Docker in parent Settings and every action target
     screen.getAllByRole("button", { name: "Build box" })[0]!.getAttribute("aria-pressed"),
   ).toBe("true");
   expect(screen.getByText(/Remote project/)).toBeTruthy();
-  fireEvent.click(screen.getByTitle("Stop container"));
+  await clickOnceEnabled(() => screen.getByTitle("Stop container"));
   await waitFor(() =>
     expect(routed.some((call) => call.command === "docker_stop_container")).toBe(true),
   );
-  fireEvent.click(screen.getByTitle("Delete container"));
+  await clickOnceEnabled(() => screen.getByTitle("Delete container"));
   await waitFor(() =>
     expect(routed.some((call) => call.command === "docker_remove_container")).toBe(true),
   );
 
-  fireEvent.click(screen.getByTitle("Reattach to project"));
+  await clickOnceEnabled(() => screen.getByTitle("Reattach to project"));
   const dialog = screen.getByRole("alertdialog");
   fireEvent.pointerDown(within(dialog).getByRole("combobox"), {
     button: 0,
@@ -320,7 +332,7 @@ test("a remote workspace opens Docker in parent Settings and every action target
     pointerType: "mouse",
   });
   fireEvent.click(await screen.findByRole("option", { name: "Remote project" }));
-  fireEvent.click(within(dialog).getByRole("button", { name: "Reattach" }));
+  await clickOnceEnabled(() => within(dialog).getByRole("button", { name: "Reattach" }));
   await waitFor(() =>
     expect(routed.some((call) => call.command === "reattach_container")).toBe(true),
   );
@@ -329,12 +341,12 @@ test("a remote workspace opens Docker in parent Settings and every action target
   );
   await waitFor(() => expect(screen.queryByRole("alertdialog") === null).toBe(true));
 
-  fireEvent.click(screen.getByRole("button", { name: "Review cleanup…" }));
+  await clickOnceEnabled(() => screen.getByRole("button", { name: "Review cleanup…" }));
   await screen.findByText("Can be removed (1)");
-  fireEvent.click(screen.getByRole("button", { name: "Remove 1 selected" }));
+  await clickOnceEnabled(() => screen.getByRole("button", { name: "Remove 1 selected" }));
   await screen.findByText(/1 removed/);
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Download image" }));
+  await clickOnceEnabled(() => screen.getByRole("button", { name: "Close" }));
+  await clickOnceEnabled(() => screen.getByRole("button", { name: "Download image" }));
   await waitFor(() =>
     expect(routed.some((call) => call.command === "start_host_image_update")).toBe(true),
   );

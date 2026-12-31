@@ -1,7 +1,7 @@
 # Antigravity branch validation: component-browser failures not caused by the branch
 
 - **ID:** 10016
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-23
 - **Branch:** `implement-antigravity-9e7cf43c6d05-r1`, head `ba2775723`
   plus the test fixes committed with this case.
@@ -122,3 +122,18 @@ Chromium selection without failure. Need the scroll position and focus target at
 the two missed locators to establish whether their waits share a cause. The
 17-spec Chromium run used five workers and zero retries (223 passed, 32 skipped,
 one failure in 10326).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `refresh moves between the pinned notice and footer…` | `e2e/NativeChatShellDockNotice.spec.ts` | Passed four repeats per project under load. |
+| `closing restores focus and makes the exiting rows inert` | `e2e/CompactRepositoryPopover.spec.ts` | Passed four repeats on desktop under load; the spec runs in no other project. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Closed: nothing in this file is left without an owner.

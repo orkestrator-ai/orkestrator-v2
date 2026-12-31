@@ -1,7 +1,7 @@
 # Qualification-tooling review repair: default and browser runs under host load
 
 - **ID:** 9959
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-13
 - **Snapshot:** `ed9e17607` on `qualification-tooling-1ab05fd26c00-r1` (base
   `17d28238c098b4443d1289df5c4ed75e7cc2802e`), the review repair for to-do
@@ -272,3 +272,31 @@ The restored-row failure recorded above (`lastOutcome` null instead of
 `"converged"`) now has its own case with its cause and fix:
 [10686](../native-agents-and-transcripts/10686-scroll-return-outcome-read-before-settled.md).
 The other owners in this case are unaffected.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `a remount after a…` | `apps/web/src/hooks/useVirtuosoScrollState.return.test.ts` | Own case: [10686](../native-agents-and-transcripts/10686-scroll-return-outcome-read-before-settled.md) (resolved). |
+| `short and restored open groups have no mount animation` | `e2e/ToolGroupFold.spec.ts` | Passed four repeats per project under load. |
+| `each keeps its own prompt until its own…` | `apps/web/src/components/projects/CoordinatorPanel.concurrency.test.tsx` | Passed 5 of 5 under load. |
+| `a command window with a leaf selected only offers scheduling on the window machine` and its neighbours | `apps/web/src/components/settings/SettingsPage.machine-routing.test.tsx` | Fixed: [10916](../web-ui/10916-component-tests-one-second-waits.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0382](../web-ui/0382-component-browser-parallel-load.md).
+
+The other 4 unit test files named here that still exist also ran under load; 2
+passed every run.
+
+- `agent-mail-store-size-bench.test.ts`: fixed,
+  [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
+- `gateway-proxy.test.ts`: own case, recurred and fixed again,
+  [10235](../previews-annotations-and-gateway/10235-pooled-disconnect-streaming-preconditions-never-held.md).
+
+Closed: nothing in this file is left without an owner.

@@ -106,7 +106,7 @@ test("an expanded tile stays expanded when the transcript remounts", async ({ pa
 test("find reveals a match below the mail preview and restores the saved expansion choice", async ({
   page,
 }) => {
-  await page.goto("/mail-tiles");
+  await page.goto("/mail-tiles?variant=transcript");
   const report = tiles(page).nth(0);
   await expect(report).toHaveAttribute("data-expanded", "false");
   // Keep another tile explicitly expanded while search temporarily opens the report.

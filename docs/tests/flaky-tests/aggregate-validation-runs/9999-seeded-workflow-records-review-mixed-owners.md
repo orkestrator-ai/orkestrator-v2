@@ -1,7 +1,7 @@
 # Seeded workflow records review: mixed-owner aggregate failures
 
 - **ID:** 9999
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-13
 - **Snapshot:** `f4be0d1d1` on `workflow-store-testing-551c328ddecd-r1` (base `17d28238c`), the Multi Review validation for the `dev:test --seed-workflow-records` change.
 - **Original command:**
@@ -236,3 +236,26 @@ presets > choosing a preset writes plain level and areaLevels” exceeded
 passed in 1.4 s. A concurrent lint process hit its 300 s watchdog and the
 container reached its memory limit repeatedly. The long delay before the
 test timeout fired suggests process starvation.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `a remote workspace opens Docker in parent Settings…` | `apps/web/src/components/settings/SettingsPage.test.tsx` | Fixed: [10842](../web-ui/10842-settings-page-docker-click-while-disabled.md) |
+| `a reset drops what is queued for the connection and counts it as dropped` | `e2e/agent-testing/remote-bandwidth-meter.test.ts` | Fixed: [10860](../previews-annotations-and-gateway/10860-bandwidth-meter-reset-before-answer.md) |
+| The store-size benchmark cases | `apps/backend/tests/agent-mail-store-size-bench.test.ts` | Fixed: [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md) |
+| `passes the complete composer…` | `apps/web/src/components/native-agent/AgentNativeTab.parity.test.tsx` | Passed 4 of 4 under load. |
+| `config gates emitted paths…` | `apps/desktop/tests/source-hint-emitter-vite.integration.test.ts` | Passed 5 of 5 under load. |
+| Unnamed baseline failure | `apps/backend/src/core/diff-baseline.test.ts` | Passed 5 of 5 under load. |
+| `choosing a preset writes plain level and areaLevels` | `apps/web/src/components/settings/LogDetailSettings.test.tsx` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 2 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

@@ -18,7 +18,14 @@ import {
 } from "../electron/browser-preview-pins-script";
 import { browserPreviewResponsiveProbeScript } from "../electron/browser-preview-capture-responsive";
 import { browserPreviewCaptureProbeScript } from "../electron/browser-preview-annotation-script";
-import { click, page, setRect, type Json } from "./browser-preview-page-harness";
+import {
+  click,
+  onStoppedClock,
+  onStoppedClockUntilSettled,
+  page,
+  setRect,
+  type Json,
+} from "./browser-preview-page-harness";
 
 type Harness = ReturnType<typeof page>;
 type Rect = { x: number; y: number; width: number; height: number };
@@ -27,8 +34,14 @@ type Kit = {
   sensitiveScan: (budget?: unknown) => { rects: Rect[]; complete: boolean };
 };
 
-const kitIn = (harness: Harness): Kit =>
-  harness.window.eval(`${browserPreviewAnchorKitSource()}()`) as Kit;
+/** The kit with its scans on a stopped clock: these tests assert its counts, not its 100 ms. */
+const kitIn = (harness: Harness): Kit => {
+  const kit = harness.window.eval(`${browserPreviewAnchorKitSource()}()`) as Kit;
+  return {
+    createBudget: kit.createBudget,
+    sensitiveScan: (budget) => onStoppedClock(() => kit.sensitiveScan(budget)),
+  };
+};
 
 const isMask = (node: { style: { background: string } }) =>
   node.style.background === "rgb(31, 35, 40)" || node.style.background === "#1f2328";
@@ -72,7 +85,7 @@ describe("sensitive-field masks inside open shadow roots", () => {
     harness.start("element");
     click(harness, harness.document.getElementById("go")!);
 
-    const probe = (await harness.prepare())!;
+    const probe = (await onStoppedClockUntilSettled(() => harness.prepare()))!;
 
     expect(probe.sensitive).toEqual([rects.pw, rects["inner-pw"], rects.card, rects.otp]);
     expect(probe.sensitiveComplete).toBe(true);
@@ -83,14 +96,16 @@ describe("sensitive-field masks inside open shadow roots", () => {
     const harness = page(`<x-form></x-form><button id="go">Go</button>`);
     harness.start("element");
     click(harness, harness.document.getElementById("go")!);
-    expect((await harness.prepare())!.sensitive).toEqual([]);
+    expect((await onStoppedClockUntilSettled(() => harness.prepare()))!.sensitive).toEqual([]);
     const root = harness.document.querySelector("x-form")!.attachShadow({ mode: "open" });
     root.innerHTML = `<input type="password">`;
     const rect = { x: 10, y: 40, width: 100, height: 20 };
     setRect(root.querySelector("input")!, rect);
 
     const after = JSON.parse(
-      harness.window.eval(browserPreviewCaptureProbeScript("capture-1")) as string,
+      onStoppedClock(() =>
+        harness.window.eval(browserPreviewCaptureProbeScript("capture-1")),
+      ) as string,
     );
     expect(after.sensitive).toEqual([rect]);
     expect(after.sensitiveComplete).toBe(true);
@@ -104,12 +119,15 @@ describe("sensitive-field masks inside open shadow roots", () => {
       root.innerHTML = Array.from({ length: count }, () => `<input type="password">`).join("");
       const rect = { x: 10, y: 40, width: 100, height: 20 };
       for (const input of root.querySelectorAll("input")) setRect(input, rect);
-      const encoded = await harness.window.eval(
-        browserPreviewResponsiveProbeScript({
-          target: null,
-          deadlineMs: 100,
-          quietMs: 1,
-        }),
+      const encoded = await onStoppedClockUntilSettled(
+        () =>
+          harness.window.eval(
+            browserPreviewResponsiveProbeScript({
+              target: null,
+              deadlineMs: 100,
+              quietMs: 1,
+            }),
+          ) as Promise<unknown>,
       );
       const probe = JSON.parse(encoded as string);
       expect(probe.sensitive).toEqual(Array.from({ length: Math.min(count, 32) }, () => rect));
@@ -297,8 +315,11 @@ describe("pins on hosts that attach their shadow root late", () => {
     });
     showPins(harness, [target], { definitionCheckMs: 5, definitionChecks: 3 });
 
-    await new Promise((done) => setTimeout(done, 120));
     // One read when the resolver reported the host, then three timed checks.
+    while (checks < 4) await new Promise((done) => setTimeout(done, 5));
+    // A fifth check would be due 5 ms later. Its timer would be set before this
+    // one, so it would fire first however late both are.
+    await new Promise((done) => setTimeout(done, 60));
     expect(checks).toBe(4);
     expect(snapshotOf(harness).diagnostics.passes).toBe(1);
   });

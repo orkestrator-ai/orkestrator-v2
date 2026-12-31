@@ -1,7 +1,7 @@
 # Composer item 2001 browser review retries
 
 - **ID:** 10176
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-08
 
 Review of `bc43ee4cb` on base `922113751a` observed these failures on 2026-12-08.
@@ -38,3 +38,22 @@ batch with retries disabled. None failed. Need an eight-worker failing trace wit
 browser and runner timestamps to explain the multi-minute gaps around 30 s
 assertions. The 17-spec Chromium run used five workers and zero retries (223
 passed, 32 skipped, one failure in 10326).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `Changes keeps its selected style…` | `e2e/DiffBase.spec.ts` | Passed four repeats per project under load. |
+| `the desktop diff keeps its mode controls and full-ref tooltip` | `e2e/DiffViewerMobile.spec.ts` | Passed four repeats on desktop under load; the test is for desktop only. |
+| `an inactive mounted diff cannot receive staging focus or keyboard activation` | `e2e/DiffViewerMobile.spec.ts` | Passed four repeats per project under load. |
+| `a historical launch stays ended…` | `e2e/ended-agent.spec.ts` | Passed four repeats per project under load. |
+| The three attention row cases | `e2e/EnvironmentAttention.spec.ts` | Passed four repeats per project under load. |
+| The three network policy cases | `e2e/EnvironmentNetworkPolicy.spec.ts` | Passed four repeats per project under load. |
+
+Cases linked above that are still open:
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md).
+
+Closed: nothing in this file is left without an owner.

@@ -4,12 +4,7 @@ import path from "node:path";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { StorageService } from "../src/core/storage/service.js";
 
-/** Reads a non-negative numeric `--name value` option from the command line. */
-export function benchOption(name: string, fallback: number): number {
-  const index = process.argv.indexOf(`--${name}`);
-  const value = index === -1 ? undefined : Number(process.argv[index + 1]);
-  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : fallback;
-}
+export { benchOption } from "./bench-option.js";
 
 export interface AgentMailBenchFixture {
   dataDir: string;

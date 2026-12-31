@@ -1,7 +1,7 @@
 # Transcript repair browser validation: intermittent owner failures
 
 - **ID:** 7272
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-06
 - **Original command:** `ORKESTRATOR_E2E_PORT=14827 mise run test:logged -- --name browser -- mise run test:browser`
 - **Worker configuration:** Playwright config defaults, both Chromium viewport projects; isolated owner commands used separate fixture ports and artifact directories.
@@ -145,3 +145,22 @@ in the five-worker Chromium batch. Neither failed. Need the blocked-popup fallba
 state and consecutive layout measurements during the original reversal to
 distinguish the two waits. The 17-spec Chromium run used five workers and zero
 retries (223 passed, 32 skipped, one failure in 10326).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `delayed failure retains a user-activated browser escape after a blocked popup` | `e2e/PullRequestTranscriptPane.spec.ts` | Passed four repeats per project under load. |
+| `hidden documents stop coordinated reads and resume reconciles critical reads first` | `e2e/ReadCoordinator.spec.ts` | Passed four repeats per project under load. |
+| `real panels restore width, bound reversal pins and release once` | `e2e/SidebarMotion.spec.ts` | Passed four repeats per project under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[9924](9924-auto-pipeline-fix-browser-owners.md).
+
+Closed: nothing in this file is left without an owner.

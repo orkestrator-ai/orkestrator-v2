@@ -68,5 +68,5 @@ describe("agent mail store size benchmark", () => {
       expect(row.injectClaimMs.ms).toBeGreaterThan(0);
       expect(row.backoffResetMs.ms).toBeGreaterThan(0);
     }
-  }, 30_000);
+  }, 180_000); // The benchmark itself takes 10 to 15 seconds of CPU, more than a busy host spares in 60.
 });

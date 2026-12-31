@@ -1,7 +1,7 @@
 # Keyboard shortcuts menu branch validation (2026-10-27)
 
 - **ID:** 1130
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `keyboard-shortcuts-8ea8474c65c7-r1` (HEAD `be5fdcf35` before the validation fixes), against `origin/main` `863b57821`.
 - **Changed areas:** `apps/desktop/electron` (menu, native input, previews), `apps/web` (shortcuts dialog, design frame bridge), `packages/protocol` (shortcut matcher), `e2e/` and docs. No backend, bridge or root-script source changed.
@@ -210,3 +210,36 @@ Open on Linux at `fc552f5`. MessageRenderBoundary passed at three workers.
 Backend-core passed in a two-worker batch with design lifecycle. Recover the
 missing test titles and elapsed times to check whether either actually hit the old
 default.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Unnamed timing failure | `apps/backend/tests/backend-core.test.ts` | Passed 5 of 5 under load. |
+| Unnamed timing failure | `apps/web/src/components/chat/MessageRenderBoundary.test.tsx` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[1131](../design-canvas-and-artifacts/1131-design-electron-graceful-quit-deadline.md),
+[9806](../previews-annotations-and-gateway/9806-annotation-capture-stale-frame-after-dpr2-relaunch.md).
+
+The other 15 unit test files named here that still exist also ran under load; 12
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+- `tmux-commands-teardown.test.ts`: a product fault, fixed,
+  [10872](../backend-services-and-tooling/10872-tmux-poll-drops-session-on-unlinked-socket.md).
+- `conformance-execution-policy-live.test.ts`: two of its four cases need the command
+  sandbox's tools, which this host does not have; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+- `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
+  command sandbox's tools; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+Closed: nothing in this file is left without an owner.

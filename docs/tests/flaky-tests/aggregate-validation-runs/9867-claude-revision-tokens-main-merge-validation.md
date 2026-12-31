@@ -340,3 +340,35 @@ Open on Linux at `fc552f5`. release-desktop and GlobalSettingsDefaults passed
 twice at three workers. Need the two unnamed assertions, the signed-out recovery
 test name and the Docker fixture seed read result. The latter also failed alone,
 so aggregate scheduling cannot explain all three.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| The unnamed root failures | `tests/unit/release/release-desktop.test.ts` | Passed 4 of 4 under load. |
+| The unnamed root failures | `tests/unit/components/GlobalSettingsDefaults.test.tsx` | Passed 4 of 4 under load. |
+| Signed-out Codex recovery | the isolated agent browser suite | **Not run:** needs the isolated gateway browser suite. |
+| The command-only seed-file read | `e2e/agent-testing/browser-gateway.spec.ts` | **Not run:** needs the isolated gateway browser suite. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[0272](../previews-annotations-and-gateway/0272-annotation-home-reload-native-view.md),
+[0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md).
+
+The other 17 unit test files named here that still exist also ran under load; 15
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+- `backend-process.test.ts`: fixed,
+  [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
+
+**Still missing:** signed-out Codex recovery and the seed-file read were not
+run: they need the isolated gateway browser suite with its built profile and
+Docker fixture.

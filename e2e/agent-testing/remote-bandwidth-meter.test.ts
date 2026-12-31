@@ -398,12 +398,15 @@ describe("counting link", () => {
       latencyMs: 30,
     });
     const client = await rawClient(link.url);
-    await client.writeParts(["GET /src/main.tsx HTTP/1.1\r\nhost: x\r\n\r\n"]);
+    const request = "GET /src/main.tsx HTTP/1.1\r\nhost: x\r\n\r\n";
+    await client.writeParts([request]);
     // The answer is queued behind the 8 B/ms link: reset before it is delivered.
-    for (let attempt = 0; attempt < 100 && link.snapshot().peakQueuedBytes === 0; attempt += 1) {
+    // The request waits in the link too, so only a longer queue is the answer's.
+    const answerQueued = () => link!.snapshot().peakQueuedBytes > request.length;
+    for (let attempt = 0; attempt < 100 && !answerQueued(); attempt += 1) {
       await Bun.sleep(10);
     }
-    expect(link.snapshot().peakQueuedBytes).toBeGreaterThan(0);
+    expect(answerQueued()).toBe(true);
     client.socket.resetAndDestroy();
     for (let attempt = 0; attempt < 100 && link.snapshot().droppedBytes === 0; attempt += 1) {
       await Bun.sleep(10);

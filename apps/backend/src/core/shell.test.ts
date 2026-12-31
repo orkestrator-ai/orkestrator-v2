@@ -440,12 +440,14 @@ describe("runCommand capture", () => {
           "-e",
           `process.${stream}.write(Buffer.alloc(50 * 1024 * 1024 + 1, 120)); setInterval(() => {}, 1000)`,
         ],
-        { timeoutMs: 3_000 },
+        // Long enough that a busy host cannot spend it on starting the process.
+        { timeoutMs: 30_000 },
       ).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(CommandFailedError);
       expect((failure as CommandFailedError).timedOut).toBe(false);
       expect((failure as CommandFailedError).message.length).toBeLessThanOrEqual(50 * 1024 * 1024);
-      expect(Date.now() - started).toBeLessThan(2_000);
+      // The process never exits by itself, so only the limit can end it this early.
+      expect(Date.now() - started).toBeLessThan(20_000);
     });
   }
 

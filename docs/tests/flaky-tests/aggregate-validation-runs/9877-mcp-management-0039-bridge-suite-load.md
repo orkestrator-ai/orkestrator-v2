@@ -1,7 +1,7 @@
 # MCP management (0039) validation: Codex and Claude bridge suites under host load
 
 - **ID:** 9877
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-22
 - **Context:** validating the 0039 MCP management branch (Codex MCP status paging, Claude MCP error redaction, shared `@orkestrator/protocol/secret-redaction`) while a live Pi MCP Playwright run drove a `dev:test` profile on the same Mac.
 - **Original commands and failures:**
@@ -96,3 +96,27 @@ Open on Linux at `fc552f5`. The Claude cache selection passed as part of 105 tes
 and the Codex row and transcript owners passed 114/114 at two workers. Missing
 historical diagnostics for cache, row, output and PDF failures prevent matching
 them to one timer. Need per-test errors from a failing run.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `caches an absent slice without re-parsing…` | `bridges/claude-bridge/src/services/json-file-cache.test.ts` | Passed 5 of 5 under load. |
+| Three cases on rows past the tracking bound and sub-agent probes | `bridges/codex-bridge/src/app-server-runtime-rows.test.ts` | Passed 4 of 4 under load. |
+| `stringifies primitive and structured…` | `bridges/codex-bridge/src/subagent-transcript.test.ts` | Passed 4 of 4 under load. |
+| `refuses over the page ceiling…` | `apps/backend/src/core/transcript-artifacts/preview-print.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 8 unit test files named here that still exist also ran under load; 7
+passed every run.
+
+- `conformance-execution-policy-live.test.ts`: two of its four cases need the command
+  sandbox's tools, which this host does not have; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+Closed: nothing in this file is left without an owner.

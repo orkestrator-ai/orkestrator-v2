@@ -1,7 +1,7 @@
 # Codex saved rules (todo 0160) branch validation
 
 - **ID:** 1170
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0160-codex-saved-rules-94d86804329e` at `0d325203a`,
   based on `origin/main` `863b57821`. The branch changes
@@ -141,3 +141,29 @@ Open on Linux at `fc552f5`. commands-registry-environments passed in the
 two-worker backend selection. The old queued-stop failure also occurred twice
 alone. Need the original start and stop sequence and rejection before attributing
 it to parallelism.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `queues a local stop behind a background start…` | `apps/backend/tests/commands-registry-environments.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 13 unit test files named here that still exist also ran under load; 11
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+- `conformance-execution-policy-live.test.ts`: two of its four cases need the command
+  sandbox's tools, which this host does not have; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+- `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
+  command sandbox's tools; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+Closed: nothing in this file is left without an owner.

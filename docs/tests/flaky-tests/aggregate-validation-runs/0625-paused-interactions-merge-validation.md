@@ -1,7 +1,7 @@
 # Paused-interaction qualification main-merge validation
 
 - **ID:** 0625
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-21
 - **Merge:** `origin/main` at `d4171748` into `eb9da37a` on
   `qualify-paused-interactions-past-10min-2a03d32f86f4`.
@@ -370,3 +370,31 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. AddProjectDialog passed twice in the three-worker root
 selection. Need the ordering of picker completion, remote lookup and URL
 assertion. An empty URL after 171 ms gives no evidence of a runner deadline.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `detects the Git remote for a directory selected by…` | `tests/unit/components/AddProjectDialog.test.tsx` | Passed 4 of 4 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0382](../web-ui/0382-component-browser-parallel-load.md),
+[2398](../previews-annotations-and-gateway/2398-service-preview-paste-stray-character.md),
+[0272](../previews-annotations-and-gateway/0272-annotation-home-reload-native-view.md).
+
+The other 7 unit test files named here that still exist also ran under load; 5
+passed every run.
+
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
+- `http.test.ts`: all 81 tests passed; the runner lost their count and reported none.
+
+Closed: nothing in this file is left without an owner.

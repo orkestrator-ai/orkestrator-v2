@@ -1,7 +1,7 @@
 # 2026-09-08 coordinator action validation
 
 - **ID:** 0006
-- **Status:** open
+- **Status:** resolved
 - **Original command:** `bun run test:logged -- --name composite-full-suite -- bun run test`
   with the default eight-worker aggregate budget (four root workers, two bridge
   workers, two workspace workers). The root group reported 4068 pass, 3 skip,
@@ -151,3 +151,25 @@ Open on Linux at `fc552f5`. The commands-environment owner passed in a six-file
 backend run with three workers. The original 77 ms Git SIGKILL precedes the
 deadline. Identifying the sender needs process or host kill records from a failing
 run.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `rejects a local HEAD that git did not report as a commit sha` | `apps/backend/tests/commands-environment.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 8 unit test files named here that still exist also ran under load; 6
+passed every run.
+
+- `state-sync.test.ts`: fixed,
+  [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+
+Closed: nothing in this file is left without an owner.

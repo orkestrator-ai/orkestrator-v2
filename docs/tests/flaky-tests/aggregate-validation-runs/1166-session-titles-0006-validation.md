@@ -1,7 +1,7 @@
 # Session titles and history (todo 0006) branch validation
 
 - **ID:** 1166
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0006-session-titles-and-history-dd982dac8857`, based on
   `origin/main` `863b57821`. The branch changes the backend title service and
@@ -199,3 +199,28 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. App and gateway passed 171/171 with two workers. The
 keyboard branch scenario now lives in AgentLaunchDialogNativePopup and passed both
 projects twice. Need probe and keyboard event order if either symptom returns.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `keeps the first startup diagnostic when the…` | `apps/web/src/App.test.tsx` | Passed 5 of 5 under load. |
+| `selects a native branch suggestion…`, now in its own spec | `e2e/AgentLaunchDialogNativePopup.spec.ts` | Passed four repeats per project under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 25 unit test files named here that still exist also ran under load; 23
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
+
+Closed: nothing in this file is left without an owner.

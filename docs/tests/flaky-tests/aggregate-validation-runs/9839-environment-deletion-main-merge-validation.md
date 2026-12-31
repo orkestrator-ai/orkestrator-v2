@@ -3,7 +3,7 @@
 The relocated test in the recorded commands now lives at `apps/backend/src/core/review/worktree-fingerprint.test.ts`.
 
 - **ID:** 9839
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-06
 - **Original command:** `mise run test:logged -- --name merge-default -- mise run test`
 - **Merge parents:** `aeb6617edd1cc0a525c74eedf2b432584ac83b41` and `9f94b114204f3f98c643bc3489d2ac7d2c5220c6`.
@@ -353,3 +353,33 @@ on a failing host and names of the interrupted preparation tests. The complete
 container-readiness-boot-wait owner passed three times each on cores 9 and 7 with
 three burners and one Bun worker (24/24 on core 7). These are real shell probes
 against fake Docker.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `a pending shell probe is clipped to the remaining overall deadline` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+| `renews an expired shell wait window…` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+| `returns as soon as the current boot is ready…` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+| Two unnamed CLI project-expansion failures and an unnamed terminal-input-resume failure | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[6193](../backend-services-and-tooling/6193-webkit-generation-reader-einval.md).
+
+The other 18 unit test files named here that still exist also ran under load; 16
+passed every run.
+
+- `path-safety.test.ts`: failed only because the shell that ran it creates private
+  files; [10733](../backend-services-and-tooling/10733-path-safety-private-umask.md)
+  is that case, fixed on `main` during these runs.
+- `electron-startup-recovery.integration.test.ts`: not a failure. It was named because
+  no suite owned it, and the `test-suite-ownership` guard passes now. It cannot
+  pass here, because it needs an Electron desktop.
+
+Closed: nothing in this file is left without an owner.

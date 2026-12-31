@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,14 @@ import { requestUrl, startGateway } from "./gateway-test-harness.js";
 import { readNodeMachineLoad } from "../src/core/control-mcp/machine-load.js";
 import { OrkestratorBackend } from "../src/core/index.js";
 import type { MachineLoadSampler } from "../src/core/machine-load.js";
+import { leavePortableWorker } from "../src/core/portable-worker-test-support.js";
+
+// Both backends are ordinary installs; a portable worker cannot register machines.
+let restorePortableWorker: () => void;
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
+afterEach(() => restorePortableWorker());
 
 function backend(dataDir: string) {
   return new OrkestratorBackend({

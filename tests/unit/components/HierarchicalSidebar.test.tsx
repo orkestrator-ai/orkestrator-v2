@@ -39,6 +39,7 @@ import * as realUseEnvironments from "@/hooks/useEnvironments";
 import * as realUseEnvironmentDiffStats from "@/hooks/useEnvironmentDiffStats";
 import * as realBackend from "@/lib/backend";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
+import { useAsyncUtilHangWatchdog } from "../../../apps/web/src/test/async-util-hang-watchdog";
 
 const realDndCoreSnapshot = { ...realDndCore };
 const realUseProjectsSnapshot = { ...realUseProjects };
@@ -244,6 +245,8 @@ function mockActivityRowOffsetTop(
 }
 
 describe("HierarchicalSidebar", () => {
+  useAsyncUtilHangWatchdog();
+
   test("a bound repository heading leads with its tile and offers repository actions, not folder ones", async () => {
     const previousView = useMachineViewStore.getState();
     const previousNative = window.orkestrator;

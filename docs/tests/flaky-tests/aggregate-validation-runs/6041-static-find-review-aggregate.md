@@ -1,7 +1,7 @@
 # Static Find review aggregate assertions
 
 - **ID:** 6041
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 - **Original command:** `mise run test`, prepared at `c0808605ddf1d4ecb421db6493f91018f1199b56`; concurrent aggregate groups, granted worker configuration not retained in the review package.
 - **Evidence:** `.orkestrator/review-artifacts/review-validation-72ace150-e330-4d03-bde1-fdc95c60e6e0/validation-04.stdout.txt`.
@@ -46,3 +46,19 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. Web gateway passed at two workers and delegation-wakes
 at three. Need the base URL during frame construction and the close versus wake
 adoption order. These are different assertion failures without a common clock.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `reassembles a direct fetch frame split across chunk boundaries` | `apps/web/src/lib/native/web-gateway.test.ts` | Passed 5 of 5 under load. |
+| `a close during main reconciliation leaves report kind unselected until adoption` | `apps/backend/src/core/coordinator/delegation-wakes.test.ts` | Passed 5 of 5 under load. |
+| The preparation run's other failures | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Closed: nothing in this file is left without an owner.

@@ -1,7 +1,7 @@
 # E8 recorded backend failures
 
 - **ID:** 4843
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-05
 
 Preparation's `mise run test` at cd5b0142 reported:
@@ -268,3 +268,21 @@ its exit status.
 
 The runner's one-worker retry of the owning file passed in 1.1 s.
 `mise run flaky:recurrence -- 4843 --base e451e8e1e` reported the case open.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| The three `LoopbackListenerOwnership on this host` cases (`::`, `127.0.0.1`, same port) | `apps/backend/src/core/previews/listener-ownership.test.ts` | Own case, open: [10892](../previews-annotations-and-gateway/10892-listener-ownership-macos-attribution.md) |
+| `preserves timeout and termination signal as structured failure metadata` | `apps/backend/tests/shell.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 2 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

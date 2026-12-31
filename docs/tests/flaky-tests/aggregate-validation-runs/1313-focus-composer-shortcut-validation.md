@@ -1,7 +1,7 @@
 # Focus composer shortcut review validation
 
 - **ID:** 1313
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-29
 - **Branch:** `focus-input-shortcut-049973214627-r1`, uncommitted changes on
   `022238f56`.
@@ -176,3 +176,20 @@ the five-worker component selection. Its sole failure was the annotation case in
 match any recurrence. ACP transcript and policy narrowing passed 72/72 at two
 workers. The 17-spec Chromium run used five workers and zero retries (223 passed,
 32 skipped, one failure in 10326).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| An unnamed ACP child-limit assertion and 68 browser failures without names | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 7 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

@@ -1,7 +1,7 @@
 # To-do 6280 preparation: five backend and desktop failures triaged related through a comment
 
 - **ID:** 6624
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-06
 - **Original command:** `mise run test` in review preparation, macOS arm64, Bun 1.4.4. It ended incomplete at the 1,800 s group deadline.
 - **Commit:** `25ae4c6ea` (branch `transcript-list-rerender-a8a1359db14b-r1`). The branch changes files under `apps/web/`, `e2e/` and `docs/` only; nothing under `apps/backend/`, `apps/desktop/`, `packages/`, `bridges/` or `scripts/`.
@@ -74,3 +74,21 @@ times during the 120 ms assertion and a shell renewal timeline. Neither wait is
 controlled by the aggregate watchdog. The complete container-readiness-boot-wait
 owner passed three times each on cores 9 and 7 with three burners and one Bun
 worker (24/24 on core 7). These are real shell probes against fake Docker.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `renews an expired shell wait window…` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+| `:defined check is bounded for a…` | `apps/desktop/tests/browser-preview-shadow-follow-ups.test.ts` | Fixed: [10857](../previews-annotations-and-gateway/10857-shadow-defined-check-count-sampled.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 5 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

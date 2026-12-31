@@ -3,7 +3,7 @@
 Current path for the recorded account file is `apps/backend/src/core/agent-accounts/accounts.test.ts`.
 
 - **ID:** 0630
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-10-21
 - **Merge baseline:** `1a365c12069dc8f8b2333a9cc608434378e28f8c`
 - **Merged main:** `4608d8299`
@@ -289,3 +289,34 @@ Open on Linux at `fc552f5`. Checked vendor CLI selection. The PATH installation 
 under 2.2.5 and the manifest requires 2.5.1. Default discovery reads the installed
 app toolchain, excluded here. Repeat the offline policy owner with a disposable
 pinned executable and measure CLI startup separately from the 20 s operation.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| OpenCode execution policy, 20 s limit | `apps/backend/src/core/conformance-execution-policy.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md),
+[0382](../web-ui/0382-component-browser-parallel-load.md),
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[9856](../web-ui/9856-globalstyles-reduced-motion-page-crash.md),
+[0206](../web-ui/0206-globalstyles-touch-geometry-not-coarse-pointer.md).
+
+The other 15 unit test files named here that still exist also ran under load; 13
+passed every run.
+
+- `accounts.test.ts`: own case, fixed on `main` during these runs,
+  [10742](../backend-services-and-tooling/10742-accounts-post-login-lookup-not-awaited.md).
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
+
+Closed: nothing in this file is left without an owner.

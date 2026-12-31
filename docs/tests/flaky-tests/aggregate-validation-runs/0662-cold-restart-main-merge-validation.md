@@ -1,7 +1,7 @@
 # Cold-restart main-merge validation limits
 
 - **ID:** 0662
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-21
 - **Scope:** merge `origin/main` at `d4171748` into `e9e603a3` on `qualify-cold-restart-reconcile-c5a876531b5f`; 44 incoming or resolved paths, including backend, desktop, renderer, protocol, Docker and test changes.
 - **Configuration:** pinned Bun 1.4.3; concurrent worktrees occupied all 18 host scheduler slots at admission. This establishes queue contention, not the cause of individual assertion failures.
@@ -223,3 +223,27 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. test-diagnostic-bounds passed twice at three workers.
 Need the test title and elapsed time to distinguish an explicit bound from the
 former default. The repository scan has since moved to guards.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Unnamed test | `tests/unit/test-diagnostic-bounds.test.ts` | Passed 4 of 4 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0382](../web-ui/0382-component-browser-parallel-load.md),
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[2400](../previews-annotations-and-gateway/2400-annotation-source-hints-add-note-focus.md),
+[10082](../previews-annotations-and-gateway/10082-annotation-first-click-after-launch-not-selected.md),
+[0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md).
+
+The other 7 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

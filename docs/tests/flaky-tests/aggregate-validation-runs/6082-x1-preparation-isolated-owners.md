@@ -1,7 +1,7 @@
 # X1 preparation failures whose owners pass alone
 
 - **ID:** 6082
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-05
 - **Original command:** `mise run test:logged -- --name review-default-tests -- mise run test`
 - **Commit:** `e6d400a5adecf4c62ce46e35d127053a0eb92ce6`
@@ -106,3 +106,20 @@ when the two-second wait fails. The portable input owners already wait for
 capacity. The complete container-readiness-boot-wait owner passed three times each
 on cores 9 and 7 with three burners and one Bun worker (24/24 on core 7). These
 are real shell probes against fake Docker.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `renews an expired shell wait window…` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 7 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

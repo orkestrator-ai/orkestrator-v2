@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/native-agent/service-reconciliation.test.ts`.
 
 - **ID:** 1215
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `flow-graph-node-faces-tokens-6a89c0a23e19` at `4814836ca`, on
   `origin/main` `405bb445e`. The branch changes the build pipeline supervisor
@@ -121,3 +121,22 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. acceptance-sharing passed in the three-worker backend
 selection. Need the V09 alias watcher event sequence and lifecycle hook failures
 from the isolated reproduction. Those also occurred outside aggregate admission.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `V09` acceptance case | `apps/backend/src/core/change-tracking/acceptance-sharing.test.ts` | Passed 5 of 5 under load. |
+| Local stop case | `apps/backend/tests/commands-registry-environments.test.ts` | Passed 5 of 5 under load. |
+| Rename case | `apps/backend/tests/commands-registry-environments-create.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 15 unit test files named here that still exist also ran under load;
+all passed every run.
+
+Closed: nothing in this file is left without an owner.

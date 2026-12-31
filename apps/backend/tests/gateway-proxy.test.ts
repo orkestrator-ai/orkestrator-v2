@@ -49,6 +49,7 @@ import {
   openCompressedEventStream,
   readGatewayMetrics,
   requestUrl,
+  runScenarioScript,
   startGateway,
   waitUntil,
 } from "./gateway-test-harness.js";
@@ -1043,8 +1044,6 @@ describe("remote gateway", () => {
       import { createServer, request as httpRequest, ServerResponse } from "node:http";
       import { connect } from "node:net";
 
-      setTimeout(() => { console.log("TIMED_OUT"); process.exit(1); }, 25000);
-
       // The buffered case needs request A still in the gateway's codec when A's
       // client leaves. A large body was once slow enough to hold it there, but
       // Bun 1.5's zlib gzips 16 MB before request B arrives, so A was always
@@ -1066,6 +1065,10 @@ describe("remote gateway", () => {
         return originalGzip.call(this, buffer, ...rest);
       };
       const { OrkestratorGateway } = await import(${JSON.stringify(gatewayModule)});
+      // Started once the gateway is loaded: on a starved host loading it takes
+      // longer than the whole scenario. A load that hangs is ended by the
+      // parent's limit on this process (runScenarioScript).
+      setTimeout(() => { console.log("TIMED_OUT"); process.exit(1); }, 25000);
 
       const body = randomBytes(${streaming ? 256 * 1024 : 12 * 1024 * 1024}).toString("base64");
       let downstreamFinished = false;
@@ -1079,11 +1082,17 @@ describe("remote gateway", () => {
       let downstreamBlocked = false;
       // Delay downstream finalization to model a slow drain independently of
       // kernel socket-buffer sizes. The actual HTTP upstream and pool stay real.
+      // Held until A has left, not for a fixed time: on a starved host a second
+      // could pass before B arrived, and A was then answered first every time.
+      let releaseEnd = () => {};
       const originalEnd = ServerResponse.prototype.end;
       ServerResponse.prototype.end = function (...args) {
         if (${streaming} && this.socket?.localPort === Number(gatewayUrl.port) && this.req.url?.endsWith("/big")) {
           downstreamDelayed = true;
-          setTimeout(() => { if (!this.destroyed) originalEnd.apply(this, args); }, 1000);
+          releaseEnd = () => {
+            releaseEnd = () => {};
+            if (!this.destroyed) originalEnd.apply(this, args);
+          };
           return this;
         }
         return originalEnd.apply(this, args);
@@ -1166,6 +1175,15 @@ describe("remote gateway", () => {
         clientA.on("data", () => { answered = true; });
         clientA.on("error", () => undefined);
         await finishedBig;
+        // The gateway must have taken in all of A's body and be held on A's side
+        // before B asks for a socket; how long that takes depends on the host.
+        const heldBy = Date.now() + 5000;
+        while (
+          !(${streaming} ? downstreamDelayed || downstreamBlocked : codecHeld) &&
+          Date.now() < heldBy
+        ) {
+          await Bun.sleep(5);
+        }
         await Bun.sleep(100);
 
         const heldArrived = new Promise((resolve) => { onHeld = resolve; });
@@ -1190,6 +1208,7 @@ describe("remote gateway", () => {
         await Bun.sleep(50);
         // A's codec finishes only now, after its client left.
         releaseCodec();
+        releaseEnd();
         releaseHeld();
         const result = await clientB;
         if (!preconditions) continue;
@@ -1203,20 +1222,29 @@ describe("remote gateway", () => {
     `,
       );
 
-      const scenario = Bun.spawn([process.execPath, scriptPath], {
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [exitCode, stdout, stderr] = await Promise.all([
-        scenario.exited,
-        new Response(scenario.stdout).text(),
-        new Response(scenario.stderr).text(),
-      ]);
+      const { exitCode, stdout, stderr } = await runScenarioScript(scriptPath);
       expect(stderr).toBe("");
       expect(stdout).toContain("SECOND_REQUEST_SERVED");
       expect(exitCode).toBe(0);
-    }, 30_000);
+    });
   }
+
+  test("a scenario child whose import never finishes is killed, not left running", async () => {
+    const dataDir = await createTempDir("ork-gateway-stalled-import-");
+    await writeFile(
+      path.join(dataDir, "stalled-module.ts"),
+      "setInterval(() => {}, 1_000);\nawait new Promise(() => {});\nexport {};\n",
+    );
+    const scriptPath = path.join(dataDir, "stalled-scenario.ts");
+    await writeFile(
+      scriptPath,
+      'await import("./stalled-module.ts");\nsetTimeout(() => process.exit(1), 1);\n',
+    );
+    // It rejects only after the child has exited.
+    await expect(runScenarioScript(scriptPath, 1_000)).rejects.toThrow(
+      "did not exit within 1000 ms and was killed (SIGKILL)",
+    );
+  });
 
   test("serves renderer requests through a configured dev server proxy", async () => {
     const devServer = createServer((request, response) => {

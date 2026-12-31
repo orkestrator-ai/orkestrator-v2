@@ -56,6 +56,7 @@ describe("activity sweep bridge ownership", () => {
       let home = "";
       let checkedCredentials = false;
       let ready: Promise<void>;
+      let exited: Promise<void> | undefined;
       const spawnFixture = (() => {
         child = spawn(
           process.execPath,
@@ -73,6 +74,7 @@ describe("activity sweep bridge ownership", () => {
           child!.stdout!.once("data", () => resolve());
           child!.once("error", reject);
         });
+        exited = new Promise<void>((resolve) => child!.once("exit", () => resolve()));
         return child;
       }) as typeof spawn;
       try {
@@ -103,6 +105,9 @@ describe("activity sweep bridge ownership", () => {
         expect(home).not.toBe("");
         expect(existsSync(home)).toBe(false);
         expect(readdirSync(root)).toEqual(["fake-auth.json"]);
+        // The bridge stops waiting after its 50 ms budget, which a busy host can
+        // spend before it reports the exit of a child that was already killed.
+        await exited;
         expect(child!.signalCode).toBe(ignoreTerm ? "SIGKILL" : "SIGTERM");
         expect(() => process.kill(child!.pid!, 0)).toThrow();
       } finally {

@@ -130,3 +130,28 @@ Open on Linux at `fc552f5`. Tried the current WebKit lane 1 owner on Linux. Laun
 failed before any assertion because Playwright reported missing libicu74 and
 libxml2 (log /tmp/orkestrator-test-run.6qeB1y/webkit.log.gz). Need a provisioned
 WebKit host and the received sink entries from the macOS mismatch.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `network, image, font and WebSocket attempts reach the sink zero times` (WebKit) | `apps/backend/src/core/transcript-artifacts/content-server.engines-webkit-1.test.ts` | **Not run:** needs WebKit's system libraries. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[2882](../web-ui/2882-multi-environment-ui-perf-chromium-launch-hook.md),
+[6193](../backend-services-and-tooling/6193-webkit-generation-reader-einval.md).
+
+The other 7 unit test files named here that still exist also ran under load; 6
+passed every run.
+
+- `HierarchicalSidebar.test.tsx`: fixed,
+  [10916](../web-ui/10916-component-tests-one-second-waits.md).
+
+**Still missing:** `content-server.engines-webkit-1.test.ts` was not run: it
+needs a machine with WebKit's libraries, and the entries the sink received.

@@ -1,7 +1,7 @@
 # Codex Default-mode question (todo 0161) branch validation
 
 - **ID:** 1175
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0161-codex-default-mode-question-2cf150514fc2`, based on
   `origin/main` `863b57821`. Outside `bridges/codex-bridge` and docs the
@@ -144,3 +144,23 @@ Open on Linux at `fc552f5`. The complete catalogue steer owner passed in a
 two-worker Claude run with 105 passes overall. Need the missing coalescing error
 and UUID counts from a failure. Its old isolated file duration does not identify a
 deadline.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `bounds coalesced input at 64…` | `bridges/claude-bridge/src/services/session-manager-catalog-steer.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 13 unit test files named here that still exist also ran under load; 12
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+
+Closed: nothing in this file is left without an owner.

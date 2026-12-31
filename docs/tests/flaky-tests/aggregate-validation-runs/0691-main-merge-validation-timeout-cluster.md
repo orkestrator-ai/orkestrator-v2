@@ -1,7 +1,7 @@
 # Main-merge validation timeout cluster
 
 - **ID:** 0691
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-22
 - **Original command:** `mise run test:logged -- --name merge-tests -- mise run test`
 - **Baseline:** `5528187a7e0dbc4d09f3a5c428724e16cc3d7a4c`; merged `origin/main` before committing.
@@ -212,3 +212,33 @@ Open on Linux at `fc552f5`. The logged-runner heartbeat case passed and pane
 persistence passed at three workers. The aggregate and admission checks passed
 127/127. Need queue and execution timestamps for the 456 s wait and the first
 failure preceding the short pane assertions.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `discards a context report that arrives after the…` | `bridges/claude-bridge/src/services/session-manager-core.test.ts` | Passed 4 of 4 under load. |
+| `applies each racing resume's own controls` | `bridges/acp-bridge/src/acp-session.test.ts` | Passed 4 of 4 under load. |
+| `surfaces a launch warning after bounded unsuccessful…` | `apps/web/src/components/terminal/PersistentTerminal.test.tsx` | Passed 5 of 5 under load. |
+| `releases a pinned Tests selection when…` | `apps/web/src/components/build-pipeline/BuildChatTab.test.tsx` | Passed 5 of 5 under load. |
+| `a refused call never ran, so it has no runtime` | `apps/web/src/components/chat/NativeMessage.part-meta.test.tsx` | Passed 5 of 5 under load. |
+| `worktree drift during host admission…` | `apps/backend/src/core/review/validation-worker.queue.test.ts` | Passed 5 of 5 on four busy cores. On one core the file always fails, which is [10665](../coordinator-and-multi-review/10665-slow-collector-third-command-still-queued.md). |
+| `a live design heartbeat keeps an unchanged wait…` | `tests/unit/run-logged.test.ts` | Passed 4 of 4 under load. |
+| Seven write, ordering and settling cases | `apps/web/src/lib/pane-layout-persistence.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 10 unit test files named here that still exist also ran under load; 8
+passed every run.
+
+- `validation-worker.lifecycle.test.ts`: fails on one core by design of its tests,
+  [10665](../coordinator-and-multi-review/10665-slow-collector-third-command-still-queued.md);
+  passed every run on four busy cores.
+- `TerminalContainer.view.test.tsx`: fixed,
+  [10829](../web-ui/10829-terminal-setup-recovery-first-module-load.md).
+
+Closed: nothing in this file is left without an owner.

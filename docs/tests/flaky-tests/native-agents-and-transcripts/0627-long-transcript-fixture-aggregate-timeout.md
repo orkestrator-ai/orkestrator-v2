@@ -1,7 +1,7 @@
 # Long transcript fixture exceeds its aggregate deadline
 
 - **ID:** 0627
-- **Status:** resolved
+- **Status:** open
 - **Test:** `long transcript fixture > bounded concurrency and queues; caches converge within bounds over 20 scroll/expand cycles`.
 - **Owner:** `apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx:309`.
 - **Observation date:** 2026-10-21.
@@ -83,3 +83,18 @@ cycle" check). Neither was applied; the owner passed alone after this change.
   `afterAll` restores the real `react-virtuoso` after the first pass, so every
   later pass runs without the windowed stand-in and fails at once on the
   missing `Details 8` toggle. Use fresh processes.
+
+## Recurrence, reopened (2026-12-31)
+
+- **Base:** `fb076263b`; `mise run flaky:recurrence -- 0627 --base fb076263b`
+  reported a real recurrence, because the base contains `beb1ec4c8`.
+- **Command:** `bun scripts/test-under-contention.ts --core <n> --burners 4 -- bun scripts/test-files.ts --parallel=1 apps/web/src/components/chat/rich-transcript.long-fixture.test.tsx`
+  on Linux, ten such runs side by side.
+- **Failure:** both runs failed. The case was stopped by its limit of 120 s; the one
+  recorded time is 121,114 ms. The other two tests of the file passed.
+- **Assessment:** the same limit as before. The slow tier keeps the case away from
+  the default run, but does not make it finish on a core shared with four busy
+  loops. How long it needs there is not known, as the limit cut it off.
+- **Status:** `open`. Nothing in the test changed.
+- **Needed:** the time of a run without the limit under the same load, then a limit
+  above it. Fewer cycles would weaken the check, as noted on 2026-11-06.

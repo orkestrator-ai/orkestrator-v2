@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/native-agent/command-catalogue-scale.test.ts`.
 
 - **ID:** 1009
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26
 - **Scope:** merging `origin/main` (`0a2ea7e3bfc4f0ae6190b884f0cdc67be6ad1061`) into remote host upgrades (`7a808817b017b8682a80372479e3d201d87b7b71`). The only code conflict was `apps/web/src/components/layout/AppDialogHost.test.tsx`; its unchanged section-navigation and restart assertions were combined and the complete owner passed. All failing owners below match `origin/main`.
 - **Original command:** `mise run test:logged -- --name merge-default-suite -- mise run test`, Bun 1.4.4 on Linux x64. Workspace/root/bridges/protocol reservations were 4/1/2/1 workers; web and backend used two Bun workers. Other worktrees were validating concurrently. The workspace and root groups waited 831.7 seconds for capacity; bridges waited 1088.1 seconds. Load average during owner checks was approximately 23–24.
@@ -101,3 +101,24 @@ Open on Linux at `fc552f5`. The registry-coordinator and artifact service-gaps
 owners passed with three and two workers respectively. DiskUsageSettings passed at
 two workers. Need sender or memory-pressure evidence for the Claude task and
 worker kills. Exit 137 alone cannot establish a timeout.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `picks, saves and resets both locations` | `apps/web/src/components/settings/DiskUsageSettings.test.tsx` | Passed 5 of 5 under load. |
+| `DesignRenderer with real Chromium` setup hook | `apps/backend/src/core/design/renderer.test.ts` | Passed 5 of 5 under load. |
+| `deduplicates concurrent build starts…` | `apps/backend/src/core/commands/registry-coordinator.test.ts` | Passed 5 of 5 under load. |
+| Worker killed with SIGKILL | `apps/backend/src/core/transcript-artifacts/service-gaps.test.ts` | Passed 5 of 5 under load. |
+| Claude bridge worker killed with SIGKILL | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 4 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

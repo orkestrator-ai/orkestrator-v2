@@ -1,7 +1,7 @@
 # Agent-mail main merge validation recurrences
 
 - **ID:** 0500
-- **Status:** open
+- **Status:** resolved
 - **Date:** 2026-10-19, macOS arm64, Bun 1.4.3.
 - **Merge:** `origin/main` into pre-merge HEAD `ce9e7791074ba1692d458ec65b347376316d6362`.
 - **Original command:** `mise run test:logged -- --name merge-tests -- mise run test`.
@@ -382,3 +382,28 @@ Open on Linux at `fc552f5`. Pi preflight passed 30/30 over two runs with one
 worker. Desktop credential rotation passed in a two-worker selection. Capture the
 cancellation acknowledgement and event-stream disconnect order separately on
 macOS. The two owners have different waits.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `cancel while Pi's preflight is held > acknowledges as pending and aborts the run the moment Pi accepts` | `bridges/pi-bridge/src/prompt-cancel-preflight.test.ts` | Passed 4 of 4 under load. |
+| `rotates the shared HTTP credential without losing command access`: the backend was not ready in time | `apps/desktop/tests/backend-process.test.ts` | Fixed: [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md) |
+| The same test: rotation refused on a portable worker (found in these runs) | `apps/desktop/tests/backend-process.test.ts` | Fixed: [10903](../backend-services-and-tooling/10903-desktop-token-rotation-inherits-worker-flag.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md).
+
+The other 14 unit test files named here that still exist also ran under load; 13
+passed every run.
+
+- `shell.test.ts`: fixed,
+  [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
+
+Closed: nothing in this file is left without an owner.

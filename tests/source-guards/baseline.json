@@ -177,7 +177,6 @@
     "apps/backend/tests/tmux-poll.test.ts": 1,
     "apps/backend/tests/tmux-session.test.ts": 1,
     "apps/backend/tests/worktree-watcher.test.ts": 5,
-    "apps/desktop/tests/artifact-host-manager.test.ts": 1,
     "apps/desktop/tests/backend-event-stream.test.ts": 1,
     "apps/desktop/tests/backend-process.test.ts": 1,
     "apps/desktop/tests/backend-relayed-events.test.ts": 3,

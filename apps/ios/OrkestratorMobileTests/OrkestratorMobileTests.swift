@@ -818,6 +818,10 @@ final class RemoteWebViewPolicyTests: XCTestCase {
             if ready as? Bool == true { break }
             try await Task.sleep(for: .milliseconds(50))
         }
+        // The gestures run in the content world the script is injected into.
+        // Each world wraps an event of its own, so a `timeStamp` set in the
+        // page's world is not the one the script reads: it would see the real
+        // time between the two events, and the long press would be a tap.
         let result = try await webView.evaluateJavaScript("""
             (() => {
               const event = (type, init, time) => {
@@ -866,7 +870,7 @@ final class RemoteWebViewPolicyTests: XCTestCase {
               tap("main");
               return document.activeElement !== input ? "ok" : "editor input kept focus";
             })()
-            """)
+            """, in: nil, contentWorld: .defaultClient)
         XCTAssertEqual(result as? String, "ok")
     }
 

@@ -380,8 +380,8 @@ else is rejected outright. `full` mode skips the firewall entirely.
   neither `NET_ADMIN` nor a gateway. Do not describe a runtime with an
   in-container firewall as unable to change it.
 - Name checks (`egress-filter=1`, `orkestrator-egress-filter.pl`): a gateway
-  on network policy 3 also runs a Perl daemon (base-system `perl-base`, so
-  nothing new to download or pin) that the firewall redirects to. New TCP
+  on network policy 3 also runs a Perl daemon (base-system `perl-base`)
+  that the firewall redirects to. New TCP
   connections to an allowed tuple are DNATed to it, and it relays one only
   when the client's first bytes ask for an allowed name for that port: TLS
   SNI, or the Host of a plain HTTP request. Anything else is refused on TCP
@@ -391,13 +391,13 @@ else is rejected outright. `full` mode skips the firewall entirely.
   own names and `*.docker.internal` are forwarded; the rest get REFUSED with
   EDE 18. So other tenants of a shared address and `<data>.attacker.tld`
   lookups are refused. The network status reports it as `egressFilter`.
-  Its sockets carry `SO_MARK` (`0x6f726b`), which the workload
+  It also opens the public addresses its DNS answers give an allowed name
+  ([answer addresses](../docs/architecture/container-lifecycle.md#answer-addresses)).
+  Its sockets carry `SO_MARK` (`0x6f726b`; `0x6f726c` to those), which the workload
   cannot set (no `NET_ADMIN`, `NET_RAW` dropped), and only marked TCP and DNS
   pass the ACCEPT rules. Keep these when changing it:
-  - It fails closed. With it dead, redirected connections are refused and
-    queries get no answer; its supervisor restarts a dead worker within a
-    second and the refresher a dead supervisor. Never add a fallback that
-    lets unmarked traffic out.
+  - It fails closed. Its supervisor restarts a dead worker and the refresher a
+    dead supervisor. Never add a fallback that lets unmarked traffic out.
   - Redirect to the namespace's own address, not to 127.0.0.1 (a
     non-loopback source routed to loopback is a martian, and
     `route_localnet` cannot be set from a container), and admit the
@@ -413,25 +413,25 @@ else is rejected outright. `full` mode skips the firewall entirely.
     `ORKESTRATOR_EGRESS_FILTER=off`) at its first boot; a start never
     changes it, and an older image's gateway never runs it.
   - It counts refused connections and DNS queries since the gateway booted
-    (`egress-refusals.json`, shown in the Network section) and records
-    nothing else about them. Never add a refused name, part of one or a
-    digest of one to a counter, log or report: a refused name can carry the
-    data an agent tried to send. The firewall's own boot checks run under
-    `egress-filter.quiet` so they are not counted.
-  - It holds a first write of printable text that has no newline yet, so
-    a request line sent a byte at a time cannot pass the Host check, and
-    refuses it with no reply after `CLASSIFY_TIMEOUT` (30 s). A client-first
-    text protocol on a named port must end its first command with `\n`
-    (SMTP, Redis and the like already do); a live test must send whole
-    lines, never a bare word. Do not relay a printable partial line early
-    to make such a client work: that is the byte-at-a-time bypass.
-  - It does not see a name hidden inside TLS (an encrypted ClientHello,
-    domain fronting), checks only the first request of a kept-alive HTTP
-    connection, and leaves UDP entries and other protocols to the address
-    rules; an allowed service still accepts whatever it is sent. A connection
-    to an allowed address completes its handshake with
-    the daemon first, so a closed upstream port reads as a reset rather than
-    a refusal. Never describe it as preventing exfiltration.
+    (`egress-refusals.json`). Never add a refused name, part of one or a
+    digest of one to a counter, log or report: it can carry the data an agent
+    tried to send. The boot's own checks hold `egress-filter.quiet` and are
+    not counted.
+  - It holds a first write of printable text without a newline, so a request
+    line sent a byte at a time cannot pass the Host check, and refuses it
+    after `CLASSIFY_TIMEOUT` (30 s). Never relay such a partial line early. A
+    client-first text protocol on a named port must end its first command
+    with `\n`; a live test must send whole lines, never a bare word.
+  - An address an answer opened is safe only through the name check. Keep it
+    out of `allowed-domains`, relay nothing there before an allowed name is
+    read, check every HTTP request, trust `%answers` over the kernel's set,
+    and never open one that is not public or where checks are off.
+  - It does not see a name hidden inside TLS (ECH, domain fronting), checks
+    only the first request of a kept-alive HTTP connection to an
+    `allowed-domains` address, and leaves UDP and other protocols to the
+    address rules; an allowed service still accepts what it is sent. A
+    closed upstream port reads as a reset. Never describe it as preventing
+    exfiltration.
 - The one host port a restricted container may call is the backend's
   agent-tools server, at `host.docker.internal:<port>`
   (`host-service-ports`). That server listens on every host interface but

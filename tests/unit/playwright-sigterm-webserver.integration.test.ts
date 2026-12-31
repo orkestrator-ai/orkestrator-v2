@@ -17,18 +17,30 @@ import { PARENT_TMPDIR_ENV } from "../temp-sweep";
 // process group and SIGKILL a second later. Playwright starts its `webServer`
 // in a process group of its own, so neither signal reaches it, and the runner
 // used to die of the SIGTERM without the teardown that stops it. This runs the
-// real configs that declare a `webServer` through the real group runner, has
-// the spec trip the runner's output budget once the server is up (the same
-// `terminate` the watchdog and deadline use, without their timing), and
-// checks that the server's process group is gone afterwards.
+// real configs that declare a `webServer` through the real group runner, trips
+// the runner's output budget once the server is up (the same `terminate` the
+// watchdog and deadline use, without their timing), and checks that the
+// server's process group is gone afterwards.
 //
 // Each config runs twice, once per shutdown path of the handler:
 // - "sigint": Playwright's own SIGINT teardown stops the server, and the
-//   runner exits 130 (interrupted).
-// - "exit fallback": a global teardown that never settles holds back the
-//   `webServer` teardown, which Playwright runs after it. Only the handler's
-//   500 ms `exit(143)` can then stop the server, through playwright-core's
-//   `exit` handler, before `terminate`'s SIGKILL a second after the SIGTERM.
+//   runner exits 130 (interrupted). The global setup trips the budget, so no
+//   worker is running: Playwright stops workers first, and on a busy machine
+//   that alone can outlast the handler's 500 ms and turn this into the other
+//   path (flaky-test case 10838).
+// - "exit fallback": a spec trips the budget, so a worker is running, and a
+//   global teardown that never settles holds back the `webServer` teardown,
+//   which Playwright runs after it. Only the handler's 500 ms `exit(143)` can
+//   then stop the server, through playwright-core's `exit` handler, before
+//   `terminate`'s SIGKILL a second after the SIGTERM. Whether the runner gets
+//   as far as that global teardown within the 500 ms does not matter.
+//
+// The path is read from the runner itself: it records whether it sent itself the
+// SIGINT, and whether it SIGKILLed the server's group before or during its own
+// exit. That is the order of events, not a guess from how far a slow runner got
+// in a given time. The SIGINT tells the fallback from the handler's immediate
+// exit, which has the same status and happens when Playwright no longer listens
+// for SIGINT.
 //
 // The server is started the way the production commands start Vite: a shell
 // leads the group and runs a launcher (`bunx`) that spawns the server, so the
@@ -43,6 +55,28 @@ const OUTPUT_BUDGET_BYTES = 64 * 1024;
 const PLAYWRIGHT_INTERRUPTED_EXIT_CODE = 130;
 
 type ShutdownPath = "sigint" | "exit fallback";
+
+interface ShutdownEvidence {
+  /** When the runner sent itself the SIGINT that starts Playwright's shutdown. */
+  sigintSent: string;
+  /** When the runner SIGKILLed the server's group. */
+  serverKilled: string;
+  runnerExit: number;
+}
+
+/** What each path leaves behind. */
+const EVIDENCE: Record<ShutdownPath, ShutdownEvidence> = {
+  sigint: {
+    sigintSent: "before exit",
+    serverKilled: "before exit",
+    runnerExit: PLAYWRIGHT_INTERRUPTED_EXIT_CODE,
+  },
+  "exit fallback": {
+    sigintSent: "before exit",
+    serverKilled: "during exit",
+    runnerExit: RUNNER_SIGTERM_EXIT_CODE,
+  },
+};
 
 const roots: string[] = [];
 const servers: number[] = [];
@@ -81,8 +115,23 @@ async function goneWithin(check: () => boolean, ms: number): Promise<boolean> {
   return check();
 }
 
+function readText(file: string): string | undefined {
+  return existsSync(file) ? readFileSync(file, "utf8").trim() : undefined;
+}
+
 function readNumber(file: string): number | undefined {
-  return existsSync(file) ? Number(readFileSync(file, "utf8").trim()) : undefined;
+  const text = readText(file);
+  return text === undefined ? undefined : Number(text);
+}
+
+/** When the runner sent `signal` to `target`, from the `signal target phase` lines it recorded. */
+function signalPhase(file: string, signal: string, target: string): string {
+  const prefix = `${signal} ${target} `;
+  const phases = (readText(file) ?? "")
+    .split("\n")
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length));
+  return phases.join(", ") || "not recorded";
 }
 
 describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner", () => {
@@ -104,7 +153,7 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
       const serverPgidFile = path.join(root, "server.pgid");
       const startedFile = path.join(root, "started");
       const runnerExitFile = path.join(root, "runner.exit");
-      const teardownStartedFile = path.join(root, "teardown-started");
+      const runnerSignalsFile = path.join(root, "runner.signals");
 
       const serverFile = path.join(fixture, "server.ts");
       writeFileSync(
@@ -131,33 +180,71 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
       // \`&& true\` keeps the shell from exec'ing the launcher, so the shell
       // stays the group leader, as in the public-site \`bun check && ...\` chain.
       const serverCommand = `"${process.execPath}" "${launcherFile}" && true`;
-      const teardownFile = path.join(fixture, "stall-teardown.ts");
+      // Trips the output budget, and so `terminate`, then keeps the run going.
+      const floodAndWait = `
+          writeFileSync(${JSON.stringify(startedFile)}, "started");
+          process.stdout.write("x".repeat(${OUTPUT_BUDGET_BYTES * 4}) + "\\n");
+          await new Promise(() => {});
+      `;
+      // Playwright runs the global setup in the runner, once the server is up.
+      const floodSetupFile = path.join(fixture, "flood-setup.ts");
       writeFileSync(
-        teardownFile,
+        floodSetupFile,
         `
         import { writeFileSync } from "node:fs";
+        export default async function floodSetup() {${floodAndWait}}
+        `,
+      );
+      const stallTeardownFile = path.join(fixture, "stall-teardown.ts");
+      writeFileSync(
+        stallTeardownFile,
+        `
         export default async function stallTeardown() {
-          writeFileSync(${JSON.stringify(teardownStartedFile)}, "started");
           await new Promise(() => {});
         }
         `,
       );
+      const globalHooks =
+        shutdown === "sigint"
+          ? `globalSetup: ${JSON.stringify(floodSetupFile)}, globalTeardown: undefined`
+          : `globalSetup: undefined, globalTeardown: ${JSON.stringify(stallTeardownFile)}`;
       // Load the real config, so its SIGTERM handling is what runs. Only the
-      // server, tests and output move into this fixture. The runner records
-      // its exit status, which tells the two shutdown paths apart.
+      // server, tests, hooks and output move into this fixture. The runner
+      // records the signals it sent and its exit status, which tell the two
+      // shutdown paths apart. Playwright adds its own `exit` handler when it
+      // starts the server, so this one runs before it. Recording must never
+      // stop the cleanup it observes: a signal is sent before it is recorded,
+      // and a failed write only leaves evidence missing, which fails the test.
+      // The server's PGID is matched here in the test, because Playwright may
+      // kill a server that has not written it yet.
       const generatedConfig = path.join(fixture, "playwright.config.ts");
-      const globalTeardown =
-        shutdown === "exit fallback" ? JSON.stringify(teardownFile) : "undefined";
       writeFileSync(
         generatedConfig,
         `
-        import { writeFileSync } from "node:fs";
+        import { appendFileSync } from "node:fs";
         import actual from ${JSON.stringify(path.join(repository, config))};
         import { isPlaywrightRunnerProcess } from ${JSON.stringify(sigtermModule)};
         if (isPlaywrightRunnerProcess()) {
-          process.on("exit", (code) => writeFileSync(${JSON.stringify(runnerExitFile)}, String(code)));
+          let phase = "before exit";
+          const record = (file, text) => {
+            try {
+              appendFileSync(file, text + "\\n");
+            } catch {}
+          };
+          const kill = process.kill;
+          process.kill = (pid, signal) => {
+            const sent = kill.call(process, pid, signal);
+            if ((signal === "SIGINT" && pid === process.pid) || (signal === "SIGKILL" && pid < 0))
+              record(${JSON.stringify(runnerSignalsFile)},
+                signal + " " + (pid === process.pid ? "runner" : pid) + " " + phase);
+            return sent;
+          };
+          process.on("exit", (code) => {
+            phase = "during exit";
+            record(${JSON.stringify(runnerExitFile)}, String(code));
+          });
         }
-        export default { ...actual, globalSetup: undefined, globalTeardown: ${globalTeardown},
+        export default { ...actual, ${globalHooks},
           webServer: { command: ${JSON.stringify(serverCommand)},
             wait: { stdout: /fixture server listening on \\d+/ }, reuseExistingServer: false,
             timeout: 60_000 },
@@ -172,11 +259,7 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
         import { test } from ${JSON.stringify(playwrightTest)};
         import { writeFileSync } from "node:fs";
         test("floods its output once the server is up, then waits", async () => {
-          test.setTimeout(120_000);
-          writeFileSync(${JSON.stringify(startedFile)}, "started");
-          process.stdout.write("x".repeat(${OUTPUT_BUDGET_BYTES * 4}) + "\\n");
-          await new Promise(() => {});
-        });
+          test.setTimeout(120_000);${floodAndWait}});
         `,
       );
 
@@ -212,7 +295,8 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
       if (serverPid) servers.push(serverPid);
       const serverPgid = readNumber(serverPgidFile);
 
-      // The run was stopped by `terminate`, after the server and spec started.
+      // The run was stopped by `terminate`, once the server was up and the
+      // global setup or spec had started.
       expect(result.outputLimitExceeded, result.output).toBe(true);
       expect(existsSync(startedFile), result.output).toBe(true);
       expect(serverPid).toBeGreaterThan(0);
@@ -220,17 +304,21 @@ describe.skipIf(process.platform === "win32")("SIGTERM to the Playwright runner"
       expect(serverPgid).toBeGreaterThan(0);
       expect(serverPgid).not.toBe(serverPid);
 
-      // Which path stopped the run: the runner's own exit status.
-      if (shutdown === "sigint") {
-        expect(readNumber(runnerExitFile), result.output).toBe(PLAYWRIGHT_INTERRUPTED_EXIT_CODE);
-      } else {
-        expect(existsSync(teardownStartedFile), result.output).toBe(true);
-        expect(readNumber(runnerExitFile), result.output).toBe(RUNNER_SIGTERM_EXIT_CODE);
-      }
-
       // Playwright SIGKILLs the group it created; allow the signal a moment.
-      expect(await goneWithin(() => !alive(serverPid!), 3_000)).toBe(true);
-      expect(await goneWithin(() => groupGone(serverPgid!), 3_000)).toBe(true);
+      // Compared as one value, so a failure shows whether the server was left
+      // running as well as which path the runner took.
+      const serverGone = await goneWithin(() => !alive(serverPid!), 3_000);
+      const serverGroupGone = await goneWithin(() => groupGone(serverPgid!), 3_000);
+      expect(
+        {
+          serverGone,
+          serverGroupGone,
+          sigintSent: signalPhase(runnerSignalsFile, "SIGINT", "runner"),
+          serverKilled: signalPhase(runnerSignalsFile, "SIGKILL", String(-serverPgid!)),
+          runnerExit: readNumber(runnerExitFile),
+        },
+        result.output,
+      ).toEqual({ serverGone: true, serverGroupGone: true, ...EVIDENCE[shutdown] });
     }, 150_000);
   }
 });

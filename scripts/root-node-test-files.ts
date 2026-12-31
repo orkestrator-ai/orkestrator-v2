@@ -132,6 +132,7 @@ export const ROOT_NODE_TEST_FILES: readonly string[] = [
   "tests/unit/e2e-scoped-store-statics.test.ts",
   "tests/unit/efficiency/harness.test.ts",
   "tests/unit/efficiency/workload-cleanup.test.ts",
+  "tests/unit/egress-filter-answers.test.ts",
   "tests/unit/egress-filter-daemon.test.ts",
   "tests/unit/egress-gateway-qualification.test.ts",
   "tests/unit/electron-process-table.test.ts",

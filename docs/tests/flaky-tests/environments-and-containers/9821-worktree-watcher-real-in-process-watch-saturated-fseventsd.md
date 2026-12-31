@@ -1,7 +1,7 @@
 # Real-watch tests that start their own `fs.watch` time out on a saturated `fseventsd`
 
 - **ID:** 9821
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-15 to 2026-11-16
 - **Test:** `worktree watcher on this platform's real watch > the per-directory plan leaves a large ignored tree unwatched and withdraws coverage`; `… > replacing an ignored directory with a symlink refreshes proof and reports it`; less often `… > an install into a new node_modules goes unreported`, `… > removing the ignore rule makes node_modules visible again`, `… > a file in a directory created after the watch began is noticed` and `… > a directory removed and created again is still noticed`
 - **File:** `apps/backend/tests/worktree-watcher-real.test.ts`
@@ -90,3 +90,42 @@ Mac, far below the reported saturation. Neither the cleanup stall nor the follow
 qualification failure occurred. Needs watch close and fixture removal times on the
 affected external volume alongside daemon CPU, and the healthy-host comparison described
 above. No host restart was attempted.
+
+## Resolution (2026-12-30)
+
+Reproduced at `fb076263b`, stressed at `8997172a5`; macOS 27.3 arm64, external APFS volume, Bun 1.5.0.
+
+- **Root cause:** two faults in the test file.
+  1. The tests that wrap `startWatch` used an in-process `fs.watch`. When
+     `fseventsd` is slow, each start and close blocks the test's thread. The
+     large-tree test holds nine watches, so its `afterEach` passed the hook limit,
+     which was Bun's 5 s when this was recorded (60 s since `6302f96c6`).
+  2. `afterEach` drained one shared list with `while (cleanups.length)`. A hook that
+     has timed out keeps running, so it went on to the next test's entries, closed
+     that test's watcher and removed its worktree. A closed watcher never becomes
+     `qualified`, or notices anything, which is why healthy tests then failed after
+     90 s or within milliseconds.
+- **Fix:** each hook takes only its own test's cleanups. The wrapped watches go
+  through `watchDirectory`, the helper process the backend itself uses on macOS, so
+  a blocked start or close no longer holds the test's thread. No deadline, limit or
+  assertion changed.
+- **Reproduced:** yes, with the 5 s hook limit of the recorded runs. Making each
+  in-process close block for 700 ms gave the recorded pair: the large-tree hook timed
+  out and the symlink test after it failed. With each start and close blocked for
+  700 ms in the helper, the new file passed and its longest hook took 289 ms.
+  Separately, slowing only the fixture's removal to 6.5 s timed out the large-tree
+  hook and made the later install test fail; with only the first fix in place, that
+  later test passed.
+- **Stress:** as in [6613](6613-worktree-watcher-real-control-delivery-deadline.md):
+  20 of 20 under CPU load and 8 of 8 with `fseventsd` at 100 to 206% of a core.
+- **Limits:** `fseventsd` was busy here but still prompt, and the old file passed
+  8 of 8 beside the same file churn. The state of the affected Mac, after days of
+  uptime, was reproduced only by injection.
+
+The file also gained `a write made as its ignore rule is removed is reported`: a file
+is written under `node_modules` at the same moment as the rule that hides it goes. As
+first written it failed 5 of 5 on macOS with the watcher's report of a tree it puts
+back switched off. It repeated that write until the tree was visible, though, so on
+Linux, or on a slow Mac, a later ordinary write could have passed it. It now holds
+Git's answer until the last such write is done and accepts only the report of the tree
+put back, on both platforms. The switched-off check was not repeated on this version.

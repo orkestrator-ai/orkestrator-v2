@@ -20,3 +20,11 @@ Hypothesis, not confirmed: the global timeout of three seconds counts from the
 start of the Playwright process, so a host that is slow to start a browser-test
 worker spends it all before the first test. No assertion, deadline or skip was
 changed.
+
+## Recurrence (2026-12-31)
+
+Both tests failed again in `mise run test:files -- --parallel=2` over seven review
+worker files, with two more such runs beside it, on an 18-core Linux host at a load
+average of 135 to 200. Base: `90d720ae8`. One stdout was empty; the other said
+"Timed out waiting 4.318s for the test suite to run" and "2 did not run". The
+unchanged file passed alone with one worker in 46.3 s.

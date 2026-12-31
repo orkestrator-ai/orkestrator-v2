@@ -17,6 +17,8 @@ import { canonicalJsonSchema } from "../../json-schema.js";
 import {
   NODES_COMMANDS,
   RoutedResultSchema,
+  assertNodeDiagnosticsBounds,
+  clipNodeDiagnostics,
   forgetNodeCommand,
   invokeOnNodeCommand,
   listNodesCommand,
@@ -210,5 +212,59 @@ describe("nodes client", () => {
     await expect(
       createDomainClient(nodesClient, node.options).api().forget_node({ nodeId: "bk_a" }),
     ).rejects.toThrow("Invalid result from forget_node");
+  });
+});
+
+describe("a diagnostics snapshot over its bounds", () => {
+  const long = "x".repeat(2_000);
+  const within = {
+    capturedAt: "2026-12-18T00:00:00.000Z",
+    version: "2.43",
+    buildCommit: null,
+    uptimeSeconds: 1,
+    freeDiskBytes: null,
+    freeMemoryBytes: 1,
+    logs: ["one", "two"],
+    truncated: false,
+    failures: [],
+  };
+
+  it("is cut in every field to what the bounds admit, keeping the newest", () => {
+    const over = {
+      ...within,
+      capturedAt: long,
+      version: long,
+      buildCommit: long,
+      logs: Array.from({ length: 501 }, (_, i) => String(i)),
+      failures: Array.from({ length: 11 }, () => ({
+        environmentId: long,
+        name: long,
+        at: long,
+        step: long,
+        exitCode: 1,
+        message: long,
+        output: Array.from({ length: 7 }, () => long),
+      })),
+      portable: {
+        docker: { version: long, driver: long, total: 1, running: 1, images: 1 },
+        containers: Array.from({ length: 26 }, () => ({ id: long, name: long, state: long })),
+        tailscale: { name: long, state: long, serve: "enabled" as const },
+      },
+    };
+    expect(() => assertNodeDiagnosticsBounds(over)).toThrow();
+    const cut = assertNodeDiagnosticsBounds(clipNodeDiagnostics(over));
+    expect(cut.logs).toHaveLength(500);
+    expect(cut.logs[0]).toBe("1");
+    expect(cut).toMatchObject({ truncated: true, failuresTruncated: true });
+    expect(cut.failures).toHaveLength(10);
+    expect(cut.portable?.containers).toHaveLength(25);
+  });
+
+  it("is unchanged within them, and one line over the log budget is left out", () => {
+    expect(clipNodeDiagnostics(within)).toEqual(within);
+    expect(clipNodeDiagnostics({ ...within, logs: ["y".repeat(70 * 1024)] })).toMatchObject({
+      logs: [],
+      truncated: true,
+    });
   });
 });

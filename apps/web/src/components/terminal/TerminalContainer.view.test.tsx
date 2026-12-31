@@ -449,6 +449,10 @@ mock.module("./InitializationLogs", () => ({
 }));
 
 const { TerminalContainer } = await import("./TerminalContainer");
+// The failed-setup overlay is a lazy chunk. Load it here, so that the setup
+// recovery cases wait for a render and not for a first module load, which on a
+// starved host outlasts Testing Library's one second (flaky case 10829).
+await import("@/components/setup/SetupPendingOverlay");
 
 describe("TerminalContainer", () => {
   afterAll(() => {
@@ -1554,7 +1558,7 @@ describe("TerminalContainer", () => {
       expect(getPaneLayoutMock).toHaveBeenCalledWith("env-hidden");
       expect(appCommandStore(paneLayoutStore).getState().hydration.get("env-hidden")).toBe("done");
     });
-    expect(screen.getByText("Environment setup failed.")).toBeTruthy();
+    expect(await screen.findByText("Environment setup failed.")).toBeTruthy();
     expect(screen.getByRole("button", { name: /retry setup/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /skip setup/i })).toBeTruthy();
     // Laid-out tab content (native agent tabs included) is z-10. Without a higher

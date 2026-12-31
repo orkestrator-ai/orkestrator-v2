@@ -21,11 +21,11 @@ import { isDesignFilePath } from "@/components/design/design-open-file";
 import {
   externalFilesFromDataTransfer,
   FILE_DRAG_TYPE,
-  FileTreeNode,
   isExternalFileDrag,
   isWorkspaceFileDrag,
   workspaceParentDirectory,
 } from "./FileTreeNode";
+import { FileTreeList } from "./FileTreeList";
 import { CreateFileDialog } from "./CreateFileDialog";
 import { CreateFolderDialog } from "./CreateFolderDialog";
 import { RenameFileDialog } from "./RenameFileDialog";
@@ -175,7 +175,7 @@ export function AllFilesView({
   const expandedFolders = useFilesPanelStore((state) => state.expandedFolders);
   const closePanel = useFilesPanelChromeStore((state) => state.closePanel);
   const setFolderExpanded = useFilesPanelStore((state) => state.setFolderExpanded);
-  const { createFileTab } = useTerminalContext();
+  const { createFileTab, openFilePaths } = useTerminalContext();
   const isMobile = useMediaQuery("(max-width: 767px)");
   const [moveSourcePaths, setMoveSourcePaths] = useState<string[] | null>(null);
   const [createParentDirectory, setCreateParentDirectory] = useState<string | null>(null);
@@ -186,6 +186,8 @@ export function AllFilesView({
   const [isRootDragOver, setIsRootDragOver] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [anchorPath, setAnchorPath] = useState<string | null>(null);
+  // An entry just created or renamed, to show once the tree lists it.
+  const [revealPath, setRevealPath] = useState<string | null>(null);
   const changedPaths = useMemo(() => new Set(changes.map((change) => change.path)), [changes]);
   const directories = useMemo(() => collectDirectories(fileTree), [fileTree]);
   // Every folder for the Move to list, read only while it is open; the
@@ -241,6 +243,7 @@ export function AllFilesView({
   }
 
   const handleFileClick = (path: string, event: MouseEvent<HTMLButtonElement>) => {
+    setRevealPath(null);
     const result = resolveFileSelection(
       path,
       {
@@ -288,8 +291,8 @@ export function AllFilesView({
   };
 
   /*
-   * Every node of the tree is memoised. The click and context-select handlers
-   * close over the selection, so the nodes receive stable wrappers that call
+   * Every row of the tree is memoised. The click and context-select handlers
+   * close over the selection, so the rows receive stable wrappers that call
    * the latest handler: expanding one folder then re-renders only that folder.
    */
   const treeHandlersRef = useRef({ handleFileClick, handleContextSelect });
@@ -310,14 +313,17 @@ export function AllFilesView({
     [],
   );
 
+  const clearReveal = useCallback(() => setRevealPath(null), []);
+
   const requestCreateFolder = onCreateFolder ? setCreateParentDirectory : undefined;
 
   const handleCreateFolder = async (parentDirectory: string, folderName: string) => {
     if (!onCreateFolder) return;
-    await onCreateFolder(parentDirectory, folderName);
+    const created = await onCreateFolder(parentDirectory, folderName);
     if (parentDirectory !== ".") {
       setFolderExpanded(parentDirectory, true);
     }
+    setRevealPath(created);
     setCreateParentDirectory(null);
   };
 
@@ -333,6 +339,7 @@ export function AllFilesView({
     // An empty design export cannot be imported. Keep its row selected.
     setSelectedPaths([created]);
     setAnchorPath(created);
+    setRevealPath(created);
     if (isDesignFilePath(created)) return;
     const openFile = createFileTab ?? onOpenFile;
     if (!openFile) return;
@@ -362,6 +369,7 @@ export function AllFilesView({
         previousAnchor !== null && isAffected(previousAnchor) ? previousAnchor : current;
       return anchor === null ? null : remap(anchor);
     });
+    setRevealPath(renamed);
     setRenameTarget(null);
   };
 
@@ -497,8 +505,9 @@ export function AllFilesView({
   return (
     <>
       {/* Fills the scrolling pane, so the empty space below the last row
-          reaches the pane's bottom edge and opens the workspace menu. */}
-      <div className="flex min-h-full select-none flex-col px-2 pt-2">
+          reaches the pane's bottom edge and opens the workspace menu. The
+          list holds the view still itself when rows above it change. */}
+      <div className="flex min-h-full select-none flex-col px-2 pt-2 [overflow-anchor:none]">
         {isLoadingTree && <RefreshingTree />}
         {workspaceRootTarget && (
           <WorkspaceCreateMenu
@@ -509,28 +518,28 @@ export function AllFilesView({
             {workspaceRootTarget}
           </WorkspaceCreateMenu>
         )}
-        {fileTree.map((node) => (
-          <FileTreeNode
-            key={node.path}
-            item={node}
-            depth={0}
-            onFileClick={stableFileClick}
-            onReveal={onReveal}
-            changedPaths={changedPaths}
-            selectedPaths={selectedPathSet}
-            onContextSelect={stableContextSelect}
-            onRevert={onRevert}
-            onDelete={onDelete}
-            onDeleteFolder={onDeleteFolder}
-            onMove={onMove}
-            onCopyFiles={onCopyFiles}
-            onRequestMove={onMove ? setMoveSourcePaths : undefined}
-            onRequestRename={onRename ? requestRename : undefined}
-            onCreateFolder={requestCreateFolder}
-            onCreateFile={requestCreateFile}
-            movePending={movePending}
-          />
-        ))}
+        <FileTreeList
+          nodes={fileTree}
+          selectedPath={anchorPath ?? selectedPaths.at(-1)}
+          openPaths={openFilePaths}
+          revealPath={revealPath}
+          onRevealed={clearReveal}
+          onFileClick={stableFileClick}
+          onReveal={onReveal}
+          changedPaths={changedPaths}
+          selectedPaths={selectedPathSet}
+          onContextSelect={stableContextSelect}
+          onRevert={onRevert}
+          onDelete={onDelete}
+          onDeleteFolder={onDeleteFolder}
+          onMove={onMove}
+          onCopyFiles={onCopyFiles}
+          onRequestMove={onMove ? setMoveSourcePaths : undefined}
+          onRequestRename={onRename ? requestRename : undefined}
+          onCreateFolder={requestCreateFolder}
+          onCreateFile={requestCreateFile}
+          movePending={movePending}
+        />
         {(requestCreateFile || requestCreateFolder) && (
           <WorkspaceCreateMenu
             disabled={movePending}

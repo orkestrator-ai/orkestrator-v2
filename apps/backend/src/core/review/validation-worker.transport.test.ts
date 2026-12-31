@@ -1,9 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isReviewValidationRun } from "@orkestrator/protocol/review-workflow";
+import {
+  isReviewValidationRun,
+  type ReviewValidationRun,
+} from "@orkestrator/protocol/review-workflow";
 import { parseReviewPreparationValidation } from "../commands/review.js";
 import { runCommand } from "../shell.js";
 import { dockerValidationControlArgs, validationPreparation } from "./validation-service.js";
@@ -203,8 +206,12 @@ test("a missing workspace is reported as a control failure, not an invalid reque
   expect(existsSync(missing)).toBe(false);
 }, 10000);
 
-/** Writes a preload Bun loads into the control and, through its environment, the detached launcher. */
-async function secondProcessPreload(root: string, secondProcess: string) {
+/**
+ * Writes a preload Bun loads into the control and, through its environment, the
+ * detached launcher. `firstProcess` runs in the control, `secondProcess` in the
+ * launcher.
+ */
+async function processPreload(root: string, secondProcess: string, firstProcess = "") {
   const preload = path.join(root, ".orkestrator", "second-process.js");
   await mkdir(path.dirname(preload), { recursive: true });
   await writeFile(
@@ -215,8 +222,10 @@ async function secondProcessPreload(root: string, secondProcess: string) {
      if (fs.existsSync(dir + "/first")) {
        fs.appendFileSync(dir + "/spawned", "1");
        ${secondProcess}
-     }
-     fs.writeFileSync(dir + "/first", "");`,
+     } else {
+       fs.writeFileSync(dir + "/first", "");
+       ${firstProcess}
+     }`,
   );
   return { BUN_OPTIONS: `--preload ${preload}` };
 }
@@ -246,7 +255,7 @@ test("a detached child that never reads a near-limit request cannot stall the co
   // The child stays alive without reading stdin past the startup deadline,
   // with a request far larger than a pipe buffer: the control must neither
   // block on it nor settle the launch it cannot confirm.
-  const env = await secondProcessPreload(root, "pause(16000); process.exit(4);");
+  const env = await processPreload(root, "pause(16000); process.exit(4);");
   const worker = REVIEW_VALIDATION_WORKER + "\n/*" + "x".repeat(700 * 1024) + "*/";
   expect(
     Buffer.byteLength(validationControlRequest({ root, run, action: "start" }, worker).stdin),
@@ -262,42 +271,83 @@ test("a detached child that never reads a near-limit request cannot stall the co
   expect(existsSync(path.join(root, ".orkestrator", "steps"))).toBe(false);
 }, 40000);
 
+/**
+ * Run in the control: its clock stands still until the launcher has started, so
+ * its bounded wait cannot end before a busy machine got that far. From then on
+ * the clock runs, and a launcher that hangs still meets the wait's end. One that
+ * never starts holds the clock for 15 s at most, so that the control ends within
+ * the test's 30 s either way.
+ */
+const HOLD_CLOCK = `
+  const realNow = Date.now;
+  const heldAt = realNow();
+  let resumedAt;
+  Date.now = () => {
+    if (resumedAt === undefined) {
+      if (!fs.existsSync(dir + "/spawned") && realNow() - heldAt < 15000) return heldAt;
+      resumedAt = realNow();
+    }
+    return heldAt + realNow() - resumedAt;
+  };`;
+
+test.each([
+  ["once the launcher has started", 11_000, true],
+  ["when the launcher never starts", 15_000, false],
+])("the held clock runs on %s", (_name, waitedMs, launcherStarts) => {
+  let real = 1_000_000;
+  let started = false;
+  const clock = { now: () => real };
+  new Function("fs", "dir", "Date", HOLD_CLOCK)({ existsSync: () => started }, "", clock);
+  real += waitedMs - 1;
+  expect(clock.now()).toBe(1_000_000);
+  real += 1;
+  started = launcherStarts;
+  expect(clock.now()).toBe(1_000_000);
+  // The control's whole wait for a launcher is still ahead of it, and passes.
+  real += 10_000;
+  expect(clock.now()).toBe(1_010_000);
+});
+
+/** The state file of a newer claim of this run, which no worker has taken yet. */
+const newerClaim = (run: ReviewValidationRun) =>
+  JSON.stringify({ run, heartbeat: Date.now() + 60_000 });
+
 for (const replacement of ["another run's claim", "a newer claim of this run", "a FIFO"]) {
   test(`a startup failure never rewrites ${replacement} that replaced the claim`, async () => {
     const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
     const dir = path.join(root, ".orkestrator");
-    // The child waits for the test's signal, then exits without reading.
-    const env = await secondProcessPreload(
+    const statePath = statePathOf(root, run);
+    // The child moves the replacement into place in one step, as the app replaces
+    // this file does: the control reads it every 25 ms and must never find it
+    // missing or half written. Then the child exits without reading its request.
+    const prepared = path.join(dir, "replacement");
+    const env = await processPreload(
       root,
-      `for (let i = 0; i < 500 && !fs.existsSync(dir + "/go"); i++) pause(20); process.exit(3);`,
+      `fs.renameSync(${JSON.stringify(prepared)}, ${JSON.stringify(statePath)}); process.exit(3);`,
+      HOLD_CLOCK,
     );
-    const pending = control(root, run, "start", env).then(
+    let written = "";
+    if (replacement === "a FIFO") {
+      execFileSync("mkfifo", [prepared]);
+    } else {
+      written = newerClaim(
+        replacement === "another run's claim"
+          ? { ...run, plan: { ...run.plan, limitations: ["another plan"] } }
+          : run,
+      );
+      await writeFile(prepared, written);
+    }
+    const outcome = await control(root, run, "start", env).then(
       (value) => ({ value }),
       (error: Error) => ({ error }),
     );
-    const deadline = Date.now() + 10000;
-    while (!existsSync(path.join(dir, "spawned")) && Date.now() < deadline) await Bun.sleep(10);
-    expect(existsSync(path.join(dir, "spawned"))).toBe(true);
-
-    const statePath = statePathOf(root, run);
-    let written = "";
-    await rm(statePath);
-    if (replacement === "a FIFO") {
-      execFileSync("mkfifo", [statePath]);
-    } else {
-      const plan =
-        replacement === "another run's claim"
-          ? { ...run.plan, limitations: ["another plan"] }
-          : run.plan;
-      written = JSON.stringify({ run: { ...run, plan }, heartbeat: Date.now() + 1 });
-      await writeFile(statePath, written);
-    }
-    await writeFile(path.join(dir, "go"), "");
-    const outcome = await pending;
+    // The child ran, and the replacement went where the control looks.
+    expect(await readFile(path.join(dir, "spawned"), "utf8")).toBe("1");
+    expect(existsSync(prepared)).toBe(false);
 
     if (replacement === "a newer claim of this run") {
       // Not this control's claim: it is reported as found, never failed.
-      expect("value" in outcome && outcome.value.status).toBe("planned");
+      expect(outcome).toMatchObject({ value: { status: "planned" } });
       expect(await readFile(statePath, "utf8")).toBe(written);
     } else {
       expect("error" in outcome && outcome.error.message).toBe(
@@ -310,3 +360,119 @@ for (const replacement of ["another run's claim", "a newer claim of this run", "
     await rm(statePath, { force: true });
   }, 30000);
 }
+
+test("a startup failure never rewrites a newer claim that arrives while it is being written down", async () => {
+  const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
+  const dir = path.join(root, ".orkestrator");
+  const statePath = statePathOf(root, run);
+  const prepared = path.join(dir, "replacement");
+  const written = newerClaim(run);
+  // The newer claim takes the control's place while the control writes its
+  // failure, which a busy machine can stretch for as long as it likes.
+  const env = await processPreload(
+    root,
+    "process.exit(3);",
+    `${HOLD_CLOCK}
+     const write = fs.writeFileSync;
+     fs.writeFileSync = (file, ...rest) => {
+       write(file, ...rest);
+       if (String(file).includes(".not-started-")) fs.renameSync(${JSON.stringify(prepared)}, ${JSON.stringify(statePath)});
+     };`,
+  );
+  await writeFile(prepared, written);
+  const found = await control(root, run, "start", env);
+  expect(existsSync(prepared)).toBe(false);
+  expect(found.status).toBe("planned");
+  expect(await readFile(statePath, "utf8")).toBe(written);
+  // The failure that did not count leaves no file behind.
+  expect((await readdir(path.dirname(statePath))).sort()).toEqual(["state-lock", "state.json"]);
+  expect(existsSync(path.join(dir, "steps"))).toBe(false);
+  await rm(statePath, { force: true });
+}, 30000);
+
+/** A cancelling control whose clock is a minute ahead, so the claim has no worker left to wait for. */
+async function lateCancel(root: string, run: ReviewValidationRun) {
+  const preload = path.join(root, ".orkestrator", "late-cancel.js");
+  await writeFile(preload, "const now = Date.now; Date.now = () => now() + 60_000;");
+  return control(root, run, "cancel", { BUN_OPTIONS: `--preload ${preload}` });
+}
+
+/** Waits for a file without the clock, which the control's preload holds. */
+const WAIT_FOR_FILE = `const waitForFile = (file, looks) => {
+  for (; looks > 0 && !fs.existsSync(file); looks--) pause(20);
+};`;
+
+async function appeared(file: string) {
+  const deadline = Date.now() + 20_000;
+  while (!existsSync(file)) {
+    if (Date.now() >= deadline) throw new Error(`${path.basename(file)} did not appear`);
+    await Bun.sleep(20);
+  }
+}
+
+test("a cancellation that arrives between a startup failure's look and its write waits for it", async () => {
+  const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
+  const dir = path.join(root, ".orkestrator");
+  const statePath = statePathOf(root, run);
+  const looked = path.join(dir, "looked");
+  // The control has compared the claim and is held before it moves its failure
+  // into place. The cancellation marks the run ("fenced") right before it would
+  // settle it, and then gets a second in which nothing but the lock stops it.
+  const env = await processPreload(
+    root,
+    "process.exit(3);",
+    `${HOLD_CLOCK}
+     ${WAIT_FOR_FILE}
+     const rename = fs.renameSync;
+     fs.renameSync = (from, to) => {
+       if (String(from).includes(".not-started-")) {
+         fs.writeFileSync(${JSON.stringify(looked)}, "");
+         waitForFile(${JSON.stringify(path.join(path.dirname(statePath), "fenced"))}, 750);
+         pause(1000);
+       }
+       rename(from, to);
+     };`,
+  );
+  const starting = control(root, run, "start", env);
+  // Either one failing is reported below, not as an unhandled rejection meanwhile.
+  starting.catch(() => {});
+  await appeared(looked);
+  const [failed, cancelled] = await Promise.all([starting, lateCancel(root, run)]);
+  expect(failed.status).toBe("failed");
+  // The cancellation found the failure and kept it; nothing was lost.
+  expect(cancelled).toEqual(failed);
+  expect(JSON.parse(await readFile(statePath, "utf8")).run).toEqual(failed);
+  expect(existsSync(path.join(dir, "steps"))).toBe(false);
+}, 60000);
+
+test("a startup failure keeps a cancellation that settled the run first", async () => {
+  const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
+  const dir = path.join(root, ".orkestrator");
+  const statePath = statePathOf(root, run);
+  const written = path.join(dir, "written");
+  const goOn = path.join(dir, "go-on");
+  // The control has written its failure down and is held before it looks.
+  const env = await processPreload(
+    root,
+    "process.exit(3);",
+    `${HOLD_CLOCK}
+     ${WAIT_FOR_FILE}
+     const write = fs.writeFileSync;
+     fs.writeFileSync = (file, ...rest) => {
+       write(file, ...rest);
+       if (!String(file).includes(".not-started-")) return;
+       write(${JSON.stringify(written)}, "");
+       waitForFile(${JSON.stringify(goOn)}, 1500);
+     };`,
+  );
+  const starting = control(root, run, "start", env);
+  starting.catch(() => {});
+  await appeared(written);
+  const cancelled = await lateCancel(root, run);
+  expect(cancelled.status).toBe("cancelled");
+  const settled = await readFile(statePath, "utf8");
+  await writeFile(goOn, "");
+  expect(await starting).toEqual(cancelled);
+  expect(await readFile(statePath, "utf8")).toBe(settled);
+  expect(existsSync(path.join(dir, "steps"))).toBe(false);
+}, 60000);

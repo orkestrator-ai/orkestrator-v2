@@ -105,6 +105,7 @@ export function HoverWashesFixture() {
               key={item.path}
               item={item}
               depth={0}
+              isExpanded={false}
               selectedPaths={new Set([selected])}
               onFileClick={setSelected}
               onMove={(paths, destination) => setMoved(`${paths.join(", ")} → ${destination}`)}

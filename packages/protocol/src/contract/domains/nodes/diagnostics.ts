@@ -21,7 +21,10 @@ export const nodeDiagnosticsSchema = Schema.Struct({
   freeDiskBytes: numberOrNull,
   freeMemoryBytes: Schema.Number,
   logs: Schema.Array(Schema.String),
+  /** Matching log lines were left out. */
   truncated: Schema.Boolean,
+  /** Older failures were left out. Absent from a leaf that predates the mark. */
+  failuresTruncated: Schema.optionalKey(Schema.Boolean),
   failures: Schema.Array(
     Schema.Struct({
       environmentId: Schema.String,
@@ -128,6 +131,67 @@ export function assertNodeDiagnosticsBounds(value: NodeDiagnostics): NodeDiagnos
     text(portable.tailscale.state, B.label, "Tailscale");
   }
   return value;
+}
+
+/**
+ * A decoded snapshot cut to the published bounds, with `truncated` or
+ * `failuresTruncated` set for what was left out: the newest log lines and
+ * failures stay. For a reader that would rather have part of a faulty leaf's
+ * answer than none.
+ */
+export function clipNodeDiagnostics(value: NodeDiagnostics): NodeDiagnostics {
+  const B = NODE_DIAGNOSTICS_BOUNDS;
+  const label = (input: string) => input.slice(0, B.label);
+  const encoder = new TextEncoder();
+  let first = value.logs.length;
+  let bytes = 0;
+  while (first > 0 && value.logs.length - first < NODE_LOG_LIMITS.lines) {
+    bytes += encoder.encode(value.logs[first - 1]).byteLength + 1;
+    if (bytes > NODE_LOG_LIMITS.bytes) break;
+    first -= 1;
+  }
+  const { portable } = value;
+  return {
+    ...value,
+    capturedAt: value.capturedAt.slice(0, B.timestamp),
+    version: label(value.version),
+    buildCommit: value.buildCommit && label(value.buildCommit),
+    logs: value.logs.slice(first),
+    truncated: value.truncated || first > 0,
+    failures: value.failures.slice(0, B.failures).map((failure) => ({
+      ...failure,
+      environmentId: label(failure.environmentId),
+      name: label(failure.name),
+      at: failure.at.slice(0, B.timestamp),
+      step: failure.step.slice(0, B.step),
+      message: failure.message.slice(0, B.message),
+      output: failure.output.slice(-B.outputRows).map((row) => row.slice(0, B.outputRow)),
+    })),
+    ...(value.failures.length > B.failures ? { failuresTruncated: true } : {}),
+    ...(portable
+      ? {
+          portable: {
+            docker: portable.docker && {
+              ...portable.docker,
+              version: label(portable.docker.version),
+              driver: label(portable.docker.driver),
+            },
+            containers:
+              portable.containers &&
+              portable.containers.slice(0, B.containers).map((container) => ({
+                id: label(container.id),
+                name: label(container.name),
+                state: label(container.state),
+              })),
+            tailscale: {
+              name: portable.tailscale.name && label(portable.tailscale.name),
+              state: portable.tailscale.state && label(portable.tailscale.state),
+              serve: portable.tailscale.serve,
+            },
+          },
+        }
+      : {}),
+  };
 }
 
 export const getNodeDiagnosticsCommand = defineCommand({

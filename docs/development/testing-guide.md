@@ -328,6 +328,13 @@ tests run in every file, and fails when a file is missing, is not a Bun test,
 or runs no tests (`--allow-skipped` accepts a file whose tests are all
 skipped). It prints a dot per finished test, so the no-output limit of
 `test:logged` does not stop a long file that is still passing tests.
+When Bun's report is missing, cut short or does not show what became of a file,
+the run fails with `results could not be read` and the reason. A file counts as
+without tests only when the report lists it as empty. Bun names files from the
+directory its process is in, so the runner also recognises a file whose tests,
+or a module they import, called `process.chdir()`. Tests under a name that fits
+no single named file are listed as `reported as <name>` and fail the run, even
+when every file has counts.
 Focused CLI tests build their artifacts before running. Put `--cwd` after `test`: `bun --cwd apps/backend test`
 dispatches the package's `test` script instead, broadening discovery to the
 package suite. Run focused commands through `test:logged` as above.
@@ -2233,9 +2240,12 @@ it recorded at spawn, inside the one-second grace. Add the call to any new
 config with a `webServer`. `tests/unit/playwright-sigterm-webserver.integration.test.ts`
 (slow tier) runs both configs through the real `terminate` and checks that the
 server's process group is gone, once through Playwright's `SIGINT` teardown
-(runner exit 130) and once with a global teardown that never settles, so only
-the 500 ms exit (status 143) can stop the server. Its server is a grandchild of
-a shell that leads the group, as the production `bunx vite` commands are.
+(runner exit 130) and once with a running worker and a global teardown that
+never settles, so only the 500 ms exit (status 143) can stop the server. The
+runner records that it sent itself the `SIGINT`, and whether it killed the
+server's group before or during its own exit, which names the path without
+depending on how fast the machine is. Its server is a grandchild of a shell that
+leads the group, as the production `bunx vite` commands are.
 
 Playwright watches a `webServer` only while it starts: once the URL check has
 passed, the server's exit goes unnoticed. A component suite run whose Vite

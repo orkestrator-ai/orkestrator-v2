@@ -337,6 +337,32 @@ row's added top gap moved the reader by that gap. A reader still following
 keeps following. See the
 [measurement harness](../development/interaction-timing.md#environment-switch-mode).
 
+### The composer before the connection
+
+A cold tab reads its transcript and its session state apart, so neither waits
+for the other, and either can be answered first. Rows end the connecting
+screen. When the transcript wins, the tab therefore shows the conversation with
+its composer a moment before the state read reports the connection. When the
+state wins, the connection comes first. Both orders are intended. A tab with no
+rows and no saved session keeps the connecting screen until it is connected.
+
+An early composer is safe because only the state read authorises a send:
+
+- Text typed meanwhile is the tab's ordinary draft. The connection neither
+  sends nor clears it.
+- A send pressed meanwhile is held on the draft (`heldSubmit` in
+  `AgentNativeTab.controller.tsx`), with a notice that it goes as soon as the
+  session is ready. The text stays in the composer. The state read then sends
+  it once.
+- Editing the draft withdraws a held send. When the read fails, the session
+  needs a sign-in or is blocked, the conversation changed, or 15 seconds pass,
+  the hold ends with a message that nothing was sent, and the text stays.
+- A held send survives leaving the environment and coming back.
+
+`AgentNativeTab.progressive.test.tsx` covers each of these, and the
+[environment-switch suite](../development/interaction-timing.md#environment-switch-mode)
+types and sends before the connection in the running app.
+
 ### Response encoding
 
 Three transcript reads and the legacy whole projection mark their result

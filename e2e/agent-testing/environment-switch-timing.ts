@@ -25,7 +25,8 @@
  * kind of focused tab is measured on the same page, link and attribution.
  *
  * It then follows the inactive-environment path once: start terminal and
- * agent output in A, switch away until both finish, return, reload.
+ * agent output in A, switch away until both finish, return, reload. With D
+ * present, two more page loads type, or type and send, before D has connected.
  *
  * Only fixture strings, command names and numbers are read or reported.
  */
@@ -41,6 +42,7 @@ import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-comm
 import { isNodeReadCommand } from "@orkestrator/protocol/command-nodes";
 import { median, type InteractionSample } from "./interaction-timing-reducer";
 import {
+  assistantRow,
   hasCompleteStream,
   provisionalUserRow,
   submittedUserRow,
@@ -67,9 +69,23 @@ interface AgentPaintTrace {
   events: readonly TimedFocusedVisitEvent[];
   layout: Extract<TimedFocusedVisitEvent, { kind: "layout" }> | null;
   state: Extract<TimedFocusedVisitEvent, { kind: "state" }> | null;
+  /**
+   * What the tab's connection was in the composer's first frame. Saved rows
+   * bring the composer up while the state read is still out, so `connecting`
+   * is as valid as `connected`: a send is held until the state read lands.
+   */
+  composerFrame: "connected" | "connecting" | "failed" | null;
+  /** The commit the composer painted with, or else the first one after it within the time limit. */
   connectedAt: number | null;
+  /** The connection failed after the composer's frame and before `connectedAt`. */
+  failedBeforeConnection: boolean;
+  /** Saved rows or state of the established session were accepted before the composer's frame. */
+  projectionBeforePaint: boolean;
+  /** An ensure or adopt was answered before both the composer's frame and the connection. */
+  establishedFirst: boolean;
   /** First projection supplying the matching identity for a refresh that ran beside adoption. */
   priorProjection: Extract<TimedFocusedVisitEvent, { kind: "projection" }> | null;
+  /** Request waves up to `connectedAt`, whichever of it and the composer came first. */
   dependentRoundTrips: number | null;
   /** A successful establishment explicitly awaited by the state read's refresh. */
   awaitedEstablishment: Extract<TimedFocusedVisitEvent, { kind: "ensure" | "adopt" }> | null;
@@ -94,7 +110,37 @@ export async function installAgentPaintTrace(context: BrowserContext, environmen
   );
 }
 
-async function readAgentPaintTrace(page: Page, inputEpochMs: number, paintMs: number | null) {
+/**
+ * Waits for the agent's connection for what is left of the switch's time
+ * limit, which runs from the click. The parts can all paint before the state
+ * read lands. A connection that never comes is a fault `agentPaintFaults`
+ * names, not an error here.
+ */
+async function waitForAgentConnection(page: Page, inputEpochMs: number, timeoutMs: number) {
+  const remainingMs = Math.ceil(inputEpochMs + timeoutMs - Date.now());
+  // Playwright reads a timeout of 0 as no limit.
+  if (remainingMs <= 0) return;
+  await page
+    .waitForFunction(
+      () => {
+        const last = window.__focusedVisitEvents?.findLast(({ kind }) => kind === "connection");
+        return last?.kind === "connection" && last.connected;
+      },
+      undefined,
+      { timeout: remainingMs },
+    )
+    .catch((error: unknown) => {
+      if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+    });
+}
+
+async function readAgentPaintTrace(
+  page: Page,
+  inputEpochMs: number,
+  paintMs: number | null,
+  timeoutMs: number,
+) {
+  await waitForAgentConnection(page, inputEpochMs, timeoutMs);
   const events = await page.evaluate((input) => {
     const inputAt = input - performance.timeOrigin;
     const relative = (at: number) => at - inputAt;
@@ -115,24 +161,49 @@ async function readAgentPaintTrace(page: Page, inputEpochMs: number, paintMs: nu
         : {}),
     }));
   }, inputEpochMs);
-  return agentPaintDependencies(events, paintMs);
+  return agentPaintDependencies(events, paintMs, timeoutMs);
 }
 
+/** `limitMs`: the switch's time limit from the input. A later connection does not count. */
 export function agentPaintDependencies(
   events: readonly TimedFocusedVisitEvent[],
   paintMs: number | null,
+  limitMs: number,
 ) {
   const beforePaint = events.filter(({ at }) => paintMs !== null && at <= paintMs);
-  const connection = beforePaint.findLast((event) => event.kind === "connection");
-  const connectedAt =
-    connection?.kind === "connection" && connection.connected ? connection.at : null;
-  const state = beforePaint.findLast(
+  const atPaint = beforePaint.findLast((event) => event.kind === "connection");
+  const composerFrame =
+    atPaint?.kind !== "connection"
+      ? null
+      : atPaint.connected
+        ? "connected"
+        : atPaint.failed
+          ? "failed"
+          : "connecting";
+  const paintedAt = paintMs ?? -Infinity;
+  const afterPaint = events.filter(({ at }) => at > paintedAt && at <= limitMs);
+  const connection =
+    composerFrame === "connected"
+      ? atPaint
+      : afterPaint.find((event) => event.kind === "connection" && event.connected);
+  const connectedAt = connection?.at ?? null;
+  const failedBeforeConnection =
+    composerFrame !== "connected" &&
+    afterPaint.some(
+      (event) =>
+        event.kind === "connection" && event.failed && event.at <= (connectedAt ?? limitMs),
+    );
+  const gating =
+    connectedAt === null
+      ? beforePaint
+      : events.filter(({ at }) => at <= Math.max(paintedAt, connectedAt));
+  const state = gating.findLast(
     (event) => event.kind === "state" && connectedAt !== null && event.at <= connectedAt,
   );
   const layout = beforePaint.find((event) => event.kind === "layout");
   const priorProjection =
     state?.kind === "state"
-      ? beforePaint.find(
+      ? gating.find(
           (event) =>
             event.kind === "projection" &&
             event.acceptedAt === state.projectionAt &&
@@ -146,7 +217,7 @@ export function agentPaintDependencies(
         ? state
         : null;
   const awaitedEstablishment = firstRead
-    ? beforePaint.find(
+    ? gating.find(
         (event) =>
           (event.kind === "ensure" || event.kind === "adopt") &&
           event.answeredAt === firstRead.establishedAt &&
@@ -166,7 +237,14 @@ export function agentPaintDependencies(
       : null;
   return {
     events,
+    composerFrame,
     connectedAt,
+    failedBeforeConnection,
+    projectionBeforePaint: beforePaint.some(({ kind }) => kind === "projection"),
+    establishedFirst: beforePaint.some(
+      ({ kind, at }) =>
+        (kind === "ensure" || kind === "adopt") && connectedAt !== null && at <= connectedAt,
+    ),
     dependentRoundTrips,
     state: state?.kind === "state" ? state : null,
     priorProjection: priorProjection?.kind === "projection" ? priorProjection : null,
@@ -176,6 +254,35 @@ export function agentPaintDependencies(
         : null,
     layout: layout ?? null,
   } satisfies AgentPaintTrace;
+}
+
+/**
+ * What is wrong with a first visit's agent tab; empty when nothing is. The
+ * composer and the connection may come in either order, but the connection
+ * must come within the switch's time limit and without failing first, and a
+ * composer that leads it needs a saved conversation behind it
+ * (docs/architecture/native-transcripts.md, "The composer before the
+ * connection").
+ */
+export function agentPaintFaults(trace: AgentPaintTrace | undefined): string[] {
+  if (!trace) return ["no trace was recorded"];
+  const faults: string[] = [];
+  if (!trace.layout) faults.push("no layout answer before the composer");
+  if (trace.composerFrame === null) faults.push("no connection was recorded before the composer");
+  if (trace.composerFrame === "failed") faults.push("the composer painted on a failed connection");
+  if (trace.composerFrame === "connecting" && !trace.projectionBeforePaint)
+    faults.push("the composer painted before the connection without a saved conversation");
+  // A failed frame is already named, and its error can be recorded again.
+  if (trace.failedBeforeConnection && trace.composerFrame !== "failed")
+    faults.push("the connection failed after the composer painted");
+  if (trace.connectedAt === null)
+    faults.push("no connection followed the composer within the time limit");
+  else {
+    if (!trace.state) faults.push("no accepted state read before the connection");
+    if (!trace.establishedFirst)
+      faults.push("no ensure or adopt before the composer and connection");
+  }
+  return faults;
 }
 
 export const SWITCH_ENVIRONMENT_KEYS = ["a", "b", "c"] as const;
@@ -586,7 +693,10 @@ export function fileTabSubjects(
   };
 }
 
-/** Waits for gateway traffic to settle, then counts requests in the switch window. */
+/**
+ * Waits for gateway traffic to settle, then counts requests in the switch
+ * window: until it is quiet, and never past `READ_WINDOW_MAX_MS`.
+ */
 export async function requestsSince(
   page: Page,
   requests: ReadonlyArray<RecordedRequest>,
@@ -599,7 +709,26 @@ export async function requestsSince(
     if (quietFor >= READ_QUIET_MS || Date.now() >= deadline) break;
     await page.waitForTimeout(Math.min(250, READ_QUIET_MS - quietFor));
   }
-  return summarizeRequests(requests.filter((request) => request.at >= start));
+  return summarizeRequests(requests.filter(({ at }) => at >= start && at <= deadline));
+}
+
+/**
+ * What a switch sent and, for the agent-focused visit, its renderer trace. The
+ * requests are read first: the connection can take longer than the request
+ * window, and traffic during that wait is not the switch's.
+ */
+export async function readSwitchTraffic(
+  page: Page,
+  requests: ReadonlyArray<RecordedRequest>,
+  start: number,
+  agent: { paintMs: number | null; timeoutMs: number } | null,
+) {
+  const requestCounts = await requestsSince(page, requests, start);
+  const entries = waterfallSince(requests, start);
+  const agentPaintTrace = agent
+    ? await readAgentPaintTrace(page, start, agent.paintMs, agent.timeoutMs)
+    : undefined;
+  return { requestCounts, entries, agentPaintTrace };
 }
 
 /** The requests sent since `start` as a waterfall, times relative to `start`. */
@@ -863,10 +992,6 @@ export async function performSwitchRun(context: SwitchRunContext) {
         });
       }
     }
-    const agentPaintTrace =
-      step.to === "d"
-        ? await readAgentPaintTrace(page, start, partsMs[SWITCH_PARTS.indexOf("agent")] ?? null)
-        : undefined;
     if (step.to === "d" || step.to === "e") {
       const tabId = paneTab(
         switchEnvironmentId(environments, step.to),
@@ -883,7 +1008,17 @@ export async function performSwitchRun(context: SwitchRunContext) {
     const lastPaintMs = partsMs.some((value) => value === null)
       ? null
       : Math.max(...(partsMs as number[]));
-    const requestCounts = await requestsSince(page, requests, start);
+    const { requestCounts, entries, agentPaintTrace } = await readSwitchTraffic(
+      page,
+      requests,
+      start,
+      step.to === "d"
+        ? {
+            paintMs: partsMs[SWITCH_PARTS.indexOf("agent")] ?? null,
+            timeoutMs: context.resultTimeoutMs,
+          }
+        : null,
+    );
     if (step.to === "b") {
       // After the provider takes over, the saved prompt must still appear
       // exactly once and no preview controls may remain locked.
@@ -894,9 +1029,7 @@ export async function performSwitchRun(context: SwitchRunContext) {
       );
       await expect(panel.locator("[data-chat-message-key] [inert]")).toHaveCount(0);
     }
-    const waterfall = visited.has(step.to)
-      ? null
-      : describeWaterfall(waterfallSince(requests, start), step.to, partsMs);
+    const waterfall = visited.has(step.to) ? null : describeWaterfall(entries, step.to, partsMs);
     const terminalContentConsistent = visited.has(step.to)
       ? null
       : await fillTailConsistent(page, switchIds(step.to).firstTerminal);
@@ -1116,6 +1249,122 @@ export async function followInactivePath(options: {
     await page.unroute(invokeRoute, refuseSeed);
   }
   return result;
+}
+
+export interface EarlyComposerResult {
+  /** The composer took text while every state read of the tab was still out. */
+  editableWhileConnecting: boolean;
+  /** Until the state read landed nothing reached the model and the text stayed in the composer. */
+  keptWhileConnecting: boolean;
+  /** One model call and one transcript row carried the message, and it left the composer. */
+  sentOnce: boolean;
+}
+
+/** How long after its turn an early message may still be sent a second time. */
+const DUPLICATE_SEND_GRACE_MS = 2_000;
+
+/** A duplicate can reach the model without a second row, so both are counted. */
+export function deliveredOnce(delivery: {
+  marker: string;
+  modelCalls: number;
+  rows: number;
+  composerText: string | null;
+}) {
+  const { marker, modelCalls, rows, composerText } = delivery;
+  return modelCalls === 1 && rows === 1 && !(composerText ?? "").includes(marker);
+}
+
+/**
+ * The composer before the connection (docs/architecture/native-transcripts.md):
+ * open D with its session-state reads held at the browser, so its saved rows
+ * bring the composer up first every time, and use it at once. `send` presses
+ * Enter before the state read lands; `draft` only types, and sends afterwards.
+ */
+export async function followEarlyComposer(options: {
+  page: Page;
+  environmentId: string;
+  act: "draft" | "send";
+  /** How many model calls carried a prompt holding `marker`. */
+  modelCalls: (marker: string) => number;
+  timeoutMs: number;
+}): Promise<EarlyComposerResult> {
+  const { page, environmentId, act, modelCalls, timeoutMs: timeout } = options;
+  const marker = act === "send" ? "SWEARLYSENDX" : "SWEARLYDRAFTX";
+  const panel = page.locator(agentPanel(environmentId, "d", switchIds("d").firstAgent));
+  const composeBar = panel.getByTestId("shared-native-compose-bar");
+  const composer = composeBar.getByRole("textbox");
+  const send = composeBar.getByRole("button", { name: "Send", exact: true });
+  const heldNotice = panel
+    .getByRole("status")
+    .filter({ hasText: "your message sends as soon as the session is ready" });
+  const row = panel.locator(submittedUserRow(marker).selector).filter({ hasText: marker });
+
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let heldReads = 0;
+  const invokeRoute = "**/__orkestrator/invoke";
+  type Call = { command?: string; args?: { environmentId?: string } };
+  const holdState = async (route: Route) => {
+    const body = invokeRequestBody<Call & { batch?: Call[] }>(route.request());
+    const calls = (body?.batch ?? [body]).filter(
+      (call) => call?.args?.environmentId === environmentId,
+    );
+    // The seed carries session state too. Refuse it as an older node would.
+    if (!body?.batch && calls.some((call) => call?.command === "open_environment"))
+      return route.fulfill({
+        status: 400,
+        json: { error: unknownBackendCommandMessage("open_environment") },
+      });
+    if (calls.some((call) => call?.command === "get_native_agent_session_state_update")) {
+      heldReads += 1;
+      await released;
+    }
+    // The page can be gone by the time a held read is released.
+    return route.fallback().catch(() => undefined);
+  };
+  await page.route(invokeRoute, holdState);
+  try {
+    await page.getByText(switchEnvironmentName("d"), { exact: true }).first().click();
+    await expect(composer).toBeEditable({ timeout });
+    await composer.fill(marker);
+    const editableWhileConnecting = heldReads > 0 && (await send.count()) === 0;
+    if (act === "send") {
+      await composer.press("Enter");
+      await expect(heldNotice).toBeVisible({ timeout });
+    }
+    const keptWhileConnecting =
+      ((await composer.textContent()) ?? "").includes(marker) &&
+      (await row.count()) === 0 &&
+      modelCalls(marker) === 0;
+    release();
+    if (act === "draft") {
+      await expect(send).toBeEnabled({ timeout });
+      await expect(composer).toHaveText(marker);
+      expect(modelCalls(marker), "a draft is not sent by the connection").toBe(0);
+      await composer.press("Enter");
+    }
+    await expect(row).toHaveCount(1, { timeout });
+    await expect(panel.locator(assistantRow(marker)).first()).toBeVisible({ timeout });
+    await expect(composeBar.getByRole("button", { name: "Stop current query" })).toHaveCount(0, {
+      timeout,
+    });
+    // A second send queued behind the first turn starts only once it ends.
+    const graceEnd = Date.now() + DUPLICATE_SEND_GRACE_MS;
+    while (modelCalls(marker) < 2 && Date.now() < graceEnd) await page.waitForTimeout(100);
+    return {
+      editableWhileConnecting,
+      keptWhileConnecting,
+      sentOnce: deliveredOnce({
+        marker,
+        modelCalls: modelCalls(marker),
+        rows: await row.count(),
+        composerText: await composer.textContent(),
+      }),
+    };
+  } finally {
+    release();
+    await page.unroute(invokeRoute, holdState);
+  }
 }
 
 /** Keep separate reads visible when a late seed times out or a full window follows. */

@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import type { CDPSession, Page } from "@playwright/test";
 import {
   agentPaintDependencies,
+  agentPaintFaults,
+  deliveredOnce,
   describeWaterfall,
   fileTabSubjects,
   fillTailConsistent,
@@ -9,6 +11,7 @@ import {
   formatFocusedTranscripts,
   formatWaterfalls,
   presentSwitchKeys,
+  readSwitchTraffic,
   recordRequests,
   summarizeFocusedFirstVisits,
   switchFocusedPane,
@@ -33,6 +36,7 @@ const request = (
 });
 
 describe("agent paint dependencies", () => {
+  const LIMIT_MS = 30_000;
   const events = [
     { kind: "layout", source: "prefetch", startedAt: -100, answeredAt: 100, at: 101 },
     { kind: "ensure", startedAt: 105, answeredAt: 200, at: 201 },
@@ -44,7 +48,7 @@ describe("agent paint dependencies", () => {
       establishedAt: 200,
       at: 390,
     },
-    { kind: "connection", connected: true, at: 400 },
+    { kind: "connection", connected: true, failed: false, at: 400 },
     {
       kind: "state",
       command: "get_native_agent_live_update",
@@ -54,7 +58,7 @@ describe("agent paint dependencies", () => {
   ] as const satisfies Parameters<typeof agentPaintDependencies>[0];
 
   test("uses the accepted state before the connected commit and its own establishment", () => {
-    const trace = agentPaintDependencies(events, 500);
+    const trace = agentPaintDependencies(events, 500, LIMIT_MS);
     expect(trace.layout).toEqual(events[0]);
     expect(trace.awaitedEstablishment).toEqual(events[1]);
     expect(trace.state).toEqual(events[3]);
@@ -71,6 +75,7 @@ describe("agent paint dependencies", () => {
         events[4],
       ],
       500,
+      LIMIT_MS,
     );
     expect(trace.awaitedEstablishment).toEqual(events[1]);
     expect(trace.dependentRoundTrips).toBe(2);
@@ -95,18 +100,238 @@ describe("agent paint dependencies", () => {
         events[4],
       ],
       500,
+      LIMIT_MS,
     );
     expect(trace.priorProjection).toEqual(projection);
     expect(trace.awaitedEstablishment).toEqual(events[1]);
     expect(trace.dependentRoundTrips).toBe(4);
   });
 
-  test("a connecting or failed composer frame has no verified state gate", () => {
-    expect(agentPaintDependencies(events, 397).state).toBeNull();
+  // The recorded failure: the transcript answered before the state read, so its
+  // rows brought the composer up at 262 ms and the connection followed at 307 ms.
+  const rowsFirst = [
+    { kind: "layout", source: "prefetch", startedAt: 5, answeredAt: 70, at: 75 },
+    { kind: "connection", connected: false, failed: false, at: 137 },
+    { kind: "ensure", startedAt: 160, answeredAt: 175, at: 175 },
+    {
+      kind: "projection",
+      command: "get_native_agent_transcript_update",
+      startedAt: 185,
+      establishedAt: 175,
+      acceptedAt: 224,
+      at: 224,
+    },
+    { kind: "adopt", startedAt: 252, answeredAt: 304, at: 304 },
+    {
+      kind: "state",
+      command: "get_native_agent_session_state_update",
+      startedAt: 252,
+      projectionAt: 224,
+      at: 304,
+    },
+    { kind: "connection", connected: true, failed: false, at: 307 },
+  ] as const satisfies Parameters<typeof agentPaintDependencies>[0];
+
+  const NO_CONNECTION = "no connection followed the composer within the time limit";
+  const failedAt = (at: number) =>
+    ({ kind: "connection", connected: false, failed: true, at }) as const;
+
+  test("a composer that saved rows brought up before the connection is not a fault", () => {
+    const trace = agentPaintDependencies(rowsFirst, 262, LIMIT_MS);
+    expect(trace.composerFrame).toBe("connecting");
+    expect(trace.connectedAt).toBe(307);
+    expect(trace.state).toEqual(rowsFirst[5]);
+    expect(trace.awaitedEstablishment).toEqual(rowsFirst[2]);
+    expect(agentPaintFaults(trace)).toEqual([]);
+  });
+
+  test("a connected composer is not a fault", () => {
+    const trace = agentPaintDependencies(
+      [
+        events[0],
+        events[1],
+        { ...rowsFirst[3], startedAt: 210, establishedAt: 200, acceptedAt: 260, at: 260 },
+        ...events.slice(3),
+      ],
+      500,
+      LIMIT_MS,
+    );
+    expect(trace.composerFrame).toBe("connected");
+    expect(agentPaintFaults(trace)).toEqual([]);
+  });
+
+  test("a composer whose connection never follows is a fault", () => {
+    const trace = agentPaintDependencies(rowsFirst.slice(0, -1), 262, LIMIT_MS);
+    expect(trace.connectedAt).toBeNull();
+    expect(trace.state).toBeNull();
+    expect(agentPaintFaults(trace)).toEqual([NO_CONNECTION]);
+  });
+
+  test("the connection counts up to the switch's time limit and no later", () => {
+    const connectedAt = (at: number) => [...rowsFirst.slice(0, -1), { ...rowsFirst[6], at }];
+    expect(agentPaintFaults(agentPaintDependencies(connectedAt(LIMIT_MS), 262, LIMIT_MS))).toEqual(
+      [],
+    );
+    const late = agentPaintDependencies(connectedAt(LIMIT_MS + 1), 262, LIMIT_MS);
+    expect(late.connectedAt).toBeNull();
+    expect(agentPaintFaults(late)).toEqual([NO_CONNECTION]);
+  });
+
+  test("a composer on a failed connection is the only fault when it recovers later", () => {
+    const trace = agentPaintDependencies(
+      [...rowsFirst.slice(0, 4), failedAt(250), ...rowsFirst.slice(4)],
+      262,
+      LIMIT_MS,
+    );
+    expect(trace.composerFrame).toBe("failed");
+    expect(trace.connectedAt).toBe(307);
+    expect(agentPaintFaults(trace)).toEqual(["the composer painted on a failed connection"]);
+    // A connection that was there, was lost by the composer's frame and never came back.
+    const lost = agentPaintDependencies([...events, failedAt(490)], 500, LIMIT_MS);
+    expect(lost.state).toBeNull();
+    expect(agentPaintFaults(lost)).toEqual([
+      "the composer painted on a failed connection",
+      NO_CONNECTION,
+    ]);
+  });
+
+  test("a connection that fails after the composer painted is a fault, even if it recovers", () => {
+    const failsAfterPaint = [...rowsFirst.slice(0, 4), failedAt(280), ...rowsFirst.slice(4)];
+    const trace = agentPaintDependencies(failsAfterPaint, 262, LIMIT_MS);
+    expect(trace.composerFrame).toBe("connecting");
+    expect(trace.connectedAt).toBe(307);
+    expect(agentPaintFaults(trace)).toEqual(["the connection failed after the composer painted"]);
     expect(
-      agentPaintDependencies([...events, { kind: "connection", connected: false, at: 490 }], 500)
-        .state,
-    ).toBeNull();
+      agentPaintFaults(agentPaintDependencies(failsAfterPaint.slice(0, -1), 262, LIMIT_MS)),
+    ).toEqual(["the connection failed after the composer painted", NO_CONNECTION]);
+  });
+
+  test("a composer with no connection recorded before it is the only fault when one follows", () => {
+    const trace = agentPaintDependencies(
+      rowsFirst.filter((event) => event.kind !== "connection" || event.connected),
+      262,
+      LIMIT_MS,
+    );
+    expect(trace.composerFrame).toBeNull();
+    expect(trace.connectedAt).toBe(307);
+    expect(agentPaintFaults(trace)).toEqual(["no connection was recorded before the composer"]);
+  });
+
+  test("a composer that leads the connection with no saved conversation is a fault", () => {
+    const trace = agentPaintDependencies(
+      rowsFirst.filter(({ kind }) => kind !== "projection"),
+      262,
+      LIMIT_MS,
+    );
+    expect(agentPaintFaults(trace)).toEqual([
+      "the composer painted before the connection without a saved conversation",
+    ]);
+  });
+
+  test("a connection without its state read or establishment is a fault", () => {
+    expect(
+      agentPaintFaults(
+        agentPaintDependencies(
+          rowsFirst.filter(({ kind }) => kind !== "state"),
+          262,
+          LIMIT_MS,
+        ),
+      ),
+    ).toEqual(["no accepted state read before the connection"]);
+    expect(
+      agentPaintFaults(
+        agentPaintDependencies(
+          rowsFirst.filter(({ kind }) => kind !== "ensure"),
+          262,
+          LIMIT_MS,
+        ),
+      ),
+    ).toEqual(["no ensure or adopt before the composer and connection"]);
+    // The composer never painted, so nothing came before it.
+    expect(agentPaintFaults(agentPaintDependencies(rowsFirst, null, LIMIT_MS))).toEqual([
+      "no layout answer before the composer",
+      "no connection was recorded before the composer",
+      "no ensure or adopt before the composer and connection",
+    ]);
+    expect(agentPaintFaults(undefined)).toEqual(["no trace was recorded"]);
+  });
+});
+
+describe("readSwitchTraffic", () => {
+  const recorded = (command: string, at: number) => ({
+    command,
+    subject: null,
+    at,
+    endAt: null,
+    encodedBytes: null,
+  });
+  const connected = [
+    { kind: "layout", source: "prefetch", startedAt: 5, answeredAt: 70, at: 75 },
+    { kind: "connection", connected: false, failed: false, at: 137 },
+  ] as const;
+  /** A page whose agent connects during the wait; `onWait` sees that wait's limit. */
+  const pageWith = (onWait: (timeoutMs: number) => void, connectedAt: number) =>
+    ({
+      waitForTimeout: async () => undefined,
+      waitForFunction: async (_: unknown, __: unknown, { timeout }: { timeout: number }) =>
+        onWait(timeout),
+      evaluate: async () => [
+        ...connected,
+        { kind: "connection", connected: true, failed: false, at: connectedAt },
+      ],
+    }) as unknown as Page;
+
+  test("traffic during the wait for the connection is not the switch's", async () => {
+    const start = Date.now() - 2_000;
+    const requests = [recorded("get_pane_layout", start + 10)];
+    const page = pageWith(() => requests.push(recorded("get_projects", Date.now())), 2_400);
+    const traffic = await readSwitchTraffic(page, requests, start, {
+      paintMs: 262,
+      timeoutMs: 30_000,
+    });
+    expect(requests).toHaveLength(2);
+    expect(traffic.requestCounts.byCommand).toEqual({ get_pane_layout: 1 });
+    expect(traffic.entries.map(({ command }) => command)).toEqual(["get_pane_layout"]);
+    expect(traffic.agentPaintTrace?.connectedAt).toBe(2_400);
+  });
+
+  test("requests after the window's 10 s cap are not counted", async () => {
+    const start = Date.now() - 12_000;
+    const requests = [recorded("in time", start + 9_900), recorded("late", start + 11_900)];
+    const { requestCounts, agentPaintTrace } = await readSwitchTraffic(
+      pageWith(() => undefined, 0),
+      requests,
+      start,
+      null,
+    );
+    expect(requestCounts.byCommand).toEqual({ "in time": 1 });
+    expect(agentPaintTrace).toBeUndefined();
+  });
+
+  test("the wait for the connection gets only what the switch left of its limit", async () => {
+    const waits: number[] = [];
+    const page = pageWith((timeoutMs) => waits.push(timeoutMs), 6_000);
+    const agent = { paintMs: 5_000, timeoutMs: 30_000 };
+    await readSwitchTraffic(page, [], Date.now() - 12_000, agent);
+    expect(waits).toHaveLength(1);
+    expect(waits[0]).toBeGreaterThan(0);
+    expect(waits[0]).toBeLessThanOrEqual(18_000);
+    // Nothing is left: Playwright would read a timeout of 0 as no limit.
+    await readSwitchTraffic(page, [], Date.now() - 30_000, agent);
+    expect(waits).toHaveLength(1);
+  });
+});
+
+describe("deliveredOnce", () => {
+  const once = { marker: "SWEARLYSENDX", modelCalls: 1, rows: 1, composerText: "" };
+
+  test("needs exactly one model call, one row and an empty composer", () => {
+    expect(deliveredOnce(once)).toBe(true);
+    // A duplicate send that the transcript shows as a single row.
+    expect(deliveredOnce({ ...once, modelCalls: 2 })).toBe(false);
+    expect(deliveredOnce({ ...once, modelCalls: 0 })).toBe(false);
+    expect(deliveredOnce({ ...once, rows: 2 })).toBe(false);
+    expect(deliveredOnce({ ...once, composerText: "SWEARLYSENDX" })).toBe(false);
   });
 });
 

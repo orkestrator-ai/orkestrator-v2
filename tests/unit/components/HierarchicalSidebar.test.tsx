@@ -763,7 +763,7 @@ describe("HierarchicalSidebar", () => {
 
     renderInAppCommandScope(<HierarchicalSidebar />);
 
-    expect(screen.getByLabelText("0 of 3 environments active")).toBeTruthy();
+    expect(screen.getByText("0 of 3 environments active")).toBeTruthy();
     expect(screen.getByLabelText("1 waiting environment")).toBeTruthy();
 
     fireEvent.pointerDown(screen.getByRole("button", { name: "Create environment" }));
@@ -2859,7 +2859,7 @@ describe("HierarchicalSidebar", () => {
     expect(appCommandStore(uiStore).getState().selectedEnvironmentId).toBe("home");
     expect(appCommandStore(uiStore).getState().projectBoardTab).toBe("home");
     act(() => useUIChromeStore.getState().setEnvironmentSortMode("activity"));
-    expect(screen.getByLabelText("0 of 1 environment active")).toBeTruthy();
+    expect(screen.getByText("0 of 1 environment active")).toBeTruthy();
     expect(screen.getByLabelText("1 waiting environment")).toBeTruthy();
     const activityHome = screen.getByRole("button", { name: "Project One home needs attention" });
     expect(within(activityHome).getByText("Project One home — needs attention")).toBeTruthy();

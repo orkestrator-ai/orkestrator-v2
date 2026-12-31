@@ -46,13 +46,17 @@ export interface LocalEnvironmentRowInputs {
   localCheckoutAvailable: boolean;
 }
 
-/** What decides the marker of one of this window's rows; also read to count the working ones. */
+/**
+ * What decides the marker of one of this window's rows; also read to count the
+ * working ones. `EnvironmentRow` adds the actions in flight to its facts
+ * itself; a count passes them as `busy`.
+ */
 export function localEnvironmentMarkerFacts(
   environment: Environment,
   inputs: Pick<
     LocalEnvironmentRowInputs,
     "deleting" | "deletingStartedAt" | "activity" | "running"
-  >,
+  > & { busy?: boolean },
 ): EnvironmentRowMarkerFacts {
   return {
     environmentType: environment.environmentType,
@@ -60,7 +64,7 @@ export function localEnvironmentMarkerFacts(
     deleting:
       inputs.deleting &&
       (Boolean(inputs.deletingStartedAt) || !environmentDeletionFailure(environment)),
-    busy: false,
+    busy: inputs.busy ?? false,
     activity: inputs.activity,
     running: inputs.running,
     live: true,

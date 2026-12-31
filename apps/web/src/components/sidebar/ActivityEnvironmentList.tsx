@@ -166,12 +166,11 @@ export function ActivityEnvironmentList({
         <div className="ml-auto flex items-center gap-1">
           <Tooltip>
             <TooltipTrigger asChild>
-              <div
-                className="flex h-7 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] tabular-nums text-zinc-400"
-                aria-label={count.spoken}
-              >
+              <div className="flex h-7 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] tabular-nums text-zinc-400">
                 <Boxes className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-                <span>{count.ratio}</span>
+                <span aria-hidden="true">{count.ratio}</span>
+                {/* As text: a plain div cannot be named by `aria-label`. */}
+                <span className="sr-only">{count.spoken}</span>
               </div>
             </TooltipTrigger>
             <TooltipContent side="bottom" sideOffset={5}>

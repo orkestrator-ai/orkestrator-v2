@@ -6,6 +6,11 @@ import { DockerAvailabilityProvider } from "@/contexts/DockerAvailabilityContext
 import { environmentStore } from "@/stores";
 import { agentActivityStore } from "@/stores/agentActivityStore";
 import { buildPipelineStore } from "@/stores/buildPipelineStore";
+import {
+  claimSidebarAction,
+  releaseSidebarAction,
+  useSidebarActionStore,
+} from "@/stores/sidebarActionStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { Environment } from "@/types";
@@ -20,6 +25,7 @@ afterEach(() => {
   appCommandStore(environmentStore).setState(initialEnvironments, true);
   appCommandStore(agentActivityStore).setState(initialActivity, true);
   appCommandStore(buildPipelineStore).setState(initialBuilds, true);
+  useSidebarActionStore.setState({ pending: new Set() });
 });
 
 function environment(id: string, extra: Partial<Environment> = {}): Environment {
@@ -146,5 +152,24 @@ test("the set follows activity, and keeps its identity while nothing starts or s
   expect([...workingIds]).toEqual(turningRows());
   report("seen-idle", "working", "2026-12-05T04:00:00Z");
   expect(workingIds.has("seen-idle")).toBe(true);
+  expect([...workingIds]).toEqual(turningRows());
+});
+
+test("an action in flight takes its environment out of the set while its row shows a spinner", () => {
+  renderRows(true);
+  const ids = [...workingIds];
+  expect(ids).toContain("working");
+
+  act(() => void claimSidebarAction("working"));
+  expect([...workingIds]).toEqual(ids.filter((id) => id !== "working"));
+  expect([...workingIds]).toEqual(turningRows());
+  act(() => releaseSidebarAction("working"));
+  expect([...workingIds]).toEqual(ids);
+  expect([...workingIds]).toEqual(turningRows());
+
+  // One on an environment that was not working changes nothing.
+  const released = workingIds;
+  act(() => void claimSidebarAction("idle"));
+  expect(workingIds).toBe(released);
   expect([...workingIds]).toEqual(turningRows());
 });

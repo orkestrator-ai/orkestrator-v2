@@ -431,7 +431,10 @@ test("the cross-machine activity list has the controls bar and home rows this wi
   await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
   const list = screen.getByTestId("federated-activity-list");
   expect(within(list).getByTestId("activity-controls-bar")).toBeTruthy();
-  expect(within(list).getByLabelText("1 of 2 environments active")).toBeTruthy();
+  // Said in words, as text; the ratio is for the eye only.
+  const spoken = within(list).getByText("1 of 2 environments active");
+  expect(spoken.closest("[aria-hidden]") === null).toBe(true);
+  expect(within(list).getByText("1/2").getAttribute("aria-hidden")).toBe("true");
   expect(within(list).getByLabelText("1 waiting environment")).toBeTruthy();
   // A working build pipeline on the home reads as working, as on its own machine.
   expect(within(list).getByRole("button", { name: "app home working" })).toBeTruthy();

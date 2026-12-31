@@ -17,8 +17,10 @@ import { isEnvironmentRunning, useDockerNotKnownDown } from "./useEnvironmentDis
 /**
  * Which of this window's `environments` are working: the ones whose row
  * (`EnvironmentItem`) shows the turning ring, from the same stores and by the
- * same rule. The set keeps its identity while its members are the same, so an
- * activity report that starts or stops nothing changes no count.
+ * same rule: an action in flight from this client (`sidebarActionStore`) shows
+ * a spinner instead of the ring. The set keeps its identity while its members
+ * are the same, so an activity report that starts or stops nothing changes no
+ * count.
  */
 export function useWorkingEnvironmentIds(
   environments: readonly Environment[],
@@ -28,6 +30,7 @@ export function useWorkingEnvironmentIds(
   const activeBuilds = useBuildPipelineStore((state) => state.activeBuildEnvironmentIds);
   const deletingEnvironments = useEnvironmentStore((state) => state.deletingEnvironments);
   const deletingStartedAt = useEnvironmentStore((state) => state.deletingStartedAt);
+  const pending = useSidebarActionStore((state) => state.pending);
   const dockerNotKnownDown = useDockerNotKnownDown();
   const members = useMemo(() => {
     const activityOf = displayedActivityResolver(runtimeStates, runtimeUpdatedAt, activeBuilds);
@@ -39,6 +42,7 @@ export function useWorkingEnvironmentIds(
               deletingEnvironments.has(environment.id) ||
               environmentHasDeletionTombstone(environment),
             deletingStartedAt: deletingStartedAt.get(environment.id),
+            busy: pending.has(environment.id),
             activity: activityOf(environment),
             running: isEnvironmentRunning(environment, dockerNotKnownDown),
           }),
@@ -54,6 +58,7 @@ export function useWorkingEnvironmentIds(
     activeBuilds,
     deletingEnvironments,
     deletingStartedAt,
+    pending,
     dockerNotKnownDown,
   ]);
   return useMemo(() => new Set(members ? members.split("\n") : []), [members]);

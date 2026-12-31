@@ -1059,9 +1059,13 @@ button):
   itself uses, so never count from another status. Running, idle, waiting,
   finished, stopped, deleting and unreachable environments count in the total
   only. This window's own rows are read through `useWorkingEnvironmentIds`,
-  whose set keeps its identity while its members are the same, so one
-  environment's activity does not redraw the list; other machines' rows are
-  read from their summaries (`useEnvironmentWorking`). Screen readers and the
+  whose set keeps its identity while its members are the same; other machines'
+  rows are read from their summaries (`useEnvironmentWorking`). Both leave out
+  an environment with an action in flight from this client
+  (`sidebarActionStore`), whose row shows a spinner instead of the ring. A
+  changed count draws no other row: `EnvironmentItem` and
+  `RemoteEnvironmentItem` are memoised, the latter by value, since a summary
+  read replaces every environment object of its machine. Screen readers and the
   hover card get the count in words (`8 of 19 environments active`).
 - **The full list** (`RepositoryEnvironmentList`, design EL01) has one heading
   per repository and every environment listed flat beneath it, whichever

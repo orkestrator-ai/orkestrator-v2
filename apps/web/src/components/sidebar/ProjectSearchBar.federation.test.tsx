@@ -27,6 +27,7 @@ import { selectOnNode } from "@/test/node-selection";
 import { FakeNodeClient } from "@/test/render-in-node-scope";
 import { getWindowScope } from "@/lib/node-scope/app-window-scope";
 import { noteAuthoritativeRead } from "@/lib/node-scope/snapshot-sync";
+import { agentActivityStore } from "@/stores/agentActivityStore";
 import { environmentStore } from "@/stores/environmentStore";
 import { projectStore } from "@/stores/projectStore";
 import { appCommandStore } from "@/test/app-command-store";
@@ -242,6 +243,55 @@ describe("ProjectSearchBar across machines", () => {
       projectId: "tg",
       landingTab: "coordinator",
     });
+  });
+
+  test("a project's row shows its active count and describes the row with it in words", async () => {
+    const activity = appCommandStore(agentActivityStore);
+    const initial = activity.getState();
+    try {
+      renderSearch();
+      await openAndType("orkestrator");
+      const remote = await option("orkestrator-v2, project on mbp3");
+      const local = await option("orkestrator-v2, project on This computer");
+      const count = (row: HTMLElement) => ({
+        shown: within(row).getByText(/^\d+\/\d+$/).textContent,
+        description: document.getElementById(row.getAttribute("aria-describedby") ?? "")
+          ?.textContent,
+      });
+      const idle = { shown: "0/1", description: "0 of 1 environment active" };
+      const working = { shown: "1/1", description: "1 of 1 environment active" };
+      expect([count(remote), count(local)]).toEqual([idle, idle]);
+
+      // The other machine's environment starts working, by its summary.
+      act(() =>
+        portalStore.store.setState((current) => ({
+          nodes: current.nodes.map((node) =>
+            node.nodeId === "bk_mbp3"
+              ? {
+                  ...node,
+                  environments: node.environments.map((environment) => ({
+                    ...environment,
+                    activity: "working" as const,
+                  })),
+                }
+              : node,
+          ),
+        })),
+      );
+      expect([count(remote), count(local)]).toEqual([working, idle]);
+
+      // This machine's starts too, by its live activity.
+      act(() =>
+        activity.setState({
+          containerStates: { [localEnvironment.id]: "working" },
+          containerStateUpdatedAt: { [localEnvironment.id]: "2026-09-13T09:00:00.000Z" },
+        }),
+      );
+      expect([count(remote), count(local)]).toEqual([working, working]);
+    } finally {
+      cleanup();
+      activity.setState(initial, true);
+    }
   });
 
   test("search opens a paired checkout on its machine without a Coordinator hint", async () => {

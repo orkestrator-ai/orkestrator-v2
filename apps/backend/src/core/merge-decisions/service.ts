@@ -905,6 +905,7 @@ export class MergeDecisionService {
         if (command === "get_review_validation_tests") notePassOnTarget(record, answer);
         return answer;
       },
+      environment: () => this.deps.storage.getEnvironment(record.environmentId),
       writeArtifact: this.deps.writeArtifact,
       log,
       now: () => this.now(),

@@ -837,6 +837,31 @@ process that had ended is not reported as one that hung.
 about 10 seconds longer. A run that waits for the workspace ends a hanging worker
 of an earlier run by the same rules, after the same 2 minutes.
 
+### When the environment does not answer
+
+The step starts, reads and stops a run with a short command beside it. On a machine
+under full load that command can time out or fail while the tests carry on, so a
+request without an answer says nothing about them. It is made again
+(`review/validation-status.ts`). The same holds for a review or build that runs its
+tests before the reviewers, for the merge check and for graph validation.
+
+- **Pauses** grow from 5 seconds to a minute. The count is saved with the run
+  (`ReviewValidationRun.unread`), so it goes on after a restart of Orkestrator.
+- **The limit** is 30 requests in a row, about half an hour. Requests are counted
+  and not time, because the clock also runs while the machine sleeps.
+- **At the limit** a Multi Review or a build pauses and says what could not be read.
+  Nobody stops its tests. **Resume** goes on with the same run, so neither finished
+  reviewers nor tests are repeated. A coordinator that follows it is told. A merge
+  check holds the merge, and a graph node fails, where a retry joins the same run.
+- **Every request may be repeated.** Each names the run by its id. A start claims
+  the run by creating its state file, which works once: a second start whose first
+  answer was lost finds that file and only reads it.
+- **What proves that the run is over ends the step at once**, with its own reason:
+  the environment is deleted, being deleted or stopped, its container or worktree
+  is gone, the state is missing or belongs to another run, or the worker's process
+  has ended and the [recovery above](#a-test-runner-that-hangs-or-is-gone) does not
+  apply, as before the reviewers.
+
 ### When the machine is full
 
 All pipelines and reviews of a machine share one
@@ -1201,7 +1226,8 @@ The block's name and how it is read are shared by the backend and the interface
 - **A step that failed** (Address Findings could not start, or the tests could
   not be started) keeps the report. **Retry** repeats that step only.
 - **Stop** in the Test step keeps finished results and ends blocked. **Pause**
-  and **Resume** use the preparation step's controls.
+  and **Resume** use the preparation step's controls. A review also pauses by
+  itself [when its environment does not answer](#when-the-environment-does-not-answer).
 - **Run tests again** repeats what has no passing result, and after a pass
   every entry (`run_multi_review_tests`).
 

@@ -59,6 +59,7 @@ import {
   REVIEW_VALIDATION_PLAN_SCHEMA,
 } from "./validation-prompts.js";
 import { validationPreparation } from "./validation-service.js";
+import { askValidationRun, forgetUnread, ValidationUnreadError } from "./validation-status.js";
 import {
   workflowProvider,
   resetWorkflowProviders,
@@ -241,6 +242,7 @@ import {
   needsAutoPrLaunch,
   needsInteractiveAddressFindingsObservation,
   needsPausedStopReconciliation,
+  stoppedUnread,
   resultKeysAwaitingTurnEnd,
   reviewSession,
   stableJitterMs,
@@ -670,6 +672,12 @@ function stepForPausablePhase(phase: MultiReviewPhase): MultiReviewStepKind | nu
   return null;
 }
 
+/** {@link hasWorkflowActivity}, less a review that waits for its user to resume it. */
+function showsWorkflowActivity(workflow: MultiReviewWorkflow): boolean {
+  return !stoppedUnread(workflow) && hasWorkflowActivity(workflow);
+}
+
+/** Whether anything of the review may still work in the environment. */
 function hasWorkflowActivity(workflow: MultiReviewWorkflow): boolean {
   return (
     isSupervisedPhase(workflow.phase) ||
@@ -685,8 +693,8 @@ function hasWorkflowActivity(workflow: MultiReviewWorkflow): boolean {
 
 /**
  * What the environment's bell says when this workflow's activity ends. A
- * failure rings as one; a stop someone asked for rings nothing, because they
- * already know and nothing completed.
+ * failure rings as one, and so does a stop only the user can end; a stop someone
+ * asked for rings nothing, because they already know and nothing completed.
  */
 export function workflowCompletionOutcome(
   workflow: MultiReviewWorkflow,
@@ -694,6 +702,7 @@ export function workflowCompletionOutcome(
   const addressFindingsEnded =
     workflow.phase === "interactive" ? workflow.addressFindingsSession?.status : undefined;
   if (workflow.phase === "failed" || addressFindingsEnded === "failed") return "failed";
+  if (stoppedUnread(workflow)) return "failed";
   // The review is over, but its tests are not passing.
   if (
     workflow.testing?.outcome === "blocked" &&
@@ -2455,6 +2464,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         // cancellation, the supervisor still knows that a cancelled run should be
         // packaged as partial evidence rather than failed or restarted.
         workflow.validationStopRequested = true;
+        // Not after the pause that an unanswered status read asked for.
+        forgetUnread(workflow.validationRun);
         const saved = await this.save(workflow, token);
         handedToSupervisor = true;
         void this.advanceNow(workflowId);
@@ -2835,6 +2846,8 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           workflow.pausedStep = kind;
           workflow.phase = "paused";
         }
+        // A person who pauses wants the tests to stop as well.
+        forgetUnread(workflow.validationRun);
         const errors = await this.stopStepForPause(workflow, token, kind);
         if (errors.length > 0) {
           workflow.error =
@@ -2868,7 +2881,10 @@ export class MultiReviewService implements KeyedWorkflowOwner {
         ) {
           throw new Error(`The ${stepModelLabel(kind)} step is not paused`);
         }
-        const errors = await this.stopStepForPause(workflow, token, kind);
+        // Nobody stopped its tests, so there is nothing to stop before going on.
+        const errors = stoppedUnread(workflow)
+          ? []
+          : await this.stopStepForPause(workflow, token, kind);
         if (errors.length > 0) {
           workflow.error =
             `Multi Review remains paused because active work could not be stopped: ${errors.join("; ")}`.slice(
@@ -2878,6 +2894,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           const saved = await this.save(workflow, token);
           return saved;
         }
+        forgetUnread(workflow.validationRun);
         workflow.phase = workflow.pausedFromPhase;
         delete workflow.pausedFromPhase;
         delete workflow.pausedStep;
@@ -3337,7 +3354,9 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           try {
             await this.advance(workflowId);
           } catch (error) {
-            if (!(error instanceof ControllerFenceError)) {
+            if (error instanceof ValidationUnreadError) {
+              await this.stopUnread(workflowId, error);
+            } else if (!(error instanceof ControllerFenceError)) {
               await this.fail(workflowId, error);
             }
           }
@@ -3442,7 +3461,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
 
   /** Project durable workflow activity into the environment badge source. */
   private async syncWorkflowActivity(workflow: MultiReviewWorkflow): Promise<void> {
-    const desired = hasWorkflowActivity(workflow) ? "working" : "idle";
+    const desired = showsWorkflowActivity(workflow) ? "working" : "idle";
     const environment = await this.storage.getEnvironment(workflow.environmentId);
     if (!environment || environment.agentActivitySources?.["multi-review"]?.state === desired) {
       return;
@@ -3471,7 +3490,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   ): Promise<void> {
     const records = await this.storage.listMultiReviewWorkflows(environmentId);
     const desired = records.some(
-      (record) => isMultiReviewWorkflow(record.snapshot) && hasWorkflowActivity(record.snapshot),
+      (record) => isMultiReviewWorkflow(record.snapshot) && showsWorkflowActivity(record.snapshot),
     )
       ? "working"
       : "idle";
@@ -3499,7 +3518,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     ]);
     const activeEnvironmentIds = new Set(
       records.flatMap((record) =>
-        isMultiReviewWorkflow(record.snapshot) && hasWorkflowActivity(record.snapshot)
+        isMultiReviewWorkflow(record.snapshot) && showsWorkflowActivity(record.snapshot)
           ? [record.snapshot.environmentId]
           : [],
       ),
@@ -4989,18 +5008,22 @@ export class MultiReviewService implements KeyedWorkflowOwner {
   private async advanceValidation(workflow: MultiReviewWorkflow, token: string): Promise<void> {
     let run = workflow.validationRun!;
     if (run.status === "planned" || run.status === "running") {
-      run = await this.invoke<ReviewValidationRun>(
+      const { environmentId } = workflow;
+      const current = run;
+      const request =
         workflow.validationStopRequested === true
-          ? "cancel_review_validation"
+          ? "cancel"
           : run.status === "planned"
-            ? "start_review_validation"
-            : "status_review_validation",
-        {
-          environmentId: workflow.environmentId,
-          run,
-        },
-      );
+            ? "start"
+            : "status";
+      run = await askValidationRun({
+        run,
+        request,
+        send: () => this.invoke(`${request}_review_validation`, { environmentId, run: current }),
+        environment: () => this.storage.getEnvironment(environmentId),
+      });
       await this.assertFence(workflow.id, token);
+      if (run === current) return;
       workflow.validationRun = run;
       await this.save(workflow, token);
       if (run.status === "planned" || run.status === "running") return;
@@ -6147,6 +6170,27 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     );
   }
 
+  /**
+   * Stops a review whose tests could not be asked about up to the limit. It is
+   * paused and not failed, so Resume goes on with the same run and everything
+   * that has finished. The run is left alone: it may still be working.
+   */
+  private async stopUnread(workflowId: string, error: ValidationUnreadError): Promise<void> {
+    const controlled = await this.loadControlled(workflowId).catch(() => null);
+    if (!controlled) return;
+    const { workflow, token } = controlled;
+    if (workflow.phase === "preparing" && workflow.validationRun?.id === error.run.id) {
+      workflow.validationRun = error.run;
+      workflow.pausedFromPhase = "preparing";
+      workflow.pausedStep = "prepare";
+      workflow.phase = "paused";
+      workflow.error = error.message.slice(0, 4_096);
+      settleStepRuntime(workflow, "prepare");
+      await this.save(workflow, token).catch(() => undefined);
+    }
+    await this.release(workflow, token);
+  }
+
   private async fail(workflowId: string, error: unknown): Promise<void> {
     if (error instanceof ControllerFenceError) return;
     const controlled = await this.loadControlled(workflowId).catch(() => null);
@@ -6182,7 +6226,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     }
     if (failedDuringReview) {
       // This failure abandons every live reviewer session, so none of them may
-      // stay `running` on a settled workflow: `hasWorkflowActivity` reads that
+      // stay `running` on a settled workflow: `showsWorkflowActivity` reads that
       // status, and a survivor would pin the environment badge to "working"
       // for good, including across the boot-time reconcile.
       const running = workflow.reviewers.filter((entry) => entry.status === "running");

@@ -31,6 +31,7 @@ import {
   type AgentInteractionRequest,
   AGENT_INTERACTION_CONTRACT_VERSION,
 } from "@orkestrator/protocol/agent-interactions";
+import type { ValidationUnreadError } from "../review/index.js";
 import type { BuildPipelineContext } from "./context.js";
 import type { BuildPipelineAgents } from "./service-agents.js";
 import type { BuildPipelineRecovery } from "./service-recovery.js";
@@ -348,6 +349,27 @@ export class BuildPipelineInteractions {
       await this.ctx.consumeWorkflowResult(pipeline, consumedSession, consumed.resultKey);
     }
     await this.recovery.reconcileTerminalState(pipeline);
+  }
+
+  /**
+   * Pauses a build whose tests could not be asked about up to the limit. The run
+   * is left alone, as it may still be working: Resume goes on with it, and with
+   * every result it has.
+   */
+  async pauseUnread(pipelineId: string, error: ValidationUnreadError): Promise<void> {
+    const record = await this.ctx.storage.getBuildPipeline(pipelineId);
+    if (!record || !isBuildPipeline(record.snapshot)) return;
+    const pipeline = record.snapshot;
+    const phase = resumablePhase(pipeline.phase);
+    if (!phase || pipeline.validationRun?.id !== error.run.id) return;
+    pipeline.backendRevision = record.revision;
+    pipeline.validationRun = error.run;
+    pipeline.pausedFromPhase = phase;
+    pipeline.phase = "paused";
+    pipeline.pauseCause = "supervisor";
+    pipeline.error = error.message;
+    delete pipeline.stallWarning;
+    await this.ctx.save(pipeline, record.revision);
   }
 
   async recordReconnect(pipelineId: string, error: ProviderUnavailableError): Promise<void> {

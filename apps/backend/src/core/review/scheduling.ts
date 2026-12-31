@@ -31,8 +31,19 @@ export function isSupervisedPhase(phase: MultiReviewPhase): boolean {
   );
 }
 
+/**
+ * Whether the review stopped by itself because the environment no longer said how
+ * its tests are doing. They were left alone and may still run, so this pause has
+ * no stop to confirm, and resuming goes on with the same run.
+ */
+export function stoppedUnread(
+  workflow: Pick<MultiReviewWorkflow, "phase" | "validationRun">,
+): boolean {
+  return workflow.phase === "paused" && workflow.validationRun?.unread?.exhausted === true;
+}
+
 export function needsPausedStopReconciliation(workflow: MultiReviewWorkflow): boolean {
-  if (workflow.phase !== "paused" || !workflow.pausedStep) return false;
+  if (workflow.phase !== "paused" || !workflow.pausedStep || stoppedUnread(workflow)) return false;
   const session =
     workflow.pausedStep === "address-findings"
       ? workflow.addressFindingsSession

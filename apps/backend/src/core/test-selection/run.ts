@@ -27,7 +27,14 @@ import {
   type ReviewValidationRun,
   type ReviewValidationTestReport,
 } from "@orkestrator/protocol/review-workflow";
-import { parseReviewPackageReference, readLostWorkerNote } from "../review/index.js";
+import {
+  askValidationRun,
+  forgetUnread,
+  parseReviewPackageReference,
+  readLostWorkerNote,
+  ValidationUnreadError,
+  type ValidationQuestion,
+} from "../review/index.js";
 import { validationPreparation } from "../review/validation-service.js";
 import {
   capacityRetryDue,
@@ -104,6 +111,8 @@ export interface ChangeTestSubject {
 
 export interface ChangeTestRunIo {
   invoke<T>(command: string, args: Record<string, unknown>): Promise<T>;
+  /** The environment as it is now, to tell a run that is over from one that cannot be read. */
+  environment?: ValidationQuestion["environment"];
   /** Writes one file under `.orkestrator/review-artifacts/` in the workspace. */
   writeArtifact(environmentId: string, path: string, contents: Buffer): Promise<void>;
   log: Pick<
@@ -510,6 +519,10 @@ async function endForFailure(
  * machine cut off. While that is not certain the run stays as it is and is asked
  * about again, more and more rarely: a second worker could run a command twice,
  * and a step that failed instead would leave the change without its tests.
+ *
+ * Any other request without an answer says nothing about the run and is made
+ * again (`review/validation-status.ts`). At its limit the count is saved with the
+ * run, and the workflow stops where it can be resumed.
  */
 async function followRun(
   subject: ChangeTestSubject,
@@ -530,11 +543,16 @@ async function followRun(
   try {
     // A start finds the run it began earlier, which a machine that went down
     // right then leaves planned here and claimed there. It can be lost as well.
-    const next = await io.invoke<ReviewValidationRun>(
-      run.status === "planned" ? "start_review_validation" : "status_review_validation",
-      input,
-    );
-    if (!lost) return next;
+    const request = run.status === "planned" ? "start" : "status";
+    const next = await askValidationRun({
+      run,
+      request,
+      send: () => io.invoke<ReviewValidationRun>(`${request}_review_validation`, input),
+      environment: io.environment ?? (async () => ({})),
+      handles: isLostWorker,
+      now: io.now,
+    });
+    if (!lost || next.unread) return next;
     // One that reports again may still obey a cancel it was sent meanwhile.
     if (!isActive(next)) return lost.tries > 0 ? lostRun(next, lost.hung) : next;
     if (entry && (lost.since || lost.tries === 0)) {
@@ -545,8 +563,14 @@ async function followRun(
     }
     return next;
   } catch (error) {
+    if (error instanceof ValidationUnreadError) {
+      subject.run = error.run;
+      await subject.save();
+    }
+    if (!isLostWorker(error)) throw error;
+    // The control did answer: it says that the worker does not.
+    forgetUnread(run);
     const message = errorMessage(error);
-    if (!message.includes(REVIEW_VALIDATION_WORKER_LOST)) throw error;
     const now = clock(io);
     const note = readLostWorkerNote(message);
     const hangs = note !== undefined && !note.processEnded;
@@ -601,6 +625,9 @@ async function followRun(
     return wait(tries, retryPause(tries), true);
   }
 }
+
+const isLostWorker = (error: unknown): boolean =>
+  errorMessage(error).includes(REVIEW_VALIDATION_WORKER_LOST);
 
 const isActive = (run: ReviewValidationRun): boolean =>
   run.status === "planned" || run.status === "running";

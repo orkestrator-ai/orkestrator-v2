@@ -49,6 +49,11 @@ import {
   type PackageInstallInput,
 } from "./package-install.js";
 import { STATE_LOCK_WAIT_MS, withStateLock } from "./state-lock.js";
+import {
+  VALIDATION_IDENTITY_CHANGED,
+  VALIDATION_STATE_MISSING,
+  ValidationRunEndedError,
+} from "./validation-status.js";
 import { createWorkerRecords } from "./validation-worker-record.js";
 import { createWorkspaceLock, WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
 import {
@@ -1375,7 +1380,7 @@ export function validationControlRequest(
     workerSource: input.action === "start" ? workerSource : undefined,
   });
   if (Buffer.byteLength(stdin) > MAX_LAUNCH_BYTES)
-    throw new Error("Validation launch request is too large");
+    throw new ValidationRunEndedError("Validation launch request is too large");
   const digest = createHash("sha256").update(stdin).digest("hex");
   return {
     args: ["-e", VALIDATION_LAUNCHER, digest],
@@ -1424,7 +1429,7 @@ function readStateText() {
 // The state of this run and plan, never another's.
 function readOwnState(text) {
   const state = JSON.parse(text);
-  if (!state || !state.run || state.run.id !== input.run.id || JSON.stringify(state.run.plan) !== JSON.stringify(input.run.plan)) throw new Error("Validation identity changed");
+  if (!state || !state.run || state.run.id !== input.run.id || JSON.stringify(state.run.plan) !== JSON.stringify(input.run.plan)) throw new Error(IDENTITY_CHANGED);
   return state;
 }
 function readRecord() {
@@ -1445,6 +1450,8 @@ const withStateLock = (${withStateLock.toString()});
 // place in here, so none replaces what another one settled in between.
 const settling = settle => withStateLock(require, directory, ${STATE_LOCK_WAIT_MS}, settle);
 const WORKER_LOST = ${JSON.stringify(REVIEW_VALIDATION_WORKER_LOST)};
+const IDENTITY_CHANGED = ${JSON.stringify(VALIDATION_IDENTITY_CHANGED)};
+const STATE_MISSING = ${JSON.stringify(VALIDATION_STATE_MISSING)};
 const lostWorkerNote = (${lostWorkerNote.toString()});
 // How long a worker gets to obey a stop. One that wrote nothing in all that time
 // is ended, whatever it was silent for before.
@@ -1687,7 +1694,7 @@ async function main() {
       process.stdout.write(JSON.stringify({ ...input.run, status: "cancelled", completedAt: new Date().toISOString() }));
       return;
     }
-    if (input.action !== "start") throw new Error("Validation state is missing; execution will not be automatically repeated");
+    if (input.action !== "start") throw new Error(STATE_MISSING);
     // Built and bounded before the claim, so a request that cannot launch
     // never leaves a claimed run behind.
     const body = Buffer.from(JSON.stringify({
@@ -1708,8 +1715,10 @@ async function main() {
   process.stdout.write(JSON.stringify(read()));
 }
 return main().catch(error => {
-  // A fixed text only: the caller tells a lost worker from every other failure by it.
-  if (String(error && error.message).startsWith(WORKER_LOST)) process.stderr.write(error.message + ". ");
+  // Fixed texts only: the caller tells a lost worker, and a run that is not there
+  // any more, from every other failure by them. Those others are asked about again.
+  const message = String(error && error.message);
+  if (message.startsWith(WORKER_LOST) || [IDENTITY_CHANGED, STATE_MISSING].includes(message)) process.stderr.write(message + ". ");
   process.stderr.write("Validation control failed; check that the workspace and runner are available and retry or cancel the review");
   process.exitCode = 1;
 });

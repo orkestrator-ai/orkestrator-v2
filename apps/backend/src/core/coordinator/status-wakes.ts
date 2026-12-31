@@ -241,7 +241,8 @@ export const MULTI_REVIEW_CANCELLED_NOTICE =
  *
  * A review that tests after its fixes goes on from a clean report or a finished
  * Address Findings to its Test step, so neither is news until the tests ended;
- * a result that holds the review is `tests-failed`.
+ * a result that holds the review is `tests-failed`. A review that stopped because
+ * its tests could not be asked about is `paused`.
  */
 export function multiReviewStatus(
   snapshot: unknown,
@@ -437,6 +438,25 @@ export function multiReviewStatus(
       details: errorLine,
       tools: [read],
       mode: "off",
+    };
+  }
+  // A pause the user asked for is not news. This one the review took by itself,
+  // because its environment no longer said how the tests are doing.
+  const run = record(snapshot.validationRun) ? snapshot.validationRun : undefined;
+  if (phase === "paused" && record(run?.unread) && run.unread.exhausted === true) {
+    return {
+      // Resumed and stopped once more, it is asked about at a later time.
+      key: `paused:${hash(`${text(run.id) ?? ""}:${text(run.unread.retryAt) ?? ""}`)}`,
+      state: "paused",
+      tone: "attention",
+      terminal: false,
+      headline: "paused and has to be resumed",
+      details: [
+        ...errorLine,
+        "Nothing that finished is lost. The user resumes it with Resume in the review's tab. Do not cancel it or launch another one for this.",
+      ],
+      tools: [read],
+      mode: "settled",
     };
   }
   if (phase === "cancelled") {

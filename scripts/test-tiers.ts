@@ -291,6 +291,7 @@ export const CONTENTION_SENSITIVE_TESTS: Readonly<Record<string, readonly string
     "tests/portable-inputs-shared-skills.test.ts", // 6082
     "src/core/previews/listener-ownership.test.ts", // 4843
     "tests/shell.test.ts", // 4471, 7341
+    "tests/parent-bound-command.test.ts", // 4471
     "src/core/diff-baseline.test.ts", // 6063
     "src/core/commands/files-delete-folder.test.ts", // 9839
     "src/core/review/worktree-fingerprint.test.ts", // 1491

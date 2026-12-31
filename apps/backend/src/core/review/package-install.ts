@@ -41,14 +41,15 @@ export interface PackageInstallerDependencies {
   note(text: string): void;
   /**
    * Runs one program to its end, with its output in a new file at `log`.
-   * `stopped` says what ended it early, `step` the last number it wrote to
-   * its standard input, which is a file opened for reading and writing.
+   * Its standard input is an empty file opened for reading and writing.
+   * `stopped` says what ended it early, `progress` what it wrote to that file,
+   * of which only the end has to be there.
    */
   execute(
     argv: string[],
     env: Record<string, string | undefined>,
     log: string,
-  ): Promise<{ code: number | null; stopped?: string; step?: number }>;
+  ): Promise<{ code: number | null; stopped?: string; progress?: string }>;
 }
 
 /** What Git sees in a checkout: the commit, what is staged, and every file it does not ignore. */
@@ -117,6 +118,8 @@ export function createPackageInstaller(
   const MAX_POINTS = 50;
   /** Kept copies of what a cleanup took back; older ones are dropped. */
   const MAX_KEPT = 50;
+  /** How a setup ends when it cannot say which command comes next. */
+  const NOT_RECORDED = 97;
   const quote = (value: string): string => `'${value.replaceAll("'", `'"'"'`)}'`;
   const lines = (text: string | null): string[] => (text ?? "").split("\n").filter(Boolean);
   const isCommit = (ref: string): boolean =>
@@ -467,20 +470,30 @@ export function createPackageInstaller(
     // A local environment's steps share one subshell, as at creation, and the
     // first failure ends it. Each says its number first, on standard input:
     // an interactive login bash 3.2, the one macOS has, closes descriptors 3 to
-    // 19 before it runs anything. The command itself gets an empty input, so it
-    // cannot write there. `/bin/sh` writes the number, because the printf of an
-    // older ksh does not write to a standard input.
+    // 19 before it runs anything. The command itself gets an empty input, but a
+    // trap it sets runs without that, so a number counts only behind a word that
+    // no command prints by chance.
+    const mark = req("node:crypto").randomUUID();
+    // The shell writes it itself where it can: once a command has exported more
+    // than a program may be given, no other program starts. `/bin/sh` is for an
+    // older ksh, which cannot write to its standard input. In zsh only `print -u`
+    // says that a write failed. When nothing can write, the setup ends there: the
+    // record would blame an earlier command for whatever happens next.
+    const record = (step: number): string =>
+      `if [ -n "\${ZSH_VERSION-}" ]; then print -ru0 -- '${mark} ${step}'; else printf '%s\\n' '${mark} ${step}' >&0; fi 2>/dev/null || /bin/sh -c 'echo "${mark} ${step}"' >&0 || { echo 'Setup command ${step} was not run, because its start could not be recorded.' >&2; exit ${NOT_RECORDED}; }`;
     const script = `( ${steps
       .map(
         (step, index) =>
-          `{ /bin/sh -c 'echo ${index + 1}' >&0\neval ${quote(install.container ? inContainerShell(step) : step)} </dev/null\n}`,
+          `{ ${record(index + 1)}\neval ${quote(install.container ? inContainerShell(step) : step)} </dev/null\n}`,
       )
       .join(" && ")} )`;
     const argv = install.container
       ? ["bash", "-c", script]
       : [install.shell ?? "bash", "-ilc", script];
     const env = { ...process.env, ...(install.path ? { PATH: install.path } : {}) };
-    const { code, stopped, step } = await deps.execute(argv, env, log);
+    const { code, stopped, progress } = await deps.execute(argv, env, log);
+    const records = [...(progress ?? "").matchAll(new RegExp(`${mark} (\\d+)\\n`, "g"))];
+    const step = code === NOT_RECORDED ? undefined : records.pop()?.[1];
     const problem = await putBack(before);
     // Never the command itself: it may hold a token or a private address.
     const which = step ? `setup command ${step} of ${steps.length}` : "the project's setup";

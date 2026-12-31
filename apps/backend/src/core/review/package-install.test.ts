@@ -1,15 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { newChangeTestState } from "@orkestrator/protocol/change-tests";
-import {
-  newReviewValidationRun,
-  type ReviewValidationRun,
-} from "@orkestrator/protocol/review-workflow";
 import { recordTestGaps } from "../test-selection/index.js";
 import { markRunStarted, requeueUnfinished, settleTestRun } from "../test-selection/settle.js";
 import {
@@ -24,79 +19,26 @@ import {
   type PackageInstallerDependencies,
   type PackageInstallInput,
 } from "./package-install.js";
+import {
+  installReport,
+  newRun,
+  NOISY_STEP,
+  PATCH,
+  pipelineBranch,
+  runTests,
+  seesInstall,
+  SYSTEM_SHELLS,
+} from "./package-install-test-support.js";
 import { validationPreparation } from "./validation-service.js";
 import {
   cleanupReviewValidationFixtures,
-  command,
   control,
   fixture,
-  fixtures,
   observeUntil,
   workersDirectory,
 } from "./validation-worker-test-support.js";
 
 afterEach(cleanupReviewValidationFixtures);
-
-const PATCH = "patches/left@1.0.0.patch";
-/** Counts installs outside the tracked files and changes the lock file, as a real one may. */
-const INSTALL = "echo run >> .orkestrator/installs; echo changed >> bun.lock";
-const seesInstall = 'test "$(wc -l < .orkestrator/installs)" -eq 1';
-
-type Git = Awaited<ReturnType<typeof fixture>>["git"];
-
-/** A pipeline's branch with a commit of its own, and a target it can take commits in from. */
-async function pipelineBranch() {
-  const { root, git } = await fixture();
-  const commit = async (files: Record<string, string>, message: string) => {
-    for (const [file, contents] of Object.entries(files)) {
-      await mkdir(path.dirname(path.join(root, file)), { recursive: true });
-      await writeFile(path.join(root, file), contents);
-    }
-    git("add", ".");
-    git("commit", "-m", message);
-    return git("rev-parse", "HEAD");
-  };
-  const createdFrom = await commit(
-    {
-      "package.json": '{"name":"app"}\n',
-      "bun.lock": "lock 1\n",
-      [PATCH]: "patch 1\n",
-      "app.ts": "app 1\n",
-    },
-    "packages",
-  );
-  git("switch", "-c", "work");
-  await commit({ "change.ts": "change\n" }, "the change under test");
-  /** Commits to the target, as another pull request would. */
-  const onTarget = async (files: Record<string, string>) => {
-    git("switch", "main");
-    const target = await commit(files, "another change");
-    git("switch", "work");
-    return target;
-  };
-  const install: PackageInstallInput = { createdFrom, steps: [INSTALL], shell: "/bin/bash" };
-  return { root, git, commit, createdFrom, onTarget, install };
-}
-
-function newRun(root: string, git: Git, shell = "true"): ReviewValidationRun {
-  const run = newReviewValidationRun(`review-validation-${randomUUID()}`, {
-    headRef: git("rev-parse", "HEAD"),
-    commands: [command("test-01", shell)],
-    limitations: [],
-  });
-  fixtures.push({ root, run });
-  return run;
-}
-
-async function runTests(
-  root: string,
-  run: ReviewValidationRun,
-  install: PackageInstallInput | undefined,
-  { targetRef = "main", env = {} }: { targetRef?: string; env?: Record<string, string> } = {},
-): Promise<ReviewValidationRun> {
-  await control(root, run, "start", env, undefined, undefined, targetRef, false, install);
-  return observeUntil(root, run, (next) => !["planned", "running"].includes(next.status), 15_000);
-}
 
 /** The commit recorded as installed, or `unknown`. */
 const recorded = async (root: string): Promise<string> =>
@@ -144,8 +86,7 @@ function installerFor(
             cwd: root,
             env: { ...env, HOME: path.join(root, ".orkestrator") } as NodeJS.ProcessEnv,
           });
-          const reported = (await readFile(steps, "utf8")).trim().split("\n").pop();
-          return { code: result.status, step: Number(reported) || undefined };
+          return { code: result.status, progress: await readFile(steps, "utf8") };
         },
         ...overrides,
         ...more,
@@ -350,49 +291,42 @@ test("a stop ends a running install, which counts as not done", async () => {
   expect(await recorded(root)).toBe("unknown");
 }, 30_000);
 
-test("an install that takes too long is ended and named", async () => {
-  const { root, git, onTarget, install } = await pipelineBranch();
-  await onTarget({ [PATCH]: "patch 2\n" });
-  git("merge", "main", "-m", "take in the target");
-  const run = await runTests(
-    root,
-    newRun(root, git),
-    { ...install, steps: ["sleep 60"] },
-    { env: { ORKESTRATOR_PACKAGE_INSTALL_TIMEOUT_MS: "1000" } },
-  );
-  expect(run.results[0]!.limitation).toContain(
-    "setup command 1 of 1 did not finish within 1 second.",
-  );
-}, 30_000);
-
-// A login shell may close or keep other descriptors than the next one does.
-for (const shell of ["/bin/bash", "/bin/zsh", "/bin/sh", "/bin/dash", "/bin/ksh"]) {
-  test.skipIf(!existsSync(shell))(
-    `${shell} names the setup command that failed or took too long, whatever the commands print`,
-    async () => {
-      const { root, git, onTarget, install } = await pipelineBranch();
-      await onTarget({ [PATCH]: "patch 2\n" });
-      git("merge", "main", "-m", "take in the target");
-      // Without the start-up files of whoever runs the tests.
-      const home = path.join(root, ".orkestrator/home");
-      await mkdir(home, { recursive: true });
-      const env = { HOME: home, ZDOTDIR: home, ORKESTRATOR_PACKAGE_INSTALL_TIMEOUT_MS: "3000" };
-      // Writes a number to every descriptor it can, itself and from a program it
-      // starts, and leaves its own input changed.
-      const write = "for fd in 0 1 2 3 4 5 6 7 8 9; do echo 1 >&$fd; done";
-      const noisy = `(${write}) 2>&1; /bin/sh -c '${write}' 2>&1; cat; exec </dev/null`;
-      const reason = async (last: string) => {
-        const steps = [noisy, noisy, `${noisy}; ${last}`, "true"];
-        const run = await runTests(root, newRun(root, git), { ...install, shell, steps }, { env });
-        return run.results[0]!.limitation;
-      };
-      expect(await reason("exit 3")).toContain("setup command 3 of 4 ended with exit code 3");
-      expect(await reason("sleep 60")).toContain(
-        "setup command 3 of 4 did not finish within 3 seconds.",
+// A login shell may close or keep other descriptors than the next one does. How
+// each names a command that takes too long is in validation-worker.install-limit.test.ts.
+for (const shell of SYSTEM_SHELLS) {
+  describe.skipIf(!existsSync(shell))(`with ${shell} as the login shell`, () => {
+    test("the setup command that failed is named, whatever the commands print", async () => {
+      const steps = [NOISY_STEP, NOISY_STEP, `${NOISY_STEP}; exit 3`, "true"];
+      expect(await installReport(shell, steps)).toContain(
+        "setup command 3 of 4 ended with exit code 3",
       );
-    },
-    60_000,
-  );
+    }, 60_000);
+
+    test("what an exit trap writes is not taken for a command's number", async () => {
+      const trap = "trap 'echo 1 >&0; printf 1 >&0' EXIT; false";
+      expect(await installReport(shell, ["true", trap])).toContain(
+        "setup command 2 of 2 ended with exit code 1",
+      );
+    }, 60_000);
+
+    test("an environment too large to start a program does not blame an earlier command", async () => {
+      const large = "LARGE=$(head -c 3000000 /dev/zero | tr '\\0' x); export LARGE";
+      const text = await installReport(shell, [large, "exit 3"]);
+      // ksh needs a program to write the number, so there the setup ends.
+      if (shell === "/bin/ksh") {
+        expect(text).toMatch(
+          /setup command 2 of 2 ended with exit code 3|the project's setup ended/,
+        );
+      } else expect(text).toContain("setup command 2 of 2 ended with exit code 3");
+    }, 60_000);
+
+    test("a command whose number cannot be written does not run, and none is blamed", async () => {
+      // No file can grow any more, as on a full disk.
+      const full = "trap '' XFSZ; ulimit -f 0";
+      const text = await installReport(shell, [full, "exit 3"]);
+      expect(text).toContain("the project's setup ended with exit code 97");
+    }, 60_000);
+  });
 }
 
 test("the checkout is left as it was, with what the user had open", async () => {

@@ -742,9 +742,13 @@ checks before a run's first command (`review/package-install.ts`):
   installed, the number of the setup command that failed and where its output is
   (`package-install.txt` beside the run's results). The command itself is not
   shown, because it may hold a token. The number reaches the worker through the
-  login shell's standard input, a file that only the installer writes to: the bash
-  3.2 of macOS closes descriptors 3 to 19 when it starts as an interactive login
-  shell. The commands themselves read an empty input. Setup commands in `orkestrator-ai.json` that
+  login shell's standard input, a file without a name: the bash 3.2 of macOS closes
+  descriptors 3 to 19 when it starts as an interactive login shell. The commands
+  themselves read an empty input. Before each command the shell adds a line with a
+  random identifier of this install and the command's number, and the last such line
+  counts. Anything else there, such as what an exit trap printed, is ignored. When
+  that line cannot be written, for example on a full disk, the setup ends before
+  that command with exit code 97 and the report names no command. Setup commands in `orkestrator-ai.json` that
   cannot be read count as a failure too. That is a problem of the
   machine: it is tried once more and is then a [gap](#test-gaps), without a Fix.
 - **The checkout is put back as it was.** Every file Git does not ignore, and what

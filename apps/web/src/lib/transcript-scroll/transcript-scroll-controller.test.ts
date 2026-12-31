@@ -37,12 +37,13 @@ function harness(budget?: OperationBudget) {
     ({ top: rowTop - top, bottom: rowTop - top + 200, height: 200 }) as DOMRect;
   document.body.appendChild(scroller);
   const scrollToIndex = mock((_location: unknown) => {});
+  const handleScrollTo = mock((_location: unknown) => {});
   const cancelPendingNavigation = mock(() => {});
   const controller = new TranscriptScrollController(
     {
       current: {
         scrollToIndex,
-        scrollTo: mock(() => {}),
+        scrollTo: handleScrollTo,
         cancelPendingNavigation,
       },
     },
@@ -58,6 +59,7 @@ function harness(budget?: OperationBudget) {
     scroller,
     row,
     scrollToIndex,
+    handleScrollTo,
     cancelPendingNavigation,
     scrollTo(value: number) {
       top = value;
@@ -83,6 +85,22 @@ async function frames(count = 5) {
   for (let index = 0; index < count; index += 1) {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
   }
+}
+
+/** Puts one part of a tool group in the transcript, its fold running until `finish()`. */
+async function runningFold(scroller: HTMLElement, className: string) {
+  const part = document.createElement("div");
+  part.className = className;
+  let playState: AnimationPlayState = "running";
+  part.getAnimations = () => [{ playState } as Animation];
+  scroller.append(part);
+  // The appended part's mutation delivery lands before the test goes on.
+  await frames();
+  return {
+    finish() {
+      playState = "finished";
+    },
+  };
 }
 
 /** Advance operation frames explicitly, without allowing native convergence. */
@@ -617,6 +635,53 @@ describe("transcript reading ownership", () => {
     await frames();
     expect(view.controller.currentOwner).toBeNull();
     expect(view.controller.wantsFollow).toBe(false);
+  });
+
+  // Each part's height animates by itself, so either alone keeps the hold open.
+  test.each(["tool-group-fold-content", "tool-group-head-enter"])(
+    "a hold outlasts a fold that starts too slowly to see and runs past the budget (%s)",
+    async (part) => {
+      const view = harness({ maxFrames: 4, maxMs: 750 });
+      view.controller.navigateTo({ kind: "row", index: 5, key: "k5", offsetPx: 80 }, "find");
+      await frames();
+      expect(view.controller.currentOwner).toBeNull();
+      const fold = await runningFold(view.scroller, part);
+      const frame = controlledFrames();
+      view.controller.notifyLayout("tool-group-fold");
+      // The easing's first frames change no height at all.
+      for (let count = 0; count < 6; count += 1) frame();
+      expect(view.controller.currentOwner).toBe("reflow");
+      for (const delta of [-20, -30, -19]) {
+        view.changeHeightAbove(delta);
+        view.controller.notifyLayout("resize");
+        expect(view.row.getBoundingClientRect().top).toBe(80);
+        frame();
+      }
+      expect(view.controller.currentOwner).toBe("reflow");
+      // Settling is still bounded once the fold is over.
+      fold.finish();
+      for (let count = 0; count < 4; count += 1) frame();
+      expect(view.controller.currentOwner).toBeNull();
+      expect(view.controller.diagnostics().lastOutcome).toBe("converged");
+    },
+  );
+
+  test("a return to latest scrolls to the end and settles while a group is still folding", async () => {
+    const view = harness();
+    view.scrollTo(2000);
+    await runningFold(view.scroller, "tool-group-fold-content");
+    const frame = controlledFrames();
+    expect(view.controller.navigateToLatest()).toBe(true);
+    // The journey counts its frames through the fold: the first asks the handle
+    // for the end, and the next writes what the handle left over.
+    frame();
+    expect(view.handleScrollTo).toHaveBeenCalledTimes(1);
+    frame();
+    expect(view.scroller.scrollTop).toBe(4400);
+    for (let count = 0; count < 4; count += 1) frame();
+    expect(view.controller.currentOwner).toBeNull();
+    expect(view.controller.diagnostics().lastOutcome).toBe("converged");
+    expect(view.controller.wantsFollow).toBe(true);
   });
 
   test("rows mounted above for a focused link do not move a settled reader", async () => {

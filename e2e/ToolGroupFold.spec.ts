@@ -47,67 +47,95 @@ async function observeGroupBody(page: Page) {
 
 /**
  * Keeps the next automatic fold running until `FOLD_FRAMES` painted frames of
- * it were sampled. A busy host draws WebKit's frames 100 ms or more apart, so
- * the 500 ms fold was over after a handful, most of them read too late to count
- * as painted (`painted-frames.ts`), and a probe took one sample of it or none.
- * The fold runs at a tenth of its speed until then and at its own speed after.
- * The clock still moves it, so each frame is laid out, measured and corrected
- * in the page's own order. The head line grows in while the body folds, and the
- * row's height is the sum of both, so the two animations change speed together.
- * `expectPairedFold` checks that they did.
+ * it were sampled, then lets it go on at its own speed. A busy host draws
+ * WebKit's frames 100 ms or more apart, so the 500 ms fold was over after a
+ * handful, most of them read too late to count as painted
+ * (`painted-frames.ts`), and a probe took one sample of it or none.
+ *
+ * Until then the fold runs at `startRate`, a tenth of its speed, and each
+ * frame holds it where that frame painted it until the frame was sampled. So a
+ * late sample still reads what was on screen, and the fold cannot run out while
+ * samples are being missed: slowing it alone gave it 5 s, and a busy host used
+ * them up with one sample taken (flake 10774). Held, it is still "running" to
+ * the page. The clock moves it between a sample and the next frame, so each
+ * frame is laid out, measured and corrected in the page's own order. The head
+ * line grows in while the body folds, and the row's height is the sum of both,
+ * so the two animations change speed together. `expectPairedFold` checks that
+ * they did.
+ *
+ * They change speed in the task that closes the group, before any frame. Their
+ * `animationstart` comes with the first frame after that. When a busy host drew
+ * that frame about 500 ms later, the fold was over, or ended before the new
+ * speed applied, and no frame of it was sampled (flake 10774).
  */
 const FOLD_FRAMES = 12;
 
 /** Where each animation of an automatic fold was in one painted frame, in ms. */
 type FoldSample = { body: number; head: number | null };
 
-async function foldAcrossPaintedFrames(page: Page) {
+async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
   await page.evaluate(definePaintedFrames);
   await page.evaluate(
-    ({ selector, frames }) => {
+    ({ selector, frames, startRate }) => {
       const { __eachPaintedFrame: eachPaintedFrame } = window as unknown as {
         __eachPaintedFrame: EachPaintedFrame;
       };
       const samples: FoldSample[] = [];
       (window as unknown as { foldSamples: FoldSample[] }).foldSamples = samples;
-      const onStart = (event: AnimationEvent) => {
-        const body = event.target;
-        if (event.animationName !== "tool-group-fold-close") return;
-        if (!(body instanceof HTMLElement) || !body.matches(selector)) return;
-        document.removeEventListener("animationstart", onStart);
-        const running = (element: Element | null, name: string) =>
-          element
-            ?.getAnimations()
-            .find(
-              (animation) => animation instanceof CSSAnimation && animation.animationName === name,
-            );
-        const fold = running(body, event.animationName)!;
+      const running = (element: Element | null, name: string) =>
+        element
+          ?.getAnimations()
+          .find(
+            (animation) => animation instanceof CSSAnimation && animation.animationName === name,
+          );
+      const observer = new MutationObserver((records) => {
+        const body = records
+          .map((record) => record.target as HTMLElement)
+          .find((target) => target.matches(selector) && target.dataset.state === "closed");
+        if (!body) return;
+        observer.disconnect();
+        const fold = running(body, "tool-group-fold-close");
+        // Reduced motion folds without an animation.
+        if (!fold) return;
         const head = running(
           body.closest("[data-transcript-group-frame]")!.querySelector(".tool-group-head-enter"),
           "tool-group-head-enter",
         );
+        // Set directly, not with `updatePlaybackRate()`: that applies later.
         const setRate = (rate: number) => {
-          fold.updatePlaybackRate(rate);
-          head?.updatePlaybackRate(rate);
+          fold.playbackRate = rate;
+          if (head) head.playbackRate = rate;
         };
-        setRate(0.1);
+        const hold = () => setRate(0);
+        setRate(startRate);
+        requestAnimationFrame(hold);
         let painted = 0;
-        const stop = eachPaintedFrame(() => {
-          painted += 1;
-          if (fold.playState === "running") {
-            samples.push({
-              body: Number(fold.currentTime),
-              head: head ? Number(head.currentTime) : null,
-            });
-          }
-          if (painted < frames && fold.playState !== "finished") return;
-          stop();
-          setRate(1);
-        });
-      };
-      document.addEventListener("animationstart", onStart);
+        const stop = eachPaintedFrame(
+          () => {
+            const time = Number(fold.currentTime);
+            // The first frame can paint the fold before it has moved.
+            if (time > 0) {
+              painted += 1;
+              samples.push({ body: time, head: head ? Number(head.currentTime) : null });
+            }
+            if (painted < frames) {
+              setRate(startRate);
+              requestAnimationFrame(hold);
+              return;
+            }
+            stop();
+            setRate(1);
+          },
+          () => [Number(fold.currentTime)],
+        );
+      });
+      observer.observe(document.body, {
+        attributes: true,
+        attributeFilter: ["data-state"],
+        subtree: true,
+      });
     },
-    { selector: contentSelector, frames: FOLD_FRAMES },
+    { selector: contentSelector, frames: FOLD_FRAMES, startRate },
   );
 }
 
@@ -265,7 +293,9 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     const rowCount = await page.getByTestId("transcript-row-count").textContent();
     const frame = await row.locator("[data-transcript-group-frame]").elementHandle();
     await observeGroupBody(page);
-    await foldAcrossPaintedFrames(page);
+    // Half speed: the fold has to pass through several heights, and it moves
+    // only between a sample and the next frame while it is being sampled.
+    await foldAcrossPaintedFrames(page, 0.5);
 
     await page.getByRole("button", { name: "Grow tool group" }).click();
     // The rows fold away under the head line in the same host.
@@ -361,9 +391,21 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
   });
 }
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
+// The controller holds the reader's place while a group above them folds. The
+// fold's easing starts under a pixel a frame, which the hold read as settled: it
+// ended there, and the reader moved by what was left of the fold (69.5 px)
+// unless Virtuoso still took the list to be scrolling up. On a busy host that
+// was a few runs in a hundred; a start this slow makes it every run in WebKit
+// and most in Chromium.
+const SLOW_START_RATE = 0.01;
+
+for (const { reducedMotion, slowStart } of [
+  { reducedMotion: "no-preference", slowStart: false },
+  { reducedMotion: "no-preference", slowStart: true },
+  { reducedMotion: "reduce", slowStart: false },
+] as const) {
   for (const position of ["below", "above"] as const) {
-    test(`a live group growing ${position} a released reader preserves their place with ${reducedMotion} motion`, async ({
+    test(`a live group growing ${position} a released reader preserves their place with ${reducedMotion} motion${slowStart ? " and a slow start" : ""}`, async ({
       page,
     }) => {
       await page.emulateMedia({ reducedMotion });
@@ -379,25 +421,35 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       const group = page.locator('[data-chat-message-key="live-fold"]');
       if (position === "above") {
         // Bring the group into overscan immediately above a released viewport:
-        // move up a step at a time until the list mounts it. Each step waits
-        // for rendered frames, not time, so a slow host takes longer instead of
-        // running out of steps. It sits several rows above the end.
+        // move up a step at a time until the list mounts it, then put its end
+        // 40 px above the viewport. Each step waits for rendered frames, not
+        // time, so a slow host takes longer instead of running out of steps. It
+        // sits several rows above the end.
+        // The page does both, and is done once the group is still there after
+        // those frames: when a row above it measures shorter than its estimate,
+        // Virtuoso picks its range from the new sizes and the old offset, and
+        // unmounts a group at the edge of the overscan until the corrected
+        // offset is reported. A second call from the runner landed in that gap
+        // (flake 10774).
         await scroller.evaluate(async (element) => {
           const frame = () =>
             new Promise<void>((resolve) => {
               requestAnimationFrame(() => setTimeout(resolve, 0));
             });
-          while (!element.querySelector('[data-chat-message-key="live-fold"]')) {
-            if (element.scrollTop === 0) throw new Error("The live group never mounted");
-            element.scrollTop -= 250;
+          for (;;) {
+            const row = element.querySelector('[data-chat-message-key="live-fold"]');
+            if (row) {
+              const offset =
+                row.getBoundingClientRect().bottom - element.getBoundingClientRect().top + 40;
+              if (Math.abs(offset) <= 1) return;
+              element.scrollTop += offset;
+            } else {
+              if (element.scrollTop === 0) throw new Error("The live group never mounted");
+              element.scrollTop -= 250;
+            }
             await frame();
             await frame();
           }
-        });
-        await group.evaluate((element) => {
-          const list = element.closest<HTMLElement>('[data-transcript-scroller="true"]')!;
-          list.scrollTop +=
-            element.getBoundingClientRect().bottom - list.getBoundingClientRect().top + 40;
         });
         await readerSettled(scroller);
         const groupBox = (await group.boundingBox())!;
@@ -417,7 +469,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         `css:[data-chat-message-index="${anchorIndex}"]`,
         '[data-chat-message-key="live-fold"] .tool-group-fold-content[data-state="closed"]',
       );
-      await foldAcrossPaintedFrames(page);
+      await foldAcrossPaintedFrames(page, slowStart ? SLOW_START_RATE : undefined);
       await page.getByRole("button", { name: "Grow tool group" }).click();
       await expect(tail.getByRole("button", { name: /^Show 3 tool calls:/ })).toHaveAttribute(
         "aria-expanded",
@@ -433,9 +485,55 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       }
       expect(probe.missing).toBe(0);
       expect(probe.maxError).toBeLessThanOrEqual(2);
+      // The end of the fold runs at its own speed, where a busy host can miss
+      // every sample. A reader it moved is still off their place at rest.
+      await readerSettled(scroller);
+      const resting = await scroller.evaluate(
+        (element, index) =>
+          element.querySelector(`[data-chat-message-index="${index}"]`)!.getBoundingClientRect()
+            .top - element.getBoundingClientRect().top,
+        anchorIndex,
+      );
+      expect(Math.abs(resting - probe.expected), "the reader's place at rest").toBeLessThanOrEqual(
+        2,
+      );
       await expect.poll(() => bottomGap(page)).toBeGreaterThan(100);
     });
   }
+}
+
+/**
+ * Follows the row at the top of the viewport through one wheel: how far down
+ * each `scroll` event found it, and where it is at rest. A row above it that
+ * shrinks with nothing compensating takes it back up without a scroll event.
+ */
+async function followTopRow(scroller: Locator) {
+  await scroller.evaluate((element) => {
+    const top = () => element.getBoundingClientRect().top;
+    const row = Array.from(element.querySelectorAll<HTMLElement>("[data-chat-message-index]")).find(
+      (candidate) => candidate.getBoundingClientRect().bottom > top(),
+    )!;
+    const offset = () => row.getBoundingClientRect().top - top();
+    const start = offset();
+    let furthest = 0;
+    const onScroll = () => {
+      furthest = Math.max(furthest, offset() - start);
+    };
+    // Before Virtuoso's own listener, which mounts the row that shrinks.
+    window.addEventListener("scroll", onScroll, true);
+    (window as unknown as { __topRow: () => object }).__topRow = () => {
+      window.removeEventListener("scroll", onScroll, true);
+      return { connected: row.isConnected, furthest, resting: offset() - start };
+    };
+  });
+  return () =>
+    scroller.evaluate(() =>
+      (
+        window as unknown as {
+          __topRow: () => { connected: boolean; furthest: number; resting: number };
+        }
+      ).__topRow(),
+    );
 }
 
 // Flake 0793. A row an upward scroll mounts above the viewport is placed at
@@ -443,11 +541,18 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
 // rows on screen in place only while its scroll direction is still "up", which
 // it used to drop 50 ms after the scroll. When those frames came later, the
 // text row measured about 230 px shorter with nothing compensating, and the
-// reader's 250 px wheel left them 19 px (phone: 40 px) from the end. Each wheel
-// here reaches rows not yet measured, and the frame after every scroll is
-// slow; before the patch 15 of 16 runs lost at least one of the six wheels.
+// reader's 250 px wheel left them 19 px (phone: 40 px) from the end. Each
+// distance here reaches rows not yet measured, and the frame after every scroll
+// is slow; before the patch 15 of 16 runs lost at least one of the six.
+//
+// Chromium covers each distance with one wheel. WebKit animates a wheel, and
+// the correction for a row measured above cancels what is left of it: the
+// reader keeps their place, but only 25 to 150 px on (flake 10774).
+// There the wheel is turned again for the rest, and every wheel must leave the
+// row at the top where it took it.
 test("a reader scrolling up into unmeasured rows keeps their place across slow frames", async ({
   page,
+  browserName,
 }) => {
   await page.goto("/streaming-transcript?long=1&fold=1");
   await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(2);
@@ -470,12 +575,22 @@ test("a reader scrolling up into unmeasured rows keeps their place across slow f
   const box = (await scroller.boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 100);
   const moved: number[] = [];
-  for (let wheel = 0; wheel < 6; wheel += 1) {
-    const before = await bottomGap(page);
-    await page.mouse.wheel(0, -250);
-    await expect.poll(() => bottomGap(page)).not.toBe(before);
-    await scrollQuiet(scroller);
-    moved.push((await bottomGap(page)) - before);
+  for (let distance = 0; distance < 6; distance += 1) {
+    const start = await bottomGap(page);
+    let covered = 0;
+    do {
+      const before = await bottomGap(page);
+      const topRow = await followTopRow(scroller);
+      await page.mouse.wheel(0, covered - 250);
+      await expect.poll(() => bottomGap(page)).not.toBe(before);
+      await scrollQuiet(scroller);
+      covered = (await bottomGap(page)) - start;
+      const { connected, furthest, resting } = await topRow();
+      expect(connected, "the row at the top stayed mounted").toBe(true);
+      expect(furthest, "how far the wheel took the row").toBeGreaterThan(0);
+      expect(furthest - resting, "how far the row went back").toBeLessThanOrEqual(2);
+    } while (browserName === "webkit" && covered <= 200);
+    moved.push(covered);
   }
   for (const distance of moved)
     expect(distance, `wheel moves ${moved.join(", ")}`).toBeGreaterThan(200);
@@ -650,6 +765,78 @@ for (const interaction of ["focus", "selection"] as const) {
     else expect(selected).toBe("Exec Command\nsuccess");
     expect(await bottomGap(page)).toBeLessThanOrEqual(2);
   });
+}
+
+// The list can grow again before Virtuoso reads the clamp, when its last message
+// streams, and the offset is then no longer at the end. Both engines still
+// replaced the last row, with any selection in it, and an opening list is
+// clamped more than once. Here the row grows in the window's capture phase of the clamp's own
+// `scroll` event, so nothing can come between them however busy the host is.
+for (const clamp of [1, 2]) {
+  for (const interaction of ["nothing", "focus", "selection"] as const) {
+    test(`a last message with ${interaction} taken as a transcript opens keeps its row when it grows at clamp ${clamp}`, async ({
+      page,
+    }) => {
+      await page.addInitScript(
+        ({ scrollerSelector, clamp, interaction }) => {
+          const probe = { row: null as HTMLElement | null, clampedBy: 0, removed: false };
+          (window as unknown as { growthProbe: typeof probe }).growthProbe = probe;
+          let clamps = 0;
+          let offset = 0;
+          const onScroll = (event: Event) => {
+            const scroller = event.target;
+            if (!(scroller instanceof HTMLElement) || !scroller.matches(scrollerSelector)) return;
+            const row = scroller.querySelector<HTMLElement>('[data-chat-message-key="history-79"]');
+            const before = offset;
+            offset = scroller.scrollTop;
+            const end = scroller.scrollHeight - scroller.clientHeight;
+            if (!row || offset >= before || end - offset >= 1) return;
+            clamps += 1;
+            if (clamps < clamp) return;
+            window.removeEventListener("scroll", onScroll, true);
+            probe.row = row;
+            probe.clampedBy = before - offset;
+            new MutationObserver(() => {
+              probe.removed ||= !row.isConnected;
+            }).observe(scroller, { childList: true, subtree: true });
+            if (interaction === "focus") {
+              row.tabIndex = -1;
+              row.focus({ preventScroll: true });
+            } else if (interaction === "selection") {
+              document.getSelection()!.selectAllChildren(row);
+            }
+            row.style.paddingBottom = "400px";
+          };
+          window.addEventListener("scroll", onScroll, true);
+        },
+        { scrollerSelector, clamp, interaction },
+      );
+      await page.goto("/streaming-transcript?long=1");
+      const read = () =>
+        page.evaluate(() => {
+          const { row, clampedBy, removed } = (
+            window as unknown as {
+              growthProbe: { row: HTMLElement | null; clampedBy: number; removed: boolean };
+            }
+          ).growthProbe;
+          const selection = document.getSelection()!;
+          return {
+            grew: row !== null,
+            clampedBy,
+            removed,
+            focused: row !== null && document.activeElement === row,
+            selected: row !== null && row.contains(selection.anchorNode) && !selection.isCollapsed,
+          };
+        });
+      await expect.poll(async () => (await read()).grew).toBe(true);
+      await readerSettled(page.locator(scrollerSelector));
+      const { clampedBy, removed, focused, selected } = await read();
+      expect(clampedBy).toBeGreaterThan(0);
+      expect(removed).toBe(false);
+      if (interaction === "focus") expect(focused).toBe(true);
+      if (interaction === "selection") expect(selected).toBe(true);
+    });
+  }
 }
 
 test("a 1,500-call group opens in a bounded viewport that owns its own scrolling", async ({

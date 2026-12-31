@@ -46,3 +46,35 @@
   bun --cwd=apps/backend test ./tests/shell.test.ts
   ./tests/container-oom-events.test.ts --parallel=2 --rerun-each=15`: PASS.
   `bun run --cwd apps/backend typecheck`: PASS.
+
+### Second cause — 2026-12-31
+
+Not a recurrence of this test: the same wrapper still orphaned commands, seen
+as 48 `docker events` processes left on a macOS host by backend test runs.
+
+- **Evidence:** in every leftover the wrapper and its stdin watcher were gone
+  and only the command ran (parent PID 1). A held-open stdin would have kept
+  the wrapper alive, so end of file was not the problem.
+- **Root cause:** a product race in `PARENT_BOUND_SCRIPT`. The wrapper sent the
+  command one SIGTERM and exited. A freshly forked command still carries the
+  wrapper's trap until it executes its own program, and a signal that arrives
+  in between is lost, although `kill` reports success. The 2026-11-06 fix
+  moved the trap before the fork, which opened this second window. On end of
+  file the same loss left the command and the wrapper both running.
+- **Reproduced:** with the trap set before the fork, a `kill` right after it
+  left the command alive in 39 of 40 tries; without the trap in 0 of 40.
+  Stopping the real watcher (`ContainerOomEvents`) 0 to 10 ms after starting
+  it orphaned `docker events` in 35 of 80 tries. Four backend test files that
+  start and stop a whole backend, run twice, all passed and left two orphans.
+- **Fix:** the wrapper repeats the signal until the command is gone, turns to
+  SIGKILL after about two seconds, and only then exits. The stdin watcher does
+  the same. After the fix the same reproductions left none.
+- **Hardening from review:** the command's own process now starts the stdin
+  watcher before it becomes the command. Before, a wrapper killed with SIGKILL
+  between starting the command and starting the watcher still orphaned it. Each
+  signal is also preceded by a check of the process's start time, because the
+  repeats last long enough for the PID to be reused.
+- **Tests:** `apps/backend/tests/parent-bound-command.test.ts` covers each way
+  a follower ends, with commands that lose the first SIGTERM or outlast it, and
+  stops the wrapper in deliberately slowed start phases.
+  Against the old script the cases for those commands and the start race fail.

@@ -1,8 +1,11 @@
 /**
  * Calls `sample` at most once per rendered frame, only while the layout it
  * would read is the one that frame painted. Returns a stop function.
+ *
+ * `animationClocks` reads the times of the animations that move the layout being
+ * sampled, none while nothing animates (see `definePaintedFrames`).
  */
-export type EachPaintedFrame = (sample: () => void) => () => void;
+export type EachPaintedFrame = (sample: () => void, animationClocks?: () => number[]) => () => void;
 
 /**
  * Defines `window.__eachPaintedFrame`. Self-contained, so it can be passed to
@@ -18,28 +21,60 @@ export type EachPaintedFrame = (sample: () => void) => () => void;
  * 10027). Neither is ever on screen. A sample whose animation clock or
  * viewport is no longer its frame's is skipped, so a probe must check that it
  * took some.
+ *
+ * The document's clock says more than that in WebKit. It moves on for every
+ * task that runs once a frame's own work has taken 10 to 20 ms, whether or not
+ * any layout followed it, so a busy host lost nearly every sample (flake
+ * 10774). A probe that knows which animations move its layout passes their
+ * clocks. A late sample then still counts if those clocks stand where its frame
+ * left them, which a test arranges by holding the animations, and nothing in
+ * the page's DOM changed since the frame began.
  */
 export function definePaintedFrames(): void {
   const target = window as unknown as { __eachPaintedFrame?: EachPaintedFrame };
-  target.__eachPaintedFrame ??= (sample) => {
+  target.__eachPaintedFrame ??= (sample, animationClocks) => {
     const channel = new MessageChannel();
-    const rendered = () => `${document.timeline.currentTime} ${innerWidth}x${innerHeight}`;
+    const viewport = () => `${innerWidth}x${innerHeight}`;
+    const rendered = () => `${document.timeline.currentTime} ${viewport()}`;
+    const held = () => {
+      const times = animationClocks?.() ?? [];
+      return times.length === 0
+        ? null
+        : `${times.map((time) => time.toFixed(3)).join()} ${viewport()}`;
+    };
     let running = true;
     let frame = 0;
     let painted = "";
+    let paintedHeld: string | null = null;
+    let changed = false;
+    const changes = new MutationObserver(() => {
+      changed = true;
+    });
+    if (animationClocks) {
+      changes.observe(document, {
+        attributes: true,
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }
     const post = () => {
       painted = rendered();
+      paintedHeld = held();
+      changed = false;
       channel.port2.postMessage(0);
     };
     channel.port1.onmessage = () => {
       if (!running) return;
-      if (rendered() === painted) sample();
+      const unmoved = paintedHeld !== null && !changed && held() === paintedHeld;
+      if (rendered() === painted || unmoved) sample();
       frame = requestAnimationFrame(post);
     };
     frame = requestAnimationFrame(post);
     return () => {
       running = false;
       cancelAnimationFrame(frame);
+      changes.disconnect();
       channel.port1.close();
     };
   };

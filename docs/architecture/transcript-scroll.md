@@ -154,6 +154,15 @@ its desired offset and writes at most one correction per phase per frame.
   a starved renderer drew frames 150–200 ms apart, and a history jump that
   needs 7 or 8 frames ended `expired` after 4 or 5 (flake 10128). A target
   still not rendered re-issues index navigation at most twice.
+- A running tool-group fold extends it. While a group in the transcript is
+  folding or opening (`toolGroupFolding`), no row or box navigation settles and
+  its budget starts again each frame, so both are counted from the fold's end.
+  The hold on a reader's place across a fold above them otherwise ended inside
+  it: the easing starts under a pixel a frame, which read as converged, and at
+  120 Hz the 30 frames last half of the 500 ms. The rest of the fold then moved
+  the reader (69.5 px, flake 10774) unless Virtuoso still had an upward scroll
+  direction and compensated by itself. A fold is finite, and the reader's input
+  still cancels the hold at once.
 - Pre-paint: resize deliveries reconcile synchronously, and so does the
   mutation observer during an operation (list margin and header changes resize
   nothing). The operation's frame is re-requested from each resize delivery
@@ -557,6 +566,26 @@ and `dist/index.d.ts`:
   group by 698 px in Chromium (8 of 30 runs).
   `ToolGroupFold.spec.ts` (`taken as a transcript opens`) covers it in both
   engines, and CI's Mobile shell job runs it.
+- The list can grow again before that event, when its last message streams, and
+  the offset is then no longer at the end. So Virtuoso's own resize delivery,
+  which runs between the clamp and the growth, notes the clamped offset and the
+  list's own height (`orkDelivered`), and an event at that offset is measured
+  first too. Virtuoso would compensate for the net change; `orkShift` corrects
+  that to what the rows above lost and the clamp did not already move, so growth
+  below never counts. The list's height is used, not the scroller's, because the
+  scroller's also holds the footer, whose growth Virtuoso does not compensate
+  for. The correction is owed even when the last row grew by exactly what was
+  lost and the total did not change. It is therefore applied once, to the first
+  list state of that measurement's sizes, in place of the part Virtuoso noted for
+  the last clamp, which it does not renew while the height stays the same. A
+  measurement can also move the list at once (a follower is pinned to
+  the new end), so the event reports the offset read after it. Reporting the
+  earlier one made the next clamp look too small, and a follower was moved 272 px
+  off the end by a reflow (11 of 120 WebKit runs of a probe). Without the note
+  the last row was replaced, with any selection in it, in both engines (flake
+  10780). Measuring early makes an opening list pass a second clamped stage, so
+  the first version of this patch (#3103) could lose the row at two stages, and
+  the library before it at one. `ToolGroupFold.spec.ts` grows the row at both.
 
 The dependency is pinned exactly. [`virtuoso-cancellation.test.tsx`](../../apps/web/src/lib/transcript-scroll/virtuoso-cancellation.test.tsx) exercises
 the real patched library (a control run proves the retry and the queued

@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
@@ -145,77 +146,232 @@ function installManualResizeObserver() {
 describe("patched Virtuoso scroll events before measurement", () => {
   // Rows mount at an estimate. When they are shorter the browser clamps the
   // offset to the end at once, and dispatches that `scroll` event before the
-  // frame that measures them.
-  test.each(["clamped to the end", "above the end"] as const)(
-    "rows measured shorter than estimated, reader %s",
-    async (reader) => {
-      installFakeClock();
-      const observer = installManualResizeObserver();
-      let height = 40 * ITEM;
-      const compensation = jest.fn();
-      const view = render(
-        <Virtuoso
-          totalCount={40}
-          defaultItemHeight={ITEM}
-          itemContent={(index) => <div>row {index}</div>}
-          itemSize={(item) => Number(item.dataset.measuredSize ?? ITEM)}
-          skipAnimationFrameInResizeObserver
-          scrollerRef={(element) => {
-            if (!(element instanceof HTMLElement)) return;
-            instrument(element, () => height / ITEM, { tops: [] });
-            element.scrollBy = compensation;
-          }}
-        />,
-      );
-      try {
-        const scroller = view.getByTestId("virtuoso-scroller");
-        const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
-        Object.defineProperty(viewport, "offsetParent", { value: scroller });
-        viewport.getBoundingClientRect = () => scroller.getBoundingClientRect();
-        act(() => observer.deliver.get(viewport)!());
-        await elapseFakeTime(100);
-        const list = view.getByTestId("virtuoso-item-list");
-        Object.defineProperty(list, "offsetParent", { value: scroller });
-        list.style.rowGap = "0px";
-        const scrollTo = (top: number) =>
-          act(() => {
-            scroller.scrollTop = top;
-            scroller.dispatchEvent(new Event("scroll"));
-          });
-        const row = (index: number) => list.querySelector<HTMLElement>(`[data-index="${index}"]`);
-        const end = height - VIEWPORT;
-        scrollTo(end);
-        act(() => observer.deliver.get(list)!());
-        const last = row(39);
-        expect(last).not.toBeNull();
+  // frame that measures them. The last message can stream in between: the event
+  // then finds the clamped offset above the end of a list that grew again.
+  test.each([
+    "clamped to the end",
+    "clamped before the last row grew",
+    "partly clamped before the last row grew",
+    "above the end",
+  ] as const)("rows measured shorter than estimated, reader %s", async (reader) => {
+    installFakeClock();
+    const observer = installManualResizeObserver();
+    let height = 40 * ITEM;
+    const compensation = jest.fn();
+    // A follower is pinned to the new end as soon as the list reports it.
+    let pin = () => {};
+    const view = render(
+      <Virtuoso
+        totalCount={40}
+        defaultItemHeight={ITEM}
+        itemContent={(index) => <div>row {index}</div>}
+        itemSize={(item) => Number(item.dataset.measuredSize ?? ITEM)}
+        skipAnimationFrameInResizeObserver={!reader.endsWith("before the last row grew")}
+        totalListHeightChanged={() => pin()}
+        scrollerRef={(element) => {
+          if (!(element instanceof HTMLElement)) return;
+          instrument(element, () => height / ITEM, { tops: [] });
+          element.scrollBy = compensation;
+        }}
+      />,
+    );
+    try {
+      const scroller = view.getByTestId("virtuoso-scroller");
+      const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
+      Object.defineProperty(viewport, "offsetParent", { value: scroller });
+      viewport.getBoundingClientRect = () => scroller.getBoundingClientRect();
+      act(() => observer.deliver.get(viewport)!());
+      await elapseFakeTime(100);
+      const list = view.getByTestId("virtuoso-item-list");
+      Object.defineProperty(list, "offsetParent", { value: scroller });
+      Object.defineProperty(list, "offsetHeight", { get: () => height });
+      list.style.rowGap = "0px";
+      const scrollTo = (top: number) =>
+        act(() => {
+          scroller.scrollTop = top;
+          scroller.dispatchEvent(new Event("scroll"));
+        });
+      const row = (index: number) => list.querySelector<HTMLElement>(`[data-index="${index}"]`);
+      const end = height - VIEWPORT;
+      scrollTo(end);
+      act(() => observer.deliver.get(list)!());
+      await elapseFakeTime(20);
+      const last = row(39);
+      expect(last).not.toBeNull();
 
-        // Four rows lose 20 px each; nothing has been measured yet.
-        for (const index of [30, 31, 32, 33]) row(index)!.dataset.measuredSize = String(ITEM - 20);
-        height -= 80;
-        if (reader === "clamped to the end") {
-          scrollTo(end - 80);
-          // Read against the old sizes this offset ends at row 37, and the
-          // later measurement reads as rows shrinking above a reader moving up.
-          expect(row(39)).toBe(last);
-          act(() => observer.deliver.get(list)!());
-          expect(row(39)).toBe(last);
-          expect(compensation).not.toHaveBeenCalled();
-        } else {
-          // Nothing was clamped: the event leaves the rows to the delivery.
-          scrollTo(end - 200);
-          expect(compensation).not.toHaveBeenCalled();
-          expect(list.querySelector('[data-index="30"]')!.getAttribute("data-known-size")).toBe(
-            String(ITEM),
-          );
-          act(() => observer.deliver.get(list)!());
-          expect(compensation).toHaveBeenCalledWith({ behavior: "auto", top: -80 });
+      // 20 px above the end, the clamp moves the list 60 px of the 80 lost.
+      const partly = reader.startsWith("partly");
+      if (partly) scrollTo(end - 20);
+
+      // Four rows lose 20 px each; nothing has been measured yet.
+      for (const index of [30, 31, 32, 33]) row(index)!.dataset.measuredSize = String(ITEM - 20);
+      height -= 80;
+      if (reader === "clamped to the end") {
+        scrollTo(end - 80);
+        // Read against the old sizes this offset ends at row 37, and the
+        // later measurement reads as rows shrinking above a reader moving up.
+        expect(row(39)).toBe(last);
+        act(() => observer.deliver.get(list)!());
+        expect(row(39)).toBe(last);
+        expect(compensation).not.toHaveBeenCalled();
+      } else if (reader.endsWith("before the last row grew")) {
+        // This delivery reports the clamp; its measurement waits for a frame.
+        scroller.scrollTop = end - 80;
+        act(() => observer.deliver.get(list)!());
+        last!.dataset.measuredSize = String(ITEM + 50);
+        height += 50;
+        if (!partly) {
+          pin = () => {
+            scroller.scrollTop = height - VIEWPORT;
+          };
         }
-      } finally {
-        view.unmount();
-        observer.restore();
+        scrollTo(end - 80);
+        expect(row(39)).toBe(last);
+        expect(last!.getAttribute("data-known-size")).toBe(String(ITEM + 50));
+        if (!partly) {
+          // Clamped again before the frame, and before the pin has an event of
+          // its own: the frame's measurement counts from the pinned offset.
+          expect(scroller.scrollTop).toBe(end - 30);
+          for (const index of [34, 35, 36, 37]) {
+            row(index)!.dataset.measuredSize = String(ITEM - 15);
+          }
+          height -= 60;
+          scroller.scrollTop = height - VIEWPORT;
+        }
+        await elapseFakeTime(20);
+        if (!partly) {
+          expect(row(34)!.getAttribute("data-known-size")).toBe(String(ITEM - 15));
+        }
+        expect(row(39)).toBe(last);
+        // Only what the clamp left of the shrink above; never the growth below.
+        expect(compensation.mock.calls).toEqual(partly ? [[{ behavior: "auto", top: -20 }]] : []);
+      } else {
+        // Nothing was clamped: the event leaves the rows to the delivery.
+        scrollTo(end - 200);
+        expect(compensation).not.toHaveBeenCalled();
+        expect(list.querySelector('[data-index="30"]')!.getAttribute("data-known-size")).toBe(
+          String(ITEM),
+        );
+        act(() => observer.deliver.get(list)!());
+        expect(compensation).toHaveBeenCalledWith({ behavior: "auto", top: -80 });
       }
-    },
-  );
+    } finally {
+      view.unmount();
+      observer.restore();
+    }
+  });
+
+  // What a clamp leaves to compensate is what the rows above lost and the clamp
+  // did not move, whatever grew before its event. The patch edits both runtime
+  // builds by hand, and the app and the other tests load only the ES module.
+  const requireBuild = createRequire(import.meta.url);
+  const builds = [
+    ["ES module", Virtuoso],
+    ["CommonJS", (requireBuild("react-virtuoso") as typeof import("react-virtuoso")).Virtuoso],
+  ] as const;
+
+  test("the CommonJS cases load the CommonJS build", () => {
+    expect(requireBuild.resolve("react-virtuoso")).toEndWith("/dist/index.cjs");
+    expect(builds[1][1]).not.toBe(Virtuoso);
+  });
+
+  describe.each(builds)("%s build", (_build, List) => {
+    test.each([
+      { what: "the last row grows", gap: 20, last: 50, footer: 0, owed: -20 },
+      // The list is as tall as it was measured: its height alone shows no change.
+      { what: "the last row regrows all that was lost", gap: 20, last: 80, footer: 0, owed: -20 },
+      // The height did not change, so Virtuoso still holds the earlier clamp's part.
+      {
+        what: "the last row regrows all that was lost, after an earlier clamp",
+        gap: 20,
+        last: 80,
+        footer: 0,
+        owed: -20,
+        earlier: true,
+      },
+      // The scroller grows, but no row does and Virtuoso counts none.
+      { what: "the footer grows", gap: 0, last: 0, footer: 50, owed: 0 },
+      { what: "the footer grows", gap: 20, last: 0, footer: 50, owed: -20 },
+      { what: "the last row and the footer grow", gap: 20, last: 80, footer: 50, owed: -20 },
+    ])(
+      "a reader $gap px above the end is owed $owed px when, after the clamp, $what",
+      async ({ gap, last: lastGrowth, footer: footerGrowth, owed, earlier }) => {
+        installFakeClock();
+        const observer = installManualResizeObserver();
+        let listHeight = 40 * ITEM;
+        let footerHeight = 0;
+        const height = () => listHeight + footerHeight;
+        const compensation = jest.fn();
+        const view = render(
+          <List
+            totalCount={40}
+            defaultItemHeight={ITEM}
+            itemContent={(index) => <div>row {index}</div>}
+            itemSize={(item) => Number(item.dataset.measuredSize ?? ITEM)}
+            scrollerRef={(element) => {
+              if (!(element instanceof HTMLElement)) return;
+              instrument(element, () => height() / ITEM, { tops: [] });
+              element.scrollBy = compensation;
+            }}
+          />,
+        );
+        try {
+          const scroller = view.getByTestId("virtuoso-scroller");
+          const viewport = scroller.querySelector<HTMLElement>("[data-viewport-type]")!;
+          Object.defineProperty(viewport, "offsetParent", { value: scroller });
+          viewport.getBoundingClientRect = () => scroller.getBoundingClientRect();
+          act(() => observer.deliver.get(viewport)!());
+          await elapseFakeTime(100);
+          const list = view.getByTestId("virtuoso-item-list");
+          Object.defineProperty(list, "offsetParent", { value: scroller });
+          Object.defineProperty(list, "offsetHeight", { get: () => listHeight });
+          list.style.rowGap = "0px";
+          const scrollTo = (top: number) =>
+            act(() => {
+              scroller.scrollTop = top;
+              scroller.dispatchEvent(new Event("scroll"));
+            });
+          const row = (index: number) =>
+            list.querySelector<HTMLElement>(`[data-index="${index}"]`)!;
+          const shrink = (indices: number[]) => {
+            for (const index of indices) row(index).dataset.measuredSize = String(ITEM - 20);
+            listHeight -= 20 * indices.length;
+          };
+          scrollTo(height() - VIEWPORT);
+          act(() => observer.deliver.get(list)!());
+          await elapseFakeTime(20);
+          const last = row(39);
+          if (earlier) {
+            shrink([34, 35]);
+            scrollTo(height() - VIEWPORT);
+            expect(row(34).getAttribute("data-known-size")).toBe(String(ITEM - 20));
+          }
+          if (gap > 0) scrollTo(height() - VIEWPORT - gap);
+          expect(compensation).not.toHaveBeenCalled();
+
+          shrink([30, 31, 32, 33]);
+          const clamped = height() - VIEWPORT;
+          scroller.scrollTop = clamped;
+          act(() => observer.deliver.get(list)!());
+          last.dataset.measuredSize = String(ITEM + lastGrowth);
+          listHeight += lastGrowth;
+          footerHeight += footerGrowth;
+          scrollTo(clamped);
+          await elapseFakeTime(20);
+
+          expect(row(30).getAttribute("data-known-size")).toBe(String(ITEM - 20));
+          expect(last.getAttribute("data-known-size")).toBe(String(ITEM + lastGrowth));
+          expect(row(39)).toBe(last);
+          expect(compensation.mock.calls).toEqual(
+            owed === 0 ? [] : [[{ behavior: "auto", top: owed }]],
+          );
+        } finally {
+          view.unmount();
+          observer.restore();
+        }
+      },
+    );
+  });
 });
 
 describe("patched Virtuoso upward compensation", () => {

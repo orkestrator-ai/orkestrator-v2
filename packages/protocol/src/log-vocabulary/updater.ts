@@ -15,7 +15,7 @@ export const UPDATER_LOG_AREAS = defineLogAreas({
         "The first start of the version an update installed on macOS, with `fromVersion` and `toVersion`.",
       "install.failed": {
         description:
-          "macOS's installer (ShipIt) did not install an update. `errorDomain` and `errorCode` are the installer's (`none` and absent when it gave no error, for example because it stopped), and `reason` is the cause the user was told.",
+          "One attempt of macOS's installer (ShipIt) to install an update failed, even if a later one succeeded. `errorDomain` and `errorCode` are the installer's (`none` and absent when it gave no error, for example because it stopped), and `reason` is the cause, which the user is told if the update did not install.",
         essential: true,
         fields: {
           errorDomain: "label",

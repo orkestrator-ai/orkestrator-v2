@@ -52,7 +52,13 @@ describe("parseMacInstallLog", () => {
       phase: "failed",
       error: { domain: "SQRLInstallerErrorDomain", code: -9 },
       reason: "app-reopened",
+      failedAt: new Date(2026, 11, 31, 15, 46, 26, 683).getTime(),
     });
+  });
+
+  test("an error whose time cannot be read has none", () => {
+    const text = "a b ShipIt[10:1] Beginning installation\na b ShipIt[10:1] Installation error: x";
+    expect(parseMacInstallLog(text)).toMatchObject([{ phase: "failed", failedAt: null }]);
   });
 
   test.each([

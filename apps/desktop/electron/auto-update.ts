@@ -5,7 +5,11 @@ import {
   hostUpdateChannelOfVersion,
   type HostUpdateChannel,
 } from "@orkestrator/protocol/host-maintenance";
-import { macInstallFailureMessage, type MacUpdateInstall } from "./mac-update-install.js";
+import {
+  macInstallAdvice,
+  macInstallFailureMessage,
+  type MacUpdateInstall,
+} from "./mac-update-install.js";
 import type { BrowserWindow, MessageBoxOptions, MessageBoxReturnValue } from "electron";
 import {
   createLogger,
@@ -128,7 +132,10 @@ export type AutoUpdateOptions = {
   /** Linux installs the image first and restarts it through the desktop quit lifecycle. */
   installAppImage?(): boolean;
   /** macOS: the separate installer that works after the app has quit. */
-  macInstall?: Pick<MacUpdateInstall, "isInstalling" | "recordStaged" | "takeFailure">;
+  macInstall?: Pick<
+    MacUpdateInstall,
+    "isInstalling" | "recordDownloaded" | "findFailure" | "settleFailure"
+  >;
 };
 
 function isTransientCheckFailure(error: Error, detail?: string): boolean {
@@ -213,8 +220,7 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
         "Restart to finish updating. Choose Later to install it the next time you quit — " +
         "running agent sessions are not interrupted until then." +
         (options.macInstall
-          ? `\n\nInstalling can take several minutes. Please do not reopen ${productName} until it ` +
-            "has finished. After Restart Now it opens by itself."
+          ? `\n\n${macInstallAdvice(productName)} After Restart Now it opens by itself.`
           : ""),
     });
     if (result.response === 0 && downloadedVersion === version && revision === readinessRevision) {
@@ -233,7 +239,7 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
   updater.on("update-downloaded", (info) => {
     downloadedVersion = info.version;
     log.info("downloaded", { version: info.version });
-    options.macInstall?.recordStaged(info.version);
+    options.macInstall?.recordDownloaded(info.version);
     if (!checkInFlight) offerRestart(info.version);
   });
   function offerRestart(version: string): void {
@@ -419,7 +425,7 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
     checkNow,
     async reportFailedInstall(): Promise<void> {
       try {
-        const failure = options.macInstall?.takeFailure();
+        const failure = options.macInstall?.findFailure();
         if (!failure || remoteStaging > 0) return;
         const notice = (failureNotice = new AbortController());
         const { response } = await showMessageBox(getWindow(), {
@@ -430,7 +436,11 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
           ...macInstallFailureMessage(failure, productName),
           signal: notice.signal,
         });
-        if (response !== 0 || notice.signal.aborted) return;
+        // Closed for a remote update, not answered: the next start says it again
+        // unless a newer update has been prepared by then.
+        if (notice.signal.aborted) return;
+        options.macInstall?.settleFailure();
+        if (response !== 0) return;
       } catch (error) {
         log.warn("install.prompt-failed", { error: formatLogError(error) });
         return;
@@ -439,7 +449,10 @@ export function createAutoUpdateController(options: AutoUpdateOptions): AutoUpda
       }
       // The periodic check may have prepared it already and be asking to restart.
       if (downloadedVersion && promptedVersion === downloadedVersion) return;
-      await checkNow();
+      // Nobody awaits this call, and the check's own error message can fail too.
+      await checkNow().catch((error: unknown) =>
+        log.warn("install.prompt-failed", { error: formatLogError(error) }),
+      );
     },
   };
 }

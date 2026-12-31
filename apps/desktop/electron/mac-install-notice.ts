@@ -19,40 +19,56 @@ import { spawn as spawnChild } from "node:child_process";
 const SETTLE_SECONDS = 6;
 
 // Arguments: label, log, app, executable, reopen (0 or 1), limit in seconds,
-// slot file, title, message, settle seconds.
+// slot file, title, message, settle seconds, seconds to wait for a begin.
 //
 // The slot file holds the PID of the newest message. An older one sees that and
-// leaves, so opening the app repeatedly never stacks messages.
+// leaves, so opening the app repeatedly never stacks messages. Nobody removes
+// the file: that could take it from a newer message, which has promised to open
+// the app. For the same reason a message without a slot, because the file could
+// not be written or is gone, carries on. Nothing else here needs a temporary
+// file either, which is why no here-string appears.
 export const MAC_INSTALL_NOTICE_SCRIPT = `
-label=$1 log=$2 app=$3 executable=$4 reopen=$5 limit=$6 slot=$7 title=$8 message=$9 settle=\${10}
-echo "$$" >"$slot"
+label=$1 log=$2 app=$3 executable=$4 reopen=$5 limit=$6 slot=$7 title=$8 message=$9 settle=\${10} begin=\${11}
+user=$(id -u) owned=1
+{ echo "$$" >"$slot"; } 2>/dev/null || owned=0
 osascript -e 'on run argv' -e 'activate' -e 'display dialog (item 2 of argv) with title (item 1 of argv) buttons {"OK"} default button 1 with icon note giving up after (item 3 of argv as integer)' -e 'end run' "$title" "$message" "$limit" >/dev/null 2>&1 &
 dialog=$!
 showing() { [ -n "$(jobs -r)" ]; }
 hide() { if showing; then kill "$dialog" 2>/dev/null; fi; }
-newest() { local pid; read -r pid 2>/dev/null <"$slot" && [ "$pid" = "$$" ]; }
+newest() {
+  local pid=""
+  [ "$owned" = 1 ] && read -r pid 2>/dev/null <"$slot"
+  [ -z "$pid" ] || [ "$pid" = "$$" ]
+}
 # One look at the processes for both questions; the matching starts none itself.
+# Another user of this Mac can have the same app open, or be installing it. A
+# stopped installer counts as gone, as it does for a launch.
 look() {
   installing=0 running=0
-  local line
-  while IFS= read -r line; do
-    case "$line" in
-      /*"/ShipIt $label "*) installing=1 ;;
+  local owner state command
+  while read -r owner state command; do
+    [ "$owner" = "$user" ] || continue
+    case "$command" in
+      /*"/ShipIt $label "*) case "$state" in [TZ]*) ;; *) installing=1 ;; esac ;;
       "$executable" | "$executable "*) running=1 ;;
     esac
-  done <<<"$(ps -axww -o command=)"
+  done < <(ps -axww -o uid=,stat=,command=)
 }
+# The last line that says how far the newest install is.
 outcome() {
   local line last=""
   while IFS= read -r line; do
     case "$line" in
-      *" Beginning installation"* | *" Resuming installation attempt"* | *" Installation completed successfully"* | *" Installation error:"* | *" Installation cancelled:"*) last=$line ;;
+      *" Detected this as an install request"* | *" Beginning installation"* | *" Resuming installation attempt"* | *" Installation completed successfully"* | *" Installation error:"* | *" Installation cancelled:"*) last=$line ;;
     esac
-  done <<<"$(tail -n 60 "$log" 2>/dev/null)"
+  done < <(tail -n 60 "$log" 2>/dev/null)
   printf '%s' "$last"
 }
-gone=0 retried=0 closed=0 opened=0 deadline=$((SECONDS + limit))
-while [ "$SECONDS" -lt "$deadline" ]; do
+gone=0 retried=0 closed=0 opened=0
+# Seconds awake, in all and with an installer that has not begun. A pass takes
+# about a second; a much longer one means the Mac slept or its clock was set.
+waited=0 pending=0 step=0 before=$(date +%s)
+while [ "$waited" -lt "$limit" ]; do
   newest || { hide; exit 0; }
   if [ "$reopen" = 0 ] && ! showing; then break; fi
   look
@@ -62,6 +78,11 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   [ "$opened" -ge 5 ] && break
   if [ "$installing" = 1 ]; then
     gone=0
+    case "$(outcome)" in
+      *" Detected this as an install request"*) pending=$((pending + step)) ;;
+      *) pending=0 ;;
+    esac
+    [ "$pending" -ge "$begin" ] && break
   else
     gone=$((gone + 1))
     case "$(outcome)" in
@@ -75,10 +96,14 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     [ "$gone" -ge "$settle" ] && break
   fi
   sleep 1
+  now=$(date +%s)
+  step=$((now - before))
+  before=$now
+  if [ "$step" -lt 0 ] || [ "$step" -gt 60 ]; then step=1; fi
+  waited=$((waited + step))
 done
 hide
 newest || exit 0
-rm -f "$slot"
 [ "$reopen" = 1 ] || exit 0
 look
 [ "$running" = 1 ] || open "$app"
@@ -97,6 +122,8 @@ export type MacInstallNotice = {
   reopen: boolean;
   /** When to stop waiting for an installer that never finishes. */
   limitMs: number;
+  /** When to stop waiting for an installer that has not begun. */
+  beginLimitMs: number;
 };
 
 type Spawn = (
@@ -127,6 +154,7 @@ export function showMacInstallNotice(
       notice.title,
       notice.message,
       String(SETTLE_SECONDS),
+      String(Math.ceil(notice.beginLimitMs / 1000)),
     ],
     {
       // Its own session: launchd ends what is left of an app's process group.

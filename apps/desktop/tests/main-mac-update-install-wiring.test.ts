@@ -36,9 +36,20 @@ test("main leaves for a running installer before it logs, locks or starts anythi
   expect(exits(false, true)).toEqual([]);
 });
 
+test("main records an update for the installer only once Squirrel.Mac has accepted it", () => {
+  const staged = source.indexOf(
+    'nativeUpdater.on("update-downloaded", () => macUpdateInstall.recordStaged())',
+  );
+  // electron-updater listens from its creation, and quits in a listener it adds
+  // on Restart Now: this one has to run between the two.
+  expect(staged).toBeGreaterThan(source.indexOf("autoUpdate = createAutoUpdateController("));
+  expect(source.indexOf("autoUpdate.start();")).toBeGreaterThan(staged);
+});
+
 test("main announces the install when it quits, and reports a failed one when it starts", () => {
   expect(source).toContain('app.on("will-quit", () => macUpdateInstall?.announceQuit());');
   expect(source).toContain('powerMonitor.on("shutdown", () => macUpdateInstall.stayQuiet())');
   expect(source).toContain("{ macInstall: macUpdateInstall }");
+  expect(source).toContain("{ installAdvice: macInstallAdvice(productName) }");
   expect(source).toMatch(/autoUpdate\.start\(\);[\s\S]{0,200}autoUpdate\.reportFailedInstall\(\)/);
 });

@@ -6,6 +6,7 @@ import {
 import { readHostCpuTimes } from "@orkestrator/protocol/node/host-cpu-times";
 import {
   app,
+  autoUpdater as nativeUpdater,
   BrowserWindow,
   clipboard,
   ClipboardItem,
@@ -147,7 +148,7 @@ import {
   isAutoUpdateSupported,
   type AutoUpdateController,
 } from "./auto-update.js";
-import { createDesktopMacInstall } from "./mac-update-install.js";
+import { createDesktopMacInstall, macInstallAdvice } from "./mac-update-install.js";
 import {
   confirmRestartWithCountdown,
   createHostUpdateExecutor,
@@ -954,6 +955,9 @@ async function startAutoUpdate(): Promise<void> {
           }
         : {}),
     });
+    // electron-updater reports a download before Squirrel.Mac has accepted it.
+    if (macUpdateInstall)
+      nativeUpdater.on("update-downloaded", () => macUpdateInstall.recordStaged());
     autoUpdate.start();
     void autoUpdate.reportFailedInstall();
     createMenu();
@@ -982,6 +986,7 @@ function startHostUpdates(engine: AutoUpdateController): void {
         restartAt,
         signal,
         productName,
+        ...(macUpdateInstall ? { installAdvice: macInstallAdvice(productName) } : {}),
         window: currentDialogWindow(),
         showMessageBox: (window, options) =>
           nativeDialogs.showMessageBox("remote-restart", options, window as BrowserWindow),

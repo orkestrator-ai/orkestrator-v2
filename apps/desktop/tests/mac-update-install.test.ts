@@ -11,8 +11,13 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { captureLogs, type LogCapture } from "@orkestrator/protocol/testing/log-capture";
+import {
+  MAC_INSTALL_FAILURE_REASONS,
+  type MacInstallFailureReason,
+} from "@orkestrator/protocol/mac-install-failure";
 import type { MacInstallNotice } from "../electron/mac-install-notice";
 import {
+  MAC_INSTALL_BEGIN_LIMIT_MS,
   MAC_INSTALL_RECORD_FILE,
   MAC_INSTALL_STALE_MS,
   createMacUpdateInstall,
@@ -40,6 +45,11 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+/** When every line `shipIt` writes was logged. */
+const LOGGED_AT = new Date(2026, 11, 31, 15, 46, 26, 683).getTime();
+const HUNG_FOR = MAC_INSTALL_STALE_MS + 1_000;
+const FULL_DISK = 'Installation error: Error Domain=NSPOSIXErrorDomain Code=28 "x"';
+
 const logPath = () => path.join(root, LABEL, "ShipIt_stderr.log");
 const shipIt = (pid: number, ...messages: string[]) =>
   appendFileSync(
@@ -58,13 +68,26 @@ function create(overrides: Partial<MacUpdateInstallOptions> = {}) {
     tempDir: root,
     appPath: "/Applications/Example.app",
     executablePath: "/Applications/Example.app/Contents/MacOS/Example",
+    launchedAt: LOGGED_AT + 1_000,
+    lastWake: () => 0,
     sleep: () => undefined,
     describeProcess: () => `S<   ${SHIPIT}`,
     showNotice,
     ...overrides,
   });
-  return { install, showNotice };
+  /** An update that was downloaded and that Squirrel.Mac accepted. */
+  const stage = (version: string) => {
+    install.recordDownloaded(version);
+    install.recordStaged();
+  };
+  return { install, stage, showNotice };
 }
+/** The entries logged for failed attempts, in order. */
+const failures = () =>
+  logs
+    .records()
+    .filter(({ event }) => event === "install.failed")
+    .map(({ fields }) => fields?.reason);
 
 describe("a launch while the installer works", () => {
   test("says so, asks to be opened afterwards and gives way", () => {
@@ -105,9 +128,72 @@ describe("a launch while the installer works", () => {
 
   test("starts normally when the installer has hung", () => {
     shipIt(10, REQUEST, BEGIN);
-    const at = Date.now() - MAC_INSTALL_STALE_MS - 1_000;
+    const at = Date.now() - HUNG_FOR;
     utimesSync(logPath(), at / 1000, at / 1000);
     expect(create().install.yieldToInstall()).toBe(false);
+    // Nor does a sleep long ago, or before the installer's last line, excuse it.
+    for (const wokeAt of [Date.now() - HUNG_FOR, at - 1_000])
+      expect(create({ lastWake: () => wokeAt }).install.yieldToInstall()).toBe(false);
+  });
+
+  test("gives way to an installer that slept along with the Mac", () => {
+    shipIt(10, REQUEST, BEGIN);
+    const at = Date.now() - 8 * 60 * 60 * 1000;
+    utimesSync(logPath(), at / 1000, at / 1000);
+    const lastWake = () => Date.now() - 5_000;
+    const { install } = create({ lastWake });
+    expect(install.isInstalling()).toBe(true);
+    expect(install.yieldToInstall()).toBe(true);
+    const stopped = create({ lastWake, describeProcess: () => `T    ${SHIPIT}` });
+    expect(stopped.install.yieldToInstall()).toBe(false);
+  });
+
+  test("leaves again when the installer noticed it first and cancelled", () => {
+    shipIt(10, REQUEST, BEGIN, REOPENED);
+    const { install, showNotice } = create({
+      launchedAt: LOGGED_AT - 200,
+      describeProcess: () => "",
+    });
+    expect(install.yieldToInstall()).toBe(true);
+    expect(showNotice.mock.calls[0]![0].reopen).toBe(true);
+    // The launch that follows was not the cause, so it stays and reports it.
+    expect(create({ describeProcess: () => "" }).install.yieldToInstall()).toBe(false);
+  });
+
+  test("an error that is not about this launch does not send it away", () => {
+    shipIt(10, REQUEST, BEGIN, FULL_DISK);
+    expect(create({ launchedAt: LOGGED_AT - 200 }).install.yieldToInstall()).toBe(false);
+  });
+
+  describe("just after the app quit, with an installer slow to begin", () => {
+    const QUIT_AT = LOGGED_AT + 60_000;
+    const at = (time: number, overrides: Partial<MacUpdateInstallOptions> = {}) =>
+      create({ now: () => time, ...overrides });
+    beforeEach(() => {
+      const quitting = at(QUIT_AT);
+      quitting.stage("1.1.0-beta");
+      shipIt(10, REQUEST);
+      quitting.install.announceQuit();
+    });
+
+    test("gives way at once, however often it is opened", () => {
+      const sleep = mock(() => undefined);
+      expect(at(QUIT_AT + 5_000, { sleep }).install.yieldToInstall()).toBe(true);
+      expect(at(QUIT_AT + 9_000, { sleep }).install.yieldToInstall()).toBe(true);
+      expect(sleep).not.toHaveBeenCalled();
+    });
+
+    test("starts once the installer has had its time, and stays started", () => {
+      const late = QUIT_AT + MAC_INSTALL_BEGIN_LIMIT_MS;
+      expect(at(late).install.yieldToInstall()).toBe(false);
+      // That launch runs now, and the installer waits for it: the quit is over.
+      expect(at(QUIT_AT + 5_000).install.yieldToInstall()).toBe(false);
+    });
+
+    test("starts when the installer is gone", () => {
+      const gone = { describeProcess: () => "" };
+      expect(at(QUIT_AT + 5_000, gone).install.yieldToInstall()).toBe(false);
+    });
   });
 
   test("waits briefly for an installer that is about to begin", () => {
@@ -122,6 +208,8 @@ describe("a launch while the installer works", () => {
   });
 
   test("does not wait for an installer that is waiting for this launch", () => {
+    // Prepared, but no quit was recorded.
+    create().stage("1.1.0-beta");
     shipIt(10, REQUEST);
     let naps = 0;
     const { install } = create({ sleep: () => void (naps += 1) });
@@ -139,8 +227,8 @@ describe("a launch while the installer works", () => {
 
 describe("quitting with an update staged", () => {
   test("says once that the update installs after the app closes", () => {
-    const { install, showNotice } = create();
-    install.recordStaged("1.1.0-beta");
+    const { install, stage, showNotice } = create();
+    stage("1.1.0-beta");
     shipIt(10, REQUEST);
     install.announceQuit();
     install.announceQuit();
@@ -150,6 +238,38 @@ describe("quitting with an update staged", () => {
     expect(message).toContain("several minutes");
     expect(message).toContain("do not open Example until this message closes");
     expect(reopen).toBe(false);
+  });
+
+  test("says it on the final quit when the installer appeared while the quit was held", () => {
+    const { install, showNotice } = create();
+    install.announceQuit();
+    expect(showNotice).not.toHaveBeenCalled();
+    shipIt(10, REQUEST);
+    install.announceQuit();
+    install.announceQuit();
+    expect(showNotice).toHaveBeenCalledTimes(1);
+  });
+
+  test("says nothing about an install that was cancelled while the app ran", () => {
+    shipIt(10, REQUEST, BEGIN, REOPENED);
+    const { install, showNotice } = create({ launchedAt: LOGGED_AT - 1_000 });
+    install.announceQuit();
+    expect(showNotice).not.toHaveBeenCalled();
+  });
+
+  test("names the update the installer has, not one Squirrel.Mac refused", () => {
+    const { install, stage, showNotice } = create();
+    stage("1.1.0-beta");
+    shipIt(10, REQUEST);
+    // Downloaded, and then not accepted: the installer still has the first.
+    install.recordDownloaded("1.2.0-beta");
+    install.announceQuit();
+    expect(showNotice.mock.calls[0]![0].message).toContain("Example 1.1.0-beta will install");
+    shipIt(10, BEGIN, FULL_DISK);
+    expect(create().install.findFailure()).toMatchObject({
+      toVersion: "1.1.0-beta",
+      reason: "disk-full",
+    });
   });
 
   test("says that the app opens by itself after Restart Now", () => {
@@ -184,17 +304,22 @@ describe("quitting with an update staged", () => {
 });
 
 describe("the start after an install", () => {
-  test("reports a failure once, and logs its domain, code and versions but no paths", () => {
+  test("reports a failure until it is answered, and logs its domain, code and versions once but no paths", () => {
     shipIt(9, REQUEST, BEGIN, 'Installation error: Error Domain=NSPOSIXErrorDomain Code=28 "old"');
-    create().install.recordStaged("1.1.0-beta");
+    create().stage("1.1.0-beta");
     shipIt(10, REQUEST, BEGIN, REOPENED);
     const { install } = create();
-    expect(install.takeFailure()).toEqual({
+    const failure = {
       fromVersion: "1.0.0-beta",
       toVersion: "1.1.0-beta",
       reason: "app-reopened",
-    });
-    expect(install.takeFailure()).toBeNull();
+    } as const;
+    expect(install.findFailure()).toEqual(failure);
+    // Nobody saw it: a later start finds it again, without a second entry.
+    expect(create().install.findFailure()).toEqual(failure);
+    expect(failures()).toEqual(["app-reopened"]);
+    install.settleFailure();
+    expect(create().install.findFailure()).toBeNull();
     const written = logs.lines.join("\n");
     expect(written).toContain("install.failed");
     for (const part of [
@@ -209,52 +334,109 @@ describe("the start after an install", () => {
 
     // The same update fails again after the next quit.
     shipIt(11, REQUEST, BEGIN, 'Installation error: Error Domain=NSPOSIXErrorDomain Code=28 "x"');
-    expect(create().install.takeFailure()?.reason).toBe("disk-full");
+    expect(create().install.findFailure()?.reason).toBe("disk-full");
+  });
+
+  test("logs every failed attempt, and asks about the last", () => {
+    create().stage("1.1.0-beta");
+    shipIt(10, REQUEST, BEGIN, REOPENED);
+    shipIt(11, REQUEST, BEGIN);
+    shipIt(12, REQUEST, "Resuming installation attempt 2", FULL_DISK);
+    expect(create().install.findFailure()?.reason).toBe("disk-full");
+    expect(failures()).toEqual(["app-reopened", "stopped", "disk-full"]);
+    create().install.findFailure();
+    expect(failures()).toHaveLength(3);
+  });
+
+  test("logs a failure that a later attempt made good, without asking about it", () => {
+    create().stage("1.1.0-beta");
+    shipIt(10, REQUEST, BEGIN, REOPENED);
+    shipIt(11, REQUEST, "Resuming installation attempt 2", "Installation completed successfully");
+    const updated = () => create({ currentVersion: "1.1.0-beta" }).install.findFailure();
+    expect(updated()).toBeNull();
+    expect(failures()).toEqual(["app-reopened"]);
+    expect(logs.lines.join("\n")).toContain("install.completed");
+    const count = logs.lines.length;
+    expect(updated()).toBeNull();
+    expect(logs.lines).toHaveLength(count);
+  });
+
+  test("a failure in a log that was numbered later is not lost", () => {
+    create().stage("1.1.0-beta");
+    shipIt(10, REQUEST, BEGIN, REOPENED);
+    utimesSync(logPath(), 1, 1);
+    writeFileSync(`${logPath()}.1`, `a b ShipIt[11:1] ${BEGIN}\na b ShipIt[11:1] ${FULL_DISK}\n`);
+    expect(create().install.findFailure()?.reason).toBe("disk-full");
+    expect(failures()).toEqual(["app-reopened", "disk-full"]);
+  });
+
+  test("a newer update takes the place of an unanswered failure", () => {
+    create().stage("1.1.0-beta");
+    shipIt(10, REQUEST, BEGIN, REOPENED);
+    const { install, stage } = create();
+    expect(install.findFailure()).not.toBeNull();
+    install.recordDownloaded("1.2.0-beta");
+    expect(install.findFailure()?.toVersion).toBe("1.1.0-beta");
+    stage("1.2.0-beta");
+    expect(install.findFailure()).toBeNull();
   });
 
   test("an older failure is not blamed on an update that was never attempted", () => {
     shipIt(9, REQUEST, BEGIN, REOPENED);
-    const { install } = create();
-    install.recordStaged("1.1.0-beta");
+    const { install, stage } = create();
+    stage("1.1.0-beta");
     shipIt(10, REQUEST);
-    expect(install.takeFailure()).toBeNull();
+    expect(install.findFailure()).toBeNull();
   });
 
   test("an installer that died half way is a failure, one still at work is not", () => {
-    create().install.recordStaged("1.1.0-beta");
+    create().stage("1.1.0-beta");
     shipIt(10, REQUEST, BEGIN);
-    expect(create().install.takeFailure()).toBeNull();
-    expect(create({ describeProcess: () => "" }).install.takeFailure()?.reason).toBe("stopped");
+    expect(create().install.findFailure()).toBeNull();
+    expect(create({ describeProcess: () => "" }).install.findFailure()?.reason).toBe("stopped");
   });
 
   test("the new version clears the record", () => {
-    create().install.recordStaged("1.1.0-beta");
+    create().stage("1.1.0-beta");
     shipIt(10, REQUEST, BEGIN, "Installation completed successfully");
     const { install } = create({ currentVersion: "1.1.0-beta" });
-    expect(install.takeFailure()).toBeNull();
+    expect(install.findFailure()).toBeNull();
     expect(() => readFileSync(path.join(root, MAC_INSTALL_RECORD_FILE))).toThrow();
     expect(logs.lines.join("\n")).toContain("install.completed");
   });
 
   test("a damaged record or a log that is gone never stops the start", () => {
     writeFileSync(path.join(root, MAC_INSTALL_RECORD_FILE), "null");
-    expect(create().install.takeFailure()).toBeNull();
-    create().install.recordStaged("1.1.0-beta");
+    expect(create().install.findFailure()).toBeNull();
+    create().stage("1.1.0-beta");
     rmSync(path.join(root, LABEL), { recursive: true });
-    expect(create().install.takeFailure()).toBeNull();
+    expect(create().install.findFailure()).toBeNull();
     expect(create().install.yieldToInstall()).toBe(false);
   });
 });
 
-test("every reason is explained with what to do next", () => {
-  const { message, detail } = macInstallFailureMessage(
-    { fromVersion: "1.0.0", toVersion: "1.1.0", reason: "app-reopened" },
-    "Example",
-  );
-  expect(message).toBe("Example 1.1.0 was not installed");
-  expect(detail).toContain("opened while the update was being installed");
-  expect(detail).toContain("Try Again");
-});
+const EXPLANATIONS: Record<MacInstallFailureReason, string> = {
+  "app-reopened": "was opened while the update was being installed",
+  "update-missing": "Part of the downloaded update was missing",
+  "disk-full": "not enough free disk space",
+  "not-permitted": "did not allow the installer to replace the app",
+  "not-verified": "could not be verified",
+  stopped: "stopped before it had finished",
+  unknown: "reported an error",
+};
+test.each(MAC_INSTALL_FAILURE_REASONS.map((reason) => [reason] as const))(
+  "%s is explained with what to do next",
+  (reason) => {
+    const { message, detail } = macInstallFailureMessage(
+      { fromVersion: "1.0.0", toVersion: "1.1.0", reason },
+      "Example",
+    );
+    expect(message).toBe("Example 1.1.0 was not installed");
+    expect(detail).toContain(EXPLANATIONS[reason]);
+    expect(detail).toContain("still using version 1.0.0");
+    expect(detail).toContain("Try Again");
+  },
+);
 
 test("the bundle identifier comes from the app's Info.plist", () => {
   const contents = path.join(root, "Example.app", "Contents");

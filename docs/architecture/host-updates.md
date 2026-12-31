@@ -243,7 +243,7 @@ then stayed on its old version without saying why.
 
 | Moment | Message |
 | --- | --- |
-| The restart prompt | Installing can take several minutes, and the app should not be reopened until it has finished. |
+| The restart prompt, and the countdown of a remote update | Installing can take several minutes, and the app should not be reopened until it has finished. |
 | Quitting with an update prepared, by Restart Now, remotely or normally | The update installs after the app closes and can take several minutes. |
 | Opening the app during an install | An install is in progress, and the app opens by itself when it has finished. |
 | The first start after a failed install | The version that was not installed and why, with **Try Again** and **Later**. |
@@ -255,15 +255,25 @@ then stayed on its old version without saying why.
 - **The messages during an install come from a small shell process outside the
   app** ([`mac-install-notice.ts`](../../apps/desktop/electron/mac-install-notice.ts)),
   because the app must not be running. They close by themselves when the
-  installer is done, hold nothing up and need no answer. There is only ever one.
-  Logging out or shutting down shows none.
+  installer is done, hold nothing up and need no answer. There is only ever one,
+  unless the temporary folder cannot be written. They look only at this user's
+  processes. Logging out or shutting down shows none.
 - **The app opens again after an install someone interrupted**, whether it
   worked or not. If the installer cancelled only because of that short launch,
-  it is started once more first.
+  it is started once more first. This also covers an installer that noticed the
+  launch before the launch noticed it.
+- **An app opened right after it quit closes as well**, though the installer has
+  not begun: the quit is noted in `mac-update-install.json` in the data
+  directory. An installer that has not begun after 5 minutes is taken to be
+  stuck, and the app opens and stays.
 - **An unfinished install never blocks the app.** It gives way only to an
   installer process that is alive and wrote to its log in the last 30 minutes.
+  If the Mac slept meanwhile, the 30 minutes count from when it last woke.
   If the installer crashed, was stopped or hangs for longer, the app starts
   normally. A crash or a stop is reported as a failed install.
+- **The message about a failed install comes back at the next start** until it
+  is answered or a newer update is prepared, for example when a remote update
+  closed it.
 - **Restart Now and remote updates are not held back**: the installer has
   already logged the end of the install when it starts the app.
 
@@ -279,10 +289,11 @@ then stayed on its old version without saying why.
    [latest release](https://github.com/orkestrator-ai/orkestrator-v2/releases).
    Projects and conversations are kept outside the app.
 
-For support, each failure is one `updater` `install.failed` entry in the
+For support, each failed attempt is one `updater` `install.failed` entry in the
 [essential event log](logging.md#the-essential-event-log): the installer's error
-domain and code, the reason shown, and both versions. It holds no paths or error
-text.
+domain and code, the reason, and both versions. It holds no paths or error text.
+Attempts that a later one made good are logged too, at the next start, though
+the user is not asked about them.
 
 ## Standalone service
 
@@ -690,9 +701,11 @@ the update failed. With this one:
 | Normal quit, not reopened | Installed; the message closed and the app stayed closed |
 | Restart by a remote update | Installed; ShipIt started the new version, which was not held back |
 | Installer killed, or frozen, while copying | The app started normally and said that the installer had stopped |
+| Opened during the install by a copy without this updater code, so the installer cancelled with `Code=-9` | That copy was closed by hand and the message script started: it restarted the installer once with `launchctl kickstart`, the update installed, and the app opened by itself on the new version |
 
-Not run: signed releases, the packaged app itself, and an installer that
-cancels because of the short launch (covered by unit tests with stand-ins).
+Not run: signed releases, the packaged app itself, a Mac that sleeps during an
+install, and an installer that is slow to begin after a quit (the last two are
+covered by unit tests with stand-ins).
 
 **How to run it.** `scripts/qualify-host-upgrades-container.ts` builds a
 Debian 13 image that boots systemd as PID 1, with a user `qual` whose linger

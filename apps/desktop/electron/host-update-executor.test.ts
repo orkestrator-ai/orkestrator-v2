@@ -17,6 +17,7 @@ import {
   createHostUpdateExecutor,
   type RestartDecision,
 } from "./host-update-executor.js";
+import { macInstallAdvice } from "./mac-update-install.js";
 
 function job(overrides: Partial<HostUpdateJob> = {}): HostUpdateJob {
   return hostUpdateJobFixture(overrides);
@@ -379,6 +380,46 @@ describe("confirmRestartWithCountdown", () => {
     expect(decision).toBe("restart");
     expect(notify).toHaveBeenCalledTimes(1);
     expect(showMessageBox).not.toHaveBeenCalled();
+  });
+
+  test("says what an install on macOS takes, and elsewhere what it always said", async () => {
+    const usual =
+      "An update was requested from another device. Orkestrator AI restarts in 0 seconds to install it, " +
+      "which ends agent turns and terminals running on this computer. Containers keep running. " +
+      "Choose Postpone to keep working; the update then installs the next time you quit.";
+    const ask = async (installAdvice?: string) => {
+      const details: string[] = [];
+      const decision = await confirmRestartWithCountdown({
+        ...base,
+        ...(installAdvice ? { installAdvice } : {}),
+        restartAt: Date.now() + 20,
+        window: {},
+        // Nobody answers.
+        showMessageBox: (_window, options) => {
+          details.push(options.detail);
+          return new Promise((resolve) =>
+            options.signal.addEventListener("abort", () => resolve({ response: 1 })),
+          );
+        },
+      });
+      expect(decision).toBe("restart");
+      return details;
+    };
+    expect(await ask()).toEqual([usual]);
+    const [detail] = await ask(macInstallAdvice("Orkestrator AI"));
+    expect(detail).toStartWith(usual);
+    expect(detail).toContain("several minutes");
+    expect(detail).toContain("do not reopen Orkestrator AI");
+    const notify = mock((_title: string, _body: string) => undefined);
+    await confirmRestartWithCountdown({
+      ...base,
+      notify,
+      installAdvice: macInstallAdvice("Orkestrator AI"),
+      restartAt: Date.now(),
+      window: null,
+      showMessageBox: async () => ({ response: 1 }),
+    });
+    expect(notify.mock.calls[0]?.[1]).toContain("do not reopen Orkestrator AI");
   });
 
   test("a remote cancel closes the countdown", async () => {

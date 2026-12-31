@@ -21,9 +21,11 @@ export type MacInstallAttempt = {
   phase: "waiting" | "installing" | "installed" | "failed";
   error: MacInstallError | null;
   reason: MacInstallFailureReason | null;
+  /** When the installer reported an error, if it did and the time can be read. */
+  failedAt: number | null;
 };
 
-const LINE = /^\S+ \S+ ShipIt\[(\d+):[^\]]*\] (.*)$/;
+const LINE = /^(\S+) (\S+) ShipIt\[(\d+):[^\]]*\] (.*)$/;
 const ERROR = /Error Domain=([A-Za-z.]{1,64}) Code=(-?\d{1,10})\b/;
 
 function classify(error: MacInstallError | null, text: string): MacInstallFailureReason {
@@ -37,6 +39,14 @@ function classify(error: MacInstallError | null, text: string): MacInstallFailur
   if (error?.domain === "SQRLCodeSignatureErrorDomain") return "not-verified";
   return "unknown";
 }
+
+const begun = (pid: number): MacInstallAttempt => ({
+  pid,
+  phase: "waiting",
+  error: null,
+  reason: null,
+  failedAt: null,
+});
 
 /** Every install attempt in `text`, oldest first. Requests to launch the app are not attempts. */
 export function parseMacInstallLog(text: string): MacInstallAttempt[] {
@@ -54,16 +64,16 @@ export function parseMacInstallLog(text: string): MacInstallAttempt[] {
       continue;
     }
     settle();
-    const pid = Number(match[1]);
-    const message = match[2]!;
+    const pid = Number(match[3]);
+    const message = match[4]!;
     if (message === "Detected this as an install request") {
-      attempts.push({ pid, phase: "waiting", error: null, reason: null });
+      attempts.push(begun(pid));
       continue;
     }
     let attempt = attempts.findLast((candidate) => candidate.pid === pid);
     if (/^(?:Beginning installation|Resuming installation attempt \d+)$/.test(message)) {
       // The request line can lie before the part of the log that was read.
-      if (!attempt) attempts.push((attempt = { pid, phase: "waiting", error: null, reason: null }));
+      if (!attempt) attempts.push((attempt = begun(pid)));
       attempt.phase = "installing";
       continue;
     }
@@ -74,6 +84,8 @@ export function parseMacInstallLog(text: string): MacInstallAttempt[] {
       const error = ERROR.exec(message);
       attempt.phase = "failed";
       attempt.error = error ? { domain: error[1]!, code: Number(error[2]) } : null;
+      // Local time without a zone, which is how a date and time are parsed.
+      attempt.failedAt = Date.parse(`${match[1]}T${match[2]}`) || null;
       failing = { attempt, text: message };
     } else if (/^Update bundle .* no longer exists, aborting update$/.test(message)) {
       attempt.phase = "failed";

@@ -12,6 +12,7 @@ import {
   startPreviewVite,
   type PreviewViteServer,
 } from "./preview-vite-fixture.js";
+import { waitForFileSource } from "../../../tests/helpers/fake-script-wait.js";
 
 const viteDir = process.env.ORKESTRATOR_TEST_PREVIEW_VITE_DIR;
 
@@ -69,7 +70,7 @@ test("retries on a fresh port when a competing listener answers HTTP 200", async
     await writeViteStub(
       appDir,
       `if (port === ${competitor.port}) {
-        while (!(await Bun.file(${JSON.stringify(probed)}).exists())) await Bun.sleep(10);
+        ${waitForFileSource(JSON.stringify(probed))}
       }`,
     );
     vite = await startOnProbedPort(appDir, competitor.port);

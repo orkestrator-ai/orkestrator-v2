@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { UNMAPPED_PID } from "@orkestrator/protocol/testing/fake-pids";
 import { REMOTE_SCRIPT_PATH } from "../../../scripts/release-linux-remote";
+import { waitForFileScript } from "../../helpers/fake-script-wait";
 
 const VERSION = "9.9.9-beta";
 const OTHER_VERSION = "9.9.10-beta";
@@ -183,7 +184,9 @@ beforeEach(() => {
     [
       'echo "build-called: $*"',
       'echo "built in $(pwd)"',
-      'if [ -n "${FAKE_BUILD_GATE:-}" ]; then while [ ! -e "$FAKE_BUILD_GATE" ]; do sleep 0.05; done; fi',
+      'if [ -n "${FAKE_BUILD_GATE:-}" ]; then',
+      waitForFileScript('"$FAKE_BUILD_GATE"'),
+      "fi",
       'echo "final build line"',
       'exit "${FAKE_BUILD_EXIT:-0}"',
     ].join("\n"),
@@ -431,8 +434,12 @@ describe("release-linux-remote.sh", () => {
         '      : > "$FAKE_UNLOCK_GATE.held"',
         '      : > "$FAKE_UNLOCK_GATE.waiting.$PPID"',
         // A build killed meanwhile never gets to remove the lock; say so
-        // rather than exiting silently, so the test can wait for it.
+        // rather than exiting silently, so the test can wait for it. Should the
+        // test end first, both end with its folder or after three minutes.
+        "      looks=0",
         '      while [ ! -e "$FAKE_UNLOCK_GATE" ]; do',
+        '        if [ ! -f "$0" ] || [ "$looks" -ge 3600 ]; then exit 1; fi',
+        "        looks=$((looks + 1))",
         '        if ! kill -0 "$PPID" 2>/dev/null; then',
         '          : > "$FAKE_UNLOCK_GATE.abandoned"',
         "          exit 1",

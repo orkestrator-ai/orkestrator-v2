@@ -42,6 +42,7 @@ import {
   tempDir,
   withDockerScript,
 } from "./container-lifecycle-fixtures";
+import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 const cleanup: string[] = [];
 afterEach(async () => {
@@ -687,7 +688,7 @@ describe("registry writer lease", () => {
       await withDockerScript(
         `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_DOCKER_LOG"
-while [ ! -f '${gate}' ]; do sleep 0.02; done
+${waitForFileScript(JSON.stringify(gate))}
 [ "$1" = "ps" ] && exit 0
 exit 1
 `,

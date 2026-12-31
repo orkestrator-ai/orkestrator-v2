@@ -33,6 +33,7 @@ import { startDevelopment } from "./lifecycle.js";
 import * as profileIo from "./profile-io.js";
 import * as bridgeBuilds from "./bridge-builds.js";
 import { waitForPublishedPid } from "../../../../tests/helpers/published-pid.js";
+import { waitForFileSource } from "../../../../tests/helpers/fake-script-wait.js";
 
 const directories: string[] = [];
 
@@ -745,7 +746,7 @@ describe("dev:test bridge builds", () => {
           vite && takenPorts.some(({ port }) => port === Number(options?.env?.VITE_DEV_PORT));
         const script = vite
           ? collided
-            ? `while (!(await Bun.file(${JSON.stringify(collisionObserved)}).exists())) await Bun.sleep(5); process.exit(1);`
+            ? `${waitForFileSource(JSON.stringify(collisionObserved))} process.exit(1);`
             : `Bun.serve({hostname: process.env.VITE_DEV_HOST, port: Number(process.env.VITE_DEV_PORT), fetch: () => new Response("ready", {headers: {"x-orkestrator-renderer-instance": process.env.ORKESTRATOR_RENDERER_INSTANCE}})});`
           : `
           console.log(JSON.stringify({
@@ -753,6 +754,7 @@ describe("dev:test bridge builds", () => {
             electronPid: process.pid, backendPid: process.pid,
             authFile: "/fixture/gateway-auth.json", browserUrl: "http://fixture/"
           }));
+          setTimeout(() => process.exit(1), 180_000);
           setInterval(async () => {
             const status = await Bun.file(${JSON.stringify(statusPath)}).json();
             if (status.status === "ready") process.exit(0);

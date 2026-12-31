@@ -14,6 +14,10 @@ import {
   HostProviderLogins,
   piPrompt,
 } from "./host-provider-login.js";
+import {
+  waitForFileCommand,
+  waitForFileScript,
+} from "../../../../../tests/helpers/fake-script-wait.js";
 
 const registry = createCommandRegistry();
 let root: string;
@@ -100,7 +104,7 @@ test("Grok device auth survives polling, feeds local and container logins, and s
  echo '  https://auth.x.ai/device?user_code=ABCD-1234' >&2
  echo 'Confirm this code in your browser:' >&2
  echo '  ABCD-1234' >&2
- while [ ! -f approve ]; do sleep 0.02; done
+ ${waitForFileScript("approve")}
  mkdir -p "$GROK_HOME"
  echo '{"grok":{"access_token":"fixture-secret","refresh_token":"private-refresh"}}' > "$GROK_HOME/auth.json"
  `,
@@ -210,7 +214,7 @@ test.each(["claude", "codex"] as const)(
       platform,
       `
  [ "$*" = "${platform === "claude" ? "auth logout" : "logout"}" ]
- while [ ! -f confirm ]; do sleep 0.02; done
+ ${waitForFileScript("confirm")}
  rm "$HOME/fixture-login"
  `,
     );
@@ -397,7 +401,7 @@ describe("HostProviderLogins timing", () => {
     return logins.progress(platform);
   }
   const prompt = `printf 'ORK_LOGIN {"url":"https://auth.openai.com/x","needsCode":true}\\n'`;
-  const loop = "while :; do sleep 0.02; done";
+  const loop = waitForFileCommand("never-written", '"$PWD"');
   const trap = (exit: number) => `trap 'touch terminated; exit ${exit}' TERM`;
 
   test("a login that never shows its browser step expires and its child is stopped", async () => {

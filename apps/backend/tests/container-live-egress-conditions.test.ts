@@ -421,7 +421,7 @@ server.bind(53, "127.0.0.1", () => fs.writeFileSync("/tmp/rotate-dns-ready", "re
 
 // Probes an unlisted and a carried address every 50 ms until /tmp/watch.stop
 // exists; /tmp/watch.json counts any opening of the first and any refusal of
-// the second.
+// the second. It gives up after ten minutes, should its test have ended early.
 function watcher(unlisted: string, carried: string): string {
   return `
 const fs = require("node:fs"), net = require("node:net");
@@ -433,8 +433,10 @@ const attempt = address => new Promise(resolve => {
   socket.on("error", () => done(false));
   setTimeout(() => done(false), 1000);
 });
+const giveUpAt = Date.now() + 600_000;
 (async () => {
   while (!fs.existsSync("/tmp/watch.stop")) {
+    if (Date.now() >= giveUpAt) process.exit(1);
     if (await attempt(${JSON.stringify(unlisted)})) counts.unlistedOpen++;
     if (!(await attempt(${JSON.stringify(carried)}))) counts.carriedRefused++;
     counts.rounds++;

@@ -28,6 +28,7 @@ import {
   workersDirectory,
 } from "./validation-worker-test-support.js";
 import { WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
+import { waitForFileCommand } from "../../../../../tests/helpers/fake-script-wait.js";
 
 setDefaultTimeout(60_000);
 const runtimeRequire = createRequire(import.meta.url);
@@ -54,8 +55,11 @@ afterEach(async () => {
 });
 
 const SHORT_WAIT = { ORKESTRATOR_VALIDATION_STOP_WAIT_MS: "1000" };
-/** Says which process it is, and then runs until it is ended. */
-const ENDLESS = "echo $$ > .orkestrator/endless; while :; do sleep 0.05; done";
+/**
+ * Says which process it is, and then runs until it is ended. A frozen worker
+ * ends nothing, so it also ends by itself, should the test stop meanwhile.
+ */
+const ENDLESS = `echo $$ > .orkestrator/endless; ${waitForFileCommand(".orkestrator/never-written", ".orkestrator")}`;
 
 const directoryOf = (root: string, run: ReviewValidationRun) =>
   path.join(root, ".orkestrator", "review-artifacts", run.id);
@@ -294,7 +298,7 @@ test("a command whose worker was replaced while its shell started never begins",
   await writeFile(
     path.join(root, ".bash_profile"),
     `echo $$ > ${JSON.stringify(path.join(root, ".orkestrator/shell"))}\n` +
-      `until [ -e ${JSON.stringify(path.join(directoryOf(root, run), "fenced"))} ]; do sleep 0.02; done\n`,
+      `${waitForFileCommand(JSON.stringify(path.join(directoryOf(root, run), "fenced")), JSON.stringify(directoryOf(root, run)))}\n`,
   );
   await control(root, run, "start", { HOME: root });
   const shell = await processIn(root, "shell");

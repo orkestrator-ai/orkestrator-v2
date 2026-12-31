@@ -211,7 +211,14 @@ describe("C11 explicit stop drains workload under init", () => {
       // SIGTERM too).
       await docker(["exec", "-d", id, "sh", "-c", "sleep 600 & exit 0"]);
       await docker(["exec", "-d", id, "sh", "-c", "sleep 600 & sleep 600 & wait"]);
-      await docker(["exec", "-d", id, "sh", "-c", "trap '' TERM; while :; do sleep 1; done"]);
+      await docker([
+        "exec",
+        "-d",
+        id,
+        "sh",
+        "-c",
+        "trap '' TERM; n=0; while [ $n -lt 600 ]; do n=$((n+1)); sleep 1; done",
+      ]);
       await docker(["exec", "-d", "-it", id, "zsh", "-lc", "zsh -l"]);
       // A suspended job must resume to handle TERM; its delayed final output
       // flows through the image's EOF-driven writer before teardown.
@@ -232,7 +239,7 @@ describe("C11 explicit stop drains workload under init", () => {
         id,
         "sh",
         "-c",
-        "trap '' TERM HUP; touch /tmp/drain-ignorer-ready; while :; do sleep 1; done",
+        "trap '' TERM HUP; touch /tmp/drain-ignorer-ready; n=0; while [ $n -lt 600 ]; do n=$((n+1)); sleep 1; done",
       ]);
       for (const marker of ["/tmp/drain-job-ready", "/tmp/drain-ignorer-ready"]) {
         await docker([

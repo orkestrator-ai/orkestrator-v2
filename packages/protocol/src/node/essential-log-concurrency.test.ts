@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { waitForFileSource } from "../../../../tests/helpers/fake-script-wait";
 
 const logModule = path.join(import.meta.dir, "essential-log.ts");
 const loggerModule = path.resolve(import.meta.dir, "../logger.ts");
@@ -57,7 +58,7 @@ test("two standalone processes serialize size checks and rotation within the dir
       for (let code = 0; code < 40; code++) createLogger("backend").info("shutdown.finished", { code });
       await log.flush();
       writeFileSync(signal("flushed-" + id), "");
-      while (!existsSync(signal("finish"))) await Bun.sleep(5);
+      ${waitForFileSource('signal("finish")')}
       createLogger("backend").info("shutdown.finished", { code: 100 + Number(id) });
       await log.stop();
     `,

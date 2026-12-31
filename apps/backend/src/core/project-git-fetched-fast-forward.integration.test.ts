@@ -13,6 +13,7 @@ import {
 import { ProjectGitService } from "./project-git-service.js";
 import * as shell from "./shell.js";
 import { createProject, StorageService } from "./storage/service.js";
+import { waitForFileScript } from "../../../../tests/helpers/fake-script-wait.js";
 
 // Real repositories and a fetch held open on purpose: slow tier by name.
 setDefaultTimeout(30_000);
@@ -67,6 +68,12 @@ describe("fast-forwarding to the upstream already fetched", () => {
     await git(["commit", "-q", "-m", file], cwd);
   }
 
+  /** Ends the wait of the slow remote, which reads the file as soon as it is there. */
+  async function releaseWith(mode: string) {
+    await fs.writeFile(`${release}.tmp`, mode);
+    await fs.rename(`${release}.tmp`, release);
+  }
+
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-fetched-ff-"));
     checkout = path.join(root, "checkout");
@@ -99,7 +106,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
     const ssh = path.join(root, "slow-ssh.sh");
     await fs.writeFile(
       ssh,
-      `#!/bin/sh\nwhile [ ! -e '${release}' ]; do sleep 0.05; done\nif [ "$(cat '${release}')" = success ]; then exec git-upload-pack '${remote}'; fi\nexit 1\n`,
+      `#!/bin/sh\n${waitForFileScript(JSON.stringify(release))}\nif [ "$(cat '${release}')" = success ]; then exec git-upload-pack '${remote}'; fi\nexit 1\n`,
       { mode: 0o755 },
     );
     await git(["config", "core.sshCommand", ssh]);
@@ -165,7 +172,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
         source: "upstream",
       });
       // The late fetch publishes metadata without reversing the merged context.
-      await fs.writeFile(release, mode);
+      await releaseWith(mode);
       expect((await late).remoteState).toBe(mode === "success" ? "fresh" : "stale");
       const settled = (await storage.coordinators.getCoordinatorWorkspace(projectId))!;
       expect(settled.repositoryStatus).toMatchObject({
@@ -199,7 +206,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
     await commit(publisher, "three.txt");
     await git(["push", "-q"], publisher);
     const newest = await git(["rev-parse", "HEAD"], publisher);
-    await fs.writeFile(release, "success");
+    await releaseWith("success");
     const deadline = Date.now() + 20_000;
     for (;;) {
       const status = (await storage.coordinators.getCoordinatorWorkspace(projectId))!
@@ -251,7 +258,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
   test("a failed update stays explained through later fetches until the checkout catches up", async () => {
     const service = new ProjectGitService(storage);
     await lockedSince(Date.parse("2026-12-22T12:47:35Z"));
-    await fs.writeFile(release, "success");
+    await releaseWith("success");
 
     const failure = await failureOf(service.sync(projectId));
     expect(failure).toContain("left since 2026-12-22 12:47 UTC");
@@ -311,7 +318,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
       behind: 0,
       lastError: { operation: "sync" },
     });
-    await fs.writeFile(release, "success");
+    await releaseWith("success");
     expect(await service.fetch(projectId, true)).toMatchObject({ behind: 0, lastError: null });
   });
 
@@ -325,7 +332,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
       lastError: { operation: "fetch" },
     });
     expect((await service.status(projectId)).lastError?.operation).toBe("fetch");
-    await fs.writeFile(release, "success");
+    await releaseWith("success");
     expect(await service.fetch(projectId, true)).toMatchObject({
       behind: 2,
       lastError: { operation: "sync", message: failure },
@@ -344,7 +351,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
     await lockedSince(Date.now());
     const failure = await failureOf(service.fastForwardToFetchedUpstream(projectId));
     expect(failure).toContain("index.lock");
-    await fs.writeFile(release, "success");
+    await releaseWith("success");
     expect(await fetching).toMatchObject({
       remoteState: "fresh",
       behind: 2,
@@ -372,7 +379,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
     expect(await failureOf(service.fastForwardToFetchedUpstream(projectId))).toContain(
       "Another Git process is using this checkout",
     );
-    await fs.writeFile(release, "success");
+    await releaseWith("success");
     await lockedSince(Date.now() - 11 * 60_000);
     for (const read of [() => service.status(projectId), () => service.fetch(projectId, true)]) {
       const { lastError } = await read();
@@ -392,7 +399,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
     const service = new ProjectGitService(storage);
     await git(["branch", "other", "origin/main"]);
     await lockedSince(Date.now() - 11 * 60_000);
-    await fs.writeFile(release, "success");
+    await releaseWith("success");
     const locale = { LC_ALL: process.env.LC_ALL, LANGUAGE: process.env.LANGUAGE };
     Object.assign(process.env, { LC_ALL: "de_DE.UTF-8", LANGUAGE: "de" });
     const original = shell.runCommand;

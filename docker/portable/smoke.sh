@@ -317,8 +317,8 @@ supervisor=$(cat <<'CONTAINER'
 umask 077
 shims=$(mktemp -d)
 printf '#!/bin/sh\nexit 0\n' > "$shims/preflight"
-# The engine runs until told to fail, then exits like a crashed dockerd.
-printf '#!/bin/sh\nwhile [ ! -e /tmp/stop-engine ]; do sleep .2; done\nexit 1\n' > "$shims/rootlesskit"
+# The engine runs until told to fail, or for half an hour, then exits like a crashed dockerd.
+printf '#!/bin/sh\nn=0\nwhile [ ! -e /tmp/stop-engine ] && [ "$n" -lt 9000 ]; do n=$((n+1)); sleep .2; done\nexit 1\n' > "$shims/rootlesskit"
 cat > "$shims/docker" <<'SHIM'
 #!/bin/bash
 case $1 in

@@ -141,7 +141,7 @@ os.waitpid(pid, os.WUNTRACED)
 with open('child.pid.tmp', 'w') as output:
     output.write(str(pid))
 os.rename('child.pid.tmp', 'child.pid')
-while True:
+for _ in range(180):
     time.sleep(1)
 `,
           ],

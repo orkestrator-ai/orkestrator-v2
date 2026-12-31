@@ -5,6 +5,8 @@
  * shorter, so the limit cannot end a fake whose test is still running.
  */
 const DEFAULT_LOOKS = 18_000;
+/** The same three minutes for a fake written in JavaScript, which reads a clock. */
+const DEFAULT_LIMIT_MS = 180_000;
 
 /**
  * Shell lines that hold a fake executable until its test writes `file`, given
@@ -17,7 +19,8 @@ const DEFAULT_LOOKS = 18_000;
  * looks for when nothing removes the folder.
  *
  * Use it only in a script file started by its absolute path: `$0` has to name
- * that file. It holds no single quote, so a `trap '…'` can contain it.
+ * that file. It holds no single quote, so a `trap '…'` can contain it. For a
+ * fake that is to run until it is killed, name a file that nothing writes.
  */
 export function waitForFileScript(file: string, looks = DEFAULT_LOOKS): string {
   return `looks=0
@@ -26,4 +29,36 @@ while [ ! -f ${file} ]; do
   looks=$((looks + 1))
   sleep 0.01
 done`;
+}
+
+/**
+ * The same wait on one line, for a command passed to `sh -c`, where `$0` names
+ * no file: it ends once `folder` is gone instead. Both are shell words. For the
+ * working directory give `"$PWD"`: `.` still exists in a deleted one.
+ */
+export function waitForFileCommand(file: string, folder: string, looks = DEFAULT_LOOKS): string {
+  return (
+    `looks=0; while [ ! -f ${file} ]; do ` +
+    `if [ ! -d ${folder} ] || [ "$looks" -ge ${looks} ]; then exit 1; fi; ` +
+    "looks=$((looks + 1)); sleep 0.01; done"
+  );
+}
+
+/**
+ * The same wait for a fake that Bun runs, as a statement for its top level.
+ * `file` is a JavaScript expression for an absolute path, such as
+ * `JSON.stringify(release)` gives. It ends the process with status 1 once the
+ * folder of the file is gone, or after `limitMs`.
+ */
+export function waitForFileSource(file: string, limitMs = DEFAULT_LIMIT_MS): string {
+  return `{
+  const { existsSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const awaitedFile = ${file};
+  const giveUpAt = performance.now() + ${limitMs};
+  while (!existsSync(awaitedFile)) {
+    if (!existsSync(dirname(awaitedFile)) || performance.now() >= giveUpAt) process.exit(1);
+    await Bun.sleep(1);
+  }
+}`;
 }

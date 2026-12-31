@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
+  askFixFor,
   blockingChangeTestFailures,
+  CHANGE_TEST_LIMITS,
   CHANGE_TEST_STOP_CAUSES,
   changeTestFailuresForFix,
   changeTestHoldWords,
   changeTestSizeText,
   changeTestStopWords,
   countChangeTests,
+  forgetFixAsked,
   handOverTests,
   isChangeTestState,
   isRefusedTicketCheck,
@@ -98,6 +101,28 @@ describe("a handed-over test list", () => {
     expect(handOver({ fullSuiteRequest: null, testFilesCommand: null })).toBeNull();
   });
 
+  test("keeps what an agent says cannot run here, and drops what does not read as that", () => {
+    const claim = { test: "opens a page", missing: "libgtk-4.so.1" };
+    const parsed = parseSubmittedTestList({
+      ...list(),
+      cannotRunHere: [
+        { test: ` ${claim.test} `, missing: ` \`${claim.missing}\` ` },
+        { test: "", missing: "ffmpeg" },
+        { test: "adds", missing: "``" },
+        "ffmpeg",
+      ],
+    });
+    expect(parsed.cannotRunHere).toEqual([claim]);
+    // The schema asks for it. A list from before that has none, and is still read.
+    expect(SUBMITTED_TEST_LIST_JSON_SCHEMA.required).toContain("cannotRunHere");
+    expect(parseSubmittedTestList(list()).cannotRunHere).toBeUndefined();
+    expect(parseSubmittedTestList({ ...list(), cannotRunHere: "none" }).cannotRunHere).toEqual([]);
+    const many = Array.from({ length: 90 }, () => claim);
+    expect(parseSubmittedTestList({ ...list(), cannotRunHere: many }).cannotRunHere).toHaveLength(
+      CHANGE_TEST_LIMITS.cannotRunHere,
+    );
+  });
+
   test("refuses paths outside the repository and a command without {files}", () => {
     for (const target of ["/etc/passwd", "../x.test.ts", "-rf", "a//b.test.ts"]) {
       expect(() =>
@@ -136,6 +161,54 @@ describe("a change's test state", () => {
     expect(state.handovers!.map(({ by }) => by)).toEqual(["build", "fix"]);
     expect(state.handovers![1]!.list.checks).toEqual(["newer"]);
     expect(isChangeTestState(state)).toBe(true);
+  });
+
+  test("keeps the claims of every step until they are checked", () => {
+    const one = { test: "a", missing: "ffmpeg" };
+    const first = handOverTests(undefined, "build", list({ cannotRunHere: [one] }));
+    const refused = { ...first, cannotRunHere: [{ ...one, problem: "It is installed." }] };
+    expect(isChangeTestState(refused)).toBe(true);
+    expect(handOverTests(refused, "fix", list({ cannotRunHere: [] })).cannotRunHere).toEqual(
+      refused.cannotRunHere,
+    );
+    const two = { test: "b", missing: "ffmpeg" };
+    expect(
+      handOverTests(refused, "fix", list({ cannotRunHere: [two, one] })).cannotRunHere,
+    ).toEqual([two, one]);
+    for (const cannotRunHere of [[{ test: "a" }], [{ ...one, holds: "yes" }], {}]) {
+      expect(isChangeTestState({ ...first, cannotRunHere })).toBe(false);
+    }
+  });
+
+  test("remembers which failing tests a Fix was shown", () => {
+    const item: ChangeTestItem = {
+      id: "t1",
+      kind: "command",
+      target: "npm test",
+      addedBy: "build",
+      reason: "",
+      status: "failed",
+      caused: true,
+      failures: [
+        { test: "adds", open: true, caused: true },
+        { test: "slow", open: true },
+      ],
+    };
+    const broken: ChangeTestItem = { ...item, id: "t2", failures: [], alreadyBroken: true };
+    askFixFor([item, broken]);
+    expect(item).toMatchObject({ fixAsked: true, failures: [{ asked: true }, { asked: true }] });
+    expect(broken.fixAsked).toBeUndefined();
+    expect(isChangeTestState({ ...newChangeTestState("required"), items: [item] })).toBe(true);
+    forgetFixAsked(item);
+    expect(item.fixAsked).toBeUndefined();
+    expect(item.failures).toEqual([
+      { test: "adds", open: true, caused: true },
+      { test: "slow", open: true },
+    ]);
+    for (const failures of [[{ open: true }], [{ test: "a", caused: false }], "adds"]) {
+      const state = { ...newChangeTestState("required"), items: [{ ...item, failures }] };
+      expect(isChangeTestState(state)).toBe(false);
+    }
   });
 
   test("rejects a malformed record", () => {
@@ -264,6 +337,18 @@ describe("a change's test state", () => {
       expect(isChangeTestState(state({ capacityWaitMs: 5, timedOut }))).toBe(true);
       expect(isChangeTestState(state({ capacityWaitMs: -5 }))).toBe(false);
       expect(isChangeTestState(state({ timedOut: { ...timedOut, headRef: "main" } }))).toBe(false);
+      const skipCheck = { runId: "run-1", commandId: "test-01", exitCode: 1 };
+      expect(isChangeTestState(state({ skipCheck }))).toBe(true);
+      expect(isChangeTestState(state({ skipCheck: { ...skipCheck, exitCode: 0.5 } }))).toBe(false);
+      expect(isChangeTestState(state({ skipCheck: { ...skipCheck, runId: "" } }))).toBe(false);
+      expect(isChangeTestState(state({ skipCheck: { ...skipCheck, refused: true } }))).toBe(true);
+      expect(
+        isChangeTestState(state({ skipCheck: { ...skipCheck, refused: false as never } })),
+      ).toBe(false);
+      const besideSkip = { skipped: ["t3"], control: "t1" };
+      expect(isChangeTestState(state({ besideSkip }))).toBe(true);
+      expect(isChangeTestState(state({ besideSkip: { ...besideSkip, skipped: [] } }))).toBe(false);
+      expect(isChangeTestState(state({ besideSkip: { ...besideSkip, control: "" } }))).toBe(false);
       const at = "2026-12-26T10:00:00.000Z";
       const capacityStop: NonNullable<ChangeTestState["capacityStop"]> = {
         reason: "No room.",
@@ -357,6 +442,11 @@ describe("a change's test state", () => {
       [
         "a caused failure the machine keeps from running",
         { status: "unfinished", caused: true, machineProblem: "No tool." },
+        false,
+      ],
+      [
+        "a failure that only the machine explains",
+        { verdict: "undetermined", caused: true, machineProblem: "No tool." },
         false,
       ],
       ["a caused failure whose next cause is unclear", { caused: true }, true],

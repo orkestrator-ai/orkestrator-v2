@@ -31,6 +31,10 @@ A list is identified by `setupCommandsHash`: SHA-256 of the JSON array, so
 order and exact text count. Whoever can push the default branch is trusted by
 (1); branch protection is what limits that.
 
+A build pipeline runs these commands again when its branch took in commits that
+changed packages ([Changed packages](test-step.md#changed-packages)). It asks the
+same question first, and commands that are not trusted do not run.
+
 `orkestrator-ai.json` is opened with `O_NOFOLLOW` and must be a regular file
 no larger than 256 KiB, so a branch cannot point it at another file.
 

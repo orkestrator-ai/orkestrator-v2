@@ -9,6 +9,7 @@ import {
   threadPayload,
   waitUntil,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import { unrefTimers } from "@orkestrator/protocol/timers";
 import { flushMicrotasks, ManualClock } from "@orkestrator/protocol/testing/manual-clock";
@@ -20,6 +21,8 @@ import {
   CODEX_SERVER_OVERLOADED_MESSAGE,
 } from "./sessions/capacity-retry.js";
 import { RefusedCellTail } from "./sessions/refused-cell-tail.js";
+
+useRuntimeHarness();
 
 /** `turn/completed` for a capacity refusal, as codex 0.164.0 reports one. */
 const OVERLOADED = { message: CODEX_SERVER_OVERLOADED_MESSAGE, codexErrorInfo: "serverOverloaded" };

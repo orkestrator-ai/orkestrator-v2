@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile, readFile, rm, access } from "node:fs/promise
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { testSchedulingPolicy } from "@orkestrator/protocol/node/host-test-scheduler";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../../tests/default-test-timeout.js";
 import { resolveElectronHeadless } from "./lifecycle.js";
@@ -860,28 +861,51 @@ test("spec names and profile flags are told apart on one command line", () => {
   expect(resolveBrowserSpecs([])).toEqual([]);
 });
 
-test("the specs that can be named are the ones Playwright's config selects", () => {
+/**
+ * What the browser suite's Playwright config selects, and the files it names by
+ * path instead of importing them. Loaded in a child: the config changes the
+ * process that loads it.
+ */
+function browserConfig(): { testMatch: string[]; named: string[] } {
+  const file = path.join(repositoryRoot, "e2e/agent-testing/playwright.browser.config.ts");
   const listed = Bun.spawnSync(
     [
       process.execPath,
       "-e",
-      `const { default: config } = await import(${JSON.stringify(path.join(repositoryRoot, "e2e/agent-testing/playwright.browser.config.ts"))});
-       process.stdout.write(JSON.stringify(config.testMatch));`,
+      `const { default: config } = await import(${JSON.stringify(file)});
+       const named = [config.globalSetup, config.globalTeardown, ...config.reporter.map(([name]) => name)];
+       process.stdout.write(JSON.stringify({ testMatch: config.testMatch, named: named.flat().filter(Boolean) }));`,
     ],
     { cwd: repositoryRoot, stdout: "pipe", stderr: "pipe" },
   );
   expect(listed.exitCode, listed.stderr.toString()).toBe(0);
-  expect(browserSuiteSpecs().map((spec) => path.basename(spec))).toEqual(
-    JSON.parse(listed.stdout.toString()),
-  );
+  const config = JSON.parse(listed.stdout.toString()) as { testMatch: string[]; named: string[] };
+  return {
+    testMatch: config.testMatch,
+    named: config.named
+      // The rest are Playwright's own reporters, such as `line`.
+      .filter((name) => path.isAbsolute(name) || name.startsWith("."))
+      .map((name) => path.relative(repositoryRoot, path.resolve(path.dirname(file), name))),
+  };
+}
+
+test("the specs that can be named are the ones Playwright's config selects", () => {
+  expect(browserSuiteSpecs().map((spec) => path.basename(spec))).toEqual(browserConfig().testMatch);
 });
 
+/**
+ * The paths that ask for a suite, read as Orkestrator reads them: it ignores the
+ * whole file when one rule breaks a limit, such as more than 32 patterns.
+ */
+async function onDemandPaths(command: string): Promise<string[]> {
+  const file = path.join(repositoryRoot, ".orkestrator-test-scheduler.json");
+  const { profiles } = testSchedulingPolicy(JSON.parse(await readFile(file, "utf8")));
+  return profiles[command]!.onDemand!.when;
+}
+
 test("a change to shared app test code, the launcher or the config asks for the whole suite", async () => {
-  const config = JSON.parse(
-    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
-  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
   // The command without spec names, so every part runs.
-  const when = config.commandProfiles["mise run test:agent:browser:isolated"]!.onDemand!.when!;
+  const when = await onDemandPaths("mise run test:agent:browser:isolated");
   for (const file of [
     "e2e/agent-testing/browser-test.ts",
     "e2e/agent-testing/playwright.browser.config.ts",
@@ -889,6 +913,80 @@ test("a change to shared app test code, the launcher or the config asks for the 
     "apps/desktop/scripts/dev/isolated-browser.ts",
   ])
     expect([file, when.some((pattern) => new Bun.Glob(pattern).match(file))]).toEqual([file, true]);
+});
+
+/**
+ * The files outside `e2e/agent-testing/` that the browser suite loads, each with
+ * a file that imports it. The scan starts at the specs, the config and the files
+ * the config names (global setup, teardown and reporter), and follows relative
+ * imports to any depth, outside the folder too.
+ *
+ * A workspace package, such as `@orkestrator/protocol`, counts by the file that
+ * code in the folder imports from it. Its own imports, and the packages that
+ * outside files import, are left out: they reach most of the protocol package,
+ * and every change there would start this long suite.
+ *
+ * Also left out are type-only imports, which cannot change what a spec does,
+ * third-party packages, and `/src/…` imports, which the page under test loads
+ * from its own dev server.
+ */
+function sharedSuiteImports(): Map<string, string> {
+  const folder = "e2e/agent-testing/";
+  const transpilers = {
+    ts: new Bun.Transpiler({ loader: "ts" }),
+    tsx: new Bun.Transpiler({ loader: "tsx" }),
+  };
+  const outside = new Map<string, string>();
+  const queue = [
+    ...browserSuiteSpecs(),
+    `${folder}playwright.browser.config.ts`,
+    ...browserConfig().named,
+  ];
+  const seen = new Set(queue);
+  for (let file = queue.pop(); file; file = queue.pop()) {
+    const absolute = path.join(repositoryRoot, file);
+    const transpiler = file.endsWith("x") ? transpilers.tsx : transpilers.ts;
+    for (const { path: specifier } of transpiler.scanImports(readFileSync(absolute, "utf8"))) {
+      const relative = specifier.startsWith(".");
+      if (specifier.startsWith("/") || (!relative && !file.startsWith(folder))) continue;
+      // Throws for an import that is no file; a workspace package resolves to its source.
+      const resolved = Bun.resolveSync(specifier, path.dirname(absolute));
+      if (!path.isAbsolute(resolved) || resolved.includes("/node_modules/")) continue;
+      const found = path.relative(repositoryRoot, resolved);
+      if (found.startsWith("..")) throw new Error(`${file} imports ${specifier} from ${resolved}`);
+      if (!found.startsWith(folder) && !outside.has(found)) outside.set(found, file);
+      if (relative && /\.tsx?$/.test(found) && !seen.has(found)) {
+        seen.add(found);
+        queue.push(found);
+      }
+    }
+  }
+  return outside;
+}
+
+test("a change to any file the app specs import from outside their folder asks for the whole suite", async () => {
+  const when = await onDemandPaths("mise run test:agent:browser:isolated");
+  const imports = sharedSuiteImports();
+  expect([...imports.keys()]).toEqual(
+    expect.arrayContaining([
+      // Imported by specs and by the helpers in the folder.
+      "e2e/docker-reachability-warning.ts",
+      "e2e/transcript-hold.ts",
+      "e2e/process-cleanup.ts",
+      // Imported by the global setup, which the config names by path.
+      "apps/desktop/scripts/dev/bridge-builds.ts",
+      // Imported by a file outside the folder, `tests/private-tmpdir.ts`.
+      "tests/temp-sweep.ts",
+      // Imported through its workspace package.
+      "packages/protocol/src/agent-accounts.ts",
+    ]),
+  );
+  // Cover a file listed here in that command's `onDemand.when`. It takes at most
+  // 32 patterns, so widen or merge one when there is no room for another.
+  const missing = [...imports]
+    .filter(([file]) => !when.some((pattern) => new Bun.Glob(pattern).match(file)))
+    .map(([file, importer]) => `${file} (imported by ${importer})`);
+  expect(missing).toEqual([]);
 });
 
 test("a tool download does not use up the time a profile has to become ready", async () => {
@@ -1360,10 +1458,7 @@ test("cancelling during the Docker image checks stops the checks and the startin
 });
 
 test("a change to this runner selects the Docker fixture validation", async () => {
-  const config = JSON.parse(
-    await readFile(path.join(repositoryRoot, ".orkestrator-test-scheduler.json"), "utf8"),
-  ) as { commandProfiles: Record<string, { onDemand?: { when?: string[] } }> };
-  const when = config.commandProfiles["mise run test:agent:docker:isolated"]?.onDemand?.when ?? [];
+  const when = await onDemandPaths("mise run test:agent:docker:isolated");
   expect(
     when.some((pattern) =>
       new Bun.Glob(pattern).match("apps/desktop/scripts/dev/isolated-browser.ts"),

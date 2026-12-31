@@ -1,7 +1,7 @@
 # Change tracking image fallback after reload
 
 - **ID:** 6660
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 - **Test:** `an unreachable image stream retries base64 and releases its capability`
 - **File:** `e2e/ChangeTracking.spec.ts:137`
@@ -90,3 +90,19 @@ under the host temporary directory.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Stream fallback passed 8/8, including the three-read check after reload.
 
 Still open. Record each stream generation and invalidation beside the base64 calls on a fourth read. A total count cannot distinguish a duplicate retry from a fresh projection.
+
+## Resolution (2026-12-30)
+
+- **Root cause:** a changed file's image is read again for each new content
+  generation. When the first image read finished before the first
+  change-tracking projection reached the page, the projection's arrival was a
+  new generation and caused one more read. That is what the product should do,
+  but the test counted exactly one.
+- **Fix:** the fixture publishes when its projection has loaded
+  (`data-projection-loaded`), and the test holds the stream answers until
+  then. The exact read counts are unchanged.
+- **Reproduced:** yes — with 0 to 700 ms random delays on the fixture's
+  commands, 20 of 30 runs failed with one extra read. With the fix, 30 of 30
+  passed under the same delays.
+- **Stress:** the complete owner passed 24 of 24 on both Chromium projects
+  with more workers than cores.

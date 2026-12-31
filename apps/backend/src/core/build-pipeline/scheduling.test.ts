@@ -311,6 +311,10 @@ describe("BuildPipelineService keyed scheduling", () => {
       const context = await fixture({ completed: 0, active: 1 });
       const base = [...context.providers.values()][0]!;
       const time = new ManualTime(Date.now());
+      // The provider refuses an answer once `Date.now()` passes the approval's
+      // `expiresAt`, so that clock is the manual one too. On the real clock a
+      // disk that stalled for two seconds expired the approval.
+      const wallClock = spyOn(Date, "now").mockImplementation(time.now);
       const heldStatus = deferred();
       let approval: InteractionDeadline | undefined;
       let expired = false;
@@ -318,6 +322,10 @@ describe("BuildPipelineService keyed scheduling", () => {
       const statusTimes: number[] = [];
       const sideTimes: number[] = [];
       const delays = new Map<number, () => void>();
+      /** The provider's own timers: its wait for the held status read. */
+      const providerTimers = new Set<unknown>();
+      /** The service's storage calls that are running: real disk work. */
+      let storageCalls = 0;
       let closing = false;
       const sleep = (ms: number) =>
         new Promise<void>((resolve) => {
@@ -328,15 +336,29 @@ describe("BuildPipelineService keyed scheduling", () => {
           }, ms);
           delays.set(handle, resolve);
         });
-      const updateJournal = context.storage.updateAgentInteractionResolutionJournal.bind(
-        context.storage,
-      );
-      const journal = spyOn(
-        context.storage,
-        "updateAgentInteractionResolutionJournal",
-      ).mockImplementation(async (...args) => {
-        if (approval && decisions.length === 0) await sleep(50);
-        return updateJournal(...args);
+      const storage = new Proxy(context.storage, {
+        get(target, name) {
+          const member: unknown = Reflect.get(target, name, target);
+          if (typeof member !== "function") return member;
+          return (...args: unknown[]) => {
+            const call = () => {
+              const result: unknown = Reflect.apply(member, target, args);
+              if (result instanceof Promise) {
+                storageCalls += 1;
+                const settled = () => {
+                  storageCalls -= 1;
+                };
+                result.then(settled, settled);
+              }
+              return result;
+            };
+            const slowed =
+              name === "updateAgentInteractionResolutionJournal" &&
+              approval !== undefined &&
+              decisions.length === 0;
+            return slowed ? sleep(50).then(call) : call();
+          };
+        },
       });
       const bridge = new HttpBridgeProvider(
         { agent: "codex", baseUrl: "http://bridge.invalid", authToken: "fixture" },
@@ -386,9 +408,22 @@ describe("BuildPipelineService keyed scheduling", () => {
         undefined,
         undefined,
         undefined,
-        { setTimeout: time.timerFactory.set, clearTimeout: time.timerFactory.clear },
+        {
+          setTimeout: (callback, ms) => {
+            const handle = time.setTimeout(() => {
+              providerTimers.delete(handle);
+              callback();
+            }, ms);
+            providerTimers.add(handle);
+            return handle;
+          },
+          clearTimeout: (handle) => {
+            providerTimers.delete(handle);
+            time.clear(handle);
+          },
+        },
       );
-      const supervisor = service(context, "keyed", time, {
+      const supervisor = service({ ...context, storage }, "keyed", time, {
         provider: async () =>
           Object.assign(base, {
             observeSession: bridge.observeSession.bind(bridge),
@@ -418,8 +453,21 @@ describe("BuildPipelineService keyed scheduling", () => {
         // Advance past the gate, three side reads, journal writes and POST on
         // the very same clock as the approval's deadline.
         for (let elapsed = 0; elapsed < 500 && decisions.length === 0; elapsed += 5) {
+          // Between those waits the answer, and a poll beside it, do real
+          // storage work. The approval's clock stands still for it: it takes
+          // as long as the disk does, and must not use up the 500 ms. After
+          // the first side read only this test's own delays count, because the
+          // provider keeps the held status read's timer armed.
+          const waitsOnClock = () =>
+            storageCalls === 0 &&
+            (delays.size > 0 || (sideTimes.length === 0 && providerTimers.size > 0));
+          const hungAt = performance.now() + 30_000;
+          while (decisions.length === 0 && !waitsOnClock()) {
+            if (performance.now() >= hungAt) throw new Error("the answer stopped moving");
+            await Bun.sleep(1);
+          }
           await time.advance(5);
-          await settleKeyedWork(time, [supervisor], { allowInFlight: 1, maxRounds: 2 });
+          await settleKeyedWork(time, [supervisor], { allowInFlight: 1 });
         }
         expect(statusTimes).toEqual(revisions ? [raisedAt, raisedAt + 1_500] : [raisedAt]);
         expect(heldStatus.settled).toBe(false);
@@ -435,10 +483,10 @@ describe("BuildPipelineService keyed scheduling", () => {
           resolve();
         }
         delays.clear();
-        journal.mockRestore();
         approval?.settle();
         approval = undefined;
         heldStatus.resolve();
+        wallClock.mockRestore();
       }
     },
   );

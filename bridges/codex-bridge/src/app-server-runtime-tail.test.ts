@@ -10,7 +10,10 @@ import {
   codexHome,
   harness,
   threadPayload,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 test("account limits use descriptive duration labels", () => {
   expect(

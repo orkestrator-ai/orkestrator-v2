@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import {
   goalContinuationRequestId,
   renderGoalCarrier,
@@ -246,6 +246,28 @@ describe("NativeAgentPromptDispatch", () => {
       "environment:exit",
       "bridge:exit",
     ]);
+  });
+
+  test("a prompt refused at admission reads and changes nothing", async () => {
+    const refuse = () => {
+      throw new Error("refused");
+    };
+    const now = mock(() => 1_000);
+    const prompt = { ...identity, prompt: "hello", requestId: "request-1" };
+    const replaced = harness({ host: { now, beginBridgeWork: refuse } });
+    await expect(replaced.dispatch.dispatchPrompt(prompt)).rejects.toThrow("refused");
+    expect(replaced.events).toEqual([]);
+    const restarting = harness({
+      host: {
+        now,
+        environmentFence: {
+          beginAgentWork: refuse,
+        } as unknown as NativeAgentPromptDispatchHost["environmentFence"],
+      },
+    });
+    await expect(restarting.dispatch.dispatchPrompt(prompt)).rejects.toThrow("refused");
+    expect(restarting.events).toEqual(["bridge:enter", "bridge:exit"]);
+    expect(now).not.toHaveBeenCalled();
   });
 
   // Remote shell access reads these limits while the turn is still being sent.

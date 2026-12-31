@@ -68,7 +68,12 @@ const environments: Environment[] = [
 
 /** What a summary read adds to each record, by environment. */
 const markers: Record<string, Record<string, unknown>> = {
-  "e-a": { dockerAvailable: true, prMonitorConfirmed: true, buildPipeline: true },
+  "e-a": {
+    dockerAvailable: true,
+    prMonitorConfirmed: true,
+    prRef: { owner: "o", repo: "first", number: 1 },
+    buildPipeline: true,
+  },
   "e-b": { dockerAvailable: true, agentMailUnread: 2, agentMailFailed: true, buildActive: true },
   "e-c": { dockerAvailable: true, prViewerCanMerge: false },
 };

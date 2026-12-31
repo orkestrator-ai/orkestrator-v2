@@ -45,6 +45,9 @@ function change(rules: ChangeTestRules = "required") {
     cancelled: false,
     results: {} as Record<string, Partial<ReviewValidationResult>>,
     calls: [] as string[],
+    /** How the reader of per-test results answers, and what it was asked to look for. */
+    reader: "reads" as "reads" | "has no verdicts" | "fails",
+    lookedFor: [] as string[][],
     saves: 0,
   };
   const tests = handOverTests(
@@ -85,8 +88,15 @@ function change(rules: ChangeTestRules = "required") {
     if (command === "generate_review_package")
       return { ...testGeneratedReviewPackage(args), headRef: args.expectedHead };
     if (command === "get_review_validation_tests") {
+      if (host.reader === "fails") throw new Error("The results are gone");
       const failed = host.results[FAST]?.status === "failed";
-      return report({ [FAST]: failed ? "failed" : "passed" });
+      const found = report({ [FAST]: failed ? "failed" : "passed" });
+      if (host.reader === "has no verdicts") delete found.verdicts;
+      const lookFor = args.lookFor as string[];
+      host.lookedFor.push(lookFor);
+      if (failed && lookFor.length > 0) found.tests[0]!.namesMissing = lookFor;
+      found.lookedFor = lookFor.map((name) => ({ name, state: "missing" }));
+      return found;
     }
     host.calls.push(command);
     if (command === "cancel_review_validation") {
@@ -131,6 +141,50 @@ const queued = (waitedMs: number, extra: Partial<ReviewValidationResult> = {}) =
   queuedMs: waitedMs,
   capacityWaitMs: waitedMs,
   ...extra,
+});
+
+describe("a claim that a test cannot run here", () => {
+  /** The step after a Fix that committed nothing and only said what is missing. */
+  async function afterFix(read: "reads" | "has no verdicts" | "fails") {
+    const { host, subject, pass, state } = change();
+    host.results[FAST] = { status: "failed", exitCode: 1, stdoutPath: "out.txt" };
+    host.results[SLOW] = { status: "passed", exitCode: 0, stdoutPath: "out.txt" };
+    while ((await pass()).kind === "waiting") {}
+    const item = entry(state(), FAST);
+    expect(item).toMatchObject({ status: "failed", verdict: "related" });
+    subject.tests = handOverTests(
+      state(),
+      "fix",
+      list([FAST], { checks: [], cannotRunHere: [{ test: `${FAST} case`, missing: "ffmpeg" }] }),
+    );
+    host.reader = read;
+    const started = host.calls.length;
+    const next = await pass();
+    return { next, item: entry(state(), FAST), state, lookedFor: host.lookedFor, started, host };
+  }
+
+  test("is settled from the results that are there, without running anything", async () => {
+    const { next, item, state, lookedFor, started, host } = await afterFix("reads");
+    expect(next).toEqual({ kind: "settled" });
+    expect(host.calls).toHaveLength(started);
+    expect(lookedFor.at(-1)).toEqual(["ffmpeg"]);
+    expect(item.machineProblem).toBe("The tool `ffmpeg` is missing on this machine.");
+    expect(state().cannotRunHere).toMatchObject([{ missing: "ffmpeg", holds: true }]);
+  });
+
+  test.each(["has no verdicts", "fails"] as const)(
+    "makes its test run once more where the reader %s",
+    async (read) => {
+      const { next, item, state } = await afterFix(read);
+      expect(next).toEqual({ kind: "waiting" });
+      expect(item).toMatchObject({
+        status: "pending",
+        rerunReason: "Fix said that some of its tests cannot run on this machine.",
+      });
+      // Still open, to be judged with that run.
+      expect(state().cannotRunHere).toEqual([{ test: `${FAST} case`, missing: "ffmpeg" }]);
+    },
+  );
 });
 
 describe("a test runner that hangs", () => {

@@ -1398,3 +1398,39 @@ mise run test:logged -- --name machine-switcher-repeat -- env NODE_ENV= PLAYWRIG
 ```bash
 mise run test:logged -- --name findings-recorded-owners --show-output -- bun scripts/loopback-network.ts --free-port ORKESTRATOR_E2E_PORT -- bunx playwright test --config e2e/playwright.config.ts e2e/CoordinatorActions.spec.ts e2e/ProjectMachineSwitcher.spec.ts --workers=2 --retries=0 --output=output/playwright/findings-owners
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux, Chromium, more Playwright workers than cores (eight
+workers on two to four cores). Three of the owners listed here had a cause of
+their own and are fixed:
+
+| Owner | Cause | Before | After |
+| --- | --- | --- | --- |
+| `ProjectMachineSwitcher.spec.ts` “touch opens the Machine list…” | A fault in the product. The tap that closes the list sends its `mousedown` when the finger lifts. If the list had already closed and given focus back by then, that `mousedown` took it away again. | 1 of 14 failed; 11 of 120 traced taps lost focus | 14 of 14 |
+| `TranscriptArrival.spec.ts` entrance cases | The test sampled a short CSS animation on the real clock, and a busy page had finished it. | 12 of 24 failed | 24 of 24 |
+| `CoordinatorActions.spec.ts` glow cases | The same, for the glow around the target message. | 8 of 24 failed | 36 of 36 |
+
+- **Machine switcher fix:** `apps/web/src/components/ui/dismissing-touch.ts`,
+  used by the shared `Select` and by modal dropdown menus, stops the closing
+  tap's own `mousedown` from moving focus. The new case “a finger that lifts after the list has closed
+  leaves focus on the Machine switcher” orders the events itself: it failed 6
+  of 6 without the fix and passed 6 of 6 with it. Those runs slept 100 ms
+  after the lift; since the review it waits for the `mousedown` itself
+  (`e2e/slow-tap.ts`). `FocusVisibility.spec.ts` has the same case for the
+  dropdown menu.
+- **Animation fix:** `e2e/held-time.ts` pauses the animation, or the page's
+  clock, until the test has read it. No assertion was removed. Pausing the
+  clock is tried again when the host took longer than a second to get to it.
+
+**Why the case stays open:** two single failures are not explained.
+
+- `NativeTranscriptAnnotations.spec.ts` Escape (2026-12-19). `d25af9262` fixed
+  this owner on 2026-12-16 and that run's base contains it. It passed 40 of 40
+  under load and 32 of 32 at 3 to 12 times CPU throttling.
+- `MultiReviewFlow.spec.ts:1099`, the 28.5 px row offset (2026-12-21). It
+  passed 40 of 40 under load. The badge and the three actions had the same
+  position in every sampled frame, also at 8 times throttling.
+
+A recurrence needs a Playwright trace of the failing attempt. Record a failure
+of any other owner as a case of its own, not here.

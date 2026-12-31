@@ -31,6 +31,12 @@ export const CHANGE_TEST_LIMITS = Object.freeze({
   note: 600,
   /** Files a split suite names; one with more waits for every file on the list. */
   splitFiles: 200,
+  /** Failing tests an entry keeps by name; one with more is judged as a whole. */
+  failures: 100,
+  /** Tests a Fix session may say cannot run here, and the length of a name in it. */
+  cannotRunHere: 50,
+  testName: 500,
+  missingName: 300,
   runs: 20,
 });
 
@@ -40,6 +46,14 @@ export interface SubmittedTest {
   kind: "file" | "command";
   target: string;
   reason: string;
+}
+
+/** A failing test an agent says this machine cannot run, and the one thing it lacks for it. */
+export interface CannotRunHere {
+  /** The test's name as the results give it, or the path of its file. */
+  test: string;
+  /** The missing program or library, by the name the test's own output gives it. */
+  missing: string;
 }
 
 /**
@@ -64,6 +78,11 @@ export interface SubmittedTestList {
   notCovered: string[];
   /** Why the list is empty; null when it is not. */
   noTestsReason: string | null;
+  /**
+   * Failing tests this machine cannot run. A claim like the rest: it counts only
+   * once Orkestrator found the same. Absent from a list an older version recorded.
+   */
+  cannotRunHere?: CannotRunHere[];
 }
 
 export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
@@ -77,6 +96,7 @@ export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
     "fullSuiteRequest",
     "notCovered",
     "noTestsReason",
+    "cannotRunHere",
   ],
   properties: {
     tests: {
@@ -119,6 +139,24 @@ export const SUBMITTED_TEST_LIST_JSON_SCHEMA = {
     noTestsReason: {
       type: ["string", "null"],
       description: "Only for an empty list: why this change needs no test.",
+    },
+    cannotRunHere: {
+      type: "array",
+      description:
+        "Failing tests that cannot run on this machine because a program or library is not installed on it. Empty when there are none.",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["test", "missing"],
+        properties: {
+          test: { type: "string", description: "The failing test's name, as the results give it." },
+          missing: {
+            type: "string",
+            description:
+              "The name of one missing program or library, exactly as the test's output gives it, such as `ffmpeg` or `libgtk-4.so.1`.",
+          },
+        },
+      },
     },
   },
 };
@@ -197,6 +235,19 @@ export function parseSubmittedTestList(value: unknown): SubmittedTestList {
   if (testFilesCommand && !testFilesCommand.includes("{files}")) {
     throw new Error("testList.testFilesCommand must contain {files} where the test paths go");
   }
+  // What does not read as a claim is none, so it cannot spoil the list beside it.
+  const cannotRunHere = (
+    Array.isArray(value.cannotRunHere) ? (value.cannotRunHere as unknown[]) : []
+  ).flatMap((entry): CannotRunHere[] => {
+    if (!record(entry) || typeof entry.test !== "string" || typeof entry.missing !== "string") {
+      return [];
+    }
+    const claim = {
+      test: clip(entry.test.replaceAll("\0", "").trim(), limits.testName),
+      missing: entry.missing.replace(/^[\s`'"]+|[\s`'"]+$/g, ""),
+    };
+    return claim.test && filled(claim.missing, limits.missingName) ? [claim] : [];
+  });
   const noTestsReason =
     typeof value.noTestsReason === "string" && value.noTestsReason.trim()
       ? clip(value.noTestsReason.trim(), limits.note)
@@ -213,6 +264,9 @@ export function parseSubmittedTestList(value: unknown): SubmittedTestList {
     ...(value.fullSuiteRequest === undefined ? {} : { fullSuiteRequest }),
     notCovered: commands(value.notCovered, "notCovered", limits.notes, limits.note),
     noTestsReason,
+    ...(value.cannotRunHere === undefined
+      ? {}
+      : { cannotRunHere: cannotRunHere.slice(0, limits.cannotRunHere) }),
   };
 }
 
@@ -261,6 +315,18 @@ export const CHANGE_TEST_STATUSES = [
   "unfinished",
 ] as const;
 export type ChangeTestStatus = (typeof CHANGE_TEST_STATUSES)[number];
+
+/** One failing test of an entry, kept until it passes or proves not to be the change's. */
+export interface ChangeTestFailure {
+  file?: string;
+  test: string;
+  /** It failed in the entry's last run. One that did not may still have to pass. */
+  open?: true;
+  /** The change caused it, and no run has shown it pass since. */
+  caused?: true;
+  /** A Fix was asked about it. */
+  asked?: true;
+}
 
 export interface ChangeTestItem {
   /** Stable within a state. */
@@ -318,11 +384,30 @@ export interface ChangeTestItem {
   /** Runs that ended at this time limit at one commit, unchanged. */
   timedOut?: { headRef: string; limitMs: number; runs: number };
   /**
+   * Every test in this file skipped itself in a command that then failed with
+   * this exit code, although nothing it reported failed. From then on the file
+   * runs without the others, which shows whether its skip is why. `refused`: it
+   * then failed alone with the same exit code, and with nothing but skipped tests.
+   */
+  skipCheck?: { runId: string; commandId: string; exitCode: number; refused?: true };
+  /**
+   * It passed in such a command, so its pass is in doubt while it is unfinished.
+   * It counts once these files that skipped themselves are `refused` alone and
+   * `control`, a file that passed beside it, passes alone. All are entry ids.
+   */
+  besideSkip?: { skipped: string[]; control: string };
+  /**
    * The change caused a failure of it, and it has not passed since, nor failed
    * for a reason that is not the change's. It cannot become a gap by not
    * running any more, or by failing in a way the evidence cannot place.
    */
   caused?: true;
+  /**
+   * Which of its tests that is, so that the others of a suite are judged by
+   * themselves once those pass. Absent when the failures have no names, are too
+   * many, or were recorded by an older version: then the entry answers as a whole.
+   */
+  failures?: ChangeTestFailure[];
   /** A Fix was asked for it once, which is all a gap gets. */
   fixAsked?: true;
   /** The change's own edit of the test rules leaves it out; the target branch's rules do not. */
@@ -452,6 +537,14 @@ export interface LeftOutTest {
   reason: string;
 }
 
+/** A {@link CannotRunHere} and what Orkestrator made of it. */
+export interface ChangeTestClaim extends CannotRunHere {
+  /** Why it does not count. Absent while it was not checked, and once it holds. */
+  problem?: string;
+  /** The last results that held its test bore it out. */
+  holds?: true;
+}
+
 export interface ChangeTestState {
   version: 1;
   rules?: ChangeTestRules;
@@ -475,6 +568,8 @@ export interface ChangeTestState {
   submission?: SubmittedTestList;
   /** Lists handed over since the last check, oldest first, at most one per step. */
   handovers?: ChangeTestHandover[];
+  /** What Fix sessions said this machine cannot run, newest last. */
+  cannotRunHere?: ChangeTestClaim[];
   /** The failures the last repair was asked for, so the same ones are not sent round again. */
   repair?: { headRef: string; targets: string[] };
   /** What is wrong with the handed-over list, once a step was asked to correct it. */
@@ -507,8 +602,16 @@ export function handOverTests(
   list: SubmittedTestList,
 ): ChangeTestState {
   const base = state ?? newChangeTestState();
+  const claims = list.cannotRunHere ?? [];
+  const known = (base.cannotRunHere ?? []).filter(
+    (claim) => !claims.some((one) => one.test === claim.test && one.missing === claim.missing),
+  );
   return {
     ...base,
+    // A claim made again is checked again.
+    ...(claims.length > 0
+      ? { cannotRunHere: [...known, ...claims].slice(-CHANGE_TEST_LIMITS.cannotRunHere) }
+      : {}),
     handovers: [...(base.handovers ?? []).filter((entry) => entry.by !== by), { by, list }],
   };
 }
@@ -575,7 +678,41 @@ function isChangeTestItem(value: unknown): value is ChangeTestItem {
       value.timedOut,
       (entry) => record(entry) && sha(entry.headRef) && uint(entry.limitMs) && uint(entry.runs),
     ) &&
+    optional(
+      value.skipCheck,
+      (entry) =>
+        record(entry) &&
+        filled(entry.runId, 200) &&
+        filled(entry.commandId, 64) &&
+        Number.isSafeInteger(entry.exitCode) &&
+        optional(entry.refused, (flag) => flag === true),
+    ) &&
+    optional(
+      value.besideSkip,
+      (entry) =>
+        record(entry) &&
+        filled(entry.control, 64) &&
+        Array.isArray(entry.skipped) &&
+        entry.skipped.length > 0 &&
+        entry.skipped.length <= limits.requestedItems &&
+        entry.skipped.every((id) => filled(id, 64)),
+    ) &&
     optional(value.caused, (entry) => entry === true) &&
+    optional(
+      value.failures,
+      (entries) =>
+        Array.isArray(entries) &&
+        entries.length <= limits.failures &&
+        entries.every(
+          (entry) =>
+            record(entry) &&
+            filled(entry.test, limits.testName) &&
+            optional(entry.file, (file) => filled(file, limits.target)) &&
+            [entry.open, entry.caused, entry.asked].every((flag) =>
+              optional(flag, (set) => set === true),
+            ),
+        ),
+    ) &&
     optional(value.fixAsked, (entry) => entry === true) &&
     optional(value.waived, (entry) => entry === true) &&
     optional(value.gap, (entry) => filled(entry, limits.note))
@@ -667,6 +804,20 @@ export function isChangeTestState(value: unknown): value is ChangeTestState {
         entries.every(
           (entry) =>
             record(entry) && isChangeTestHandoverStep(entry.by) && isSubmittedTestList(entry.list),
+        ),
+    ) &&
+    optional(
+      value.cannotRunHere,
+      (entries) =>
+        Array.isArray(entries) &&
+        entries.length <= limits.cannotRunHere &&
+        entries.every(
+          (entry) =>
+            record(entry) &&
+            filled(entry.test, limits.testName) &&
+            filled(entry.missing, limits.missingName) &&
+            optional(entry.problem, (problem) => filled(problem, limits.note)) &&
+            optional(entry.holds, (holds) => holds === true),
         ),
     ) &&
     optional(
@@ -770,7 +921,8 @@ export function blockingChangeTestFailures(state: ChangeTestState): ChangeTestIt
 export function changeTestFailuresForFix(state: ChangeTestState): ChangeTestItem[] {
   if (!requiresChangeTests(state)) return [];
   return blockingChangeTestFailures(state).filter(
-    (item) => needsChangeTestPass(item) || item.fixAsked !== true,
+    (item) =>
+      needsChangeTestPass(item) || (item.fixAsked !== true && item.machineProblem === undefined),
   );
 }
 
@@ -793,15 +945,31 @@ export function openChangeTests(state: ChangeTestState): ChangeTestItem[] {
   return [...unsettledChangeTests(state), ...blockingChangeTestFailures(state)];
 }
 
+/** Records that a Fix is asked for these entries, and which of their tests it is shown. */
+export function askFixFor(items: readonly ChangeTestItem[]): void {
+  for (const item of items) {
+    if (item.alreadyBroken) continue;
+    item.fixAsked = true;
+    for (const failure of item.failures ?? []) failure.asked = true;
+  }
+}
+
+/** Forgets that a Fix was asked for an entry, so that it may be asked once more. */
+export function forgetFixAsked(item: ChangeTestItem): void {
+  delete item.fixAsked;
+  for (const failure of item.failures ?? []) delete failure.asked;
+}
+
 /**
  * Whether the change has to answer for an entry without a pass, so it goes to
  * Fix until it passes or the rounds are used up. Everything else that is open
  * becomes a gap. A caused failure that no longer runs, or whose next failure
  * the evidence cannot place, is still one, unless a problem of the machine
- * keeps it from running.
+ * keeps it from running. A suite answers only until the tests in it that failed
+ * because of the change passed (`failures`), whatever else fails in it.
  */
 export function needsChangeTestPass(item: ChangeTestItem): boolean {
-  if (item.gap) return false;
+  if (item.gap || (item.status === "failed" && item.machineProblem !== undefined)) return false;
   if (item.status === "failed") {
     return item.verdict === "related" || (item.caused === true && item.verdict !== "unrelated");
   }
@@ -819,6 +987,7 @@ export interface ChangeTestCounts {
   /** Without a suite one of whose files is still open: that file is counted. */
   passed: number;
   failed: number;
+  /** Not caused by the change. One that is a gap as well is counted there. */
   preExisting: number;
   /** Suites the project's rules leave out for this change. */
   skipped: number;
@@ -837,7 +1006,7 @@ export function countChangeTests(state: ChangeTestState): ChangeTestCounts {
     checks: count((item) => item.kind === "check"),
     passed: count((item) => suitePassedWhole(state, item)),
     failed: blockingChangeTestFailures(state).length,
-    preExisting: count(isPreExistingChangeTestFailure),
+    preExisting: count((item) => !item.gap && isPreExistingChangeTestFailure(item)),
     skipped: count((item) => item.status === "skipped" && !isSkippedTestFile(item)),
     unsettled: unsettledChangeTests(state).length,
     gaps: count((item) => item.gap !== undefined),

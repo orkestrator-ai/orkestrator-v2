@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { landFinger } from "./slow-tap";
 
 test("Machine stays visible at the right while the desktop tabs scroll", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop-chromium", "Desktop project row");
@@ -62,6 +63,30 @@ test("touch opens the Machine list inside Tools and returns focus on dismissal",
   await expect(list).toBeHidden();
   await expect(tools).toBeHidden();
   await expect(toolsButton).toBeVisible();
+});
+
+test("a finger that lifts after the list has closed leaves focus on the Machine switcher", async ({
+  page,
+}, info) => {
+  test.skip(info.project.name !== "mobile-chromium", "Touch project tools");
+  await page.goto("/project-navigation?presentation=tools&machines");
+  await page.getByRole("button", { name: "Open tools", exact: true }).tap();
+  const tools = page.getByRole("dialog", { name: "Tools" });
+  const machine = tools.getByRole("combobox", { name: "Machine" });
+  const toolsBox = (await tools.boundingBox())!;
+  await machine.tap();
+  const list = page.getByRole("listbox");
+  await expect(list).toBeVisible();
+
+  // The list closes as the finger lands and returns focus once its closing
+  // animation ends. Lift the finger only then: the tap's mousedown follows,
+  // and it used to move focus to the page (flake 0382).
+  const liftFinger = await landFinger(page, { x: toolsBox.x + 5, y: toolsBox.y + 16 });
+  await expect(list).toBeHidden();
+  await expect(machine).toBeFocused();
+  await liftFinger();
+  await expect(machine).toBeFocused();
+  await expect(tools).toBeVisible();
 });
 
 for (const view of ["empty", "worktree"]) {

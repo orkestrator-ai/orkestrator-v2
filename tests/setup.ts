@@ -3,6 +3,7 @@
 // isolation modules' cleanup hooks below get the suite's floor only if it is
 // set before they load (flaky case 10010).
 import "./default-test-timeout";
+import "./pin-umask";
 import "./isolate-git-config";
 import "./isolate-worktree-dir";
 import "./isolate-tmpdir";

@@ -312,6 +312,8 @@ export function PullRequestView({
             pullRequest={ref}
             projectId={projectId}
             detail={detail}
+            layout={layout}
+            view={tab}
             headerActions={headerActions}
             refreshing={loading && Boolean(detail)}
             onRefresh={() => void refreshAll(ref)}

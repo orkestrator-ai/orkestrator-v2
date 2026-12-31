@@ -55,3 +55,16 @@ Both persisted-token tests completed even with a staged-login refresh error in t
 ```sh
 mise run test:logged -- --name registry-load --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bash -ec 'for i in 1 2 3; do bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/commands-registry-terminal.test.ts ./tests/commands-registry-servers.test.ts ./src/core/build-pipeline/scheduling.test.ts ./src/core/storage/resource-events.test.ts --parallel=4 --only-failures; done'
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The owner passed 6 of 6 runs under contention. The job logs of 426 failed CI
+runs from 2026-12-08 to 2026-12-30 were searched, and this case does not
+appear. `isContainerRunning` reports every failed `docker inspect` as “not
+running”, so a slow or refused inspect can produce the recorded `Container is
+not running`. That was read in the code, not observed.
+
+**Still open because** nothing shows that this is what happened in the
+recorded runs. A recurrence needs the inspect call's own error.

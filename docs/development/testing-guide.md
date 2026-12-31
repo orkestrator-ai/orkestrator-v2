@@ -105,7 +105,18 @@ can affect instead of always running every suite:
   live agents for many minutes. Never add them by default, including for
   renderer or design-canvas changes. Add one only when the ticket or user asks
   for real-stack qualification, or the change edits the real-stack harness
-  itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`).
+  itself (`e2e/agent-testing/**` specs or `apps/desktop/scripts/dev-test*`) or
+  a file outside that folder that the browser suite loads, such as
+  `e2e/transcript-hold.ts`. The browser suite's `onDemand.when` rule covers each
+  of those files, and `apps/desktop/scripts/dev/isolated-browser.test.ts` fails
+  when it misses one. A rule takes at most 32 patterns, and Orkestrator ignores
+  the whole scheduler file when one has more, so some patterns cover a group of
+  files and match a few that the suite does not load. That test follows the
+  relative imports of the specs, the Playwright config and its global setup,
+  teardown and reporter to any depth.
+  From a workspace package such as `@orkestrator/protocol` it counts only the
+  files that code in the folder imports directly, not what those import in turn,
+  so most protocol changes do not start the suite.
   Spec names (`mise run test:agent:browser:isolated <name>.spec.ts`) are for your
   own runs while you work on a spec. A review plan or a pipeline's list still
   takes the whole suite, also when only one spec changed.
@@ -781,7 +792,11 @@ ten files, ten minutes of running in all, five per file, and ten more minutes of
 waiting for the machine), and prints a verdict per file:
 `PASSED ALONE` (likely a load flake: record it in the flaky-test register, never
 skip it) or `FAILED ALONE` (a real failure). The files come from Bun's
-`<file>:` header before each `(fail)` line, per Turbo task; a group that failed
+`<file>:` header before each `(fail)` line, per Turbo task. An error can quote
+such a line, from a nested `bun test` for example, so a header counts only when
+the suite has that file, and a stack frame in a file seen earlier decides over a
+later header. A quoted `(fail)` line under the name of a real test file adds
+that file to the reruns, beside the file that really failed. A group that failed
 without one (a crash, a build error) is named as having nothing to rerun. The
 exit status stays the failure. `ORKESTRATOR_TEST_RERUN_FAILED=0` turns the
 reruns off.
@@ -949,6 +964,9 @@ script already runs `--parallel`, which isolates). A file that needs a
 different budget sets it with `setDefaultTimeout`; `--timeout` on the command
 line is overridden by the preload.
 
+The preloads also set umask 022 (`tests/pin-umask.ts`), so a fixture's file
+modes do not depend on the host: a portable worker runs under 077.
+
 Prefer injecting time. A module that arms a debounce, deadline, retry or poll
 takes an optional timer seam (`TimeoutTimers`, `IntervalTimers` or `Timers`
 from `@orkestrator/protocol/timers`, or its own interface of the same shape)
@@ -996,6 +1014,17 @@ says whether one is armed, and `restore()` reports any it drops. The
   the backend writes one `orkestrator-backend-startup` line per startup phase
   before its ready line, so a boot test can fail on no progress instead of on
   one deadline ([backend-runtime.md](../architecture/backend-runtime.md)).
+- A file that exists may still be empty: `writeFileSync` and a shell's `>`
+  create it before they write to it. Read a PID that another process publishes
+  with `waitForPublishedPid` (`tests/helpers/published-pid.ts`). An empty file
+  read as a number is 0, and `process.kill(0, 0)` always succeeds.
+- A browser spec that measures a short animation holds it still first
+  (`e2e/held-time.ts`). On a busy host the animation is over before the test
+  reads it.
+- A shared test harness registers its hooks in a function that each suite
+  calls, not when it is imported. Bun evaluates an imported module once per
+  process, so hooks registered by the import are missing from the later repeats
+  of `--rerun-each`.
 
 The `sleep-before-negative-assertion` source guard
 (`tests/unit/source-guards.test.ts`) refuses a new fixed sleep followed by a

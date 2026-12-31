@@ -21,19 +21,25 @@ import {
  * initialise a backend — and that the packaged client drives a real backend.
  */
 
-const TEST_TIMEOUT_MS = 120_000;
-jest.setTimeout(TEST_TIMEOUT_MS);
-
 /*
  * A real-backend scenario must fail by name inside this file's test timeout.
- * Its stages, then its cleanup commands, each get a deadline measured from the
- * test's start, leaving room for the backend's stop (at most 25 s) and the
- * driver's 5 s settle grace. Before these bounds a stalled stage (60 s), one
- * stalled cleanup command (60 s) and the stop together outran the timeout,
- * so CI reported only "timed out after 120000ms" (flake 1001, 2026-12-07).
+ * Its stages, then its cleanup commands, each get a deadline measured from
+ * the moment its backend was ready. Measured from the test's start instead, a
+ * busy host's 40 to 50 s backend start left the stages 15 s, and commands
+ * that were all making progress were killed at limits as short as 437 ms
+ * (flake 1001, 2026-12-30).
  */
 const SCENARIO_STAGES_BUDGET_MS = 65_000;
 const SCENARIO_CLEANUP_BUDGET_MS = 80_000;
+
+/*
+ * The sum of a scenario's bounds, so that Bun's own "timed out" never hides
+ * the stage that stalled (flake 1001, 2026-12-07): the backend's start (at
+ * most 65 s), the stages and cleanup commands above, the driver's 5 s settle
+ * grace, the backend's stop (at most 25 s) and 5 s of margin.
+ */
+const TEST_TIMEOUT_MS = 65_000 + SCENARIO_CLEANUP_BUDGET_MS + 5_000 + 25_000 + 5_000;
+jest.setTimeout(TEST_TIMEOUT_MS);
 
 const packageRoot = path.resolve(import.meta.dir, "..");
 const bin = path.join(packageRoot, "bin", "orkestrator.js");
@@ -246,13 +252,13 @@ exec ${executable} -e 'setInterval(() => {}, 1000)'
 `,
       );
       await chmod(stalledGit, 0o700);
-      // Model a slow startup by spending most of the budget once the first
+      // Model a slow host by spending most of the budget once the first
       // packaged command has completed. Git itself still runs with a real timer.
       const failure = await runPackagedScenario("retry-and-retention", {
         env: { PATH: `${shims}${path.delimiter}${process.env.PATH ?? ""}` },
-        clock: (startedAt, manifest) => () =>
+        clock: (readyAt, manifest) => () =>
           manifest.entries.some((entry) => entry.stage === "connection add")
-            ? startedAt + SCENARIO_STAGES_BUDGET_MS - 2_000
+            ? readyAt + SCENARIO_STAGES_BUDGET_MS - 2_000
             : Date.now(),
       }).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
@@ -268,7 +274,7 @@ async function runPackagedScenario(
   name: string,
   options: {
     env?: Record<string, string>;
-    clock?: (startedAt: number, manifest: RunManifest) => () => number;
+    clock?: (readyAt: number, manifest: RunManifest) => () => number;
   } = {},
 ): Promise<void> {
   const startedAt = Date.now();
@@ -276,7 +282,7 @@ async function runPackagedScenario(
   const root = await newScenarioRoot(name);
   directories.push(root);
   const backend = await startIsolatedBackend({ root });
-  const readyAfterMs = Date.now() - startedAt;
+  const readyAt = Date.now();
   const manifest = new RunManifest(null);
   const context: ScenarioContext = {
     name,
@@ -294,19 +300,19 @@ async function runPackagedScenario(
       // Below this file's test timeout, so a command that hangs fails as
       // its own stage. Every stage takes well under a second.
       60_000,
-      options.clock?.(startedAt, manifest),
+      options.clock?.(readyAt, manifest),
     ),
     manifest,
     cleanup: [],
     environmentType: "local",
   };
-  context.cli.stopCommandsAt(startedAt + SCENARIO_STAGES_BUDGET_MS);
+  context.cli.stopCommandsAt(readyAt + SCENARIO_STAGES_BUDGET_MS);
   try {
     await definition.run(context);
   } catch (error) {
-    throw withStageTimeline(error, readyAfterMs, manifest);
+    throw withStageTimeline(error, readyAt - startedAt, manifest);
   } finally {
-    context.cli.stopCommandsAt(startedAt + SCENARIO_CLEANUP_BUDGET_MS);
+    context.cli.stopCommandsAt(readyAt + SCENARIO_CLEANUP_BUDGET_MS);
     for (const step of context.cleanup) await step.run().catch(() => undefined);
     await expectCleanStop(backend);
     expect(await readdir(backend.worktreeDir).catch(() => [])).toEqual([]);

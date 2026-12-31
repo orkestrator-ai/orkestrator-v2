@@ -1260,6 +1260,24 @@ export async function pullRequestChangesRequested(
   }
 }
 
+/** What a merge of this pull request would merge now, read past every cache. */
+export async function readMergeTarget(
+  token: string,
+  ref: GitHubPullRequestRef,
+  options: Omit<GitHubPullRequestRequestOptions, "cache"> = {},
+): Promise<{ state: "open" | "closed"; headSha: string; baseBranch: string }> {
+  assertPullRequestRef(ref);
+  const pull = await loadPullRequestRecord(
+    pullRequestClient(token, { ...options, cache: null }),
+    ref,
+  );
+  return {
+    state: pull.state === "open" ? "open" : "closed",
+    headSha: pullHeadSha(pull),
+    baseBranch: isRecord(pull.base) ? stringValue(pull.base.ref) : "",
+  };
+}
+
 /**
  * Whether a pull request still goes on, and into which branch, or how it ended. `unconfirmed`:
  * GitHub says it merged but does not name the merge commit yet.

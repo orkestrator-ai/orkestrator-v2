@@ -923,6 +923,7 @@ export class NativeAgentService {
       dispatchPromptWithPreparation: (input, prepare) =>
         this.dispatchPromptInternal(input, prepare),
       goalHoldsTurnEnd: (sessionKey) => this.goals.holdsTurnEnd(sessionKey),
+      noteTurnsSettled: (session) => this.endMergeRequestTurns(session),
       sweepGoals: () => {
         this.goals.sweep();
         this.options.suborks?.sweep();
@@ -3023,10 +3024,27 @@ export class NativeAgentService {
     return { environmentId: durable.environmentId, tabId };
   }
 
+  /**
+   * Every turn of a settled session is over, and with it the merges its user
+   * messages asked for that do not wait. A steer can be the newest request, so
+   * all of the session's requests are named; a turn being admitted is not yet
+   * among them.
+   */
+  private endMergeRequestTurns(
+    session: Pick<PersistedNativeAgentSession, "environmentId" | "owner" | "dispatchedRequestIds">,
+  ): void {
+    if (session.owner?.kind === "coordinator")
+      this.storage.coordinators.mergeActivity.endTurns(
+        session.environmentId,
+        session.dispatchedRequestIds ?? [],
+      );
+  }
+
   private settleArtifactTurn(
-    session: Pick<PersistedNativeAgentSession, "environmentId" | "logicalSessionKey">,
+    session: Pick<PersistedNativeAgentSession, "environmentId" | "logicalSessionKey" | "owner">,
     requestId: string,
   ): void {
+    this.endMergeRequestTurns({ ...session, dispatchedRequestIds: [requestId] });
     settleArtifactDispatchTurn(
       this.options.artifactDispatch,
       session.environmentId,

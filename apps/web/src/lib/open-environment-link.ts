@@ -1,6 +1,7 @@
 /**
  * Opens an environment link clicked in a transcript
- * (`@orkestrator/protocol/environment-links`). The link's text is untrusted:
+ * (`@orkestrator/protocol/environment-links`), or the environment an open pull
+ * request names (`PullRequestEnvironments`). A transcript link's text is untrusted:
  * its IDs are looked up in what this window already knows, and only an exact
  * match on an available machine opens. Anything else opens nothing and says
  * why. Opening is navigation alone: it never starts an environment.
@@ -110,7 +111,12 @@ function linkedEnvironment({ nodeId, environmentId }: EnvironmentLinkTarget): Li
   };
 }
 
-export function openEnvironmentLink(target: EnvironmentLinkTarget): void {
+/**
+ * Goes to the environment, or says why not. `onOpened` runs once it is on
+ * show: at once for this machine, and for another only after that machine
+ * confirmed it, so what it changes needs no undoing when the link is refused.
+ */
+export function openEnvironmentLink(target: EnvironmentLinkTarget, onOpened?: () => void): void {
   const environment = linkedEnvironment(target);
   if (!environment.found) {
     toast.info(
@@ -134,10 +140,12 @@ export function openEnvironmentLink(target: EnvironmentLinkTarget): void {
     title: environment.name,
     ...(environment.home ? { boardTab: "home" as const } : {}),
     ...(workTarget ? { workTarget } : {}),
-    link: { previous },
+    link: { previous, ...(onOpened && !environment.local ? { onOpened } : {}) },
   });
   // Another machine's workspace opens the tab itself once it has loaded.
-  if (environment.local && workTarget) openCoordinatorWorkTarget(workTarget);
+  if (!environment.local) return;
+  if (workTarget) openCoordinatorWorkTarget(workTarget);
+  onOpened?.();
 }
 
 /** Why another machine did not open the environment a link named. */

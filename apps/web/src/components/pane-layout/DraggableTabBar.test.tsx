@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -14,6 +14,7 @@ import { agentActivityStore } from "@/stores/agentActivityStore";
 import { claudeTmuxStore, createClaudeTmuxStateKey } from "@/stores/claudeTmuxStore";
 import { createSessionKey } from "@/lib/utils";
 import { invoke } from "@/lib/native/backend";
+import { mockToastError } from "../../../../../tests/mocks/sonner";
 import { DraggableTabBar } from "./DraggableTabBar";
 import { TAB_STRIP_CLASS, WORKSPACE_BAR_HEIGHT_CLASS } from "./TabShell";
 import { appCommandStore } from "@/test/app-command-store";
@@ -27,6 +28,7 @@ beforeEach(() => {
     tabReselection: null,
   });
   appCommandStore(multiReviewStore).setState({ workflows: new Map() });
+  mockToastError.mockClear();
   (invoke as unknown as { mockClear: () => void }).mockClear();
   (
     invoke as unknown as {
@@ -351,16 +353,23 @@ describe("DraggableTabBar", () => {
       });
     }
 
-    test.each(["file", "review"])(
-      "failed keyboard %s close cannot hand off focus after a later pointer close",
-      async (kind) => {
+    describe("a keyboard close whose discard is slow or fails", () => {
+      type Kind = "file" | "review";
+      type Discard = ReturnType<typeof Promise.withResolvers<void>>;
+
+      /**
+       * Opens "Terminal 1" and the tab to close, and holds every discard the closes ask for.
+       * Settle each one before the test ends: discards of a draft queue in the app's scope,
+       * which outlives the test, so one left pending blocks the next test that closes the file.
+       */
+      async function renderHeldClose(kind: Kind) {
         renderStrip(["one"]);
         appCommandStore(paneLayoutStore)
           .getState()
           .addTab(
             "default",
             {
-              id: "file",
+              id: "closing",
               type: kind === "file" ? "file" : "multi-review",
               fileData:
                 kind === "file" ? { filePath: "file.ts", containerId: "container" } : undefined,
@@ -372,24 +381,191 @@ describe("DraggableTabBar", () => {
         appCommandStore(multiReviewStore).setState({
           workflows: new Map([["failed-review", { phase: "cancelled" } as never]]),
         });
+        // Only these calls count: the strip also reads session activity when it mounts.
+        const discardCommand =
+          kind === "file" ? "delete_file_draft" : "delete_multi_review_workflow";
+        const discards: Discard[] = [];
+        (
+          invoke as unknown as {
+            mockImplementation: (fn: (command: string) => Promise<unknown>) => void;
+          }
+        ).mockImplementation((command) => {
+          if (command !== discardCommand) return Promise.resolve();
+          const discard = Promise.withResolvers<void>();
+          discards.push(discard);
+          return discard.promise;
+        });
         await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
         const tab = screen.getAllByRole("tab")[1]!;
-        (
-          invoke as unknown as { mockImplementation: (fn: () => Promise<unknown>) => void }
-        ).mockImplementation(() => Promise.reject(new Error("discard unavailable")));
         tab.focus();
-        fireEvent.keyDown(tab, { key: "Delete" });
-        await waitFor(() => expect(invoke).toHaveBeenCalled());
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(paneTabIds()).toContain("file");
-        (
-          invoke as unknown as { mockImplementation: (fn: () => Promise<unknown>) => void }
-        ).mockImplementation(() => Promise.resolve());
-        fireEvent.click(within(tab).getByRole("button"));
-        await waitFor(() => expect(paneTabIds()).toEqual(["one"]));
-        expect(document.activeElement).not.toBe(screen.getByRole("tab", { name: "Terminal 1" }));
-      },
-    );
+        const discard = async (index: number) => {
+          await waitFor(() => expect(discards.length).toBeGreaterThan(index));
+          return discards[index]!;
+        };
+        return {
+          discard,
+          closeWithKeyboard: () => fireEvent.keyDown(tab, { key: "Delete" }),
+          closeWithPointer: () => fireEvent.click(within(tab).getByRole("button")),
+          succeed: async (index: number) => {
+            const { resolve } = await discard(index);
+            await act(async () => resolve());
+          },
+          /** Fails a discard and returns once the app has reported that failure. */
+          fail: async (index: number) => {
+            const { reject } = await discard(index);
+            const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+            try {
+              await act(async () => reject(new Error("discard unavailable")));
+              await waitFor(() =>
+                expect(String(warn.mock.calls[0]?.[0])).toContain(
+                  kind === "file" ? "draft.discard-failed" : "multi-review.close-failed",
+                ),
+              );
+            } finally {
+              warn.mockRestore();
+            }
+          },
+        };
+      }
+
+      const expectClosedWithoutMovingFocus = async () => {
+        await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+        expect(paneTabIds()).toEqual(["one"]);
+        expect(document.activeElement).toBe(document.body);
+      };
+
+      test.each<[Kind, "pointer close" | "close from elsewhere"]>([
+        ["file", "pointer close"],
+        ["review", "pointer close"],
+        ["file", "close from elsewhere"],
+        ["review", "close from elsewhere"],
+      ])(
+        "failed keyboard %s close cannot hand off focus after a later %s",
+        async (kind, laterClose) => {
+          const held = await renderHeldClose(kind);
+          held.closeWithKeyboard();
+          await held.fail(0);
+          expect(paneTabIds()).toEqual(["one", "closing"]);
+
+          if (laterClose === "pointer close") {
+            held.closeWithPointer();
+            await held.succeed(1);
+          } else {
+            act(() =>
+              appCommandStore(paneLayoutStore)
+                .getState()
+                .removeTab("default", "closing", environmentId),
+            );
+          }
+
+          await expectClosedWithoutMovingFocus();
+        },
+      );
+
+      test("a pointer close of a review that finishes before the keyboard close fails keeps focus still", async () => {
+        const held = await renderHeldClose("review");
+        held.closeWithKeyboard();
+        await held.discard(0);
+
+        held.closeWithPointer();
+        await held.succeed(1);
+        await expectClosedWithoutMovingFocus();
+
+        await held.fail(0);
+        await expectClosedWithoutMovingFocus();
+      });
+
+      test("a pointer close of a file waiting for the keyboard close to fail keeps focus still", async () => {
+        const held = await renderHeldClose("file");
+        held.closeWithKeyboard();
+        await held.discard(0);
+
+        // Discards of one draft run in order, so the second starts after the failure.
+        held.closeWithPointer();
+        await held.fail(0);
+        await held.succeed(1);
+
+        await expectClosedWithoutMovingFocus();
+      });
+
+      test.each<Kind>(["file", "review"])(
+        "a pointer close takes over from a slow keyboard %s close that succeeds",
+        async (kind) => {
+          const held = await renderHeldClose(kind);
+          held.closeWithKeyboard();
+          await held.discard(0);
+
+          held.closeWithPointer();
+          await held.succeed(0);
+          await expectClosedWithoutMovingFocus();
+
+          await held.succeed(1);
+          await expectClosedWithoutMovingFocus();
+        },
+      );
+
+      test("Close others takes over from a keyboard close still in progress", async () => {
+        const held = await renderHeldClose("review");
+        held.closeWithKeyboard();
+        await held.discard(0);
+
+        fireEvent.contextMenu(screen.getByRole("tab", { name: "Terminal 1" }));
+        fireEvent.click(await screen.findByText("Close others"), { detail: 1 });
+        await held.succeed(1);
+        await expectClosedWithoutMovingFocus();
+
+        await held.succeed(0);
+        await expectClosedWithoutMovingFocus();
+      });
+
+      test("a late failure stays silent while Close all still waits for another review", async () => {
+        const held = await renderHeldClose("review");
+        act(() =>
+          appCommandStore(paneLayoutStore)
+            .getState()
+            .addTab(
+              "default",
+              {
+                id: "other-review",
+                type: "multi-review",
+                multiReviewTabData: { environmentId, workflowId: "other" },
+              },
+              environmentId,
+            ),
+        );
+        appCommandStore(multiReviewStore).setState((state) => ({
+          workflows: new Map(state.workflows).set("other", { phase: "cancelled" } as never),
+        }));
+        await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));
+        held.closeWithPointer();
+        await held.discard(0);
+
+        fireEvent.contextMenu(screen.getByRole("tab", { name: "Terminal 1" }));
+        fireEvent.click(await screen.findByText(/close all/i), { detail: 1 });
+        await held.succeed(1);
+        await held.discard(2);
+        expect(paneTabIds()).toEqual(["one", "other-review"]);
+        await held.fail(0);
+        expect(mockToastError).not.toHaveBeenCalled();
+
+        await held.succeed(2);
+        await waitFor(() => expect(paneTabIds()).toEqual([]));
+      });
+
+      test("a late failure does not cancel the focus handoff of a newer keyboard close", async () => {
+        const held = await renderHeldClose("review");
+        held.closeWithKeyboard();
+        await held.discard(0);
+        held.closeWithKeyboard();
+        await held.discard(1);
+
+        await held.fail(0);
+        await held.succeed(1);
+
+        await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(1));
+        expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Terminal 1" }));
+      });
+    });
 
     test("arrow keys, Home and End move focus without selecting", () => {
       renderStrip(["one", "two", "three"]);

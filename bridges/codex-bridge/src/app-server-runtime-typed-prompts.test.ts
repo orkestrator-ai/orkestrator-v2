@@ -7,6 +7,7 @@ import {
   harness,
   threadPayload,
   type Harness,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import {
   MAX_TYPED_PROMPT_CHARS,
@@ -16,6 +17,8 @@ import {
   typedPromptRecordPath,
 } from "./sessions/typed-prompts.js";
 import type { NormalizedMessage } from "./messages/types.js";
+
+useRuntimeHarness();
 
 const TIDY_PATH = "/tmp/ws/.codex/skills/tidy/SKILL.md";
 

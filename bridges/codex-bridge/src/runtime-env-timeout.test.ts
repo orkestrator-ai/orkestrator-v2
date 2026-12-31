@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CommandFailedError } from "@orkestrator/protocol/node/command-capture";
-import { harness } from "./app-server-runtime-test-harness.js";
+import { harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
 import { fingerprintRuntimeEnvironment, refreshRuntimeEnvironment } from "./runtime-env.js";
 import { RUNTIME_ENV_REREAD_BACKSTOP_MS, runtimeEnvironmentInputs } from "./runtime-env-inputs.js";
 import {
@@ -12,6 +12,8 @@ import {
   runRuntimeEnvironmentShell,
   type RuntimeEnvironmentShell,
 } from "./runtime-env-shell.js";
+
+useRuntimeHarness();
 
 const MANAGED = [
   "PATH",

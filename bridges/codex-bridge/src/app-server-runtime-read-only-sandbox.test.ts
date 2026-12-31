@@ -18,6 +18,7 @@ import {
   harness,
   type Harness,
   threadPayload,
+  useRuntimeHarness,
 } from "./app-server-runtime-test-harness.js";
 import {
   CODEX_READ_ONLY_RULES_FILENAME,
@@ -28,6 +29,8 @@ import {
   CODEX_READ_ONLY_APPROVAL_REFUSAL,
   CODEX_READ_ONLY_MCP_APPROVAL_REFUSAL,
 } from "./codex-read-only-sandbox.js";
+
+useRuntimeHarness();
 
 const REASON = "Codex's command sandbox cannot run commands in this container.";
 

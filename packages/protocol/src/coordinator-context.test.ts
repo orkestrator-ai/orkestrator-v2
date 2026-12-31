@@ -157,7 +157,7 @@ describe("buildCoordinatorContext", () => {
         "Authorized merge is Off. Never merge a pull request.",
       );
       expect(buildCoordinatorRules({ ...main, authorizedMerge: "on-request" })).toContain(
-        "Only merge the specific PR explicitly requested this turn",
+        "Merge only what this turn's Merge permission names",
       );
     });
 
@@ -316,6 +316,9 @@ describe("buildCoordinatorContext", () => {
     test("names what is not a sure wake, the user's merges first", () => {
       expect(line({ readyPullRequests: 2 })).toBe(
         "Nothing pending is sure to wake this conversation. Not a sure wake: 2 pull requests waiting only for the user's merge.",
+      );
+      expect(line({ requestedPullRequests: 1 })).toBe(
+        "Nothing pending is sure to wake this conversation. Not a sure wake: 1 pull request ready for you to merge, as the user already asked.",
       );
       expect(line({ readyPullRequests: 1 }, "autonomous")).toContain(
         "1 pull request ready for you to merge",

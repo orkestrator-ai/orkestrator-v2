@@ -32,6 +32,7 @@ import {
 import { startDevelopment } from "./lifecycle.js";
 import * as profileIo from "./profile-io.js";
 import * as bridgeBuilds from "./bridge-builds.js";
+import { waitForPublishedPid } from "../../../../tests/helpers/published-pid.js";
 
 const directories: string[] = [];
 
@@ -601,9 +602,7 @@ describe("bridge build lock", () => {
       let contender: ReturnType<typeof launch> | undefined;
       try {
         await until("the holder's writer", () => exists("writer-ready"));
-        await until("the fake Turbo PID", () => exists("turbo-pid"));
-        const turboPid = Number(await readFile(path.join(root, "turbo-pid"), "utf8"));
-        expect(turboPid).toBeGreaterThan(0);
+        const turboPid = await waitForPublishedPid(path.join(root, "turbo-pid"), "the fake Turbo");
         holder.kill("SIGKILL");
         await holder.exited;
         await writeFile(path.join(root, "release-turbo"), "");

@@ -234,8 +234,10 @@ const NO_LIST: SubmittedTestList = {
 
 /** How to run the entries: a newer hand-over wins where it says anything. */
 function mergeSubmissions(earlier: SubmittedTestList, next: SubmittedTestList): SubmittedTestList {
+  // The state keeps the claims, with what became of each.
+  const { cannotRunHere: _claims, ...list } = next;
   return {
-    ...next,
+    ...list,
     // The entries themselves live in the state's items.
     tests: [],
     checks: next.checks.length > 0 ? next.checks : earlier.checks,

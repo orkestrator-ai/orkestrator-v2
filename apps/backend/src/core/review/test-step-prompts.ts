@@ -29,6 +29,7 @@ import {
   addressFindingsPrompt,
   currentListSection,
   failedTestRules,
+  refusedClaimsSection,
   FINDING_LINES,
   NO_TESTS_BETWEEN_FIXES,
   REFERENCE_UPDATE_RULE,
@@ -69,7 +70,7 @@ export function multiReviewPreparationPrompt(targetBranch: string): string {
 const LIST_BLOCK = `one fenced code block with the info string \`${TEST_LIST_BLOCK}\` and only this JSON object in it:
 
 \`\`\`${TEST_LIST_BLOCK}
-{"tests":[{"kind":"file","target":"src/app.test.ts","reason":"..."}],"checks":["..."],"testFilesCommand":null,"fullSuiteCommand":"...","fullSuiteRequest":null,"notCovered":[],"noTestsReason":null}
+{"tests":[{"kind":"file","target":"src/app.test.ts","reason":"..."}],"checks":["..."],"testFilesCommand":null,"fullSuiteCommand":"...","fullSuiteRequest":null,"notCovered":[],"noTestsReason":null,"cannotRunHere":[]}
 \`\`\``;
 
 /**
@@ -118,6 +119,7 @@ export function multiReviewFixPrompt(
     ? [
         testResultsSection(state, testing?.resultPackage?.filePath),
         failedTestRules(targetBranch, preExisting, requiresChangeTests(state)),
+        refusedClaimsSection(state),
       ]
     : [];
   const listProblem = state?.listProblem;

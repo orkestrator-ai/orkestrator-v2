@@ -107,3 +107,23 @@ Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. Four own
 ```bash
 mise run test:logged -- --name wroot --show-output -- taskset -c 4,5 bun test tests/unit/components/FeaturesView.test.tsx tests/unit/multi-environment-ui-perf.integration.test.ts --parallel=2 --rerun-each=4 --only-failures
 ```
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The bounds added on 2026-12-08 have named the step. The job logs of 426 failed
+CI runs from 2026-12-08 to 2026-12-30 were searched. `chromium.launch` ran out
+its 40 s limit in runs 48931926583 (2026-12-12), 50200284260 and 50340520229
+(both 2026-12-18). In each, the launch log shows that Chromium had started.
+The later 303 completed CI runs (2026-12-20 to 2026-12-30, Bun 1.5.0) contain
+no such failure.
+
+That fits the child-process events Bun 1.4.4 lost ([upstream
+record](../../../upstream-issues/bun-nested-tick-loses-child-process-events.md)),
+but a direct check did not confirm it: about 1,350 Chromium launches with a
+nested event loop, divided between Bun 1.4.4 and 1.5.0, never hung on either.
+The owner passed 8 of 8 under contention.
+
+**Still open because** the link to Bun is not proven. Close it when CI has
+stayed clean for longer or the hang is reproduced on 1.4.4 and not on 1.5.0.

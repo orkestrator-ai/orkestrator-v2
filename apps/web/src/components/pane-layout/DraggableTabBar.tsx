@@ -1,8 +1,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useCallback } from "react";
-import { isMultiReviewTerminalPhase } from "@orkestrator/protocol/multi-review";
 import { toast } from "sonner";
 import { SortableContext, horizontalListSortingStrategy } from "@dnd-kit/sortable";
-import { multiReviewStore } from "@/stores/multiReviewStore";
 import { usePaneLayoutStore } from "@/stores/paneLayoutStore";
 import { useFileDirtyStore } from "@/stores/fileDirtyStore";
 import { useNodeScope } from "@/lib/node-scope/providers";
@@ -24,6 +22,7 @@ import {
   presentedPaneTabs,
   usePendingAgentTabCloses,
 } from "./close-agent-tab";
+import { closeMultiReviewTab } from "./close-multi-review-tab";
 import { TabLaunchPlaceholder, useEnvironmentTabLaunches } from "./TabLaunchShimmer";
 import { moveTabFocus, TAB_STRIP_CLASS } from "./TabShell";
 import {
@@ -37,7 +36,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { createLogger, formatLogError } from "@/lib/logger";
-import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { useNativeSessionActivity } from "@/stores/nativeSessionActivityStore";
 
 const log = createLogger("web.pane-layout");
@@ -66,9 +64,7 @@ export function DraggableTabBar({
   dragOverPaneId,
   isPaneFocused = false,
 }: DraggableTabBarProps) {
-  const nodeBackend = useScopeBackend();
   const removeTab = usePaneLayoutStore((state) => state.removeTab);
-  const multiReviews = useNodeScope().store(multiReviewStore);
   const launches = useEnvironmentTabLaunches(environmentId);
   // A launch lands in the focused pane, so its placeholder sits there too.
   const placeholders = isPaneFocused ? launches.filter((launch) => !launch.arrived) : [];
@@ -159,36 +155,6 @@ export function DraggableTabBar({
   // All tabs can be closed
   const canClose = true;
 
-  const closeParentMultiReviews = useCallback(
-    async (tabIds: string[]): Promise<Set<string>> => {
-      const parents = tabIds.flatMap((tabId) => {
-        const tab = pane.tabs.find((candidate) => candidate.id === tabId);
-        const data = tab?.multiReviewTabData;
-        return tab?.type === "multi-review" && data && !data.reviewerId
-          ? [{ tabId, workflowId: data.workflowId }]
-          : [];
-      });
-      const failedTabIds = new Set<string>();
-      for (const { tabId, workflowId } of parents) {
-        const phase = multiReviews.getState().workflows.get(workflowId)?.phase;
-        // Active, failed, and not-yet-hydrated reviews remain backend-owned when
-        // hidden. The launcher can reattach them, preserving background work.
-        if (!phase || !isMultiReviewTerminalPhase(phase)) continue;
-        try {
-          await nodeBackend.deleteMultiReviewWorkflow(workflowId);
-          multiReviews.getState().removeWorkflow(workflowId);
-        } catch (error) {
-          failedTabIds.add(tabId);
-          toast.error("Could not close Multi Review", {
-            description: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-      return failedTabIds;
-    },
-    [multiReviews, pane.tabs, nodeBackend],
-  );
-
   const isRefreshableAgentTab = useCallback(
     (type: PaneLeaf["tabs"][number]["type"]) =>
       type === "agent-native" ||
@@ -198,12 +164,20 @@ export function DraggableTabBar({
     [],
   );
 
+  // The keyboard close whose tab hands its focus on once it is gone.
   const keyboardClosedTabRef = useRef<{ tabId: string; index: number } | null>(null);
 
   const closeRequestedTabs = useCallback(
     async (tabIds: string[], confirmed = false) => {
       const tabs = pane.tabs.filter((tab) => tabIds.includes(tab.id));
       if (tabs.length === 0) return;
+      // A failure can arrive after a newer close was asked for, so it forgets
+      // only the keyboard close it belongs to.
+      const keyboardClose = keyboardClosedTabRef.current;
+      const forgetKeyboardClose = (failedTabIds: ReadonlySet<string>) => {
+        if (!keyboardClose || keyboardClosedTabRef.current !== keyboardClose) return;
+        if (failedTabIds.has(keyboardClose.tabId)) keyboardClosedTabRef.current = null;
+      };
 
       const confirmDirtyFiles = () => {
         const dirtyFiles = tabs.filter((tab) => tab.type === "file" && isDirty(tab.id));
@@ -234,7 +208,7 @@ export function DraggableTabBar({
       try {
         await Promise.all(awaitedIds.map(discardTabDraft));
       } catch (error) {
-        keyboardClosedTabRef.current = null;
+        forgetKeyboardClose(new Set(awaitedIds));
         log.warn("draft.discard-failed", {
           environmentId,
           tabCount: awaitedIds.length,
@@ -244,34 +218,41 @@ export function DraggableTabBar({
       }
 
       if (draftScope.disposed || (!confirmed && confirmDirtyFiles())) return;
-      const failedTabIds = await closeParentMultiReviews(awaitedIds);
-      if (draftScope.disposed) return;
-      if (keyboardClosedTabRef.current && failedTabIds.has(keyboardClosedTabRef.current.tabId)) {
-        keyboardClosedTabRef.current = null;
+      const failedTabIds = new Set<string>();
+      const remainingTabIds: string[] = [];
+      for (const tab of tabs) {
+        if (!awaitedIds.includes(tab.id)) continue;
+        if (tab.type !== "multi-review") remainingTabIds.push(tab.id);
+        else if (!(await closeMultiReviewTab(tab, environmentId, draftScope))) {
+          failedTabIds.add(tab.id);
+        }
       }
-      const closableTabIds = awaitedIds.filter((tabId) => !failedTabIds.has(tabId));
-      for (let i = closableTabIds.length - 1; i >= 0; i--) {
-        clearDirty(closableTabIds[i]!);
-        removeTab(pane.id, closableTabIds[i]!, environmentId);
+      if (draftScope.disposed) return;
+      forgetKeyboardClose(failedTabIds);
+      for (const tabId of remainingTabIds.toReversed()) {
+        clearDirty(tabId);
+        removeTab(pane.id, tabId, environmentId);
       }
     },
-    [
-      clearDirty,
-      closeParentMultiReviews,
-      discardTabDraft,
-      draftScope,
-      environmentId,
-      isDirty,
-      pane,
-      removeTab,
-    ],
+    [clearDirty, discardTabDraft, draftScope, environmentId, isDirty, pane, removeTab],
+  );
+
+  // Only a single keyboard close hands focus on. Any other close of the same tab
+  // takes over from one still in progress, whether that one succeeds or fails.
+  const closeWithoutFocusHandoff = useCallback(
+    (tabIds: string[]) => {
+      const keyboardClose = keyboardClosedTabRef.current;
+      if (keyboardClose && tabIds.includes(keyboardClose.tabId)) {
+        keyboardClosedTabRef.current = null;
+      }
+      void closeRequestedTabs(tabIds);
+    },
+    [closeRequestedTabs],
   );
 
   const handleClose = useCallback(
-    (tabId: string) => {
-      void closeRequestedTabs([tabId]);
-    },
-    [closeRequestedTabs],
+    (tabId: string) => closeWithoutFocusHandoff([tabId]),
+    [closeWithoutFocusHandoff],
   );
 
   // Closing a tab from the keyboard removes the element holding focus. Focus
@@ -330,23 +311,23 @@ export function DraggableTabBar({
   }, [reselection]);
 
   const handleCloseAll = useCallback(() => {
-    void closeRequestedTabs(visibleTabs.map((tab) => tab.id));
-  }, [closeRequestedTabs, visibleTabs]);
+    closeWithoutFocusHandoff(visibleTabs.map((tab) => tab.id));
+  }, [closeWithoutFocusHandoff, visibleTabs]);
 
   const handleCloseOthers = useCallback(
     (tabId: string) => {
-      void closeRequestedTabs(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
+      closeWithoutFocusHandoff(visibleTabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id));
     },
-    [closeRequestedTabs, visibleTabs],
+    [closeWithoutFocusHandoff, visibleTabs],
   );
 
   const handleCloseToRight = useCallback(
     (tabId: string) => {
       const index = visibleTabs.findIndex((tab) => tab.id === tabId);
       if (index < 0) return;
-      void closeRequestedTabs(visibleTabs.slice(index + 1).map((tab) => tab.id));
+      closeWithoutFocusHandoff(visibleTabs.slice(index + 1).map((tab) => tab.id));
     },
-    [closeRequestedTabs, visibleTabs],
+    [closeWithoutFocusHandoff, visibleTabs],
   );
 
   const pendingCloseTabLabel = useMemo(() => {

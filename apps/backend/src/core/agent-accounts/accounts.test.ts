@@ -143,6 +143,15 @@ async function settledLogin() {
   }
 }
 
+/**
+ * Waits until every model list check queued so far has finished. A sign-in and
+ * an account switch each queue one and do not wait for it. Checks run one at a
+ * time, so an empty run queued behind them starts when they are done.
+ */
+function modelListChecksSettled(): Promise<void> {
+  return context.runtime.localServers.catalogSeeds.exclusive(async () => undefined);
+}
+
 async function addCodexAccount(email: string, accountId: string) {
   await startAgentAccountLogin(context, "codex", {
     spawnImpl: fakeCodexLogin(codexAuth(email, accountId)),
@@ -394,8 +403,6 @@ describe("agent accounts", () => {
           downloads.length = 0;
           spies[1].mockClear();
         },
-        /** The checks queued so far have run. */
-        settled: () => catalogSeeds.exclusive(async () => undefined),
         restore: () => spies.forEach((spy) => spy.mockRestore()),
       };
     }
@@ -425,21 +432,21 @@ describe("agent accounts", () => {
         catalogue.reset();
 
         await signIn({ accountId, reauthenticate: true });
-        await catalogue.settled();
+        await modelListChecksSettled();
         expect(catalogue.downloads).toEqual([]);
         expect(catalogue.cooldowns).toHaveBeenCalledWith("claude");
 
         await setActiveAgentAccount(context, "claude", accountId);
-        await catalogue.settled();
+        await modelListChecksSettled();
         expect(catalogue.downloads).toEqual(["claude"]);
 
         await signIn({ reauthenticate: true });
-        await catalogue.settled();
+        await modelListChecksSettled();
         expect(catalogue.downloads).toEqual(["claude", "claude"]);
 
         // Choosing the account already in use changes no login.
         await setActiveAgentAccount(context, "claude", accountId);
-        await catalogue.settled();
+        await modelListChecksSettled();
         expect(catalogue.downloads).toHaveLength(2);
       } finally {
         catalogue.restore();
@@ -618,6 +625,9 @@ describe("agent accounts", () => {
 
     test("keeps successful reauthentication non-fatal when post-login catalogue lookup fails", async () => {
       const accountId = await addActiveClaudeAccount("claude-cache-failure");
+      // Making the account active started a lookup of its own. It must be over
+      // before the counter is installed, or it is counted as the renewal's.
+      await modelListChecksSettled();
       let cacheReads = 0;
       context.storage.getAgentModelCatalogCache = async () => {
         cacheReads += 1;
@@ -636,7 +646,8 @@ describe("agent accounts", () => {
           accountId,
           mode: "reauthenticate",
         });
-        await Promise.resolve();
+        // The renewal queued its lookup before it reported success.
+        await modelListChecksSettled();
         expect(cacheReads).toBe(1);
       } finally {
         warn.mockRestore();

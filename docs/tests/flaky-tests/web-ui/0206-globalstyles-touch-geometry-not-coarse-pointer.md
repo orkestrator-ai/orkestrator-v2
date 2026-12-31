@@ -58,3 +58,13 @@ the first navigation) and a Chromium report.
 Base `fc552f5` on Linux with `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The [six-worker Chromium run](0382-component-browser-parallel-load.md#web-ui-sweep-2026-12-16) used four cores, four repetitions and no retries. Mobile touch geometry passed 4/4.
 
 Still open. Capture the failing context’s touch capability and pointer media state before and after navigation to distinguish missing emulation from a page replacement.
+
+## Sweep note (2026-12-30): still open
+
+Base `c98f6d378`, Linux arm64, Bun 1.5.0.
+
+The mobile case passed 16 of 16 under load.
+
+**Still open because** the wrong media-query value was not reproduced. A
+recurrence needs the context's touch capability and the pointer media state
+before and after the navigation.

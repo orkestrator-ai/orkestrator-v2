@@ -88,6 +88,7 @@ and a `testList`.
 | `fullSuiteRequest` | The sentence of the project's instructions or the ticket that asks for the full suite for this change, word for word; null when none does ([who can ask](#how-long-the-list-gets)) |
 | `notCovered` | Changed behaviour no test covers |
 | `noTestsReason` | Why an empty list is right. Recorded with the results and shown in the pull request. Enough only for a change that edits no code, or in a project without any test |
+| `cannotRunHere` | Failing tests this machine cannot run, each with the name of what is missing, as the test's own output gives it. Only a [claim](#what-a-fix-says-cannot-run-here): it settles nothing unless Orkestrator finds the same |
 
 A list is a claim. An empty list for a change to code opens one Fix session
 that only completes it. A second empty answer passes on only when all of this
@@ -157,7 +158,9 @@ when the list has only one entry for many refused commands.
 **A problem on this machine** is told apart from a failing product: a missing
 tool (`missing-tool.ts`), Docker that cannot be used (`docker-unavailable.ts`),
 a runner that was killed, a run that was cut off. A tool or Docker missing
-halfway through a command counts too, whatever tests passed before it. The entry
+halfway through a command counts too, whatever tests passed before it. A command
+that ran and in which only some tests need something this machine lacks is judged
+[test by test](#a-test-this-machine-cannot-run). Any other such entry
 is tried once more. If the problem remains it is a gap that names the tool or
 the problem, and no Fix is asked for. A time limit, a command that printed
 nothing and a wrong path go to Fix once. A machine that is only busy is no such
@@ -184,6 +187,74 @@ hold, or the failure goes to Fix as any other:
 The step only reports the problem. It never changes Docker or its permissions. A
 client library's own error, such as docker-py's, is not recognised.
 
+### A test this machine cannot run
+
+One failing test counts as a problem of the machine when both of these hold
+(`review/validation-missing-tools.ts`, used by `test-selection/failing-tests.ts`):
+
+- **Its own output names a program or library as missing**, in a form shells,
+  language runtimes, the dynamic loader or Playwright use: `sh: 1: x: not found`,
+  `spawn x ENOENT`, `error while loading shared libraries`, Playwright's list of
+  missing libraries. No tool is listed by name. A free sentence such as "x is not
+  installed" counts only beside a package manager's command that installs `x`,
+  because any program can print it. Source lines, stack frames and the value an
+  assertion expected are not output. Beside the test's own error, what Bun printed
+  for that test counts, but only when no other test can have printed it and the
+  test failed because a program did: a failing exit code, or for an assertion a
+  received 127, which shells answer for a missing program.
+- **It really is missing on the machine that ran the test.** Programs are looked
+  up in the `PATH` of the process and of a login shell and in the usual folders,
+  libraries with `ldconfig` and in the library folders, packages with
+  `dpkg-query`. What cannot be looked up counts as present, such as a package whose
+  database cannot be read. So does a path inside the repository or a temporary
+  folder: those are the project's files. The answer always comes from this look,
+  never from the saved results. A path is recorded without the home folder of a
+  user.
+
+It stays an ordinary failure, whatever its output says, when
+
+- the test passes on the merge base on this machine;
+- lines the change adds or removes name the program, or the merge base is
+  unknown: the change may have made it necessary, or misspelled it;
+- an assertion failed and the test's file names the program itself, or cannot be
+  read: a test about a missing program prints the same words. That holds whether or
+  not the change edits the file, unless the test is known to fail without the
+  change too.
+
+A command that fails only through such tests, beside ones that fail without the
+change too, is a gap at once: no second try, which would find the same machine,
+and no Fix. It is one gap that names what is missing, also where a suite would
+otherwise be split into its files. A test that fails without the change as well
+stays a failure nobody has to repair, and when it lacks something here its entry
+is named as a gap all the same (`recordKnownMachineGaps`). When other tests fail
+as well, or no named test explains the failure, the entry stays failed for those
+alone. Its text says how many more cannot run here, and Fix is told that those
+are settled.
+
+A wrong gap hides a break and a missed one costs a Fix, so everything in doubt is
+an ordinary failure. Windows is not looked at, and neither are macOS's own
+libraries.
+
+### What a Fix says cannot run here
+
+A Fix can hand over `cannotRunHere`. Orkestrator looks for each name in that
+test's own message and printed output, now also in plainer wordings such as "x not
+found on your PATH", and looks it up on the machine as above. The name has to be
+spelled as the test prints it: `GIT` is another program than `git`.
+
+- **It holds** when both agree. The failure is judged again from the results that
+  are there, without another run, and is not sent to Fix any more. If the results
+  cannot be read any more, the entry runs once more. Here a name in the change's
+  own lines is allowed, since an agent looked at the case. A package of the
+  project that the change itself edits is not, and neither is a test that passes
+  without the change.
+- **It does not hold** when the program is installed, the test's output does not
+  name it, it cannot be looked up, or no failing test has that name. Then nothing
+  changes and the next prompt gives the reason (`refusedClaimsSection`).
+
+Claims stay on the list (`cannotRunHere`), so a later run looks for the same
+names. A list for a new check of a merge starts without them.
+
 ## Test gaps
 
 A gap is a required check without a pass that no Fix can settle. The entry keeps
@@ -195,7 +266,8 @@ never as passed.
 | --- | --- |
 | The file skipped every test in it | Nothing |
 | A command of the ticket that cannot run as written, or that an outside issue names and is not plainly a test | Nothing |
-| A missing tool, Docker that cannot be used, a killed runner, a run that was cut off | One more try |
+| Failing tests whose own output names what is [missing on this machine](#a-test-this-machine-cannot-run) | Nothing |
+| A command stopped by a missing tool, Docker that cannot be used, a killed runner, a run that was cut off | One more try |
 | A failure whose cause is unclear, a command that ran no tests, an entry without a result | One Fix |
 | A list that cannot run or names no test for a change to code | One correction |
 
@@ -207,11 +279,22 @@ never as passed.
   without naming one. Two things do make it one, and the reason says that it
   failed before: a problem of the machine that then keeps it from running, and a
   test file of this branch that Fix removed or renamed and names no more.
+- **The change answers for tests, not for suites.** An entry keeps the names of
+  its open failing tests (`failures`), and `caused` stands on those the change
+  broke. Once each of them has passed, what else fails in the suite is judged on
+  its own evidence: with none, it is an unclear failure that gets its one Fix and
+  is then a gap. A test that is not in the results any more has not passed, so the
+  entry still answers for it, and a suite is not split into files that could not take
+  that over. The exception is a runner that only counts the tests that pass: there
+  the test counts as repaired when others passed and every failure is named. A JUnit
+  report names them all. An entry answers as a whole, as before, when it was recorded
+  without names or more than 100 tests fail (`CHANGE_TEST_LIMITS.failures`).
 - **Gaps use up no fix rounds.** A Fix that is asked for gaps alone is counted in
   `gapRounds` and left out of the round limit (`pipelineRoundsUsed`). Restarting
   an earlier round takes back the gap rounds after it (`gapIterations`). There can
   be no more such rounds than the limit allows, and each entry gets one
   (`fixAsked`). An unclear failure beside a caused one goes along in its Fix.
+  A test that starts to fail later gets its own (`asked`).
 - **A gap holds for its run.** When a later commit affects the entry it runs
   again, and a pass removes the gap.
 - **A gap is no merge condition.** It is not in `pr-merge-readiness.ts`, and a
@@ -317,6 +400,31 @@ list that held nothing else counts as empty, and its correction is told why.
 - **A file whose every test skipped itself** tested nothing, so it is a
   [gap](#test-gaps). Fix is not asked about it. A `runners` rule with
   `command: null` and a reason reports such a file as not covered instead.
+- **A command that failed only because a file skipped itself** keeps its passes
+  (`skip-check.ts`). Some runners exit with an error for such a file, and the report
+  then looks the same as after a crash that no test shows. When a complete JUnit
+  report holds no failure, shows every file and has one whose tests all skipped, two
+  short commands run: that file by itself (`skipCheck`), and the quickest file that
+  passed by itself, as the control. The other passes wait as not finished
+  (`besideSkip`). They count and do not run again when the skip alone gives the same
+  exit code, again with nothing but skipped tests, and the control passes. If not,
+  they run again without the skipping file, and a failure then is theirs. That run is
+  never refused for want of [tries](#running-it).
+  - From then on the skipping file runs in a command of its own, so one run settles
+    all of them after a repair.
+  - A file that passed as the only one runs again by itself at once: that settles it
+    without a comparison. So do files whose runner takes a whole package (Cargo),
+    after one more run of it: nothing in it can run apart.
+  - An exit code above 128 means that a signal ended the command. That is a crash, so
+    nothing is compared and the passes run again.
+  - What this cannot see is a second problem that comes from a waiting file, leaves no
+    trace in the report or the output, and ends with the same exit code as the skip.
+- **A failure outside the listed files**, such as an error no test caught, is no
+  skip. It may stand in the report, or only in the output, where the
+  [triage](review-preparation.md#failure-triage) finds it (`outsideTests`). The files
+  that passed count as failed with an unclear cause, and the one that skipped itself
+  stays a gap. When every file of the command skipped itself, they fail that way, so
+  the error stays open.
 - **A change cannot waive its own tests.** When it edits the rules, a
   `command: null` runner counts only for files the merge base's rules leave out
   as well (`baseConfig` in the scan). Any other file stays on the list, whether
@@ -605,6 +713,63 @@ is gone or does not answer any more is replaced by itself
   named runs again after any later commit, one that only edits documentation
   included.
 
+### Changed packages
+
+An environment installs its packages once, when it is created. A pipeline's
+branch can take in commits later, through a merge, a rebase or a resolved
+conflict, and those can change what has to be installed. The worker therefore
+checks before a run's first command (`review/package-install.ts`):
+
+- **What counts.** A package manifest, a lock file or a package patch of any
+  common package manager differs from the last install, and a commit from outside
+  the branch changed it. A patch outside a `patches/` folder counts when a
+  manifest names it. The branch's own package changes do not count: the agent that
+  makes them installs them. Git's history answers this (merges, and the rebases,
+  fast-forwards and resets in the checkout's reflog, for when the target's tracking
+  ref is old), so a run without such a commit starts no install.
+- **What runs.** The project's own setup commands, as at creation: `setupLocal` in
+  the user's login shell, or the `setupContainer` steps. No package manager is
+  known by name. Without setup commands nothing runs. A local environment's
+  commands share one shell. Each container step gets its own, which starts in the
+  workspace, as `docker/workspace-setup.sh` does it. `aptPackages` and the root
+  steps of a container do not run again.
+- **Approval stays as it was.** A local environment's commands run only when they
+  are [trusted on this machine](setup-approval.md). Nobody is asked: commands
+  without trust do not run, and the tests are reported as below. An agent that
+  resolves conflicts is told never to run them itself: it installs only with a
+  command the repository's instructions name.
+- **When it fails** no test runs. Each entry says that the packages could not be
+  installed, the number of the setup command that failed and where its output is
+  (`package-install.txt` beside the run's results). The command itself is not
+  shown, because it may hold a token. Setup commands in `orkestrator-ai.json` that
+  cannot be read count as a failure too. That is a problem of the
+  machine: it is tried once more and is then a [gap](#test-gaps), without a Fix.
+- **The checkout is put back as it was.** Every file Git does not ignore, and what
+  is staged, is read into Git's object store before the install and restored after
+  it, whether it succeeded or not. That covers files that already had uncommitted
+  changes, and new files are removed. What an install is for therefore has to be
+  ignored by Git, as `node_modules` is. A submodule stays where the install moved it.
+- **Nothing is lost by that.** Git cannot tell an install's change from one a person
+  saved meanwhile. What the files held is therefore first kept under
+  `refs/orkestrator/package-install/` (the newest 50), in the form of a stash. When
+  more than lock files was put back, the run's limitations name the files and the ref.
+- **A cleanup that fails is a failed install.** The result is read again before the
+  install counts. When the branch moved to another commit meanwhile, nothing is put
+  back and the tests do not run.
+
+The commit of the last install is kept in the checkout's own Git folder, so each
+environment answers for itself, on whatever machine it runs. Until there is one,
+the commit the environment was created from counts. From an install's start until it
+succeeds the record says `unknown`, so a half-finished install is always repeated.
+The state before it is kept under `refs/worktree/orkestrator/` until the cleanup is
+done: when the worker is killed in between, the next run on the same commit puts the
+checkout back first. On a later commit it cannot tell the leftovers from new work and
+leaves them. An install has 30 minutes
+(`ORKESTRATOR_PACKAGE_INSTALL_TIMEOUT_MS`) and holds no place in the machine's test
+queue. It happens only in a build pipeline's own environment, in both test orders.
+[Long checks](pipeline-long-checks.md) never install, because an agent is at work
+beside them, and neither does a Multi Review of any other environment.
+
 ### A test runner that hangs or is gone
 
 A worker writes a sign of life twice a second. When it stops doing so, the step
@@ -814,8 +979,10 @@ under 5 minutes, and only when neither a person nor the app stopped it
 | The machine had no room, or something else kept it from starting | Stays queued. After 12 hours, or 5 such failures in a row, [not completed](#when-the-machine-is-full), and tried again by itself |
 | A failure the change caused | Fix, then Test |
 | A failure the evidence cannot place, no result, or no tests ran | Fix once, then a gap |
-| A problem on this machine, after one more try | A gap |
+| Tests that only lack a program or library this machine really does not have | A gap |
+| Any other problem on this machine, after one more try | A gap |
 | A file that skipped itself, or a command of the ticket that cannot run | A gap |
+| A command that failed beside a file that skipped itself, with no failure in its report or output | [That file and one that passed run alone](#what-a-result-settles), then their results decide what the other passes are worth |
 | Only gaps are left | Verify, then the pull request |
 | Fix committed nothing and a failure the change caused remains | Pause, naming it |
 | The round limit is reached with such a failure | The build fails, naming it |
@@ -981,7 +1148,8 @@ on the machine that runs the review decides.
 | Address Findings ended on its own, was custom, or the user kept talking to it | Test, once the conversation is idle |
 | Address Findings was stopped or failed | Nothing runs |
 
-An Address Findings answer ends with a fenced `orkestrator-test-list` block. A
+An Address Findings answer ends with a fenced `orkestrator-test-list` block,
+which can hold `cannotRunHere` as well. A
 missing or unreadable one never blocks: Orkestrator's own checked list covers
 those changes and the result says so.
 
@@ -1001,7 +1169,8 @@ The block's name and how it is read are shared by the backend and the interface
 | A failure the evidence cannot place, no result, or no tests ran | The same once with automatic fixes on, then a gap. A gap at once with them off |
 | A failure the change caused, automatic fixes off | Blocked, naming the entries. The user can address them or run the tests again |
 | A repair committed nothing, or three repairs were used, and such a failure remains | Blocked |
-| A problem on this machine, after one more try | A gap, without Address Findings |
+| Tests that only lack a program or library this machine really does not have | A gap, without Address Findings |
+| Any other problem on this machine, after one more try | A gap, without Address Findings |
 | The machine had no room, or something else kept it from starting | As in a build: stays queued, then [not completed](#when-the-machine-is-full) and tried again by itself |
 
 - **The rules for [required checks](#required-checks) and [gaps](#test-gaps) are
@@ -1050,6 +1219,22 @@ the counts, the gaps and any reason no pull request opened
 - Default (chosen): every project gets the shorter build. A project whose tests
   cannot be traced relies on its agents' list and its own rules, and the result
   says so. `before-review` brings the full validation back.
+
+**Changed packages are installed with the project's setup commands.**
+- A package manager's own install command, chosen by lock file: faster where setup
+  also builds, but needs a rule per manager, misses workspaces and patches set up
+  another way, and would be a command nobody approved.
+- The setup commands (chosen): what the environment was created with, under the
+  approval that already exists. They may do more than install.
+
+**What changed in the checkout during an install is put back, with a copy kept.**
+- Leave files in place unless the install surely changed them: a person's edit stays
+  where it was saved, but nothing shows who changed a file, so what setup generates
+  would stay too and could be committed.
+- Install in another checkout: separates the two, but installed packages often hold
+  absolute paths and would not work in the checkout the tests run in.
+- Put back and keep a copy (chosen): the tests see the commit under test and no edit
+  is lost. A person who edits during an install has to fetch the edit from the ref.
 
 **Direct users and nearby tests, not everything that reaches the change.**
 - Everything reachable: catches indirect breaks. In this repository most
@@ -1101,6 +1286,26 @@ paused until the user accepted each check.
 - Go on and report each gap (chosen): no build waits, and the pull request, the
   build and the coordinator all name what has no pass. A change can merge with
   one. What the change itself broke still has to pass.
+
+**A test this machine cannot run is told by its own output and a look at the
+machine.**
+- Believe the agent that says so: catches every wording, but an agent can then
+  wave through a failure the change caused.
+- List the known tools: exact, but it fits one project and goes stale.
+- Read the forms in which programs report something missing, and look it up on
+  the machine (chosen). An unusual wording is missed and costs a Fix, in which the
+  agent can name the program for the same check.
+
+**A name in the change's own lines is no automatic problem of the machine.**
+- Accept it: a change that touches a sandbox and its tool gets its gap at once,
+  but one that starts a program nobody has, or misspells it, passes as well.
+- Leave it to Fix (chosen): one round is spent, and its claim is then checked.
+
+**The change answers for each test it broke.**
+- For the whole suite, as before: nothing it broke can be lost, but one repaired
+  test kept a build failing for others it never touched.
+- For the tests by name (chosen). A renamed test counts as not repaired until the
+  suite passes, because nothing shows that it was.
 
 **A test the machine had no room for keeps waiting.**
 - Give up after a while and record a gap, as before: the build always ends, but

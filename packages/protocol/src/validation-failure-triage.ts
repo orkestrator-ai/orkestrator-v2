@@ -143,6 +143,8 @@ export interface TriagedValidationCommand {
   unattributed: boolean;
   /** Why {@link unattributed} is true. */
   unattributedReason?: string;
+  /** The runner reported an error outside any test, such as one between two tests. */
+  outsideTests?: true;
 }
 
 export interface ValidationFailureTriage {
@@ -286,6 +288,7 @@ function isTriagedCommand(value: unknown): value is TriagedValidationCommand {
       "omittedFailures",
       "unattributed",
       "unattributedReason",
+      "outsideTests",
     ]) &&
     typeof value.command === "string" &&
     value.command.length > 0 &&
@@ -294,7 +297,8 @@ function isTriagedCommand(value: unknown): value is TriagedValidationCommand {
     value.failures.every(isTriagedFailure) &&
     isCount(value.omittedFailures) &&
     typeof value.unattributed === "boolean" &&
-    (value.unattributedReason === undefined || isBoundedText(value.unattributedReason))
+    (value.unattributedReason === undefined || isBoundedText(value.unattributedReason)) &&
+    (value.outsideTests === undefined || value.outsideTests === true)
   );
 }
 

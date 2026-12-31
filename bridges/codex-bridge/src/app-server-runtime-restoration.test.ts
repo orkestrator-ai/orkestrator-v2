@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { BridgeSessionStore } from "./sessions/persistence.js";
-import { deferredSignal, harness } from "./app-server-runtime-test-harness.js";
+import { deferredSignal, harness, useRuntimeHarness } from "./app-server-runtime-test-harness.js";
+
+useRuntimeHarness();
 
 test("a restoration failure releases waiters as unavailable and a later start retries", async () => {
   const h = await harness({}, { deferStart: true });

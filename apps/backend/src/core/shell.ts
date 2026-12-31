@@ -80,9 +80,13 @@ export const PARENT_BOUND_FUNCTIONS = [
  * wrapper. It ends once the backend closes the pipe, which it also does when it
  * sees the wrapper exit. It holds neither of the command's output pipes, so it
  * never delays the wrapper's `close`.
+ *
+ * A path that does not exist ends here with 127, the status a shell gives a
+ * missing command: `exec` in macOS's `/bin/sh` (Bash 3.2) reports 126 for it.
  */
 const PARENT_BOUND_LAUNCHER = [
   PARENT_BOUND_FUNCTIONS,
+  'case $1 in */*) [ -e "$1" ] || { echo "$1: not found" >&2; exit 127; } ;; esac',
   "c=$$",
   'i=$(born "$c")',
   '( trap "" HUP INT TERM; while read -r _; do :; done; end ) <&3 >/dev/null 2>&1 &',

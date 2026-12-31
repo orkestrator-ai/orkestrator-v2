@@ -25,7 +25,8 @@
  * kind of focused tab is measured on the same page, link and attribution.
  *
  * It then follows the inactive-environment path once: start terminal and
- * agent output in A, switch away until both finish, return, reload.
+ * agent output in A, switch away until both finish, return, reload. With D
+ * present, two more page loads type, or type and send, before D has connected.
  *
  * Only fixture strings, command names and numbers are read or reported.
  */

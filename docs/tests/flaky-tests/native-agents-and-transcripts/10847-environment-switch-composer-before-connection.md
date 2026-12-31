@@ -71,4 +71,12 @@ seed, which carries both parts, was accepted first.
   assertion and the fixed suite passed. With the state reads never answered, the
   fixed suite failed: the agent never connected. `agentPaintFaults` run over the
   traces of both real failures reports no fault.
-- **Stress:** STRESS_PLACEHOLDER
+- **Stress:** `mise run test:agent:environment-switch` passed 10 of 10 (up to
+  two at a time, one-minute load average 15 to 75), and
+  `mise run timing:interactions -- --environment-switch --focused-tabs --runs 6`
+  passed once. In two of those 16 first visits the composer led the connection,
+  by 76 and 78 ms, which the old assertion rejects. Both early-composer page
+  loads passed in all 11 invocations.
+- **Not covered:** Linux, a slow link, and providers other than Claude. The
+  order was not seen in eight visits of the production renderer at `e8955630f`,
+  which is too few to rule it out there.

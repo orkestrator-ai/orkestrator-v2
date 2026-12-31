@@ -19,7 +19,8 @@ import {
 import { NODE_REFUSAL_CODES, NodeRefusalError } from "@orkestrator/protocol/command-nodes";
 import { createProject } from "../storage/service.js";
 import { NodeInvalidResponseError, NodeOutcomeUnknownError } from "../nodes/index.js";
-import { isNotStarted, MAX_EVIDENCE_COPIES } from "../ticket-admission-copies.js";
+import { REMOTE_ANSWER_MS } from "../remote-answer.js";
+import { isNotStarted, MAX_EVIDENCE_COPIES, PEER_READ_MS } from "../ticket-admission-copies.js";
 import { applyTicketFence, guardReactivation } from "../ticket-fences.js";
 import {
   cleanupMachines,
@@ -158,6 +159,35 @@ test("a connection lost reading pipelines falls back to known copies only on a n
   await expect(admit(home, request(a, "z"))).rejects.toThrow("lost connection");
   expect(a.started).toBe(0);
   await expect(admit(home, request(b, "x"))).rejects.toThrow(`may hold ${old.id}`);
+});
+
+test("machines that are not the destination are read together, each within a short limit", async () => {
+  const { home, leaves, request, limits } = await fleet(3);
+  const [slow, destination, other] = [leaves[0]!, leaves[1]!, leaves[2]!];
+  const otherRead = Promise.withResolvers<void>();
+  // Reading one machine after the other would never reach the second.
+  slow.h.commands.set("get_projects", async () => {
+    await otherRead.promise;
+    throw new NodeOutcomeUnknownError("did not finish answering in time");
+  });
+  const projects = other.h.commands.get("get_projects")!;
+  other.h.commands.set("get_projects", async (args, context) => {
+    otherRead.resolve();
+    return projects(args, context);
+  });
+  expect(await admit(home, request(destination, "y"))).toMatchObject({ taskId: "y" });
+
+  const scans = limits.filter(
+    ({ name }) => name === "get_projects" || name === "list_build_pipelines",
+  );
+  expect(new Set(scans.map(({ nodeId }) => nodeId)).size).toBe(3);
+  for (const { nodeId, timeoutMs } of scans) {
+    // The destination must answer, so it keeps the link's own limit.
+    if (nodeId === destination.nodeId) expect(timeoutMs).toBeUndefined();
+    else expect(timeoutMs).toBeWithin(1, PEER_READ_MS + 1);
+  }
+  // A coordinator's start still has most of its time after the scan.
+  expect(PEER_READ_MS).toBeLessThan(REMOTE_ANSWER_MS / 2);
 });
 
 test("an unreadable answer from a responding peer stops the launch; a peer that cannot answer falls back", async () => {

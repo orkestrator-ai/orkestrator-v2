@@ -8,7 +8,7 @@ import { readStoredValue, seedStore, upgradedLaunchReceipt } from "../storage/te
  * node's ID, and the work is routed to the node (simulated).
  */
 import { registrarFrom } from "./registry-contracts.js";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { incompatibility, unsupportedField } from "@orkestrator/protocol/contract/errors";
 
 import {
@@ -20,13 +20,19 @@ import type { CommandContext, CommandHandler } from "./context.js";
 import { registerCoordinatorNodeCommands } from "./registry-coordinator-nodes.js";
 import { registerControllerWorkflowCommands } from "./registry-controller-workflows.js";
 import { registerNodeCommands } from "./registry-nodes.js";
+import { createCommandRegistry } from "./registry.js";
+import { ControlMcpServer } from "../control-mcp/server.js";
+import { coordinatorRoleCapabilities } from "../control-mcp/tools.js";
+import { DISPATCH_SETTLE_MS, reconcileTicketAdmissions } from "../ticket-admission.js";
 import { CoordinatorRequestFlights } from "../coordinator/request-flights.js";
 import { NodeCoordination } from "../nodes/node-coordination.js";
 import { NodeCoordinatorRemote } from "../nodes/node-coordinator-remote.js";
-import { NodeOutcomeUnknownError } from "../nodes/node-link.js";
+import { NodeOutcomeUnknownError, NodeUnavailableError } from "../nodes/node-link.js";
 
 const worlds: MailWorld[] = [];
+const servers: ControlMcpServer[] = [];
 afterEach(async () => {
+  for (const server of servers.splice(0)) await server.stop();
   for (const world of worlds.splice(0)) await world.close();
 });
 
@@ -86,6 +92,7 @@ async function setup(
       coordinatorLaunchId: args.coordinatorLaunchId,
     }),
     get_build_pipeline: { snapshot: { id: "pipeline-leaf", projectId: "p-leaf" }, revision: 1 },
+    verify_project_launch_base: { contained: true },
     // Ticket admission reads the destination's projects and their builds
     // before it reserves a launch there (ticket-admission-copies.ts).
     get_projects: () =>
@@ -172,14 +179,39 @@ async function setup(
     coordinatorId: world.coordinatorId,
     conversationId: main.conversationId!,
   };
-  const run = (name: string, args: Record<string, unknown>) =>
-    commands.get(name)!(args, context) as Promise<Record<string, unknown>>;
+  const run = (name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+    commands.get(name)!(args, context, signal ? { signal } : undefined) as Promise<
+      Record<string, unknown>
+    >;
   const associations = async () =>
     (await world.storage.coordinators.listCoordinatorWorkflowAssociations(world.projectId)).filter(
       (entry) => entry.nodeId === "bk_leaf",
     );
+  /** The coordinator's own MCP tool, over these commands and the real registry's. */
+  const tool = async (name: string, input: Record<string, unknown>) => {
+    const registry = createCommandRegistry();
+    const server = new ControlMcpServer(
+      world.root,
+      async <T>(command: string, args = {}, options?: { signal?: AbortSignal }) =>
+        (await (commands.get(command) ?? registry.get(command))!(args, context, options)) as T,
+    );
+    servers.push(server);
+    const { workspace } = await world.coordinator.ensure(world.projectId);
+    const conversation = workspace.conversations.find((item) => item.id === scope.conversationId)!;
+    return server.callCoordinatorTool(
+      {
+        role: "coordinator",
+        ...scope,
+        mailboxIncarnationId: conversation.mailboxIncarnationId!,
+        capabilities: coordinatorRoleCapabilities("main"),
+      },
+      name,
+      input,
+    );
+  };
   return {
     world,
+    tool,
     main,
     scope,
     run,
@@ -848,6 +880,218 @@ describe("workflows on a node", () => {
     expect(
       routed.filter((entry) => entry.command === "start_controller_build_pipeline"),
     ).toHaveLength(1);
+  });
+
+  /** A build whose node holds `command` until released, with the caller's deadline in hand. */
+  async function heldBuild(command: string) {
+    const hold = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    const base = { contained: true };
+    let launchId: unknown;
+    const pipeline = () =>
+      pipelineSnapshot("", "p-leaf", [], {
+        id: "pipeline-leaf",
+        phase: "creating-environment",
+        coordinatorLaunchId: String(launchId),
+      });
+    const held = async () => {
+      reached.resolve();
+      await hold.promise;
+    };
+    const f = await setup({
+      answers: {
+        verify_project_launch_base: async () => {
+          if (command === "verify_project_launch_base") await held();
+          return { ...base };
+        },
+        list_build_pipelines: async () => {
+          if (command === "list_build_pipelines") await held();
+          return [];
+        },
+        start_controller_build_pipeline: async (args: Record<string, unknown>) => {
+          launchId = args.coordinatorLaunchId;
+          if (command === "start_controller_build_pipeline") await held();
+          return pipeline();
+        },
+        get_build_pipeline: () => ({ snapshot: pipeline(), revision: 1 }),
+      },
+    });
+    const start = (signal?: AbortSignal) =>
+      f.run(
+        "start_coordinator_node_build_pipeline",
+        {
+          scope: f.scope,
+          requestId: "build-held",
+          nodeId: "bk_leaf",
+          input: { ...launchInput(f.scope.projectId), taskId: "t1", taskTitle: "Build" },
+        },
+        signal,
+      );
+    const starts = () =>
+      f.routed.filter((entry) => entry.command === "start_controller_build_pipeline").length;
+    const startTool = () =>
+      f.tool("start_build_pipeline", {
+        requestId: "build-held-tool",
+        nodeId: "bk_leaf",
+        taskId: "t1",
+        taskTitle: "Build",
+        taskSnapshot: { title: "Build", description: "", acceptanceCriteria: "" },
+        baseBranch: "main",
+        baseCommit: BASE,
+      });
+    return { ...f, base, hold, reached: reached.promise, start, startTool, starts };
+  }
+
+  test("a sent build with no answer in time says it may have started, and a repeat finds it", async () => {
+    const { hold, reached, start, starts, associations } = await heldBuild(
+      "start_controller_build_pipeline",
+    );
+    const deadline = new AbortController();
+    const first = start(deadline.signal);
+    await reached;
+    deadline.abort();
+    const error = await first.then(
+      () => null,
+      (caught: Error & { code?: string }) => caught,
+    );
+    expect(error?.code).toBe("outcome-unknown");
+    expect(error?.message).toContain("Build box did not answer in time");
+    expect(error?.message).toContain("may have started");
+    expect(error?.message).toContain("same requestId");
+
+    const repeat = start();
+    hold.resolve();
+    expect(await repeat).toMatchObject({ id: "pipeline-leaf" });
+    expect(await start()).toMatchObject({ id: "pipeline-leaf", replayed: true });
+    expect(starts()).toBe(1);
+    expect(await associations()).toEqual([
+      expect.objectContaining({ resourceId: "pipeline-leaf", pending: false }),
+    ]);
+  });
+
+  test("a machine that never answers the reads before a build gets no build later", async () => {
+    const { hold, reached, start, starts, associations } = await heldBuild("list_build_pipelines");
+    const deadline = new AbortController();
+    const first = start(deadline.signal);
+    await reached;
+    deadline.abort();
+    await expect(first).rejects.toThrow(/none will be sent later.*may be slow or unreachable/);
+    // The repeat joins the abandoned attempt, which must refuse rather than send.
+    const joined = start();
+    hold.resolve();
+    await expect(joined).rejects.toThrow("This call started no build on Build box");
+    expect(starts()).toBe(0);
+    expect(await associations()).toEqual([]);
+    // Nothing was left behind that blocks the same request.
+    expect(await start()).toMatchObject({ id: "pipeline-leaf" });
+    expect(starts()).toBe(1);
+  });
+
+  test("the start tool answers within its own limit while the launch base is being checked", async () => {
+    const { reached, startTool, starts, associations } = await heldBuild(
+      "verify_project_launch_base",
+    );
+    const deadline = new AbortController();
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => deadline.signal);
+    try {
+      const waiting = startTool();
+      await reached;
+      expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([45_000]);
+      deadline.abort();
+      const late = await waiting;
+      expect(late.isError).toBe(true);
+      expect(late.text).toContain("Build box was sent no request to start work");
+      expect(late.text).toContain("none will be sent later");
+    } finally {
+      timeout.mockRestore();
+    }
+    // The check never answers, so nothing runs on behind this test.
+    expect(starts()).toBe(0);
+    expect(await associations()).toEqual([]);
+  });
+
+  test("the start tool reports a sent build as unknown, and a repeat finds it although its branch is gone", async () => {
+    const { base, hold, reached, startTool, starts, routed, associations } = await heldBuild(
+      "start_controller_build_pipeline",
+    );
+    const deadline = new AbortController();
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => deadline.signal);
+    try {
+      const waiting = startTool();
+      await reached;
+      deadline.abort();
+      const late = await waiting;
+      expect(late.isError).toBe(true);
+      expect(late.text).toContain("Build box did not answer in time");
+      expect(late.text).toContain("same requestId");
+    } finally {
+      timeout.mockRestore();
+    }
+    // A new launch from this base would now be refused.
+    base.contained = false;
+    const joining = startTool();
+    hold.resolve();
+    for (const repeat of [await joining, await startTool()]) {
+      expect(repeat.isError).toBe(false);
+      expect(repeat.structuredContent).toMatchObject({ workflow: { id: "pipeline-leaf" } });
+    }
+    expect(starts()).toBe(1);
+    expect(routed.filter((entry) => entry.command === "verify_project_launch_base")).toHaveLength(
+      1,
+    );
+    expect(await associations()).toEqual([
+      expect.objectContaining({ resourceId: "pipeline-leaf", pending: false }),
+    ]);
+  });
+
+  test("a repeat that has to send its build again checks the base first", async () => {
+    let contained = true;
+    const { run, scope, world, context, routed, loseNext, associations } = await setup({
+      answers: { verify_project_launch_base: () => ({ contained }) },
+    });
+    const start = () =>
+      run("start_coordinator_node_build_pipeline", {
+        scope,
+        requestId: "build-resent",
+        nodeId: "bk_leaf",
+        input: { ...launchInput(scope.projectId), taskId: "t1", taskTitle: "Build" },
+      });
+    loseNext("start_controller_build_pipeline");
+    await expect(start()).rejects.toMatchObject({ code: "outcome-unknown" });
+    // The node holds no such build long after the request: it never arrived.
+    world.storage.publicOperations.editTicketOperations("ticket-admissions", (rows) => {
+      rows.at(-1)!.dispatchedAt = Date.now() - DISPATCH_SETTLE_MS - 1;
+    });
+    await reconcileTicketAdmissions(context);
+    expect(await associations()).toEqual([expect.objectContaining({ pending: true })]);
+
+    contained = false;
+    await expect(start()).rejects.toThrow(/is not valid.*This call started no build on Build box/);
+    expect(
+      routed.filter((entry) => entry.command === "start_controller_build_pipeline"),
+    ).toHaveLength(1);
+    expect(await associations()).toEqual([]);
+    contained = true;
+    expect(await start()).toMatchObject({ id: "pipeline-leaf" });
+  });
+
+  test("a link that is down when the build is sent refuses it as not started", async () => {
+    const { run, scope, associations } = await setup({
+      answers: {
+        start_controller_build_pipeline: () => {
+          throw new NodeUnavailableError("That node is not connected.");
+        },
+      },
+    });
+    await expect(
+      run("start_coordinator_node_build_pipeline", {
+        scope,
+        requestId: "build-down",
+        nodeId: "bk_leaf",
+        input: { ...launchInput(scope.projectId), taskId: "t1", taskTitle: "Build" },
+      }),
+    ).rejects.toThrow("is not connected. This call started no build on Build box");
+    expect(await associations()).toEqual([]);
   });
 
   test("a remote pipeline in an existing environment grants no creation authority", async () => {

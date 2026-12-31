@@ -519,6 +519,27 @@ describe.skipIf(!realHost)("local preview service discovery on this host", () =>
     await harness.cleanup();
   });
 
+  /**
+   * The runtime as the backend wires it, but patient with `lsof` and `ps`. The
+   * backend gives each 2 s, then says "unchecked" (`target-unverified`) and asks
+   * again later. A busy machine exceeds that, and each step below reads a single
+   * answer, so here only a hang ends the look.
+   *
+   * The registry's own rechecks are off too. A refresh joins a look that is
+   * already running, and on a busy machine that one can have read the port before
+   * the step changed who listens there.
+   */
+  const hostRuntime = (
+    managedProcessRoots: () => readonly ManagedProcessRoot[],
+    options: Parameters<PreviewHarness["newRuntime"]>[0] = {},
+  ) =>
+    harness.newRuntime({
+      managedProcessRoots,
+      listenerCheckTimeoutMs: POLL_HANG_WATCHDOG_MS,
+      registry: { probeBackoffMs: [] },
+      ...options,
+    });
+
   async function freePort(): Promise<number> {
     const server = createServer();
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -557,14 +578,18 @@ const listen=()=>{
     // "; true" keeps the shell as the server's parent instead of exec'ing it.
     const shell = spawn("/bin/sh", ["-c", `"${process.execPath}" -e '${script}'; true`], {
       detached: true,
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     terminals.push(shell);
+    // "; true" hides why the server ended, so its own words go in the failure.
+    let stderr = "";
+    shell.stderr!.on("data", (data: Buffer) => (stderr = (stderr + String(data)).slice(-4_096)));
     const bound = await new Promise<number>((resolve, reject) => {
       shell.stdout!.once("data", (data: Buffer) =>
         resolve(Number(/port (\d+)/.exec(String(data))?.[1])),
       );
-      shell.once("exit", (code) => reject(new Error(`terminal exited ${code}`)));
+      // "close" follows "exit" once the output is read to its end.
+      shell.once("close", (code) => reject(new Error(`terminal exited ${code}: ${stderr}`)));
     });
     return { shell, port: bound };
   }
@@ -595,8 +620,7 @@ const listen=()=>{
     const server = await terminalRunningServer(0, "::");
     await harness.addLocalEnvironment("a", { entryPort: server.port });
     await harness.addLocalEnvironment("b", { entryPort: server.port });
-    const runtime = harness.newRuntime({
-      managedProcessRoots: () => [{ environmentId: "a", pid: server.shell.pid! }],
+    const runtime = hostRuntime(() => [{ environmentId: "a", pid: server.shell.pid! }], {
       // Exercise auto selection through a real successful IPv4 handshake.
       probeFamily: undefined,
     });
@@ -625,7 +649,7 @@ const listen=()=>{
     await harness.addLocalEnvironment("a", { entryPort: port });
     await harness.addLocalEnvironment("b", { entryPort: port });
     const roots: ManagedProcessRoot[] = [];
-    const runtime = harness.newRuntime({ managedProcessRoots: () => roots });
+    const runtime = hostRuntime(() => roots);
     await runtime.init();
     await runtime.registry.settle();
     const registry = runtime.registry;
@@ -711,9 +735,7 @@ const listen=()=>{
     await harness.addLocalEnvironment("b", { entryPort: port });
     // The same root provider the backend wires in `index.ts`.
     const terminals = new TerminalRuntime();
-    const runtime = harness.newRuntime({
-      managedProcessRoots: () => terminals.localProcessRoots(),
-    });
+    const runtime = hostRuntime(() => terminals.localProcessRoots());
     await runtime.init();
     await runtime.registry.settle();
     const a = runtime.registry.snapshot({ environmentId: "a" }).services[0]!.definition;

@@ -1,0 +1,15 @@
+
+f.test.ts:
+1 | import { test, expect } from "bun:test"; test("f 1", () => { expect(1).toBe(2); }); test("f 2", () => {});
+                                                                           ^
+error: expect(received).toBe(expected)
+
+Expected: 2
+Received: 1
+
+      at <anonymous> (/work/shelf/f.test.ts:1:72)
+(fail) f 1 [0.16ms]
+(pass) f 2
+
+k.test.ts:
+(pass) k 1

@@ -309,6 +309,18 @@ describe("the detached collector", () => {
       source: "output",
     });
     expect(collect(null)).toBeNull();
+    // Stopped in its second file, so only the first is known to be done.
+    expect(collect("bun-stopped")).toMatchObject({ passed: 6, failed: 0 });
+    const { tests } = JSON.parse(readFileSync(path.join(roots.at(-1)!, "tests.json"), "utf8"));
+    expect(tests.every(isReviewValidationTestCase)).toBe(true);
+    expect(tests.map((entry: { fileComplete?: boolean }) => entry.fileComplete)).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
     expect(collect(null, GO_MIXED)).toBeNull();
   });
 });

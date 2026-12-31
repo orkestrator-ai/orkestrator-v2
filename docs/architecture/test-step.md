@@ -459,6 +459,36 @@ list that held nothing else counts as empty, and its correction is told why.
 - **A file a suite runs in its place** takes its result from the suite's
   report. A failed suite's report that does not show the file leaves it without
   a result.
+- **A file counts as passed only when all of it ran.** A command that was stopped (a
+  time limit, a cancel, a lost runner) has to show that the file was done
+  (`fileComplete` on its tests, `ranPartly` in `settle.ts`). If it does not, the
+  file has no result and runs again. A failure from before the stop stays a failure,
+  and a file that was done keeps its pass. This is what shows it, and whether a
+  half-run file counted as passed before 2026-12-31, when this was added:
+
+  | Runner | Shows that a file is done | Counted as passed before |
+  | --- | --- | --- |
+  | Bun, one file after another | The next file starting, or its totals | Yes |
+  | Bun with `--parallel` | Its JUnit report, or its totals. The next file starting says nothing | Yes. With a report the file failed instead, for Bun's own `(interrupted)` entry |
+  | `cargo test` | The totals of that test program. Unit tests also wait for the documentation examples in the same sources | Yes |
+  | Playwright | Its JUnit report, where a test that never ran is skipped without a time or a note, or totals that add up to every test. Even one worker may return to a file | Yes, with and without a report |
+  | pytest with `-v` | Its totals. It may return to a file (`--ff`, a session's parameters, a project's own order) | Yes (*) |
+  | Vitest | The line it prints for a done file, unless that names a project, or its totals | With the `verbose` reporter or projects (*) |
+  | Jest | The same | With projects only (*) |
+  | unittest, Go, cargo-nextest | Nothing: they name a class, a package or a binary, so every file runs again | No |
+
+  (*) Read from output written by hand in the runner's format. The others are recorded
+  from real runs, except Go and cargo-nextest (`stopped-partway.test.ts`).
+  - Any other JUnit report counts as complete when it was written to its end. A
+    runner that writes one after a stop and does not say what it left out cannot be
+    told apart.
+  - Where two files on the list fit the reported name, neither counts as done. A file
+    a stopped suite ran in its place needs its full path in the report.
+  - Bun's totals do not count when Bun started more than once in the command: a test
+    may run Bun itself.
+  - A command that crashed is held to less: a file loses its pass only when its runner
+    is known to have left it partway, such as the one Bun was in. Such a file also
+    keeps a failed suite from being replaced by its failing files.
 - **A command the worker skipped as covered** by one that passed counts as
   passed, and names it. A command the ticket or an agent names always runs
   itself: no wider suite and no replacement stands for it.

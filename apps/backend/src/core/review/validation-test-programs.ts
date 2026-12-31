@@ -52,6 +52,8 @@ export function createTestProgramScanner(): TestProgramScanner {
     started?: boolean;
     /** In what `--show-output` prints of the tests that passed. */
     successes?: boolean;
+    /** Its totals leave out tests of the same file, which another program runs. */
+    unsure?: boolean;
   }
   interface CargoHeader {
     id: string;
@@ -227,8 +229,15 @@ export function createTestProgramScanner(): TestProgramScanner {
           header.source,
           (crates.get(header.source) ?? new Set<string>()).add(header.crate ?? header.id),
         );
+    // The examples in a crate's sources run last, in a program of their own.
+    const documented = new Set(
+      entries.flatMap(({ program, header }) =>
+        program.totals && header?.source === null ? [header.crate] : [],
+      ),
+    );
     for (const { program, header } of entries) {
       if (!header) continue;
+      program.unsure = /\bunittests\b/.test(header.id) && !documented.has(header.crate);
       // The same program run twice by one command holds the same tests.
       program.scope = "cargo:" + header.id;
       program.file = header.source;
@@ -534,8 +543,15 @@ export function createTestProgramScanner(): TestProgramScanner {
       }
       const cases: ProgramTestCase[] = [];
       for (const program of programs) {
-        for (const test of program.tests.values()) cases.push({ test, scope: program.scope });
         const totals = program.totals;
+        // Only its totals say that a program is done. The next file starting does
+        // not: pytest may run a file's tests in two places (`--ff`, a session's
+        // parameters, a project's own order).
+        const fileComplete = totals && program.unsure ? undefined : totals !== undefined;
+        for (const test of program.tests.values()) {
+          if (test.file !== null && fileComplete !== undefined) test.fileComplete = fileComplete;
+          cases.push({ test, scope: program.scope });
+        }
         if (!totals) {
           if (program.tests.size > 0 || program.started) lowerBound = true;
           continue;
@@ -557,6 +573,7 @@ export function createTestProgramScanner(): TestProgramScanner {
               status,
               count,
               runner: program.runner,
+              ...(program.file !== null && fileComplete !== undefined ? { fileComplete } : {}),
             },
           });
         }

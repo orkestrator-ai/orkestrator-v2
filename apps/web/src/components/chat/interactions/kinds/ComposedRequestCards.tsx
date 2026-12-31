@@ -6,6 +6,7 @@ import {
   type DemonstrationSpec,
   type VoiceRequestSpec,
 } from "@orkestrator/protocol/rich-interactions";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { cn } from "@/lib/utils";
 import { ContentRefPreview, RefChip, type KindProps } from "../shared";
 
@@ -77,6 +78,11 @@ export function VoiceRequestCard({ view, spec }: KindProps<VoiceRequestSpec>) {
   );
 }
 
+function demonstrationLength(durationMs: number): string {
+  const seconds = (durationMs / 1000).toFixed(1);
+  return Number(seconds) < 60 ? `${seconds} s` : formatElapsed(durationMs / 1000);
+}
+
 export function DemonstrationCard({ view, spec }: KindProps<DemonstrationSpec>) {
   const sent = view.receipts[0]?.result as
     { stepIds?: string[]; expectedOutcome?: string } | undefined;
@@ -84,7 +90,7 @@ export function DemonstrationCard({ view, spec }: KindProps<DemonstrationSpec>) 
   return (
     <div className="flex flex-col gap-2 text-sm">
       <p className="text-xs text-muted-foreground">
-        {spec.service.label} ({spec.service.origin}) · {(spec.durationMs / 1000).toFixed(1)} s ·{" "}
+        {spec.service.label} ({spec.service.origin}) · {demonstrationLength(spec.durationMs)} ·{" "}
         {kept.size} of {spec.steps.length} steps sent
         {spec.stopReason !== "user" ? ` · stopped: ${spec.stopReason}` : ""}
       </p>

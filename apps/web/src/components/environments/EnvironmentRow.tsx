@@ -61,6 +61,7 @@ import {
   formatLineCount,
   projectionTitle,
 } from "@/lib/changes/labels";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { writeText } from "@/lib/native/clipboard";
 import { useSidebarActionStore } from "@/stores/sidebarActionStore";
 import {
@@ -344,7 +345,8 @@ function SlowDeleteNotice({
   }, []);
   const elapsedMs = now - startedAt;
   if (!Number.isFinite(elapsedMs) || elapsedMs < SLOW_DELETE_NOTICE_MS) return null;
-  const text = `Still deleting after ${Math.floor(elapsedMs / 60_000)} min${
+  const minutes = Math.floor(elapsedMs / 60_000);
+  const text = `Still deleting after ${minutes < 60 ? `${minutes} min` : formatElapsed(minutes * 60)}${
     step ? `: ${environmentDeletionStepLabel(step)}` : ""
   }`;
   return (

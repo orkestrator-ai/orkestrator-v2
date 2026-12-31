@@ -2393,8 +2393,11 @@ describe("AgentInfoButton usage panel", () => {
     [999.4, "999ms"],
     [1_500, "1.5s"],
     [42_000, "42s"],
+    [59_600, "1m 0s"],
     [65_000, "1m 5s"],
-    [3_600_000, "60m 0s"],
+    [119_700, "2m 0s"],
+    [3_600_000, "1h 0m"],
+    [4_200_000, "1h 10m"],
   ])("formats a duration of %p as %p", (durationMs, expected) => {
     seedUsage(usage({ durationMs }));
     renderInAppCommandScope(<AgentInfoButton activeTab={claudeTab()} />);

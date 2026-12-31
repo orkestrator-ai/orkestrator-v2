@@ -7,6 +7,7 @@ import {
   buildTestTree,
   defaultExpandedGroups,
   filterTestTree,
+  formatTestDuration,
   matchTestVerdict,
   reportTests,
   type TestTreeNode,
@@ -162,4 +163,16 @@ describe("matchTestVerdict", () => {
       },
     ]);
   });
+});
+
+test.each([
+  [12.4, "12ms"],
+  [1_800, "1.8s"],
+  [59_900, "59.9s"],
+  [59_970, "1m 0s"],
+  [119_700, "2m 0s"],
+  [781_500, "13m 2s"],
+  [3_969_300, "1h 6m"],
+])("formats a test that took %p ms as %p", (ms, expected) => {
+  expect(formatTestDuration(ms)).toBe(expected);
 });

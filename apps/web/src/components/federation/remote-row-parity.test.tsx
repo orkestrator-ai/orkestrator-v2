@@ -139,6 +139,17 @@ test("a delete past two minutes says how long it has been running", () => {
   expect(screen.queryByText(/Still deleting/) === null).toBe(true);
 });
 
+test("a delete past an hour says how long in hours and minutes", () => {
+  const slow = environment("slow", {
+    deleting: true,
+    deletingSince: new Date(Date.now() - 70 * 60_000).toISOString(),
+  });
+  renderInAppCommandScope(
+    <RemoteEnvironmentItem machine={machineView([slow])} environment={slow} />,
+  );
+  expect(screen.getByText("Still deleting after 1h 10m")).toBeTruthy();
+});
+
 test("a slow delete says which step it is on, when its machine reports one this client knows", () => {
   const started = new Date(Date.now() - 5 * 60_000).toISOString();
   const slow = environment("slow", {

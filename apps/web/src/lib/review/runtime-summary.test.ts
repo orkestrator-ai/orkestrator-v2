@@ -21,6 +21,15 @@ describe("runtimeSummary", () => {
     );
   });
 
+  test("shows a step that took more than an hour in hours and minutes", () => {
+    const startedAt = "2026-08-14T00:00:00.000Z";
+    const completedAt = "2026-08-14T17:23:33.000Z";
+    expect(runtimeSummary({ startedAt, completedAt }, false, now)).toBe("17h 23m");
+    expect(runtimeSummary({ startedAt }, true, Date.parse(completedAt))).toBe(
+      "17h 23m · Tokens pending",
+    );
+  });
+
   test("reports only tokens when a settled turn has no honest end time", () => {
     expect(
       runtimeSummary({ startedAt: "2026-08-14T00:00:00.000Z", tokenCount: 500 }, false, now),

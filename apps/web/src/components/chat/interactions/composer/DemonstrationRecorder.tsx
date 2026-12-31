@@ -11,6 +11,7 @@ import {
   richInteractionErrorMessage,
 } from "@/lib/chat/rich-interaction-errors";
 import { newIdempotencyKey } from "@/lib/chat/rich-interactions";
+import { formatElapsed } from "@/lib/format-elapsed";
 import { browserPreviewTraceApi } from "@/lib/native/browser-preview";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
@@ -23,6 +24,11 @@ const MAX_REMEMBERED_TABS = 64;
 
 function traceApi() {
   return typeof window === "undefined" ? undefined : browserPreviewTraceApi();
+}
+
+function recordingTime(elapsedMs: number): string {
+  const seconds = Math.round(elapsedMs / 1000);
+  return seconds < 60 ? `${seconds} s` : formatElapsed(seconds);
 }
 
 /** Whether this client can record a demonstration (the desktop preview runtime). */
@@ -232,7 +238,7 @@ export function DemonstrationRecorder({
             >
               <p className="flex items-center gap-2 font-medium">
                 <span className="size-2 animate-pulse rounded-full bg-red-500" aria-hidden />
-                Recording {status.origin} · {Math.round(status.elapsedMs / 1000)} s · {status.steps}{" "}
+                Recording {status.origin} · {recordingTime(status.elapsedMs)} · {status.steps}{" "}
                 step(s). Typed values are not recorded.
               </p>
               <div className="flex gap-2">

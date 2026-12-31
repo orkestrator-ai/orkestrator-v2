@@ -9,6 +9,7 @@ import type {
   ReviewValidationTestReport,
   ReviewValidationTestVerdict,
 } from "@orkestrator/protocol/review-workflow";
+import { formatElapsedTenths } from "@/lib/format-elapsed";
 
 export type TestCounts = { passed: number; failed: number; skipped: number };
 export type TestTreeFilter = "all" | "failed" | "skipped";
@@ -215,6 +216,5 @@ export function defaultExpandedGroups(nodes: readonly TestTreeNode[]): Set<strin
 
 export function formatTestDuration(ms: number): string {
   if (ms < 1_000) return `${Math.round(ms)}ms`;
-  if (ms < 60_000) return `${(ms / 1_000).toFixed(1)}s`;
-  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1_000)}s`;
+  return formatElapsedTenths(ms);
 }

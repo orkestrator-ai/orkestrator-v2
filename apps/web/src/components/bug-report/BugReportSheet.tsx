@@ -35,6 +35,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet";
 import { openInBrowser } from "@/lib/backend";
+import { openPageOrShowAddress } from "@/lib/open-page";
 import { windowCapture } from "@/lib/native/window";
 import { backendForScope } from "@/lib/backend/scope-backend";
 import { collectBugReportClientContext } from "@/lib/bug-report/client-context";
@@ -466,7 +467,9 @@ export function BugReportSheet({ scope }: { scope?: NodeScope | null } = {}) {
                 variant="outline"
                 size="sm"
                 onClick={() =>
-                  void openInBrowser(`https://github.com/${BUG_REPORT_ISSUE_REPOSITORY}/issues`)
+                  void openPageOrShowAddress(
+                    `https://github.com/${BUG_REPORT_ISSUE_REPOSITORY}/issues`,
+                  )
                 }
               >
                 Check existing issues
@@ -670,7 +673,7 @@ function FiledNotice({
       <button
         type="button"
         className="block max-w-full truncate text-left text-xs text-sky-300 underline-offset-2 hover:underline"
-        onClick={() => void openInBrowser(url)}
+        onClick={() => void openPageOrShowAddress(url)}
       >
         {url}
       </button>
@@ -687,7 +690,7 @@ function FiledNotice({
           size="sm"
           variant="outline"
           className="h-7 gap-1.5 text-xs"
-          onClick={() => void openInBrowser(url)}
+          onClick={() => void openPageOrShowAddress(url)}
         >
           <ExternalLink className="size-3.5" aria-hidden="true" />
           Open issue

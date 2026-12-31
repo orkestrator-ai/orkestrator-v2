@@ -104,6 +104,16 @@ test("the card and open ticket show the same number after reload", async ({ page
   await expect(page.getByRole("dialog").getByText("ork-1245")).toBeVisible();
 });
 
+test("a ticket the command node has not numbered shows its temporary reference", async ({
+  page,
+}) => {
+  await page.goto("/ticket-views?view=kanban");
+  const list = page.getByRole("list", { name: "In progress tickets" });
+  await expect(list.getByText("temp-kxqmbz", { exact: true })).toBeVisible();
+  await list.getByRole("button", { name: "Open", exact: true }).click();
+  await expect(page.getByRole("dialog").getByText("temp-kxqmbz", { exact: true })).toBeVisible();
+});
+
 test("board actions remain available without hover", async ({ page }) => {
   await page.goto("/ticket-views?view=kanban");
   const list = page.getByRole("list", { name: "Backlog tickets" });

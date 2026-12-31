@@ -304,6 +304,30 @@ describe("openLinkExternally", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("resolve_preview_target", expect.anything());
   });
 
+  test("a link that cannot open shows its address and rejects, so its caller can log it", async () => {
+    openExternal.mockImplementation(async () => {
+      throw new Error("No application is set to open this link");
+    });
+    const open = (url: string, environmentId: string) =>
+      openLinkExternally({ environmentId, sourceTabId: "tab-1", url });
+    const refused = "No application is set to open this link";
+    await expect(open("https://example.com/docs", "env-local")).rejects.toThrow(refused);
+    // Opened as written: this window's backend is this computer.
+    window.orkestratorGateway = {
+      enabled: true,
+      desktop: true,
+      baseUrl: "https://workstation.tailnet.ts.net",
+      backendOnThisDevice: true,
+    };
+    await expect(open("http://localhost:3000/", "env-local")).rejects.toThrow(refused);
+    expect(error.mock.calls).toEqual(
+      ["https://example.com/docs", "http://localhost:3000/"].map((description) => [
+        "Could not open the page here",
+        expect.objectContaining({ description }),
+      ]),
+    );
+  });
+
   /** The window's identity: the command node, and whether `LEAF` is this computer. */
   function identify(
     leafIsHere: boolean,
@@ -508,19 +532,25 @@ describe("openLinkExternally", () => {
       });
     }
 
-    test("without a shell opener the fallback still addresses the leaf", async () => {
+    test("without a shell opener the other computer is never asked to open the page", async () => {
       identify(false);
       window.orkestrator = { ...window.orkestrator, shell: undefined } as typeof window.orkestrator;
       const leaf = openLeaf(leafClient());
 
-      await openLinkExternally({
-        environmentId: "env-unknown-here",
-        sourceTabId: "tab-1",
-        url: "http://localhost:3000/",
-        scope: leaf,
-      });
+      await expect(
+        openLinkExternally({
+          environmentId: "env-unknown-here",
+          sourceTabId: "tab-1",
+          url: "http://localhost:3000/",
+          scope: leaf,
+        }),
+      ).rejects.toThrow("cannot open web pages");
 
-      expect(invokeMock).toHaveBeenCalledWith("open_in_browser", { url: `${LEAF_PROXY}/3000` });
+      expect(invokeMock.mock.calls.some(([command]) => command === "open_in_browser")).toBe(false);
+      expect(error).toHaveBeenCalledWith(
+        "Could not open the page here",
+        expect.objectContaining({ description: `${LEAF_PROXY}/3000` }),
+      );
     });
 
     test("a client that cannot address the leaf's ports opens nothing and says so", async () => {

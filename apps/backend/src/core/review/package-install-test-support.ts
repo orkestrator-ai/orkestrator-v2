@@ -93,9 +93,11 @@ export const SYSTEM_SHELLS = ["/bin/bash", "/bin/zsh", "/bin/sh", "/bin/dash", "
 const WRITE_NUMBERS = "for fd in 0 1 2 3 4 5 6 7 8 9; do echo 1 >&$fd; done";
 /**
  * Writes a number to every descriptor it can, itself and from a program it
- * starts, and leaves its own input changed.
+ * starts, and leaves its own input changed. It ends with `:` because an
+ * interactive zsh without a terminal reports status 1 for a working
+ * `exec </dev/null`, which would end a chain of setup commands at the first one.
  */
-export const NOISY_STEP = `(${WRITE_NUMBERS}) 2>&1; /bin/sh -c '${WRITE_NUMBERS}' 2>&1; cat; exec </dev/null`;
+export const NOISY_STEP = `(${WRITE_NUMBERS}) 2>&1; /bin/sh -c '${WRITE_NUMBERS}' 2>&1; cat; exec </dev/null; :`;
 
 /**
  * What the report says about an install with these setup commands in this login

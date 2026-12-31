@@ -6,6 +6,7 @@ import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { allPublicPages as allPages } from "./pages.js";
 import { randomUUID } from "node:crypto";
 import { ticketLabelKey } from "@orkestrator/protocol/ticket-labels";
+import { ticketNumberNote } from "@orkestrator/protocol/ticket-sync";
 import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { PUBLIC_ALL_NODES, type PublicActionName } from "@orkestrator/protocol/public-api";
 import {
@@ -259,6 +260,7 @@ function legacyTicketSummary(ticket: PublicTicketSummary): JsonRecord {
     id: ticket.id,
     projectId: ticket.projectId,
     ticketNumber: ticket.ticketNumber,
+    ...ticketNumberNote(ticket.ticketNumber),
     title: ticket.title,
     status: ticket.status,
     order: ticket.order,

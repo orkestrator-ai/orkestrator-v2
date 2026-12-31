@@ -1402,9 +1402,11 @@ receipt an older build admitted is still recognised and a retry of it is
 refused rather than run again.
 
 Version 16 (`number-kanban-tickets`, `storage/record-upgrades.ts`) assigns
-[board-local ticket numbers](tickets.md) in creation order, preserving row
+[ticket numbers](tickets.md#ticket-numbers) in creation order, preserving row
 order and edit times. The `kanban-numbers` store keeps each project's stub
-and last number under the Kanban lease until project removal.
+and last number under the Kanban lease until project removal. A leaf takes the
+command node's numbers during ticket sync, without a schema version, so a
+rollback still opens the database.
 
 Version 17 (`coordinator-record-rows`, `storage/coordinator-record-rows.ts`)
 turns the coordinator store's `workflows` and `actionReceipts` from arrays in

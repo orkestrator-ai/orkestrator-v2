@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { normalizeNativeMessages } from "@/lib/chat/native-message-adapters";
 import type { NativeToolInvocationPart } from "@/lib/chat/native-message-types";
 import { RichTranscriptScopeContext } from "@/lib/chat/rich-identity";
 import { environmentStore } from "@/stores/environmentStore";
-import { kanbanStore } from "@/stores/kanbanStore";
+import { kanbanStore, type KanbanTask } from "@/stores/kanbanStore";
 import { uiStore } from "@/stores/uiStore";
 import { appCommandStore } from "@/test/app-command-store";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
@@ -31,7 +31,7 @@ function message(parts: NativeToolInvocationPart[]) {
 }
 afterEach(() => {
   cleanup();
-  appCommandStore(kanbanStore).getState().clearOpenTicketRequest();
+  appCommandStore(kanbanStore).setState({ tasks: [], openTicketRequest: null });
   appCommandStore(environmentStore).setState({ environments: [] });
   appCommandStore(uiStore).setState(appCommandStore(uiStore).getInitialState());
 });
@@ -237,4 +237,15 @@ test("a failed deferred load shows no link and retries when the row mounts again
   renderInAppCommandScope(view());
   expect(await screen.findByRole("link", { name: "open-317 — Animate wildlife" })).toBeTruthy();
   expect(attempts).toBe(2);
+});
+
+test("a created ticket shows the number its board has now, not the temporary one it began with", async () => {
+  const output = { ticket: { ...ticket, projectId: "project", ticketNumber: "temp-bcdfgh" } };
+  renderInAppCommandScope(
+    <NativeMessage message={message([{ ...call, toolOutput: JSON.stringify(output) }])} />,
+  );
+  expect(await screen.findByRole("link", { name: "temp-bcdfgh — Animate wildlife" })).toBeTruthy();
+  const numbered = { ...ticket, projectId: "project" } as unknown as KanbanTask;
+  act(() => appCommandStore(kanbanStore).setState({ tasks: [numbered] }));
+  expect(screen.getByRole("link", { name: "open-317 — Animate wildlife" })).toBeTruthy();
 });

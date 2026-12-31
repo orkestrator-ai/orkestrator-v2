@@ -16,6 +16,8 @@
  * second backend process joins the same validation run instead of running the
  * commands twice; a run that ended cancelled or failed is started afresh with
  * the next generation (effect `<action>:<slot>:validation:<plan digest>`).
+ * A request to the worker without an answer is made again up to a limit, and a
+ * retry after that limit joins the same run (`review/validation-status.ts`).
  *
  * - `run-validation` reports `validation-results@1`: the outcome and each
  *   failing or unfinished command with a bounded tail of its output, and
@@ -43,7 +45,13 @@ import {
 } from "./system-action.js";
 import type { GraphWorkspaceValue } from "./system-push.js";
 import type { Environment } from "../models.js";
-import { parseReviewPackageReference } from "../review/index.js";
+import {
+  askValidationRun,
+  isUnreadMessage,
+  parseReviewPackageReference,
+  ValidationRunEndedError,
+  ValidationUnreadError,
+} from "../review/index.js";
 import { validationPreparation } from "../review/validation-service.js";
 
 /** How often a validation job reads the worker's state while commands run. */
@@ -186,9 +194,11 @@ async function validate(
   const key = ctx.slotKey(`validation:${inputs.digest}`);
   const prior = await ctx.effectRecord(key);
   const priorGeneration = typeof prior?.data?.generation === "number" ? prior.data.generation : 1;
-  let generation = prior?.state === "failed" ? priorGeneration + 1 : priorGeneration;
+  // A run nobody could ask about may still be going on: join it, do not repeat it.
+  const over = prior?.state === "failed" && !isUnreadMessage(prior.error);
+  let generation = over ? priorGeneration + 1 : priorGeneration;
   const startedAt =
-    prior?.state !== "failed" && typeof prior?.data?.startedAt === "string"
+    !over && typeof prior?.data?.startedAt === "string"
       ? prior.data.startedAt
       : ctx.now().toISOString();
   let id =
@@ -196,12 +206,33 @@ async function validate(
       ? prior.data.validationRunId
       : graphValidationRunId(ctx.run.id, ctx.slot, inputs.digest, generation);
   let planned: ReviewValidationRun = { ...newReviewValidationRun(id, inputs.plan), startedAt };
-  const control = (command: "start" | "status") =>
-    ctx.deps.invoke<ReviewValidationRun>(`${command}_review_validation`, {
-      environmentId: inputs.environment.id,
-      run: planned,
-      ...(command === "start" && targetBranch !== undefined ? { targetBranch } : {}),
-    });
+  /** Asks until there is an answer or the limit is reached. */
+  const control = async (request: "start" | "status"): Promise<ReviewValidationRun> => {
+    const environmentId = inputs.environment.id;
+    let run = planned;
+    for (;;) {
+      run = await askValidationRun({
+        run,
+        request,
+        send: () =>
+          ctx.deps.invoke(`${request}_review_validation`, {
+            environmentId,
+            run: planned,
+            ...(request === "start" && targetBranch !== undefined ? { targetBranch } : {}),
+          }),
+        environment: () => ctx.deps.storage.getEnvironment(environmentId),
+        now: () => ctx.now().getTime(),
+      }).catch((error: unknown) => {
+        // The error's text is what a retry of the node knows the run by.
+        throw error instanceof ValidationUnreadError || error instanceof ValidationRunEndedError
+          ? new GraphSystemActionError(error.message)
+          : error;
+      });
+      if (!run.unread) return run;
+      await ctx.sleep(GRAPH_VALIDATION_POLL_MS);
+      ctx.throwIfAborted();
+    }
+  };
 
   let final: ReviewValidationRun | null = null;
   await ctx.effect(
@@ -214,8 +245,8 @@ async function validate(
         ctx.throwIfAborted();
         run = await control("status");
       }
-      if (run.status !== "completed" && prior?.state === "intended") {
-        // The run this intent joined was stopped (the node was cancelled or
+      if (run.status !== "completed" && prior && prior.state !== "done" && !over) {
+        // The run this attempt joined was stopped (the node was cancelled or
         // the backend stopped it): run the commands afresh, once.
         generation += 1;
         id = graphValidationRunId(ctx.run.id, ctx.slot, inputs.digest, generation);
@@ -223,6 +254,13 @@ async function validate(
           ...newReviewValidationRun(id, inputs.plan),
           startedAt: ctx.now().toISOString(),
         };
+        // Recorded first, so that a cancel stops this run and a recovery joins it.
+        await ctx.reviseEffect(key, {
+          validationRunId: id,
+          generation,
+          startedAt: planned.startedAt,
+        });
+        ctx.throwIfAborted();
         run = await control("start");
         while (!isSettled(run)) {
           await ctx.sleep(GRAPH_VALIDATION_POLL_MS);

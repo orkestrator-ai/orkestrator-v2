@@ -944,6 +944,12 @@ export async function installAgentNativeTabFixture() {
     forkNativeAgentSession: forkNativeAgentSessionMock,
     beginNativeAgentSignIn: beginNativeAgentSignInMock,
     cancelNativeAgentSignIn: cancelNativeAgentSignInMock,
+    // The machine runs its own sign-ins for this client, and opens no page.
+    getAgentSignInStatus: async () => ({
+      state: "signed-out",
+      signIn: { kind: "device-code" },
+      hostSignIn: { available: true },
+    }),
     getNativeAgentAuthStatus: getNativeAgentAuthStatusMock,
     startAgentAccountLogin: startAgentAccountLoginMock,
     getAgentAccountLogin: getAgentAccountLoginMock,

@@ -21,6 +21,7 @@ import {
   B,
   entry,
   handed,
+  lacksTool,
   list,
   report,
   runAll,
@@ -897,7 +898,8 @@ describe("problems of the machine", () => {
       }),
       scan,
     });
-    const passed = () => report({ "src/app.test.ts": "passed" });
+    const { stoppedBy } = lacksTool("pytest");
+    const passed = () => report({ "src/app.test.ts": "passed" }, { stoppedBy });
     runAll(state, scan, (command) => (command === "lint" ? {} : broken), passed);
     for (const target of ["npm test", "src/app.test.ts"]) {
       expect(entry(state, target)).toMatchObject({
@@ -909,6 +911,9 @@ describe("problems of the machine", () => {
 
   test("beside a failure of its own the command fails, and names the tool too", () => {
     const limitation = "The tool `pytest` is missing on this machine.";
+    // The scanner notes nothing beside a failed test, so no look confirms the tool.
+    const words =
+      "Exit code 127. Its output says that `pytest` is missing. Nothing confirms that only a missing tool stopped it.";
     const scan = scanOf();
     const { state } = checkTestList({ state: required(commandsOf("npm test")), scan });
     runAll(
@@ -921,7 +926,7 @@ describe("problems of the machine", () => {
     expect(suite.status).toBe("failed");
     expect(suite.machineProblem).toBeUndefined();
     expect(suite.detail).toContain("src/a.test.ts case");
-    expect(suite.detail).toContain(limitation);
+    expect(suite.detail).toContain(words);
     // The part that never ran keeps the suite open, so its file does not replace it.
     expect(targets(state)).toEqual([]);
   });
@@ -937,10 +942,15 @@ describe("problems of the machine", () => {
     limitation:
       "Docker cannot be used on this machine: its service is not running or cannot be reached.",
   } as const;
+  /** What the reader finds: the tool is missing where a command stopped for it. */
+  const lookedUp =
+    (outcome: Parameters<typeof runAll>[2]): Parameters<typeof runAll>[3] =>
+    (command) =>
+      outcome?.(command).limitation === MISSING.limitation ? lacksTool("pytest") : undefined;
   const start = (outcome: Parameters<typeof runAll>[2]) => {
     const scan = scanOf();
     const { state } = checkTestList({ state: required(commandsOf("pytest")), scan });
-    runAll(state, scan, outcome);
+    runAll(state, scan, outcome, lookedUp(outcome));
     return { scan, state };
   };
 
@@ -964,7 +974,7 @@ describe("problems of the machine", () => {
       expect(entry(state, "pytest")).toMatchObject({ status: "unfinished" });
       expect(entry(state, "pytest").machineProblem).toBeString();
       expect(requeueUnfinished(state)).toBe(1);
-      runAll(state, scan, failing);
+      runAll(state, scan, failing, lookedUp(failing));
       expect(requeueUnfinished(state)).toBe(0);
       expect(entry(state, "pytest")).toMatchObject({ status: "unfinished", machineRetried: true });
       expect(unsettledReason(state)).toContain("pytest");
@@ -1103,11 +1113,14 @@ describe("which entries become a gap", () => {
   });
 
   test("a missing tool is one after its second try, and the reason names the tool", () => {
-    const { state, again, item } = ran(() => ({
-      status: "failed",
-      exitCode: 127,
-      limitation: "The tool `pytest` is missing on this machine.",
-    }));
+    const { state, again, item } = ran(
+      () => ({
+        status: "failed",
+        exitCode: 127,
+        limitation: "The tool `pytest` is missing on this machine.",
+      }),
+      () => lacksTool("pytest"),
+    );
     expect(requeueUnfinished(state)).toBe(1);
     again();
     expect(requeueUnfinished(state)).toBe(0);

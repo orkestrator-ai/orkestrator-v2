@@ -625,7 +625,12 @@ export async function runIsolatedBrowser(options: IsolatedBrowserOptions = {}): 
   };
   if (options.docker) {
     const realDocker = Bun.which("docker", { PATH: baseEnv.PATH });
-    if (!realDocker) throw new Error("Docker qualification requires Docker");
+    // In Bun's own words for a missing program, which validation reads: a machine
+    // without Docker is then no failure of the change (`docs/architecture/test-step.md`).
+    if (!realDocker)
+      throw new Error(
+        'Docker qualification requires Docker: Executable not found in $PATH: "docker"',
+      );
     Object.assign(baseEnv, {
       ORKESTRATOR_QUALIFICATION_DOCKER: realDocker,
       PATH: `${path.join(root, "apps/desktop/scripts/dev/docker-qualification-bin")}:${baseEnv.PATH}`,

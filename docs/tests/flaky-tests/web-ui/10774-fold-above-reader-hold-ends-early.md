@@ -155,7 +155,7 @@
 - The 800-run repeat in WebKit passed 800 of 800 (16 workers, load average 8 to 61).
 - With the merge base's app, the slow start case still failed 6 of 6 in each
   engine, by 68.5 to 70.7 px.
-- **Open, not fixed here:** `a live group crossing the fold threshold folds into its
+- **Fixed later, see the next section:** `a live group crossing the fold threshold folds into its
   line` waits in `readGroupProbe` for a painted sample. With 20 or 40 ms of work in
   every frame WebKit takes none, and 16 of 16 runs failed (15 on that wait, one on
   the test's time limit). `main` has the same wait. No WebKit run of this branch
@@ -164,3 +164,52 @@
   times, and once in Chromium. The 800-run repeat passed 800 of 800 in each
   engine, run side by side (16 workers each, load average up to 75). WebKit ran
   from a freshly prepared private browsers directory.
+
+## Fold-threshold test without samples in slow WebKit frames (2026-12-31)
+
+- **Failure:** `a live group crossing the fold threshold folds into its line`
+  timed out in `readGroupProbe`, which waits for a sample it has not read yet.
+- **Root cause:** the test's sampling, not the app. Its probe named no
+  animations, so a sample counted only while the document's animation clock stood
+  where its frame left it. In WebKit, with 20 or 40 ms of work in every frame,
+  that clock had moved by the time of the sample in every frame, at rest too (32
+  of 32 frames at rest). In those 32 no animation ran, and the DOM, the viewport
+  and the list's geometry were as the frame left them. In Chromium the clock
+  moved in none of the 680 frames at rest, with or without the work.
+- **Fix:** the probe passes the clocks of every animation in the list, and
+  `painted-frames.ts` takes an empty list of clocks as "nothing is animating". A
+  late sample then counts if the clocks, the DOM and the viewport are unchanged,
+  so slow frames are sampled at rest and while the fold is held. An anchor probe
+  that names no animation still drops every late sample. No limit or check was
+  loosened.
+- **Reproduced:** yes, on `9459fc71d` at a load average of about 70 on 16 cores.
+  A copy of the spec with a busy loop in every animation frame failed 8 of 8 in
+  WebKit with 20 ms and 8 of 8 with 40 ms, all on this wait with at most one
+  sample taken; without the loop 8 of 8 passed. With the fix 16 of 16 passed with
+  20 ms and 16 of 16 with 40 ms, each run with 5 to 34 samples, and Chromium
+  passed 12 of 12 with 40 ms.
+- **Still finds the fault:** with the app changed to hold the list 30 px off its
+  end only while the group folds, the test failed 4 of 4 in each engine, both
+  without added work and with 40 ms, each time by 30 px. With the gap left after
+  the fold it failed 2 of 2 in each of the same four settings. With the
+  controller's hold from the first resolution switched off, `… above a released
+  reader … and a slow start` failed 2 of 2 in Chromium, in WebKit, and in WebKit
+  with 40 ms, by 68.5 to 71 px.
+- **The reader's folds too:** with that fix alone, only the automatic fold was
+  held. In slow WebKit frames the reader's own folds and openings gave no sample
+  while they moved, and one at rest afterwards satisfied the wait. With 40 ms of
+  work and the app changed to hold the list 30 px off its end for the first
+  400 ms of the reader's fold only, the test passed in WebKit (one run). Now every fold and
+  opening in the test is held for its painted frames, and the list's distance
+  from its end is checked in them. With that fault in the reader's opening, their
+  fold or the reversed opening, the test failed 6 of 6 in each engine, one run of
+  each with and without the 40 ms.
+- **Kept covered:** the test also runs `… in slow frames`, with 40 ms of work in
+  every frame. With an empty list of clocks refused again, its case with reduced
+  motion failed 2 of 2 in WebKit on the wait above. Chromium does not show that
+  fault. CI runs the case in both engines.
+- **Limit:** a frame whose own work changes the DOM after the probe's callback is
+  not sampled when it is late. In slow WebKit frames a gap shown for one such
+  frame only is missed; without slow frames it is still sampled. The same goes
+  for a gap shown only in the last part of a fold, once 12 painted frames were
+  sampled and it runs on at its own speed.

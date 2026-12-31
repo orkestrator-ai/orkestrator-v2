@@ -273,8 +273,28 @@ case was not rerun alone on that commit.
   left the drawer open, so that is not the cause.
 - **Stress:** none. The whole case was not run with this fix when it was written.
 
+## Recurrence on 2026-12-31 (reopened)
+
+Linux, base `9459fc71d`, branch `webkit-fold-timeout-f6ec3c6ba436-r1` at `fec8608d4`,
+which changes only a component browser spec, two helpers this spec does not
+import, and documents. The recurrence check says the base contains the fix, so
+this is a real recurrence. The Test step of a build ran
+`mise run test:agent:browser:isolated` once (three shards, one worker each).
+The case failed after 78.9 s, so not on its time budget: `cap-source.ts` was not
+visible within 30 s at `e2e/agent-testing/browser-gateway.spec.ts:1042`, the last
+assertion, in the phone layout after the final reload.
+
+- **Seen in the failure snapshot:** `build` and `.turbo` were expanded with
+  `fresh.o` and `inactive.o` listed. `src` was expanded too, but its list was
+  empty, with no error and no loading text.
+- **Not known:** why the list stayed empty. The causes above concern
+  `build/.turbo` and the projects drawer, not this folder. The trace again
+  exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
+
 ## Recurrence and resolution (2026-12-31), `src` open but out of view
 
+- **Answers the recurrence above:** same assertion, same layout, and its base
+  `9459fc71d` contains the change named below.
 - **Observed:** on `main` at `45a9b88dc` the case failed on every run, also
   alone: after the last reload, at phone width, `cap-source.ts` was not visible
   within 30 s. This was a steady failure, not a flake.

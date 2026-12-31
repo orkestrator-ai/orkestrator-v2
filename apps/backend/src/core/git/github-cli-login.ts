@@ -19,6 +19,8 @@ interface ActiveLogin {
   operationId: string;
   state: Exclude<GitHubCliOperationState, "idle">;
   handle?: AgentAccountLoginHandle;
+  /** Reaches a `gh` that has started but not printed its code, so has no handle. */
+  starting: AbortController;
   cancelled?: boolean;
   error?: string;
 }
@@ -39,20 +41,25 @@ export class GitHubCliLoginSlot {
   private active: ActiveLogin | undefined;
 
   /**
-   * Joins the pending sign-in, or begins one with `begin`. `onSuccess` runs
+   * Joins the pending sign-in, or begins one with `begin`, which must stop when
+   * its signal aborts before it has returned a handle. `onSuccess` runs
    * after a completed sign-in in its own branch: `gh` is signed in whatever
    * it does, so its failure is logged and never reported as a failed sign-in.
    */
   async start(
-    begin: () => Promise<AgentAccountLoginHandle>,
+    begin: (signal: AbortSignal) => Promise<AgentAccountLoginHandle>,
     onSuccess?: () => Promise<void>,
   ): Promise<GitHubCliLoginProgress> {
     if (this.active?.state === "pending") return this.progress();
-    const entry: ActiveLogin = { operationId: randomUUID(), state: "pending" };
+    const entry: ActiveLogin = {
+      operationId: randomUUID(),
+      state: "pending",
+      starting: new AbortController(),
+    };
     this.active = entry;
     let handle: AgentAccountLoginHandle;
     try {
-      handle = await begin();
+      handle = await begin(entry.starting.signal);
     } catch (error) {
       entry.state = "failed";
       entry.error = entry.cancelled ? "The sign-in was cancelled" : errorMessage(error);
@@ -109,7 +116,8 @@ export class GitHubCliLoginSlot {
     this.active = undefined;
     if (entry?.state === "pending") {
       entry.cancelled = true;
-      entry.handle?.cancel();
+      if (entry.handle) entry.handle.cancel();
+      else entry.starting.abort();
     }
     return this.progress();
   }

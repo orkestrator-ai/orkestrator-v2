@@ -158,11 +158,15 @@ export type Presence = "missing" | "installed" | "unknown";
 /**
  * Looks a program, a library or a system package up on this machine. Found
  * anywhere it is installed: a test that hides it from itself is not the
- * machine's problem.
+ * machine's problem. With `asCommand` a program counts only where a command finds
+ * it: a command runs in a login shell, which can drop folders this process has.
+ * The project's own tool folders always count: when one of them holds the program,
+ * the machine has it and the project does not use it.
  */
 export function createPresenceCheck(
   root: string,
   req: (id: string) => any,
+  asCommand = false,
 ): (kind: ReviewValidationMissing["kind"], name: string) => Presence {
   const fs = req("node:fs");
   const path = req("node:path");
@@ -176,15 +180,39 @@ export function createPresenceCheck(
       stdio: ["ignore", "pipe", "ignore"],
     });
   const home: string = os.homedir();
+  /** The project's own folders for programs, beside each manifest that can fill one. */
+  const projectFolders = (): string[] => {
+    const manifests = ["package.json", "pyproject.toml", "requirements*.txt", "setup.py"]
+      .concat(["Pipfile", "composer.json"])
+      .flatMap((file) => [":(glob)" + file, ":(glob)**/" + file]);
+    const listed = run("git", ["-C", root, "ls-files", "-z", "--", ...manifests]);
+    const packages = String(listed.status === 0 ? listed.stdout : "").split("\0");
+    const roots = [
+      root,
+      ...packages.filter(Boolean).map((file) => path.join(root, path.dirname(file))),
+    ];
+    return [...new Set(roots)]
+      .slice(0, 2_000)
+      .flatMap((folder) =>
+        ["node_modules/.bin", ".venv/bin", "venv/bin", "vendor/bin"].map((bin) =>
+          path.join(folder, bin),
+        ),
+      );
+  };
   let programs: string[] | undefined;
+  /** Whether the login shell said where it looks. Without that a program may be there. */
+  let knowsShell = false;
   const programFolders = (): string[] => {
     if (programs) return programs;
     // Commands run in a login shell, whose PATH can hold more than this one's.
     const login = run("bash", ["-lc", 'printf "\\n@@%s" "$PATH"']);
-    const shell = String(login.stdout ?? "").split("\n@@")[1] ?? "";
+    const said = String(login.stdout ?? "").split("\n@@")[1] ?? "";
+    knowsShell =
+      login.status === 0 && !login.error && said.split(path.delimiter).some(path.isAbsolute);
+    const shell = knowsShell ? said : "";
     programs = [
       ...new Set([
-        ...(process.env.PATH ?? "").split(path.delimiter),
+        ...(asCommand && shell ? "" : (process.env.PATH ?? "")).split(path.delimiter),
         ...shell.split(path.delimiter),
         "/usr/local/bin",
         "/usr/bin",
@@ -197,7 +225,7 @@ export function createPresenceCheck(
         ...[".local/bin", ".bun/bin", ".cargo/bin", "go/bin", ".local/share/mise/shims"].map(
           (folder) => path.join(home, folder),
         ),
-        path.join(root, "node_modules", ".bin"),
+        ...projectFolders(),
       ]),
     ].filter((folder) => folder && path.isAbsolute(folder));
     return programs;
@@ -267,9 +295,9 @@ export function createPresenceCheck(
         : "unknown";
     }
     if (!/^[\w@.+-]+$/.test(name)) return "unknown";
-    return programFolders().some((folder) => fs.existsSync(path.join(folder, name)))
-      ? "installed"
-      : "missing";
+    if (programFolders().some((folder) => fs.existsSync(path.join(folder, name))))
+      return "installed";
+    return knowsShell ? "missing" : "unknown";
   };
 }
 

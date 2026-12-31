@@ -21,6 +21,7 @@ import { SignInExpiry } from "@/components/native-agent/SignInExpiry";
 import { useCoordinatedRead } from "@/hooks/useCoordinatedRead";
 import { getAgentSignInStatus } from "@/lib/backend";
 import { useAccountMachine } from "./account-machine";
+import { machineSignInBlock } from "@/lib/agent-sign-in";
 import { cn } from "@/lib/utils";
 import { AGENT_PLATFORM_LABELS, type AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import type {
@@ -192,6 +193,7 @@ export function AgentSignInCard({
           platform={platform}
           status={status}
           onChange={reload}
+          blocked={hostLogin ? machineSignInBlock(platform, status, machine) : null}
         />
       ) : null}
 

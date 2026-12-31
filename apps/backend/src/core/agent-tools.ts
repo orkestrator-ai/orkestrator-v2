@@ -33,6 +33,7 @@ import {
   type RichInteractionService,
 } from "./rich-interactions/index.js";
 import { parseTicketSectionsPatch } from "@orkestrator/protocol/ticket-sections";
+import { ticketNumberNote } from "@orkestrator/protocol/ticket-sync";
 import {
   ticketKindField,
   ticketPriorityField,
@@ -295,6 +296,7 @@ function ticketSummary(task: KanbanTask): Record<string, unknown> {
   return {
     id: task.id,
     ticketNumber: task.ticketNumber,
+    ...ticketNumberNote(task.ticketNumber),
     title: title.value,
     status: task.status,
     priority: task.priority ?? DEFAULT_TICKET_PRIORITY,

@@ -53,6 +53,18 @@ export function spawnCommand(
  * command (flake case 4471). A signal that arrives before `c` is known is
  * remembered and delivered once it is.
  *
+ * One signal is not enough to end the command, and the wrapper never exits on
+ * the strength of having sent one. A freshly forked command still carries this
+ * shell's trap until it executes its own program, so a SIGTERM that arrives in
+ * between succeeds and is lost with the trap. The wrapper used to send one,
+ * exit, and leave the command running for good: a follower stopped within
+ * milliseconds of starting on a busy macOS host (seen as
+ * `docker events` left behind by backend test runs, flake case 4471). `end`
+ * repeats the signal until the command is gone and turns to SIGKILL after about
+ * two seconds, so a command that ignores SIGTERM ends too. Both the trap and
+ * the stdin watcher use it; the watcher also covers a killed wrapper, whose
+ * stdin the backend closes when it sees the exit.
+ *
  * The watcher's own stderr is discarded. A quick command makes the wrapper
  * `kill "$w"` right after forking the watcher, and a SIGTERM that lands while
  * Bash is still resetting the inherited trap in that subshell makes it print
@@ -62,12 +74,20 @@ export function spawnCommand(
 export const PARENT_BOUND_SCRIPT = [
   "c=",
   "stop=",
-  'trap \'stop=1; [ -z "$c" ] || kill "$c" 2>/dev/null\' HUP INT TERM',
+  "end() {",
+  "n=0",
+  'while [ "$n" -lt 25 ] && kill -0 "$c" 2>/dev/null; do',
+  'if [ "$n" -lt 20 ]; then kill "$c"; else kill -KILL "$c"; fi 2>/dev/null',
+  "n=$((n+1))",
+  "sleep 0.1",
+  "done",
+  "}",
+  "trap 'stop=1; [ -z \"$c\" ] || end' HUP INT TERM",
   "exec 3<&0",
   '"$@" </dev/null 3<&- &',
   "c=$!",
-  '[ -z "$stop" ] || kill "$c" 2>/dev/null',
-  '( while read -r _; do :; done; kill "$c" 2>/dev/null ) <&3 2>/dev/null &',
+  '[ -z "$stop" ] || end',
+  "( while read -r _; do :; done; end ) <&3 2>/dev/null &",
   "w=$!",
   "exec 3<&-",
   'wait "$c"',

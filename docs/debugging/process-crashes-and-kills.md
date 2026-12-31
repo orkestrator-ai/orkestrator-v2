@@ -252,9 +252,20 @@ within a second.
 | 09:25:52 | Playwright Chromium SIGSEGV | A test's headless browser (null-pointer read in Chromium) | Unrelated to the white window |
 
 Leaked `docker events` OOM followers from killed backends were also found in
-old `app-orkestrator-v2-*.scope` cgroups. Followers now exit when their backend
-dies (`spawnParentBoundCommand` in `apps/backend/src/core/shell.ts`). To clear
-ones left by older builds:
+old `app-orkestrator-v2-*.scope` cgroups. Followers are now bound to their
+backend (`spawnParentBoundCommand` in `apps/backend/src/core/shell.ts`): a
+wrapper shell ends the command when the backend's end of its stdin closes or
+when it is signalled.
+
+Until 2026-12-31 that wrapper sent one SIGTERM and exited. A follower stopped
+within milliseconds of starting could lose the signal and run on with parent
+PID 1 and no wrapper, mostly after backend test runs on macOS
+([flake case 4471](../tests/flaky-tests/environments-and-containers/4471-spawn-parent-bound-wrapper-termination-timeout.md)).
+The wrapper now repeats the signal until the command is gone and uses SIGKILL
+after about two seconds. A follower can still be left only if its wrapper and
+the wrapper's stdin watcher are both killed with SIGKILL and it is not.
+
+To list the ones left by older builds on Linux:
 
 ```bash
 for s in /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/app.slice/app-orkestrator*.scope; do
@@ -263,7 +274,10 @@ done
 ```
 
 Kill a leftover `docker events --filter event=oom` only if its scope's
-`orkestrator-v2` main process is gone.
+`orkestrator-v2` main process is gone. On macOS, a leftover is a
+`docker events` process whose parent PID is 1; one that belongs to a running
+backend has the `orkestrator-follower` shell as its parent. Stop a leftover by
+its PID, never by name: a running app follows events with the same command.
 
 ## 7. A native dialog during a quit (macOS SIGSEGV)
 

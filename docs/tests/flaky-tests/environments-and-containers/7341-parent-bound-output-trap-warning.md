@@ -37,3 +37,6 @@
   `spawnParentBoundCommand` export 0 of 1000.
 - **Stress:** `mise run test:logged -- --name stress-7341 -- bun scripts/test-under-contention.ts -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./tests/shell.test.ts -t "spawnParentBoundCommand" --rerun-each=10`
   passed; the complete owner passed (`owner-7341`, 5.4 s).
+- **Related (2026-12-31):** the command itself also starts with the wrapper's
+  trap, which is how a stop signal was lost and `docker events` left running;
+  see [4471](4471-spawn-parent-bound-wrapper-termination-timeout.md).

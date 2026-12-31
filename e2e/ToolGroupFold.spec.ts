@@ -52,8 +52,8 @@ async function observeGroupBody(page: Page) {
 }
 
 /**
- * Keeps the next automatic fold running until `FOLD_FRAMES` painted frames of
- * it were sampled, then lets it go on at its own speed. A busy host draws
+ * Keeps every fold and opening from here on running until `FOLD_FRAMES` painted
+ * frames of it were sampled, then lets it go on at its own speed. A busy host draws
  * WebKit's frames 100 ms or more apart, so the 500 ms fold was over after a
  * handful, most of them read too late to count as painted
  * (`painted-frames.ts`), and a probe took one sample of it or none.
@@ -67,27 +67,33 @@ async function observeGroupBody(page: Page) {
  * frame is laid out, measured and corrected in the page's own order. The head
  * line grows in while the body folds, and the row's height is the sum of both,
  * so the two animations change speed together. `expectPairedFold` checks that
- * they did.
+ * they did. A fold or opening by the reader has no head line growing in.
  *
- * They change speed in the task that closes the group, before any frame. Their
+ * They change speed in the task that folds or opens the group, before any frame. Their
  * `animationstart` comes with the first frame after that. When a busy host drew
  * that frame about 500 ms later, the fold was over, or ended before the new
  * speed applied, and no frame of it was sampled (flake 10774).
  */
 const FOLD_FRAMES = 12;
 
-/** Where each animation of an automatic fold was in one painted frame, in ms. */
-type FoldSample = { body: number; head: number | null };
+/**
+ * One painted frame of a fold or opening: where its animations were, in ms, and
+ * how far the list was from its end.
+ */
+type FoldSample = { body: number; head: number | null; gap: number };
+
+/** One fold or opening, by its animation, with the frames sampled while it ran. */
+type FoldMotion = { name: string; samples: FoldSample[] };
 
 async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
   await page.evaluate(definePaintedFrames);
   await page.evaluate(
-    ({ selector, frames, startRate }) => {
+    ({ selector, scrollerSelector, frames, startRate }) => {
       const { __eachPaintedFrame: eachPaintedFrame } = window as unknown as {
         __eachPaintedFrame: EachPaintedFrame;
       };
-      const samples: FoldSample[] = [];
-      (window as unknown as { foldSamples: FoldSample[] }).foldSamples = samples;
+      const motions: FoldMotion[] = [];
+      (window as unknown as { foldMotions: FoldMotion[] }).foldMotions = motions;
       const running = (element: Element | null, name: string) =>
         element
           ?.getAnimations()
@@ -97,12 +103,16 @@ async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
       const observer = new MutationObserver((records) => {
         const body = records
           .map((record) => record.target as HTMLElement)
-          .find((target) => target.matches(selector) && target.dataset.state === "closed");
+          .find((target) => target.matches(selector));
         if (!body) return;
-        observer.disconnect();
-        const fold = running(body, "tool-group-fold-close");
+        const name =
+          body.dataset.state === "closed" ? "tool-group-fold-close" : "tool-group-fold-open";
+        const fold = running(body, name);
         // Reduced motion folds without an animation.
         if (!fold) return;
+        const samples: FoldSample[] = [];
+        motions.push({ name, samples });
+        const scroller = body.closest(scrollerSelector)!;
         const head = running(
           body.closest("[data-transcript-group-frame]")!.querySelector(".tool-group-head-enter"),
           "tool-group-head-enter",
@@ -115,16 +125,20 @@ async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
         const hold = () => setRate(0);
         setRate(startRate);
         requestAnimationFrame(hold);
-        let painted = 0;
         const stop = eachPaintedFrame(
           () => {
             const time = Number(fold.currentTime);
+            // No progress: it ran out, or the reader reversed it.
+            const active = fold.effect?.getComputedTiming().progress != null;
             // The first frame can paint the fold before it has moved.
-            if (time > 0) {
-              painted += 1;
-              samples.push({ body: time, head: head ? Number(head.currentTime) : null });
+            if (active && time > 0) {
+              samples.push({
+                body: time,
+                head: head ? Number(head.currentTime) : null,
+                gap: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+              });
             }
-            if (painted < frames) {
+            if (active && samples.length < frames) {
               setRate(startRate);
               requestAnimationFrame(hold);
               return;
@@ -141,18 +155,51 @@ async function foldAcrossPaintedFrames(page: Page, startRate = 0.1) {
         subtree: true,
       });
     },
-    { selector: contentSelector, frames: FOLD_FRAMES, startRate },
+    { selector: contentSelector, scrollerSelector, frames: FOLD_FRAMES, startRate },
   );
+}
+
+async function readFoldMotions(page: Page) {
+  return page.evaluate(() => (window as unknown as { foldMotions: FoldMotion[] }).foldMotions);
 }
 
 /** The head line grew in step with the folding body in every frame sampled. */
 async function expectPairedFold(page: Page) {
-  const samples = await page.evaluate(
-    () => (window as unknown as { foldSamples: FoldSample[] }).foldSamples,
-  );
+  const samples = (await readFoldMotions(page)).at(-1)?.samples ?? [];
   expect(samples.length, "painted frames of the slowed fold").toBeGreaterThan(0);
   const apart = samples.filter(({ body, head }) => head === null || Math.abs(head - body) > 1);
   expect(apart, "frames with the head line and the body out of step").toEqual([]);
+}
+
+/**
+ * The latest folds and openings were these, and the list stood at its end in
+ * the frames sampled while each ran. `readGroupProbe` alone does not say that:
+ * one sample at rest is enough for it.
+ */
+async function expectFollowedFolds(page: Page, ...names: string[]) {
+  const latest = (await readFoldMotions(page)).slice(-names.length);
+  expect(latest.map(({ name }) => name)).toEqual(names);
+  for (const { name, samples } of latest) {
+    expect(samples.length, `painted frames of ${name}`).toBeGreaterThan(0);
+    expect(
+      Math.max(...samples.map(({ gap }) => gap)),
+      `distance from the end during ${name}`,
+    ).toBeLessThanOrEqual(2);
+  }
+}
+
+/** Gives every frame from here on 40 ms of work, as a busy host does. */
+async function slowEveryFrame(page: Page) {
+  await page.evaluate(() => {
+    const work = () => {
+      requestAnimationFrame(work);
+      const until = performance.now() + 40;
+      while (performance.now() < until) {
+        // A loaded page: in WebKit every sample is late (flake 10774).
+      }
+    };
+    requestAnimationFrame(work);
+  });
 }
 
 /** Waits for every running fold or open animation to finish. */
@@ -287,8 +334,15 @@ async function readGroupProbe(page: Page) {
   return probe;
 }
 
-for (const reducedMotion of ["no-preference", "reduce"] as const) {
-  test(`a live group crossing the fold threshold folds into its line with ${reducedMotion} motion`, async ({
+// In slow WebKit frames every sample is late. Those with reduced motion are all
+// taken at rest, where only an empty list of clocks lets a late sample count.
+for (const { reducedMotion, slowFrames } of [
+  { reducedMotion: "no-preference", slowFrames: false },
+  { reducedMotion: "no-preference", slowFrames: true },
+  { reducedMotion: "reduce", slowFrames: false },
+  { reducedMotion: "reduce", slowFrames: true },
+] as const) {
+  test(`a live group crossing the fold threshold folds into its line with ${reducedMotion} motion${slowFrames ? " in slow frames" : ""}`, async ({
     page,
   }) => {
     await page.emulateMedia({ reducedMotion });
@@ -298,6 +352,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(2);
     const rowCount = await page.getByTestId("transcript-row-count").textContent();
     const frame = await row.locator("[data-transcript-group-frame]").elementHandle();
+    if (slowFrames) await slowEveryFrame(page);
     await observeGroupBody(page);
     // Half speed: the fold has to pass through several heights, and it moves
     // only between a sample and the next frame while it is being sampled.
@@ -320,6 +375,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
       expect(folded.animations).toContainEqual({ name: "tool-group-fold-close", duration: 500 });
       expect(folded.animations).toContainEqual({ name: "tool-group-head-enter", duration: 500 });
       await expectPairedFold(page);
+      await expectFollowedFolds(page, "tool-group-fold-close");
       // The height passed through intermediate values on its way to zero.
       const settled = new Set(folded.heights.map(Math.round));
       expect(settled.size).toBeGreaterThan(4);
@@ -336,6 +392,7 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
 
     await settleFold(page);
     expect(Math.max(...(await readGroupProbe(page)).gaps)).toBeLessThanOrEqual(2);
+    if (reducedMotion === "no-preference") await expectFollowedFolds(page, "tool-group-fold-open");
 
     // Folded by the reader, the rows animate away again.
     await page.getByRole("button", { name: /^Fold 3 tool calls:/ }).click();
@@ -343,10 +400,12 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect.poll(() => bottomGap(page)).toBeLessThanOrEqual(2);
     await settleFold(page);
     expect(Math.max(...(await readGroupProbe(page)).gaps)).toBeLessThanOrEqual(2);
+    if (reducedMotion === "no-preference") await expectFollowedFolds(page, "tool-group-fold-close");
 
     // Reverse an opening while its height is still changing. The page itself
     // watches for that, once per frame: from the runner, a poll on a starved
-    // host came back after the whole 500 ms animation had run.
+    // host came back after the whole 500 ms animation had run. It waits for a
+    // sampled frame of the opening, which is held until there is one.
     const fold = page.getByRole("button", { name: /^Fold 3 tool calls:/ });
     if (reducedMotion === "no-preference") {
       const reversed = row.evaluate(
@@ -369,7 +428,13 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
                 const button = Array.from(element.querySelectorAll("button")).find((candidate) =>
                   candidate.textContent!.trim().startsWith("Fold 3 tool calls:"),
                 );
-                if (!(button && time > 0 && time < duration && height > 0 && height < fullHeight)) {
+                const motion = (window as unknown as { foldMotions: FoldMotion[] }).foldMotions.at(
+                  -1,
+                );
+                const sampled =
+                  motion?.name === "tool-group-fold-open" && motion.samples.length > 0;
+                const partly = time > 0 && time < duration && height > 0 && height < fullHeight;
+                if (!(button && sampled && partly)) {
                   requestAnimationFrame(frame);
                   return;
                 }
@@ -394,6 +459,8 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await expect(row.getByRole("button", { name: "Exec Command success" })).toHaveCount(0);
     await settleFold(page);
     expect(Math.max(...(await readGroupProbe(page)).gaps)).toBeLessThanOrEqual(2);
+    if (reducedMotion === "no-preference")
+      await expectFollowedFolds(page, "tool-group-fold-open", "tool-group-fold-close");
   });
 }
 

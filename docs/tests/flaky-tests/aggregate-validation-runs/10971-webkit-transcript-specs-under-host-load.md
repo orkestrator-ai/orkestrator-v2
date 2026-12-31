@@ -3,7 +3,7 @@
 - **ID:** 10971
 - **Status:** open
 - **Date observed:** 2026-12-31
-- **Base:** `9459fc71d10e` (`main`)
+- **Base:** `9459fc71d4a6` (`main`)
 - **Observed on:** the branch that let the fold-threshold test sample slow
   WebKit frames
   ([10774](../web-ui/10774-fold-above-reader-hold-ends-early.md)). It changes

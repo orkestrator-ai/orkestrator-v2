@@ -180,8 +180,8 @@
   `painted-frames.ts` takes an empty list of clocks as "nothing is animating". A
   late sample then counts if the clocks, the DOM and the viewport are unchanged,
   so slow frames are sampled at rest and while the fold is held. An anchor probe
-  that names no animation still drops every late sample. No limit, wait or check
-  changed.
+  that names no animation still drops every late sample. No limit or check was
+  loosened.
 - **Reproduced:** yes, on `9459fc71d` at a load average of about 70 on 16 cores.
   A copy of the spec with a busy loop in every animation frame failed 8 of 8 in
   WebKit with 20 ms and 8 of 8 with 40 ms, all on this wait with at most one
@@ -195,6 +195,21 @@
   controller's hold from the first resolution switched off, `… above a released
   reader … and a slow start` failed 2 of 2 in Chromium, in WebKit, and in WebKit
   with 40 ms, by 68.5 to 71 px.
+- **The reader's folds too:** with that fix alone, only the automatic fold was
+  held. In slow WebKit frames the reader's own folds and openings gave no sample
+  while they moved, and one at rest afterwards satisfied the wait. With 40 ms of
+  work and the app changed to hold the list 30 px off its end for the first
+  400 ms of the reader's fold only, the test passed in WebKit (one run). Now every fold and
+  opening in the test is held for its painted frames, and the list's distance
+  from its end is checked in them. With that fault in the reader's opening, their
+  fold or the reversed opening, the test failed 6 of 6 in each engine, one run of
+  each with and without the 40 ms.
+- **Kept covered:** the test also runs `… in slow frames`, with 40 ms of work in
+  every frame. With an empty list of clocks refused again, its case with reduced
+  motion failed 2 of 2 in WebKit on the wait above. Chromium does not show that
+  fault. CI runs the case in both engines.
 - **Limit:** a frame whose own work changes the DOM after the probe's callback is
   not sampled when it is late. In slow WebKit frames a gap shown for one such
-  frame only is missed; without slow frames it is still sampled.
+  frame only is missed; without slow frames it is still sampled. The same goes
+  for a gap shown only in the last part of a fold, once 12 painted frames were
+  sampled and it runs on at its own speed.

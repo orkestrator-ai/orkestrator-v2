@@ -364,6 +364,23 @@ function hasUnexplainedFailure(report: ReviewValidationTestReport | undefined): 
 }
 
 /**
+ * What the runner showed of this test's file, `fileComplete`. Where only the next
+ * file starting shows that it was done, that one has to be asked for as well, from
+ * the same folder: a test may run other test files itself.
+ */
+function shownComplete(
+  test: ReviewValidationTestCase,
+  target: string,
+  asked: readonly ChangeTestItem[],
+): boolean | undefined {
+  if (test.nextFile === undefined) return test.fileComplete;
+  const [file, next] = [test.file ?? "", test.nextFile].map((name) => name.replace(/^\.\//, ""));
+  if (!target.endsWith(file!)) return false;
+  const nextTarget = target.slice(0, target.length - file!.length) + next;
+  return asked.some((item) => item.target === nextTarget) && test.fileComplete;
+}
+
+/**
  * Whether only a part of a file's tests may have run. One a stopped command left
  * needs proof that it was done, by its own path (`isFile`): a complete report, or
  * the runner's word for this file. A command that ended by itself, as after a
@@ -371,14 +388,22 @@ function hasUnexplainedFailure(report: ReviewValidationTestReport | undefined): 
  */
 function ranPartly(
   cases: ReviewValidationTestCase[],
+  target: string,
+  asked: readonly ChangeTestItem[],
   result: ReviewValidationResult,
   completeReport: boolean,
-  isFile: (reported: string | null) => boolean,
+  isFile: (test: ReviewValidationTestCase) => boolean,
 ): boolean {
   if (result.status === "passed") return false;
-  if (result.status === "failed") return cases.some((test) => test.fileComplete === false);
-  return cases.some((test) => !(test.fileComplete ?? completeReport) || !isFile(test.file));
+  return cases.some((test) => {
+    const shown = shownComplete(test, target, asked);
+    if (result.status === "failed") return shown === false;
+    return !(shown ?? completeReport) || !isFile(test);
+  });
 }
+/** Two packages can each have a file of the reported name. */
+const fitsOne = (reported: string | null, items: readonly ChangeTestItem[]): boolean =>
+  items.filter((item) => samePath(reported, item.target)).length === 1;
 const RAN_PARTLY = "Not all of its tests ran.";
 
 function settleCommand(
@@ -524,9 +549,7 @@ function settleCommand(
     ]),
   );
   const anyMatched = [...casesOf.values()].some((cases) => cases.length > 0);
-  // Two packages can each have a file of the reported name.
-  const isFile = (reported: string | null): boolean =>
-    items.filter((item) => samePath(reported, item.target)).length === 1;
+  const isFile = (test: ReviewValidationTestCase): boolean => fitsOne(test.file, items);
   let explained = false;
   const missed: ChangeTestItem[] = [];
   for (const item of items) {
@@ -538,7 +561,7 @@ function settleCommand(
       // A test the runner passed on a retry has no failed verdict of its own.
       explained = true;
       settleFailedFile(item, result, run, report, strict, claims, durationMs);
-    } else if (ranPartly(cases, result, complete, isFile)) {
+    } else if (ranPartly(cases, item.target, items, result, complete, isFile)) {
       settle(item, result, run, {
         status: "unfinished",
         detail: limitation ? `${RAN_PARTLY} ${limitation}` : RAN_PARTLY,
@@ -864,12 +887,18 @@ function settleCovered(
     suite.status === "passed" &&
     result.status !== "failed" &&
     !(whole && reported.some(({ cases }) => cases.length > 0));
+  // A suite also runs files that are not on the list, and a short name may be one of
+  // those. The next file, under the same folder, shows which one it is.
+  const isFile = (test: ReviewValidationTestCase, target: string): boolean =>
+    test.file === target || (test.nextFile !== undefined && fitsOne(test.file, covered));
   for (const { item, cases } of reported) {
     const own = failedVerdicts(report).filter((entry) => samePath(entry.file, item.target));
     const failing = cases.filter((test) => test.status === "failed");
     if (result.status !== "passed" && (own.length > 0 || failing.length > 0)) {
       settleFailedFile(item, result, run, report, strict, claims);
-    } else if (ranPartly(cases, result, whole, (reported) => reported === item.target)) {
+    } else if (
+      ranPartly(cases, item.target, covered, result, whole, (test) => isFile(test, item.target))
+    ) {
       settle(item, result, run, {
         status: "unfinished",
         detail: `\`${suite.target}\` stopped before all tests of this file ran.`,

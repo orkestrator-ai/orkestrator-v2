@@ -321,6 +321,14 @@ describe("the detached collector", () => {
       false,
       false,
     ]);
+    expect(tests.map((entry: { nextFile?: string }) => entry.nextFile)).toEqual([
+      "b.test.ts",
+      "b.test.ts",
+      "b.test.ts",
+      undefined,
+      undefined,
+      undefined,
+    ]);
     expect(collect(null, GO_MIXED)).toBeNull();
   });
 });

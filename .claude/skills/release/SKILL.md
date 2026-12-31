@@ -467,8 +467,12 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
 5. If the log says `the Arch package check ended failure`, this publish put nothing on npm
    and the release is still a draft. A `FAILED:` line below it means the package cannot
    be installed or misses a library: don't retry, follow
-   [The install check](../../../docs/development/releasing.md#the-install-check). Without
-   one the check did not finish: read the run it names, then run `release:publish` again.
+   [The install check](../../../docs/development/releasing.md#the-install-check). A
+   `NOT RUN:` line means the check did not finish: fix the reason it gives, then run
+   `release:publish` again. With neither line the cause is unknown, because the log also
+   lacks them when GitHub's run log could not be read: find it in the run the message
+   names (`gh run view <id> --repo orkestrator-ai/orkestrator-v2 --log-failed`, or its
+   page) before you decide. Publish again only once you know the package is not at fault.
 
    If the npm run fails, `release:publish` leaves the draft alone and names the run.
    Read it with `gh run view <id> --repo orkestrator-ai/orkestrator-v2 --log-failed`.
@@ -484,10 +488,12 @@ the old local one: it asks for an npm browser sign-in instead (see "Fallback" be
    again for the same tag (no rebuild); it starts a new run (a run in flight is
    joined, and one that already succeeded counts as published).
 
-**Fallback** (`mise run release:publish -- --npm-local`, for a day when GitHub Actions
-is down; no provenance): the Arch package check needs GitHub Actions too, so first read
-what [The install check](../../../docs/development/releasing.md#the-install-check) says to
-do without it. Check npm auth with `bunx npm whoami` first (a 401 shows up
+**Fallback** (`mise run release:publish -- --npm-local --arch-check-local`, for a day
+when GitHub Actions is down; no provenance): the npm publish and the Arch package check
+both use GitHub Actions, so it takes both flags. Run it in a checkout of the release tag
+on an x86-64 machine with Docker, not on the Mac
+([The install check](../../../docs/development/releasing.md#the-install-check)). On that
+machine, check npm auth with `bunx npm whoami` first (a 401 shows up
 as a misleading 404 on publish) and **ask the user** to log in if needed. Then poll
 for `npmjs.com/auth|EXIT=` instead, and as soon as the
 `https://www.npmjs.com/auth/cli/...` URL appears **ask the user** to approve it and

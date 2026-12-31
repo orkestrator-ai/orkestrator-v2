@@ -156,7 +156,8 @@ for (const shell of shells) {
   test.skipIf(missing(shell))(
     `a check under ${shell[0]} that prints without end and does not stop is killed, and says so`,
     async () => {
-      const checkWorker = workerChecks({ most: 3_000, grace: 1_000 });
+      // Counted from its first line. Stopped before that, it would still end by itself.
+      const checkWorker = workerChecks({ talking: 1_000, grace: 1_000 });
       const error: unknown = await checkWorker("endless", ...shell).catch(
         (reason: unknown) => reason,
       );

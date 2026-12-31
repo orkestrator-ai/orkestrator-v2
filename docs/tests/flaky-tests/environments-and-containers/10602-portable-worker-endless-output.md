@@ -76,3 +76,18 @@ From to-do 8413 (retired;
 - **Not tested:** whether a signal can make Bash 3.2 run an inherited trap by itself.
   The tests call `finish` in a subshell directly. Nor a watcher that has neither the
   file nor an answer, which takes a check that is killed right after it started it.
+
+## Follow-up: the check without end was stopped too early (2026-12-31)
+
+- **Symptom:** `a check under bash that prints without end and does not stop is killed,
+  and says so` failed after 3.8 s on macOS with Bash 3.2 first on `PATH`, at a load
+  average above 100. The check ended with `after "its start": FAILED: stopped by a
+  signal` instead of being killed. It passed minutes earlier with Bash 5.3.
+- **Cause:** the test stopped the check three seconds after it started it, and that
+  included building the fixture. On that host this took longer, so the stop came before
+  the check ignored signals, and it ended as any other check does. The time limit does
+  not depend on the shell.
+- **Fix:** the test's limit counts from the first line that the check prints
+  (`talking` in `checks.ts`). By then the check ignores signals. The start still has the
+  60 silent seconds that every check has.
+- **Runs:** on the same busy host, the case passed once with Bash 3.2 and once with dash.

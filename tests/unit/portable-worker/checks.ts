@@ -75,12 +75,16 @@ function explain(
   return `${stderr}${stdout.trimEnd()}\n${part} under ${shell}, after "${step}": ${reason ?? "no reason given"}${end}`;
 }
 
-/** Runs one part of check.sh to its end, for as long as it makes progress. */
+/**
+ * Runs one part of check.sh to its end, for as long as it makes progress. With
+ * `talking`, it is stopped that long after its first output, whatever it prints.
+ */
 async function runCheck(
   part: string,
   shell: readonly string[],
   quiet: number,
   most: number,
+  talking?: number,
   grace?: number,
 ) {
   const stuck = new AbortController();
@@ -89,12 +93,15 @@ async function runCheck(
   const giveUp = () => stuck.abort();
   // Building the fixture prints nothing, so a shorter `quiet` starts after it.
   let timer = setTimeout(giveUp, silence);
+  // So does `talking`: on a busy machine the fixture alone can take that long.
+  let talked: ReturnType<typeof setTimeout> | undefined;
   const read = async (stream: ReadableStream<Uint8Array>) => {
     const decoder = new TextDecoder();
     const collected = collector();
     for await (const chunk of stream) {
       clearTimeout(timer);
       timer = setTimeout(giveUp, quiet);
+      if (talking !== undefined) talked ??= setTimeout(giveUp, talking);
       collected.add(decoder.decode(chunk, { stream: true }));
     }
     return collected.text();
@@ -107,6 +114,7 @@ async function runCheck(
     return { exitCode, output: explain(part, shell, stdout, stderr, killed), stopped };
   } finally {
     clearTimeout(timer);
+    clearTimeout(talked);
     // Nothing goes on when reading failed. After the end of a check this does nothing.
     stuck.abort();
   }
@@ -123,13 +131,13 @@ async function runCheck(
 export function workerChecks({
   quiet = silence,
   file = fileLimit,
-  most = limit,
+  talking,
   grace,
-}: { quiet?: number; file?: number; most?: number; grace?: number } = {}) {
+}: { quiet?: number; file?: number; talking?: number; grace?: number } = {}) {
   const began = performance.now();
   let failed = false;
   return async (part: string, ...shell: string[]) => {
-    const left = failed ? Math.ceil(file - (performance.now() - began)) : most;
+    const left = failed ? Math.ceil(file - (performance.now() - began)) : limit;
     if (left <= 0) {
       throw new Error(`${part} did not run: an earlier check was stopped and the time is up`);
     }
@@ -137,7 +145,8 @@ export function workerChecks({
       part,
       shell,
       quiet,
-      Math.min(most, left),
+      Math.min(limit, left),
+      talking,
       grace,
     );
     failed ||= stopped;

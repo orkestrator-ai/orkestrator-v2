@@ -460,6 +460,31 @@ describe("tmux poll loop with the session-closed ring (efficiency plan 3003, L-2
     expect(h.sessions.get("env", "tab")).toBeUndefined();
   });
 
+  test.each([true, false])(
+    "a socket nobody answers on ends the session only without a tmux process (process: %s)",
+    async (serverRuns) => {
+      const h = (active = harness());
+      await h.start();
+      await h.bindTranscript();
+      await h.reachIdle();
+      h.setAlive(false);
+      h.exec.mockImplementation(async (args: string[]) =>
+        args[0] === "ps"
+          ? { status: 0, stdout: serverRuns ? "1 init\n7 tmux: server\n" : "1 init\n", stderr: "" }
+          : {
+              status: 1,
+              stdout: "",
+              stderr: "error connecting to /tmp/tmux-0/default (No such file or directory)",
+            },
+      );
+      await h.ring();
+      if (!h.emitted.some((payload) => payload.kind === "stopped")) await h.elapse();
+      expect(h.exec.mock.calls.some(([args]) => args[0] === "ps")).toBe(true);
+      expect(h.sessions.get("env", "tab") === h.session).toBe(serverRuns);
+      expect(h.emitted.some((payload) => payload.kind === "stopped")).toBe(!serverRuns);
+    },
+  );
+
   test.each([false, true])(
     "peer rings during death detection preserve the replacement fence (replaced: %s)",
     async (replaced) => {

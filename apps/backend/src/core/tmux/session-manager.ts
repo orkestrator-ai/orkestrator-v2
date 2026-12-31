@@ -53,6 +53,7 @@ import {
   delay,
   existsSync,
   confirmTmuxSessionGone,
+  isTmuxNoServerMessage,
   parseTmuxAgentObservation,
   parseTmuxSelectionPrompt,
   parseTmuxSessionNames,
@@ -1023,7 +1024,7 @@ export class TmuxSession {
         const sessions = context.runtime.tmux.sessions;
         await sessions.installLock(this.environmentId).runExclusive(async () => {
           if (this.stopRequested || sessions.get(this.environmentId, this.tabId) !== this) return;
-          if (await this.probeTmuxAlive().catch(() => false)) return;
+          if (await this.mayStillRun().catch(() => false)) return;
           if (this.stopRequested) return;
           removed = sessions.removeIfSame(this.environmentId, this.tabId, this);
           if (!removed) return;
@@ -1314,6 +1315,23 @@ export class TmuxSession {
   private async probeTmuxAlive(): Promise<boolean> {
     const out = await this.backend.exec([this.tmuxCommand, "has-session", "-t", this.tmuxSession]);
     return out.status === 0;
+  }
+
+  /**
+   * Whether the session must be kept: it answers, or no server answers and a
+   * tmux process that might be its server still runs. A live server whose
+   * socket file was deleted gives the same error as one that exited, so the
+   * poll loop asks for the same proof as every other cleanup
+   * ({@link confirmTmuxSessionGone}) before it drops the hooks and the
+   * session's attribution.
+   */
+  private async mayStillRun(): Promise<boolean> {
+    const out = await this.backend.exec([this.tmuxCommand, "has-session", "-t", this.tmuxSession]);
+    if (out.status === 0) return true;
+    return (
+      isTmuxNoServerMessage(out.stderr) &&
+      !(await confirmTmuxSessionGone(out.stderr, (args) => this.backend.exec(args)))
+    );
   }
 
   async tmuxAlive(): Promise<boolean> {

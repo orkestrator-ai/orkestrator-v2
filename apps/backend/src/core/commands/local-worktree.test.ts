@@ -404,6 +404,7 @@ test("a project folder that is behind never puts an old tracked file into a new 
   expect(worktree.listedFiles).toEqual({
     leftToGit: ["skill.md", ".env"],
     userVersion: ["mine.json", ".env.local"],
+    untracked: [],
     unknown: [],
   });
   // The project folder is only read.
@@ -438,11 +439,53 @@ test("a listed file only the newer commit has is left to Git; one nobody has sti
   expect(worktree.listedFiles).toEqual({
     leftToGit: ["docs/added.md"],
     userVersion: [],
+    untracked: [],
     unknown: [],
   });
   await expect(create("nowhere", ["docs/added.md", "nowhere.md"])).rejects.toThrow(
     "Configured file to copy not found: nowhere.md",
   );
+});
+
+test("an older copy in a project folder from before the file was tracked is left to Git", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "ork-worktree-predates-"));
+  tempDirectories.push(root);
+  const project = await initProject(root);
+  const listed = ["docs/guide.md", "docs/mine.md"];
+  await commitAll(project, { ".gitignore": "docs/\n" });
+  const before = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  const track = (contents: string) =>
+    commitAll(project, Object.fromEntries(listed.map((file) => [file, contents])));
+  await track("first\n");
+  await track("second\n");
+  const newer = (await runCommand("git", ["-C", project, "rev-parse", "HEAD"])).stdout.trim();
+  // The project folder goes back to before either file was tracked, and keeps ignored copies.
+  await runCommand("git", ["-C", project, "reset", "--hard", before]);
+  await fs.mkdir(path.join(project, "docs"), { recursive: true });
+  await fs.writeFile(path.join(project, "docs/guide.md"), "first\n");
+  await fs.writeFile(path.join(project, "docs/mine.md"), "edited here\n");
+
+  const worktree = await createLocalWorktree(
+    project,
+    "app",
+    "predates",
+    newer,
+    listed,
+    path.join(root, "trees"),
+  );
+
+  const read = (folder: string, file: string) => fs.readFile(path.join(folder, file), "utf8");
+  expect(await read(worktree.path, "docs/guide.md")).toBe("second\n");
+  expect(await read(worktree.path, "docs/mine.md")).toBe("edited here\n");
+  const status = await runCommand("git", ["-C", worktree.path, "status", "--porcelain"]);
+  expect(status.stdout.split("\n").filter(Boolean)).toEqual([" M docs/mine.md"]);
+  expect(formatListedFileDecision(worktree.listedFiles)).toEqual([
+    expect.stringContaining("Left docs/guide.md to Git"),
+    expect.stringContaining("Copied docs/mine.md from the project folder: the folder's own commit"),
+  ]);
+  // The project folder is only read.
+  expect(await read(project, "docs/guide.md")).toBe("first\n");
+  expect(await read(project, "docs/mine.md")).toBe("edited here\n");
 });
 
 test("a tracked .env is really copied when the setup log says so", async () => {

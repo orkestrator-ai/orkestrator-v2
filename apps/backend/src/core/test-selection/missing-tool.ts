@@ -6,7 +6,10 @@ import { DOCKER_UNAVAILABLE_LIMITATION } from "./docker-unavailable.js";
  * toString(), so it must stay self-contained.
  */
 
-/** How the worker words it, for readers that tell a machine problem from a failure. */
+/**
+ * How the worker words it. It only read the output, so where checks are required
+ * the per-test reader has to confirm it (`settle.ts`).
+ */
 export const MISSING_TOOL_LIMITATION =
   /^(?:The tool `[^`]+`|A tool this command needs) is missing on this machine\./;
 

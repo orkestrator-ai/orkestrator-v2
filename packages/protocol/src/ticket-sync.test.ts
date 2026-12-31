@@ -40,6 +40,30 @@ test("priority is its own field and never invented for an older peer", () => {
   ).not.toHaveProperty("value.priority");
 });
 
+test("a snapshot carries only a number a board gave", () => {
+  expect(parseTicketSyncItem({ ...snapshot, ticketNumber: "ork2-1290" })).toMatchObject({
+    ticketNumber: "ork2-1290",
+  });
+  // Every counter a board can reach, up to the last safe integer.
+  for (const ticketNumber of ["ork-1000000000000000", `ork-${Number.MAX_SAFE_INTEGER}`]) {
+    expect(parseTicketSyncItem({ ...snapshot, ticketNumber })).toMatchObject({ ticketNumber });
+  }
+  // Anything else is dropped, never refused: the ticket itself still syncs.
+  const unsafe = "ork-9007199254740992";
+  for (const ticketNumber of [
+    undefined,
+    7,
+    "",
+    "temp-kxqmbz",
+    "ork-0",
+    "ork-1 x",
+    "Ork-1",
+    unsafe,
+  ]) {
+    expect(parseTicketSyncItem({ ...snapshot, ticketNumber })).not.toHaveProperty("ticketNumber");
+  }
+});
+
 test("a priority conflict comment names the kept and the lost priority", () => {
   const comment = ticketSyncConflictComment({
     at: "2026-11-07T00:00:00Z",

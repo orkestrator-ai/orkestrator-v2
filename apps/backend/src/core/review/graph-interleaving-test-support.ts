@@ -322,7 +322,7 @@ export async function multiReviewInterleavingWorld(
       const engine = new MultiReviewGraphEngine({
         launches,
         runs: graphRuns,
-        storage: { graphRuns: storage.graphRuns },
+        storage: { graphRuns: storage.graphRuns, graphEffects: storage.graphEffects },
       });
       process.engine = engine;
       // The Multi Review store as this process sees it: dead, it hangs.

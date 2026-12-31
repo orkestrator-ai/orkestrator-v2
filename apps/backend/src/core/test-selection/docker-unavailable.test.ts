@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createOutputReader } from "./command-output.js";
 import {
   createDockerUnavailableScanner,
   DOCKER_UNAVAILABLE_LIMITATION,
@@ -25,7 +26,7 @@ const MISSING = "Docker cannot be used on this machine: its socket does not exis
 
 /** Reads whole chunks, each from standard error unless it says otherwise. */
 function read(...chunks: Array<string | { stdout: string }>): string | null {
-  const scanner = createDockerUnavailableScanner();
+  const scanner = createDockerUnavailableScanner(createOutputReader);
   for (const chunk of chunks) {
     const [stream, text] = typeof chunk === "string" ? [1, chunk] : [0, chunk.stdout];
     scanner.push(stream, new TextEncoder().encode(text));
@@ -101,6 +102,10 @@ describe("Docker's own messages", () => {
 describe("task runners around it", () => {
   test.each([
     ["mise", `[t] $ docker ps\n${DENIED}\n[t] ERROR task failed\n`],
+    [
+      "mise with a task it depends on",
+      `[a] $ true\n[t] $ docker ps\n${DENIED}\nFinished in 925.3ms\n[t] ERROR task failed\n`,
+    ],
     ["make", `${DENIED}\nmake: *** [t] Error 1\n`],
     [
       "npm in a workspace",

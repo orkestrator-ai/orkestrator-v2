@@ -1742,7 +1742,7 @@ describe("backend command wrapper coverage", () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  test("falls back to the backend opener when an older Electron preload has no shell API", async () => {
+  test("never asks a host on another machine to open a page when the client cannot", async () => {
     window.orkestrator = {
       ...window.orkestrator,
       shell: undefined,
@@ -1752,6 +1752,20 @@ describe("backend command wrapper coverage", () => {
       desktop: true,
       baseUrl: "https://workstation.tailnet.ts.net",
     };
+
+    await expect(openInBrowser("https://example.com/docs")).rejects.toThrow(
+      "This window cannot open web pages",
+    );
+
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  test("falls back to the backend opener where the backend runs on this computer", async () => {
+    window.orkestrator = {
+      ...window.orkestrator,
+      shell: undefined,
+    } as typeof window.orkestrator;
+    window.orkestratorGateway = undefined;
 
     await openInBrowser("https://example.com/docs");
 

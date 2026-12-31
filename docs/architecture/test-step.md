@@ -156,9 +156,10 @@ over: as a test, a check, the full suite or the command for test files, and also
 when the list has only one entry for many refused commands.
 
 **A problem on this machine** is told apart from a failing product: a missing
-tool (`missing-tool.ts`), Docker that cannot be used (`docker-unavailable.ts`),
+tool ([confirmed on the machine](#a-command-that-stops-for-something-missing)), Docker that cannot be used (`docker-unavailable.ts`),
 a runner that was killed, a run that was cut off. A tool or Docker missing
-halfway through a command counts too, whatever tests passed before it. A command
+halfway through a command counts too, whatever tests passed before it. So does a command whose [output ends by naming a missing program or
+library](#a-command-that-stops-for-something-missing). A command
 that ran and in which only some tests need something this machine lacks is judged
 [test by test](#a-test-this-machine-cannot-run). Any other such entry
 is tried once more. If the problem remains it is a gap that names the tool or
@@ -185,7 +186,75 @@ hold, or the failure goes to Fix as any other:
   container is the command's own failure.
 
 The step only reports the problem. It never changes Docker or its permissions. A
-client library's own error, such as docker-py's, is not recognised.
+client library's own error, such as docker-py's, is not recognised. A `docker`
+program that is not installed is a missing tool like any other, below.
+
+### A command that stops for something missing
+
+A suite can end before its first test because a program or a shared library is
+missing, with any exit code and no failing test to name it. The same holds for a
+later part of a command whose first tests passed. That is a problem of the machine
+when all of this holds (`review/validation-stopped-by.ts`), and a failure for Fix
+otherwise:
+
+- **The output ends with it.** The last thing any program said names a program or
+  library as missing, in the forms listed under
+  [A test this machine cannot run](#a-test-this-machine-cannot-run), or as make or
+  Python do for a program or a test tool. Or the last thing said is that a program
+  ended with exit code 127, or the command itself did, which shells and the
+  dynamic loader answer for something missing: then the name can stand further up,
+  because a launcher prints the log of what it started first, unless the output
+  also calls something missing that is no tool, such as a script of the project. Stack frames, the
+  fields of a runtime's error, the lines that go on with the same error (macOS's
+  `Referenced from:` and `Reason:`, Java's `Caused by:` for the same system error)
+  and a task runner's own lines are not counted. A
+  command that went on after the message failed for something else.
+- **It ends every program a task runner reports as failed.** make, mise and Bun can
+  run several at once or go on after a failure. One that failed without naming
+  anything missing is the command's own failure, before or after the one that
+  lacks a tool. A runner around another one only reports the same failure again.
+- **Nothing failed.** No line, no per-test result and no count says that a test or
+  a check failed, or that a program crashed for another reason.
+- **Every name is missing where a command looks.** Programs are looked up in the
+  `PATH` of a login shell, which commands run in, and in the usual folders. The
+  backend's own `PATH` does not count here: a service can have folders that no
+  command sees. A login shell that does not answer leaves a program that is not
+  found unknown, and unknown is not missing. A program in one of the project's own
+  tool folders (`.venv/bin`, `venv/bin`, `vendor/bin`, `node_modules/.bin`, beside
+  any of its manifests) is installed: the command only did not use it.
+- **The change cannot be why.** It stays a failure when the change's lines, outside
+  documentation, name the program or the library's package, edit `PATH` or a
+  library path, enter or set up an environment (`. .venv/bin/activate`, `nvm`,
+  `nix develop`) or install packages. So it does when the change edits a lock file, a dependency
+  manifest, a file that sets up the environment (`.tool-versions`, `Dockerfile`,
+  `orkestrator-ai.json` and the like) or anything but the tasks in `mise.toml`:
+  these provide programs under names they need not spell the same way. Of a
+  `package.json` its packages and install scripts count, whatever lock file the
+  repository has. A program or library the project builds itself is never the
+  machine's: a build file on either side of the change has it as a target, it has
+  a source under `cmd/`, `bin/` or `crates/`, or the change edits a file or
+  removes a folder of its name. An unknown merge base, and a search that takes too
+  long, count as a yes.
+
+The worker notes the names (`stoppedBy` of a result), because only it sees both
+output streams in order. The per-test reader then looks them up and answers with
+`stoppedBy`, or with `refused` when they do not explain the failure. A refusal is
+the entry's detail, so Fix reads that the program is installed or that the change
+may be the cause.
+
+The worker's own reading of an exit code of 127 (`missing-tool.ts`) looks nothing
+up, so in a workflow with required checks it is no proof. Without a confirmed
+`stoppedBy` the entry stays a failure, and its detail says that nothing confirms a
+missing tool. With one, the gap names what was looked up and not what the worker
+read. Beside tests that fail without the change too, such an unconfirmed stop
+keeps the entry open, because a part of the command may not have run. Docker that
+cannot be used is Docker's own answer and needs no look. More than eight missing
+names are not looked up and stay a failure.
+
+A launcher of a suite that needs a program should name it in one of the known
+forms, as `apps/desktop/scripts/dev/isolated-browser.ts` does for Docker:
+`Executable not found in $PATH: "docker"`. "This suite requires Docker" alone
+proves nothing.
 
 ### A test this machine cannot run
 
@@ -206,7 +275,7 @@ One failing test counts as a problem of the machine when both of these hold
   up in the `PATH` of the process and of a login shell and in the usual folders,
   libraries with `ldconfig` and in the library folders, packages with
   `dpkg-query`. What cannot be looked up counts as present, such as a package whose
-  database cannot be read. So does a path inside the repository or a temporary
+  database cannot be read, or a program when the login shell does not answer. So does a path inside the repository or a temporary
   folder: those are the project's files. The answer always comes from this look,
   never from the saved results. A path is recorded without the home folder of a
   user.
@@ -267,7 +336,7 @@ never as passed.
 | The file skipped every test in it | Nothing |
 | A command of the ticket that cannot run as written, or that an outside issue names and is not plainly a test | Nothing |
 | Failing tests whose own output names what is [missing on this machine](#a-test-this-machine-cannot-run) | Nothing |
-| A command stopped by a missing tool, Docker that cannot be used, a killed runner, a run that was cut off | One more try |
+| A command stopped by a missing tool or [library](#a-command-that-stops-for-something-missing), Docker that cannot be used, a killed runner, a run that was cut off | One more try |
 | A failure whose cause is unclear, a command that ran no tests, an entry without a result | One Fix |
 | A list that cannot run or names no test for a change to code | One correction |
 
@@ -837,6 +906,37 @@ process that had ended is not reported as one that hung.
 about 10 seconds longer. A run that waits for the workspace ends a hanging worker
 of an earlier run by the same rules, after the same 2 minutes.
 
+### When the environment does not answer
+
+The step starts, reads and stops a run with a short command beside it. On a machine
+under full load that command can time out or fail while the tests carry on, so a
+request without an answer says nothing about them. It is made again
+(`review/validation-status.ts`). The same holds for a review or build that runs its
+tests before the reviewers, for the merge check and for graph validation.
+
+- **Pauses** grow from 5 seconds to a minute. The count is saved with the run
+  (`ReviewValidationRun.unread`), so it goes on after a restart of Orkestrator.
+- **The limit** is 30 requests in a row, about half an hour. Requests are counted
+  and not time, because the clock also runs while the machine sleeps.
+- **At the limit** a Multi Review or a build pauses and says what could not be read.
+  Nobody stops its tests. **Resume** goes on with the same run, so neither finished
+  reviewers nor tests are repeated. A coordinator that follows it is told, and told
+  again when it pauses once more after a Resume. A merge check holds the merge and
+  tries again by itself. A graph node fails, where a retry joins the same run. When
+  that ends a Multi Review on the graph engine, the review pauses like any other, and
+  its **Resume** restarts the node (`review/graph-unread.ts`).
+- **What was read before is old.** While a request has no answer, nothing is decided
+  on the run's last known state. A run is not ended early
+  [beside a failure](#when-the-machine-is-full) until its status was read again.
+- **Every request may be repeated.** Each names the run by its id. A start claims
+  the run by creating its state file, which works once: a second start whose first
+  answer was lost finds that file and only reads it.
+- **What proves that the run is over ends the step at once**, with its own reason:
+  the environment is deleted, being deleted or stopped, its container or worktree
+  is gone, the state is missing or belongs to another run, or the worker's process
+  has ended and the [recovery above](#a-test-runner-that-hangs-or-is-gone) does not
+  apply, as before the reviewers.
+
 ### When the machine is full
 
 All pipelines and reviews of a machine share one
@@ -1201,7 +1301,8 @@ The block's name and how it is read are shared by the backend and the interface
 - **A step that failed** (Address Findings could not start, or the tests could
   not be started) keeps the report. **Retry** repeats that step only.
 - **Stop** in the Test step keeps finished results and ends blocked. **Pause**
-  and **Resume** use the preparation step's controls.
+  and **Resume** use the preparation step's controls. A review also pauses by
+  itself [when its environment does not answer](#when-the-environment-does-not-answer).
 - **Run tests again** repeats what has no passing result, and after a pass
   every entry (`run_multi_review_tests`).
 
@@ -1302,6 +1403,20 @@ machine.**
 - Read the forms in which programs report something missing, and look it up on
   the machine (chosen). An unusual wording is missed and costs a Fix, in which the
   agent can name the program for the same check.
+
+**A command that stops for something missing is told by where its output ends.**
+- Take any name in the output: catches every wording, but a script that only
+  tries a program and goes on would excuse whatever broke later.
+- Take the name only from the very end: safe, but a launcher that prints its logs
+  after the message, as this repository's Electron suites do, is missed.
+- Take it from the end, or from further up when the end reports exit code 127
+  (chosen). A launcher that says neither is missed and costs a Fix.
+
+**An exit code of 127 alone proves nothing.**
+- Accept it, as before: a machine without the tool never costs a Fix, but a script
+  that ends with 127 for its own reasons, or after a crash, passes as a gap.
+- Ask for a name that was looked up (chosen). A tool whose absence nothing prints
+  costs a Fix. Workflows from before the required checks keep the old reading.
 
 **A name in the change's own lines is no automatic problem of the machine.**
 - Accept it: a change that touches a sandbox and its tool gets its gap at once,

@@ -278,9 +278,12 @@ describe("OpenCodeProvidersSection", () => {
         .getByRole("radio", { name: "ChatGPT Pro/Plus (headless)" })
         .getAttribute("aria-checked"),
     ).toBe("true");
-    expect(
-      screen.getByText(/Browser loopback sign-in must be completed on the backend machine/),
-    ).toBeTruthy();
+    const warning = /This method cannot be finished from here/;
+    expect(screen.queryByText(warning) === null).toBe(true);
+    // Said before the method that only OpenCode's machine can finish is started.
+    fireEvent.click(screen.getByRole("radio", { name: "ChatGPT Pro/Plus (browser)" }));
+    expect(screen.getByText(warning).textContent).toContain("Choose another method above");
+    fireEvent.click(screen.getByRole("radio", { name: "ChatGPT Pro/Plus (headless)" }));
     await act(async () =>
       fireEvent.click(screen.getByRole("button", { name: "Continue in browser" })),
     );

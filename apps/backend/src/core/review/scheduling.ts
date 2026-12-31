@@ -1,7 +1,8 @@
-import type {
-  MultiReviewAddressFindingsSession,
-  MultiReviewPhase,
-  MultiReviewWorkflow,
+import {
+  multiReviewStoppedUnread,
+  type MultiReviewAddressFindingsSession,
+  type MultiReviewPhase,
+  type MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
 import type { WorkflowDiscoveryResult } from "../workflows/index.js";
 
@@ -32,7 +33,8 @@ export function isSupervisedPhase(phase: MultiReviewPhase): boolean {
 }
 
 export function needsPausedStopReconciliation(workflow: MultiReviewWorkflow): boolean {
-  if (workflow.phase !== "paused" || !workflow.pausedStep) return false;
+  if (workflow.phase !== "paused" || !workflow.pausedStep || multiReviewStoppedUnread(workflow))
+    return false;
   const session =
     workflow.pausedStep === "address-findings"
       ? workflow.addressFindingsSession

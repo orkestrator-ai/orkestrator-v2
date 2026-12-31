@@ -1,7 +1,7 @@
 /**
  * Runs the real `release-linux-remote.sh` as the builder does (`bash -s`, the
- * script on stdin), with a local bare repository as `origin` and stub `mise`,
- * `gh` and `bsdtar`. Slow tier: real Git and a polling follow loop.
+ * script on stdin), with a local bare repository as `origin` and as GitHub,
+ * stub `mise` and `gh`, and stub packaging tools. Slow tier: real Git and a polling follow loop.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
@@ -11,6 +11,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -19,6 +20,11 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { UNMAPPED_PID } from "@orkestrator/protocol/testing/fake-pids";
+import {
+  DEFAULT_LINUX_BUILDER_CHECKOUT,
+  notReadyReasons,
+  parseBuilderState,
+} from "../../../scripts/release-linux-builders";
 import { REMOTE_SCRIPT_PATH } from "../../../scripts/release-linux-remote";
 import { waitForFileScript } from "../../helpers/fake-script-wait";
 
@@ -134,6 +140,27 @@ function attemptFile(kind: "log" | "exit" | "pid", version: string = VERSION): s
   return path.join(attempts, `${attempt}.${kind}`);
 }
 
+/** The claims on origin, each of which holds a version for one checkout. */
+function claims(): string {
+  return git(checkout, "ls-remote", "origin", "refs/orkestrator/*");
+}
+
+/** A second builder: another home, with its own checkout of the same origin. */
+function otherBuilder(): Record<string, string> {
+  const other = path.join(dir, "other-home");
+  mkdirSync(path.join(other, "project/apps"), { recursive: true });
+  symlinkSync(path.join(home, ".local"), path.join(other, ".local"));
+  symlinkSync(path.join(home, ".gitconfig"), path.join(other, ".gitconfig"));
+  git(
+    dir,
+    "clone",
+    "--quiet",
+    path.join(dir, "origin.git"),
+    path.join(other, "project/apps/orkestrator-v2"),
+  );
+  return { HOME: other };
+}
+
 /** The current attempt's recorded result, or null before one is published. */
 function recordedResult(): string | null {
   try {
@@ -176,12 +203,35 @@ beforeEach(() => {
       "exit 0",
     ].join("\n"),
   );
-  stub("bsdtar", "exit 0");
+  // GitHub's address leads to the local origin, as a real clone would.
+  writeFileSync(
+    path.join(home, ".gitconfig"),
+    `[url "${origin}"]\n\tinsteadOf = https://github.com/orkestrator-ai/orkestrator-v2.git\n`,
+  );
+  for (const name of ["unzip", "xz"]) stub(name, "exit 0");
+  stub("shasum", '[ "$1" = --version ] || [ -z "${FAKE_BAD_CHECKSUM:-}" ]');
+  stub("curl", 'while [ $# -gt 1 ]; do [ "$1" = -o ] && : >"$2"; shift; done');
+  // Unpacking puts stub packaging tools where the real archives have them.
+  // With FAKE_FPM_LACKS set, fpm fails as its Ruby does without that library.
+  stub(
+    "bsdtar",
+    [
+      '[ "$1" = --version ] && exit 0',
+      'echo unpacked >>"$HOME/unpacked"',
+      'while [ $# -gt 1 ]; do [ "$1" = -C ] && to="$2"; shift; done',
+      'mkdir -p "$to/7zip/bin"',
+      'tool() { printf "#!/usr/bin/env bash\\n%s\\n" "$2" >"$to/$1"; chmod +x "$to/$1"; }',
+      "tool mksquashfs 'exit 0'",
+      "tool 7zip/bin/7za 'exit 0'",
+      `tool fpm '[ -z "\${FAKE_FPM_LACKS:-}" ] || { echo "ruby: error while loading shared libraries: $FAKE_FPM_LACKS: cannot open shared object file: No such file or directory" >&2; exit 127; }'`,
+    ].join("\n"),
+  );
   // The build: record what release-desktop would have been asked to do, and
   // with FAKE_BUILD_GATE set keep running until that file appears.
   stub(
     "mise",
     [
+      '[ "$1" = --version ] && exit 0',
       'echo "build-called: $*"',
       'echo "built in $(pwd)"',
       'if [ -n "${FAKE_BUILD_GATE:-}" ]; then',
@@ -197,8 +247,9 @@ afterEach(async () => {
   // Let any held build finish so no process outlives the test.
   writeFileSync(gate, "");
   await Promise.all(followers.splice(0).map((child) => child.exited));
-  const state = path.join(home, ".cache/orkestrator-release");
-  if (existsSync(state)) {
+  for (const owner of [home, path.join(dir, "other-home")]) {
+    const state = path.join(owner, ".cache/orkestrator-release");
+    if (!existsSync(state)) continue;
     for (const entry of Array.from(new Bun.Glob("*/*/*.pid").scanSync({ cwd: state }))) {
       const pid = Number(readFileSync(path.join(state, entry), "utf8").trim());
       if (pid > 0) await waitFor(`build ${pid} to exit`, () => !alive(pid), 10_000);
@@ -229,6 +280,120 @@ describe("release-linux-remote.sh", () => {
     const result = runScript(["check", "~/elsewhere", "unused", VERSION]);
     expect(result.exitCode).toBe(1);
     expect(result.output).toContain("gh repo clone orkestrator-ai/orkestrator-v2");
+  }, 20_000);
+
+  test("check fails without a library the pacman packaging needs, and names its package", () => {
+    const lacking = { FAKE_FPM_LACKS: "libcrypt.so.1" };
+    const checked = runScript(["check", CHECKOUT, "unused", VERSION], lacking);
+    expect(checked.exitCode).toBe(1);
+    expect(notReadyReasons(checked.output)).toEqual([
+      "the pacman packaging (fpm's Ruby) needs libcrypt.so.1; install libxcrypt-compat (sudo pacman -S libxcrypt-compat)",
+    ]);
+
+    const built = runScript(["build", CHECKOUT, commit("second"), VERSION], lacking);
+    expect(built.exitCode).toBe(3);
+    expect(built.output).toContain("install libxcrypt-compat");
+    expect(built.output).not.toContain("build-called");
+    expect(lockExists()).toBe(false);
+
+    const unknown = runScript(["check", CHECKOUT, "unused", VERSION], {
+      FAKE_FPM_LACKS: "libodd.so.9",
+    });
+    expect(notReadyReasons(unknown.output).join()).toContain("pacman -F libodd.so.9");
+  }, 30_000);
+
+  test("check fails for a command that is there but does not start", () => {
+    stub("unzip", "echo broken >&2; exit 127");
+    const result = runScript(["check", CHECKOUT, "unused", VERSION]);
+    expect(result.exitCode).toBe(1);
+    expect(notReadyReasons(result.output)).toEqual([
+      "unzip does not start (broken); reinstall unzip or what it needs",
+    ]);
+  }, 20_000);
+
+  test("check reports the load and that no build is known", () => {
+    const state = parseBuilderState(runScript(["check", CHECKOUT, "unused", VERSION]).output);
+    expect(state).toMatchObject({ build: "none", attempt: "" });
+    expect(state?.load).toBeGreaterThanOrEqual(0);
+  }, 20_000);
+
+  test("a builder without a checkout gets a clean one from build, not from check", () => {
+    const own = path.join(home, "release-builds/orkestrator-v2");
+    const checked = runScript(["check", DEFAULT_LINUX_BUILDER_CHECKOUT, "unused", VERSION]);
+    expect(checked.exitCode, checked.output).toBe(0);
+    expect(existsSync(path.dirname(own))).toBe(false);
+
+    const head = commit("second");
+    const built = runScript(["build", DEFAULT_LINUX_BUILDER_CHECKOUT, head, VERSION]);
+    expect(built.exitCode, built.output).toBe(0);
+    expect(built.output).toContain(`built in ${own}`);
+    expect(git(own, "rev-parse", "HEAD")).toBe(head);
+    // The checkout people work in was not touched.
+    expect(git(checkout, "rev-parse", "HEAD")).not.toBe(head);
+
+    const attached = runScript(["attach", DEFAULT_LINUX_BUILDER_CHECKOUT, head, VERSION]);
+    expect(attached.exitCode, attached.output).toBe(0);
+    expect(parseBuilderState(attached.output)?.build).toBe("succeeded");
+  }, 30_000);
+
+  test("a packaging tool without its pinned checksum is neither unpacked nor run", () => {
+    const corrupted = { FAKE_BAD_CHECKSUM: "1" };
+    // One in electron-builder's cache is not trusted either.
+    const cached = path.join(home, ".cache/electron-builder/appimage@1.0.3");
+    mkdirSync(cached, { recursive: true });
+    writeFileSync(path.join(cached, "appimage-tools-runtime-20251108.tar.gz"), "corrupted");
+
+    const checked = runScript(["check", CHECKOUT, "unused", VERSION], corrupted);
+    expect(checked.exitCode).toBe(1);
+    const reasons = notReadyReasons(checked.output);
+    expect(reasons).toHaveLength(3);
+    for (const reason of reasons) expect(reason).toContain("does not have its pinned checksum");
+
+    const built = runScript(["build", CHECKOUT, commit("second"), VERSION], corrupted);
+    expect(built.exitCode).toBe(3);
+    expect(built.output).not.toContain("build-called");
+    expect(existsSync(path.join(home, "unpacked"))).toBe(false);
+  }, 30_000);
+
+  test("cleanup leaves alone what this run did not make", () => {
+    const mine = path.join(home, "mine");
+    mkdirSync(mine);
+    writeFileSync(path.join(mine, "notes.txt"), "mine\n");
+    // Names the script uses, set by the environment it starts in.
+    const inherited = { partial: mine, lock: path.join(mine, "notes.txt"), claim: "f".repeat(40) };
+    for (const mode of ["check", "attach"]) {
+      runScript([mode, CHECKOUT, "unused", VERSION], inherited);
+      expect(readFileSync(path.join(mine, "notes.txt"), "utf8")).toBe("mine\n");
+    }
+
+    // A clone that fails beside what an earlier run with this PID left.
+    const own = path.join(home, "release-builds");
+    stub(
+      "git",
+      [
+        'if [ "$1" = clone ]; then',
+        `  left=${JSON.stringify(own)}/orkestrator-v2.partial.$PPID`,
+        '  mkdir -p "$left"; echo mine >"$left/notes.txt"; exit 128',
+        "fi",
+        `exec ${JSON.stringify(Bun.which("git"))} "$@"`,
+      ].join("\n"),
+    );
+    const built = runScript(["build", DEFAULT_LINUX_BUILDER_CHECKOUT, "unused", VERSION]);
+    expect(built.exitCode).toBe(1);
+    expect(built.output).toContain("could not clone");
+    const left = readdirSync(own);
+    expect(left).toHaveLength(1);
+    expect(readFileSync(path.join(own, left[0]!, "notes.txt"), "utf8")).toBe("mine\n");
+  }, 30_000);
+
+  test("anything else at the releases' checkout path is left alone", () => {
+    const own = path.join(home, "release-builds/orkestrator-v2");
+    mkdirSync(own, { recursive: true });
+    writeFileSync(path.join(own, "notes.txt"), "mine\n");
+    const built = runScript(["build", DEFAULT_LINUX_BUILDER_CHECKOUT, commit("second"), VERSION]);
+    expect(built.exitCode).toBe(3);
+    expect(built.output).toContain("something else is there");
+    expect(readFileSync(path.join(own, "notes.txt"), "utf8")).toBe("mine\n");
   }, 20_000);
 
   test("a subdirectory of a checkout is not a checkout", () => {
@@ -268,8 +433,10 @@ describe("release-linux-remote.sh", () => {
   test("build refuses a dirty checkout and a commit origin does not have", () => {
     writeFileSync(path.join(checkout, "stray.txt"), "dirty\n");
     const dirty = runScript(["build", CHECKOUT, git(seed, "rev-parse", "HEAD"), VERSION]);
-    expect(dirty.exitCode).toBe(1);
+    expect(dirty.exitCode).toBe(3);
     expect(dirty.output).toContain("uncommitted changes");
+    // Somebody's work stays exactly as it was.
+    expect(git(checkout, "status", "--porcelain")).toBe("?? stray.txt");
     rmSync(path.join(checkout, "stray.txt"));
 
     const missing = runScript(["build", CHECKOUT, "f".repeat(40), VERSION]);
@@ -286,7 +453,7 @@ describe("release-linux-remote.sh", () => {
 
     writeFileSync(path.join(checkout, "stray.txt"), "dirty\n");
     const refused = runScript(["build", CHECKOUT, head, VERSION]);
-    expect(refused.exitCode).toBe(1);
+    expect(refused.exitCode).toBe(3);
     expect(refused.output).toContain("uncommitted changes");
 
     const attached = runScript(["attach", CHECKOUT, head, VERSION]);
@@ -326,16 +493,25 @@ describe("release-linux-remote.sh", () => {
 
     // The same version again.
     const same = runScript(["build", CHECKOUT, first, VERSION]);
-    expect(same.exitCode).toBe(1);
+    expect(same.exitCode).toBe(4);
     expect(same.output).toContain("another release build holds");
     expect(same.output).not.toContain(STARTED);
 
     // Another version at another commit.
     const second = commit("third");
     const other = runScript(["build", CHECKOUT, second, OTHER_VERSION]);
-    expect(other.exitCode).toBe(1);
+    expect(other.exitCode).toBe(4);
     expect(other.output).toContain("another release build holds");
     expect(existsSync(path.join(stateDir(), `release-desktop-${OTHER_VERSION}`))).toBe(false);
+
+    // Asked meanwhile, the machine says which version it is building.
+    const busy = runScript(["check", CHECKOUT, first, VERSION]);
+    expect(busy.exitCode, busy.output).toBe(0);
+    expect(parseBuilderState(busy.output)?.build).toBe("running");
+    const taken = runScript(["check", CHECKOUT, second, OTHER_VERSION]);
+    expect(taken.exitCode).toBe(1);
+    expect(parseBuilderState(taken.output)?.build).toBe("busy");
+    expect(notReadyReasons(taken.output).join()).toContain("another release build holds");
 
     // Neither moved the checkout or touched the running build's record.
     expect(git(checkout, "rev-parse", "HEAD")).toBe(first);
@@ -351,6 +527,68 @@ describe("release-linux-remote.sh", () => {
     const after = runScript(["build", CHECKOUT, second, OTHER_VERSION]);
     expect(after.exitCode, after.output).toBe(0);
     expect(git(checkout, "rev-parse", "HEAD")).toBe(second);
+  }, 60_000);
+
+  test("another builder does not build a version while one does, even started at once", async () => {
+    const other = otherBuilder();
+    const head = commit("second");
+    const gated = { FAKE_BUILD_GATE: gate };
+    const starts = [
+      startScript(["build", CHECKOUT, head, VERSION], gated),
+      startScript(["build", CHECKOUT, head, VERSION], { ...gated, ...other }),
+    ];
+    await waitFor("one start to be refused", () =>
+      starts.some((start) => start.child.exitCode !== null),
+    );
+    const refused = starts.find((start) => start.child.exitCode !== null)!;
+    const running = starts.find((start) => start !== refused)!;
+    expect(refused.child.exitCode, refused.output()).toBe(5);
+    expect(refused.output()).toContain(
+      `another machine or account claimed ${VERSION}: Linux release build since`,
+    );
+    expect(refused.output()).not.toContain(STARTED);
+    await waitFor("the other build to start", () => running.output().includes("build-called"));
+    const [claim, ref] = claims().split(/\s+/);
+    expect(ref).toBe(`refs/orkestrator/linux-release/${VERSION}`);
+    // Origin is public: the claim must not say which machine, account or path it is.
+    git(checkout, "fetch", "--quiet", "origin", ref!);
+    expect(git(checkout, "log", "-1", "--format=%an %ae %cn %ce %B", claim!)).toMatch(
+      /^release release@localhost release release@localhost Linux release build since [\dTZ:-]+ \(\d+\)$/,
+    );
+    expect(refused.output()).toContain(claim!);
+
+    // The claim outlasts the connection that started the build.
+    running.child.kill("SIGHUP");
+    expect(await running.child.exited).toBe(129);
+    const refusedHome = refused === starts[1] ? other : {};
+    const again = runScript(["build", CHECKOUT, head, VERSION], refusedHome);
+    expect(again.exitCode, again.output).toBe(5);
+    // A rehearsal uploads nothing, so it may run beside the build.
+    const rehearsal = runScript(["build", CHECKOUT, head, VERSION, "--no-publish"], refusedHome);
+    expect(rehearsal.exitCode, rehearsal.output).toBe(0);
+
+    writeFileSync(gate, "");
+    await waitFor("the build to give up its claim", () => claims() === "");
+    const after = runScript(["build", CHECKOUT, head, VERSION], refusedHome);
+    expect(after.exitCode, after.output).toBe(0);
+    expect(claims()).toBe("");
+  }, 60_000);
+
+  test("a claim left by a build that died is taken up by its own checkout only", async () => {
+    const other = otherBuilder();
+    const head = commit("second");
+    const running = startScript(["build", CHECKOUT, head, VERSION], { FAKE_BUILD_GATE: gate });
+    await waitFor("the build to start", () => running.output().includes("build-called"));
+    process.kill(Number(readFileSync(attemptFile("pid"), "utf8").trim()), "SIGKILL");
+    expect(await running.child.exited).toBe(1);
+    expect(claims()).not.toBe("");
+
+    const elsewhere = runScript(["build", CHECKOUT, head, VERSION], other);
+    expect(elsewhere.exitCode, elsewhere.output).toBe(5);
+    expect(elsewhere.output).toContain("git push origin :refs/orkestrator/linux-release/");
+    const retried = runScript(["build", CHECKOUT, head, VERSION]);
+    expect(retried.exitCode, retried.output).toBe(0);
+    expect(claims()).toBe("");
   }, 60_000);
 
   test("a lock left by a build that died is taken over", () => {

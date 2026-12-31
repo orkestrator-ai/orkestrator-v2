@@ -3,7 +3,8 @@
  * would read is the one that frame painted. Returns a stop function.
  *
  * `animationClocks` reads the times of the animations that move the layout being
- * sampled, none while nothing animates (see `definePaintedFrames`).
+ * sampled, an empty list while none of them runs. A probe that cannot name them
+ * leaves it out (see `definePaintedFrames`).
  */
 export type EachPaintedFrame = (sample: () => void, animationClocks?: () => number[]) => () => void;
 
@@ -27,8 +28,9 @@ export type EachPaintedFrame = (sample: () => void, animationClocks?: () => numb
  * any layout followed it, so a busy host lost nearly every sample (flake
  * 10774). A probe that knows which animations move its layout passes their
  * clocks. A late sample then still counts if those clocks stand where its frame
- * left them, which a test arranges by holding the animations, and nothing in
- * the page's DOM changed since the frame began.
+ * left them and neither the page's DOM nor the viewport changed since the frame
+ * began. The clocks stand still while a test holds the animations, and while
+ * none is running: a slow WebKit page at rest is sampled on that alone.
  */
 export function definePaintedFrames(): void {
   const target = window as unknown as { __eachPaintedFrame?: EachPaintedFrame };
@@ -36,12 +38,12 @@ export function definePaintedFrames(): void {
     const channel = new MessageChannel();
     const viewport = () => `${innerWidth}x${innerHeight}`;
     const rendered = () => `${document.timeline.currentTime} ${viewport()}`;
-    const held = () => {
-      const times = animationClocks?.() ?? [];
-      return times.length === 0
-        ? null
-        : `${times.map((time) => time.toFixed(3)).join()} ${viewport()}`;
-    };
+    const held = () =>
+      animationClocks
+        ? `${animationClocks()
+            .map((time) => time.toFixed(3))
+            .join()} ${viewport()}`
+        : null;
     let running = true;
     let frame = 0;
     let painted = "";

@@ -275,6 +275,24 @@ case was not rerun alone on that commit.
 
 ## Recurrence on 2026-12-31 (reopened)
 
+Linux, base `9459fc71d`, branch `webkit-fold-timeout-f6ec3c6ba436-r1` at `fec8608d4`,
+which changes only a component browser spec, two helpers this spec does not
+import, and documents. The recurrence check says the base contains the fix, so
+this is a real recurrence. The Test step of a build ran
+`mise run test:agent:browser:isolated` once (three shards, one worker each).
+The case failed after 78.9 s, so not on its time budget: `cap-source.ts` was not
+visible within 30 s at `e2e/agent-testing/browser-gateway.spec.ts:1042`, the last
+assertion, in the phone layout after the final reload.
+
+- **Seen in the failure snapshot:** `build` and `.turbo` were expanded with
+  `fresh.o` and `inactive.o` listed. `src` was expanded too, but its list was
+  empty, with no error and no loading text.
+- **Not known:** why the list stayed empty. The causes above concern
+  `build/.turbo` and the projects drawer, not this folder. The trace again
+  exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
+
+## Second recurrence on 2026-12-31
+
 Linux, base `a28917561`, branch `test-process-cleanup-da2de7ceb3c5-r1` at
 `19da061c7`, which changes only tests outside `e2e/`, their helpers, a Docker
 smoke script and documents. `mise run flaky:recurrence` said the base contains

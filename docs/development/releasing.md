@@ -10,8 +10,8 @@ links and the in-app updater.
 An agent cutting a release runs both desktop builds itself and does not hand
 either to the maintainer: `mise run release:desktop` on a Mac, and the Linux
 build from the same Mac with `mise run release:linux -- build`, which runs it
-on the configured Linux builder over SSH. Check the builder first with
-`mise run release:linux -- check`, run as a background task so that a Tailscale
+on a [Linux builder](#linux-build-from-the-mac) it chooses, over SSH. Check the
+builders first with `mise run release:linux -- check`, run as a background task so that a Tailscale
 link it prints stays valid while the user approves it.
 
 Give the user every link that needs them as soon as it exists. An agent working
@@ -117,7 +117,7 @@ Updates → Channel**, then updates as usual.
    mise run release:desktop
    ```
 
-3. **From the same Mac**, at the same commit, start the Linux build on the
+3. **From the same Mac**, at the same commit, start the Linux build on a
    Linux builder (it can run alongside step 2):
 
    ```bash
@@ -135,9 +135,10 @@ Updates → Channel**, then updates as usual.
    mise run release:publish
    ```
 
-   This publishes the npm package through the GitHub workflow before making the
-   release public; the maintainer approves the `npm-publish` deployment on
-   GitHub. See
+   This has GitHub install the Arch package on a clean system
+   ([The install check](#the-install-check)), then publishes the npm package
+   through the GitHub workflow before making the release public; the maintainer
+   approves the `npm-publish` deployment on GitHub. See
    [Publishing the npm package from GitHub](#publishing-the-npm-package-from-github)
    and [Running `release:publish` as an agent](#running-releasepublish-as-an-agent).
 
@@ -280,8 +281,10 @@ from GitHub-hosted runners.
 `mise run release:publish -- --npm-local` (or `mise run publish:cli` for the
 npm step alone) publishes with `bun publish` from the machine that runs it.
 It is a fallback for when GitHub Actions is down, used only when the
-maintainer asks for it. It carries no provenance. The script never reads an
-npm token from disk (a token file is no longer read). It authenticates in one of two ways.
+maintainer asks for it. The Arch package check needs GitHub Actions too; what to
+do without it is under [The install check](#the-install-check). An npm package
+published this way carries no provenance. The script never reads an npm token
+from disk (a token file is no longer read). It authenticates in one of two ways.
 
 **A token in the environment.** `NPM_CONFIG_TOKEN` (or `BUN_CONFIG_TOKEN`) is
 passed to `bun publish`, which uses it without a browser step. Use a granular
@@ -513,7 +516,7 @@ the backend. The development container image holds no backend. Its `sourceRevisi
 | Machine | Needs |
 | --- | --- |
 | Mac | Apple Silicon; a Developer ID Application certificate in the login keychain; notarization credentials. By default `release:desktop` uses the `orkestrator-notary` keychain profile (`xcrun notarytool store-credentials orkestrator-notary --apple-id <id> --team-id <team>`); setting `APPLE_API_KEY`/`APPLE_API_KEY_ID`/`APPLE_API_ISSUER`, `APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD`/`APPLE_TEAM_ID`, or `APPLE_KEYCHAIN_PROFILE` overrides it. |
-| Linux | `mise`, `git`, `gh` signed in, `bsdtar` (`sudo pacman -S libarchive`), and a checkout of the repository. `mise run release:linux -- check` verifies all of these from the Mac. |
+| Linux | `mise`, `git`, `gh` signed in, `curl`, `unzip`, `xz`, `bsdtar` (`sudo pacman -S libarchive`), `shasum` (`perl`) and, for the pacman package, `libcrypt.so.1` (`sudo pacman -S libxcrypt-compat`). `mise run release:linux -- check` verifies all of these from the Mac and names what is missing. Docker is optional: with it, the build also runs the [install check](#the-install-check) on the Arch package. |
 | Both | `gh auth login` (or `GH_TOKEN`) with write access to the repository. |
 
 macOS auto-update only works for builds signed with a Developer ID, which is why
@@ -536,6 +539,111 @@ electron-builder names the x64 AppImage `x86_64` and the pacman package `x64`.
 On arm64 it names the AppImage `arm64` and the pacman package `aarch64`.
 The Linux release config provides pacman's maintainer and project homepage
 metadata without changing the local packaging configuration.
+
+## The Arch package
+
+`orkestrator-v2-linux-x64.pacman` installs with `sudo pacman -U <file>` as the
+package `orkestrator-ai`. pacman refuses to install it when one name in its
+dependency list is unknown, as happened with v2.43.12-beta: the list was
+electron-builder's default, which still named `http-parser` after Arch had
+dropped it.
+
+### Its dependencies
+
+[`scripts/arch-package-dependencies.ts`](../../scripts/arch-package-dependencies.ts)
+holds the list, and `electron-builder.release.linux.config.ts` declares it.
+A package is on it because a file in the app is linked to its library (`ldd`),
+because Electron opens its library for a feature the app uses, or because the
+app starts its program:
+
+| Package | Why |
+| --- | --- |
+| `alsa-lib` | Linked: `libasound.so.2` |
+| `at-spi2-core` | Linked: `libatk-1.0.so.0`, `libatk-bridge-2.0.so.0`, `libatspi.so.0` |
+| `cairo` | Linked: `libcairo.so.2` |
+| `git` | Started by the backend for every project, worktree and diff |
+| `gtk3` | Linked: `libgtk-3.so.0` |
+| `libcups` | Linked: `libcups.so.2` |
+| `libnotify` | Opened by Electron for desktop notifications: `libnotify.so.4` |
+| `libsecret` | Opened by Electron for the keyring behind `safeStorage`: `libsecret-1.so.0` |
+| `libx11` | Linked: `libX11.so.6` |
+| `libxcb` | Linked: `libxcb.so.1` |
+| `libxcomposite` | Linked: `libXcomposite.so.1` |
+| `libxdamage` | Linked: `libXdamage.so.1` |
+| `libxext` | Linked: `libXext.so.6` |
+| `libxfixes` | Linked: `libXfixes.so.3` |
+| `libxkbcommon` | Linked: `libxkbcommon.so.0` |
+| `libxrandr` | Linked: `libXrandr.so.2` |
+| `mesa` | Linked: `libgbm.so.1` |
+| `nspr` | Linked: `libnspr4.so` |
+| `nss` | Linked: `libnss3.so`, `libnssutil3.so`, `libsmime3.so` |
+| `openssh` | Starts `ssh` and `ssh-keygen` for SSH connections to other machines; Git starts `ssh` for SSH remotes |
+| `pango` | Linked: `libpango-1.0.so.0` |
+| `xdg-utils` | Starts `xdg-open` to open links and folders |
+
+Not on the list:
+
+- glibc, libgcc, libstdc++, dbus, expat, glib2 and systemd-libs: the app is
+  linked to them, and Arch's `base` package brings them to every system.
+- Docker and tmux: only container environments and Claude tmux tabs start them,
+  and the app says which one is missing. pacman's optional dependencies would
+  suit them, but the `fpm` that electron-builder 26 ships drops those.
+- bubblewrap and socat: only Claude's command sandbox on Linux needs them.
+  Without them Claude still runs, with that sandbox off
+  ([coordinator.md](../architecture/coordinator.md#claudes-sandbox-on-linux)).
+- electron-builder's other defaults. No file in the package is linked to
+  `c-ares`, `ffmpeg`, `http-parser`, `libevent`, `libvpx`, `libxslt`, `minizip`,
+  `re2` or `snappy` (Electron carries its own copies), and the Electron binary
+  does not name `libxss` or `libappindicator-gtk3`.
+
+To change the list, edit that file, the table above and the list in
+`tests/unit/release/arch-package.test.ts`, then run the check below on a package
+built with it. The test also runs the installed electron-builder and fails when
+an upgrade puts anything else into the package.
+
+### The install check
+
+```bash
+mise run release:check-arch -- release/orkestrator-v2-linux-x64.pacman
+```
+
+It starts a throwaway `archlinux` container, updates it from the package
+repositories, looks up every declared dependency, installs the package with
+`pacman -U`, and then looks for missing libraries: `ldd` on every x86-64 file of
+the package, plus the opened libraries and started programs from the table. It
+names each unknown package and missing library. A file it cannot read or look up
+makes the check unfinished, never passed. It takes about a minute, needs
+Docker on x86-64 and network access, and never starts the app. It exits 0 when
+the package is good, 1 when it is not, and 3 when the check could not run, which
+is not a pass.
+
+A release runs it twice:
+
+1. `release:desktop` on Linux runs it on the package it has just built; it
+   deletes an earlier package of the same name before packaging. A bad
+   package fails the build. By then electron-builder has uploaded it to the
+   draft, which stays private; fix the cause and release a new version. Where
+   the check cannot run, the build goes on and ends with
+   `ARCH PACKAGE INSTALL CHECK NOT RUN` and the reason.
+2. `release:publish` has GitHub check the uploaded file in
+   [`check-arch-package.yml`](../../.github/workflows/check-arch-package.yml),
+   before it publishes to npm or makes the release public, and waits for the
+   result (a few minutes, no approval needed). A failure stops the release and
+   the message repeats what the check found. The run is tied to the file's
+   SHA-256. Publishing again joins a run that is still going and otherwise
+   starts a new one, even after a pass: Arch may have dropped a package since.
+   Just before the release goes public, the command reads the draft again and
+   stops if its Arch packages are no longer the ones that were checked.
+
+When GitHub Actions is down, publish with
+`mise run release:publish -- --arch-check-local` on an x86-64 machine with
+Docker, such as the Linux builder. It downloads the package from the draft and
+runs the same check there. If the check fails or cannot run, nothing is
+published; no option publishes an x86-64 package unchecked. An arm64 package is never checked, because
+Arch Linux is x86-64 only; both commands say so.
+
+A pull request that changes the check, the list or the Linux release config
+builds a package and runs the check on it.
 
 ## How the in-app updater decides to run
 
@@ -593,22 +701,82 @@ accept it. Update both the plist floor and feed floor when support changes.
 
 ## Linux build from the Mac
 
-The Linux builder is **`omarchy-hp`** (Omarchy, x86_64), reached over
-Tailscale as `ssh omarchy-hp`; the Mac's `~/.ssh/config` supplies the account.
-Its checkout is `~/project/apps/orkestrator-v2`. Other machines on the tailnet
-are not release builders: do not try them in turn.
+Of the preferred Linux builders that pass the check, the one with the lowest load
+for its number of cores is used. The last resort is used only when no preferred one
+can build. All are reached over Tailscale as `ssh <name>`; the Mac's
+`~/.ssh/config` supplies the account.
 
-```bash
-mise run release:linux -- check              # reach the builder and check its tools
-mise run release:linux -- build              # build and upload, following the log
-mise run release:linux -- build --no-publish # rehearse without the tag or GitHub
-mise run release:linux -- attach             # follow a running build again
+The machines are named on the Mac, in
+`~/.config/orkestrator-release/linux-builders.json` (under `$XDG_CONFIG_HOME` when
+that is set). This repository is public, so their names are never committed:
+
+```json
+{ "preferred": ["<ssh-host>", "<ssh-host>"], "lastResort": "<ssh-host>" }
 ```
 
+`lastResort` may be left out. Without the file, `build` and `check` stop and say
+what to write, unless `--host` names a machine.
+`scripts/release-linux-builders.ts` reads the file and makes the choice.
+
+```bash
+mise run release:linux -- check              # which machine would build, and is it ready?
+mise run release:linux -- build              # build and upload, following the log
+mise run release:linux -- build --no-publish # rehearse without the tag or GitHub
+mise run release:linux -- attach             # follow this version's build again
+```
+
+How a machine is chosen:
+
+- **Asking.** `build` and `check` ask all of them at once and print what each
+  answered and which was chosen, with the reason. Load is the five-minute load
+  average divided by the number of cores.
+- **A named machine wins.** With `--host` (an SSH host, `user@host` allowed) or
+  `ORKESTRATOR_RELEASE_LINUX_HOST`, only that machine is used. If it cannot
+  build, the command stops and says what is missing.
+- **One machine per version.** The Mac account remembers the machine a version's
+  build was started on, in `~/.cache/orkestrator-release/linux-builder/<version>.json`,
+  and a retry and `attach` go back to it. Without that file, for example on another
+  Mac, the builders are asked for a build of the version first. Naming
+  another machine, or another account on the same one, is refused until the first
+  one confirms that its build has ended. If that machine is gone for good, the
+  message names the file to delete. While one `build` is still connecting, a second
+  one on the same Mac is refused.
+- **One build across computers.** Before it builds, the builder creates the ref
+  `refs/orkestrator/linux-release/<version>` on `origin`, which only one checkout
+  can do, and the build deletes it once it has its result, also after a dropped
+  connection. A `build` that finds another's claim starts nothing, says
+  since when, and exits with 5. Anyone can read the ref, so it names no machine,
+  account or path; the message gives the claim's commit, which the machine that
+  took it keeps in its state directory. A claim left by a machine that
+  died is taken up by a retry in that checkout; the message has the command that
+  frees it otherwise. `--no-publish` takes no claim, because it uploads nothing.
+- **One approval link.** The search never shows a Tailscale link. Only when no
+  preferred machine answers without an approval does the command connect normally
+  to one of them, which shows that machine's link. No second link follows in the
+  same run: another machine that asks for an approval is left without showing it.
+- **After a failed build**, `check` reports on that build's machine and then asks
+  all of them, since it may be meant for the next release. A retry of the failed
+  version still goes back to its machine.
+
+`check` proves a machine can do the whole build. It starts every command the
+build needs, and makes a tiny pacman package and AppImage filesystem with the
+packaging tools electron-builder will use: from electron-builder's cache, or
+downloaded (about 23 MB) and deleted again. This finds a library that fpm's own
+Ruby needs and the machine lacks, such as `libcrypt.so.1` from
+`libxcrypt-compat`. Each `not ready:` line names the package to install; `check`
+installs nothing and exits with an error. `build` runs the same check on the
+builder before it touches the checkout. The tools' versions are pinned in
+`scripts/release-linux-remote.sh`, and a test fails when an electron-builder
+upgrade moves them.
+
+The checkout is `~/release-builds/orkestrator-v2`, which only releases use; `build`
+clones it when it is missing. `--checkout` or
+`ORKESTRATOR_RELEASE_LINUX_CHECKOUT` names another, which must exist. A checkout
+with uncommitted changes is refused and left as it is.
+
 `build` (`scripts/release-linux-remote.ts`, which sends
-`scripts/release-linux-remote.sh` to the builder) refuses a dirty builder
-checkout, fetches, checks out this Mac's `HEAD` detached, and starts
-`release-desktop.ts build` there under `nohup`. Each start is an attempt with
+`scripts/release-linux-remote.sh` to the builder) runs the check, fetches,
+checks out this Mac's `HEAD` detached, and starts `release-desktop.ts build` there under `nohup`. Each start is an attempt with
 its own log, result and PID files in
 `~/.cache/orkestrator-release/<checkout>/release-desktop-<version>/` on the
 builder (`<checkout>` is the checkout's resolved path with every `/` turned
@@ -634,7 +802,7 @@ How it reaches things, so no one has to work them out again:
 
 - **SSH.** For a release with no Tailscale prompt, the maintainer must
   provision and verify an unattended route from the release Mac's identity to
-  the designated builder account. For Tailscale SSH, this means a narrowly scoped
+  each builder's account. For Tailscale SSH, this means a narrowly scoped
   policy that permits that source, destination and account without a per-release
   browser check. The maintainer owns the tailnet policy. Verify the route from a
   cold SSH authentication state, with any cached Tailscale check expired.
@@ -656,9 +824,6 @@ How it reaches things, so no one has to work them out again:
   `git@github.com:` URL (`git ls-remote --get-url`) and asks Git's credential
   helper for a GitHub credential, printing neither. `release-desktop.ts` pushes the tag the same way when Linux runs
   first.
-- **Another builder.** Set `ORKESTRATOR_RELEASE_LINUX_HOST` (an SSH host,
-  `user@host` allowed) and `ORKESTRATOR_RELEASE_LINUX_CHECKOUT`, or pass
-  `--host`/`--checkout`.
 
 Both machines may build at once: the tag push and the draft release are
 claimed so that concurrent runs agree (see

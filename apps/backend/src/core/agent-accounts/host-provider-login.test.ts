@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
@@ -141,6 +141,67 @@ test("Grok device auth survives polling, feeds local and container logins, and s
   expect((await completed("grok")).state).toBe("succeeded");
   expect(await status("grok")).toMatchObject({ state: "signed-out" });
   await expect(stage("second")).rejects.toThrow("ENOENT");
+});
+
+test("a Grok sign-in cannot open a page on the machine it runs on", async () => {
+  // Every way Grok has of opening one resolves to Orkestrator's no-op.
+  await fake(
+    "grok",
+    `
+ case "$BROWSER" in *" "*|"") exit 3;; esac
+ for opener in "$BROWSER" open xdg-open; do command -v "$opener" >> "$HOME/openers"; done
+ echo 'https://auth.x.ai/device' >&2
+ echo 'Then enter this code: ABCD-1234' >&2
+ `,
+  );
+  await call("start", "grok", { action: "oauth" });
+  expect((await completed("grok")).state).toBe("succeeded");
+  const openers = (await readFile(path.join(root, "openers"), "utf8")).trim().split("\n");
+  const shim = path.join(root, "agent-accounts", ".login-shim");
+  expect(openers).toEqual(
+    ["orkestrator-no-browser", "open", "xdg-open"].map((name) => path.join(shim, name)),
+  );
+});
+
+test("on a Mac, Grok's sign-in is started through the page blocker and its sign-out is not", async () => {
+  await fake("grok", "exit 0\n");
+  const { hostLogins } = context.runtime.accounts;
+  hostLogins.loginHost = { platform: "darwin", exists: () => true };
+  // The command the slot is handed, never run: this may not be a Mac.
+  const prepared: Array<{ executable: string; args: string[] }> = [];
+  const start = spyOn(hostLogins, "start").mockImplementation((_platform, _action, prepare) => {
+    void prepare().then(({ executable, args }) => prepared.push({ executable, args }));
+    return { state: "pending" };
+  });
+  try {
+    for (const action of ["oauth", "logout"]) {
+      const count = prepared.length;
+      await call("start", "grok", { action });
+      const deadline = Date.now() + 4_000;
+      while (prepared.length === count && Date.now() < deadline) await Bun.sleep(5);
+    }
+  } finally {
+    start.mockRestore();
+  }
+  const grok = path.join(root, "grok");
+  expect(prepared).toEqual([
+    {
+      executable: "/usr/bin/sandbox-exec",
+      args: ["-p", "(version 1)(allow default)(deny lsopen)", grok, "login", "--device-auth"],
+    },
+    { executable: grok, args: ["logout"] },
+  ]);
+});
+
+test("a Mac that cannot block the page refuses Grok's sign-in before starting it", async () => {
+  await fake("grok", 'echo "$*" >> "$HOME/started"\n');
+  context.runtime.accounts.hostLogins.loginHost = { platform: "darwin", exists: () => false };
+  expect(await status("grok")).toMatchObject({ hostSignIn: { available: false } });
+  await expect(call("start", "grok", { action: "oauth" })).rejects.toThrow(
+    "grok login --device-auth",
+  );
+  expect((await call("get", "grok")).state).toBe("idle");
+  expect(await Bun.file(path.join(root, "started")).exists()).toBe(false);
 });
 
 test("Antigravity uses no-browser, binds paste-back to one attempt and verifies status on the machine", async () => {
@@ -374,6 +435,10 @@ test.each([
   "%s sign-in is refused when %s moves the store away from what containers are staged from",
   async (platform, name) => {
     process.env[name] = path.join(root, "elsewhere");
+    // What a client reads before it offers the sign-in at all.
+    expect(await status(platform)).toMatchObject({
+      hostSignIn: { available: false, reason: expect.stringContaining(name) },
+    });
     await expect(
       call("start", platform, {
         action: "oauth",

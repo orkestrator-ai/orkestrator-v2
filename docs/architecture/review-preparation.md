@@ -971,12 +971,17 @@ stay refused):
 - Step controls (restart, stop, pause, resume, nudge, retry) are refused on a
   graph-engine review, live or settled, and the review tabs do not offer them;
   they belong to the graph run view, which the tab links to ("Open graph
-  run"). The manual Address Findings (`address`, custom Address Findings) waits until the run settles,
+  run"). One exception: when the run ended because the environment did not say how
+  the tests are doing ([limit](test-step.md#when-the-environment-does-not-answer)),
+  the review is `paused`, and Resume restarts the `package` node, which goes on with
+  the same test run. Cancel stops those tests.
+  The manual Address Findings (`address`, custom Address Findings) waits until the run settles,
   then runs as the ordinary interactive handoff, and its completion can still
   queue the automatic PR. The status texts (`get_multi_review`, status wakes,
   the tab's PR step) say the graph run's pull request step opened the pull
   request, not a PR session.
-- Validation progress (`validationRun`) is not projected: the graph's
+- Validation progress (`validationRun`) is not projected, except in the pause just
+  described, which needs the run to ask about or stop: the graph's
   `package` system node runs and seals the plan in one activation, and its
   progress shows in the graph run view.
 - Between two saves of the run, the record shows what the bespoke engine

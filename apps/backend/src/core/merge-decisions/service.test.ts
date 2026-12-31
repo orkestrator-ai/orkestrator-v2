@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { PrMonitorEnvironmentState, PrMonitorEvent } from "@orkestrator/protocol/pr-monitor";
+import type { ReviewValidationStoppedBy } from "@orkestrator/protocol/review-workflow";
 import { PrAutoMergeController } from "../git/pr-auto-merge.js";
 import {
   buildPipelineRecord,
@@ -9,6 +10,7 @@ import {
   sha,
   testItem,
 } from "./merge-test-support.js";
+import { MAX_UNREAD_TRIES } from "../review/validation-status.js";
 import { lostWorkerNote } from "../review/validation-worker-ends.js";
 import { CAPACITY_RETRY_MS } from "../test-selection/capacity.js";
 import type { SuiteTest } from "../test-selection/test-selection-test-support.js";
@@ -404,6 +406,28 @@ describe("a check that cannot go on", () => {
     expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
   });
 
+  test("tests nobody could ask about hold the merge, without naming a Resume it has not", async () => {
+    affected();
+    harness.monitored = sha("b");
+    const { intercept } = harness.repo;
+    harness.repo.intercept = (command, args) => {
+      if (command.endsWith("_review_validation")) throw new Error("Command timed out");
+      return intercept(command, args);
+    };
+    await harness.decide(sha("b"));
+    const most = (MAX_UNREAD_TRIES + 1) * MERGE_CHECK_MAX_ERRORS;
+    for (let count = 0; count < most && !harness.check?.hold; count += 1) {
+      await harness.service.pass("env-1");
+      harness.now += 60_001;
+    }
+    const { reason } = harness.check!.hold!;
+    expect(reason).toContain("The environment did not answer");
+    expect(reason).toContain("Command timed out");
+    expect(reason).not.toContain("Resume");
+    harness.repo.intercept = intercept;
+    expect(await harness.finishCheck()).toMatchObject({ outcome: "passed" });
+  });
+
   test("a runner that died before any result is not taken for a test gap", async () => {
     affected();
     harness.monitored = sha("b");
@@ -704,6 +728,32 @@ describe("test gaps and new failures in the check", () => {
     });
     // The same failure without that evidence is a new one, and still holds.
     expect(await run({ is: "undetermined" })).toBe("failed");
+  });
+
+  test("a suite that cannot start here does not hold the merge, one that could does", async () => {
+    const command = "make image-tests";
+    const docker = [{ kind: "program" as const, name: "docker" }];
+    const run = async (stoppedBy: ReviewValidationStoppedBy) => {
+      harness.service.stop();
+      harness = new MergeHarness();
+      harness.pipelines = [
+        buildPipelineRecord({
+          changeTests: finishedTests([testItem(command, { kind: "command" })], {
+            rules: "required",
+          }),
+        }),
+      ];
+      harness.repo.outcomes.set(command, "unclear");
+      harness.repo.stoppedBy.set(command, stoppedBy);
+      await harness.decide(sha("b"));
+      return (await harness.finishCheck()).outcome;
+    };
+    expect(await run({ missing: docker })).toBe("passed");
+    expect(await harness.decide(sha("b"))).toEqual({
+      kind: "ready",
+      report: [expect.stringContaining("The tool `docker` is missing on this machine")],
+    });
+    expect(await run({ missing: docker, refused: "It is installed here." })).toBe("failed");
   });
 
   test("what a Fix of the build said cannot run excuses nothing in the check", async () => {

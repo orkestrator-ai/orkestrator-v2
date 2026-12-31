@@ -19,6 +19,7 @@ import {
   namedAsMissing,
   printedByFailures,
 } from "./validation-missing-tools.js";
+import { attachStoppedBy } from "./validation-stopped-by.js";
 
 /**
  * Reads one command's saved per-test results (`validation-NN.tests.json`,
@@ -111,6 +112,11 @@ if (Array.isArray(input.lookFor)) {
       root, headRef: state.run.plan?.headRef ?? null, mergeBase, lookFor: input.lookFor, output: printed,
     }, require, (${namedAsMissing.toString()}), (${createPresenceCheck.toString()}), (${printedByFailures.toString()}), (${shownToolName.toString()}));
   } catch {}
+  try {
+    (${attachStoppedBy.toString()})(report, {
+      root, headRef: state.run.plan?.headRef ?? null, mergeBase, names: result.stoppedBy,
+    }, require, (${createPresenceCheck.toString()}), (${shownToolName.toString()}));
+  } catch {}
 }
 process.stdout.write(JSON.stringify(report));
 `;
@@ -150,7 +156,8 @@ async function findSealedReference(
 /**
  * `get_review_validation_tests`: one command's per-test results. With `lookFor`,
  * also what each failing test lacks on this machine
- * (`validation-missing-tools.ts`), and what became of those names.
+ * (`validation-missing-tools.ts`), what became of those names, and what the whole
+ * command stopped for (`validation-stopped-by.ts`).
  */
 export async function readReviewValidationTests(
   environmentId: string,

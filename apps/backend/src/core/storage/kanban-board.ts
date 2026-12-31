@@ -8,7 +8,13 @@ import { createLogger } from "@orkestrator/protocol/logger";
 import { type BuildTicketHolds, NO_BUILD_TICKET_HOLDS } from "../build-pipeline/index.js";
 import type { StorageContext } from "./context.js";
 import type { StorageFiles } from "./files.js";
-import { nextTicketNumber, type TicketSequence } from "./kanban-numbers.js";
+import {
+  nextTicketNumber,
+  numberedByCommandNode,
+  settleTicketNumbers,
+  temporaryTicketNumber,
+  type TicketSequence,
+} from "./kanban-numbers.js";
 import { KanbanProjectRemovalStore } from "./kanban-project-removal.js";
 import {
   emptyKanbanSyncStore,
@@ -104,31 +110,67 @@ export class KanbanBoardStore {
     );
   }
 
+  private projectName(projectId: string): string {
+    const project = this.context.loadStoreRow(this.files.projectsFile(), projectId) as
+      { name?: unknown } | undefined;
+    return typeof project?.name === "string" ? project.name : "task";
+  }
+
   /**
    * Gives each new row its number and answers the sequences to save with
    * them, without saving anything: the caller writes them in the same commit
-   * as the rows, so a create that does not land consumes no number.
+   * as the rows, so a create that does not land consumes no number. On a board
+   * a command node numbers, a new row gets a temporary reference instead.
    */
-  private assignTicketNumbers(tasks: KanbanTask[]): TicketSequence[] | undefined {
-    if (!tasks.length) return undefined;
-    const sequences = this.ticketSequences();
+  private assignTicketNumbers(
+    tasks: KanbanTask[],
+    store: KanbanSyncStore,
+  ): TicketSequence[] | undefined {
+    let sequences: TicketSequence[] | undefined;
     for (const task of tasks) {
-      task.ticketNumber = nextTicketNumber(sequences, task.projectId, () => {
-        const project = this.context.loadStoreRow(this.files.projectsFile(), task.projectId) as
-          { name?: unknown } | undefined;
-        return typeof project?.name === "string" ? project.name : "task";
-      });
+      const { projectId } = task;
+      if (numberedByCommandNode(store, projectId)) {
+        task.ticketNumber = temporaryTicketNumber(task.id, this.shownNumbers(projectId));
+        continue;
+      }
+      sequences ??= this.ticketSequences();
+      task.ticketNumber = nextTicketNumber(sequences, projectId, () => this.projectName(projectId));
     }
     return sequences;
   }
 
+  private shownNumbers(projectId: string): Set<string> {
+    const rows =
+      this.context.loadStoreRowFieldsByOwner(this.files.kanbanFile(), projectId, [
+        "ticketNumber",
+      ]) ?? this.projectRows(projectId);
+    return new Set(
+      rows.flatMap(({ ticketNumber }) => (typeof ticketNumber === "string" ? [ticketNumber] : [])),
+    );
+  }
+
   /**
-   * Called under the board lease, inside the atomic scope or transaction that
-   * publishes the new rows, so the counter commits with them or not at all.
+   * Settles the numbers of these projects' rows in `tasks`, the whole board
+   * (`settleTicketNumbers`), and answers whether any changed. Called under the
+   * board lease, inside the atomic scope that then saves `tasks` and `store`,
+   * so the numbers, their counter and what they follow from commit together.
    */
-  numberTickets(tasks: KanbanTask[]): void {
-    const sequences = this.assignTicketNumbers(tasks);
-    if (sequences) this.context.saveJsonNow(this.files.kanbanNumbersFile(), sequences);
+  settleTicketNumbers(
+    tasks: readonly KanbanTask[],
+    projectIds: Iterable<string>,
+    store: KanbanSyncStore,
+  ): boolean {
+    const sequences = this.ticketSequences();
+    const before = JSON.stringify(sequences);
+    let changed = false;
+    for (const projectId of new Set(projectIds)) {
+      const projectName = () => this.projectName(projectId);
+      if (settleTicketNumbers({ tasks, projectId, store, sequences, projectName })) changed = true;
+    }
+    if (JSON.stringify(sequences) !== before) {
+      this.context.saveJsonNow(this.files.kanbanNumbersFile(), sequences);
+    }
+    return changed;
   }
 
   async removeTicketSequences(remove: (projectId: string) => boolean): Promise<void> {
@@ -328,6 +370,7 @@ export class KanbanBoardStore {
     const committed = this.context.database.transaction(() => {
       sequences = this.assignTicketNumbers(
         changes.flatMap(({ before, stored }) => (!before && stored ? [stored] : [])),
+        store,
       );
       if (!this.context.updateStoreRows(this.files.kanbanFile(), rows, { archive: "leave" })) {
         return false;

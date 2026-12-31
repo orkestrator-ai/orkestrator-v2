@@ -190,6 +190,7 @@ describe("get_agent_sign_in_status", () => {
       );
       const context = {
         storage: { loadConfig: mock(async () => ({ global: { cursorApiKey: key } })) },
+        runtime: { accounts: { hostLogins: {} } },
       } as unknown as CommandContext;
       try {
         const result = await status({ platform: "cursor" }, context);
@@ -213,6 +214,7 @@ describe("get_agent_sign_in_status", () => {
     try {
       const context = {
         storage: { loadConfig: mock(async () => ({ global: {} })) },
+        runtime: { accounts: { hostLogins: {} } },
       } as unknown as CommandContext;
       expect(await status({ platform: "cursor", extra: true }, context)).toMatchObject({
         state: "signed-out",

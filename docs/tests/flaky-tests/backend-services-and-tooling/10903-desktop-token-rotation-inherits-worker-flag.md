@@ -36,3 +36,10 @@
   them, so they were not among the 84. They failed on the base as well, with `A
   portable worker cannot register machines.` Both now call `leavePortableWorker`, and
   both files passed with the variable set.
+- **A third test, and the QA scripts:** all four tests of
+  `apps/backend/tests/node-diagnostics-two-backends.test.ts` failed in the same way on
+  a portable worker. That file now calls `leavePortableWorker` too. The scripts that
+  share `scripts/qa-command-nodes-support.ts` gave their backends the whole
+  environment, so there `qa-node-diagnostics.ts` stopped with `Authentication
+  required`; the backends now get `isolatedBackendEnvironment`, which also
+  keeps them out of the running agent's account.

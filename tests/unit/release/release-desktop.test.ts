@@ -1,16 +1,20 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  ARCH_WORKFLOW,
   DEFAULT_NOTARY_KEYCHAIN_PROFILE,
+  archWorkflowRunName,
   assertTaggedCheckout,
+  builtArchPackage,
   ensureReleaseTag,
   npmWorkflowRunName,
   releaseChannel,
   runDesktopRelease,
   type ReleaseRuntime,
 } from "../../../scripts/release-desktop";
+import type { ArchPackageCheck } from "../../../scripts/arch-package-check";
 
 const head = "a".repeat(40);
 const other = "b".repeat(40);
@@ -67,6 +71,14 @@ type FakeNpmRun = {
 const isNpmRunList = (command: string[]) => command[1] === "run" && command[2] === "list";
 const isNpmDispatch = (command: string[]) => command[1] === "workflow" && command[2] === "run";
 
+/** The uploaded Arch package, as GitHub lists it. */
+const PACKAGE_SHA256 = "c".repeat(64);
+const pacmanAsset = (name = "app.pacman", id = 700, sha256 = PACKAGE_SHA256) => ({
+  id,
+  name,
+  digest: `sha256:${sha256}`,
+});
+
 /** The statuses a dispatched run passes through, one per wait, ending in success. */
 const SUCCEEDING_RUN: Array<[string, string | null]> = [
   ["in_progress", null],
@@ -97,13 +109,37 @@ function harness(
   npmRuns: FakeNpmRun[] = [],
   /** What a run dispatched by the release goes through, one step per wait. */
   dispatchedRun: Array<[string, string | null]> = SUCCEEDING_RUN,
+  /**
+   * The Arch package check on GitHub: the packages on the draft, the runs that
+   * exist before the release is published (newest first), how a dispatched run
+   * ends, and its log. By default a run for the package is in flight and has
+   * passed by the next look, so tests about something else see no dispatch.
+   */
+  arch: {
+    assets?: Array<{ id: number; name: string; digest: string | null }>;
+    runs?: Array<{ sha256: string; conclusion: string | null }>;
+    ends?: string;
+    log?: string;
+  } = {},
 ) {
   let nextId = Math.max(100, ...releases.map((release) => release.id)) + 1;
   const releaseTag = overrides.releaseTag?.() ?? tag;
   /** The index into `dispatchedRun` the newest dispatched run has reached; -1 before it exists. */
   let dispatchedStep = -1;
   let dispatched: FakeNpmRun | undefined;
+  const archRun = (id: number, sha256: string, conclusion: string | null): FakeNpmRun => ({
+    ...npmRun(releaseTag, id, conclusion ? "completed" : "in_progress", conclusion),
+    displayTitle: archWorkflowRunName(releaseTag, sha256),
+  });
+  const archRuns = (arch.runs ?? [{ sha256: PACKAGE_SHA256, conclusion: null }]).map(
+    ({ sha256, conclusion }, index) => archRun(500 - index, sha256, conclusion),
+  );
   const run = mock((command: string[], _env?: NodeJS.ProcessEnv) => {
+    if (command[0] === "gh" && isNpmDispatch(command) && command.includes(ARCH_WORKFLOW)) {
+      const sha256 = command.at(-1)!.replace("sha256=", "");
+      archRuns.unshift(archRun(600 + archRuns.length, sha256, arch.ends ?? "success"));
+      return;
+    }
     if (command[0] === "gh" && isNpmDispatch(command)) {
       dispatched = npmRun(releaseTag, 900 + npmRuns.length, "queued");
       npmRuns.unshift(dispatched);
@@ -123,7 +159,18 @@ function harness(
     if (command[0] === "gh" && isReleaseList(command)) {
       return listing(releases, releaseTag, published);
     }
-    if (command[0] === "gh" && isNpmRunList(command)) return JSON.stringify(npmRuns);
+    if (command[0] === "gh" && isNpmRunList(command)) {
+      if (!command.includes(ARCH_WORKFLOW)) return JSON.stringify(npmRuns);
+      const listed = JSON.stringify(archRuns);
+      for (const started of archRuns.filter((each) => each.status !== "completed")) {
+        Object.assign(started, { status: "completed", conclusion: "success" });
+      }
+      return listed;
+    }
+    if (command[0] === "gh" && command.includes("--log-failed")) return arch.log ?? "";
+    if (command[0] === "gh" && command[2]?.includes("/assets")) {
+      return (arch.assets ?? [pacmanAsset()]).map((asset) => JSON.stringify(asset)).join("\n");
+    }
     if (command[0] === "gh" && command.includes("POST")) {
       const id = nextId++;
       releases.push({ id, draft: true, assets: [] });
@@ -143,7 +190,17 @@ function harness(
     run,
     capture,
     releaseTag: () => tag,
-    artifacts: () => ["app.dmg", "mac-arm64-unpacked"],
+    // The first package is a leftover that no build of this version writes.
+    artifacts: () => [
+      "app.dmg",
+      "mac-arm64-unpacked",
+      "app-x64.pacman",
+      "orkestrator-v2-linux-aarch64.pacman",
+      "orkestrator-v2-linux-x64.pacman",
+    ],
+    discardArtifact: mock((_name: string) => {}),
+    checkArchPackage: mock((_name: string) => ({ status: "passed" as const })),
+    checkReleasedArchPackage: mock((_released: unknown) => ({ status: "passed" as const })),
     prepareMacUpdateFeeds: () => ["release/latest-mac.yml"],
     writeToolchainPins: () => "release/toolchain-pins.json",
     npmHasVersion: () => false,
@@ -424,8 +481,8 @@ describe("release channels", () => {
     );
     runDesktopRelease(["publish", "--skip-npm"], runtime);
     expect(run.mock.calls.map(([command]) => command[2])).toEqual(["edit"]);
-    // Only the check that the draft is complete lists releases.
-    expect(capture.mock.calls.filter(([command]) => isReleaseList(command))).toHaveLength(1);
+    // Only the checks that the draft is complete, and still the one checked, list releases.
+    expect(capture.mock.calls.filter(([command]) => isReleaseList(command))).toHaveLength(2);
   });
 
   test("an alpha that cannot be hidden only warns: the new alpha is already public", () => {
@@ -930,6 +987,7 @@ test.each(["dirty", "wrong-head"])(
 function publishSteps(run: { mock: { calls: Array<[string[], ...unknown[]]> } }): string[] {
   return run.mock.calls.map(([command]) => {
     if (command[0] === "mise") return command.join(" ");
+    if (command.includes(ARCH_WORKFLOW)) return "dispatch Arch check";
     if (isNpmDispatch(command)) return "dispatch npm workflow";
     return command[2]!;
   });
@@ -1042,7 +1100,9 @@ describe("npm publication through GitHub", () => {
   test("fails when GitHub never lists the dispatched run", () => {
     const { runtime, run, capture } = harness();
     const original = capture.getMockImplementation()!;
-    capture.mockImplementation((command) => (isNpmRunList(command) ? "[]" : original(command)));
+    capture.mockImplementation((command) =>
+      isNpmRunList(command) && command.includes("publish-npm.yml") ? "[]" : original(command),
+    );
     expect(() => runDesktopRelease(["publish"], runtime)).toThrow("did not list");
     expect(publishSteps(run)).toEqual(["dispatch npm workflow"]);
   });
@@ -1062,10 +1122,233 @@ describe("npm publication through GitHub", () => {
   test.each([
     [["publish", "--skip-npm", "--npm-local"]],
     [["publish", "--npm"]],
+    [["publish", "--skip-arch-check"]],
     [["publish", "--npm-local", "--skip-npm"]],
   ])("%j is not a publish command", (args) => {
     const { runtime, run } = harness();
     expect(() => runDesktopRelease(args, runtime)).toThrow("usage:");
+    expect(run).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Arch package install check", () => {
+  const linux = { platform: "linux", arch: "x64" } as const;
+  const uploads = (run: { mock: { calls: Array<[string[], ...unknown[]]> } }) =>
+    run.mock.calls.filter(([command]) => command[2] === "upload").length;
+
+  /** What `body` printed as warnings. */
+  function warnings(body: () => void): string {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      body();
+      return warn.mock.calls.flat().join("\n");
+    } finally {
+      warn.mockRestore();
+    }
+  }
+
+  test("a Linux build installs the x64 package it just built; a Mac build does not", () => {
+    const { runtime } = harness(linux);
+    expect(warnings(() => runDesktopRelease(["build"], runtime))).toBe("");
+    expect(runtime.checkArchPackage).toHaveBeenCalledTimes(1);
+    expect(runtime.checkArchPackage).toHaveBeenCalledWith("orkestrator-v2-linux-x64.pacman");
+
+    const mac = harness();
+    runDesktopRelease(["build"], mac.runtime);
+    expect(mac.runtime.checkArchPackage).not.toHaveBeenCalled();
+  });
+
+  test("a package left by an earlier build never stands in for the new one", () => {
+    const name = "orkestrator-v2-linux-x64.pacman";
+    const files = new Set(["app-x64.pacman", name]);
+    const { runtime, run } = harness({
+      ...linux,
+      artifacts: () => [...files],
+      discardArtifact: (discarded) => void files.delete(discarded),
+    });
+    // electron-builder writes nothing here.
+    expect(() => runDesktopRelease(["build"], runtime)).toThrow(`left no ${name}`);
+    expect(run.mock.calls.some(([command]) => command[1] === "electron-builder")).toBe(true);
+    expect(runtime.checkArchPackage).not.toHaveBeenCalled();
+  });
+
+  test("looks for the package under the name electron-builder gives it", () => {
+    const { build } = JSON.parse(
+      readFileSync(path.resolve(import.meta.dir, "../../../package.json"), "utf8"),
+    ) as { build: { artifactName: string } };
+    const named = (arch: string) =>
+      build.artifactName
+        .replace("${os}", "linux")
+        .replace("${arch}", arch)
+        .replace("${ext}", "pacman");
+    expect(builtArchPackage("x64")).toBe(named("x64"));
+    expect(builtArchPackage("arm64")).toBe(named("aarch64"));
+  });
+
+  test.each(["build", "build --no-publish"])(
+    "a package that cannot be installed fails `%s` and is named",
+    (args) => {
+      const problem = 'orkestrator-ai depends on "http-parser", which is not in the repositories';
+      const { runtime, run } = harness({
+        ...linux,
+        checkArchPackage: () => ({ status: "failed", problems: [problem] }),
+      });
+      expect(() => runDesktopRelease(args.split(" "), runtime)).toThrow(problem);
+      expect(uploads(run)).toBe(0);
+    },
+  );
+
+  test("a build that cannot run the check says so and does not fail", () => {
+    const { runtime, run } = harness({
+      ...linux,
+      checkArchPackage: () => ({ status: "not-run", reason: "this machine has no Docker" }),
+    });
+    const said = warnings(() => runDesktopRelease(["build"], runtime));
+    expect(said).toContain("ARCH PACKAGE INSTALL CHECK NOT RUN: this machine has no Docker");
+    expect(said).toContain("release:publish");
+    expect(uploads(run)).toBe(1);
+  });
+
+  test("an arm64 build says that its package was not checked", () => {
+    const { runtime } = harness({ platform: "linux", arch: "arm64" });
+    expect(warnings(() => runDesktopRelease(["build"], runtime))).toContain(
+      "NOT RUN: orkestrator-v2-linux-aarch64.pacman is for arm64",
+    );
+    expect(runtime.checkArchPackage).not.toHaveBeenCalled();
+  });
+
+  test("a build that leaves no package is refused", () => {
+    const { runtime } = harness({ ...linux, artifacts: () => ["app.AppImage"] });
+    expect(() => runDesktopRelease(["build"], runtime)).toThrow(
+      "left no orkestrator-v2-linux-x64.pacman",
+    );
+  });
+
+  test("publish has GitHub check the uploaded file before npm or the release", () => {
+    const { runtime, run } = harness({}, undefined, undefined, [], undefined, { runs: [] });
+    runDesktopRelease(["publish"], runtime);
+    expect(publishSteps(run)).toEqual(["dispatch Arch check", "dispatch npm workflow", "edit"]);
+    expect(run.mock.calls[0]?.[0].slice(3)).toEqual([
+      ARCH_WORKFLOW,
+      "--repo",
+      "orkestrator-ai/orkestrator-v2",
+      "--ref",
+      "main",
+      "-f",
+      `tag=${tag}`,
+      "-f",
+      "asset_id=700",
+      "-f",
+      `sha256=${PACKAGE_SHA256}`,
+    ]);
+  });
+
+  test("a package that cannot be installed is never published, and the error names it", () => {
+    const { runtime, run } = harness({}, undefined, undefined, [], undefined, {
+      runs: [],
+      ends: "failure",
+      log: [
+        "Uploaded package\tInstall it\t2027-01-01T00:00:00Z resolving dependencies...",
+        'Uploaded package\tInstall it\t2027-01-01T00:00:00Z arch-package-check: FAILED: orkestrator-ai depends on "http-parser"',
+      ].join("\n"),
+    });
+    expect(() => runDesktopRelease(["publish"], runtime)).toThrow(
+      /the Arch package check ended failure: .*\n {2}FAILED: orkestrator-ai depends on "http-parser"$/,
+    );
+    expect(publishSteps(run)).toEqual(["dispatch Arch check"]);
+  });
+
+  test.each([
+    ["passed", ["success"]],
+    ["failed after an older pass", ["failure", "success"]],
+  ])("a check of the same file that %s is run again, and must pass now", (_name, conclusions) => {
+    const runs = conclusions.map((conclusion) => ({ sha256: PACKAGE_SHA256, conclusion }));
+    const passes = harness({}, undefined, undefined, [], undefined, { runs });
+    runDesktopRelease(["publish"], passes.runtime);
+    expect(publishSteps(passes.run)[0]).toBe("dispatch Arch check");
+
+    const fails = harness({}, undefined, undefined, [], undefined, { runs, ends: "failure" });
+    expect(() => runDesktopRelease(["publish"], fails.runtime)).toThrow("ended failure");
+    expect(publishSteps(fails.run)).toEqual(["dispatch Arch check"]);
+  });
+
+  test("joins a check of the same file that is in flight, not one of an earlier build", () => {
+    const same = harness();
+    runDesktopRelease(["publish"], same.runtime);
+    expect(publishSteps(same.run)).not.toContain("dispatch Arch check");
+
+    const earlier = harness({}, undefined, undefined, [], undefined, {
+      runs: [{ sha256: "d".repeat(64), conclusion: null }],
+    });
+    runDesktopRelease(["publish"], earlier.runtime);
+    expect(publishSteps(earlier.run)[0]).toBe("dispatch Arch check");
+  });
+
+  test.each<[string, (draft: FakeRelease, packages: ReturnType<typeof pacmanAsset>[]) => void]>([
+    [
+      "package has other bytes",
+      (_, packages) => (packages[0]!.digest = `sha256:${"d".repeat(64)}`),
+    ],
+    ["package was uploaded again", (_, packages) => (packages[0]!.id = 701)],
+    [
+      "packages have a new one beside them",
+      (_, packages) => packages.push(pacmanAsset("b.pacman", 702)),
+    ],
+    ["place was taken by another draft", (draft) => (draft.id = 101)],
+    ["release is already public", (draft) => (draft.draft = false)],
+  ])("refuses a draft whose %s after the npm approval", (_name, change) => {
+    const packages = [pacmanAsset()];
+    const { runtime, run, releases } = harness({}, undefined, undefined, [], undefined, {
+      assets: packages,
+    });
+    const original = run.getMockImplementation()!;
+    run.mockImplementation((command, env) => {
+      original(command, env);
+      if (isNpmDispatch(command)) change(releases[0]!, packages);
+    });
+    expect(() => runDesktopRelease(["publish"], runtime)).toThrow(
+      "changed after its Arch package was checked",
+    );
+    expect(publishSteps(run)).toEqual(["dispatch npm workflow"]);
+  });
+
+  test("refuses a file GitHub gives no checksum for", () => {
+    const { runtime, run } = harness({}, undefined, undefined, [], undefined, {
+      assets: [{ id: 700, name: "app.pacman", digest: null }],
+    });
+    expect(() => runDesktopRelease(["publish"], runtime)).toThrow("no SHA-256 for app.pacman");
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  test("an arm64 package is reported as not checked beside a checked x64 one", () => {
+    const { runtime, run } = harness({}, undefined, undefined, [], undefined, {
+      assets: [pacmanAsset("app-aarch64.pacman", 701, "e".repeat(64)), pacmanAsset()],
+      runs: [],
+    });
+    expect(warnings(() => runDesktopRelease(["publish"], runtime))).toContain(
+      "NOT RUN: app-aarch64.pacman is for arm64",
+    );
+    expect(publishSteps(run).filter((step) => step === "dispatch Arch check")).toHaveLength(1);
+  });
+
+  test("--arch-check-local checks the uploaded file here instead of on GitHub", () => {
+    const { runtime, run } = harness({}, undefined, undefined, [], undefined, { runs: [] });
+    runDesktopRelease(["publish", "--arch-check-local"], runtime);
+    expect(runtime.checkReleasedArchPackage).toHaveBeenCalledWith({
+      repository: "orkestrator-ai/orkestrator-v2",
+      tag,
+      name: "app.pacman",
+      sha256: PACKAGE_SHA256,
+    });
+    expect(publishSteps(run)).toEqual(["dispatch npm workflow", "edit"]);
+  });
+
+  test.each<[string, ArchPackageCheck]>([
+    ["app.pacman cannot be released", { status: "failed", problems: ["no http-parser"] }],
+    ["app.pacman was not checked: no Docker", { status: "not-run", reason: "no Docker" }],
+  ])("--arch-check-local publishes nothing when %s", (message, result) => {
+    const { runtime, run } = harness({ checkReleasedArchPackage: () => result });
+    expect(() => runDesktopRelease(["publish", "--arch-check-local"], runtime)).toThrow(message);
     expect(run).not.toHaveBeenCalled();
   });
 });

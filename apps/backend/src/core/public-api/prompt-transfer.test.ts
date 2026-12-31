@@ -1,4 +1,5 @@
 import { operator, checkColdReaders, type Operator } from "./ownership-test-support.js";
+import { buildPromptWithTranscriptAnnotations } from "@orkestrator/protocol/transcript-annotations";
 import { fakePid } from "@orkestrator/protocol/testing/fake-pids";
 import { afterEach, beforeEach, test, expect } from "bun:test";
 import { createPublicApiHarness, type PublicApiHarness } from "./test-support.js";
@@ -158,6 +159,23 @@ test("native command keeps the selected binding and settings on reload", async (
     },
   });
   expect((await h.storage.getPromptQueue(queueKey))?.messages).toEqual([message]);
+});
+
+test("a prompt with quotes becomes a draft of the user's words and the quotes", async () => {
+  const native = "codex\0env-env-1:one";
+  const quotes = [{ id: "a", text: "First", comment: "Too slow" }];
+  await h.storage.savePromptQueue(native, environmentId, [
+    {
+      id: message.id,
+      text: buildPromptWithTranscriptAnnotations("Fix this", quotes),
+      command: { kind: "literal" },
+    },
+  ]);
+  const queue = await h.storage.getPromptQueue(native);
+  await start({ ...(await intent()), queueKey: native, queueRevision: queue!.revision });
+  expect(await h.storage.getComposeDraft("codex:env-1:env-env-1%3Aone")).toMatchObject({
+    value: { text: "Fix this", annotations: [{ text: "First", comment: "Too slow" }] },
+  });
 });
 
 test("a stale drain cannot claim the next item after an edit installs a draft", async () => {

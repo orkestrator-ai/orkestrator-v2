@@ -275,8 +275,10 @@ import { webAnnotationQueueOrigin } from "@orkestrator/protocol/web-annotations"
 import { withNativeTerminalMessages } from "@orkestrator/protocol/native-terminal-rows";
 import {
   MAX_TRANSCRIPT_ANNOTATIONS,
+  isTranscriptAnnotation,
   normalizeTranscriptAnnotationComment,
   normalizeTranscriptAnnotationText,
+  promptDraftWithAnnotations,
   sendableTranscriptAnnotations,
   type TranscriptAnnotation,
 } from "@/lib/chat/transcript-annotations";
@@ -5400,16 +5402,23 @@ export function SharedNativeAgentController({
             latest.submissionPending
           )
             return false;
+          // A node that predates restoring quotes leaves them in the text.
+          const restored = promptDraftWithAnnotations(value.text);
           editComposerDraft(sessionKey, {
-            text: value.text,
+            text: restored.text,
             mentions: [],
             attachments: value.attachments,
-            annotations: [],
+            annotations: [
+              ...(Array.isArray(value.annotations)
+                ? value.annotations.filter(isTranscriptAnnotation)
+                : []),
+              ...restored.annotations,
+            ],
           });
           nativeComposePersistence(composeDrafts)
             .getState()
             .setDraftMetadata?.(sessionKey, value.metadata);
-          inputRef.current?.focusAtEnd(value.text);
+          inputRef.current?.focusAtEnd(restored.text);
           return true;
         },
         async () => {
@@ -5990,6 +5999,7 @@ export function SharedNativeAgentController({
                         id: message.id,
                         text: message.text,
                         ...(attachments.length > 0 ? { attachments } : {}),
+                        ...(inline ? {} : { webAnnotation: true }),
                         ...(note ? { note } : {}),
                         ...(editState ? { editState } : {}),
                         onSteer:

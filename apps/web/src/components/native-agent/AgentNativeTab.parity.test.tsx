@@ -12,6 +12,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import type { NativeAgentSessionProjection } from "@orkestrator/protocol/native-agent";
 import { nativeAsyncQuestionRequestId } from "@orkestrator/protocol/native-agent";
 import type { NativeMessage } from "@/lib/chat/native-message-types";
+import { buildPromptWithTranscriptAnnotations } from "@/lib/chat/transcript-annotations";
 import * as scrollState from "@/hooks/useVirtuosoScrollState";
 import { useAgentPlanCardScope } from "./AgentNativeTab.plan-card";
 import { disableAutoLoadEarlier } from "./useAutoLoadEarlier";
@@ -4187,6 +4188,25 @@ describe("AgentNativeTab", () => {
         ).toBe("Queued task revised");
       },
     );
+
+    test("inline edit gives the composer the words and keeps the quote attached", async () => {
+      const tabId = "tab-inline-edit-quote";
+      // An older node hands the whole prompt back, envelope included.
+      const quoted = buildPromptWithTranscriptAnnotations("Queued task", [
+        { id: "a", text: "Tests passed", comment: "Which ones?" },
+      ]);
+      seedProjection({ queue: { items: [{ id: "queued-1", text: quoted, mode: "build" }] } });
+      renderInAppCommandScope(<AgentNativeTab tabId={tabId} data={identity("codex")} isActive />);
+      const input = await screen.findByRole("textbox");
+      fireEvent.click(await screen.findByRole("button", { name: "Edit queued prompt 1 of 1" }));
+      await waitFor(() => expect(input.textContent).toBe("Queued task"));
+      const draft = nativeComposeDraft(
+        appCommandStore(nativeComposeStore).getState(),
+        createSessionKey("env-1", tabId),
+      );
+      expect(draft.annotations).toMatchObject([{ text: "Tests passed", comment: "Which ones?" }]);
+      expect(buildPromptWithTranscriptAnnotations(draft.text, draft.annotations)).toBe(quoted);
+    });
 
     test.each(["idle", "running"] as const)(
       "inline edit blocks Send and Enter until queued settings are restored (%s)",

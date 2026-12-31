@@ -19,6 +19,7 @@ interface TransferredDraft<T> {
   operationId: string;
   text: string;
   attachments: T[];
+  annotations?: unknown;
   metadata?: unknown;
 }
 export async function transferPrompt<T>(

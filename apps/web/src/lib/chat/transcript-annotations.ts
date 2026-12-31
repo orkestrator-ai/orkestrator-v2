@@ -11,8 +11,10 @@ export {
   normalizeTranscriptAnnotationComment,
   normalizeTranscriptAnnotationText,
   parsePromptTranscriptReferences,
+  promptDraftWithAnnotations,
   sendableTranscriptAnnotations,
   stripTranscriptAnnotations,
+  transcriptAnnotationsFromReferences,
 } from "@orkestrator/protocol/transcript-annotations";
 export type {
   PromptTranscriptReference,

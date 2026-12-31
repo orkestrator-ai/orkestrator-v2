@@ -466,8 +466,32 @@ change together.
 - A lease follows its item through moves and leaves with it on removal
   (`nextPromptQueue`). Committing a rejected head clears its dispatch error
   exactly as any other change to it does; cancelling keeps it.
+- The editor shows only the person's words. What Orkestrator added to the text
+  for the agent (the quote envelope, the attachment path block and guidance
+  frames around the words) is taken out when the edit begins and written back
+  in the same order when it is saved (`queuedPromptEditSource`,
+  `queuedPromptEditCommit` in `apps/web/src/lib/prompt-queue-edit.ts`). The
+  quotes are listed as fixed references that can be removed; saving an
+  unchanged edit rewrites nothing. An `@` mention keeps its full reference
+  ([coordinator.md](coordinator.md)).
+- A composer transfer turns the quotes back into draft annotations
+  (`promptDraftWithAnnotations`). A prompt that quotes a browser page is moved
+  whole, because a draft hands such a quote to a web annotation thread and
+  would no longer send it.
 - When in-place editing is unavailable the renderer checks for a safe
   composer transfer. Older nodes without it refuse the edit before removal.
+
+### What a queued or waiting row shows
+
+`queuedPromptDisplay` (`apps/web/src/lib/chat/queued-prompt-text.ts`) makes the
+text of the queued rows, the waiting rows and the queue window with the parsers
+the transcript uses, so one message reads the same in both places. The row shows
+the typed text; with none, the comments on the quotes; with no comment either,
+the quoted text in quotation marks. A sign counts the quotes. A quote with
+`source: "browser"` is content of that page, so its comment is never shown as
+the user's. A web annotation request, known by its `origin`, is named instead of
+printing the brief written for the agent, and an interactive card's decision
+reads as its title and summary.
 
 ## Invariants the split keeps
 

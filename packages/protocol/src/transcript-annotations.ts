@@ -225,3 +225,42 @@ export function parsePromptTranscriptReferences(prompt: string): {
 export function stripTranscriptAnnotations(prompt: string): string {
   return parsePromptTranscriptReferences(prompt).cleanPrompt;
 }
+
+/**
+ * The annotations a prompt's parsed references came from, so an edited prompt
+ * can be sent with the same quotes: building the envelope again from them
+ * (`buildPromptWithTranscriptAnnotations`) writes the same references back.
+ */
+export function transcriptAnnotationsFromReferences(
+  references: readonly PromptTranscriptReference[],
+  idPrefix: string,
+): TranscriptAnnotation[] {
+  return references.map((reference, index) => ({
+    id: `${idPrefix}-${index + 1}`,
+    text: reference.selectedText,
+    comment: reference.userComment ?? "",
+    ...(reference.source ? { source: reference.source } : {}),
+  }));
+}
+
+/**
+ * A sent prompt as a composer draft holds it: the user's words, and each quote
+ * as a draft annotation, which sending turns back into the envelope.
+ *
+ * A prompt that quotes a browser page is returned whole. A draft hands such a
+ * quote over to a web annotation thread and no longer sends it, so taking it
+ * out of the text would lose it for the agent.
+ */
+export function promptDraftWithAnnotations(prompt: string): {
+  text: string;
+  annotations: TranscriptAnnotation[];
+} {
+  const { cleanPrompt, references } = parsePromptTranscriptReferences(prompt);
+  if (references.length === 0 || references.some(({ source }) => source === "browser")) {
+    return { text: prompt, annotations: [] };
+  }
+  return {
+    text: cleanPrompt,
+    annotations: transcriptAnnotationsFromReferences(references, "queued-reference"),
+  };
+}

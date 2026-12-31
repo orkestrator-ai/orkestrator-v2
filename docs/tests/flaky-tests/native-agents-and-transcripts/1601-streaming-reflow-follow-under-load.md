@@ -70,3 +70,6 @@ Still open. The earlier failure did not reproduce. On recurrence retain the trac
   before the clamp's `scroll` event. They now shrink it in an animation frame
   callback, which gives both engines that order. CI does not run this spec in
   WebKit. macOS was not tested.
+
+The "before the scroll event" tests later failed in WebKit for another reason,
+recorded in [10780](10780-last-row-replaced-while-opening.md).

@@ -410,9 +410,9 @@ describe.skipIf(process.platform === "win32")("spawnParentBoundCommand", () => {
       // The command can run, and print, before the wrapper reaches its next
       // line. Widen that window: the signal must still reach the command
       // rather than kill the wrapper and orphan it (flake case 4471).
-      const started = '"$@" </dev/null 3<&- &';
-      expect(PARENT_BOUND_SCRIPT.split("\n")).toContain(started);
-      const slowed = PARENT_BOUND_SCRIPT.replace(started, `${started}\nsleep 0.5`);
+      const notes = 'i=$(born "$!")';
+      expect(PARENT_BOUND_SCRIPT.split("\n")).toContain(notes);
+      const slowed = PARENT_BOUND_SCRIPT.replace(notes, () => `sleep 0.5\n${notes}`);
       const { child, exited, inner } = await startFollower((command, args) =>
         spawnCommand("/bin/sh", ["-c", slowed, "orkestrator-follower", command, ...args]),
       );

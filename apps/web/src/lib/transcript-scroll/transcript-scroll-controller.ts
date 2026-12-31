@@ -95,6 +95,16 @@ function prefersReducedMotion(): boolean {
   return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** The parts of a tool group whose layout height animates while it folds or opens (`index.css`). */
+const FOLD_ANIMATION_SELECTOR = ".tool-group-fold-content, .tool-group-head-enter";
+
+/** Whether a tool group in `el` is folding or opening right now. */
+function toolGroupFolding(el: HTMLElement): boolean {
+  return Array.from(el.querySelectorAll<HTMLElement>(FOLD_ANIMATION_SELECTOR)).some((element) =>
+    element.getAnimations?.().some((animation) => animation.playState === "running"),
+  );
+}
+
 /** Re-issue index navigation for a target still not rendered after this many frames. */
 const REISSUE_AFTER_UNMOUNTED_FRAMES = 8;
 const MAX_INDEX_REISSUES = 2;
@@ -1087,6 +1097,16 @@ export class TranscriptScrollController {
       this.frameId += 1;
       op.frames += 1;
       this.counters.operationFrames += 1;
+      // A tool group folding above the target moves it until the animation
+      // ends. Its easing starts under a pixel a frame, which reads as
+      // converged, and at a high refresh rate it outlasts the frame budget; a
+      // navigation that ended there left the reader to drift with the rest of
+      // the fold. Settling, and the budget for it, start once it is over.
+      if (this.scroller && op.target.kind !== "latest" && toolGroupFolding(this.scroller)) {
+        op.startedAt = now();
+        op.frames = 0;
+        op.measuredSinceFrame = true;
+      }
       if (this.scroller) {
         this.reconcile(op, "frame");
       } else if (op.target.kind === "latest") {

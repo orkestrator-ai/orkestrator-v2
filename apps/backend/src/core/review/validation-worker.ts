@@ -469,13 +469,13 @@ function openInstallFiles(log) {
     throw error;
   }
 }
-function reportedStep(progressFd) {
+// The end of what the steps reported. What a trap of theirs wrote may follow it.
+function readProgress(progressFd) {
   try {
     const { size } = fs.fstatSync(progressFd);
-    const tail = Buffer.alloc(Math.min(size, 64));
+    const tail = Buffer.alloc(Math.min(size, 64 * 1024));
     const read = fs.readSync(progressFd, tail, 0, tail.length, size - tail.length);
-    const step = Number(tail.toString("utf8", 0, read).trim().split("\n").pop());
-    return Number.isSafeInteger(step) && step > 0 ? step : undefined;
+    return tail.toString("utf8", 0, read);
   } catch { return undefined; }
 }
 function executeInstall(argv, env, log) {
@@ -485,7 +485,7 @@ function executeInstall(argv, env, log) {
   const { fd, progressFd } = files;
   return new Promise(resolve => {
     endIfFenced();
-    const child = spawn("bash", ["-c", "${LOW_PRIORITY_SHELL_PREFIX}" + COMMAND_GUARD + "if __orkestrator_abandoned \"$2\" \"$4\"; then exit 75; fi; unset -f __orkestrator_abandoned; shift 4; \"$@\"", "package-install", "", String(process.pid), "", fencePath(directory), ...argv], { cwd: root, env, detached: true, stdio: ["ignore", "pipe", "pipe", progressFd] });
+    const child = spawn("bash", ["-c", "${LOW_PRIORITY_SHELL_PREFIX}" + COMMAND_GUARD + "if __orkestrator_abandoned \"$2\" \"$4\"; then exit 75; fi; unset -f __orkestrator_abandoned; shift 4; \"$@\"", "package-install", "", String(process.pid), "", fencePath(directory), ...argv], { cwd: root, env, detached: true, stdio: [progressFd, "pipe", "pipe"] });
     children.add(child);
     if (child.pid) {
       groups.set(child.pid, { pid: child.pid, identity: workerIdentity(require, child.pid) });
@@ -513,12 +513,12 @@ function executeInstall(argv, env, log) {
       for (const timer of [timeout, forceKill, drain]) clearTimeout(timer);
       child.stdout?.destroy();
       child.stderr?.destroy();
-      const step = reportedStep(progressFd);
+      const progress = readProgress(progressFd);
       for (const open of [fd, progressFd]) try { fs.closeSync(open); } catch {}
       active.delete("\0package-install");
       children.delete(child);
       if (groups.delete(child.pid)) recordWorker();
-      resolve({ code, stopped, step });
+      resolve({ code, stopped, progress });
     };
     child.on("error", () => { stopped ??= "could not start"; settle(null); });
     child.on("exit", code => {

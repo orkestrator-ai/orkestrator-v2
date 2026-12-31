@@ -10,12 +10,15 @@ import { unknownBackendCommandMessage } from "@orkestrator/protocol/unknown-comm
 import { defineCommand } from "@orkestrator/protocol/contract/command";
 import { defineDomain } from "@orkestrator/protocol/contract/domain";
 import * as Schema from "effect/Schema";
+import { remoteShellExchangeCommand } from "@orkestrator/protocol/contract/domains/nodes";
 import { nodeMailClient } from "@orkestrator/protocol/contract/domains/node-mail";
+import { LINK_HEADER, LINK_STABLE_HEADER } from "./diagnostics-link.js";
 import {
   contractEnvelopeFor,
   isInvalidNodeResponse,
   NodeLink,
   NodeOutcomeUnknownError,
+  NodeUnavailableError,
 } from "./node-link.js";
 import { linkDomainApi } from "./node-domain-clients.js";
 import { NodeOutcomeLedger, routeToNode } from "./node-routing.js";
@@ -304,6 +307,132 @@ test("a typed incompatibility keeps its code and details through the link (plan 
   expect(incompatibility(unknown, "not_registered")?.command).toBe("not_registered");
   link.stop();
 });
+
+const PROOF = "orklink_" + "P".repeat(43);
+
+/**
+ * A link that does not know its proof until the test sets `known`, and what it
+ * sent: each command with its proof headers. `onProofAttach` may hold or fail
+ * an attachment that carries the proof.
+ */
+async function proofLink(onProofAttach?: () => Promise<void>) {
+  const { leaf, record, network } = await setup();
+  const proof = { known: undefined as string | undefined };
+  const sent: Array<[string, string | null, string | null]> = [];
+  const link = new NodeLink(record, {
+    selfId: "bk_cmd" as never,
+    linkProof: async () => proof.known,
+    ssh: null,
+    timers: network.timers,
+    onChange: () => {},
+    onVerified: () => {},
+    attachInfo: async () => ({ displayName: "Command", portalOrigins: [] }),
+    fetchImpl: (async (input, init) => {
+      if (String(input).endsWith("/invoke")) {
+        const headers = new Headers(init?.headers);
+        const { command } = JSON.parse(String(init?.body)) as { command: string };
+        sent.push([command, headers.get(LINK_HEADER), headers.get(LINK_STABLE_HEADER)]);
+        if (command === "attach_controller" && headers.has(LINK_HEADER)) await onProofAttach?.();
+      }
+      return network.fetch(input, init);
+    }) as typeof fetch,
+  });
+  for (const command of ["get_node_diagnostics", "remote_shell_exchange"])
+    leaf.commands.set(command, () => ({}));
+  await link.start();
+  await settle();
+  // Never a made-up proof: the leaf would bind it and refuse the real one.
+  expect(sent).toEqual([["attach_controller", null, null]]);
+  sent.length = 0;
+  return { leaf, link, network, proof, record, sent };
+}
+
+const shellRequest = {
+  sourceId: "bk_cmd",
+  targetId: "bk_leaf",
+  agent: "agent-1",
+  action: "request",
+  ask: true,
+} as const;
+/** Both ways a proof-gated command is sent: remote shells use only the typed one. */
+const gated = {
+  get_node_diagnostics: (link: NodeLink) => link.invoke("get_node_diagnostics", {}),
+  remote_shell_exchange: (link: NodeLink) =>
+    link.invokeCommand(remoteShellExchangeCommand, shellRequest),
+};
+const gatedCommands = Object.keys(gated) as Array<keyof typeof gated>;
+
+for (const command of gatedCommands)
+  test(`a link without its proof yet offers the real one before ${command}`, async () => {
+    const { link, proof, sent } = await proofLink();
+    proof.known = PROOF;
+    await gated[command](link);
+    expect(sent).toEqual([
+      ["attach_controller", PROOF, "1"],
+      [command, PROOF, null],
+    ]);
+    await link.offerProof();
+    expect(sent).toHaveLength(2);
+    link.stop();
+  });
+
+for (const retry of ["heartbeat", "read"])
+  test(`a proof whose attachment failed is offered again by the next ${retry}`, async () => {
+    let fail = true;
+    const { link, network, proof, sent } = await proofLink(async () => {
+      if (fail) throw new TypeError("fetch failed");
+    });
+    proof.known = PROOF;
+    await link.offerProof();
+    expect(link.connected).toBe(true);
+    expect(sent).toHaveLength(1);
+    fail = false;
+    if (retry === "heartbeat") {
+      network.timers.runAll();
+      await settle();
+    } else {
+      await gated.get_node_diagnostics(link);
+    }
+    expect(sent.slice(0, 2)).toEqual([
+      ["attach_controller", PROOF, "1"],
+      ["attach_controller", PROOF, "1"],
+    ]);
+    // Offered now, so nothing offers it again.
+    sent.length = 0;
+    await link.offerProof();
+    expect(sent).toEqual([]);
+    link.stop();
+  });
+
+for (const command of gatedCommands)
+  for (const change of ["disabled", "rerouted", "given another token"])
+    test(`${command} is not sent when the link is ${change} while its proof is offered`, async () => {
+      const held = Promise.withResolvers<void>();
+      let holding = true;
+      const { leaf, link, network, proof, record, sent } = await proofLink(async () => {
+        if (!holding) return;
+        holding = false;
+        await held.promise;
+      });
+      proof.known = PROOF;
+      const pending = gated[command](link).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      await settle();
+      expect(sent).toEqual([["attach_controller", PROOF, "1"]]);
+      if (change === "disabled") link.stop();
+      else if (change === "rerouted") {
+        const origin = "https://alternate.test";
+        network.nodes.set("alternate", { ...leaf, origin });
+        link.update({ ...record, routes: [{ ...record.routes[0]!, origin } as never] });
+      } else link.update({ ...record, credential: { token: "rotated" } as never });
+      await settle();
+      held.resolve();
+      expect(await pending).toBeInstanceOf(NodeUnavailableError);
+      expect(sent.map(([name]) => name)).not.toContain(command);
+      link.stop();
+    });
 
 test("a request whose signal is already aborted is not sent, and rejects with its reason", async () => {
   const { leaf, link } = await setup();

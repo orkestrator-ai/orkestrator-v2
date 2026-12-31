@@ -23,11 +23,24 @@ import { portableWorker } from "../portable-worker.js";
 import { readNodeLog, scrubDiagnostic } from "./node-log.js";
 import { portableDiagnostics } from "./portable-diagnostics.js";
 
+/** A read this leaf refused. The code says why, without the leaf's own words. */
+class DiagnosticsRefusedError extends Error {
+  constructor(
+    readonly code: "node-diagnostics-filters" | "node-diagnostics-link",
+    message: string,
+  ) {
+    super(message);
+    this.name = "DiagnosticsRefusedError";
+  }
+}
+const badFilter = (message: string) =>
+  new DiagnosticsRefusedError("node-diagnostics-filters", message);
+
 // A small regular expression subset. Split .* into ordered fixed-width
 // searches so a user expression can never cause exponential backtracking.
 function matcher(filter: string, regex: boolean) {
   if (filter.length > NODE_LOG_LIMITS.filter || /[\r\n]/.test(filter))
-    throw new Error("Invalid log filter.");
+    throw badFilter("Invalid log filter.");
   if (!regex) {
     const needle = filter.toLowerCase();
     return (line: string) => line.toLowerCase().includes(needle);
@@ -40,7 +53,7 @@ function matcher(filter: string, regex: boolean) {
         (i > 0 && part.startsWith("^")) ||
         (i < parts.length - 1 && part.endsWith("$"))
       ) {
-        throw new Error("Use literals, anchors, dots, .* and | in a log expression.");
+        throw badFilter("Use literals, anchors, dots, .* and | in a log expression.");
       }
       return new RegExp(part, "i");
     });
@@ -60,7 +73,7 @@ function matcher(filter: string, regex: boolean) {
 function selectLogs(options: NodeDiagnosticsOptions) {
   const { lines = NODE_LOG_LIMITS.defaultLines, filter = "", since, regex = false } = options;
   if (!Number.isInteger(lines) || lines < 1 || lines > NODE_LOG_LIMITS.lines)
-    throw new Error("Expected 1–500 lines.");
+    throw badFilter("Expected 1–500 lines.");
   const after = since === undefined || since.length > 40 ? NaN : Date.parse(since);
   if (
     since !== undefined &&
@@ -68,7 +81,7 @@ function selectLogs(options: NodeDiagnosticsOptions) {
       !Number.isFinite(after) ||
       !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(since))
   ) {
-    throw new Error("Expected since to be an ISO timestamp with a time zone.");
+    throw badFilter("Expected since to be an ISO timestamp with a time zone.");
   }
   const matches = matcher(filter, regex);
   return (tail: Awaited<ReturnType<typeof readNodeLog>>) => {
@@ -268,7 +281,8 @@ function recentFailures(
   envs: Environment[],
   logs: string[],
   scrub: Scrub,
-): Failure[] {
+): Pick<NodeDiagnostics, "failures" | "failuresTruncated"> {
+  let dropped = false;
   const newest: Array<{ env: Environment; failure: Failure }> = [];
   const add = (
     env: Environment,
@@ -277,7 +291,10 @@ function recentFailures(
     message: string,
     exitCode: number | null = null,
   ) => {
-    if (newest.length >= 10 && at <= newest[9]!.failure.at) return;
+    if (newest.length >= 10 && at <= newest[9]!.failure.at) {
+      dropped = true;
+      return;
+    }
     const failure = {
       at,
       environmentId: env.id,
@@ -289,7 +306,10 @@ function recentFailures(
     };
     newest.push({ env, failure });
     newest.sort((a, b) => b.failure.at.localeCompare(a.failure.at));
-    if (newest.length > 10) newest.pop();
+    if (newest.length > 10) {
+      newest.pop();
+      dropped = true;
+    }
   };
   // A setup failure and a start failure can be different attempts. Keep
   // their evidence separate, even when both belong to the same environment.
@@ -375,7 +395,7 @@ function recentFailures(
       }
     }
   }
-  return newest.map(({ env, failure: f }) => ({
+  const failures = newest.map(({ env, failure: f }) => ({
     environmentId: scrub(f.environmentId).slice(0, 128),
     name: scrub(f.name).slice(0, 128),
     step: scrub(f.step).slice(0, 80),
@@ -387,6 +407,7 @@ function recentFailures(
         ? failedSetupOutput(context, env, scrub)
         : [],
   }));
+  return { failures, ...(dropped ? { failuresTruncated: true } : {}) };
 }
 
 export async function readNodeDiagnostics(
@@ -396,7 +417,10 @@ export async function readNodeDiagnostics(
 ): Promise<NodeDiagnostics> {
   const link = invocation?.diagnosticsLink;
   if (!link || !context.nodes?.admitsDiagnostics(link))
-    throw new Error("Diagnostics require an attached command node.");
+    throw new DiagnosticsRefusedError(
+      "node-diagnostics-link",
+      "Diagnostics require an attached command node.",
+    );
   const select = selectLogs(options);
   const scrub = (text: string) => scrubDiagnostic(link.redactGateway(text));
   const dataDir = context.storage.getDataDir();
@@ -438,7 +462,7 @@ export async function readNodeDiagnostics(
       freeDiskBytes,
       freeMemoryBytes: freemem(),
       ...select(tail),
-      failures: recentFailures(context, envs, tail.lines, scrub),
+      ...recentFailures(context, envs, tail.lines, scrub),
       ...(portable ? { portable } : {}),
     };
   } catch {

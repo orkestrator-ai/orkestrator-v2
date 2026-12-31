@@ -4,7 +4,12 @@ import {
   REMOTE_ACCESS_DESKTOP_TARGET,
 } from "@orkestrator/protocol/command-nodes";
 import { BRIDGE_AUTHORITY_HEADER } from "@orkestrator/protocol/node/bridge-authority";
-import { diagnosticsLink, LINK_HEADER, SHELL_TARGET } from "./core/nodes/index.js";
+import {
+  diagnosticsLink,
+  LINK_HEADER,
+  LINK_STABLE_HEADER,
+  SHELL_TARGET,
+} from "./core/nodes/index.js";
 import { PUSH_SUBSCRIPTION_BODY_BYTES } from "@orkestrator/protocol/push-events";
 import { withRelayController } from "./core/public-api/index.js";
 import type { GatewayAuth } from "./gateway-auth.js";
@@ -240,8 +245,11 @@ export class GatewayHandlers {
         command === "remote_shell_exchange") &&
       options.controllerId &&
       this.auth.authenticatedWithDurableBearer(request)
-        ? diagnosticsLink(options.controllerId, request.headers[LINK_HEADER], (text) =>
-            text.replaceAll(this.ctx.token, "[redacted]"),
+        ? diagnosticsLink(
+            options.controllerId,
+            request.headers[LINK_HEADER],
+            (text) => text.replaceAll(this.ctx.token, "[redacted]"),
+            request.headers[LINK_STABLE_HEADER],
           )
         : undefined;
     let invocation = link ? { ...envelope.invocation, diagnosticsLink: link } : envelope.invocation;

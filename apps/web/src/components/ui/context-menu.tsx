@@ -3,6 +3,7 @@ import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
 import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react";
 
 import { AfterParentPortal } from "@/components/ui/after-parent-portal";
+import { rootCssZoom } from "@/lib/root-zoom";
 import { cn } from "@/lib/utils";
 
 function ContextMenu({ ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
@@ -80,6 +81,21 @@ function ContextMenuSubContent({
   );
 }
 
+/**
+ * Radix places a menu in viewport pixels, which the app's CSS zoom would scale
+ * again. Below 100% that puts the menu under the pointer, where letting go of
+ * the right button chooses an item. So the wrapper Radix places is taken out of
+ * the zoom, and the menu inside it is put back in.
+ */
+function placeOutsideRootZoom(content: HTMLDivElement | null) {
+  const wrapper = content?.closest<HTMLElement>("[data-radix-popper-content-wrapper]");
+  const zoom = rootCssZoom();
+  if (!content || !wrapper || zoom === 1) return;
+  wrapper.style.setProperty("zoom", String(1 / zoom));
+  content.style.setProperty("zoom", String(zoom));
+  content.style.setProperty("--context-menu-zoom", String(zoom));
+}
+
 function ContextMenuContent({
   className,
   ...props
@@ -88,9 +104,10 @@ function ContextMenuContent({
     <AfterParentPortal>
       <ContextMenuPrimitive.Portal>
         <ContextMenuPrimitive.Content
+          ref={placeOutsideRootZoom}
           data-slot="context-menu-content"
           className={cn(
-            "z-50 max-h-(--radix-context-menu-content-available-height) min-w-[8rem] origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl border border-zinc-700/70 bg-zinc-900/95 p-1 text-popover-foreground shadow-[0_18px_48px_rgba(0,0,0,0.42)] backdrop-blur-sm",
+            "z-50 max-h-[calc(var(--radix-context-menu-content-available-height)/var(--context-menu-zoom,1))] min-w-[8rem] origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-xl border border-zinc-700/70 bg-zinc-900/95 p-1 text-popover-foreground shadow-[0_18px_48px_rgba(0,0,0,0.42)] backdrop-blur-sm",
             "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
             className,
           )}

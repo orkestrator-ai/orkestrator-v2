@@ -163,7 +163,10 @@ in the destination's own desktop window or a portable worker's pairing code
 turns the offer into trust; a gateway token and the normal link proof cannot.
 The attachment stores the key's fingerprint, so a restarted destination
 recognizes the same key, and a different key from that machine is refused and
-shown as changed. Detaching drops the trust.
+shown as changed. Detaching drops the trust. The trusted key also lets a
+command machine replace a link proof the destination stored before proofs were
+marked as lasting
+([command-nodes.md](command-nodes.md#storage-and-access)).
 
 An agent runs as the same operating system user as the backend, so the private
 key must not sit in a file it can read. Where it lives depends on what started

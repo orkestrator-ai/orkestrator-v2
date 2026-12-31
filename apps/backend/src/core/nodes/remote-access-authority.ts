@@ -56,13 +56,12 @@ export class RemoteAccessAuthority {
     if (controller.linkDigest !== offer.digest) return;
     const id = controller.controllerId;
     this.candidates.set(id, offer);
-    // A reconnect must not reset the signature replay window.
-    if (
-      controller.shellSignerDigest === offer.fingerprint &&
-      this.pinned.get(id)?.fingerprint !== offer.fingerprint
-    ) {
-      this.pinned.set(id, offer);
-    }
+    if (controller.shellSignerDigest !== offer.fingerprint) return;
+    const pin = this.pinned.get(id);
+    if (pin?.fingerprint !== offer.fingerprint) this.pinned.set(id, offer);
+    // The same key under a new link proof. Its verifier stays: a reconnect
+    // must not reset the signature replay window.
+    else if (pin.digest !== offer.digest) this.pinned.set(id, { ...offer, verifier: pin.verifier });
   }
 
   detach(id: string) {

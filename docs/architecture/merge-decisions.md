@@ -217,6 +217,35 @@ If the backend dies in the moment the checkout moves around such a file, the new
 commit's changes can be left staged and uncommitted. The check then holds until
 a person resets them.
 
+### Who the merge commit is from
+
+Git's own settings decide: the environment's variables, the repository's
+config, then the machine's. The author and the committer are looked at one by
+one. Where the settings do not give one of them both a name and an email, that
+one is `Orkestrator <orkestrator@localhost>`, passed for that one command
+(`commitIdentityArgs`, `apps/backend/src/core/git/commit-identity.ts`). No Git
+config is ever written. A name or address that Git would make up from the login
+and host name does not count, and half an identity, such as `EMAIL` without a
+name, is never mixed with Orkestrator's.
+
+Signing stays as the project has it. A project that signs its commits
+(`commit.gpgsign`) gets no commit from Orkestrator's own identity: the check
+holds and asks for a name and email. It also holds, with the reason, when Git
+could not sign, or when the remote takes only signed commits.
+
+Which hooks run depends on how the merge is made:
+
+| Merge | Commit hooks (`pre-merge-commit`, `commit-msg`) | Push hooks |
+| --- | --- | --- |
+| `git merge` in the checkout, the usual way | Run, and can refuse it | Run |
+| Beside the checkout, [around setup's own files](#files-that-setup-copied) | Do not run | Run |
+
+**When the merge cannot be prepared**, the hold says "The pull request could not
+be prepared for merging", with the reason and what to do. The reason is Git's
+own line and the files it lists, or what a hook said when Git only reports that
+the push failed (`git-error.ts`). Credentials are removed from it. Only what
+goes wrong after that is said to have kept the tests from running.
+
 **The request behind it.** A check stores who asked (`origin`: this Auto-merge
 switch, a coordinator and its mode, or a coordinator on another machine).
 Before it writes to the pull request, and again right before the push, it checks
@@ -311,6 +340,7 @@ woken when the pull request can merge. A merge attempt names them too.
 | A check that cannot run holds and tries again by itself | End it as `untested`; refuse until a new commit | `untested` reads as ready to merge, so a coordinator was woken for a merge that could only hold again. Most causes go away by themselves |
 | A file setup copied is recognised by its contents | Ignore the paths setup may write; the pipeline's record of changed paths (`prTrackedBaseline`) | Both know only names, so an agent's edit of the same file would pass |
 | The merge keeps setup's version in the workspace by never touching the file | Set it aside and put it back; stash it | A crash in between would lose it, or leave it for somebody else to find |
+| A merge commit without a configured identity is from Orkestrator | The author of the branch's last commit; ask the user to set one | That author did not make the merge, and may be another contributor or a name an agent invented. Asking leaves the pull request unmergeable on a machine nobody signs in to |
 | A failed comparison merges the target in and tests | Merge and report it | The tests answer the question the comparison could not |
 | The comparison reads a temporary copy of the commit when the checkout differs | `git worktree add`; the checkout as it is | A worktree leaves metadata in the user's repository; an agent can have the checkout on other content |
 | Another machine's merge takes a turn that lapses | One lane per machine; no order | Two merges at once would each decide on a target branch the other one changes. The lapse keeps a lost coordinator from stopping the lane |

@@ -83,6 +83,7 @@ const DROPPED_REQUEST_HEADERS = new Set([
   "content-length",
   "x-orkestrator-controller",
   "x-orkestrator-node-link",
+  "x-orkestrator-node-link-stable",
   TERMINAL_WEBSOCKET_WORKSPACE_GRANT_HEADER,
 ]);
 

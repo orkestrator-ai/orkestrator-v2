@@ -179,13 +179,36 @@ test("of an output without end, the start and the end are kept", () => {
   expect(long.text().length).toBeLessThan(80);
 });
 
-// Only bash runs the EXIT trap of its parent in a subshell that a signal hits early.
-const bash = shells[1];
-test.skipIf(missing(bash))(
-  "a subshell under bash that runs the EXIT trap of check.sh leaves everything as it is",
-  () => workerChecks()("inherited", ...bash),
-  limit + cleanup,
-);
+// Only bash runs the EXIT trap of its parent in a subshell that a signal hits early,
+// but check.sh tells a subshell from its owner in the same way under every shell.
+for (const shell of shells) {
+  test.skipIf(missing(shell))(
+    `a subshell under ${shell[0]} that runs the EXIT trap of check.sh leaves everything as it is`,
+    () => workerChecks()("inherited", ...shell),
+    limit + cleanup,
+  );
+
+  test.skipIf(missing(shell))(
+    `a check under ${shell[0]} that cannot tell a subshell from its owner fails and says so`,
+    () =>
+      withCheck("unknown", shell, async (child) => {
+        const stderr = new Response(child.stderr).text();
+        const output = (await new Response(child.stdout).text()) + (await stderr);
+        // Everything before went well, so only the clean-up can fail it.
+        expect(await child.exited, output).toBe(1);
+        const fixture = /^ok - a subshell left (.+)$/m.exec(output)?.[1];
+        expect(fixture, output).toBeDefined();
+        const refusal = (status: number) =>
+          `FAILED: no clean-up of ${fixture} after exit status ${status}: cannot tell a subshell from its owner\n`;
+        expect(output).toContain(refusal(3));
+        expect(output).toContain(refusal(0));
+        // The watcher does it instead, once this shell is gone.
+        await gone(String(child.pid));
+        expect(existsSync(fixture!)).toBe(false);
+      }),
+    silence + cleanup,
+  );
+}
 
 /** Runs `use` on a check that is stopped by `stop`, by a time limit, and also when `use` fails. */
 async function withCheck(

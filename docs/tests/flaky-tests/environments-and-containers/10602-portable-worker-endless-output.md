@@ -44,3 +44,27 @@ when rerun alone (98.1 s).
   everything as it is` fails with the old clean-up. Two more cover a check that
   prints without end and cannot be stopped, and the shortened output. In CI, with
   bash 5.3.9, the job passed at `b993c41f7` and `ab37e9987`.
+
+## Follow-up: the guard under Bash 3.2 (2026-12-31)
+
+From to-do 8413 (retired;
+`git show fadb1cdfaa:docs/todo/cross-cutting/8413-portable-worker-check-under-bash-3-2.md`).
+
+- **Symptom:** `a subshell under bash that runs the EXIT trap of check.sh leaves
+  everything as it is` failed every time, with `FAILED: a subshell cleaned up`, where
+  the first `bash` on `PATH` was Bash 3.2, the system Bash of macOS. It passed under
+  Bash 5.3.
+- **Cause:** the guard that the fix above added to `finish` compared `BASHPID` with
+  the value noted at the start. Bash 3.2 has no `BASHPID`, so both sides were empty
+  and the subshell removed the fixture.
+- **Fix:** `finish` compares the PID that a child reports as its parent with `$$`,
+  which names the owner also in a subshell. It ignores signals before it asks, so that
+  a stop cannot cut the answer off. Without an answer nothing is cleaned up, and the
+  check fails with `cannot tell a subshell from its owner`. When a test started the
+  check, its watcher then removes what is left.
+- **Tests:** the subshell test now runs under dash too, and `a check under ... that
+  cannot tell a subshell from its owner fails and says so` covers the missing answer.
+  On macOS the whole file passed with Bash 3.2.57 and with Bash 5.3.20 first on `PATH`,
+  each time also with dash. Without the guard, both tests failed under all three.
+- **Not tested:** whether a signal can make Bash 3.2 run an inherited trap by itself.
+  The tests call `finish` in a subshell directly.

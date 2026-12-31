@@ -21,7 +21,8 @@
 # `beside`, `beside-stalled` and `beside-broken` start a run beside this script
 # that makes slow progress, hangs, or fails without a word. The part `endless`
 # prints without end and cannot be brought to stop, as a shell that hangs in its
-# clean-up. The part `inherited` cleans up in a subshell, which must do nothing.
+# clean-up. The part `inherited` cleans up in a subshell, which must do nothing. The
+# part `unknown` cannot tell whether it is a subshell when it cleans up.
 set -eu
 fixture=$(mktemp -d)
 checks=$PWD/tests/unit/portable-worker
@@ -62,24 +63,35 @@ stop_helpers() {
   done
   return "$stopped"
 }
-# When a signal hits a subshell of bash that was only just started, it runs the EXIT
-# trap of the shell that started it (fixed in bash 5.3 patch 12). It would clean up
-# under a check that still runs, and up to bash 5.3 patch 9 its `wait` can go on
-# without end. So finish first looks whether this is the process that set it. dash
-# does not have BASHPID, nor this fault: there both sides are empty.
-# shellcheck disable=SC3028 # See above.
-owner=${BASHPID:-}
+# Set self to the PID of this very process, also in a subshell, where $$ still names
+# the shell that started it. A child has to tell, as neither bash 3.2 nor dash has
+# BASHPID. self is empty when the child ends without an answer, as when it is killed.
+# A shell that cannot even start it says so and ends there with an error.
+read_self() {
+  # shellcheck disable=SC2016 # The inner shell expands it.
+  self=$(exec /bin/sh -c 'echo "$PPID"') || self=
+}
 # Leave nothing running, also after a failure. Without the fixture's commands
 # the runs still in the background fail, and can start no other helper.
 finish() {
   status=$?
-  # shellcheck disable=SC3028 # As for owner.
-  if [ "${BASHPID:-}" != "$owner" ]; then
-    trap - EXIT
-    exit "$status"
-  fi
   # Nothing cuts this short, neither a second signal nor a lost reader.
   trap '' HUP INT TERM PIPE
+  # When a signal hits a subshell of bash that was only just started, it runs the EXIT
+  # trap of the shell that started it (fixed in bash 5.3 patch 12). It would clean up
+  # under a check that still runs, and up to bash 5.3 patch 9 its `wait` can go on
+  # without end. So only the process that set the trap goes on from here.
+  read_self
+  if [ "$self" != "$$" ]; then
+    trap - EXIT
+    if [ -z "$self" ]; then
+      # It may be a subshell, so leave everything. It may also be the owner, so
+      # say so, and fail. The watcher, if any, then cleans up after the owner.
+      echo "FAILED: no clean-up of $fixture after exit status $status: cannot tell a subshell from its owner" || :
+      [ "$status" != 0 ] || status=1
+    fi
+    exit "$status"
+  fi
   trap - EXIT
   # Nor a step that fails: bash fails even wait when it cannot write to stderr.
   set +e
@@ -111,8 +123,7 @@ trap 'trap "" HUP INT TERM PIPE; : >"$fixture/named"; echo "FAILED: stopped by a
 # may be what hangs, so signal the whole group. A command that is only being
 # started misses the signal, often on macOS, so repeat it until none is left.
 stop_group() {
-  # shellcheck disable=SC2016 # The inner shell expands it.
-  self=$(exec sh -c 'echo "$PPID"')
+  read_self
   tries=0
   began=$(exec date +%s)
   while [ "$tries" -lt 150 ]; do
@@ -403,6 +414,17 @@ if [ "$part" = inherited ]; then
   [ -d "$fixture" ] || { echo 'FAILED: a subshell cleaned up'; exit 1; }
   [ "$status" = 3 ] || give_up "the subshell exited $status"
   echo 'ok - a subshell leaves the clean-up to its parent'
+  exit 0
+fi
+if [ "$part" = unknown ]; then
+  # As when the child that has to tell is killed.
+  # shellcheck disable=SC2317,SC2329 # Called by finish.
+  read_self() { self=; }
+  status=0
+  (sh -c 'exit 3' || finish) || status=$?
+  [ -d "$fixture" ] || { echo 'FAILED: a subshell cleaned up'; exit 1; }
+  [ "$status" = 3 ] || give_up "the subshell exited $status"
+  echo "ok - a subshell left $fixture"
   exit 0
 fi
 if [ "$part" = broken ]; then

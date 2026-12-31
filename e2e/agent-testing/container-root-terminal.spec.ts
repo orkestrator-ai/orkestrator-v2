@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "./browser-test";
+import { expect, test, type Locator, type Page, type TestInfo } from "./browser-test";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { loadAppWithDevRetry } from "./dev-startup-retry";
@@ -29,8 +29,8 @@ type Status = { status: string; browserUrl: string };
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type OpenedTerminal = { tabId: string; sessionId: string };
 
-/** How long a showing terminal gets to take a click, far below the test's limit. */
-const FOCUS_TIMEOUT_MS = 15_000;
+/** How long a button, tab or showing terminal gets to take a click, far below the test's limit. */
+const CLICK_TIMEOUT_MS = 15_000;
 
 function profileCommand<T>(command: string): T {
   const result = spawnSync("mise", ["run", command, "--profile", profile, "--json"], {
@@ -60,11 +60,11 @@ async function login(page: Page, testInfo: TestInfo, status: Status): Promise<In
   };
 }
 
-/** Opens a terminal tab with `open` and returns the tab and session it created. */
+/** Opens a terminal tab with `button` and returns the tab and session it created. */
 async function openTerminal(
   page: Page,
   user: string | undefined,
-  open: () => Promise<void>,
+  button: Locator,
 ): Promise<OpenedTerminal> {
   // Terminals of tabs that were already open may still be attaching.
   const existing = await page
@@ -94,8 +94,10 @@ async function openTerminal(
     },
     { timeout: 60_000 },
   );
-  await open();
-  const { result } = (await (await attached).json()) as { result: { sessionId: string } };
+  // Awaited together, so a failed click is the error reported and the wait it
+  // leaves behind cannot reject unobserved when the page closes.
+  const [response] = await Promise.all([attached, button.click({ timeout: CLICK_TIMEOUT_MS })]);
+  const { result } = (await response.json()) as { result: { sessionId: string } };
   return { tabId: tabId!, sessionId: result.sessionId };
 }
 
@@ -104,7 +106,7 @@ async function openTerminal(
  * visible terminals. A terminal behind another tab cannot take the click, so
  * the click has its own limit and the error says which terminal was meant.
  */
-async function focusTerminal(page: Page, tabId: string, timeout = FOCUS_TIMEOUT_MS) {
+async function focusTerminal(page: Page, tabId: string, timeout = CLICK_TIMEOUT_MS) {
   const terminal = page.locator(`[data-terminal-tab-id="${tabId}"]`);
   try {
     await terminal.locator(".xterm").click({ timeout });
@@ -170,7 +172,7 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
     // The renderer creates the root tab's session as the uid-0 `orkroot` user.
     const rootTerminal = page.getByRole("button", { name: "New root terminal", exact: true });
     await expect(rootTerminal).toBeEnabled({ timeout: 60_000 });
-    const root = await openTerminal(page, "orkroot", () => rootTerminal.click());
+    const root = await openTerminal(page, "orkroot", rootTerminal);
     const { sessionId } = root;
     ownedSessions.push(sessionId);
     expect(sessionId).toContain(":");
@@ -195,7 +197,7 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
 
     // Another terminal, opened later so it comes last in the page.
     const newTerminal = page.getByRole("button", { name: "New terminal tab", exact: true });
-    const other = await openTerminal(page, undefined, () => newTerminal.click());
+    const other = await openTerminal(page, undefined, newTerminal);
     ownedSessions.push(other.sessionId);
     await waitForPrompt(other.sessionId);
     // It is in front of the root terminal now, so focusing that one must fail
@@ -205,7 +207,7 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
     );
     await page
       .locator(`[role="tab"][id^="pane-tab:"][id$=":${encodeURIComponent(root.tabId)}"]`)
-      .click({ timeout: FOCUS_TIMEOUT_MS });
+      .click({ timeout: CLICK_TIMEOUT_MS });
 
     // Keystrokes reach a session through `terminal_write`.
     const writtenSessions: string[] = [];
@@ -278,36 +280,51 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
       /ROOT_|WRITE_|BLOCKED_|ALLOWED_/,
     );
   } finally {
-    // Close the page first so the renderer cannot save its layout again, then
-    // restore the original tabs, which drops the tabs this test opened.
-    await page.close();
-    const current = await invoke<{ revision?: number } | null>("get_pane_layout", {
-      environmentId: environment!.id,
+    // Every step is tried even when an earlier one fails, and the failures are
+    // reported softly, beside the test's own error rather than instead of it.
+    const cleanupErrors: string[] = [];
+    const attempt = async (step: string, action: () => Promise<unknown>) => {
+      try {
+        await action();
+      } catch (error) {
+        cleanupErrors.push(`${step}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    await attempt("restore the layout", async () => {
+      // Close the page first so the renderer cannot save its layout again, then
+      // restore the original tabs, which drops the tabs this test opened.
+      await page.close();
+      const current = await invoke<{ revision?: number } | null>("get_pane_layout", {
+        environmentId: environment!.id,
+      });
+      if (current) {
+        const restored = originalLayout as {
+          version?: number;
+          containerId?: string | null;
+          activePaneId?: string;
+          root?: unknown;
+        } | null;
+        await (restored?.root
+          ? invoke("save_pane_layout", {
+              environmentId: environment!.id,
+              expectedRevision: current.revision ?? 0,
+              layout: {
+                version: restored.version,
+                containerId: restored.containerId ?? null,
+                activePaneId: restored.activePaneId,
+                root: restored.root,
+              },
+            })
+          : invoke("delete_pane_layout", {
+              environmentId: environment!.id,
+              expectedRevision: current.revision ?? 0,
+            }));
+      }
     });
-    if (current) {
-      const restored = originalLayout as {
-        version?: number;
-        containerId?: string | null;
-        activePaneId?: string;
-        root?: unknown;
-      } | null;
-      await (restored?.root
-        ? invoke("save_pane_layout", {
-            environmentId: environment!.id,
-            expectedRevision: current.revision ?? 0,
-            layout: {
-              version: restored.version,
-              containerId: restored.containerId ?? null,
-              activePaneId: restored.activePaneId,
-              root: restored.root,
-            },
-          })
-        : invoke("delete_pane_layout", {
-            environmentId: environment!.id,
-            expectedRevision: current.revision ?? 0,
-          }));
-    }
     // Removing a tab from the layout leaves its shell running.
-    for (const owned of ownedSessions) await invoke("detach_terminal", { sessionId: owned });
+    for (const owned of ownedSessions) {
+      await attempt(`detach ${owned}`, () => invoke("detach_terminal", { sessionId: owned }));
+    }
+    expect.soft(cleanupErrors, "the test could not clean up after itself").toEqual([]);
   }
 });

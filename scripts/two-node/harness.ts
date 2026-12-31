@@ -100,17 +100,56 @@ function fixturePortCandidate(): number {
   return randomInt(49152, 65536);
 }
 
-function probeFixturePort(forbidden: ReadonlySet<number>): Promise<number> {
+async function probeFixturePort(forbidden: ReadonlySet<number>): Promise<number> {
   const port = fixturePortCandidate();
-  if (forbidden.has(port) || FORBIDDEN_PORTS.has(port)) return Promise.resolve(0);
+  if (forbidden.has(port) || FORBIDDEN_PORTS.has(port)) return 0;
+  return (await loopbackPortFree(port)) ? port : 0;
+}
+
+/** Binds `port` on loopback for a moment to see whether it is free. */
+function loopbackPortFree(port: number): Promise<boolean> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE") resolve(0);
+      if (error.code === "EADDRINUSE") resolve(false);
       else reject(error);
     });
-    server.listen(port, "127.0.0.1", () => server.close(() => resolve(port)));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
   });
+}
+
+/**
+ * `count` different port numbers for a fixture with several listeners. A port
+ * in {@link FORBIDDEN_PORTS} or `taken` is skipped before `usable` sees it;
+ * each port returned is added to `taken`. By default nothing is bound, so the
+ * caller binds the ports itself and retries with new ones on EADDRINUSE.
+ */
+export async function chooseFixturePorts(
+  count: number,
+  taken: Set<number> = new Set(),
+  candidate: () => number = fixturePortCandidate,
+  usable: (port: number) => Promise<boolean> = async () => true,
+): Promise<number[]> {
+  const ports: number[] = [];
+  for (let attempt = 0; ports.length < count && attempt < 50 * count; attempt++) {
+    const port = candidate();
+    if (FORBIDDEN_PORTS.has(port) || taken.has(port) || !(await usable(port))) continue;
+    taken.add(port);
+    ports.push(port);
+  }
+  if (ports.length < count) {
+    throw new SetupError("No free loopback port outside the forbidden set.");
+  }
+  return ports;
+}
+
+/**
+ * {@link chooseFixturePorts} that were free on loopback a moment ago, for a
+ * child process that is given its ports as flags and so cannot retry. A test
+ * that binds the ports itself uses `chooseFixturePorts` instead.
+ */
+export function freePorts(count: number, taken?: Set<number>): Promise<number[]> {
+  return chooseFixturePorts(count, taken, fixturePortCandidate, loopbackPortFree);
 }
 
 /** Run a setup command; a failure is a {@link SetupError} with its stderr. */

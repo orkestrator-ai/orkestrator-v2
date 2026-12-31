@@ -291,7 +291,10 @@ function controllerAttachment(value: unknown): ControllerAttachment | null {
     attachedAt,
     lastContactAt: timestamp(entry.lastContactAt) ?? attachedAt,
     ...(typeof entry.linkDigest === "string" && /^[0-9a-f]{64}$/.test(entry.linkDigest)
-      ? { linkDigest: entry.linkDigest }
+      ? {
+          linkDigest: entry.linkDigest,
+          ...(entry.linkStable === true ? { linkStable: true as const } : {}),
+        }
       : {}),
     ...(typeof entry.shellSignerDigest === "string" &&
     /^[0-9a-f]{64}$/.test(entry.shellSignerDigest)

@@ -353,7 +353,8 @@ await lifetime.start(
     );
 
     // Handed to another node that becomes this node's command node: the token and
-    // only the addresses that serve this backend (not other allowed origins).
+    // only the addresses that serve this backend (not other allowed origins). The
+    // token is also what this node's link proofs come from.
     backend.setSelfAccessSource(async () => ({
       token: (await gateway.getTokenSettings()).token,
       origins: [gatewayInfo.browserUrl, info.browserUrl, managedWebClient?.getStatus().url].filter(

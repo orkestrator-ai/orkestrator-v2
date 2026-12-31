@@ -49,7 +49,9 @@ Review validation now gives each command its own output folder
 ## Runs a person starts
 
 Each run a person starts of the component, public-site or preview suite now
-writes to a folder of its own, `output/playwright/runs/<suite>/<start>-<pid>`
+writes to a folder of its own,
+`output/playwright/runs/<suite>/<start>-<pid>-<random>`
 (`tests/playwright-run-output.ts`), so overlapping runs in one checkout no
-longer need a separate `--output`
+longer need a separate `--output`. They still need a free port each where they
+share a network
 ([testing-guide.md](../../../development/testing-guide.md#where-a-browser-runs-output-goes)).

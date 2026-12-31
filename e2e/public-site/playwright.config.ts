@@ -18,8 +18,9 @@ const repositoryRoot = path.resolve(import.meta.dirname, "../..");
 const port = Number.parseInt(process.env.ORKESTRATOR_PUBLIC_E2E_PORT ?? "4423", 10);
 const baseURL = `http://127.0.0.1:${port}`;
 
-// Built outside apps/web-public/dist (public-site-dist.ts says why).
-const distDirectory = publicSiteDistDirectory;
+// A folder of this run's own, outside apps/web-public/dist (public-site-dist.ts
+// says why).
+const distDirectory = publicSiteDistDirectory();
 
 // Serve the built public entrypoint, including its real lazy-loaded chunks and
 // SPA fallback, with vercel.json's header rules and rewrites applied

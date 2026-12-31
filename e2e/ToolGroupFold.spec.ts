@@ -37,9 +37,15 @@ async function observeGroupBody(page: Page) {
     const { __eachPaintedFrame: eachPaintedFrame } = window as unknown as {
       __eachPaintedFrame: EachPaintedFrame;
     };
-    eachPaintedFrame(() => {
-      probe.gaps.push(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
-    });
+    // Any animation in the list may move its end. With their clocks, frames the
+    // page drew slowly are sampled too: at rest, and while a fold is held.
+    eachPaintedFrame(
+      () => {
+        probe.gaps.push(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop);
+      },
+      () =>
+        scroller.getAnimations({ subtree: true }).map((animation) => Number(animation.currentTime)),
+    );
     const body = Array.from(document.querySelectorAll<HTMLElement>(selector)).at(-1)!;
     new ResizeObserver(() => probe.heights.push(body.getBoundingClientRect().height)).observe(body);
   }, contentSelector);

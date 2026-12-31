@@ -1,0 +1,46 @@
+# WebKit runs of the transcript specs under host load
+
+- **ID:** 10971
+- **Status:** open
+- **Date observed:** 2026-12-31
+- **Base:** `9459fc71d10e` (`main`)
+- **Observed on:** the branch that let the fold-threshold test sample slow
+  WebKit frames
+  ([10774](../web-ui/10774-fold-above-reader-hold-ends-early.md)). It changes
+  only test helpers and `ToolGroupFold.spec.ts`. CI runs none of these cases in
+  WebKit, except the wheel in `ToolGroupFold.spec.ts`.
+
+The six specs that use `e2e/transcript-anchor-probe.ts` or
+`e2e/painted-frames.ts` ran in both engines, split over two commands per engine
+(`ORKESTRATOR_E2E_BROWSER=webkit mise run test:logged -- --name <name> -- bunx
+playwright test --config e2e/playwright.config.ts <specs> --workers=3
+--retries=0`), all four at once, at a load average of 100 to 154 on 16 cores.
+Both Chromium commands passed. WebKit passed 191, skipped one and failed four.
+Each spec then ran whole in WebKit, the four side by side at a load average of
+about 65: three passed, and `TranscriptPaging.spec.ts` failed another case.
+
+| Test | File | Failure | Whole file again | Same case on the base's code |
+| --- | --- | --- | --- | --- |
+| `a detached reader holds their place through a reflow in either direction` | `e2e/StreamingTranscript.spec.ts` | 9 samples, more than 10 expected | passed | failed 2 of 8 |
+| `native: paging before prose in a byte-bounded view holds the original tool position` | `e2e/TranscriptPaging.spec.ts` | `maxError` 213.25, at most 2 expected | this case passed | failed 2 of 14, by 213.25 |
+| `native: widening the first window holds a reader who scrolled up` | `e2e/TranscriptPaging.spec.ts` | `maxError` 246, at most 2 expected | failed only here | failed 3 of 24, by 246 |
+| `a live group growing below a released reader preserves their place with no-preference motion` | `e2e/ToolGroupFold.spec.ts` | `releaseReader`: a wheel left the list 148 px from its end for 30 s | passed | passed 9 of 9 |
+| `prompt rail glides to a distant virtualized row and reader wheel cancels ownership` | `e2e/TranscriptPromptNavigator.spec.ts` | the prompt's row rested 1.5 px from its place, at most 1 expected | passed | passed 15 of 15 |
+
+On the branch the same cases failed 2 of 8, 3 of 14 (one of them with 4
+samples), 7 of 24, 0 of 9 and 4 of 15. The branch does not change what the first
+three and the last run in the page, and the wheel turns before any probe starts.
+
+## What is known
+
+- **Too few samples.** These anchor probes name no animation, so
+  `painted-frames.ts` drops every late sample, and slow WebKit frames are always
+  late (the cause of 10774's last section). With 20 ms of work in every frame the
+  base's code took no sample in 4 of 4 runs of the reflow case and 6 of 6 of the
+  paging case. The probe would need the clocks of whatever moves its layout. The
+  cases also wait a fixed 800 ms, which may hold fewer than ten slow frames.
+- **The anchor off by 213.25 or 246 px.** Not explained. The values repeat
+  exactly, on the base's code too, so a sampled layout had the reader's part one
+  row's height away. Whether a reader sees that frame in Safari was not
+  established.
+- **The wheel and the prompt rail.** Seen in the runs above only; not explained.

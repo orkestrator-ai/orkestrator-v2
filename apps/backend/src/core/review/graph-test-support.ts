@@ -18,10 +18,17 @@ import type { StructuredReviewReport } from "@orkestrator/protocol/structured-re
 import { GraphArtifactStore } from "../graph/artifacts.js";
 import { createGraphGateExecutor } from "../graph/node-gate.js";
 import { createGraphMergeExecutor } from "../graph/node-merge.js";
+import { GraphNodeSystemExecutor } from "../graph/node-system.js";
 import { FakeGraphExecutors } from "../graph/run-executor-test-support.js";
 import { GraphRunLaunchService } from "../graph/run-launch.js";
 import { GraphRunService } from "../graph/run-service.js";
 import { graphEnvironmentFixture } from "../graph/run-test-support.js";
+import {
+  FakeAgentMail,
+  FakeGraphInvoke,
+  FakeGraphShell,
+  FakePrMonitor,
+} from "../graph/system-test-support.js";
 import {
   createGraphTemplateFixture,
   type GraphTemplateFixture,
@@ -120,6 +127,8 @@ export interface GraphReviewWorld {
   efficiency: RecordingEfficiencyObserver;
   /** Graph-run artifact reads the projection made, by artifact id. */
   artifactReads: string[];
+  /** The environment's validation worker, with `realSystemNodes`. */
+  commands: FakeGraphInvoke;
   /** The engine `start` resolves for every start. */
   setEngine(engine: "bespoke" | "graph"): void;
   start(input?: Partial<StartMultiReviewInput>): Promise<MultiReviewWorkflow>;
@@ -143,6 +152,11 @@ export async function graphReviewWorld(
     testOrder?: PipelineTestOrder;
     /** Answers the service's backend commands; the graph's own nodes are faked. */
     invoke?: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+    /**
+     * Runs the system nodes for real, over a fake worker (`commands`) and on a
+     * clock that every wait moves on at once.
+     */
+    realSystemNodes?: boolean;
   } = {},
 ): Promise<GraphReviewWorld> {
   const fixture = await createGraphTemplateFixture();
@@ -173,13 +187,39 @@ export async function graphReviewWorld(
   fakes.withProviderSessions = true;
   fakes.skipKinds.add("gate");
   fakes.skipKinds.add("merge");
+  if (options.realSystemNodes) fakes.skipKinds.add("system");
   const time = new ManualTime(0);
+  let waitedMs = 0;
   const graphRuns = new GraphRunService(storage, {
     artifacts,
     autoAdvance: false,
     schedulerClock: { now: time.now, timers: time.timerFactory },
+    clock: () => new Date(Date.now() + waitedMs),
+  });
+  const shell = new FakeGraphShell(GRAPH_REVIEW_HEAD);
+  const commands = new FakeGraphInvoke({ storage, shell });
+  const systemNodes = new GraphNodeSystemExecutor({
+    storage: {
+      getEnvironment: (id) => storage.getEnvironment(id),
+      getProject: (id) => storage.getProject(id),
+      getRepositoryConfig: (id) => storage.getRepositoryConfig(id),
+      updateEnvironment: (id, updates) => storage.updateEnvironment(id, updates),
+      graphEffects: storage.graphEffects,
+      kanban: storage.kanban,
+      sendAgentMail: new FakeAgentMail().send,
+    },
+    invoke: commands.invoke,
+    shell,
+    prMonitor: new FakePrMonitor().port,
+    requestObservation: (runId, key) => graphRuns.requestObservation(runId, key),
+    owner: "process-1",
+    inlineWaitMs: 30_000,
+    sleep: async (ms) => {
+      waitedMs += ms;
+    },
   });
   fakes.register(graphRuns.executors);
+  if (options.realSystemNodes) graphRuns.executors.register(systemNodes);
   graphRuns.executors.register(createGraphGateExecutor());
   graphRuns.executors.register(createGraphMergeExecutor());
   await graphRuns.init();
@@ -206,6 +246,7 @@ export async function graphReviewWorld(
           return storage.graphRuns.getGraphArtifact(runId, artifactId);
         },
       },
+      graphEffects: storage.graphEffects,
     },
   });
   let selected: "bespoke" | "graph" = "graph";
@@ -213,10 +254,12 @@ export async function graphReviewWorld(
   const service = new MultiReviewService(
     storage,
     options.invoke ??
-      (async <T>(command: string): Promise<T> => {
+      (async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
         if (command === "get_environment_uncommitted_paths") {
           return { head: GRAPH_REVIEW_HEAD, paths: [], fingerprint: FINGERPRINT } as T;
         }
+        if (options.realSystemNodes && command === "cancel_review_validation")
+          return commands.invoke<T>(command, args);
         throw new Error(`unexpected command ${command}`);
       }),
     {
@@ -240,6 +283,7 @@ export async function graphReviewWorld(
     engine,
     efficiency,
     artifactReads,
+    commands,
     setEngine(engine) {
       selected = engine;
     },
@@ -276,6 +320,7 @@ export async function graphReviewWorld(
     },
     async close() {
       await service.shutdown();
+      systemNodes.shutdown();
       await graphRuns.shutdown();
       await fixture.close();
     },

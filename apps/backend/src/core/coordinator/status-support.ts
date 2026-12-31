@@ -20,6 +20,17 @@ export function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex").slice(0, 16);
 }
 
+/**
+ * Which stop this is, when the workflow paused by itself because its environment
+ * did not answer about the tests. Resumed and stopped once more, it was asked at a
+ * later time, so the same error is news again.
+ */
+export function unreadStop(snapshot: Record<string, unknown>): string | undefined {
+  const run = record(snapshot.validationRun) ? snapshot.validationRun : undefined;
+  if (!record(run?.unread) || run.unread.exhausted !== true) return undefined;
+  return `${text(run.id) ?? ""}:${text(run.unread.retryAt) ?? ""}`;
+}
+
 export interface StalledSession {
   key: string;
   label: string;

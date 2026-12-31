@@ -118,6 +118,7 @@ import {
 } from "./prompts.js";
 import { BuildPipelineReviewFanout, type ReviewFanoutStep } from "./review-fanout.js";
 import {
+  askValidationRun,
   MultiReviewProgressTracker,
   parseReviewPackageReference,
   parseReviewPreparationResult,
@@ -125,6 +126,7 @@ import {
   probeReviewWorktreeOnce,
   REVIEW_PREPARATION_RESULT_JSON_SCHEMA,
   type ReviewWorktreeProbeOptions,
+  ValidationUnreadError,
 } from "../review/index.js";
 import {
   recordPipelineSessionUsage,
@@ -379,6 +381,8 @@ export class BuildPipelineSupervisor {
           this.noteWorkspaceWait(pipelineId, error);
         } else if (error instanceof ProviderUnavailableError) {
           await this.interactions.recordReconnect(pipelineId, error).catch(() => undefined);
+        } else if (error instanceof ValidationUnreadError) {
+          await this.interactions.pauseUnread(pipelineId, error).catch(() => undefined);
         } else {
           await this.interactions.fail(pipelineId, error).catch(() => undefined);
         }
@@ -1419,17 +1423,17 @@ export class BuildPipelineSupervisor {
     // A skipped run is stopped, and then sealed with the results it had.
     const skipped = pipeline.skippedValidationRunId === run.id;
     if (run.status === "planned" || run.status === "running") {
-      run = await this.ctx.invoke<ReviewValidationRun>(
-        skipped
-          ? "cancel_review_validation"
-          : run.status === "planned"
-            ? "start_review_validation"
-            : "status_review_validation",
-        {
-          environmentId: pipeline.environmentId,
-          run,
-        },
-      );
+      const { environmentId } = pipeline;
+      const current = run;
+      const request = skipped ? "cancel" : run.status === "planned" ? "start" : "status";
+      run = await askValidationRun({
+        run,
+        request,
+        send: () =>
+          this.ctx.invoke(`${request}_review_validation`, { environmentId, run: current }),
+        environment: () => this.ctx.storage.getEnvironment(environmentId),
+      });
+      if (run === current) return;
       pipeline.validationRun = run;
       await this.ctx.save(pipeline, pipeline.backendRevision);
       if (run.status === "planned" || run.status === "running") return;

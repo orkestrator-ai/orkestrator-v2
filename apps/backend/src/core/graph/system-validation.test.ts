@@ -121,6 +121,97 @@ describe("run-validation", () => {
     ]);
   });
 
+  test("a request without an answer is made again, and starts no second run", async () => {
+    const w = await world();
+    const failures = ["start_review_validation", "status_review_validation"];
+    w.commands.onCommand = (command) => {
+      const at = failures.indexOf(command);
+      if (at < 0) return undefined;
+      failures.splice(at, 1);
+      throw new Error("Command timed out");
+    };
+    const executor = w.executor({
+      sleep: async (ms) => {
+        w.now = new Date(w.now.getTime() + ms);
+      },
+    });
+    outputsOf(await executor.start(w.context(w.activation("validate"))));
+    expect(failures).toEqual([]);
+    expect(w.commands.validations.size).toBe(1);
+  });
+
+  test("a retry after the limit joins the run that nobody could ask about", async () => {
+    const w = await world();
+    w.commands.onCommand = (command) => {
+      if (command === "status_review_validation") throw new Error("Command timed out");
+      return undefined;
+    };
+    const executor = w.executor({
+      sleep: async (ms) => {
+        w.now = new Date(w.now.getTime() + ms);
+      },
+      inlineWaitMs: 30_000,
+    });
+    const failed = await executor.start(w.context(w.activation("validate")));
+    expect(failed).toMatchObject({ state: "failed" });
+    expect(JSON.stringify(failed)).toContain("status of the tests");
+    expect(JSON.stringify(failed)).not.toContain("Resume");
+    w.commands.onCommand = undefined;
+    outputsOf(await executor.start(w.context(w.activation("validate", { attempt: 2 }))));
+    expect(w.commands.validations.size).toBe(1);
+  });
+
+  test("cancelling reaches the run that took the place of one nobody could ask about", async () => {
+    const w = await world();
+    w.commands.validationReadsToSettle = 100;
+    w.commands.onCommand = (command) => {
+      if (command === "status_review_validation") throw new Error("Command timed out");
+      return undefined;
+    };
+    const asking = w.executor({
+      sleep: async (ms) => {
+        w.now = new Date(w.now.getTime() + ms);
+      },
+      inlineWaitMs: 30_000,
+    });
+    expect(await asking.start(w.context(w.activation("validate")))).toMatchObject({
+      state: "failed",
+    });
+    w.commands.onCommand = undefined;
+    const [first] = [...w.commands.validations.values()];
+    w.commands.validations.set(first!.id, { ...first!, status: "cancelled" });
+
+    const executor = w.executor({ inlineWaitMs: 1, sleep: slowSleep });
+    const activation = w.activation("validate", { attempt: 2 });
+    await executor.start(w.context(activation));
+    const second = graphValidationRunId("run-1", "validate#iter=1", planDigest(w), 2);
+    const deadline = Date.now() + 5_000;
+    while (!w.commands.validations.has(second) && Date.now() < deadline) await Bun.sleep(5);
+    const running = { ...activation, state: "running" as const };
+    expect((await executor.cancel(w.context(running), "timeout")).state).toBe("unchanged");
+    while (executor.runningJobs() > 0 && Date.now() < deadline) await Bun.sleep(5);
+    expect(await executor.cancel(w.context(running), "timeout")).toEqual({ state: "cancelled" });
+    const cancels = w.commands.calls.filter(
+      ({ command }) => command === "cancel_review_validation",
+    );
+    expect(cancels.map(({ args }) => (args.run as { id: string }).id)).toEqual([second]);
+    expect(w.commands.validations.get(second)!.status).toBe("cancelled");
+  });
+
+  test("an environment that was stopped fails the node at once", async () => {
+    const w = await world();
+    w.commands.onCommand = (command, args) =>
+      command === "start_review_validation"
+        ? w.storage
+            .updateEnvironment(args.environmentId as string, { status: "stopped" })
+            .then(() => Promise.reject(new Error("Command timed out")))
+        : undefined;
+    const failed = await w.executor().start(w.context(w.activation("validate")));
+    expect(failed).toMatchObject({ state: "failed" });
+    expect(JSON.stringify(failed)).toContain("environment was stopped");
+    expect(w.commands.count("start_review_validation")).toBe(1);
+  });
+
   test("cancelling the node stops the worker's run", async () => {
     const w = await world();
     w.commands.validationReadsToSettle = 100;

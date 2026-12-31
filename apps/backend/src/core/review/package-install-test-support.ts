@@ -119,5 +119,5 @@ export async function installReport(
   };
   const options = { env, observeMs: 50_000 };
   const run = await runTests(root, newRun(root, git), { ...install, shell, steps }, options);
-  return run.results[0]!.limitation;
+  return run.results[0]!.limitation ?? undefined;
 }

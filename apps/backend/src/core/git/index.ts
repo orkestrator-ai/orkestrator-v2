@@ -49,6 +49,7 @@ export {
   withoutStatOnlyModifications,
   type GitFileChange,
 } from "./diff-summary.js";
+export { commitIdentityArgs } from "./commit-identity.js";
 export { gitDockerScanPool } from "./docker-scan-pool.js";
 export { GitFetchScheduler } from "./fetch-scheduler.js";
 export { neutralizeGitFilters } from "./filter-config.js";

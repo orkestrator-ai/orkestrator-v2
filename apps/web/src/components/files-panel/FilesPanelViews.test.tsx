@@ -13,6 +13,7 @@ import * as fileSelection from "./file-selection";
 import { ChangedFileItem } from "./ChangedFileItem";
 import { ChangesView } from "./ChangesView";
 import { CreateFolderDialog } from "./CreateFolderDialog";
+import { FileTreeList } from "./FileTreeList";
 import { FileTreeNode } from "./FileTreeNode";
 import { fileNameStemLength, RenameFileDialog } from "./RenameFileDialog";
 import { FilesPanelHeader } from "./FilesPanelHeader";
@@ -269,7 +270,9 @@ describe("files panel views", () => {
   });
 
   test("FileTreeNode exposes Copy path without optional action callbacks", async () => {
-    renderInAppCommandScope(<FileTreeNode item={fileTree[0]!.children![0]!} depth={1} />);
+    renderInAppCommandScope(
+      <FileTreeNode item={fileTree[0]!.children![0]!} depth={1} isExpanded={false} />,
+    );
 
     fireEvent.contextMenu(screen.getByRole("button", { name: "App.tsx" }));
     fireEvent.click(await screen.findByText("Copy path"));
@@ -280,14 +283,13 @@ describe("files panel views", () => {
     });
   });
 
-  test("FileTreeNode expands folders and exposes changed-file actions", async () => {
+  test("FileTreeList expands folders and exposes changed-file actions", async () => {
     const onReveal = mock(() => undefined);
     const onRevert = mock(() => undefined);
     const onDelete = mock(() => undefined);
     renderInAppCommandScope(
-      <FileTreeNode
-        item={fileTree[0]!}
-        depth={0}
+      <FileTreeList
+        nodes={[fileTree[0]!]}
         changedPaths={new Set(["src/App.tsx"])}
         onReveal={onReveal}
         onRevert={onRevert}
@@ -313,7 +315,7 @@ describe("files panel views", () => {
     expect(onDelete).toHaveBeenCalledWith(["src/App.tsx"]);
   });
 
-  test("FileTreeNode shows incomplete contents after expansion and remount, but not for empty folders", async () => {
+  test("FileTreeList shows incomplete contents after expansion and remount, but not for empty folders", async () => {
     const incomplete: FileNode = {
       name: "build",
       path: "build",
@@ -321,18 +323,18 @@ describe("files panel views", () => {
       children: [],
       truncated: true,
     };
-    const view = renderInAppCommandScope(<FileTreeNode item={incomplete} depth={0} />);
+    const view = renderInAppCommandScope(<FileTreeList nodes={[incomplete]} />);
     expect(screen.queryByText("Some folder contents are not shown.") === null).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "build" }));
     expect(await screen.findByText("Some folder contents are not shown.")).toBeTruthy();
     view.unmount();
-    const remounted = renderInAppCommandScope(<FileTreeNode item={incomplete} depth={0} />);
+    const remounted = renderInAppCommandScope(<FileTreeList nodes={[incomplete]} />);
     expect(await screen.findByText("Some folder contents are not shown.")).toBeTruthy();
-    remounted.rerender(<FileTreeNode item={{ ...incomplete, truncated: undefined }} depth={0} />);
+    remounted.rerender(<FileTreeList nodes={[{ ...incomplete, truncated: undefined }]} />);
     expect(screen.queryByText("Some folder contents are not shown.") === null).toBe(true);
   });
 
-  test("FileTreeNode shows loading and failure with a keyboard-accessible retry", async () => {
+  test("FileTreeList shows loading and failure with a keyboard-accessible retry", async () => {
     const incomplete: FileNode = {
       name: "build",
       path: "build",
@@ -345,7 +347,7 @@ describe("files panel views", () => {
       loadingFolders: ["build"],
       failedFolders: [],
     });
-    renderInAppCommandScope(<FileTreeNode item={incomplete} depth={0} />);
+    renderInAppCommandScope(<FileTreeList nodes={[incomplete]} />);
     expect(await screen.findByText("Loading folder…")).toBeTruthy();
     act(() =>
       appCommandStore(filesPanelStore).setState({ loadingFolders: [], failedFolders: ["build"] }),
@@ -357,8 +359,8 @@ describe("files panel views", () => {
   });
 
   test("expanding one folder re-renders only the affected nodes", () => {
-    // Every node calls `pathsForFileAction` once per render, so its calls name
-    // the nodes that rendered.
+    // Every row calls `pathsForFileAction` once per render, so its calls name
+    // the rows that rendered.
     const rendered = spyOn(fileSelection, "pathsForFileAction");
     try {
       appCommandStore(filesPanelStore).setState({

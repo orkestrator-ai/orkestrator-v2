@@ -86,6 +86,15 @@ ORK_FILTER_MARK=0x6f726b
 # was not redirected.
 ORK_FILTER_PROXY_PORT=31443
 ORK_FILTER_DNS_PORT=31453
+# Addresses the daemon hands out for an allowed name, on that entry's TCP
+# ports (orkestrator-egress-filter, "Answer addresses"). Only the daemon
+# writes this set, and only while it enforces names: a connection to one of
+# its tuples goes to the daemon's name-only port, and the connection that
+# leaves carries its own mark. ORK_SET stays what the firewall's own lookups
+# returned, and is matched first.
+ORK_ANSWER_SET=allowed-answers
+ORK_FILTER_NAMED_PORT=31444
+ORK_FILTER_NAMED_MARK=0x6f726c
 ORK_FILTER_NAMES="$ORK_STATUS_DIR/egress-names"
 ORK_FILTER_READY="$ORK_STATUS_DIR/egress-filter.ready"
 ORK_FILTER_PID="$ORK_STATUS_DIR/egress-filter.pid"
@@ -183,6 +192,8 @@ ork_start_filter() {
             --names "$ORK_FILTER_NAMES" --resolv "$ORK_RESOLV_CONF" --mark "$ORK_FILTER_MARK" \
             --proxy-port "$ORK_FILTER_PROXY_PORT" --dns-port "$ORK_FILTER_DNS_PORT" \
             --ready "$ORK_FILTER_READY" --counts "$ORK_FILTER_COUNTS" --quiet "$ORK_FILTER_QUIET" \
+            --answers "$ORK_ANSWER_SET" --named-port "$ORK_FILTER_NAMED_PORT" \
+            --named-mark "$ORK_FILTER_NAMED_MARK" \
             </dev/null >/dev/null 2>&1 8>&- 9>&- &
         printf '%s\n' "$!" > "$ORK_FILTER_PID"
     )
@@ -570,9 +581,15 @@ ork_prefix_mask() {
 # Deletes tracked connections to entries that left the set; a policy 3 tuple
 # revokes only its own protocol and port. Sets ORK_REVOKED_ENTRIES and
 # ORK_REVOCATION ("conntrack" or "unavailable").
+#
+# With name checks an address can also be open because a DNS answer gave it
+# (ORK_ANSWER_SET). A connection made that way does not depend on this set, so
+# only those redirected to the daemon's port for this set are cut: the reply
+# port tells the two apart. The daemon ends a connection whose name left.
 ork_revoke() {
     local old="$1" new="$2" entry address count=0
-    local -a port=()
+    local -a port=() path=()
+    if [ "$(ork_filter_state)" = enforced ]; then path=(--reply-port-src "$ORK_FILTER_PROXY_PORT"); fi
     ORK_REVOKED_ENTRIES=0
     if ! command -v conntrack >/dev/null 2>&1; then
         ORK_REVOCATION=unavailable
@@ -588,6 +605,8 @@ ork_revoke() {
         if [[ "$entry" =~ $ORK_TUPLE ]]; then
             address="${BASH_REMATCH[1]}"
             port=(-p "${BASH_REMATCH[2]}" --dport "${BASH_REMATCH[3]}")
+            # UDP is not redirected.
+            if [ "${BASH_REMATCH[2]}" = tcp ]; then port+=("${path[@]}"); fi
         fi
         if [[ "$address" =~ $ORK_CIDR ]]; then
             conntrack -D "${port[@]}" -d "${address%/*}" --mask-dst "$(ork_prefix_mask "${address#*/}")" >/dev/null 2>&1 || true

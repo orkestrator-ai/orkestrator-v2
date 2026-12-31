@@ -11,6 +11,7 @@ import type {
   MultiReviewReviewerTranscript,
   MultiReviewWorkflow,
 } from "@orkestrator/protocol/multi-review";
+import { newReviewValidationRun } from "@orkestrator/protocol/review-workflow";
 import { onGraphRunViewRequested, type GraphRunViewRequest } from "@/lib/graph-run-navigation";
 import { useMessagePartExpansionStore } from "@/stores/messagePartExpansionStore";
 import { multiReviewStore } from "@/stores/multiReviewStore";
@@ -76,14 +77,16 @@ function commands(workflow: MultiReviewWorkflow) {
 
 function mount(workflow: MultiReviewWorkflow) {
   appCommandStore(multiReviewStore).getState().replaceWorkflow(workflow);
-  return renderInAppCommandScope(
+  const provided = commands(workflow);
+  renderInAppCommandScope(
     <MultiReviewTab
       data={{ environmentId: "env-1", workflowId: workflow.id, isLocal: true }}
       isActive
       hydrateWorkflow={mock(async () => workflow)}
-      commands={commands(workflow)}
+      commands={provided}
     />,
   );
+  return provided;
 }
 
 beforeEach(() => {
@@ -155,6 +158,39 @@ test("a settled graph-engine review still offers no bespoke step control", async
   expectDomAbsent(inspector.queryByRole("button", { name: /Restart Reviewer 1/ }));
   // The failed step is attributed from its session, not a journaled request.
   expect(consolidationStep(settled)).toMatchObject({ state: "failed" });
+});
+
+test("a graph-engine review that could not ask about its tests offers Resume, and nothing else", async () => {
+  const stopped: MultiReviewWorkflow = {
+    ...graphReviewing(true),
+    phase: "paused",
+    pausedFromPhase: "preparing",
+    pausedStep: "prepare",
+    error: "The environment did not answer. Resume to ask again.",
+    validationRun: {
+      ...newReviewValidationRun("graph-validation-1", {
+        headRef: "1".repeat(40),
+        commands: [],
+        limitations: ["Fixture plan."],
+      }),
+      status: "running",
+      startedAt: timestamp,
+      unread: { tries: 30, retryAt: timestamp, exhausted: true },
+    },
+  };
+  stopped.reviewers = stopped.reviewers.map(({ id, agent, model }) => ({
+    id,
+    agent,
+    model,
+    status: "pending",
+  }));
+  const { resumeStep } = mount(stopped);
+  fireEvent.click(await screen.findByRole("tab", { name: /^Review package ·/ }));
+  const inspector = within(screen.getByTestId("multi-review-inspector"));
+  expectDomAbsent(inspector.queryByRole("button", { name: /Restart/ }));
+  expectDomAbsent(inspector.queryByRole("button", { name: /Pause/ }));
+  fireEvent.click(inspector.getByRole("button", { name: "Resume" }));
+  await waitFor(() => expect(resumeStep).toHaveBeenCalledWith("multi-graph", "prepare"));
 });
 
 test("graph-engine steps: a failed Address Findings, and a pull request opened by a system step", () => {

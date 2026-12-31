@@ -31,7 +31,7 @@ import {
   type AgentInteractionRequest,
   AGENT_INTERACTION_CONTRACT_VERSION,
 } from "@orkestrator/protocol/agent-interactions";
-import type { ValidationUnreadError } from "../review/index.js";
+import { unreadPauseMessage, type ValidationUnreadError } from "../review/index.js";
 import type { BuildPipelineContext } from "./context.js";
 import type { BuildPipelineAgents } from "./service-agents.js";
 import type { BuildPipelineRecovery } from "./service-recovery.js";
@@ -367,7 +367,7 @@ export class BuildPipelineInteractions {
     pipeline.pausedFromPhase = phase;
     pipeline.phase = "paused";
     pipeline.pauseCause = "supervisor";
-    pipeline.error = error.message;
+    pipeline.error = unreadPauseMessage(error.message);
     delete pipeline.stallWarning;
     await this.ctx.save(pipeline, record.revision);
   }

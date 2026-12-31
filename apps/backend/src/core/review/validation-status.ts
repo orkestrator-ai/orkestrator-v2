@@ -84,6 +84,10 @@ const UNREAD_MESSAGE = "The environment did not answer";
 export const isUnreadMessage = (message: string | undefined): boolean =>
   message?.startsWith(UNREAD_MESSAGE) === true;
 
+/** What a review or a build that pauses at the limit says; only those have a Resume. */
+export const unreadPauseMessage = (message: string): string =>
+  `${message.replace(/[.\s]+$/, "")}. Resume to ask again: what has finished is kept.`;
+
 const ASKED: Record<ValidationRequest, string> = {
   start: "to start the tests",
   status: "for the status of the tests",
@@ -186,7 +190,7 @@ export async function askValidationRun(question: ValidationQuestion): Promise<Re
     if (tries < MAX_UNREAD_TRIES) return { ...run, unread };
     const reason = errorMessage(error).trim().slice(0, MAX_ERROR_LENGTH);
     throw new ValidationUnreadError(
-      `${UNREAD_MESSAGE} when asked ${ASKED[request]}, ${tries} times in a row. The tests may still be running there. Resume to ask again: what has finished is kept. Last error: ${reason || "none given"}`,
+      `${UNREAD_MESSAGE} when asked ${ASKED[request]}, ${tries} times in a row. The tests may still be running there. Last error: ${reason || "none given"}`,
       { ...run, unread: { ...unread, exhausted: true } },
       { cause: error },
     );

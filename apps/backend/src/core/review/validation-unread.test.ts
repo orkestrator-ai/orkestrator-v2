@@ -182,6 +182,7 @@ describe("tests that run before the reviewers", () => {
       const stopped = await untilStopped(pass);
       expect(stopped).toMatchObject({ phase: "paused", pausedStep: "prepare" });
       expect(stopped.error).toContain("status of the tests");
+      expect(stopped.error).toContain("Resume to ask again");
       expect(stopped.error).toContain(TIMED_OUT);
       // The tests may still run, so nobody stopped them.
       expect(host.calls).not.toContain("cancel_review_validation");
@@ -203,6 +204,28 @@ describe("tests that run before the reviewers", () => {
       expect(["paused", "failed"]).not.toContain(resumed.phase);
       expect(resumed.error).toBeUndefined();
       expect(host.began).toEqual([stopped.validationRun!.id]);
+    });
+  });
+
+  test("a stop nobody answered up to the limit is still a stop after Resume", async () => {
+    await withEarlyReview(async ({ service, host, id, pass }) => {
+      const { validationRun } = await pass();
+      host.down = TIMED_OUT;
+      const before = host.calls.length;
+      await service.stopValidation(id);
+      const stopped = await untilStopped(pass);
+      expect(stopped).toMatchObject({ phase: "paused", validationStopRequested: true });
+      expect(stopped.error).toContain("to stop the tests");
+      const asked = host.calls.slice(before);
+      expect(new Set(asked)).toEqual(new Set(["cancel_review_validation"]));
+      expect(asked).toHaveLength(MAX_UNREAD_TRIES);
+
+      host.down = undefined;
+      const calls = host.calls.length;
+      await service.resumeStep(id, "prepare");
+      await waitUntil(async () => (await pass()).reviewPackage !== undefined);
+      expect(host.calls.slice(calls)).toEqual(["cancel_review_validation"]);
+      expect(host.began).toEqual([validationRun!.id]);
     });
   });
 

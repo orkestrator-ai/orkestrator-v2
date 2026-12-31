@@ -11,7 +11,7 @@
  * | Graph node | Record |
  * | --- | --- |
  * | `plan` | `preparationSession`, `stepRuntimes.prepare`, phase `preparing`; the first test list (`testing.tests`) of a review that tests after its fixes |
- * | `package` | `reviewPackage` (the sealed `review-package@2` descriptor) |
+ * | `package` | `reviewPackage` (the sealed `review-package@2` descriptor); a pause with its `validationRun` when the environment did not answer about the tests (`graph-unread.ts`) |
  * | `review` (panel branch N) | `reviewers[N-1]`: status, session, report, provisional findings |
  * | `consolidate` | `reviewSession`, `stepRuntimes.consolidate`, `consolidatedReport`, `consolidationOverlap` |
  * | `address-findings` | `addressFindingsSession`, `stepRuntimes["address-findings"]`, `addressFindingsResult` |
@@ -71,6 +71,8 @@ import {
 import { graphReviewCoverageGapIds } from "../graph/agent-builtins.js";
 import { graphAgentSessionKey } from "../graph/agent-state.js";
 import { multiReviewAddressFindingsIdentity } from "./address-findings-identity.js";
+import type { GraphUnreadStop } from "./graph-unread.js";
+import { unreadPauseMessage } from "./validation-status.js";
 import { awaitsFirstTestList, takeFirstTestList } from "./test-step.js";
 import { readHandedOverTestList } from "./test-step-prompts.js";
 import { parseMultiReviewAddressFindingsResult } from "@orkestrator/protocol/review-results";
@@ -103,6 +105,7 @@ export async function projectMultiReviewGraphRun(
   workflow: MultiReviewWorkflow,
   run: GraphRun,
   read: MultiReviewGraphArtifactReader,
+  unread?: GraphUnreadStop,
 ): Promise<MultiReviewWorkflow> {
   const next: MultiReviewWorkflow = structuredClone(workflow);
   const latest = latestActivations(run);
@@ -115,7 +118,8 @@ export async function projectMultiReviewGraphRun(
     next.reviewers.map(async (reviewer, index) => {
       const key = branches[index]?.key;
       const activation = key === undefined ? undefined : latest.get(slot(N.review, key));
-      return projectReviewer(run.id, reviewer, activation, read, terminal);
+      // Resume still reaches the reviewers of a run that stopped by itself.
+      return projectReviewer(run.id, reviewer, activation, read, terminal && !unread);
     }),
   );
   next.reviewers = reviewers;
@@ -181,7 +185,8 @@ export async function projectMultiReviewGraphRun(
   }
 
   if (!next.testing) projectAutoPr(next, run, latest, terminal);
-  projectPhase(next, run, latest);
+  if (unread) projectUnreadStop(next, unread);
+  else projectPhase(next, run, latest);
   projectActiveRequest(next, latest, terminal);
   next.graphRun = {
     runId: run.id,
@@ -700,6 +705,16 @@ function projectAutoPr(
 /** Issues or coverage gaps: what the template's `has-findings` gate routes to Address Findings. */
 function hasFindings(report: StructuredReviewReport): boolean {
   return report.issues.length > 0 || report.testCoverageGaps.length > 0;
+}
+
+/** The pause a bespoke review takes at the limit; see `graph-unread.ts`. */
+function projectUnreadStop(workflow: MultiReviewWorkflow, stop: GraphUnreadStop): void {
+  workflow.validationRun = stop.run;
+  workflow.pausedFromPhase = "preparing";
+  workflow.pausedStep = "prepare";
+  workflow.phase = "paused";
+  workflow.error = bounded(unreadPauseMessage(stop.message));
+  delete workflow.cancellingSince;
 }
 
 function projectPhase(

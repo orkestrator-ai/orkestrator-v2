@@ -134,6 +134,7 @@ export {
   askValidationRun,
   forgetUnread,
   isUnreadMessage,
+  unreadPauseMessage,
   type ValidationQuestion,
   ValidationRunEndedError,
   ValidationUnreadError,

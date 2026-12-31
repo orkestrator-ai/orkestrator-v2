@@ -59,7 +59,12 @@ import {
   REVIEW_VALIDATION_PLAN_SCHEMA,
 } from "./validation-prompts.js";
 import { validationPreparation } from "./validation-service.js";
-import { askValidationRun, forgetUnread, ValidationUnreadError } from "./validation-status.js";
+import {
+  askValidationRun,
+  forgetUnread,
+  unreadPauseMessage,
+  ValidationUnreadError,
+} from "./validation-status.js";
 import {
   workflowProvider,
   resetWorkflowProviders,
@@ -76,6 +81,7 @@ import {
   isMultiReviewTerminalPhase,
   isMultiReviewTestStep,
   multiReviewFailedAfterReport,
+  multiReviewStoppedUnread,
   isMultiReviewWorkflow,
   isStartMultiReviewInput,
   multiReviewTestsRunAfterFixes,
@@ -242,7 +248,6 @@ import {
   needsAutoPrLaunch,
   needsInteractiveAddressFindingsObservation,
   needsPausedStopReconciliation,
-  stoppedUnread,
   resultKeysAwaitingTurnEnd,
   reviewSession,
   stableJitterMs,
@@ -674,7 +679,7 @@ function stepForPausablePhase(phase: MultiReviewPhase): MultiReviewStepKind | nu
 
 /** {@link hasWorkflowActivity}, less a review that waits for its user to resume it. */
 function showsWorkflowActivity(workflow: MultiReviewWorkflow): boolean {
-  return !stoppedUnread(workflow) && hasWorkflowActivity(workflow);
+  return !multiReviewStoppedUnread(workflow) && hasWorkflowActivity(workflow);
 }
 
 /** Whether anything of the review may still work in the environment. */
@@ -702,7 +707,7 @@ export function workflowCompletionOutcome(
   const addressFindingsEnded =
     workflow.phase === "interactive" ? workflow.addressFindingsSession?.status : undefined;
   if (workflow.phase === "failed" || addressFindingsEnded === "failed") return "failed";
-  if (stoppedUnread(workflow)) return "failed";
+  if (multiReviewStoppedUnread(workflow)) return "failed";
   // The review is over, but its tests are not passing.
   if (
     workflow.testing?.outcome === "blocked" &&
@@ -2867,7 +2872,11 @@ export class MultiReviewService implements KeyedWorkflowOwner {
 
   /** Resume a paused step by dispatching a fresh request in its retained session. */
   async resumeStep(workflowId: string, kind: MultiReviewStepKind): Promise<MultiReviewWorkflow> {
-    await this.assertBespokeControl(workflowId, "resuming a step", isMultiReviewTestStep);
+    await this.assertBespokeControl(
+      workflowId,
+      "resuming a step",
+      (workflow) => isMultiReviewTestStep(workflow) || multiReviewStoppedUnread(workflow),
+    );
     return this.withLock(workflowId, async () => {
       const controlled = await this.loadControlled(workflowId);
       if (!controlled) throw new Error(`Multi review workflow not found: ${workflowId}`);
@@ -2882,7 +2891,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           throw new Error(`The ${stepModelLabel(kind)} step is not paused`);
         }
         // Nobody stopped its tests, so there is nothing to stop before going on.
-        const errors = stoppedUnread(workflow)
+        const errors = multiReviewStoppedUnread(workflow)
           ? []
           : await this.stopStepForPause(workflow, token, kind);
         if (errors.length > 0) {
@@ -2894,7 +2903,10 @@ export class MultiReviewService implements KeyedWorkflowOwner {
           const saved = await this.save(workflow, token);
           return saved;
         }
-        forgetUnread(workflow.validationRun);
+        if (workflow.engine === "graph" && !isMultiReviewTestStep(workflow)) {
+          // The run's own node asks again, and finds the test run in its journal.
+          await this.resumeGraphRun(workflow);
+        } else forgetUnread(workflow.validationRun);
         workflow.phase = workflow.pausedFromPhase;
         delete workflow.pausedFromPhase;
         delete workflow.pausedStep;
@@ -3021,6 +3033,19 @@ export class MultiReviewService implements KeyedWorkflowOwner {
     }
     void this.advanceNow(workflow.id);
     return saved;
+  }
+
+  /** Reopens the run of a review that stopped by itself, which projects it again. */
+  private async resumeGraphRun(workflow: MultiReviewWorkflow): Promise<void> {
+    const { runId } = workflow.graphRun!;
+    const engine = this.options.graph?.runtime();
+    if (!engine)
+      throw new MultiReviewGraphEngineError(
+        "The graph runtime is not available, so this Multi Review cannot be resumed",
+      );
+    await engine.resume(runId);
+    workflow.graphRun = { runId };
+    delete workflow.validationRun;
   }
 
   /**
@@ -6184,7 +6209,7 @@ export class MultiReviewService implements KeyedWorkflowOwner {
       workflow.pausedFromPhase = "preparing";
       workflow.pausedStep = "prepare";
       workflow.phase = "paused";
-      workflow.error = error.message.slice(0, 4_096);
+      workflow.error = unreadPauseMessage(error.message).slice(0, 4_096);
       settleStepRuntime(workflow, "prepare");
       await this.save(workflow, token).catch(() => undefined);
     }

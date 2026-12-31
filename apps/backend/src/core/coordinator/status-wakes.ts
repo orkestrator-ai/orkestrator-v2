@@ -442,11 +442,10 @@ export function multiReviewStatus(
   }
   // A pause the user asked for is not news. This one the review took by itself,
   // because its environment no longer said how the tests are doing.
-  const run = record(snapshot.validationRun) ? snapshot.validationRun : undefined;
-  if (phase === "paused" && record(run?.unread) && run.unread.exhausted === true) {
+  const unread = phase === "paused" ? unreadStop(snapshot) : undefined;
+  if (unread !== undefined) {
     return {
-      // Resumed and stopped once more, it is asked about at a later time.
-      key: `paused:${hash(`${text(run.id) ?? ""}:${text(run.unread.retryAt) ?? ""}`)}`,
+      key: `paused:${hash(unread)}`,
       state: "paused",
       tone: "attention",
       terminal: false,

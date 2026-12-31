@@ -254,6 +254,13 @@ async function validate(
           ...newReviewValidationRun(id, inputs.plan),
           startedAt: ctx.now().toISOString(),
         };
+        // Recorded first, so that a cancel stops this run and a recovery joins it.
+        await ctx.reviseEffect(key, {
+          validationRunId: id,
+          generation,
+          startedAt: planned.startedAt,
+        });
+        ctx.throwIfAborted();
         run = await control("start");
         while (!isSettled(run)) {
           await ctx.sleep(GRAPH_VALIDATION_POLL_MS);

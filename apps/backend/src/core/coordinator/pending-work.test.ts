@@ -115,6 +115,25 @@ describe("readCoordinatorPendingWork", () => {
     expect(result).toEqual({ ...nothing, stopped: { builds: 2 } });
   });
 
+  test("a build that pauses again for the same reason is a wake again", async () => {
+    const paused = (retryAt: string) => ({
+      phase: "paused",
+      pauseCause: "supervisor",
+      error: "The environment did not answer",
+      validationRun: { id: "run-1", unread: { tries: 30, retryAt, exhausted: true } },
+    });
+    const { key } = buildPipelineStatus(paused(AT), "p")!;
+    const build = association("build-pipeline", "p", told(key));
+    expect(await read([build], { builds: { p: paused(AT) } })).toEqual({
+      ...nothing,
+      stopped: { builds: 1 },
+    });
+    expect(await read([build], { builds: { p: paused("2026-12-27T13:00:00.000Z") } })).toEqual({
+      ...nothing,
+      pending: { builds: 1 },
+    });
+  });
+
   test("a review counts while it runs, and not once it waits for a decision", async () => {
     const ready = { phase: "ready", consolidatedReport: { issues: [{ severity: "P1" }] } };
     const key = multiReviewStatus(ready, "r")!.key;

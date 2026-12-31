@@ -72,6 +72,7 @@ describe("a build that tests after its fixes", () => {
         pauseCause: "supervisor",
       });
       expect(stopped.error).toContain(TIMED_OUT);
+      expect(stopped.error).toContain("Resume to ask again");
       expect(buildPipelineStatus(stopped, build.id)).toMatchObject({ state: "paused" });
 
       const ran = build.repo.ran.length;
@@ -85,6 +86,21 @@ describe("a build that tests after its fixes", () => {
       expect(resumed.error).toBeUndefined();
       await build.until((value) => value.phase === "complete");
       expect(build.repo.ran).toHaveLength(ran);
+    });
+  });
+
+  test("a second pause after a resume is news to the coordinator, with the same words", async () => {
+    await testing(async (build, host) => {
+      host.down = TIMED_OUT;
+      const first = await untilStopped(build.pass);
+      const key = buildPipelineStatus(first, build.id)!.key;
+      expect(buildPipelineStatus(await build.read(), build.id)!.key).toBe(key);
+      await build.service.resume(build.id);
+      skipPause();
+      const second = await untilStopped(build.pass);
+      expect(second).toMatchObject({ phase: "paused", error: first.error });
+      expect(second.validationRun!.id).toBe(first.validationRun!.id);
+      expect(buildPipelineStatus(second, build.id)!.key).not.toBe(key);
     });
   });
 

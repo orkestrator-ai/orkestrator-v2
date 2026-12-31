@@ -10,6 +10,7 @@ import {
   forgetUnread,
   isUnreadMessage,
   MAX_UNREAD_TRIES,
+  unreadPauseMessage,
   unreadPauseMs,
   VALIDATION_IDENTITY_CHANGED,
   VALIDATION_STATE_MISSING,
@@ -120,6 +121,10 @@ describe("a request about a run that gets no answer", () => {
     expect(error.message).toContain("status of the tests");
     expect(error.message).toContain("docker timed out");
     expect(isUnreadMessage(error.message)).toBe(true);
+    // A merge check and a graph node have no Resume; what pauses adds it.
+    expect(error.message).not.toContain("Resume");
+    expect(unreadPauseMessage(error.message)).toContain("Resume to ask again");
+    expect(isUnreadMessage(unreadPauseMessage(error.message))).toBe(true);
     expect(error.run).toMatchObject({ status: "running", unread: { exhausted: true } });
 
     // Resumed, it has the whole limit again.

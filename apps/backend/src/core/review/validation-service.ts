@@ -335,6 +335,17 @@ async function controlReviewValidationOnce(
   if (action === "start" && longCheck) assertDetachedLongCheckPolicy(environment);
   if (action === "start" && (environment.status !== "running" || environment.deletionRequestedAt))
     throw new ValidationRunEndedError("Review validation requires a running environment");
+  const local = environment.environmentType === "local";
+  const root = local ? environment.worktreePath : "/workspace";
+  const containerId = environment.containerId;
+  if (!root || (!local && !containerId))
+    throw new ValidationRunEndedError("Review validation workspace is unavailable");
+  /** Ends the run when work in its workspace failed because that is gone. */
+  const inWorkspace = <T>(work: Promise<T>): Promise<T> =>
+    work.catch(async (error: unknown) => {
+      const gone = await workspaceGone(local ? root : null, error);
+      throw gone ? new ValidationRunEndedError(gone, { cause: error }) : error;
+    });
   const runner = createEnvironmentCommandRunner(
     environment,
     context.runtime.environments.fence,
@@ -342,13 +353,13 @@ async function controlReviewValidationOnce(
     context.runtime.gitHubCli,
   );
   if (action === "start")
-    await ensureReviewPackageIsGitExcluded(
-      environment,
-      runner,
-      `.orkestrator/review-artifacts/${value.id}/state.json`,
+    await inWorkspace(
+      ensureReviewPackageIsGitExcluded(
+        environment,
+        runner,
+        `.orkestrator/review-artifacts/${value.id}/state.json`,
+      ),
     );
-  const root = environment.environmentType === "local" ? environment.worktreePath : "/workspace";
-  if (!root) throw new ValidationRunEndedError("Review validation workspace is unavailable");
   // The worker reads the change against this ref to decide which on-demand
   // suites apply. Without it every command runs as planned.
   if (
@@ -391,22 +402,18 @@ async function controlReviewValidationOnce(
     timeoutMs:
       action === "cancel" || action === "stop-command" ? VALIDATION_STOP_TIMEOUT_MS : 20_000,
   };
-  const { stdout } = await (
-    environment.environmentType === "local"
+  const { stdout } = await inWorkspace(
+    local
       ? runCommand(resolveBunBinary(context), args, {
           ...transport,
           cwd: "/",
           env: withEnvironmentIsolation(process.env, isolation),
         })
-      : runCommand(
-          "docker",
-          dockerValidationControlArgs(environment.containerId!, args, longCheck),
-          { ...transport, env: withEnvironmentIsolation(process.env) },
-        )
-  ).catch(async (error: unknown) => {
-    const gone = await workspaceGone(environment.environmentType === "local" ? root : null, error);
-    throw gone ? new ValidationRunEndedError(gone, { cause: error }) : error;
-  });
+      : runCommand("docker", dockerValidationControlArgs(containerId!, args, longCheck), {
+          ...transport,
+          env: withEnvironmentIsolation(process.env),
+        }),
+  );
   const next: unknown = JSON.parse(stdout);
   if (
     !isReviewValidationRun(next) ||
@@ -426,12 +433,16 @@ async function controlReviewValidationOnce(
 }
 
 /**
- * Whether a control command failed because there is nothing left to run it in.
+ * Whether a step in the workspace failed because there is nothing left to run it in.
  * Any other failure, a timeout above all, says nothing about the run.
  */
 async function workspaceGone(worktree: string | null, error: unknown): Promise<string | undefined> {
   if (worktree === null) {
-    const message = error instanceof Error ? error.message : String(error);
+    // A step may say what it was for, with Docker's own words as the cause.
+    const cause = error instanceof Error ? error.cause : undefined;
+    const message = [error, cause]
+      .map((entry) => (entry instanceof Error ? entry.message : String(entry ?? "")))
+      .join("\n");
     if (/No such container/i.test(message))
       return "The environment's container no longer exists, so its tests cannot go on.";
     // Docker says "is restarting" and "is paused" for one that comes back.

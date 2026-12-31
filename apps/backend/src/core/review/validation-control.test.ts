@@ -75,25 +75,36 @@ test("the control names a state that is missing or another run's", async () => {
   await expect(control(root, run, "status")).rejects.toThrow(VALIDATION_IDENTITY_CHANGED);
 });
 
-test("a workspace that is gone ends the run, whatever the environment's record says", async () => {
-  const { root, run } = await fixture();
-  const context = {
-    storage: {
-      getEnvironment: async () => ({
-        id: "env",
-        status: "running",
-        environmentType: "local",
-        worktreePath: path.join(root, "gone"),
-      }),
-    },
+/** The backend beside one environment, whose record says that it is running. */
+const contextOf = (root: string, environment: Record<string, unknown>) =>
+  ({
+    storage: { getEnvironment: async () => ({ id: "env", status: "running", ...environment }) },
     appRoot: root,
     resourceRoot: root,
     toolchainBinDir: path.dirname(process.execPath),
     runtime: new BackendRuntime({ emit: () => undefined }),
-  } as unknown as CommandContext;
-  const error = await controlReviewValidation("env", run, "status", context).catch(
-    (caught: unknown) => caught,
+  }) as unknown as CommandContext;
+
+test.each(["start", "status"] as const)(
+  "a workspace that is gone ends the run at its %s, whatever the environment's record says",
+  async (action) => {
+    const { root, run } = await fixture();
+    const context = contextOf(root, {
+      environmentType: "local",
+      worktreePath: path.join(root, "gone"),
+    });
+    const error = await controlReviewValidation("env", run, action, context).catch(
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(ValidationRunEndedError);
+    expect((error as Error).message).toContain("worktree no longer exists");
+  },
+);
+
+test("an environment without its container ends the run", async () => {
+  const { root, run } = await fixture();
+  const context = contextOf(root, { environmentType: "containerized", containerId: null });
+  await expect(controlReviewValidation("env", run, "start", context)).rejects.toBeInstanceOf(
+    ValidationRunEndedError,
   );
-  expect(error).toBeInstanceOf(ValidationRunEndedError);
-  expect((error as Error).message).toContain("worktree no longer exists");
 });

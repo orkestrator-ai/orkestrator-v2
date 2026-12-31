@@ -851,8 +851,14 @@ tests before the reviewers, for the merge check and for graph validation.
   and not time, because the clock also runs while the machine sleeps.
 - **At the limit** a Multi Review or a build pauses and says what could not be read.
   Nobody stops its tests. **Resume** goes on with the same run, so neither finished
-  reviewers nor tests are repeated. A coordinator that follows it is told. A merge
-  check holds the merge, and a graph node fails, where a retry joins the same run.
+  reviewers nor tests are repeated. A coordinator that follows it is told, and told
+  again when it pauses once more after a Resume. A merge check holds the merge and
+  tries again by itself. A graph node fails, where a retry joins the same run. When
+  that ends a Multi Review on the graph engine, the review pauses like any other, and
+  its **Resume** restarts the node (`review/graph-unread.ts`).
+- **What was read before is old.** While a request has no answer, nothing is decided
+  on the run's last known state. A run is not ended early
+  [beside a failure](#when-the-machine-is-full) until its status was read again.
 - **Every request may be repeated.** Each names the run by its id. A start claims
   the run by creating its state file, which works once: a second start whose first
   answer was lost finds that file and only reads it.

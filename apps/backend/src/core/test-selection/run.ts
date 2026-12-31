@@ -395,6 +395,8 @@ async function advanceRun(
     run = next;
     subject.run = run;
     if (changed) await subject.save();
+    // Nobody could ask, so what it shows is old: a queued command may run by now.
+    if (isActive(run) && run.unread) return { kind: "waiting" };
     if (isActive(run) && onlyWaitsBesideFailure(subject, state, run, clock(io))) {
       run = await endForFailure(subject, io, state, run);
     }

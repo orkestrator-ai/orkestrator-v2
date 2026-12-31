@@ -485,7 +485,9 @@ export function resolveMultiReviewEngine(
  *
  * `settled` is set once the run ended and its final state was projected; from
  * then on the record is an ordinary settled Multi Review, so the manual Address Findings
- * (`address`, `customAddressFindings`) works on it as on any other.
+ * (`address`, `customAddressFindings`) works on it as on any other. Resuming a
+ * review that stopped by itself ({@link multiReviewStoppedUnread}) reopens the run
+ * and clears it.
  */
 export interface MultiReviewGraphRunLink {
   runId: string;
@@ -1368,6 +1370,17 @@ export function isMultiReviewWorkflow(value: unknown): value is MultiReviewWorkf
     return false;
   }
   return true;
+}
+
+/**
+ * Whether the review stopped by itself because the environment no longer said how
+ * its tests are doing. They were left alone and may still run, so this pause has
+ * no stop to confirm, and resuming goes on with the same run.
+ */
+export function multiReviewStoppedUnread(
+  workflow: Pick<MultiReviewWorkflow, "phase" | "validationRun">,
+): boolean {
+  return workflow.phase === "paused" && workflow.validationRun?.unread?.exhausted === true;
 }
 
 export function isMultiReviewTerminalPhase(phase: MultiReviewPhase): boolean {

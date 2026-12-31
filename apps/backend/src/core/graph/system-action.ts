@@ -319,6 +319,27 @@ export class GraphSystemActionContext {
     return this.deps.storage.graphEffects.getGraphEffect(this.run.id, key);
   }
 
+  /** Records the intent of an effect, over the one an earlier attempt left. */
+  private beginEffect(key: string, data?: Record<string, unknown>) {
+    return this.deps.storage.graphEffects.beginGraphEffect({
+      runId: this.run.id,
+      key,
+      action: this.node.action,
+      nodeId: this.node.id,
+      activation: this.activation.key,
+      owner: this.deps.owner,
+      ...(data ? { data } : {}),
+    });
+  }
+
+  /**
+   * From inside an effect's `perform`: replaces what its intent recorded, before
+   * the effect starts work a recovery or a cancel has to find instead.
+   */
+  async reviseEffect(key: string, data: Record<string, unknown>): Promise<void> {
+    await this.beginEffect(key, data);
+  }
+
   async prTargetBranch(): Promise<string> {
     const override =
       typeof this.params.targetBranch === "string" && this.params.targetBranch.trim();
@@ -340,15 +361,7 @@ export class GraphSystemActionContext {
   ): Promise<T> {
     const journal = this.deps.storage.graphEffects;
     return this.memory.withEffectLock(`${this.run.id}\0${key}`, async () => {
-      const begun = await journal.beginGraphEffect({
-        runId: this.run.id,
-        key,
-        action: this.node.action,
-        nodeId: this.node.id,
-        activation: this.activation.key,
-        owner: this.deps.owner,
-        ...(options.data ? { data: options.data } : {}),
-      });
+      const begun = await this.beginEffect(key, options.data);
       if (begun.previous === "done") return (begun.record.data ?? {}) as T;
       if ((begun.previous === "intended" || begun.previous === "failed") && options.probe) {
         const probed = await options.probe(begun.record);

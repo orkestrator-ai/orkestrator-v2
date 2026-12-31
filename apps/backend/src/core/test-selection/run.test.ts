@@ -440,6 +440,24 @@ describe("a failure beside a test that still waits for room", () => {
     expect(entry(state(), SLOW)).toMatchObject({ status: "pending", attempts: 0 });
   });
 
+  test("is not told again on a state nobody could read anew", async () => {
+    const { host, pass, cancels } = change();
+    await pass();
+    host.results = { [FAST]: failed, [SLOW]: queued(FAILURE_WAIT_MS) };
+    host.ends = false;
+    await pass();
+    expect(cancels()).toBe(1);
+    // It started meanwhile, while nobody got an answer.
+    host.results[SLOW] = { status: "running", startedAt: failed.startedAt };
+    host.ends = true;
+    host.silent = "Command timed out";
+    for (let count = 0; count < 3; count += 1) expect(await pass(60)).toEqual({ kind: "waiting" });
+    expect(cancels()).toBe(1);
+    host.silent = undefined;
+    expect(await pass(60)).toEqual({ kind: "waiting" });
+    expect(cancels()).toBe(1);
+  });
+
   test("keeps the wait of a suite that was between two of its groups", async () => {
     const { host, pass, state } = change();
     await pass();

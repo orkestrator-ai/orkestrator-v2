@@ -347,8 +347,16 @@ export function attachStoppedBy(
       const manifest = JSON.parse(git("show", ref + ":" + file) ?? "");
       return JSON.stringify(
         [
-          ...["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"],
-          ...["overrides", "resolutions", "workspaces", "bin", "packageManager", "engines"],
+          "dependencies",
+          "devDependencies",
+          "optionalDependencies",
+          "peerDependencies",
+          "overrides",
+          "resolutions",
+          "workspaces",
+          "bin",
+          "packageManager",
+          "engines",
         ]
           .map((key) => manifest[key] ?? null)
           .concat(

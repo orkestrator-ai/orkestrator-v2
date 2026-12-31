@@ -197,7 +197,8 @@ test("a held agent creation goes on once released, and fails when nothing releas
   await expect(abandoned.create()).rejects.toThrow("The create gate was never released");
 
   const released = createFakeCursorAgentApi({ storePath, createGate }).create();
-  expect(await Promise.race([released.then(() => "created"), Bun.sleep(50, "held")])).toBe("held");
+  const stillHeld = Bun.sleep(50).then(() => "held");
+  expect(await Promise.race([released.then(() => "created"), stillHeld])).toBe("held");
   rmSync(createGate);
   expect((await released).agentId).toBeTruthy();
 });

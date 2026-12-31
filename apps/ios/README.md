@@ -79,6 +79,8 @@ mise run test:logged -- --name ios-tests -- mise run test:ios
 
 If the runner reports that the Xcode license has not been accepted, it stops before Swift compilation and no test assertions execute. Open Xcode, review and accept its license, and complete first-launch setup before rerunning the command. An exit caused by this prerequisite leaves iOS validation incomplete; it is not an assertion failure.
 
+If Xcode's first-launch setup is unfinished, for example because the Mac's CoreSimulator is older than its Xcode needs, `mise run test:ios` and `mise run dev:ios` stop at once and say so. They ask `xcodebuild -checkFirstLaunchStatus` first, because `xcrun simctl` would start that setup itself and wait for it without printing anything. An administrator finishes it with `sudo xcodebuild -runFirstLaunch`. No test ran, so this leaves iOS validation incomplete as well.
+
 If `xcodebuild` finds no eligible destination ("iOS 26.5 is not installed"), the simulator platform matching your Xcode's SDK is missing, even when older simulator runtimes are installed. Install it under **Xcode > Settings > Components**. This too leaves iOS validation incomplete.
 
 On an Apple silicon Mac, the equivalent command-line setup is:

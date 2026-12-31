@@ -31,3 +31,16 @@
   Xcode's first-launch setup. The tests were built with `xcodebuild build-for-testing`
   and started with the installed CoreSimulator's own `simctl launch`, with
   `libXCTestBundleInject.dylib` inserted.
+
+## Why `mise run test:ios` gave no result (2026-12-31)
+
+- **Cause:** with Xcode's first-launch setup unfinished, `xcrun simctl list` starts
+  `xcodebuild -runFirstLaunch` and waits for it. That setup needs an administrator, so
+  the command printed nothing until its two-hour limit, twice.
+- **Reproduced:** `xcodebuild -checkFirstLaunchStatus` exits 69 at once on that Mac, and
+  `xcrun simctl list devices available --json` had printed nothing when it was stopped
+  after 15 seconds, with a `-runFirstLaunch` process it had started still running.
+- **Fix:** `scripts/test-ios.ts` and `scripts/run-ios-simulator.ts` make that check
+  before they call `simctl`. They stop with status 1 and name the missing setup.
+- **Still missing:** the whole iOS suite through `mise run test:ios`, on a Mac whose
+  Xcode setup is finished (`sudo xcodebuild -runFirstLaunch`).

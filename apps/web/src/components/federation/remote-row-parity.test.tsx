@@ -425,13 +425,13 @@ test("the cross-machine activity list has the controls bar and home rows this wi
   const machine = machineView([
     environment("home", { isProjectHome: true, name: "project-home", buildActive: true }),
     environment("feature", { hasUnreadWork: true }),
-    environment("other"),
+    environment("other", { buildActive: true }),
   ]);
   renderWithFederation(<FederatedActivityList machines={[machine]} renderBoundRow={() => null} />);
   await waitFor(() => expect(portalStore.getState().loaded).toBe(true));
   const list = screen.getByTestId("federated-activity-list");
   expect(within(list).getByTestId("activity-controls-bar")).toBeTruthy();
-  expect(within(list).getByLabelText("2 environments")).toBeTruthy();
+  expect(within(list).getByLabelText("1 of 2 environments active")).toBeTruthy();
   expect(within(list).getByLabelText("1 waiting environment")).toBeTruthy();
   // A working build pipeline on the home reads as working, as on its own machine.
   expect(within(list).getByRole("button", { name: "app home working" })).toBeTruthy();

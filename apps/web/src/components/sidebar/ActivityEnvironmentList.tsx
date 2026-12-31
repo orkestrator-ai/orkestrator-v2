@@ -17,6 +17,7 @@ import {
   measureReorderLayoutTop,
   useReorderAnimation,
 } from "@/hooks/useReorderAnimation";
+import { environmentCountText } from "@/lib/federation/aggregate";
 import { cn } from "@/lib/utils";
 import { activityRowClassName, type EnvironmentRowFrameData } from "./EnvironmentRowFrame";
 
@@ -91,7 +92,7 @@ export interface ActivityListRow {
 }
 
 /**
- * "By activity": the controls bar (create, total and waiting counts), the
+ * "By activity": the controls bar (create, active/total and waiting counts), the
  * project homes that need attention, then every environment in activity
  * order, with rows animating to their new places. The same list whether it
  * shows this window's machine alone or several machines.
@@ -100,6 +101,7 @@ export function ActivityEnvironmentList({
   testId,
   createTargets,
   totalCount,
+  activeCount,
   waitingCount,
   homes,
   rows,
@@ -109,6 +111,8 @@ export function ActivityEnvironmentList({
   testId: string;
   createTargets: readonly ActivityCreateTarget[];
   totalCount: number;
+  /** How many of them show the turning ring. */
+  activeCount: number;
   waitingCount: number;
   homes: ReactNode;
   rows: readonly ActivityListRow[];
@@ -120,6 +124,7 @@ export function ActivityEnvironmentList({
   loading?: boolean;
   readError?: ReactNode;
 }) {
+  const count = environmentCountText({ active: activeCount, total: totalCount });
   return (
     <div data-testid={testId}>
       <div
@@ -163,14 +168,14 @@ export function ActivityEnvironmentList({
             <TooltipTrigger asChild>
               <div
                 className="flex h-7 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] tabular-nums text-zinc-400"
-                aria-label={`${totalCount} ${totalCount === 1 ? "environment" : "environments"}`}
+                aria-label={count.spoken}
               >
                 <Boxes className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-                <span>{totalCount}</span>
+                <span>{count.ratio}</span>
               </div>
             </TooltipTrigger>
             <TooltipContent side="bottom" sideOffset={5}>
-              Environments
+              {count.spoken}
             </TooltipContent>
           </Tooltip>
           <Tooltip>

@@ -71,7 +71,10 @@ describe("OrkestratorButton", () => {
   });
 
   test("only the full sidebar row shows the totals and describes itself with them", () => {
-    const totals = "2 machines · 5 environments";
+    const totals = {
+      text: "2 machines · 3/5 environments",
+      spoken: "2 machines, 3 of 5 environments active",
+    };
     renderInCommand(
       <>
         <div data-testid="full-row">
@@ -90,8 +93,8 @@ describe("OrkestratorButton", () => {
     );
     const buttonIn = (id: string) => screen.getByTestId(id).querySelector("button")!;
     const full = buttonIn("full-row");
-    expect(full.textContent).toBe(`Orkestrator${totals}`);
-    expect(full.getAttribute("aria-description")).toBe(totals);
+    expect(full.textContent).toBe(`Orkestrator${totals.text}`);
+    expect(full.getAttribute("aria-description")).toBe(totals.spoken);
     expect(full.getAttribute("aria-label")).toBe("Orkestrator");
     // The full row's 32px icon slot, matching a repository heading's icon.
     expect(full.querySelector("img")!.parentElement!.className).toContain("size-8");

@@ -41,6 +41,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { RepositoryMemberContext } from "@/contexts/RepositoryMemberContext";
 import { MAX_PROJECT_FOLDER_NAME_LENGTH } from "@orkestrator/protocol/project-folders";
+import type { SpokenText } from "@/lib/federation/aggregate";
 import { parseProjectFolderDragId, projectFolderDragId } from "@/lib/project-folders";
 import { cn } from "@/lib/utils";
 
@@ -96,8 +97,8 @@ interface SortableProjectFolderProps {
   icon?: ReactNode;
   /** What the icon's activity ring shows, in words (e.g. "Coordinator working"). */
   activityLabel?: string | null;
-  /** A repository group's second line. */
-  subtitle?: string;
+  /** A repository group's second line; the heading is described with its words. */
+  subtitle?: SpokenText;
   /** Clicking the name opens this instead of toggling; the chevron still toggles. */
   onOpen?: () => void;
   /** What `onOpen` opened is shown: highlighted like a selected project. */
@@ -161,6 +162,7 @@ export function SortableProjectFolder({
   const [isRenaming, setIsRenaming] = useState(false);
   const [draftName, setDraftName] = useState(name);
   const renameInputId = useId();
+  const subtitleId = useId();
   const suppressClick = useRef(false);
   const rowRef = useRef<HTMLDivElement>(null);
   const revealed = revealRevision !== null;
@@ -254,6 +256,15 @@ export function SortableProjectFolder({
       // A heading that opens is not the disclosure: its chevron reports the state.
       aria-expanded={onOpen ? undefined : !isCollapsed}
       aria-current={selected ? "page" : undefined}
+      // Joined with the drag instructions dnd-kit describes the heading with.
+      aria-describedby={
+        [
+          subtitle ? subtitleId : undefined,
+          reorderDisabled ? undefined : attributes["aria-describedby"],
+        ]
+          .filter(Boolean)
+          .join(" ") || undefined
+      }
       aria-label={onOpen ? `Open ${label}${destination}${activity}` : undefined}
       title={
         onOpen
@@ -286,7 +297,7 @@ export function SortableProjectFolder({
             </span>
             {subtitle ? (
               <span className="truncate text-[11px] leading-4 text-muted-foreground">
-                {subtitle}
+                {subtitle.text}
               </span>
             ) : null}
           </span>
@@ -377,6 +388,11 @@ export function SortableProjectFolder({
           heading
         )}
 
+        {subtitle ? (
+          <span id={subtitleId} className="sr-only">
+            {subtitle.spoken}
+          </span>
+        ) : null}
         {trailing}
         {addAction ? (
           <button

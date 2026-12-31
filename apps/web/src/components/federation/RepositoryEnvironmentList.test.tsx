@@ -22,6 +22,7 @@ import { coordinatorActivityStore } from "@/stores/coordinatorActivityStore";
 import { useMachineViewStore } from "@/stores/machineViewStore";
 import { useAppDialogStore } from "@/stores/appDialogStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
+import { claimSidebarAction, releaseSidebarAction } from "@/stores/sidebarActionStore";
 import {
   connectionList,
   installDesktopFake,
@@ -30,10 +31,10 @@ import {
   uninstallDesktopFake,
 } from "@/test/federation-desktop-fake";
 import { appCommandStore } from "@/test/app-command-store";
+import { FederationProvider } from "./FederationProvider";
 import { machineView, renderWithFederation } from "./federation-ui-test-fixture";
 import {
   RepositoryEnvironmentList,
-  repositorySubtitle,
   type BoundEnvironmentRendering,
 } from "./RepositoryEnvironmentList";
 import { repositoryCollapseKey } from "./useRevealMachineProject";
@@ -100,6 +101,7 @@ function bound(overrides: Partial<BoundEnvironmentRendering> = {}): BoundEnviron
   return {
     renderEnvironment: (id) => <span>{id}</span>,
     selectedEnvironmentId: null,
+    workingIds: new Set(),
     onDragEnd: () => undefined,
     onCreate: () => undefined,
     ...overrides,
@@ -155,7 +157,7 @@ test("a repository lists every machine's environments directly under its heading
   // No member headings, machine sections or project rows between heading and rows.
   expect(screen.queryByTestId("federated-project") === null).toBe(true);
   expect(screen.queryByTestId("machine-section-header") === null).toBe(true);
-  expect(screen.getByText("2 machines · 3 environments")).toBeTruthy();
+  expect(screen.getByText("2 machines · 0/3 environments")).toBeTruthy();
   expect(rowNames()).toEqual(["m1", "b1", "b2"]);
   // Each row's marker carries its own machine's colour.
   const rows = screen.getAllByTestId("federated-environment-row");
@@ -167,9 +169,6 @@ test("a repository lists every machine's environments directly under its heading
 });
 
 test("a repository with no environments shows only its machine count", () => {
-  expect(repositorySubtitle(2, 0)).toBe("2 machines");
-  expect(repositorySubtitle(1, 0)).toBe("1 machine");
-  expect(repositorySubtitle(1, 1)).toBe("1 machine · 1 environment");
   renderWithFederation(
     <RepositoryEnvironmentList
       machines={[remote("bk_mini", "mini", "violet", [])]}
@@ -178,8 +177,9 @@ test("a repository with no environments shows only its machine count", () => {
       bound={bound()}
     />,
   );
-  expect(screen.getByText("1 machine")).toBeTruthy();
-  expect(screen.queryByText(/0 environments/) === null).toBe(true);
+  const heading = screen.getByRole("button", { name: /^Open .* on mini/ });
+  expect(within(heading).getByText("1 machine")).toBeTruthy();
+  expect(screen.queryByText(/environments/) === null).toBe(true);
 });
 
 test("the + button opens New environment for the repository; the keyboard collapses too", () => {
@@ -285,7 +285,72 @@ test("a machine the filter hides takes its environments, and its heading's count
     />,
   );
   expect(rowNames()).toEqual(["b1", "b2"]);
-  expect(screen.getByText("1 machine · 2 environments")).toBeTruthy();
+  expect(screen.getByText("1 machine · 0/2 environments")).toBeTruthy();
+});
+
+test("a heading counts exactly the rows whose ring turns, and says it in words", () => {
+  const working = (id: string, extra: Partial<FederatedEnvironment> = {}) => ({
+    ...environment("bk_bee", "project-1", id, 0),
+    activity: "working" as const,
+    ...extra,
+  });
+  const beelink = remote("bk_bee", "beelink", "blue", [
+    working("b1"),
+    { ...environment("bk_bee", "project-1", "b2", 1), buildActive: true },
+    environment("bk_bee", "project-1", "b3", 2),
+    { ...environment("bk_bee", "project-1", "b4", 3), activity: "waiting" },
+    working("b5", { status: "stopped", environmentType: "containerized" }),
+    working("b6", { deleting: true }),
+    working("b7", { isProjectHome: true }),
+  ]);
+  const local = {
+    ...remote("bk_self", "Desk", "teal", [
+      environment("bk_self", "project-1", "l1", 0),
+      { ...environment("bk_self", "project-1", "l2", 1), activity: "working" as const },
+    ]),
+    bound: true,
+  };
+  const list = (machines: MachineView[]) => (
+    <RepositoryEnvironmentList
+      machines={machines}
+      shownIds={new Set(["bk_self", "bk_bee"])}
+      ordering="machine"
+      // This window's stores know more than its summary: l1 works, l2 no longer does.
+      bound={bound({ workingIds: new Set(["l1"]) })}
+    />
+  );
+  const view = renderWithFederation(list([local, beelink]));
+  const heading = screen.getByRole("button", { name: /^Open acme\/app on / });
+  const turning = () =>
+    screen
+      .getAllByTestId("environment-status-marker")
+      .filter((marker) => marker.getAttribute("data-state") === "working").length;
+  // Two remote rows turn; the window's own row is drawn by its stub.
+  expect(turning()).toBe(2);
+  expect(within(heading).getByText("2 machines · 3/8 environments")).toBeTruthy();
+  const description = () =>
+    heading
+      .getAttribute("aria-describedby")!
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent);
+  expect(description()).toContain("2 machines, 3 of 8 environments active");
+
+  // An action in flight on a row replaces its ring by a spinner; the count follows.
+  const key = environmentKey(environmentRef("bk_bee" as BackendId, "b1"));
+  act(() => void claimSidebarAction(key));
+  expect(turning()).toBe(1);
+  expect(within(heading).getByText("2 machines · 2/8 environments")).toBeTruthy();
+  act(() => releaseSidebarAction(key));
+  expect(within(heading).getByText("2 machines · 3/8 environments")).toBeTruthy();
+
+  // The other machine cannot be reached: its rows still count, and none is active.
+  view.rerender(
+    <FederationProvider>
+      {list([local, { ...beelink, transport: "unreachable" }])}
+    </FederationProvider>,
+  );
+  expect(turning()).toBe(0);
+  expect(within(heading).getByText("2 machines · 1/8 environments")).toBeTruthy();
 });
 
 test("a project with no repository is its own heading, named by the project", () => {
@@ -410,7 +475,7 @@ test("the chevron right of the + hides and shows the project's environments", ()
   expect(chevron().querySelector("svg")!.getAttribute("class")).not.toContain("rotate-90");
   // The heading, its subtitle and its + stay.
   expect(heading()).toBeTruthy();
-  expect(within(folder).getByText("2 machines · 3 environments")).toBeTruthy();
+  expect(within(folder).getByText("2 machines · 0/3 environments")).toBeTruthy();
   expect(add()).toBeTruthy();
 
   fireEvent.click(chevron());

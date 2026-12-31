@@ -29,7 +29,7 @@ async function recordSidebarAnimations(page: Page) {
 }
 
 const project = (page: Page, name: string) =>
-  page.getByRole("button", { name: new RegExp(`^(Self · )?${name} 3$`) });
+  page.getByRole("button", { name: new RegExp(`^(Self · )?${name}$`) });
 
 // Check the rendered positions after transitions settle, while the pointer is
 // still down. Persisted order alone cannot detect rows piling up during a drag.

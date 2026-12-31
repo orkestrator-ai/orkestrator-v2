@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const project = (page: Page, name: string) =>
-  page.getByRole("button", { name: new RegExp(`^${name} 3$`) });
+  page.getByRole("button", { name, exact: true });
 
 /** The project headings from top to bottom, as the browser laid them out. */
 async function renderedOrder(page: Page, names: readonly string[]) {

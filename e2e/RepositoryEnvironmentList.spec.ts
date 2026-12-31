@@ -6,6 +6,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
+import { SIDEBAR_MIN_WIDTH_PX } from "../apps/web/src/lib/sidebar-width";
 
 // The multi-machine sidebar's list (design EL01) over seven machines
 // (apps/web/src/test/RepositoryEnvironmentListFixture.tsx).
@@ -98,7 +99,7 @@ test("each repository is one heading over its environments, flat across machines
     "machine",
   );
   await expect(page.locator("[data-project-folder]")).toHaveCount(5);
-  await expect(heading(page, "acme/orkestrator-v2")).toContainText("4 machines · 5 environments");
+  await expect(heading(page, "acme/orkestrator-v2")).toContainText("4 machines · 2/5 environments");
   // By machine: each machine's environments together, in machine order.
   await expect
     .poll(() => rowsOf(page, ORK))
@@ -126,6 +127,50 @@ test("each repository is one heading over its environments, flat across machines
   await expect(
     row(page, "desktop-smoke").getByRole("button", { name: /^desktop-smoke, on mbp3/ }),
   ).toBeVisible();
+});
+
+test("each heading counts the rows whose ring turns, in every sidebar width", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/repository-environment-list");
+  const folders = page.locator("[data-project-folder]");
+  await expect(folders).toHaveCount(5);
+  for (const element of await folders.all()) {
+    const rows = element.getByTestId("federated-environment-row");
+    const total = await rows.count();
+    const count = element.getByText(/^\d+ machines?(?: · |$)/).first();
+    if (total === 0) {
+      await expect(count).toHaveText(/^\d+ machines?$/);
+      continue;
+    }
+    const active = await element
+      .locator('[data-testid="environment-status-marker"][data-state="working"]')
+      .count();
+    await expect(count).toHaveText(
+      new RegExp(`^\\d+ machines? · ${active}/${total} environments?$`),
+    );
+  }
+
+  const ork = heading(page, "acme/orkestrator-v2");
+  await expect(ork).toHaveAccessibleDescription(/4 machines, 2 of 5 environments active/);
+  const sidebar = page.getByTestId("fixture-sidebar");
+  const line = ork.getByText("4 machines · 2/5 environments");
+  for (const width of [340, SIDEBAR_MIN_WIDTH_PX]) {
+    await sidebar.evaluate((element, px) => {
+      element.style.width = `${px}px`;
+    }, width);
+    const [headingBox, lineBox] = [await ork.boundingBox(), await line.boundingBox()];
+    // One line, inside the heading, whole at both widths.
+    expect(lineBox!.x + lineBox!.width).toBeLessThanOrEqual(headingBox!.x + headingBox!.width);
+    expect(lineBox!.height).toBeLessThanOrEqual(16);
+    expect(await line.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await sidebar.screenshot({
+      path: path.resolve(
+        "output/visual-previews",
+        `active-environment-count-${width}px-${testInfo.project.name}.png`,
+      ),
+    });
+  }
 });
 
 test("the heading's + opens New Environment on the machine the heading opens", async ({ page }) => {
@@ -290,7 +335,7 @@ test("a tile shows only its machine; the others fade until it is clicked again",
   await expect(page.getByTestId("machine-tiles")).toHaveAttribute("data-filtered", "true");
   await expect(page.locator("[data-project-folder]")).toHaveCount(1);
   await expect.poll(() => rowsOf(page, ORK)).toEqual(["desktop-smoke@mbp3", "perf-trace@mbp3"]);
-  await expect(heading(page, "acme/orkestrator-v2")).toContainText("1 machine · 2 environments");
+  await expect(heading(page, "acme/orkestrator-v2")).toContainText("1 machine · 1/2 environments");
 
   // Another tile adds its machine; removing the last one shows them all.
   await tile(page, "beelink").click();

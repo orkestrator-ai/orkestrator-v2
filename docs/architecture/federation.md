@@ -1046,10 +1046,23 @@ button):
   repository headings do. A total is stated exactly only when every source is
   complete: while the local list is still loading, a machine has never been
   read (whatever its connection state) or a machine's summary was capped, the
-  environment count is a lower bound (`16+ environments`), or is left out
+  environment count is a lower bound (`3/16+ environments`), or is left out
   while nothing is known. Until the portal's roster has been read
   (`rosterKnown`) the machine count is left out too; a backend without the
   portal counts only this machine. The compact sidebar keeps just the icon.
+- **Active environments beside the total.** Every environment count in the
+  sidebar reads `active/total` (`8 machines · 8/19 environments`): the
+  Orkestrator row, repository headings, the single-machine project badge and
+  its hover card, the activity list's heading and project search results. An
+  environment is active exactly when its row shows the turning ring:
+  `isEnvironmentRowWorking` in `environment-row-model.ts` is the rule the row
+  itself uses, so never count from another status. Running, idle, waiting,
+  finished, stopped, deleting and unreachable environments count in the total
+  only. This window's own rows are read through `useWorkingEnvironmentIds`,
+  whose set keeps its identity while its members are the same, so one
+  environment's activity does not redraw the list; other machines' rows are
+  read from their summaries (`useEnvironmentWorking`). Screen readers and the
+  hover card get the count in words (`8 of 19 environments active`).
 - **The full list** (`RepositoryEnvironmentList`, design EL01) has one heading
   per repository and every environment listed flat beneath it, whichever
   machine it is on; each row's status marker carries its machine's colour.

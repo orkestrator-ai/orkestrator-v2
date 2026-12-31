@@ -10,8 +10,10 @@ import {
 import {
   activityRows,
   duplicateMachineColors,
+  environmentCountText,
   filterMachines,
   isMachineFilterActive,
+  machineEnvironmentSubtitle,
   orkestratorSubtitle,
   shownMachineIds,
   toggleMachineFilter,
@@ -109,14 +111,16 @@ const laptop = machine("laptop", "MacBook Pro", {
 function totals(
   machines: MachineView[],
   localCount: number,
-  extra: { localComplete?: boolean; rosterKnown?: boolean } = {},
+  extra: { localComplete?: boolean; rosterKnown?: boolean; localActive?: number } = {},
 ): string | undefined {
   return orkestratorSubtitle({
     machines,
     localCount,
+    localActive: extra.localActive ?? 0,
     localComplete: extra.localComplete ?? true,
     rosterKnown: extra.rosterKnown ?? true,
-  });
+    isWorking: (_machine, row) => row.activity === "working",
+  })?.text;
 }
 
 describe("aggregate projections", () => {
@@ -129,11 +133,63 @@ describe("aggregate projections", () => {
     });
     const empty = machine("empty", "Empty");
     // The offline laptop was read before: its cached row is its last known list.
-    expect(totals([mini, vps, laptop, leaf, empty], 1)).toBe("5 machines · 4 environments");
-    expect(totals([leaf], 1)).toBe("2 machines · 2 environments");
+    expect(totals([mini, vps, laptop, leaf, empty], 1)).toBe("5 machines · 0/4 environments");
+    expect(totals([leaf], 1)).toBe("2 machines · 0/2 environments");
     // A loaded empty machine and a loaded empty local list are an exact zero.
     expect(totals([empty], 0)).toBe("2 machines · 0 environments");
     expect(totals([], 0)).toBe("1 machine · 0 environments");
+  });
+
+  test("Orkestrator counts the working environments of every machine beside the total", () => {
+    const leaf = machine("leaf", "Leaf", {
+      environmentsByProject: new Map([
+        [
+          "p1",
+          [
+            environment("bk_leaf", "home", "p1", { isProjectHome: true, activity: "working" }),
+            environment("bk_leaf", "env-1", "p1", { activity: "working" }),
+            environment("bk_leaf", "env-2", "p1"),
+          ],
+        ],
+      ]),
+    });
+    // This window's machine comes from the local numbers, never its summary.
+    expect(totals([mini, leaf], 3, { localActive: 2 })).toBe("2 machines · 3/5 environments");
+    expect(totals([{ ...leaf, truncated: true }], 3, { localActive: 2 })).toBe(
+      "2 machines · 3/5+ environments",
+    );
+  });
+
+  test("an active count is said in words, and a project without environments has none", () => {
+    expect(environmentCountText({ active: 8, total: 19 })).toEqual({
+      ratio: "8/19",
+      text: "8/19 environments",
+      spoken: "8 of 19 environments active",
+    });
+    expect(environmentCountText({ active: 0, total: 19 }).text).toBe("0/19 environments");
+    // The noun follows the total.
+    expect(environmentCountText({ active: 1, total: 1 })).toMatchObject({
+      text: "1/1 environment",
+      spoken: "1 of 1 environment active",
+    });
+    expect(environmentCountText({ active: 8, total: 72 }, true)).toEqual({
+      ratio: "8/72+",
+      text: "8/72+ environments",
+      spoken: "8 of at least 72 environments active",
+    });
+    expect(environmentCountText({ active: 0, total: 0 })).toEqual({
+      ratio: "0",
+      text: "0 environments",
+      spoken: "0 environments",
+    });
+    expect(machineEnvironmentSubtitle(8, { active: 8, total: 19 })).toEqual({
+      text: "8 machines · 8/19 environments",
+      spoken: "8 machines, 8 of 19 environments active",
+    });
+    expect(machineEnvironmentSubtitle(1, { active: 0, total: 0 })).toEqual({
+      text: "1 machine",
+      spoken: "1 machine",
+    });
   });
 
   test("Orkestrator never states an exact environment total while a machine is unread", () => {
@@ -145,8 +201,8 @@ describe("aggregate projections", () => {
       // Nothing known yet: no zero.
       expect(totals([unread], 0)).toBe("2 machines");
       // Something known: a lower bound, never the total.
-      expect(totals([unread], 2)).toBe("2 machines · 2+ environments");
-      expect(totals([unread, remoteWithOne], 0)).toBe("3 machines · 1+ environments");
+      expect(totals([unread], 2)).toBe("2 machines · 0/2+ environments");
+      expect(totals([unread, remoteWithOne], 0)).toBe("3 machines · 0/1+ environments");
     }
     // Reading it restores the exact total, zero included.
     expect(totals([machine("unread", "Unread")], 0)).toBe("2 machines · 0 environments");
@@ -157,13 +213,13 @@ describe("aggregate projections", () => {
       environmentsByProject: new Map([["p2", [environment("bk_leaf", "env-1", "p2")]]]),
     });
     expect(totals([remoteWithOne], 0, { localComplete: false })).toBe(
-      "2 machines · 1+ environments",
+      "2 machines · 0/1+ environments",
     );
     expect(totals([remoteWithOne], 2, { localComplete: false })).toBe(
-      "2 machines · 3+ environments",
+      "2 machines · 0/3+ environments",
     );
     expect(totals([], 0, { localComplete: false })).toBe("1 machine");
-    expect(totals([remoteWithOne], 2)).toBe("2 machines · 3 environments");
+    expect(totals([remoteWithOne], 2)).toBe("2 machines · 0/3 environments");
   });
 
   test("Orkestrator shows a truncated machine's rows as a lower bound", () => {
@@ -173,15 +229,15 @@ describe("aggregate projections", () => {
         ["p1", [environment("bk_big", "env-1", "p1"), environment("bk_big", "env-2", "p1")]],
       ]),
     });
-    expect(totals([capped], 1)).toBe("2 machines · 3+ environments");
-    expect(totals([{ ...capped, truncated: false }], 1)).toBe("2 machines · 3 environments");
+    expect(totals([capped], 1)).toBe("2 machines · 0/3+ environments");
+    expect(totals([{ ...capped, truncated: false }], 1)).toBe("2 machines · 0/3 environments");
   });
 
   test("Orkestrator drops the machine count until the roster is known", () => {
     expect(totals([], 0, { rosterKnown: false })).toBeUndefined();
-    expect(totals([], 3, { rosterKnown: false })).toBe("3+ environments");
-    expect(totals([vps], 1, { rosterKnown: false })).toBe("2+ environments");
-    expect(totals([vps], 1)).toBe("2 machines · 2 environments");
+    expect(totals([], 3, { rosterKnown: false })).toBe("0/3+ environments");
+    expect(totals([vps], 1, { rosterKnown: false })).toBe("0/2+ environments");
+    expect(totals([vps], 1)).toBe("2 machines · 0/2 environments");
   });
 
   test("activity puts attention first and breaks ties deterministically", () => {

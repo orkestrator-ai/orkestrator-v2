@@ -613,6 +613,7 @@ function SortableFolderProjectRow({ project }: { project: Project }) {
   return (
     <SortableProjectGroup
       project={project}
+      workingIds={new Set()}
       environments={[]}
       isCollapsed={false}
       isSelected={false}

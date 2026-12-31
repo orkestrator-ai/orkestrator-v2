@@ -6,6 +6,7 @@ import {
   reviewValidationOutputDir,
   reviewValidationRunOptions,
 } from "../tests/playwright-review-validation";
+import { browserRunOutputDir } from "../tests/playwright-run-output";
 import { installPlaywrightRunnerSigterm } from "../tests/playwright-runner-sigterm";
 import { enterPrivateTestTmpdir } from "../tests/private-tmpdir";
 import { FIXTURE_OUT_DIR_ENV, FIXTURE_PREVIEW_IDENTITY_ENV } from "./fixture-server-identity";
@@ -128,11 +129,18 @@ export default defineConfig({
   // Review validation streams one line per test and stops the run before its
   // deadline (tests/playwright-review-validation.ts).
   ...reviewValidationRunOptions("line"),
-  // Prove the listener is the expected dev server or this run's preview before
-  // workers start, then watch for it to stop answering.
-  globalSetup: "./fixture-server-setup.ts",
+  // Say where this run's traces go and prune old runs' folders
+  // (tests/playwright-run-output.ts). Then prove the listener is the expected
+  // dev server or this run's preview before workers start, and watch for it
+  // to stop answering.
+  globalSetup: ["../tests/playwright-run-output-setup.ts", "./fixture-server-setup.ts"],
   metadata: { fixturePreviewIdentity },
-  outputDir: reviewValidationOutputDir(path.join(repositoryRoot, "output/playwright/test-results")),
+  // A person's run writes to a folder of its own, so two runs in one checkout
+  // never empty each other's; review validation keeps its per-command folder.
+  outputDir: browserRunOutputDir(
+    path.join(repositoryRoot, "output/playwright/runs/component"),
+    reviewValidationOutputDir(path.join(repositoryRoot, "output/playwright/test-results")),
+  ),
   webServer: fixtureWebServer(),
   use: {
     baseURL,

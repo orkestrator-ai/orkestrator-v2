@@ -1,6 +1,7 @@
 import { defineConfig } from "@playwright/test";
 import path from "node:path";
 import { reviewValidationRunOptions } from "../../tests/playwright-review-validation";
+import { browserRunOutputDir } from "../../tests/playwright-run-output";
 import { installPlaywrightRunnerSigterm } from "../../tests/playwright-runner-sigterm";
 import { enterPrivateTestTmpdir } from "../../tests/private-tmpdir";
 import { publicSiteDistDirectory } from "./public-site-dist";
@@ -38,7 +39,13 @@ export default defineConfig({
   // Review validation streams one line per test and stops the run before its
   // deadline (tests/playwright-review-validation.ts).
   ...reviewValidationRunOptions("line"),
-  outputDir: path.join(repositoryRoot, "output/playwright/public-site"),
+  // A person's run writes to a folder of its own (tests/playwright-run-output.ts),
+  // which the global setup names; review validation keeps the fixed folder.
+  globalSetup: "../../tests/playwright-run-output-setup.ts",
+  outputDir: browserRunOutputDir(
+    path.join(repositoryRoot, "output/playwright/runs/public-site"),
+    path.join(repositoryRoot, "output/playwright/public-site"),
+  ),
   webServer: {
     command: `bun check && bunx vite build --bypass-lock --outDir "${distDirectory}" --emptyOutDir && bun "${server}" --dist "${distDirectory}" --config "${vercelConfig}" --port ${port}`,
     cwd: path.join(repositoryRoot, "apps/web-public"),

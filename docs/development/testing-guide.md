@@ -422,14 +422,52 @@ Tailwind's CSS unoptimized and nothing minified.
   Before any spec runs, global setup also checks the preview's per-run
   identity in case another listener took the port during the build. The
   loopback wrapper retries these collisions on fresh ports in review
-  validation. Set `ORKESTRATOR_E2E_PORT` to run beside another run, and a
-  separate `--output` folder: Playwright clears its folder at launch, which
-  deletes the open traces of a run that shares it. In review validation each
-  command has its own, `output/playwright/review-validation/<run id>/validation-<nn>`.
+  validation. `mise run test:browser:files` and `test:browser` take a free
+  port for each run on their own; when you call Playwright directly beside
+  another run, set `ORKESTRATOR_E2E_PORT`. Each run already writes to a
+  folder of its own ([Where a browser run's output goes](#where-a-browser-runs-output-goes)).
 - `ORKESTRATOR_E2E_FIXTURE_SERVER=dev` serves the page through the dev server
   instead. Outside CI, runs can reuse a dev server that identifies itself as
   serving this checkout. That suits iterating on a fixture with hot reload.
   It runs about twice as slowly.
+
+### Where a browser run's output goes
+
+Playwright empties its output folder when a run starts. When every run of a
+suite shared one folder, a second run started in the same checkout deleted the
+traces the first was still writing, and its tests failed on
+`browserContext.close: ENOENT`
+([flake 10430](../tests/flaky-tests/aggregate-validation-runs/10430-concurrent-playwright-output.md)).
+So each run of the component, public-site and preview suites writes to a
+folder of its own (`tests/playwright-run-output.ts`), and two runs in one
+checkout can go on side by side:
+
+| Suite | A person's run writes to |
+| --- | --- |
+| Component (`e2e/playwright.config.ts`) | `output/playwright/runs/component/<start>-<pid>` |
+| Public site (`e2e/public-site/playwright.config.ts`) | `output/playwright/runs/public-site/<start>-<pid>` |
+| Preview (`e2e/preview/playwright.preview.config.ts`) | `output/playwright/runs/preview/<start>-<pid>` |
+
+- `<start>` is the run's UTC start time (`20261231-204148`) and `<pid>` its
+  Playwright runner's process ID, so the newest folder sorts last. The run
+  prints its folder when it starts (`[playwright] this run's traces and
+  screenshots: …`) and again at the end when a failed test left a trace or
+  screenshot there. Playwright's own report also names each failure's files.
+- Each run keeps the newest ten folders of its suite and removes older ones.
+  It never removes the folder of a run whose runner is still alive, or one
+  that changed in the last hour (a run in a container, whose runner it cannot
+  see).
+- `--last-failed` reads the suite's `last-run.json` beside the run folders,
+  which the last run to finish wrote.
+- An explicit `--output <dir>` still wins: that run writes there, and
+  Playwright empties that folder at launch as before.
+- Review validation keeps its folders: each component command has its own,
+  `output/playwright/review-validation/<run id>/validation-<nn>`, and the
+  public-site suite keeps `output/playwright/public-site`.
+- CI uploads `output/playwright/runs/component` when a mobile shell job fails.
+- Folders a checkout wrote before this layout (`output/playwright/test-results`,
+  `output/playwright/public-site`, `output/playwright/preview-results`) are not
+  removed for you.
 
 ### Component suite workers
 

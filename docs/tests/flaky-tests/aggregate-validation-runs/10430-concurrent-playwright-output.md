@@ -44,5 +44,12 @@ checkout during that run, at 20:31:21 and 20:31:49. The second ran the whole of
 `e2e/TicketView.spec.ts` and passed.
 
 Review validation now gives each command its own output folder
-(`reviewValidationOutputDir` in `tests/playwright-review-validation.ts`). Runs
-a person starts side by side still need a separate `--output`.
+(`reviewValidationOutputDir` in `tests/playwright-review-validation.ts`).
+
+## Runs a person starts
+
+Each run a person starts of the component, public-site or preview suite now
+writes to a folder of its own, `output/playwright/runs/<suite>/<start>-<pid>`
+(`tests/playwright-run-output.ts`), so overlapping runs in one checkout no
+longer need a separate `--output`
+([testing-guide.md](../../../development/testing-guide.md#where-a-browser-runs-output-goes)).

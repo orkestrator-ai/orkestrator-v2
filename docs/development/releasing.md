@@ -135,9 +135,10 @@ Updates → Channel**, then updates as usual.
    mise run release:publish
    ```
 
-   This publishes the npm package through the GitHub workflow before making the
-   release public; the maintainer approves the `npm-publish` deployment on
-   GitHub. See
+   This has GitHub install the Arch package on a clean system
+   ([The install check](#the-install-check)), then publishes the npm package
+   through the GitHub workflow before making the release public; the maintainer
+   approves the `npm-publish` deployment on GitHub. See
    [Publishing the npm package from GitHub](#publishing-the-npm-package-from-github)
    and [Running `release:publish` as an agent](#running-releasepublish-as-an-agent).
 
@@ -280,8 +281,10 @@ from GitHub-hosted runners.
 `mise run release:publish -- --npm-local` (or `mise run publish:cli` for the
 npm step alone) publishes with `bun publish` from the machine that runs it.
 It is a fallback for when GitHub Actions is down, used only when the
-maintainer asks for it. It carries no provenance. The script never reads an
-npm token from disk (a token file is no longer read). It authenticates in one of two ways.
+maintainer asks for it. The Arch package check needs GitHub Actions too; what to
+do without it is under [The install check](#the-install-check). An npm package
+published this way carries no provenance. The script never reads an npm token
+from disk (a token file is no longer read). It authenticates in one of two ways.
 
 **A token in the environment.** `NPM_CONFIG_TOKEN` (or `BUN_CONFIG_TOKEN`) is
 passed to `bun publish`, which uses it without a browser step. Use a granular
@@ -513,7 +516,7 @@ the backend. The development container image holds no backend. Its `sourceRevisi
 | Machine | Needs |
 | --- | --- |
 | Mac | Apple Silicon; a Developer ID Application certificate in the login keychain; notarization credentials. By default `release:desktop` uses the `orkestrator-notary` keychain profile (`xcrun notarytool store-credentials orkestrator-notary --apple-id <id> --team-id <team>`); setting `APPLE_API_KEY`/`APPLE_API_KEY_ID`/`APPLE_API_ISSUER`, `APPLE_ID`/`APPLE_APP_SPECIFIC_PASSWORD`/`APPLE_TEAM_ID`, or `APPLE_KEYCHAIN_PROFILE` overrides it. |
-| Linux | `mise`, `git`, `gh` signed in, `bsdtar` (`sudo pacman -S libarchive`), and a checkout of the repository. `mise run release:linux -- check` verifies all of these from the Mac. |
+| Linux | `mise`, `git`, `gh` signed in, `bsdtar` (`sudo pacman -S libarchive`), and a checkout of the repository. `mise run release:linux -- check` verifies all of these from the Mac. Docker is optional: with it, the build also runs the [install check](#the-install-check) on the Arch package. |
 | Both | `gh auth login` (or `GH_TOKEN`) with write access to the repository. |
 
 macOS auto-update only works for builds signed with a Developer ID, which is why
@@ -536,6 +539,101 @@ electron-builder names the x64 AppImage `x86_64` and the pacman package `x64`.
 On arm64 it names the AppImage `arm64` and the pacman package `aarch64`.
 The Linux release config provides pacman's maintainer and project homepage
 metadata without changing the local packaging configuration.
+
+## The Arch package
+
+`orkestrator-v2-linux-x64.pacman` installs with `sudo pacman -U <file>` as the
+package `orkestrator-ai`. pacman refuses to install it when one name in its
+dependency list is unknown, as happened with v2.43.12-beta: the list was
+electron-builder's default, which still named `http-parser` after Arch had
+dropped it.
+
+### Its dependencies
+
+[`scripts/arch-package-dependencies.ts`](../../scripts/arch-package-dependencies.ts)
+holds the list, and `electron-builder.release.linux.config.ts` declares it.
+A package is on it because a file in the app is linked to its library (`ldd`),
+because Electron opens its library for a feature the app uses, or because the
+app starts its program:
+
+| Package | Why |
+| --- | --- |
+| `alsa-lib` | Linked: `libasound.so.2` |
+| `at-spi2-core` | Linked: `libatk-1.0.so.0`, `libatk-bridge-2.0.so.0`, `libatspi.so.0` |
+| `cairo` | Linked: `libcairo.so.2` |
+| `git` | Started by the backend for every project, worktree and diff |
+| `gtk3` | Linked: `libgtk-3.so.0` |
+| `libcups` | Linked: `libcups.so.2` |
+| `libnotify` | Opened by Electron for desktop notifications: `libnotify.so.4` |
+| `libsecret` | Opened by Electron for the keyring behind `safeStorage`: `libsecret-1.so.0` |
+| `libx11` | Linked: `libX11.so.6` |
+| `libxcb` | Linked: `libxcb.so.1` |
+| `libxcomposite` | Linked: `libXcomposite.so.1` |
+| `libxdamage` | Linked: `libXdamage.so.1` |
+| `libxext` | Linked: `libXext.so.6` |
+| `libxfixes` | Linked: `libXfixes.so.3` |
+| `libxkbcommon` | Linked: `libxkbcommon.so.0` |
+| `libxrandr` | Linked: `libXrandr.so.2` |
+| `mesa` | Linked: `libgbm.so.1` |
+| `nspr` | Linked: `libnspr4.so` |
+| `nss` | Linked: `libnss3.so`, `libnssutil3.so`, `libsmime3.so` |
+| `pango` | Linked: `libpango-1.0.so.0` |
+| `xdg-utils` | Starts `xdg-open` to open links and folders |
+
+Not on the list:
+
+- glibc, libgcc, libstdc++, dbus, expat, glib2 and systemd-libs: the app is
+  linked to them, and Arch's `base` package brings them to every system.
+- Docker and tmux: only container environments and Claude tmux tabs start them,
+  and the app says which one is missing. pacman's optional dependencies would
+  suit them, but the `fpm` that electron-builder 26 ships drops those.
+- electron-builder's other defaults. No file in the package is linked to
+  `c-ares`, `ffmpeg`, `http-parser`, `libevent`, `libvpx`, `libxslt`, `minizip`,
+  `re2` or `snappy` (Electron carries its own copies), and the Electron binary
+  does not name `libxss` or `libappindicator-gtk3`.
+
+To change the list, edit that file, the table above and the list in
+`tests/unit/release/arch-package.test.ts`, then run the check below on a package
+built with it. The test also runs the installed electron-builder and fails when
+an upgrade puts anything else into the package.
+
+### The install check
+
+```bash
+mise run release:check-arch -- release/orkestrator-v2-linux-x64.pacman
+```
+
+It starts a throwaway `archlinux` container, updates it from the package
+repositories, looks up every declared dependency, installs the package with
+`pacman -U`, and then looks for missing libraries: `ldd` on every x86-64 file of
+the package, plus the opened libraries and started programs from the table. It
+names each unknown package and missing library. It takes about a minute, needs
+Docker on x86-64 and network access, and never starts the app. It exits 0 when
+the package is good, 1 when it is not, and 3 when the check could not run, which
+is not a pass.
+
+A release runs it twice:
+
+1. `release:desktop` on Linux runs it on the package it has just built. A bad
+   package fails the build. By then electron-builder has uploaded it to the
+   draft, which stays private; fix the cause and release a new version. Where
+   the check cannot run, the build goes on and ends with
+   `ARCH PACKAGE INSTALL CHECK NOT RUN` and the reason.
+2. `release:publish` has GitHub check the uploaded file in
+   [`check-arch-package.yml`](../../.github/workflows/check-arch-package.yml),
+   before it publishes to npm or makes the release public, and waits for the
+   result (a few minutes, no approval needed). A failure stops the release and
+   the message repeats what the check found. The run is tied to the file's
+   SHA-256: publishing again reuses a run that passed, and a package that was
+   built again gets a new one.
+
+When GitHub Actions is down, run the check by hand on the downloaded package,
+then publish with `mise run release:publish -- --skip-arch-check`. The command
+says that the check has not run. An arm64 package is never checked, because
+Arch Linux is x86-64 only; both commands say so.
+
+A pull request that changes the check, the list or the Linux release config
+builds a package and runs the check on it.
 
 ## How the in-app updater decides to run
 

@@ -1,0 +1,102 @@
+name: Check Arch package
+
+# Installs the desktop app's Arch package with `pacman -U` in a clean, current
+# Arch container and looks for missing libraries (scripts/arch-package-check.ts).
+# v2.43.12-beta could not be installed at all, and nothing noticed before users.
+#
+# `mise run release:publish` dispatches it for the package on the draft release
+# and publishes nothing until it passes: the machine that builds a release may
+# have no Docker (docs/development/releasing.md, "The Arch package").
+#
+# A pull request that changes the check or the Linux release config builds the
+# package and checks that instead.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag the package belongs to
+        required: true
+        type: string
+      asset_id:
+        description: GitHub id of the .pacman file on the release
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of that file
+        required: true
+        type: string
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/check-arch-package.yml"
+      - "electron-builder.release.linux.config.ts"
+      - "scripts/arch-package-check.sh"
+      - "scripts/arch-package-check.ts"
+      - "scripts/arch-package-dependencies.ts"
+
+# `release:publish` finds its run by this name.
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Check the Arch package of {0} ({1})', inputs.tag, inputs.sha256) || 'Check the Arch package of a pull request' }}
+
+concurrency:
+  group: check-arch-package-${{ inputs.sha256 || github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  release:
+    name: Uploaded package
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      # GitHub shows a draft release's files only to a token that may write.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - name: Download the package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_ID: ${{ inputs.asset_id }}
+          SHA256: ${{ inputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$ASSET_ID" =~ ^[0-9]+$ ]] || { echo "'$ASSET_ID' is not an asset id." >&2; exit 1; }
+          mkdir -p release
+          gh api -H "Accept: application/octet-stream" \
+            "repos/$GITHUB_REPOSITORY/releases/assets/$ASSET_ID" > release/orkestrator.pacman
+          echo "$SHA256  release/orkestrator.pacman" | sha256sum --check
+      - name: Install it in a clean Arch container
+        run: bun scripts/arch-package-check.ts release/orkestrator.pacman
+
+  pull-request:
+    name: Package built from the pull request
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@08ae2a091c038e1e05ec6f5115dc5c69d5a2a6b8 # v5.1.2
+      - run: bun install --frozen-lockfile
+      - name: Install bsdtar, which packs pacman packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libarchive-tools
+      - run: mise run download:bun
+      - name: Build the app
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: mise run build:all
+      # The release's own config and target, without the AppImage.
+      - name: Build the Arch package
+        run: bunx electron-builder --linux pacman --x64 --config electron-builder.release.linux.config.ts --publish never
+      - name: Install it in a clean Arch container
+        run: bun scripts/arch-package-check.ts release/orkestrator-v2-linux-x64.pacman

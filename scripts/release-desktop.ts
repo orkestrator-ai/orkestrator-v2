@@ -3,7 +3,7 @@
  * Build the desktop app on this machine and attach it to a GitHub release.
  *
  *   bun scripts/release-desktop.ts build [--no-publish]
- *   bun scripts/release-desktop.ts publish [--skip-npm | --npm-local]
+ *   bun scripts/release-desktop.ts publish [--skip-npm | --npm-local] [--skip-arch-check]
  *
  * The version in package.json decides everything: its tag (`v<version>`) and
  * its update channel, from the suffix. `2.23.0` ships to Stable,
@@ -19,6 +19,12 @@
  * `publish` checks that every platform made it and then makes the draft
  * public, so users and installed apps never see a partial release.
  * `--no-publish` builds without touching git state or GitHub.
+ *
+ * The Arch package is installed in a clean Arch container before the release
+ * goes public (`arch-package-check.ts`): `build` does it where Docker runs and
+ * says so where it does not, and `publish` has the "Check Arch package"
+ * workflow do it to the uploaded file. `--skip-arch-check` leaves the second
+ * out, for when GitHub Actions is down.
  *
  * Every build also uploads `toolchain-pins.json` (the agent CLI and gh pins
  * this release carries), which a running Orkestrator reads to show what an
@@ -44,8 +50,10 @@ import {
   type HostUpdateChannel,
 } from "../packages/protocol/src/host-maintenance.js";
 import { PINNED_TOOL_VERSIONS } from "../packages/toolchain/src/manifest.js";
+import { archCheckLines, checkArchPackage, type ArchPackageCheck } from "./arch-package-check.js";
 import { assertMacUpdateFeed, prepareMacUpdateFeeds } from "./mac-update-feed.js";
 import { alertApproval, type ApprovalLink } from "./release-approval.js";
+import { runReleaseWorkflow } from "./release-workflow.js";
 
 const root = path.resolve(import.meta.dir, "..");
 const REPOSITORY = "orkestrator-ai/orkestrator-v2";
@@ -235,6 +243,8 @@ export type ReleaseRuntime = {
   writeToolchainPins(version: string): string;
   /** Whether `orkestrator@version` is already on npm. */
   npmHasVersion(version: string): boolean;
+  /** Installs a package from `release/` in a clean Arch container. */
+  checkArchPackage(name: string): ArchPackageCheck;
   /** Tells the person a link is waiting for them (a notification, the terminal bell, a banner). */
   alertApproval(link: ApprovalLink): void;
   /** Blocks for `ms`; used to back off from a failed GitHub listing. */
@@ -272,6 +282,7 @@ const defaultRuntime: ReleaseRuntime = {
   prepareMacUpdateFeeds: () => prepareMacUpdateFeeds(path.join(root, "release")),
   writeToolchainPins,
   npmHasVersion,
+  checkArchPackage: (name) => checkArchPackage(path.join(root, "release", name)),
   alertApproval: (link) => alertApproval(link),
   sleep: Bun.sleepSync,
 };
@@ -407,6 +418,34 @@ function claimDraftRelease(tag: string, runtime: ReleaseRuntime, env: NodeJS.Pro
   }
 }
 
+/** electron-builder names the arm64 pacman package `aarch64`. */
+const ARM_PACKAGE = /-(?:aarch64|arm64)\.pacman$/;
+
+/** Never silent: a check that did not run must not read as one that passed. */
+function warnArchCheckNotRun(reason: string): void {
+  console.warn(`\nARCH PACKAGE INSTALL CHECK NOT RUN: ${reason}.`);
+}
+
+/**
+ * Installs the package just built in a clean Arch container. A package that
+ * cannot be installed fails the build here, while the release is still a
+ * draft. Returns why the check did not run, or null when it passed.
+ */
+function checkBuiltArchPackage(runtime: ReleaseRuntime): string | null {
+  const arm = runtime.arch !== "x64";
+  const name = runtime
+    .artifacts()
+    .find((file) => file.endsWith(".pacman") && ARM_PACKAGE.test(file) === arm);
+  if (!name) fail("electron-builder left no .pacman package in release/.");
+  if (arm) return `${name} is for arm64 and Arch Linux is x86-64 only`;
+  const result = runtime.checkArchPackage(name);
+  if (result.status === "not-run") return result.reason;
+  if (result.status === "failed") {
+    fail(`${name} cannot be released:\n  ${result.problems.join("\n  ")}`);
+  }
+  return null;
+}
+
 function build(publish: boolean, runtime: ReleaseRuntime): void {
   const { arch, platform, run, releaseTag } = runtime;
   let platformFlags: string[];
@@ -466,6 +505,8 @@ function build(publish: boolean, runtime: ReleaseRuntime): void {
       run(["gh", "release", "upload", tag, "--repo", REPOSITORY, "--clobber", ...feeds], env);
   }
 
+  const archCheckNotRun = platform === "linux" ? checkBuiltArchPackage(runtime) : null;
+
   const pins = runtime.writeToolchainPins(tag.replace(/^v/, ""));
   if (publish) run(["gh", "release", "upload", tag, "--repo", REPOSITORY, "--clobber", pins], env);
 
@@ -476,6 +517,13 @@ function build(publish: boolean, runtime: ReleaseRuntime): void {
       ? `\nUploaded to the draft release. When every platform has been built, run \`mise run release:publish\`.`
       : "\nNothing was uploaded (--no-publish).",
   );
+  // Last, so it is still on screen when the build ends.
+  if (archCheckNotRun) {
+    warnArchCheckNotRun(archCheckNotRun);
+    console.warn(
+      "`mise run release:publish` has GitHub check an x86-64 package before the release goes public.",
+    );
+  }
 }
 
 /** The workflow that publishes the npm package (`.github/workflows/publish-npm.yml`). */
@@ -486,129 +534,94 @@ export function npmWorkflowRunName(tag: string): string {
   return `Publish orkestrator@${tag} to npm`;
 }
 
-/** How often the run is read, in milliseconds. */
-const NPM_RUN_POLL_MS = 15_000;
-/** How long GitHub gets to list a run after it was dispatched. */
-const NPM_RUN_START_TIMEOUT_MS = 3 * 60_000;
-/**
- * How long `publish` waits for the run, which includes the reviewer's
- * approval. Giving up leaves the run alone, and the next `publish` attaches to
- * it instead of starting another.
- */
-const NPM_RUN_TIMEOUT_MS = 2 * 60 * 60_000;
 /** Reads of the registry after the run succeeded, to say whether the version is visible yet. */
 const NPM_VISIBLE_ATTEMPTS = 6;
 const NPM_VISIBLE_POLL_MS = 10_000;
 
-type NpmWorkflowRun = { id: number; status: string; conclusion: string | null; url: string };
-
-/** Runs of the publish workflow for `tag`, newest first, dispatched on `main`. */
-function npmWorkflowRuns(tag: string, runtime: Pick<ReleaseRuntime, "capture">): NpmWorkflowRun[] {
-  const output = runtime.capture([
-    "gh",
-    "run",
-    "list",
-    "--repo",
-    REPOSITORY,
-    "--workflow",
-    NPM_WORKFLOW,
-    "--event",
-    "workflow_dispatch",
-    "--branch",
-    "main",
-    "--limit",
-    "50",
-    "--json",
-    "databaseId,displayTitle,status,conclusion,url",
-  ]);
-  const rows = JSON.parse(output || "[]") as Array<{
-    databaseId: number;
-    displayTitle: string;
-    status: string;
-    conclusion: string | null;
-    url: string;
-  }>;
-  return rows
-    .filter((row) => row.displayTitle === npmWorkflowRunName(tag))
-    .map((row) => ({
-      id: row.databaseId,
-      status: row.status,
-      conclusion: row.conclusion || null,
-      url: row.url,
-    }));
+/** Publishes the npm package through the "Publish npm package" workflow and waits for it. */
+function publishNpmFromGitHub(tag: string, runtime: ReleaseRuntime): void {
+  runReleaseWorkflow(
+    {
+      repository: REPOSITORY,
+      file: NPM_WORKFLOW,
+      runName: npmWorkflowRunName(tag),
+      label: "npm publish workflow",
+      alreadyDone: `already published ${tag}`,
+      inputs: { tag },
+      beforeDispatch: () => {
+        if (!remoteTagCommit(tag, runtime.capture)) {
+          fail(`tag ${tag} is not on origin, so the workflow has nothing to publish.`);
+        }
+      },
+      // A required reviewer has to approve the deployment before the job starts.
+      onWaiting: (url) => runtime.alertApproval({ kind: "github", url }),
+    },
+    runtime,
+  );
 }
 
-/**
- * Publishes the npm package through the "Publish npm package" workflow and
- * waits for it. A run already in flight for the tag is joined rather than
- * duplicated, and one that already succeeded counts as published, so running
- * `publish` again after a dropped session or a slow registry never publishes
- * twice. A failed or cancelled run is dispatched again.
- */
-function publishNpmFromGitHub(tag: string, runtime: ReleaseRuntime): void {
-  const before = npmWorkflowRuns(tag, runtime);
-  let current = before.find((run) => run.status !== "completed");
-  if (current) {
-    console.log(`\nThe npm publish workflow is already running: ${current.url}`);
-  } else if (before.some((run) => run.status === "completed" && run.conclusion === "success")) {
-    console.log(`\nThe npm publish workflow already published ${tag}.`);
-    return;
-  } else {
-    if (!remoteTagCommit(tag, runtime.capture)) {
-      fail(`tag ${tag} is not on origin, so the workflow has nothing to publish.`);
-    }
-    runtime.run([
-      "gh",
-      "workflow",
-      "run",
-      NPM_WORKFLOW,
-      "--repo",
-      REPOSITORY,
-      "--ref",
-      "main",
-      "-f",
-      `tag=${tag}`,
-    ]);
-    const known = new Set(before.map((run) => run.id));
-    for (let waited = 0; !current; waited += 5_000) {
-      if (waited >= NPM_RUN_START_TIMEOUT_MS) {
-        fail(
-          `GitHub did not list a "${npmWorkflowRunName(tag)}" run after dispatching it. ` +
-            `Check the ${NPM_WORKFLOW} runs on GitHub, then run publish again.`,
-        );
-      }
-      runtime.sleep(5_000);
-      current = npmWorkflowRuns(tag, runtime).find((run) => !known.has(run.id));
-    }
-  }
+/** The workflow that installs the draft's Arch package (`.github/workflows/check-arch-package.yml`). */
+export const ARCH_WORKFLOW = "check-arch-package.yml";
 
-  let lastStatus = "";
-  let alerted = false;
-  for (let waited = 0; ; waited += NPM_RUN_POLL_MS) {
-    const latest = npmWorkflowRuns(tag, runtime).find((run) => run.id === current.id) ?? current;
-    if (latest.status !== lastStatus) {
-      lastStatus = latest.status;
-      console.log(`npm publish workflow: ${latest.status} (${latest.url})`);
+/**
+ * The name of the run that checks one uploaded package. It carries the file's
+ * checksum, so a package built again never passes on its predecessor's run.
+ */
+export function archWorkflowRunName(tag: string, sha256: string): string {
+  return `Check the Arch package of ${tag} (${sha256})`;
+}
+
+type PacmanAsset = { id: number; name: string; digest: string | null };
+
+/**
+ * Has GitHub install every x86-64 Arch package on the draft in a clean, current
+ * Arch container, and refuses the release if one cannot be installed or misses
+ * a library. It runs on GitHub because the machine that publishes is a Mac and
+ * the one that builds may have no Docker.
+ */
+function checkUploadedArchPackages(
+  tag: string,
+  release: TagRelease,
+  skip: boolean,
+  runtime: ReleaseRuntime,
+): void {
+  if (skip) {
+    warnArchCheckNotRun("--skip-arch-check was passed");
+    return;
+  }
+  const assets = runtime
+    .capture([
+      "gh",
+      "api",
+      `repos/${REPOSITORY}/releases/${release.id}/assets?per_page=100`,
+      "--jq",
+      '.[] | select(.name | endswith(".pacman")) | {id, name, digest}',
+    ])
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as PacmanAsset);
+  if (assets.length === 0) fail(`GitHub lists no .pacman file on the draft for ${tag}.`);
+  for (const { id, name, digest } of assets) {
+    if (ARM_PACKAGE.test(name)) {
+      warnArchCheckNotRun(`${name} is for arm64 and Arch Linux is x86-64 only`);
+      continue;
     }
-    // A required reviewer has to approve the deployment before the job starts.
-    if (latest.status === "waiting" && !alerted) {
-      alerted = true;
-      runtime.alertApproval({ kind: "github", url: latest.url });
-    }
-    if (latest.status === "completed") {
-      if (latest.conclusion === "success") return;
-      fail(
-        `the npm publish workflow ended ${latest.conclusion ?? "without a result"}: ${latest.url}. ` +
-          "Nothing was made public; fix the cause and run publish again, which starts a new run.",
-      );
-    }
-    if (waited >= NPM_RUN_TIMEOUT_MS) {
-      fail(
-        `the npm publish workflow is still ${latest.status} after ${NPM_RUN_TIMEOUT_MS / 60_000} minutes: ${latest.url}. ` +
-          "It was left running; run publish again to wait for it.",
-      );
-    }
-    runtime.sleep(NPM_RUN_POLL_MS);
+    const sha256 = /^sha256:([0-9a-f]{64})$/.exec(digest ?? "")?.[1];
+    if (!sha256) fail(`GitHub gives no SHA-256 for ${name}, so its check cannot be tied to it.`);
+    runReleaseWorkflow(
+      {
+        repository: REPOSITORY,
+        file: ARCH_WORKFLOW,
+        runName: archWorkflowRunName(tag, sha256),
+        label: "Arch package check",
+        alreadyDone: `already passed for ${name}`,
+        inputs: { tag, asset_id: String(id), sha256 },
+        failureDetails: (log) =>
+          archCheckLines(log).filter((line) => /^(?:FAILED|NOT RUN): /.test(line)),
+      },
+      runtime,
+    );
+    console.log(`${name} installs on a current Arch system.`);
   }
 }
 
@@ -628,7 +641,10 @@ function reportNpmVisibility(version: string, runtime: ReleaseRuntime): void {
 
 export type NpmPublishMode = "ci" | "local" | "skip";
 
-function publish(runtime: ReleaseRuntime, options: { npm: NpmPublishMode }): void {
+function publish(
+  runtime: ReleaseRuntime,
+  options: { npm: NpmPublishMode; skipArchCheck: boolean },
+): void {
   const { releaseTag, capture, run } = runtime;
   const tag = releaseTag();
   const channel = releaseChannel(tag);
@@ -667,6 +683,8 @@ function publish(runtime: ReleaseRuntime, options: { npm: NpmPublishMode }): voi
       ]),
     );
   }
+
+  checkUploadedArchPackages(tag, release, options.skipArchCheck, runtime);
 
   const prerelease = channel !== "stable";
   // npm first: if it fails the release stays a draft, so the desktop and npm
@@ -757,7 +775,7 @@ export function runDesktopRelease(args: string[], runtime: ReleaseRuntime = defa
     build(!flags.includes("--no-publish"), runtime);
   } else if (
     command === "publish" &&
-    flags.every((flag) => flag === "--skip-npm" || flag === "--npm-local") &&
+    flags.every((flag) => ["--skip-npm", "--npm-local", "--skip-arch-check"].includes(flag)) &&
     !(flags.includes("--skip-npm") && flags.includes("--npm-local"))
   ) {
     const npm: NpmPublishMode = flags.includes("--skip-npm")
@@ -765,9 +783,11 @@ export function runDesktopRelease(args: string[], runtime: ReleaseRuntime = defa
       : flags.includes("--npm-local")
         ? "local"
         : "ci";
-    publish(runtime, { npm });
+    publish(runtime, { npm, skipArchCheck: flags.includes("--skip-arch-check") });
   } else {
-    fail("usage: release-desktop.ts build [--no-publish] | publish [--skip-npm | --npm-local]");
+    fail(
+      "usage: release-desktop.ts build [--no-publish] | publish [--skip-npm | --npm-local] [--skip-arch-check]",
+    );
   }
 }
 

@@ -27,6 +27,9 @@ its evidence record is in Git history (`git show 498b68766:docs/todo/containers-
   Docker Desktop 4.95 intermittently answered a multi-argument `docker rm -f`
   or `docker volume rm` under load with `404 page not found`, which a single
   call that ignored errors leaked silently. Never prune, globally or by owner.
+  The live firewall, egress condition and egress name check suites also do this
+  after every case: each case has its own network, and Docker's default pools
+  hold about thirty, shared with every other suite on the daemon.
 - Synthetic file, network and lifecycle scenarios need no credentials.
   Provider runs use only an authorized agent-test profile's credential
   sources, and one provider's success never qualifies another.

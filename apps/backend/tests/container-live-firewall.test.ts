@@ -7,7 +7,7 @@
  * Every resource is labelled with this run's private owner namespace and
  * removed by that label afterwards.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,13 +56,24 @@ beforeAll(async () => {
   owner = dockerOwnerNamespace(dataDir);
 });
 
-afterAll(async () => {
+/**
+ * Removes what this run created. After every case, because each case has a
+ * network of its own and Docker has address ranges for about thirty in all:
+ * kept until the end, they left none for another suite on the same daemon.
+ */
+async function removeRunResources(): Promise<void> {
   if (!ENABLED) return;
   const leftovers = await removeLabelledResources(docker, [`label=orkestrator-owner=${owner}`]);
-  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
   expect(leftovers).toEqual([]);
-  // Removing containers takes several seconds on a loaded host; the default
-  // hook timeout would abandon the cleanup part-way and leak the networks.
+}
+
+// Removing containers takes several seconds on a loaded host; the default
+// hook timeout would abandon the cleanup part-way and leak the networks.
+afterEach(removeRunResources, 180_000);
+
+afterAll(async () => {
+  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
+  await removeRunResources();
 }, 180_000);
 
 function firewallContext(environments: Environment[]) {

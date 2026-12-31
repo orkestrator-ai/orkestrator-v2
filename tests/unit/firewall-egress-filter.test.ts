@@ -464,7 +464,7 @@ describe("init-firewall.sh with name checks", () => {
         const questions = readFileSync(join(dir, "calls"), "utf8")
           .split("\n")
           .filter((call) => call.includes("orkestrator-dns-probe"));
-        expect(questions.map((call) => /@192\.0\.2\.(\d+) /.exec(call)?.[1])).toEqual(asked);
+        expect(questions.map((call) => /@192\.0\.2\.(\d+) /.exec(call)?.[1])).toEqual([...asked]);
         if (exitCode !== 0) {
           expect(result.stdout.toString()).toContain(
             "gave no answer to 3 DNS questions (the last: no reply within 3 seconds)",

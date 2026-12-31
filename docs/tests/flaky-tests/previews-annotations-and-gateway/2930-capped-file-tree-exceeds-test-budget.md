@@ -1,7 +1,7 @@
 # Capped file-tree browser journey runs at its 120 s test budget
 
 - **ID:** 2930
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-02
 - **Test:** `capped file tree loads subtrees, retries failures and refreshes across inactive views and reload`
 - **File:** `e2e/agent-testing/browser-gateway.spec.ts:751`
@@ -272,3 +272,23 @@ case was not rerun alone on that commit.
   the pause the old steps passed 5 of 5. Dismissing the dialog over an open drawer
   left the drawer open, so that is not the cause.
 - **Stress:** none. The whole case was not run with this fix when it was written.
+
+## Recurrence on 2026-12-31 (reopened)
+
+Linux, base `a28917561`, branch `test-process-cleanup-da2de7ceb3c5-r1` at
+`19da061c7`, which changes only tests outside `e2e/`, their helpers, a Docker
+smoke script and documents. `mise run flaky:recurrence` said the base contains
+the fixes above and to reopen the case.
+
+- **Observed:** the Test step of a build ran `mise run test:agent:browser:isolated`
+  once (three shards, one worker each). `cap-source.ts` was not visible within
+  30 s at `e2e/agent-testing/browser-gateway.spec.ts:1042`, the last assertion,
+  in the phone layout after the final reload. The error and Retry steps had
+  passed. That shard then ran out of its own 25 minutes with 57 of 60 cases
+  started.
+- **Evidence:** the page snapshot shows `src` expanded with an empty list, while
+  `.turbo` lists `fresh.o` and `inactive.o`. The screenshot shows
+  `Could not load folder.` with a Retry button on both `build` and `.turbo`, so
+  reads that the test no longer fails on purpose were failing by then. Pages of
+  the shard beside it showed host CPU at 96 to 99% earlier in the run.
+- **Not known:** why those reads failed. The case was not rerun alone.

@@ -14,7 +14,8 @@ export type FocusedVisitEvent =
   | { kind: "ensure" | "adopt"; startedAt: number; answeredAt: number }
   | (FocusedVisitRead & { kind: "state"; projectionAt?: number })
   | (FocusedVisitRead & { kind: "projection"; acceptedAt: number })
-  | { kind: "connection"; connected: boolean };
+  /** `failed`: the pane shows its connection failure, which also has a composer. */
+  | { kind: "connection"; connected: boolean; failed: boolean };
 
 declare global {
   interface Window {

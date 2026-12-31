@@ -4125,6 +4125,7 @@ export function SharedNativeAgentController({
     focusedVisitTrace(data.environmentId, tabId)?.record({
       kind: "connection",
       connected: connectionState === "connected" && sessionStateAuthoritative,
+      failed: connectionState === "error",
     });
   }, [connectionState, data.environmentId, sessionStateAuthoritative, tabId]);
   const visibleRows = visibleDisplayMessageIds.length;

@@ -328,3 +328,19 @@ Linux, the host and branch of the second, at `24846cacc`, which merges `main` at
   than load hitting a random step.
 - **Not known:** why the list of `src` stays empty after the reload. The case was
   not rerun alone.
+
+## Fourth and fifth recurrence on 2026-12-31
+
+Linux, the same host and branch, at `5ab8a5cd8` and `5c7782f5a`. Of the files
+this case loads, the branch still changes none.
+
+- **Observed:** the Test step ran `mise run test:agent:browser:isolated` once at
+  each commit. Both times the case stopped at the same last assertion,
+  `browser-gateway.spec.ts:1042`, and the trace exceeded the sanitizer's limit.
+- **Evidence (`5c7782f5a`):** the page snapshot again shows `src` expanded with an
+  empty list. The screenshot shows `Loading folder…` on both `build` and
+  `.turbo`, above rows that were already listed, so folder reads had not
+  been answered by then. In the second recurrence the same two folders showed
+  `Could not load folder.`
+- **Not known:** why those reads are slow or fail after the last reload. The case was
+  not rerun alone.

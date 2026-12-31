@@ -1,9 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { isReviewValidationRun } from "@orkestrator/protocol/review-workflow";
+import {
+  isReviewValidationRun,
+  type ReviewValidationRun,
+} from "@orkestrator/protocol/review-workflow";
 import { parseReviewPreparationValidation } from "../commands/review.js";
 import { runCommand } from "../shell.js";
 import { dockerValidationControlArgs, validationPreparation } from "./validation-service.js";
@@ -203,8 +206,12 @@ test("a missing workspace is reported as a control failure, not an invalid reque
   expect(existsSync(missing)).toBe(false);
 }, 10000);
 
-/** Writes a preload Bun loads into the control and, through its environment, the detached launcher. */
-async function secondProcessPreload(root: string, secondProcess: string) {
+/**
+ * Writes a preload Bun loads into the control and, through its environment, the
+ * detached launcher. `firstProcess` runs in the control, `secondProcess` in the
+ * launcher.
+ */
+async function processPreload(root: string, secondProcess: string, firstProcess = "") {
   const preload = path.join(root, ".orkestrator", "second-process.js");
   await mkdir(path.dirname(preload), { recursive: true });
   await writeFile(
@@ -215,8 +222,10 @@ async function secondProcessPreload(root: string, secondProcess: string) {
      if (fs.existsSync(dir + "/first")) {
        fs.appendFileSync(dir + "/spawned", "1");
        ${secondProcess}
-     }
-     fs.writeFileSync(dir + "/first", "");`,
+     } else {
+       fs.writeFileSync(dir + "/first", "");
+       ${firstProcess}
+     }`,
   );
   return { BUN_OPTIONS: `--preload ${preload}` };
 }
@@ -246,7 +255,7 @@ test("a detached child that never reads a near-limit request cannot stall the co
   // The child stays alive without reading stdin past the startup deadline,
   // with a request far larger than a pipe buffer: the control must neither
   // block on it nor settle the launch it cannot confirm.
-  const env = await secondProcessPreload(root, "pause(16000); process.exit(4);");
+  const env = await processPreload(root, "pause(16000); process.exit(4);");
   const worker = REVIEW_VALIDATION_WORKER + "\n/*" + "x".repeat(700 * 1024) + "*/";
   expect(
     Buffer.byteLength(validationControlRequest({ root, run, action: "start" }, worker).stdin),
@@ -262,42 +271,52 @@ test("a detached child that never reads a near-limit request cannot stall the co
   expect(existsSync(path.join(root, ".orkestrator", "steps"))).toBe(false);
 }, 40000);
 
+/**
+ * Run in the control: its bounded wait for the child then cannot end before a
+ * busy machine has started the child.
+ */
+const STOP_CLOCK = "const now = Date.now(); Date.now = () => now;";
+
+/** The state file of a newer claim of this run, which no worker has taken yet. */
+const newerClaim = (run: ReviewValidationRun) =>
+  JSON.stringify({ run, heartbeat: Date.now() + 60_000 });
+
 for (const replacement of ["another run's claim", "a newer claim of this run", "a FIFO"]) {
   test(`a startup failure never rewrites ${replacement} that replaced the claim`, async () => {
     const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
     const dir = path.join(root, ".orkestrator");
-    // The child waits for the test's signal, then exits without reading.
-    const env = await secondProcessPreload(
+    const statePath = statePathOf(root, run);
+    // The child moves the replacement into place in one step, as the app replaces
+    // this file does: the control reads it every 25 ms and must never find it
+    // missing or half written. Then the child exits without reading its request.
+    const prepared = path.join(dir, "replacement");
+    const env = await processPreload(
       root,
-      `for (let i = 0; i < 500 && !fs.existsSync(dir + "/go"); i++) pause(20); process.exit(3);`,
+      `fs.renameSync(${JSON.stringify(prepared)}, ${JSON.stringify(statePath)}); process.exit(3);`,
+      STOP_CLOCK,
     );
-    const pending = control(root, run, "start", env).then(
+    let written = "";
+    if (replacement === "a FIFO") {
+      execFileSync("mkfifo", [prepared]);
+    } else {
+      written = newerClaim(
+        replacement === "another run's claim"
+          ? { ...run, plan: { ...run.plan, limitations: ["another plan"] } }
+          : run,
+      );
+      await writeFile(prepared, written);
+    }
+    const outcome = await control(root, run, "start", env).then(
       (value) => ({ value }),
       (error: Error) => ({ error }),
     );
-    const deadline = Date.now() + 10000;
-    while (!existsSync(path.join(dir, "spawned")) && Date.now() < deadline) await Bun.sleep(10);
-    expect(existsSync(path.join(dir, "spawned"))).toBe(true);
-
-    const statePath = statePathOf(root, run);
-    let written = "";
-    await rm(statePath);
-    if (replacement === "a FIFO") {
-      execFileSync("mkfifo", [statePath]);
-    } else {
-      const plan =
-        replacement === "another run's claim"
-          ? { ...run.plan, limitations: ["another plan"] }
-          : run.plan;
-      written = JSON.stringify({ run: { ...run, plan }, heartbeat: Date.now() + 1 });
-      await writeFile(statePath, written);
-    }
-    await writeFile(path.join(dir, "go"), "");
-    const outcome = await pending;
+    // The child ran, and the replacement went where the control looks.
+    expect(await readFile(path.join(dir, "spawned"), "utf8")).toBe("1");
+    expect(existsSync(prepared)).toBe(false);
 
     if (replacement === "a newer claim of this run") {
       // Not this control's claim: it is reported as found, never failed.
-      expect("value" in outcome && outcome.value.status).toBe("planned");
+      expect(outcome).toMatchObject({ value: { status: "planned" } });
       expect(await readFile(statePath, "utf8")).toBe(written);
     } else {
       expect("error" in outcome && outcome.error.message).toBe(
@@ -310,3 +329,32 @@ for (const replacement of ["another run's claim", "a newer claim of this run", "
     await rm(statePath, { force: true });
   }, 30000);
 }
+
+test("a startup failure never rewrites a newer claim that arrives while it is being written down", async () => {
+  const { root, run } = await fixture([command("check", "printf ran >> .orkestrator/steps")]);
+  const dir = path.join(root, ".orkestrator");
+  const statePath = statePathOf(root, run);
+  const prepared = path.join(dir, "replacement");
+  const written = newerClaim(run);
+  // The newer claim takes the control's place while the control writes its
+  // failure, which a busy machine can stretch for as long as it likes.
+  const env = await processPreload(
+    root,
+    "process.exit(3);",
+    `${STOP_CLOCK}
+     const write = fs.writeFileSync;
+     fs.writeFileSync = (file, ...rest) => {
+       write(file, ...rest);
+       if (String(file).includes(".not-started-")) fs.renameSync(${JSON.stringify(prepared)}, ${JSON.stringify(statePath)});
+     };`,
+  );
+  await writeFile(prepared, written);
+  const found = await control(root, run, "start", env);
+  expect(existsSync(prepared)).toBe(false);
+  expect(found.status).toBe("planned");
+  expect(await readFile(statePath, "utf8")).toBe(written);
+  // The failure that did not count leaves no file behind.
+  expect(await readdir(path.dirname(statePath))).toEqual(["state.json"]);
+  expect(existsSync(path.join(dir, "steps"))).toBe(false);
+  await rm(statePath, { force: true });
+}, 30000);

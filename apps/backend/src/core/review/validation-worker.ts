@@ -1456,9 +1456,6 @@ function workerStarted() {
   return record.pid !== undefined || record.run.status !== "planned";
 }
 function recordWorkerNotStarted(claim) {
-  // Only the exact claim this control wrote is replaced: anything else (the
-  // worker's snapshot, a cancellation, another run) already settled it.
-  if (readStateText() !== claim) return;
   const record = readOwnState(claim);
   const run = {
     ...record.run,
@@ -1472,8 +1469,14 @@ function recordWorkerNotStarted(claim) {
     })),
   };
   const temp = statePath + ".not-started-" + process.pid;
-  fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
-  fs.renameSync(temp, statePath);
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
+    // Only the exact claim this control wrote is replaced: anything else (the
+    // worker's snapshot, a cancellation, another run) already settled it. The
+    // look comes after the slow write, right before the file moves into place,
+    // so a claim that arrived during the write is seen.
+    if (readStateText() === claim) fs.renameSync(temp, statePath);
+  } finally { fs.rmSync(temp, { force: true }); }
 }
 async function launchWorker(body, claim) {
   const digest = require("node:crypto").createHash("sha256").update(body).digest("hex");

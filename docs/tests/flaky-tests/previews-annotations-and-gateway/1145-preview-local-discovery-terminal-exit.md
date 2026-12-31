@@ -104,3 +104,10 @@ Stays `open`. Checked by the flake sweep of this group on `main` at `922113751`:
 ## Sweep note (2026-12-16)
 
 Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The owner passed 80 checks and skipped 15 in five repeats. `NODE_ENV=test mise run test:logged -- --name discovery --show-output -- bun scripts/test-under-contention.ts --core 7 --burners 2 -- bun test --cwd apps/backend --preload ../../tests/setup-node.ts ./src/core/previews/local-discovery.test.ts --parallel=1 --rerun-each=5` The real process-tree block explicitly requires Darwin, so this does not exercise the failing terminal. Still needs a loaded Mac with the fixture child's stderr captured before the shell masks its exit status.
+
+## Note (2026-12-31)
+
+Stays `open`. The nightly run's `target-unverified` in this test has another cause
+and its own case, [10944](10944-preview-discovery-listener-check-times-out.md).
+`terminal exited` now carries the last 4 KB of the fixture server's stderr, which
+the sweeps above asked for, so a recurrence says why the server ended.

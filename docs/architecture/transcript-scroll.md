@@ -12,6 +12,8 @@ writes the transcript's scroll position; React Virtuoso renders and measures.
 | --- | --- |
 | `apps/web/src/lib/transcript-scroll/scroll-intent.ts` | Pure transition function: follow intent, pauses, the current navigation and its generation |
 | `apps/web/src/lib/transcript-scroll/transcript-scroll-controller.ts` | The owner: input, observers, bounded navigations, measured convergence, anchors, diagnostics |
+| `apps/web/src/lib/transcript-scroll/frame-settle.ts` | One call after a frame's callbacks and before its paint, whatever order they ran in |
+| `apps/web/src/lib/transcript-scroll/transcript-dom.ts` | Lookups in the rendered rows: a source part, a running tool-group fold |
 | `apps/web/src/lib/transcript-scroll/virtuoso-scroll-adapter.ts` | The only code touching the raw `VirtuosoHandle` or writing the scroller |
 | `apps/web/src/lib/transcript-scroll/scroll-input.ts` | Which input will actually move the transcript (nested scrollers, editors, modals) |
 | `apps/web/src/lib/transcript-scroll/prepend.ts` | Pure-prepend detection for `firstItemIndex` |
@@ -167,6 +169,18 @@ its desired offset and writes at most one correction per phase per frame.
   mutation observer during an operation (list margin and header changes resize
   nothing). The operation's frame is re-requested from each resize delivery
   so it runs after the frame Virtuoso requests for its own measurements.
+- End of frame: that order holds only where resize observers are delivered in
+  the order they were created, as in Chromium. WebKit delivers them in the order
+  they first observed something, and the controller observes the scroller before
+  the list mounts, so there the operation's frame ran first. New rows that
+  measured shorter were corrected before paint, then compensated a second time
+  by Virtuoso after the operation's frame, and the reader's place was drawn up to
+  246 px away for one frame (flake
+  [10971](../tests/flaky-tests/aggregate-validation-runs/10971-webkit-transcript-specs-under-host-load.md)).
+  So each frame of a row or box navigation asks `FrameSettle` for one more
+  measurement: it observes the scroller afresh, which both engines deliver after
+  all of that frame's callbacks and before its paint. It may write one correction
+  of its own. Glides and the journey to the latest message do not use it.
 - A row target stays mounted while it converges, within the keep-mounted
   bound; beyond it the protection is released.
 - Protection overscan only grows for one protected row

@@ -6,7 +6,12 @@
 export { installNodeLog } from "./node-log.js";
 export { relayTiming } from "./relay-timing.js";
 export { SHELL_TARGET, type ShellProof } from "./remote-access-authority.js";
-export { diagnosticsLink, LINK_HEADER, type DiagnosticsLink } from "./diagnostics-link.js";
+export {
+  diagnosticsLink,
+  LINK_HEADER,
+  LINK_STABLE_HEADER,
+  type DiagnosticsLink,
+} from "./diagnostics-link.js";
 export { readNodeDiagnostics } from "./node-diagnostics.js";
 export { parseNodeActionApproval } from "./node-action-requests.js";
 export {

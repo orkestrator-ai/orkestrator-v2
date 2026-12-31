@@ -30,9 +30,15 @@ setDefaultTimeout(SHELL_FIXTURE_TEST_TIMEOUT_MS);
 
 /**
  * Stubs for one init-firewall.sh boot on policy 3; `daemon` decides the filter,
- * and `githubFailures` how many requests to github.com time out first.
+ * `githubFailures` how many requests to github.com time out first, and `record`
+ * whether the gateway was created with the checks.
  */
-function bootFixture(dir: string, daemon: "ready" | "never", githubFailures = 0) {
+function bootFixture(
+  dir: string,
+  daemon: "ready" | "never",
+  githubFailures = 0,
+  record: "on" | "off" = "on",
+) {
   const script = fixtureScript(dir, "init-firewall.sh");
   const filter = join(dir, "egress-filter-stub");
   // The installed daemon path. A daemon that never starts would hold the
@@ -59,7 +65,7 @@ function bootFixture(dir: string, daemon: "ready" | "never", githubFailures = 0)
           'for (my $i = 0; $i < @ARGV; $i++) { if ($ARGV[$i] eq "--ready") { open(my $f, ">", $ARGV[$i + 1]) or die; print {$f} "1\\n"; close $f; } }\n'
       : "exit 1;\n",
   );
-  gatewayPolicy(dir);
+  gatewayPolicy(dir, { record });
   const policy = join(dir, "policy");
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -131,6 +137,27 @@ describe("init-firewall.sh with name checks", () => {
         // Redirects, ahead of Docker's own DNS rules.
         expect(calls).toContain(
           `iptables -t nat -I OUTPUT 1 -p tcp ! --dport 53 -m mark ! --mark ${mark} -m set --match-set allowed-domains dst,dst -j DNAT --to-destination 172.20.0.2:31443`,
+        );
+        // Tuples only an answer opened go to the name-only port, and the
+        // daemon's connections to them carry their own mark. `-I ... 1` puts
+        // the last rule first: that mark passes, then the firewall's own set.
+        const named = "0x6f726c";
+        const order = [
+          `iptables -t nat -I OUTPUT 1 -p tcp ! --dport 53 -m mark ! --mark ${mark} -m set --match-set allowed-answers dst,dst -j DNAT --to-destination 172.20.0.2:31444`,
+          "--match-set allowed-domains dst,dst -j DNAT",
+          `iptables -t nat -I OUTPUT 1 -p tcp -m mark --mark ${named} -j RETURN`,
+        ].map((rule) => calls.indexOf(rule));
+        expect(order).not.toContain(-1);
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+        expect(calls.split("\n").filter((line) => /allowed-answers.*-j ACCEPT/.test(line))).toEqual(
+          [
+            `iptables -A OUTPUT -p tcp -m mark --mark ${named} -m set --match-set allowed-answers dst,dst -j ACCEPT`,
+          ],
+        );
+        expect(calls).toContain("iptables -A OUTPUT -p tcp -d 172.20.0.2 --dport 31444 -j ACCEPT");
+        expect(calls).toContain("ipset create allowed-answers hash:net,port timeout 0");
+        expect(readFileSync(join(dir, "daemon-args"), "utf8")).toContain(
+          `--answers allowed-answers --named-port 31444 --named-mark ${named}`,
         );
         // The tuple proxy explicitly excludes DNS even though its -I puts it first.
         const embeddedGuard = `iptables -A OUTPUT -d 127.0.0.11 -m mark ! --mark ${mark} -j REJECT`;
@@ -275,6 +302,24 @@ describe("init-firewall.sh with name checks", () => {
   });
 });
 
+describe("init-firewall.sh without name checks", () => {
+  test.skipIf(Boolean(NO_GNU_DATE))(
+    titleWithSkip("opens nothing from DNS answers: no set, port or rule for them", NO_GNU_DATE),
+    () => {
+      withDir((dir) => {
+        const result = bootFixture(dir, "ready", 0, "off");
+        expect(result.exitCode).toBe(0);
+        const calls = readFileSync(join(dir, "calls"), "utf8");
+        expect(calls).toContain(
+          "iptables -A OUTPUT -m set --match-set allowed-domains dst,dst -j ACCEPT",
+        );
+        expect(calls).not.toMatch(/31444|0x6f726c|(?:create|match-set) allowed-answers/);
+        expect(() => readFileSync(join(dir, "daemon-args"))).toThrow();
+      });
+    },
+  );
+});
+
 describe("update-firewall.sh --set-domains with name checks", () => {
   // A stateful ipset (as in firewall-refresh.test.ts), and a dig that records
   // the daemon's names at the moment of every lookup.
@@ -314,6 +359,8 @@ esac`;
     writeFileSync(
       join(dir, "check-connections.pl"),
       `${read("docker/orkestrator-egress-filter.pl").replace("main() unless caller;", "")}
+      # As main() has them: the option is required, and an edit writes to the set.
+      $opt{answers} = 'allowed-answers'; $SIG{PIPE} = 'IGNORE';
       $opt{names} = ${JSON.stringify(join(dir, "initial-names"))}; load_names();
       socketpair(my $client, my $peer, PF_UNIX, SOCK_STREAM, 0) or die $!;
       socketpair(my $upstream, my $origin, PF_UNIX, SOCK_STREAM, 0) or die $!;
@@ -338,7 +385,7 @@ esac`;
       "dig",
       `perl '${join(dir, "check-connections.pl")}' >> '${join(dir, "connections")}' 2> '${join(dir, "connection-errors")}' || exit 1; printf '%s: %s\\n' "\${@: -1}" "$(tr '\\n' ';' < "${join(dir, "run-firewall", "egress-names")}")" >> "${join(dir, "lookups")}"; echo "\${@: -1}. 60 IN A 198.51.100.7"`,
     );
-    writeStub(bin, "conntrack", "exit 0");
+    writeStub(bin, "conntrack", `printf '%s\\n' "$*" >> '${join(dir, "revoked")}'`);
     writeStub(bin, "chown", "exit 0");
     return Bun.spawnSync({
       cmd: ["bash", script, "--set-domains", "b.example,b.example:8080"],
@@ -363,6 +410,11 @@ esac`;
         );
         expect(readFileSync(join(dir, "run-firewall", "egress-names"), "utf8")).toBe(
           "b.example tcp:443\nb.example tcp:8080\n",
+        );
+        // The address that left: only connections redirected to the port for
+        // the firewall's own set, never one an answer's address carries.
+        expect(readFileSync(join(dir, "revoked"), "utf8")).toBe(
+          "-D -p tcp --dport 443 --reply-port-src 31443 -d 192.0.2.10\n",
         );
       });
     },

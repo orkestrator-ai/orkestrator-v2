@@ -11,7 +11,7 @@ import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { useAsyncUtilHangWatchdog } from "@/test/async-util-hang-watchdog";
 import { FederationProvider } from "@/components/federation/FederationProvider";
 import type { FileNode } from "@/lib/backend";
-import { FileTreeNode } from "../FileTreeNode";
+import { FileTreeList } from "../FileTreeList";
 import { FileSyncAcrossMachinesProvider } from "./FileSyncContext";
 
 // Monaco does not run in happy-dom; the preview's own wiring is a thin
@@ -139,9 +139,7 @@ function renderTree(items: FileNode[] = [FILE, FOLDER]) {
         nodeId="bk_self"
         scope={{ environmentId: "env-1" }}
       >
-        {items.map((item) => (
-          <FileTreeNode key={item.path} item={item} depth={0} />
-        ))}
+        <FileTreeList nodes={items} />
       </FileSyncAcrossMachinesProvider>
     </FederationProvider>,
   );

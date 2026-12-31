@@ -3933,10 +3933,11 @@ export class OrkestratorBackend {
 
   /**
    * Set once the gateway has bound: its durable token and the origins that
-   * serve this backend, read only on a command handover.
+   * serve this backend, read on a command handover and for the link proofs.
    */
   setSelfAccessSource(source: () => Promise<{ token: string | null; origins: string[] }>): void {
     this.selfAccessSource = source;
+    this.nodes.linkProofAvailable();
   }
 
   /** Cached database diagnostics for gateway transport adapters. */

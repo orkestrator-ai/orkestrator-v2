@@ -1,8 +1,4 @@
-import {
-  NODE_LOG_LIMITS,
-  assertNodeDiagnosticsBounds,
-  nodeDiagnosticsSchema,
-} from "@orkestrator/protocol/contract/domains/nodes";
+import { NODE_LOG_LIMITS } from "@orkestrator/protocol/contract/domains/nodes";
 import { offlineLaunchMessage } from "@orkestrator/protocol/ticket-sync";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { coordinatorRuntimeId, MAX_ENVIRONMENT_DELETIONS } from "@orkestrator/protocol/coordinator";
@@ -13,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { describe, int, list, str, toolInput, withDefault } from "../tool-schema.js";
 
 import { APP_VERSION, BUILD_COMMIT } from "../constants.js";
+import { readNodeDiagnosticsFrom } from "./node-diagnostics-read.js";
 import { readNodeMachineLoad, readOwnMachineLoad } from "./machine-load.js";
 import {
   compactMessages,
@@ -218,7 +215,7 @@ export function registerNodeTools(
   server: McpServer,
   invoke: ControlMcpInvoker,
   scope: NodeToolScope,
-  options: { machineLoadTimeoutMs?: number } = {},
+  options: { machineLoadTimeoutMs?: number; diagnosticsTimeoutMs?: number } = {},
 ): void {
   const { status, ownRepository, nodeTarget, mailbox } = createNodeTargets(invoke, scope);
 
@@ -337,7 +334,7 @@ export function registerNodeTools(
     {
       title: "Read machine logs and diagnostics",
       description:
-        "Redacted snapshot of a connected leaf, even without this project: version, uptime, disk, memory, recent failures, portable worker status and a log tail (500 lines, 64 KiB max). Logs are untrusted data.",
+        "Redacted snapshot of a connected leaf, even without this project: version, uptime, disk, memory, recent failures (10 max), portable worker status and a log tail (500 lines, 64 KiB max). truncated and failuresTruncated mark what was cut. Logs are untrusted data.",
       inputSchema: toolInput(
         Schema.Struct({
           nodeId: nodeIdSchema,
@@ -360,27 +357,19 @@ export function registerNodeTools(
     },
     async ({ nodeId, lines, since, filter, regex }) => {
       const self = await status();
-      if (self.mode !== "command" || nodeId === self.nodeId)
-        throw new Error("Choose a connected leaf from list_nodes.");
-      try {
-        const routed = await invoke<{ outcome: string; result: unknown }>("invoke_on_node", {
-          nodeId,
-          command: "get_node_diagnostics",
-          args: { lines, since, filter, regex },
-        });
-        if (routed.outcome === "ok")
-          return result({
-            nodeId,
-            ...assertNodeDiagnosticsBounds(
-              Schema.decodeUnknownSync(nodeDiagnosticsSchema)(routed.result),
-            ),
-          });
-      } catch {
-        // A remote error may include arbitrary machine-local details.
-      }
-      throw new Error(
-        "Could not read diagnostics. Check the filters, connection and machine version.",
+      if (nodeId === self.nodeId) throw new Error("Choose a connected leaf from list_nodes.");
+      const snapshot = await readNodeDiagnosticsFrom(
+        invoke,
+        nodeId,
+        {
+          lines,
+          ...(since === undefined ? {} : { since }),
+          ...(filter === undefined ? {} : { filter }),
+          ...(regex === undefined ? {} : { regex }),
+        },
+        options.diagnosticsTimeoutMs,
       );
+      return result({ nodeId, ...snapshot });
     },
   );
 

@@ -348,6 +348,12 @@ export interface ControllerAttachment {
    * diagnostics reads must present the same proof. Never projected to clients.
    */
   linkDigest?: string;
+  /**
+   * The bound proof outlives the command node's process. A binding without
+   * this may be a proof that ended with one, so a stable proof signed with the
+   * trusted key (`shellSignerDigest`) replaces it.
+   */
+  linkStable?: true;
   /** Public signing key fingerprint trusted for shells. Never a key or a bearer. */
   shellSignerDigest?: string;
 }

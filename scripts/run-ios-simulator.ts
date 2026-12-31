@@ -50,6 +50,36 @@ function run(command: string, args: string[], capture = false): string {
   return capture ? result.stdout : "";
 }
 
+export interface FirstLaunchCheck {
+  status: number | null;
+  stderr: string;
+  error?: Error;
+}
+
+/**
+ * Why Xcode cannot drive a simulator yet, or undefined when it can.
+ *
+ * Ask this before any `xcrun simctl` call. While Xcode's first-launch setup is
+ * unfinished, for example because CoreSimulator is older than this Xcode needs,
+ * `simctl` starts that setup itself. The setup needs an administrator, so the
+ * call prints nothing and never returns. `-checkFirstLaunchStatus` only reads
+ * the state and answers at once.
+ */
+export function firstLaunchProblem(
+  check: () => FirstLaunchCheck = () =>
+    spawnSync("xcodebuild", ["-checkFirstLaunchStatus"], { env: environment, encoding: "utf8" }),
+): string | undefined {
+  const { status, stderr, error } = check();
+  if (error) return `Could not run xcodebuild: ${error.message}`;
+  if (status === 0) return undefined;
+  const detail = stderr?.trim();
+  return [
+    `Xcode's first-launch setup is not complete (xcodebuild -checkFirstLaunchStatus exited with status ${status ?? "unknown"}), so no simulator can be used.`,
+    "An administrator can finish it with: sudo xcodebuild -runFirstLaunch",
+    ...(detail ? [detail] : []),
+  ].join("\n");
+}
+
 export interface SimulatorArguments {
   deviceName: string;
   help: boolean;
@@ -149,6 +179,9 @@ Environment variables:
   DEVELOPER_DIR                Xcode developer directory`);
     return;
   }
+
+  const setupProblem = firstLaunchProblem();
+  if (setupProblem) fail(setupProblem);
 
   let simulatorList: SimulatorList;
   try {

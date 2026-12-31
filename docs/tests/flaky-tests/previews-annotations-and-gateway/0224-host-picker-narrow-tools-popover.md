@@ -1,7 +1,7 @@
 # Host picker (narrow): "Repository settings" never became visible after "Open tools" (`e2e/agent-testing/browser-gateway.spec.ts`)
 
 - **ID:** 0224
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-10-15
 - **Test:** `host path browsing › host picker creates and browses folders through the authenticated gateway above fullscreen settings (narrow)`
 - **Owning file:** `e2e/agent-testing/browser-gateway.spec.ts:147`
@@ -797,3 +797,35 @@ Report: `output/agent-testing/notes-ready-focused/browser/results.json`.
 The complete committed-head owner and repository validation are reported in
 the implementation handoff. No picker, drawer or maintenance implementation
 was changed.
+
+## Drawer toggle not clickable during startup (reopened), 2026-12-31
+
+**Base.** `e8955630f`, branch `transcript-scroll-fixes-41f050db1526-r1` at
+`860ce19dd`. `mise run flaky:recurrence -- 0224` said the case is resolved, the
+base contains its fix, and to reopen it.
+
+A build pipeline's Test step ran `mise run test:agent:browser:isolated` on
+beelink2 (Linux, no access to the Docker socket): three profiles side by side,
+one worker each. This was the first case of its profile. It failed at line 266,
+`locator.click: Timeout 15000ms exceeded` on the trial click of the drawer
+toggle. The log shows the Docker dialog found and dismissed inside those 15 s.
+The screenshot shows the phone header with the toggle, and a spinner where the
+content belongs. This is a different step from the earlier records: the first
+paint had happened, and the app was still loading behind it.
+
+That profile finished with 50 passed, 9 skipped and this one failed. Load was
+not recorded at the failure; the 15-minute average was 82 when the run had
+just ended, and another profile's page in the same run showed the CPU at 100%.
+The trace exceeded the sanitizer's 64 MiB limit and was removed.
+
+**Rerun.** Both `host picker creates` cases passed on a fresh `--fixture
+--headless --no-agent-credentials --agent-platforms codex` profile, one worker,
+load average 34 to 50: the desktop case took 11.2 s and the narrow case 25.5 s.
+The whole owning file was not rerun alone.
+
+```sh
+bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts --workers=1 e2e/agent-testing/browser-gateway.spec.ts --grep 'host picker creates'
+```
+
+The branch changes transcript scrolling, and no transcript was open on this
+page. Slow startup on a busy host is likely, not proved. No test was changed.

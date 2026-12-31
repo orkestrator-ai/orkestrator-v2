@@ -11,7 +11,7 @@ import {
   richInteractionErrorMessage,
 } from "@/lib/chat/rich-interaction-errors";
 import { newIdempotencyKey } from "@/lib/chat/rich-interactions";
-import { formatElapsed } from "@/lib/format-elapsed";
+import { formatElapsed, formatElapsedTenths } from "@/lib/format-elapsed";
 import { browserPreviewTraceApi } from "@/lib/native/browser-preview";
 import { useNodeScope } from "@/lib/node-scope/providers";
 import { cn } from "@/lib/utils";
@@ -318,7 +318,7 @@ export function DemonstrationRecorder({
                     }
                   />
                   <span>
-                    {index + 1}. {(step.offsetMs / 1000).toFixed(1)}s{" "}
+                    {index + 1}. {formatElapsedTenths(step.offsetMs)}{" "}
                     <span className="font-medium">{step.action}</span>{" "}
                     {step.target
                       ? [step.target.role, step.target.label ?? step.target.text]

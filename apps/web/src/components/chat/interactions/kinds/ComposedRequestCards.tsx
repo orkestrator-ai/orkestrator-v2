@@ -6,7 +6,7 @@ import {
   type DemonstrationSpec,
   type VoiceRequestSpec,
 } from "@orkestrator/protocol/rich-interactions";
-import { formatElapsed } from "@/lib/format-elapsed";
+import { formatElapsed, formatElapsedTenths } from "@/lib/format-elapsed";
 import { cn } from "@/lib/utils";
 import { ContentRefPreview, RefChip, type KindProps } from "../shared";
 
@@ -108,7 +108,7 @@ export function DemonstrationCard({ view, spec }: KindProps<DemonstrationSpec>) 
             )}
           >
             <span className="text-muted-foreground">
-              {index + 1}. {(step.offsetMs / 1000).toFixed(1)}s
+              {index + 1}. {formatElapsedTenths(step.offsetMs)}
             </span>{" "}
             <span className="font-medium">{step.action}</span>{" "}
             {step.target

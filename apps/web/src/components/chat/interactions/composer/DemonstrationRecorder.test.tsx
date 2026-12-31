@@ -37,7 +37,11 @@ const trace: BrowserPreviewTraceResult = {
   stopReason: "time-limit",
 };
 
-function fixture(initial: "idle" | "recording" | "stopped", elapsedMs = 10) {
+function fixture(
+  initial: "idle" | "recording" | "stopped",
+  elapsedMs = 10,
+  result: BrowserPreviewTraceResult = trace,
+) {
   let mode = initial;
   const status = () => ({
     recording: mode === "recording",
@@ -54,7 +58,7 @@ function fixture(initial: "idle" | "recording" | "stopped", elapsedMs = 10) {
     status: mock(async () => status()),
     stop: mock(async (_tab: string, retain?: boolean) => {
       mode = retain ? "stopped" : "idle";
-      return trace;
+      return result;
     }),
     mark: mock(async () => status()),
   } satisfies BrowserPreviewTraceApi;
@@ -102,6 +106,21 @@ test.each([
 ])("shows a recording of %p ms as %p", async (elapsedMs, expected) => {
   fixture("recording", elapsedMs);
   expect((await screen.findByText(/Recording https/)).textContent).toContain(` · ${expected} · `);
+});
+
+test("the review list shows a late step's time in minutes and seconds", async () => {
+  const [first, second] = trace.steps;
+  fixture("stopped", 10, {
+    ...trace,
+    durationMs: 125_000,
+    steps: [
+      { ...first!, offsetMs: 12_500 },
+      { ...second!, offsetMs: 95_000 },
+    ],
+  });
+  await screen.findByText(/Review before sending: 2 step/);
+  expect(screen.getByRole("checkbox", { name: /^1\. 12\.5s click/ })).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: /^2\. 1m 35s mark/ })).toBeTruthy();
 });
 
 test("auto stop enters review and retries send with the same reviewed steps and key", async () => {

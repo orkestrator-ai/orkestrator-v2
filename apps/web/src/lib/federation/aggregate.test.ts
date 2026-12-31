@@ -67,15 +67,15 @@ function machine(id: string, name: string, extra: Partial<MachineView> = {}): Ma
   };
 }
 
-const mini = machine("mini", "Mac mini", {
+const studio = machine("studio", "Studio", {
   bound: true,
   colorToken: "violet",
-  projects: [project("bk_mini", "p1", "Orkestrator", "github.com/acme/orkestrator")],
+  projects: [project("bk_studio", "p1", "Orkestrator", "github.com/acme/orkestrator")],
   environmentsByProject: new Map([
     [
       "p1",
       [
-        environment("bk_mini", "env-1", "p1", {
+        environment("bk_studio", "env-1", "p1", {
           activity: "working",
           activityUpdatedAt: "2026-10-21T10:00:00Z",
           lastActivityAt: "2026-10-21T10:00:00Z",
@@ -133,7 +133,7 @@ describe("aggregate projections", () => {
     });
     const empty = machine("empty", "Empty");
     // The offline laptop was read before: its cached row is its last known list.
-    expect(totals([mini, vps, laptop, leaf, empty], 1)).toBe("5 machines · 0/4 environments");
+    expect(totals([studio, vps, laptop, leaf, empty], 1)).toBe("5 machines · 0/4 environments");
     expect(totals([leaf], 1)).toBe("2 machines · 0/2 environments");
     // A loaded empty machine and a loaded empty local list are an exact zero.
     expect(totals([empty], 0)).toBe("2 machines · 0 environments");
@@ -154,7 +154,7 @@ describe("aggregate projections", () => {
       ]),
     });
     // This window's machine comes from the local numbers, never its summary.
-    expect(totals([mini, leaf], 3, { localActive: 2 })).toBe("2 machines · 3/5 environments");
+    expect(totals([studio, leaf], 3, { localActive: 2 })).toBe("2 machines · 3/5 environments");
     expect(totals([{ ...leaf, truncated: true }], 3, { localActive: 2 })).toBe(
       "2 machines · 3/5+ environments",
     );
@@ -241,26 +241,26 @@ describe("aggregate projections", () => {
   });
 
   test("activity puts attention first and breaks ties deterministically", () => {
-    const rows = activityRows([mini, vps, laptop]);
+    const rows = activityRows([studio, vps, laptop]);
     expect(rows.map((row) => `${row.environment.ref.backendId}/${row.environment.name}`)).toEqual([
       "bk_vps/env-1",
       "bk_laptop/env-9",
-      "bk_mini/env-1",
+      "bk_studio/env-1",
     ]);
   });
 
   test("newest and oldest first order by activity time, with working rows below", () => {
     const names = (rows: ReturnType<typeof activityRows>) =>
       rows.map((row) => `${row.environment.ref.backendId}/${row.environment.name}`);
-    expect(names(activityRows([mini, vps, laptop], "newest"))).toEqual([
+    expect(names(activityRows([studio, vps, laptop], "newest"))).toEqual([
       "bk_vps/env-1",
       "bk_laptop/env-9",
-      "bk_mini/env-1",
+      "bk_studio/env-1",
     ]);
-    expect(names(activityRows([mini, vps, laptop], "oldest"))).toEqual([
+    expect(names(activityRows([studio, vps, laptop], "oldest"))).toEqual([
       "bk_laptop/env-9",
       "bk_vps/env-1",
-      "bk_mini/env-1",
+      "bk_studio/env-1",
     ]);
   });
 
@@ -352,17 +352,17 @@ describe("aggregate projections", () => {
   });
 
   test("filtering changes presentation only", () => {
-    expect(filterMachines([mini, vps, laptop], ["vps"])).toEqual([vps]);
-    expect(filterMachines([mini, vps, laptop], ["laptop", "mini"])).toEqual([mini, laptop]);
-    expect(filterMachines([mini, vps], [])).toHaveLength(2);
+    expect(filterMachines([studio, vps, laptop], ["vps"])).toEqual([vps]);
+    expect(filterMachines([studio, vps, laptop], ["laptop", "studio"])).toEqual([studio, laptop]);
+    expect(filterMachines([studio, vps], [])).toHaveLength(2);
   });
 
   test("a filter naming no known machine shows every machine", () => {
-    expect(filterMachines([mini, vps], ["gone"])).toEqual([mini, vps]);
-    expect(Array.from(shownMachineIds([mini, vps], ["gone", "vps"]))).toEqual(["vps"]);
-    expect(isMachineFilterActive([mini, vps], ["gone"])).toBe(false);
-    expect(isMachineFilterActive([mini, vps], ["mini", "vps"])).toBe(false);
-    expect(isMachineFilterActive([mini, vps], ["vps"])).toBe(true);
+    expect(filterMachines([studio, vps], ["gone"])).toEqual([studio, vps]);
+    expect(Array.from(shownMachineIds([studio, vps], ["gone", "vps"]))).toEqual(["vps"]);
+    expect(isMachineFilterActive([studio, vps], ["gone"])).toBe(false);
+    expect(isMachineFilterActive([studio, vps], ["studio", "vps"])).toBe(false);
+    expect(isMachineFilterActive([studio, vps], ["vps"])).toBe(true);
   });
 
   test("CL-03: shared colours are reported, never resolved automatically", () => {

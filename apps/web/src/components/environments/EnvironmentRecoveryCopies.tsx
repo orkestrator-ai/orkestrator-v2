@@ -26,7 +26,10 @@ import type { Environment } from "@/types";
 import { formatBytes } from "@/components/docker/docker-stats-format";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { createLogger, formatLogError } from "@/lib/logger";
 import { usePushSubscription } from "@/lib/push/push-subscriptions";
+
+const log = createLogger("web.environment");
 
 const REASONS: Record<RecoveryCopyReason, string> = {
   "migrate-source": "Container before moving to persistent storage",
@@ -55,6 +58,30 @@ function describePresence(copy: RecoveryCopy): string | null {
  */
 export const RECORD_CHECK_MS = 3_000;
 
+/**
+ * The waits before a failed list is read again by itself. After the last one
+ * it is read only on Try again or when the lifecycle record changes, and each
+ * of those starts the waits over.
+ */
+export const LIST_RETRY_MS = [2_000, 5_000, 15_000, 30_000] as const;
+
+/** The newest read of the list failed, after this many automatic retries. */
+interface ListFailure {
+  retries: number;
+}
+
+/** Keeps a size measured earlier for a copy the new answer has no size for. */
+function withKnownSizes(next: RecoveryCopyList, known: RecoveryCopyList | null): RecoveryCopyList {
+  const sizes = new Map(known?.copies.map((copy) => [copy.copyId, copy.sizeBytes]));
+  return {
+    ...next,
+    copies: next.copies.map((copy) => ({
+      ...copy,
+      sizeBytes: copy.sizeBytes ?? sizes.get(copy.copyId) ?? null,
+    })),
+  };
+}
+
 type PendingAction = { kind: "restore" | "discard"; copy: RecoveryCopy } | null;
 
 interface EnvironmentRecoveryCopiesProps {
@@ -79,6 +106,9 @@ export function EnvironmentRecoveryCopies({
   const { scope } = useScopesWithCommandFallback();
   const [list, setList] = useState<RecoveryCopyList | null>(null);
   const [loading, setLoading] = useState(true);
+  const [failure, setFailure] = useState<ListFailure | null>(null);
+  // The list read whose copies' sizes are asked for next.
+  const [sizesFor, setSizesFor] = useState<number | null>(null);
   const [pending, setPending] = useState<PendingAction>(null);
   const [working, setWorking] = useState(false);
 
@@ -86,19 +116,32 @@ export function EnvironmentRecoveryCopies({
   const [listedId, setListedId] = useState(environment.id);
   if (listedId !== environment.id) {
     setListedId(environment.id);
+    setList(null);
+    setFailure(null);
+    setSizesFor(null);
     setLoading(true);
   }
 
   const listRequest = useRef(0);
-  const fetchList = useCallback(async () => {
-    const request = ++listRequest.current;
-    const result = await nodeBackend
-      .listRecoveryCopies(environment.id, { measureSize: true })
-      .catch(() => null);
-    if (request !== listRequest.current) return;
-    setList(result);
-    setLoading(false);
-  }, [environment.id, nodeBackend]);
+  const fetchList = useCallback(
+    async (retries = 0) => {
+      const request = ++listRequest.current;
+      const { copies, error } = await nodeBackend.listRecoveryCopies(environment.id).then(
+        (answer) => ({ copies: answer, error: undefined }),
+        (reason: unknown) => ({ copies: null, error: reason }),
+      );
+      if (request !== listRequest.current) return;
+      if (!copies) {
+        log.warn("recovery-copies.read-failed", { retries, error: formatLogError(error) });
+      }
+      // A failed read leaves what is already shown in place.
+      setList((known) => (copies ? withKnownSizes(copies, known) : known));
+      setSizesFor((current) => (copies ? (copies.copies.length > 0 ? request : null) : current));
+      setFailure(copies ? null : { retries });
+      setLoading(false);
+    },
+    [environment.id, nodeBackend],
+  );
 
   const load = useCallback(() => {
     setLoading(true);
@@ -111,6 +154,48 @@ export function EnvironmentRecoveryCopies({
       listRequest.current += 1;
     };
   }, [fetchList]);
+
+  // The copies are read first and their sizes after: Docker measures every
+  // volume for them, which can take minutes or fail on a busy host, and the
+  // copies must not wait for that or be lost with it.
+  useEffect(() => {
+    if (sizesFor === null) return;
+    let cancelled = false;
+    nodeBackend.listRecoveryCopies(environment.id, { measureSize: true }).then(
+      (measured) => {
+        if (cancelled) return;
+        setList((known) =>
+          known && known.revision > measured.revision ? known : withKnownSizes(measured, known),
+        );
+      },
+      (error: unknown) => {
+        if (cancelled) return;
+        log.warn("recovery-copies.sizes-failed", { error: formatLogError(error) });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [environment.id, nodeBackend, sizesFor]);
+
+  // Reads a failed list again by itself, a limited number of times.
+  const retryDelay = failure && !loading ? LIST_RETRY_MS[failure.retries] : undefined;
+  useEffect(() => {
+    if (!failure || retryDelay === undefined) return;
+    // One read per wait: its own failure starts the next, longer one.
+    let started = false;
+    return startCoordinatedPoll({
+      resource: "environment-recovery-copies-retry",
+      target: environment.id,
+      intervalMs: retryDelay,
+      scope,
+      read: () => {
+        if (started) return;
+        started = true;
+        return fetchList(failure.retries + 1);
+      },
+    });
+  }, [environment.id, failure, fetchList, retryDelay, scope]);
 
   // A rebuild, restore or reset finishing while this is open (started here,
   // from another window or from the CLI) changes the lifecycle record's
@@ -160,7 +245,33 @@ export function EnvironmentRecoveryCopies({
     };
   }, [environment.id, load, nodeBackend, pushHealthy]);
 
+  const retryButton = (
+    <Button
+      type="button"
+      variant="outline"
+      size="sm"
+      className="shrink-0"
+      disabled={loading}
+      onClick={() => void load()}
+    >
+      {loading ? "Trying again…" : "Try again"}
+    </Button>
+  );
+
   if (!list || list.copies.length === 0) {
+    if (failure) {
+      return (
+        <div className="flex items-center justify-between gap-2 rounded-md border p-3">
+          <div role="alert" className="min-w-0 text-sm">
+            <p className="font-medium text-failure">Recovery copies could not be read</p>
+            <p className="text-muted-foreground">
+              This environment may still have copies. A failed read does not remove them.
+            </p>
+          </div>
+          {retryButton}
+        </div>
+      );
+    }
     return loading ? (
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Loader2 className="h-4 w-4 animate-spin" /> Checking recovery copies…
@@ -232,6 +343,14 @@ export function EnvironmentRecoveryCopies({
         Kept until you delete them. {list.copies.length} of {list.limit} used; another rebuild or
         reset that keeps a copy needs a free slot.
       </p>
+      {failure ? (
+        <div className="flex items-center justify-between gap-2">
+          <p role="alert" className="min-w-0 text-sm text-failure">
+            The recovery copies could not be read again. This list may be out of date.
+          </p>
+          {retryButton}
+        </div>
+      ) : null}
       <ul className="flex flex-col gap-2">
         {list.copies.map((copy) => (
           <li

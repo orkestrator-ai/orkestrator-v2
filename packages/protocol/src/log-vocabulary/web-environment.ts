@@ -26,6 +26,10 @@ export const WEB_ENVIRONMENT_LOG_AREAS = defineLogAreas({
       "restart.failed": "Restarting an environment from the renderer failed.",
       "status-sync.failed": "An environment's status could not be synced from the backend.",
       "list.refresh-failed": "A background refresh of a project's environments failed.",
+      "recovery-copies.read-failed":
+        "Container settings could not read an environment's recovery copies; they are read again after a wait, up to a limit.",
+      "recovery-copies.sizes-failed":
+        "Container settings listed an environment's recovery copies but could not read their sizes.",
       "setup-snapshot.reconcile-failed": "An environment's setup state could not be reconciled.",
       "rename.listen-failed": "The environment-renamed listener could not be registered.",
       "rename.received": "An environment-renamed event arrived.",

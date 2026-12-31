@@ -745,6 +745,60 @@ describe("agent schedules", () => {
   });
 });
 
+test("a repeated schedule.create sets no second timer after the first was removed", async () => {
+  const { harness } = await setup();
+  await enableScheduling(harness);
+  const clock = { now: Date.now() };
+  let fires = 0;
+  const scheduler = new ScheduledJobService({
+    store: harness.storage.scheduledJobStore(),
+    now: () => clock.now,
+    executor: {
+      validate: async () => {},
+      execute: async () => {
+        fires += 1;
+        return { ok: true, outcome: {} };
+      },
+    } as unknown as ScheduledJobExecutor,
+    defaultTimeZone: () => "UTC",
+  });
+  harness.context.scheduledJobs = scheduler;
+  const create = () =>
+    harness.call<{ scheduleId: string }>(
+      "schedule.create",
+      {
+        at: "+1m",
+        action: {
+          kind: "action",
+          action: "mail.send",
+          input: { toEnvironmentId: "env-1", toTabId: "agent", body: "Check" },
+        },
+      },
+      { requestId: "once-only" },
+    );
+  const tick = async () => {
+    await scheduler.tick();
+    await scheduler.idle();
+  };
+  const first = await create();
+  if (!first.ok) throw new Error(first.error.message);
+  clock.now += 60_000;
+  await tick();
+  clock.now += SCHEDULED_JOB_LIMITS.finishedRetentionMs + 1;
+  await tick();
+  expect(scheduler.list({ kind: "operator" })).toHaveLength(0);
+
+  // The scheduler kept no receipt: the operation ledger answers.
+  const repeated = await create();
+  if (!repeated.ok) throw new Error(repeated.error.message);
+  expect(repeated.receipt).toMatchObject({ replayed: true });
+  expect(repeated.result.scheduleId).toBe(first.result.scheduleId);
+  clock.now += 60 * 60_000;
+  await tick();
+  expect(scheduler.list({ kind: "operator" })).toHaveLength(0);
+  expect(fires).toBe(1);
+});
+
 function interruptSettlement(harness: PublicApiHarness) {
   const store = harness.storage.scheduledJobStore();
   const mutate = store.mutate.bind(store);

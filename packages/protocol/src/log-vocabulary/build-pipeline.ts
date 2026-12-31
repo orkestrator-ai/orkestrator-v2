@@ -37,6 +37,8 @@ export const BUILD_PIPELINE_LOG_AREAS = defineLogAreas({
       "long-check.cancel-failed": "A long check could not be cancelled when its pipeline stopped.",
       "long-check.comment-failed":
         "A settled long check's result could not be written on the ticket; it is retried a few times.",
+      "start.failed":
+        "A build already answered as recorded could not finish starting; the pipeline holds the failure.",
       "network-preference.save-failed":
         "The network access chosen for a new build could not be remembered for its project; the build still runs.",
       "completion-notes.publish-failed":

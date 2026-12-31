@@ -300,21 +300,30 @@ export function registerCoordinatorNodeTicketCommands(register: CommandRegistrar
   );
 }
 
+/** Whether `taskId` is a ticket of this board, which then records where its build runs. */
+export async function isBoardTicket(
+  context: CommandContext,
+  projectId: string,
+  taskId: unknown,
+): Promise<boolean> {
+  const ticketId = typeof taskId === "string" ? taskId.trim() : "";
+  return !!ticketId && belongs(await context.storage.kanban.getKanbanTask(ticketId), projectId);
+}
+
 /**
  * Before `start_build_pipeline` with a `nodeId`: when `taskId` is a ticket on
  * this board, make sure the node has its copy now, so the node links the
- * build to the same id. Returns whether the ticket is this board's (the caller
- * then records where its build runs).
+ * build to the same id.
  */
 export async function prepareRemoteBuildTicket(
   context: CommandContext,
   projectId: string,
   node: { nodeId: string; nodeName: string },
   taskId: unknown,
-): Promise<boolean> {
+): Promise<void> {
   const ticketId = typeof taskId === "string" ? taskId.trim() : "";
   const own = ticketId ? await context.storage.kanban.getKanbanTask(ticketId) : null;
-  if (!belongs(own, projectId)) return false;
+  if (!belongs(own, projectId)) return;
   const service = context.nodeCoordination?.ticketSync;
   if (!service) throw new Error("Ticket sync is not available in this backend.");
   const state = await service.sync(node.nodeId);
@@ -337,5 +346,4 @@ export async function prepareRemoteBuildTicket(
       { code: "coordinator-build-ticket-required" },
     );
   }
-  return true;
 }

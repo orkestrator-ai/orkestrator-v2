@@ -1349,6 +1349,8 @@ for (const remote of [false, true]) {
       delegationBaseBranch: "main",
       delegationBaseCommit: BASE,
     };
+    // The fixture's checkout has no Git history to verify the base in.
+    commands.set("verify_project_launch_base", async () => ({ contained: true }));
     let creations = 0;
     const service = new BuildPipelineService(
       storage,

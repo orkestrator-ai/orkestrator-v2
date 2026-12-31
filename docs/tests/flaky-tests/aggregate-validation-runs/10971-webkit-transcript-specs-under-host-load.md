@@ -39,10 +39,10 @@ three and the last run in the page, and the wheel turns before any probe starts.
   base's code took no sample in 4 of 4 runs of the reflow case and 6 of 6 of the
   paging case. The probe would need the clocks of whatever moves its layout. The
   cases also wait a fixed 800 ms, which may hold fewer than ten slow frames.
-- **The anchor off by 213.25 or 246 px.** Not explained. The values repeat
-  exactly, on the base's code too, so a sampled layout had the reader's part one
-  row's height away. Whether a reader sees that frame in Safari was not
-  established.
+- **The anchor off by 213.25 or 246 px.** The values repeat exactly, on the base's
+  code too: a sampled layout had the reader's part one row's height away. For the
+  246 px case that layout was also drawn on screen, see the last section. Why the
+  app draws it is not explained.
 - **The wheel and the prompt rail.** Seen in the runs above only; not explained.
 
 ## The Test step's WebKit runs (2026-12-31)
@@ -85,3 +85,26 @@ recorded.
 - **Likely fix:** `scrollQuiet` (`e2e/scroll-quiet.ts`) after the wheel, before
   the row is picked, as `VirtuosoFollow.spec.ts` does. It loosens no check. It was
   left out of this branch, which does not cause the failure.
+
+## The widening case failed its retry too (2026-12-31)
+
+At `c74d1be80` the Test step ran `TranscriptPaging.spec.ts` in WebKit again. The
+load average was about 90 on 16 cores just after it. `native: widening the first
+window holds a reader who scrolled up` (mobile) failed twice, `maxError` 246 both
+times. The desktop case failed once, by 12, and passed on its retry. Three find
+cases also failed once, as in the first Test step.
+
+- **The jump is on screen.** The screencasts in the three traces show it. In each,
+  the list stands still after the wheel. The first new frame after the full read
+  was released (190 to 250 ms later) has every row lower, and the next one, 37 to
+  47 ms on, has them back. Measured in the images, the rows moved by 232 px in both
+  mobile runs and by 9 px on desktop, which is 246 and about 12 CSS px at the
+  images' scale. These are the probe's own values.
+- **So this is a fault of the app in WebKit, not of the test:** when earlier
+  messages land above a reader, one frame can show their place moved. The test is
+  right to fail, and its limit must not be raised.
+- **Not from the branch.** It changes no app code. This probe names no animation,
+  so it samples by the base's rule, and the base's code failed by the same 246 px
+  (3 of 24, first table).
+- **Open:** why WebKit draws that frame, and whether real Safari does the same.
+  The 213.25 px case was not looked at this way.

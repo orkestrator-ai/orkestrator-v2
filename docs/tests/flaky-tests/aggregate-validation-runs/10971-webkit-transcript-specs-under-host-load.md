@@ -22,12 +22,12 @@ about 65: three passed, and `TranscriptPaging.spec.ts` failed another case.
 | Test | File | Failure | Whole file again | Same case on the base's code |
 | --- | --- | --- | --- | --- |
 | `a detached reader holds their place through a reflow in either direction` | `e2e/StreamingTranscript.spec.ts` | 9 samples, more than 10 expected | passed | failed 2 of 8 |
-| `native: paging before prose in a byte-bounded view holds the original tool position` | `e2e/TranscriptPaging.spec.ts` | `maxError` 213.25, at most 2 expected | this case passed | failed 2 of 14, by 213.25 |
+| `native: paging before prose in a byte-bounded view holds the original tool position` | `e2e/TranscriptPaging.spec.ts` | `maxError` 213.25, at most 2 expected | this case passed | failed 2 of 19, by 213.25 |
 | `native: widening the first window holds a reader who scrolled up` | `e2e/TranscriptPaging.spec.ts` | `maxError` 246, at most 2 expected | failed only here | failed 3 of 24, by 246 |
 | `a live group growing below a released reader preserves their place with no-preference motion` | `e2e/ToolGroupFold.spec.ts` | `releaseReader`: a wheel left the list 148 px from its end for 30 s | passed | passed 9 of 9 |
 | `prompt rail glides to a distant virtualized row and reader wheel cancels ownership` | `e2e/TranscriptPromptNavigator.spec.ts` | the prompt's row rested 1.5 px from its place, at most 1 expected | passed | passed 15 of 15 |
 
-On the branch the same cases failed 2 of 8, 3 of 14 (one of them with 4
+On the branch the same cases failed 2 of 8, 4 of 19 (two of them with 4 and 6
 samples), 7 of 24, 0 of 9 and 4 of 15. The branch does not change what the first
 three and the last run in the page, and the wheel turns before any probe starts.
 

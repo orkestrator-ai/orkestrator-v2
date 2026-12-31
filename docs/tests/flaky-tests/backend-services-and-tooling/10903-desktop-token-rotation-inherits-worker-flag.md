@@ -29,3 +29,10 @@
   [10882](10882-fixed-limits-shorter-than-the-work.md).
 - **Checked beside it:** 84 other files that own a named test passed once with the
   variables of a portable worker in place (3,439 passed, 7 skipped).
+- **Two more tests with this cause:** `capabilities across two real backends…` in
+  `apps/backend/tests/capabilities-two-node.integration.test.ts` and `machine load
+  crosses two real backends…` in
+  `apps/backend/tests/control-mcp-machine-load.integration.test.ts`. No old row names
+  them, so they were not among the 84. They failed on the base as well, with `A
+  portable worker cannot register machines.` Both now call `leavePortableWorker`, and
+  both files passed with the variable set.

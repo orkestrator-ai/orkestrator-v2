@@ -16,7 +16,8 @@
  * A project folder can also be from before the file was tracked. Its own commit
  * then says nothing about its copy, so the history of the environment's commit
  * is asked: contents that Git had for the file at some point are an older copy,
- * and any others are the user's.
+ * and any others are the user's. A file the user staged there is not such a
+ * copy: adding it was a change they made.
  *
  * Two questions decide it, and a container answers them at different times:
  *
@@ -67,9 +68,9 @@ type CopyState = (typeof COPY_STATES)[number];
  *
  * - `unchanged`: the user has no version of their own;
  * - `changed`: the user does;
- * - `untracked`: the folder's own commit does not have the file, so only the
- *   history of the environment's commit can tell the user's version from an
- *   older one;
+ * - `untracked`: neither the folder's own commit nor its index has the file, so
+ *   only the history of the environment's commit can tell the user's version
+ *   from an older one;
  * - `unknown`: Git could not say;
  * - `missing`: there is no copy, here or from another machine;
  * - `filtered`: the user has no version of their own, but a Git filter keeps
@@ -78,7 +79,8 @@ type CopyState = (typeof COPY_STATES)[number];
 export type ProjectCopies = Record<CopyState, string[]> & {
   /**
    * The Git object each untracked copy would be. Only for a container, whose
-   * setup compares them later. A copy Git could not read has none.
+   * setup compares them later. A copy Git could not read has none, and is then
+   * `unknown` to setup.
    */
   untrackedObjects?: ReadonlyMap<string, string>;
 };
@@ -131,7 +133,8 @@ async function hasCopy(root: string, file: string): Promise<boolean> {
 /**
  * Sorts the given files by whether the user changed them in the project
  * folder. Changed means different from the folder's own commit, staged or
- * not. A file that commit does not have is `untracked`.
+ * not, so a file the user staged that the commit lacks is changed too. A file
+ * that neither the commit nor the index has is `untracked`.
  *
  * `seeded` names the files another machine sent because this project folder
  * lacks them: with no copy here there is no change of the user's to keep.
@@ -150,13 +153,14 @@ export async function readProjectCopies(
   if (present.length > 0) {
     try {
       const unchanged = await unchangedFiles(projectPath, present);
-      const others = present.filter((file) => !unchanged.has(file));
-      const tracked =
-        others.length > 0 ? await committedFiles(projectGit(projectPath), others) : new Map();
+      const known = await knownFiles(
+        projectGit(projectPath),
+        present.filter((file) => !unchanged.has(file)),
+      );
       for (const file of present) {
         states.set(
           file,
-          unchanged.has(file) ? "unchanged" : tracked.has(file) ? "changed" : "untracked",
+          unchanged.has(file) ? "unchanged" : known.has(file) ? "changed" : "untracked",
         );
       }
     } catch {
@@ -375,6 +379,14 @@ async function committedFiles(git: Git, files: readonly string[]): Promise<Map<s
   return committed;
 }
 
+/** Those of the files that the commit checked out in a folder or its index has. */
+async function knownFiles(git: Git, files: readonly string[]): Promise<Set<string>> {
+  // Without a path Git would list the whole index.
+  if (files.length === 0) return new Set();
+  const staged = records(await git(["ls-files", "-z", "--", ...files]));
+  return new Set([...(await committedFiles(git, files)).keys(), ...staged]);
+}
+
 /**
  * The Git object each copy in the project folder would be in the repository
  * `git` runs in, whose attributes decide the stored form. A link is never
@@ -399,7 +411,7 @@ async function copiesAsObjects(
         objects.set(file, object.trim());
       }
     } catch {
-      // Without an object it matches no version, so the copy is used and named.
+      // Without an object it cannot be compared, so `decide` calls it unknown.
     }
   }
   return objects;
@@ -456,7 +468,9 @@ function decide(
   files: readonly string[],
   copies: ProjectCopies,
   committed: ReadonlyMap<string, GitFile>,
-  /** The untracked copies that are an older version, or null when Git could not say. */
+  /** The untracked copies that Git could read, which are the only ones compared. */
+  objects: ReadonlyMap<string, string>,
+  /** Those of them that are an older version, or null when Git could not say. */
   past: ReadonlySet<string> | null,
 ): ListedFileDecision {
   const inCommit = (...states: CopyState[]) => {
@@ -464,13 +478,16 @@ function decide(
     return files.filter((file) => committed.has(file) && wanted.has(file));
   };
   const untracked = new Set(copies.untracked);
+  const compared = (file: string) => past !== null && objects.has(file);
   return {
     leftToGit: inCommit("unchanged", "missing", "untracked").filter(
       (file) => !untracked.has(file) || past?.has(file),
     ),
     userVersion: inCommit("changed"),
-    untracked: past ? inCommit("untracked").filter((file) => !past.has(file)) : [],
-    unknown: past ? inCommit("unknown") : inCommit("unknown", "untracked"),
+    untracked: inCommit("untracked").filter((file) => compared(file) && !past?.has(file)),
+    unknown: inCommit("unknown", "untracked").filter(
+      (file) => !untracked.has(file) || !compared(file),
+    ),
   };
 }
 
@@ -493,7 +510,7 @@ export async function decideWorktreeFiles(
   const copies = await readProjectCopies(projectPath, inCommit, seeded);
   const objects = await copiesAsObjects(git, projectPath, copies.untracked);
   const past = await filesWithPastVersion(git, objects).catch(() => null);
-  return decide(files, copies, committed, past);
+  return decide(files, copies, committed, objects, past);
 }
 
 /** Docker passes a label as one argument, which Linux bounds at 128 KiB. */
@@ -684,7 +701,7 @@ export async function leaveContainerFilesToGit(
   } catch (error) {
     historyError = formatLogError(error);
   }
-  const decision = decide(files, copies, committed, past);
+  const decision = decide(files, copies, committed, candidates, past);
   const missing = new Set(copies.missing);
   const { notDropped, error = historyError } = await dropStagedCopies(
     containerId,

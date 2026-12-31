@@ -294,8 +294,11 @@ test("creation records what the project folder said about each listed file", asy
   // The folder has no added.md: only the cloned commit can tell whether that is an error.
   const listed = ["skill.md", "mine.md", "secret.json", "added.md"];
   const { create, commands } = await createWithProject(project, listed, false, undefined, true);
+  // The folder's commit does not have secret.json, so setup needs its object to compare it.
+  const secret = (await git("hash-object", "secret.json")).stdout.trim();
   expect(create).toContain(
-    "--label orkestrator-project-files-state.0=skill.md=unchanged,mine.md=changed,secret.json=changed,added.md=missing ",
+    "--label orkestrator-project-files-state.0=skill.md=unchanged,mine.md=changed," +
+      `secret.json=untracked:${secret},added.md=missing `,
   );
   expect(create).not.toContain("orkestrator-project-files-state.1");
   expect(commands.some((line) => line.endsWith("seed-container:/project-files"))).toBe(true);
@@ -324,10 +327,11 @@ test("creation records Environment Files matches and an unlisted opencode.json t
     patterns,
     true,
   );
+  const own = (await git("hash-object", "config/own.env")).stdout.trim();
   expect(create).toContain(
     "--label orkestrator-project-files-state.0=skill.md=unchanged,.env=unchanged," +
       "config%2Fapp.env=unchanged,opencode.json=unchanged,.env.local=changed," +
-      "config%2Fown.env=changed ",
+      `config%2Fown.env=untracked:${own} `,
   );
   expect(create).not.toContain("MINE=1");
   // All of them are still staged: only the cloned commit can tell which it tracks.

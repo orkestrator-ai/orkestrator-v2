@@ -1270,26 +1270,30 @@ matches and `opencode.json`, listed or not.
 | --- | --- |
 | Not tracked by the environment's commit | The project folder's copy |
 | Tracked, no uncommitted change in the project folder | Git's version; nothing is copied |
-| Tracked, changed in the project folder and not committed | The project folder's copy |
-| Tracked, but not by the project folder's commit, and the copy there is a version Git once had | Git's version |
-| Tracked, but not by the project folder's commit, and the copy there is no version Git had | The project folder's copy, and the setup log says so |
+| Tracked, changed or newly staged in the project folder and not committed | The project folder's copy |
+| Tracked, but neither in the project folder's commit nor staged there, and the copy there is a version Git once had | Git's version |
+| Tracked, but neither in the project folder's commit nor staged there, and the copy there is no version Git had | The project folder's copy, and the setup log says so |
 | Tracked, but Git cannot answer | The project folder's copy, and the setup log says so |
 | Tracked and not changed, but a Git filter stores it in another form | In a container, the project folder's copy, and the setup log says so; in a local worktree, Git's version |
 | Tracked, but the project folder does not have it | Git's version |
 | Listed, but neither tracked nor in the project folder | None: a local creation, or a container's setup, fails and names the file |
 
 - **Changed** means different from the project folder's own `HEAD`, staged or
-  not. So is a change hidden by `git update-index --skip-worktree` or
-  `--assume-unchanged`. A file of which only the time changed is not changed.
+  not. So is a file the user staged that `HEAD` does not have, even when its
+  contents are an older version: adding it was their change. So is a change
+  hidden by `git update-index --skip-worktree` or `--assume-unchanged`. A file
+  of which only the time changed is not changed.
 - **A project folder from before the file was tracked** has a copy that its own
-  `HEAD` says nothing about, often an ignored one. The history of the
+  `HEAD` and index say nothing about, often an ignored one. The history of the
   environment's commit decides instead: contents that some commit in it has for
   the same path are an older (or the current) copy, whatever the executable bit,
   and any others are the user's. All parents of a merge are followed. The walk
   reads no file contents, so a partial clone fetches none. A shallow history
   knows fewer versions; a copy it does not recognise is used, with the line in
-  the setup log. A user who put an older version back in a folder whose `HEAD`
-  tracks the file changed it, and gets that version.
+  the setup log. A copy whose Git object cannot be computed is not compared: it
+  is used, and the setup log says that Git could not answer. A user who put an
+  older version back in a folder whose `HEAD` tracks the file changed it, and
+  gets that version.
 - A file the project folder lacks and a command node staged is left to Git
   when the commit tracks it, and is otherwise the staged copy. A file the user
   deleted without committing is one the project folder does not have.
@@ -1300,9 +1304,9 @@ matches and `opencode.json`, listed or not.
 - **A Git filter**, such as git-crypt's, is configured in the project folder and
   not in the container, so the container's clone has the stored, encrypted form.
   Creation asks `git check-attr filter` about each file that is unchanged or that
-  the folder's `HEAD` does not have. One that has a filter, unless its bytes are
-  those of the folder's commit, is recorded as `filtered`, and
-  its staged copy stays. It can be older than the environment's commit and shows
+  neither the folder's `HEAD` nor its index has. One that has a filter, unless
+  its bytes are those of the folder's commit, is recorded as `filtered`, and its
+  staged copy stays. It can be older than the environment's commit and shows
   as a change there. One that is still locked in the project folder has the
   commit's bytes and is left to Git. Line-ending conversion is no filter. A local
   worktree shares the project's Git configuration, so its checkout is readable.

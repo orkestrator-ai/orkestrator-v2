@@ -80,7 +80,7 @@ describe("the project folder's copies", () => {
     expect(await unchanged(["a.md"])).toEqual(["a.md"]);
   });
 
-  test("a file the folder's commit does not have is told apart from a changed one", async () => {
+  test("a file neither the commit nor the index has is told apart from a changed one", async () => {
     write("untracked.json", "{}\n");
     write("ignored.json", "{}\n");
     write("added.json", "{}\n");
@@ -89,8 +89,8 @@ describe("the project folder's copies", () => {
     const files = ["untracked.json", "ignored.json", "added.json", "a.md"];
     expect(await readProjectCopies(project, files)).toMatchObject({
       unchanged: [],
-      changed: ["a.md"],
-      untracked: ["untracked.json", "ignored.json", "added.json"],
+      changed: ["added.json", "a.md"],
+      untracked: ["untracked.json", "ignored.json"],
     });
   });
 
@@ -338,6 +338,23 @@ describe("a local worktree", () => {
       });
     });
 
+    test("a copy Git cannot read is unknown, and the others keep their answer", async () => {
+      const files = ["docs/old.md", "docs/unread.md", "docs/mine.md"];
+      const worktree = predating(files);
+      commit(worktree, { ".gitattributes": "docs/unread.md filter=broken\n" });
+      git(worktree, "config", "filter.broken.clean", "false");
+      git(worktree, "config", "filter.broken.required", "true");
+      write("docs/old.md", "one\n");
+      write("docs/unread.md", "one\n");
+      write("docs/mine.md", "mine\n");
+      expect(await decideWorktreeFiles(project, worktree, files, [])).toEqual({
+        leftToGit: ["docs/old.md"],
+        userVersion: [],
+        untracked: ["docs/mine.md"],
+        unknown: ["docs/unread.md"],
+      });
+    });
+
     test("the environment's attributes decide the stored form", async () => {
       const worktree = predating(["docs/x.md"]);
       commit(worktree, { ".gitattributes": "docs/* text eol=lf\n" });
@@ -357,6 +374,20 @@ describe("a local worktree", () => {
       leftToGit: [],
       userVersion: ["a.md"],
     });
+  });
+
+  test("an older version that the user staged after its removal is still the user's", async () => {
+    commit(project, { "a.md": "newer\n" });
+    const branch = git(project, "rev-parse", "HEAD");
+    git(project, "rm", "-q", "a.md");
+    git(project, "commit", "-qm", "remove");
+    write("a.md", "a\n");
+    const worktree = path.join(repositories.folder(), "tree");
+    git(project, "worktree", "add", "-q", "--detach", worktree, branch);
+    const decide = () => decideWorktreeFiles(project, worktree, ["a.md"], []);
+    expect(await decide()).toMatchObject({ leftToGit: ["a.md"], userVersion: [] });
+    git(project, "add", "a.md");
+    expect(await decide()).toMatchObject({ leftToGit: [], userVersion: ["a.md"] });
   });
 
   test("a tracked file is copied and reported when the project folder has no answer", async () => {
@@ -442,15 +473,15 @@ esac
       expect(decision).toMatchObject({
         leftToGit: ["old.md"],
         userVersion: [],
-        untracked: ["mine.md", "unread.md"],
-        unknown: [],
+        untracked: ["mine.md"],
+        unknown: ["unread.md"],
       });
       expect(await log.read()).toContain("-path /project-files/old.md");
       expect(await log.read()).not.toContain("-path /project-files/mine.md");
       expect(formatListedFileDecision(decision)).toEqual([
         expect.stringContaining("Left old.md to Git"),
         expect.stringContaining("Copied mine.md from the project folder: the folder's own commit"),
-        expect.stringContaining("Copied unread.md from the project folder"),
+        expect.stringContaining("Copied unread.md from the project folder: Git could not say"),
       ]);
     });
     // Without the history nothing is claimed about an untracked copy.

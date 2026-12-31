@@ -328,6 +328,11 @@ tests run in every file, and fails when a file is missing, is not a Bun test,
 or runs no tests (`--allow-skipped` accepts a file whose tests are all
 skipped). It prints a dot per finished test, so the no-output limit of
 `test:logged` does not stop a long file that is still passing tests.
+When Bun's report is missing, cut short or names no file the runner asked for,
+the run fails with `results could not be read` and the reason, never as a file
+without tests. Bun names files from the directory its process is in, so the
+runner also recognises a file whose tests, or a module they import, called
+`process.chdir()`.
 Focused CLI tests build their artifacts before running. Put `--cwd` after `test`: `bun --cwd apps/backend test`
 dispatches the package's `test` script instead, broadening discovery to the
 package suite. Run focused commands through `test:logged` as above.

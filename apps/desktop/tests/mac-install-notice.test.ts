@@ -18,6 +18,12 @@ describe("the message shown during an install", () => {
   const children: ChildProcess[] = [];
   const file = (name: string) => path.join(root, name);
   const calls = () => (existsSync(file("calls")) ? readFileSync(file("calls"), "utf8") : "");
+  /** Waits until the script has looked at the processes `count` more times. */
+  const looks = async (count: number) => {
+    const seen = () => (existsSync(file("looks")) ? readFileSync(file("looks"), "utf8").length : 0);
+    const target = seen() + count;
+    await until(() => seen() >= target);
+  };
   const processes = (...lines: string[]) =>
     writeFileSync(file("processes"), lines.map((line) => `${line}\n`).join(""));
 
@@ -28,7 +34,10 @@ describe("the message shown during an install", () => {
       writeFileSync(file(name), `#!/bin/bash\n${body}\n`);
       chmodSync(file(name), 0o755);
     };
-    tool("ps", `while IFS= read -r line; do echo "$line"; done <"${file("processes")}"`);
+    tool(
+      "ps",
+      `printf . >>"${file("looks")}"; while IFS= read -r line; do echo "$line"; done <"${file("processes")}"`,
+    );
     tool("sleep", "exec /bin/sleep 0.02");
     tool("open", `echo "open $*" >>"${file("calls")}"`);
     tool(
@@ -38,7 +47,7 @@ describe("the message shown during an install", () => {
     // Stays open until it is told to close, and says how it ended.
     tool(
       "osascript",
-      `trap 'echo closed >>"${file("calls")}"; exit' TERM; echo "shown \${@: -3:1}" >>"${file("calls")}"; while [ ! -e "${file("dismissed")}" ]; do /bin/sleep 0.02; done`,
+      `trap 'echo closed >>"${file("calls")}"; exit' TERM; echo "shown \${@: -3:1}" >>"${file("calls")}"; while [ ! -e "${file("dismissed")}" ]; do /bin/sleep 0.02; done; echo dismissed >>"${file("calls")}"`,
     );
   });
   afterEach(async () => {
@@ -155,7 +164,8 @@ describe("the message shown during an install", () => {
     const child = start(true);
     await until(() => calls().includes("shown"));
     writeFileSync(file("dismissed"), "");
-    await Bun.sleep(100);
+    await until(() => calls().includes("dismissed"));
+    await looks(3);
     expect(child.exitCode).toBeNull();
     writeFileSync(file("log"), entry("Installation completed successfully"));
     processes();
@@ -167,7 +177,7 @@ describe("the message shown during an install", () => {
     processes(SHIPIT);
     const back = start(false);
     await until(() => calls().includes("shown"));
-    await Bun.sleep(100);
+    await looks(2);
     processes(SHIPIT, EXECUTABLE);
     await ended(back);
     processes(SHIPIT);

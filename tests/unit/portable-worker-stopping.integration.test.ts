@@ -196,14 +196,18 @@ for (const shell of shells) {
         const output = (await new Response(child.stdout).text()) + (await stderr);
         // Everything before went well, so only the clean-up can fail it.
         expect(await child.exited, output).toBe(1);
-        const fixture = /^ok - a subshell left (.+)$/m.exec(output)?.[1];
+        const [, helper, fixture] =
+          /^ok - a subshell left helper (\d+) in (.+)$/m.exec(output) ?? [];
+        expect(helper, output).toBeDefined();
         expect(fixture, output).toBeDefined();
         const refusal = (status: number) =>
           `FAILED: no clean-up of ${fixture} after exit status ${status}: cannot tell a subshell from its owner\n`;
         expect(output).toContain(refusal(3));
         expect(output).toContain(refusal(0));
-        // The watcher does it instead, once this shell is gone.
+        // The watcher does it instead, once this shell is gone. It cannot ask for its
+        // own PID either, and must not kill itself before it is done.
         await gone(String(child.pid));
+        expect(await living(helper!)).toEqual([]);
         expect(existsSync(fixture!)).toBe(false);
       }),
     silence + cleanup,

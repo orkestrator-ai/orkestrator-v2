@@ -67,9 +67,13 @@ stop_helpers() {
 # the shell that started it. A child has to tell, as neither bash 3.2 nor dash has
 # BASHPID. self is empty when the child ends without an answer, as when it is killed.
 # A shell that cannot even start it says so and ends there with an error.
+# shellcheck disable=SC2016 # The inner shell expands it.
+tell_parent='echo "$PPID"'
+# In the part "unknown" that child is killed, here and in the watcher.
+# shellcheck disable=SC2016 # The inner shell expands it.
+[ "${1:-}" != unknown ] || tell_parent='kill -s KILL "$$"'
 read_self() {
-  # shellcheck disable=SC2016 # The inner shell expands it.
-  self=$(exec /bin/sh -c 'echo "$PPID"') || self=
+  self=$(exec /bin/sh -c "$tell_parent") || self=
 }
 # Leave nothing running, also after a failure. Without the fixture's commands
 # the runs still in the background fail, and can start no other helper.
@@ -123,13 +127,19 @@ trap 'trap "" HUP INT TERM PIPE; : >"$fixture/named"; echo "FAILED: stopped by a
 # may be what hangs, so signal the whole group. A command that is only being
 # started misses the signal, often on macOS, so repeat it until none is left.
 stop_group() {
-  read_self
+  self=
   tries=0
   began=$(exec date +%s)
   while [ "$tries" -lt 150 ]; do
     tries=$((tries + 1))
     kill -s TERM -- "-$$"
     /bin/sleep 0.1
+    # This watcher must not count itself, and above all not kill itself before it
+    # has cleaned up. The shell that started it wrote down its PID, unless that
+    # was killed first or has removed the fixture. With no answer at all, only
+    # repeat the signal, and clean up after the last try.
+    [ -n "$self" ] || read -r self <"$fixture/watcher" || read_self
+    [ -n "$self" ] || continue
     # What still runs of the group, without this watcher and this ps.
     processes=$(exec ps -A -o pgid= -o stat= -o pid= -o ppid=) || continue
     left=$(printf '%s\n' "$processes" | awk -v group="$$" -v self="$self" '
@@ -162,6 +172,7 @@ if [ "${3:-}" = owned ]; then
     stop_group
   ) >/dev/null 2>&1 &
   watcher=$!
+  echo "$watcher" >"$fixture/watcher"
   exec 3<&-
 fi
 part=${1:-all}
@@ -417,14 +428,14 @@ if [ "$part" = inherited ]; then
   exit 0
 fi
 if [ "$part" = unknown ]; then
-  # As when the child that has to tell is killed.
-  # shellcheck disable=SC2317,SC2329 # Called by finish.
-  read_self() { self=; }
+  # The child that has to tell is killed, see read_self. This helper is left to
+  # the watcher, which cannot ask either.
+  with_helper 2.43.0-beta
   status=0
   (sh -c 'exit 3' || finish) || status=$?
   [ -d "$fixture" ] || { echo 'FAILED: a subshell cleaned up'; exit 1; }
   [ "$status" = 3 ] || give_up "the subshell exited $status"
-  echo "ok - a subshell left $fixture"
+  echo "ok - a subshell left helper $(cat "p.$(helper_id)") in $fixture"
   exit 0
 fi
 if [ "$part" = broken ]; then

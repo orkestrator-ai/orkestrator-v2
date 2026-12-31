@@ -61,10 +61,18 @@ From to-do 8413 (retired;
   which names the owner also in a subshell. It ignores signals before it asks, so that
   a stop cannot cut the answer off. Without an answer nothing is cleaned up, and the
   check fails with `cannot tell a subshell from its owner`. When a test started the
-  check, its watcher then removes what is left.
+  check, its watcher then stops and removes what is left. The watcher takes its own
+  PID from a file that the check writes when it starts it, and asks a child only
+  without that file. Until it knows its PID it kills no single process: it would kill
+  itself before the clean-up.
 - **Tests:** the subshell test now runs under dash too, and `a check under ... that
-  cannot tell a subshell from its owner fails and says so` covers the missing answer.
-  On macOS the whole file passed with Bash 3.2.57 and with Bash 5.3.20 first on `PATH`,
-  each time also with dash. Without the guard, both tests failed under all three.
+  cannot tell a subshell from its owner fails and says so` covers the missing answer:
+  the child that has to tell is killed, for the check and for its watcher, which still
+  has to stop a helper.
+- **Runs:** on macOS the whole file passed with Bash 3.2.57 and with Bash 5.3.20 first
+  on `PATH`, each time also with dash. Without the guard, both tests failed under all
+  three. That was before the watcher had its file, when the second test only left the
+  answer empty, and only in the check.
 - **Not tested:** whether a signal can make Bash 3.2 run an inherited trap by itself.
-  The tests call `finish` in a subshell directly.
+  The tests call `finish` in a subshell directly. Nor a watcher that has neither the
+  file nor an answer, which takes a check that is killed right after it started it.

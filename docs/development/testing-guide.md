@@ -2397,6 +2397,11 @@ Applying them here:
   Give a path to a shell as `shellWord(path)`, never as `JSON.stringify(path)`:
   between double quotes the shell expands a `$` or a backtick in it.
 
+  A test in `packages/protocol` writes the wait out itself, with the same two
+  ends, as `essential-log-concurrency.test.ts` does. That package's build type
+  checks its tests, also in checkouts that hold no root `tests/` folder, such as
+  the one `bridge-turbo-cache.integration.test.ts` makes.
+
   A fake that is to run until it is killed waits the same way, for a file that
   nothing writes, or counts its rounds. Never write `while :; do sleep 1; done`:
   the kill that the test is about does not come when the test itself is killed.

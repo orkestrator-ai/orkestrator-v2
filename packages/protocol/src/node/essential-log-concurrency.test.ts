@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { waitForFileSource } from "../../../../tests/helpers/fake-script-wait";
 
 const logModule = path.join(import.meta.dir, "essential-log.ts");
 const loggerModule = path.resolve(import.meta.dir, "../logger.ts");
@@ -58,7 +57,13 @@ test("two standalone processes serialize size checks and rotation within the dir
       for (let code = 0; code < 40; code++) createLogger("backend").info("shutdown.finished", { code });
       await log.flush();
       writeFileSync(signal("flushed-" + id), "");
-      ${waitForFileSource('signal("finish")')}
+      // Ends by itself once the test's folder is gone, or after three minutes. Written
+      // out here because this package is type-checked in checkouts without root tests/.
+      const giveUpAt = performance.now() + 180_000;
+      while (!existsSync(signal("finish"))) {
+        if (!existsSync(root) || performance.now() >= giveUpAt) process.exit(1);
+        await Bun.sleep(5);
+      }
       createLogger("backend").info("shutdown.finished", { code: 100 + Number(id) });
       await log.stop();
     `,

@@ -290,3 +290,23 @@ assertion, in the phone layout after the final reload.
 - **Not known:** why the list stayed empty. The causes above concern
   `build/.turbo` and the projects drawer, not this folder. The trace again
   exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
+
+## Second recurrence on 2026-12-31, the same empty `src`
+
+Linux, base `f6c3deff8`, branch `webkit-scroll-jump-4208da2ad5c4-r1` at
+`293e8348c`, which changes only the transcript scroll controller and its helpers,
+two component browser specs with a helper, and documents. The Test step of a build
+ran `mise run test:agent:browser:isolated` once (three shards, one worker each):
+50, 36 and 12 cases passed and this one failed, at the same last assertion
+(`e2e/agent-testing/browser-gateway.spec.ts:1042`) with the same message.
+
+- **Seen in the failure snapshot:** the same state as above. `build` and `.turbo`
+  were expanded with `fresh.o` and `inactive.o` listed, and `src` was expanded
+  with an empty list, no error and no loading text. The open tab was a terminal
+  and no transcript was on the page.
+- **Not caused by that branch:** no file panel component, nor `useFilesPanel`,
+  imports the changed scroll modules, and the earlier recurrence shows the same
+  state without them.
+- **Not known:** why the list stayed empty. The trace again exceeded the 64 MiB
+  sanitizer limit, which the run also reported as an error outside any test. The
+  case was not rerun alone.

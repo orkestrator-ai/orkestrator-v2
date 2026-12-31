@@ -106,7 +106,8 @@ recovery-copy result and render time recorded together.
   `list_recovery_copies` read of the page since the reload with its time and
   result (network error, HTTP status and error text, or revision and copies),
   what the page showed, and what the backend answers at that moment
-  (`e2e/agent-testing/recovery-copy-reads.ts`). A passing run in which a read
-  failed carries a `recovery-copy-reads` annotation. An answer with 0 copies
+  (`e2e/agent-testing/recovery-copy-reads.ts`). It waits at most 15 s for each
+  of the last two, and the page's part is also a `recovery-copy-reads`
+  annotation. A passing run in which a read failed carries that annotation too. An answer with 0 copies
   while the backend lists one points at the backend; reads that all failed
   name their error.

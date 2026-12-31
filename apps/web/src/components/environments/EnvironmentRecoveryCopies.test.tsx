@@ -364,6 +364,101 @@ describe("environment recovery copies", () => {
     expect(document.body.textContent).toContain(measured);
   });
 
+  test("a partly deleted copy does not keep the size of the whole one", async () => {
+    const [legacy, failed] = list.copies;
+    const whole = {
+      ...failed!,
+      volumes: ["workspace", "state"],
+      presence: "present" as const,
+      sizeBytes: 4096,
+    };
+    let copies = [legacy!, whole];
+    let measurable = true;
+    const h = setupReads((args) => ({
+      ...list,
+      copies: copies.map((copy) => ({
+        ...copy,
+        sizeBytes: args.measureSize === true && measurable ? copy.sizeBytes : null,
+      })),
+    }));
+    await h.advance(0);
+    expect(document.body.textContent).toContain(formatBytes(4096));
+
+    // An unchanged copy keeps its size when Docker cannot measure it again.
+    measurable = false;
+    h.record.revision = 13;
+    await h.advance(RECORD_CHECK_MS);
+    expect(document.body.textContent).toContain(formatBytes(4096));
+
+    // Deleting one of the volumes keeps the copy's id.
+    copies = [legacy!, { ...whole, volumes: ["state"] }];
+    h.record.revision = 14;
+    await h.advance(RECORD_CHECK_MS);
+    expect(document.body.textContent).not.toContain(formatBytes(4096));
+    expect(document.body.textContent).toContain(formatBytes(1024));
+
+    // So does a resource removed outside the app, which changes no volume list.
+    copies = [{ ...legacy!, presence: "missing" }];
+    h.record.revision = 15;
+    await h.advance(RECORD_CHECK_MS);
+    expect(screen.getByText(COPY)).toBeTruthy();
+    expect(document.body.textContent).not.toContain(formatBytes(1024));
+  });
+
+  test("sizes measured for an older list do not replace a newer one", async () => {
+    const older = { ...list, copies: [list.copies[0]!] };
+    const newer = { ...list, revision: 13, copies: [list.copies[1]!] };
+    const NEWER_COPY = "Incomplete rebuild (cannot be restored)";
+    const measurements: Array<PromiseWithResolvers<RecoveryCopyList>> = [];
+    let current = older;
+    const h = setupReads((args) => {
+      if (args.measureSize !== true) return current;
+      const measurement = Promise.withResolvers<RecoveryCopyList>();
+      measurements.push(measurement);
+      return measurement.promise;
+    });
+    await h.advance(0);
+    expect(screen.getByText(COPY)).toBeTruthy();
+    current = newer;
+    h.record.revision = 13;
+    await h.advance(RECORD_CHECK_MS);
+    expect(screen.getByText(NEWER_COPY)).toBeTruthy();
+    expect(measurements).toHaveLength(2);
+
+    // The first list's measurement ends late; then the shown list's own one
+    // answers with the older revision.
+    for (const measurement of measurements) {
+      await act(async () => measurement.resolve(older));
+      expect(screen.getByText(NEWER_COPY)).toBeTruthy();
+      expect(screen.queryByText(COPY) === null).toBe(true);
+    }
+  });
+
+  test("sizes still being measured for another environment do not replace the shown list", async () => {
+    const measurement = Promise.withResolvers<RecoveryCopyList>();
+    // A lower revision, so only the environment switch can rule the answer out.
+    const other = {
+      ...list,
+      environmentId: "env-other",
+      revision: 3,
+      copies: [{ ...list.copies[1]!, sizeBytes: 2048 }],
+    };
+    const h = setupReads((args) => {
+      if (args.environmentId !== environment.id) return other;
+      return args.measureSize === true ? measurement.promise : list;
+    });
+    await h.advance(0);
+    expect(screen.getByText(COPY)).toBeTruthy();
+    h.show({ ...environment, id: "env-other" });
+    await h.advance(0);
+    const shown = document.body.textContent;
+    expect(shown).toContain(formatBytes(2048));
+    await act(async () => measurement.resolve(list));
+    expect(screen.queryByText(COPY) === null).toBe(true);
+    expect(document.body.textContent).toBe(shown);
+    expect(screen.queryByRole("alert") === null).toBe(true);
+  });
+
   test("another environment's failed read does not keep the previous one's list", async () => {
     const h = setupReads((args) => (args.environmentId === environment.id ? list : fail()));
     await h.advance(0);

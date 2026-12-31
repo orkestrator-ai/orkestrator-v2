@@ -70,15 +70,30 @@ interface ListFailure {
   retries: number;
 }
 
-/** Keeps a size measured earlier for a copy the new answer has no size for. */
+/**
+ * Whether a size measured for `known` still describes `next`. A partly deleted
+ * copy keeps its id, so its resources are compared too, and one with resources
+ * missing has only the size a new measurement gives it.
+ */
+function sizeStillHolds(known: RecoveryCopy, next: RecoveryCopy): boolean {
+  return (
+    (next.presence === "present" || next.presence === "unknown") &&
+    known.containerId === next.containerId &&
+    known.volumes.length === next.volumes.length &&
+    known.volumes.every((volume) => next.volumes.includes(volume))
+  );
+}
+
+/** Keeps a size measured earlier for an unchanged copy the new answer has no size for. */
 function withKnownSizes(next: RecoveryCopyList, known: RecoveryCopyList | null): RecoveryCopyList {
-  const sizes = new Map(known?.copies.map((copy) => [copy.copyId, copy.sizeBytes]));
+  const earlier = new Map(known?.copies.map((copy) => [copy.copyId, copy]));
   return {
     ...next,
-    copies: next.copies.map((copy) => ({
-      ...copy,
-      sizeBytes: copy.sizeBytes ?? sizes.get(copy.copyId) ?? null,
-    })),
+    copies: next.copies.map((copy) => {
+      const before = earlier.get(copy.copyId);
+      if (copy.sizeBytes !== null || !before || !sizeStillHolds(before, copy)) return copy;
+      return { ...copy, sizeBytes: before.sizeBytes };
+    }),
   };
 }
 

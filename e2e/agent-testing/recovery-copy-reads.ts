@@ -12,8 +12,29 @@ import { invoke } from "./container-wiring-support";
 
 const INVOKE_PATH = "/__orkestrator/invoke";
 const COMMAND = "list_recovery_copies";
+const ANNOTATION = "recovery-copy-reads";
 const MAX_READS = 50;
 const MAX_ERROR_LENGTH = 300;
+/**
+ * The longest a failure report waits for the page's state, and then for the
+ * backend. Either may be what stopped answering, and the failed assertion must
+ * still be reported within the test's own budget.
+ */
+const PROBE_TIMEOUT_MS = 15_000;
+
+/** Settles with `work`, or rejects after `timeoutMs` when it has not ended. */
+async function within<T>(timeoutMs: number, work: Promise<T>): Promise<T> {
+  const expired = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => expired.reject(new Error(`no answer within ${timeoutMs} ms`)),
+    timeoutMs,
+  );
+  try {
+    return await Promise.race([work, expired.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** The arguments of a recovery copy read, or `undefined` for any other request. */
 export function recoveryCopyRead(
@@ -62,7 +83,8 @@ export interface RecoveryCopyReads {
   /**
    * Runs an assertion about the shown copies. When it fails, the error also
    * says what every read returned, what the page showed and what the backend
-   * answers now. The assertion itself is not changed or repeated.
+   * answers now. The page's part is also annotated before the backend is
+   * asked. The assertion itself is not changed or repeated.
    */
   explain(environmentId: string, assertion: () => Promise<void>): Promise<void>;
 }
@@ -71,6 +93,7 @@ export function watchRecoveryCopyReads(
   page: Page,
   testInfo: Pick<TestInfo, "annotations">,
   readBackend: typeof invoke = invoke,
+  probeTimeoutMs = PROBE_TIMEOUT_MS,
 ): RecoveryCopyReads {
   const watchedSince = Date.now();
   const reads = new Map<Request, PageRead>();
@@ -111,21 +134,34 @@ export function watchRecoveryCopyReads(
         `${read.kind} read at +${read.startedAt - watchedSince} ms: ${read.outcome ?? `no answer after ${Date.now() - read.startedAt} ms`}`,
     );
 
+  // Every state on the page is named: a list can be shown with the warning
+  // that a later read failed. The texts match exactly, because that warning
+  // contains the failure notice's text.
   const shown = async () => {
     const states = [
-      ["the failure notice", page.getByText("Recovery copies could not be read")],
-      ["Checking recovery copies…", page.getByText("Checking recovery copies…")],
-      ["the list", page.getByText("Recovery copies", { exact: true })],
+      ["the failure notice", "Recovery copies could not be read"],
+      ["Checking recovery copies…", "Checking recovery copies…"],
+      ["the list", "Recovery copies"],
+      [
+        "the out-of-date warning",
+        "The recovery copies could not be read again. This list may be out of date.",
+      ],
     ] as const;
-    for (const [name, locator] of states) {
-      if ((await locator.count()) > 0) return name;
+    const found: string[] = [];
+    for (const [name, text] of states) {
+      if ((await page.getByText(text, { exact: true }).count()) > 0) found.push(name);
     }
-    return "none of the list, the failure notice and Checking recovery copies…";
+    return found.length > 0
+      ? found.join(" and ")
+      : "none of the list, the failure notice and Checking recovery copies…";
   };
 
   const backendAnswer = async (environmentId: string) => {
     const startedAt = Date.now();
-    const answer = await readBackend<RecoveryCopyList>(COMMAND, { environmentId }).then(
+    const answer = await within(
+      probeTimeoutMs,
+      readBackend<RecoveryCopyList>(COMMAND, { environmentId }, { timeoutMs: probeTimeoutMs }),
+    ).then(
       (result) => describeAnswer(200, { result }),
       (error: unknown) =>
         `failed: ${(error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR_LENGTH)}`,
@@ -139,12 +175,13 @@ export function watchRecoveryCopyReads(
       try {
         await assertion();
       } catch (error) {
-        const report = [
+        const pageReport = [
           "Recovery copy reads of the page:",
           ...(reads.size > 0 ? lines() : ["none was sent"]).map((line) => `- ${line}`),
-          `The page showed: ${await shown().catch(() => "unknown (the page is gone)")}`,
-          `The backend answers now: ${await backendAnswer(environmentId)}`,
+          `The page showed: ${await within(probeTimeoutMs, shown()).catch(() => "unknown (the page did not answer)")}`,
         ].join("\n");
+        testInfo.annotations.push({ type: ANNOTATION, description: pageReport });
+        const report = `${pageReport}\nThe backend answers now: ${await backendAnswer(environmentId)}`;
         throw new Error(`${error instanceof Error ? error.message : String(error)}\n\n${report}`, {
           cause: error,
         });
@@ -152,7 +189,7 @@ export function watchRecoveryCopyReads(
       // A read the page recovered from is still worth seeing in a passing run.
       if ([...reads.values()].some((read) => read.failed)) {
         testInfo.annotations.push({
-          type: "recovery-copy-reads",
+          type: ANNOTATION,
           description: lines().join("\n"),
         });
       }

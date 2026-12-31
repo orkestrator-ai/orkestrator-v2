@@ -939,7 +939,8 @@ How the tests were run is in the
 | Test | Owner | Now |
 | --- | --- | --- |
 | `kills a host that replies but never exits` | `e2e/design-service-client.spec.ts` | Passed four repeats per project under load. |
-| Machine settings, pull request check status, review launch, model picker, read coordinator and Codex sub-agent card browser cases | `e2e/{MachinesSettings,PullRequestCheckStatus,ReviewLaunchDialog,AgentModelPicker,ReadCoordinator,CodexSubagentCards}.spec.ts` | Passed four repeats per project under load. |
+| Machine settings, pull request check status, read coordinator and Codex sub-agent card browser cases | `e2e/{MachinesSettings,PullRequestCheckStatus,ReadCoordinator,CodexSubagentCards}.spec.ts` | Passed four repeats per project under load. |
+| Review launch and model picker cases (line 3 of each file) | `e2e/{ReviewLaunchDialog,AgentModelPicker}.spec.ts` | Passed four repeats on mobile under load; both tests are for mobile only. |
 
 Every other test this file names is listed under **Covered** in the sweep note
 above: fixed, removed, not a flake, or in a case of its own.
@@ -951,7 +952,9 @@ Cases linked above that are still open:
 [1249](../design-canvas-and-artifacts/1249-design-layer-tree-unrendered-row.md),
 [0228](../web-ui/0228-mobile-title-space-tooltip-dismissal.md).
 
-The other 7 unit test files named here that still exist also ran under load; 6
-passed every run.
+The other 7 unit test files named here that still exist also ran under load; all
+passed every run. One of them, `conformance-execution-policy.test.ts`, ran apart
+from the rest and passed 5 of 5; see
+[0630](0630-modal-width-main-merge-validation.md).
 
 Closed: nothing in this file is left without an owner.

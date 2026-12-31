@@ -62,7 +62,8 @@
   The scenario's own 25 s limit also covered loading the gateway, which took 12
   to 18 s there; the scenario itself took under 3 s.
 - **Fix:** A is held until its client has left, and B is sent only once A is
-  held. The 25 s limit starts after the gateway is loaded. The verdict and the
+  held. The 25 s limit starts after the gateway is loaded; the test kills a child
+  that has not exited after 55 s, loading included. The verdict and the
   preconditions are unchanged.
 - **Reproduced:** yes — with B sent 1.2 s later the old test failed 2 of 2 and the
   new one passed 2 of 2.

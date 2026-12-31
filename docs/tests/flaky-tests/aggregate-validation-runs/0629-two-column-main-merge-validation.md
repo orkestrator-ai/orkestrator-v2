@@ -132,7 +132,7 @@ How the tests were run is in the
 | Test | Owner | Now |
 | --- | --- | --- |
 | `drops oversized and cyclic data and bounds the queue and rate` | `apps/desktop/tests/artifact-host-shell.test.ts` | Passed 5 of 5 under load. |
-| Two unnamed mobile navigation tests | `e2e/public-site/public-site.spec.ts` | PUB |
+| Two unnamed mobile navigation tests | `e2e/public-site/public-site.spec.ts` | As no name was recorded, the whole public site suite ran: every test passed 8 of 8 in both projects (352 passed, none skipped; six workers on three busy cores). |
 
 Every other test this file names is listed under **Covered** in the sweep note
 above: fixed, removed, not a flake, or in a case of its own.
@@ -143,8 +143,9 @@ Cases linked above that are still open:
 The other 5 unit test files named here that still exist also ran under load; 4
 passed every run.
 
-- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
-  own case
-  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
 
 Closed: nothing in this file is left without an owner.

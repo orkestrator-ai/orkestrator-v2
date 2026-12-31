@@ -391,9 +391,10 @@ Cases linked above that are still open:
 The other 7 unit test files named here that still exist also ran under load; 5
 passed every run.
 
-- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
-  own case
-  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
 - `http.test.ts`: all 81 tests passed; the runner lost their count and reported none.
 
 Closed: nothing in this file is left without an owner.

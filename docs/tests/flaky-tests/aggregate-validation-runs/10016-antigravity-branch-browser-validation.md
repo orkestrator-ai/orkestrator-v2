@@ -131,7 +131,7 @@ How the tests were run is in the
 | Test | Owner | Now |
 | --- | --- | --- |
 | `refresh moves between the pinned notice and footer…` | `e2e/NativeChatShellDockNotice.spec.ts` | Passed four repeats per project under load. |
-| `closing restores focus and makes the exiting rows inert` | `e2e/CompactRepositoryPopover.spec.ts` | Passed four repeats per project under load. |
+| `closing restores focus and makes the exiting rows inert` | `e2e/CompactRepositoryPopover.spec.ts` | Passed four repeats on desktop under load; the spec runs in no other project. |
 
 Every other test this file names is listed under **Covered** in the sweep note
 above: fixed, removed, not a flake, or in a case of its own.

@@ -153,6 +153,7 @@ How the tests were run is in the
 | --- | --- | --- |
 | `find reveals a match below the mail preview and restores the saved expansion choice` | `e2e/MailTiles.spec.ts` | Fixed: [10836](../web-ui/10836-mail-tiles-find-scroll-undone.md) |
 | `Enter in an annotation comment returns to the draft and the next Enter sends` | `e2e/NativeTranscriptAnnotations.spec.ts` | Passed four repeats per project under load. |
+| `Escape in an annotation comment returns to the draft and the next Enter sends` | `e2e/NativeTranscriptAnnotations.spec.ts` | Passed four repeats per project under load. |
 | `a live authentication failure grows…`; `content updates and another append…` | `e2e/TranscriptArrival.spec.ts` | Own case: [0382](../web-ui/0382-component-browser-parallel-load.md) (open). |
 
 Closed: nothing in this file is left without an owner.

@@ -61,7 +61,9 @@
   320 px ran out of their 180 and 120 s. Their traces show several hundred steps,
   all finished and none stuck; the slowest were page loads and typing a colour (up
   to 31 s for 14 characters). The limits are now 360 and 240 s.
-- **After:** DCB
+- **After:** this file and `SidebarCrossMachineSelect.spec.ts` ran three repeats per
+  project with five workers on seven busy cores: 84 passed and none failed. The 12
+  skips are the tests of this file that run on desktop only.
 
 **Still open because** of the mobile record of 2026-12-22, where ArrowDown did not
 move focus to the `title (h1)` row. It did not happen in eleven mobile runs under

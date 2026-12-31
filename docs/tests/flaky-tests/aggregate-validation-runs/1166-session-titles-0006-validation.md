@@ -218,8 +218,9 @@ passed every run.
 
 - `commands-integration.test.ts`: own case, recurred and fixed again,
   [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
-- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
-  own case
-  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
 
 Closed: nothing in this file is left without an owner.

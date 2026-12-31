@@ -47,7 +47,8 @@ How the tests were run is in the
 | Test | Owner | Now |
 | --- | --- | --- |
 | `Changes keeps its selected style…` | `e2e/DiffBase.spec.ts` | Passed four repeats per project under load. |
-| Both desktop diff cases | `e2e/DiffViewerMobile.spec.ts` | Passed four repeats per project under load. |
+| `the desktop diff keeps its mode controls and full-ref tooltip` | `e2e/DiffViewerMobile.spec.ts` | Passed four repeats on desktop under load; the test is for desktop only. |
+| `an inactive mounted diff cannot receive staging focus or keyboard activation` | `e2e/DiffViewerMobile.spec.ts` | Passed four repeats per project under load. |
 | `a historical launch stays ended…` | `e2e/ended-agent.spec.ts` | Passed four repeats per project under load. |
 | The three attention row cases | `e2e/EnvironmentAttention.spec.ts` | Passed four repeats per project under load. |
 | The three network policy cases | `e2e/EnvironmentNetworkPolicy.spec.ts` | Passed four repeats per project under load. |

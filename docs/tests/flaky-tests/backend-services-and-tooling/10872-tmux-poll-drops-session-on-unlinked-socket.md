@@ -19,9 +19,13 @@
   not: it took the answer at its word, forgot the session and removed its hooks.
   If a poll ran between the removal and the teardown, the teardown had nothing
   left to find.
-- **Fix:** the poll in `apps/backend/src/core/tmux/session-manager.ts` now makes the
-  same check (`confirmTmuxSessionGone`) before it forgets a session. While a tmux
-  process may still be there it keeps the session and asks again later.
+- **Fix:** the poll in `apps/backend/src/core/tmux/session-manager.ts` now forgets a
+  session only on proof that it ended. If the socket file is missing it makes the
+  same check as teardown (`confirmTmuxSessionGone`), and while a tmux process may
+  still be there it keeps the session and asks again later. It does the same when
+  the question itself fails, for example by a timeout. A server that exited (“no
+  server running on …”) and a stopped container are proof by themselves, so an
+  unrelated tmux process cannot keep an ended session.
 - **Reproduced:** yes — 8 of 40 parallel copies of the owning test failed before the
   fix, and a trace showed the poll removing the hooks. After it 32 of 32 passed.
   The new test “a socket nobody answers on ends the session only without a tmux

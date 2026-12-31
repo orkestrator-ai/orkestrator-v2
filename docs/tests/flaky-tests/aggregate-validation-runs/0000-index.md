@@ -27,7 +27,10 @@ missing.
   [10903](../backend-services-and-tooling/10903-desktop-token-rotation-inherits-worker-flag.md).
 - **Browser specs:** four repeats per project, ten workers on seven cores, no
   retries (1,772 passed, 180 skipped, 24 failed; each failure has a case).
-  Specs whose tests already had a case were not repeated.
+  A test that its spec limits to one project ran only there, and its row names the
+  project. Specs whose tests already had a case were not repeated.
+- **Public site:** the whole suite, eight repeats per project, six workers on three
+  busy cores, no retries (352 passed).
 - **Not run:** Electron, WebKit and command sandbox tests, which this host cannot
   run, and the isolated gateway browser suite. Nothing here settles them.
 

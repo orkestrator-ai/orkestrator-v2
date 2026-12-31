@@ -534,9 +534,9 @@ How the tests were run is in the
 
 | Test | Owner | Now |
 | --- | --- | --- |
-| The close and resume cases: held OpenCode prompt, restored Grok answer | `e2e/CloseRetention.spec.ts` | Passed four repeats per project under load. |
-| One `Close` button left after the reload | `e2e/CloseRetention.spec.ts` | Fixed by `a2c24ed51`: the close now waits until the layout without the tab is saved. Before that the reload could overtake the save. Passed four repeats per project under load. |
-| The answer matched twice (`p.sr-only` and the visible one) | `e2e/CloseRetention.spec.ts` | Passed four repeats per project under load. |
+| The close and resume cases: held OpenCode prompt, restored Grok answer | `e2e/CloseRetention.spec.ts` | Passed four repeats on desktop under load; the spec runs in no other project. |
+| One `Close` button left after the reload | `e2e/CloseRetention.spec.ts` | Fixed by `a2c24ed51`: the close now waits until the layout without the tab is saved. Before that the reload could overtake the save. Passed four repeats on desktop under load; the spec runs in no other project. |
+| The answer matched twice (`p.sr-only` and the visible one) | `e2e/CloseRetention.spec.ts` | Passed four repeats on desktop under load; the spec runs in no other project. |
 | `root CSS zoom … keeps pins in layout pixels` | `e2e/SidebarMotion.spec.ts` | Fixed: [10829](../web-ui/10829-sidebar-zoom-pins-read-after-release.md) |
 | `remote row arming expires and child-frame focus revokes it` | `e2e/SidebarCrossMachineSelect.spec.ts` | Fixed: [10830](../web-ui/10830-sidebar-remote-row-disarmed-before-shortcut.md) |
 | `keyboard-only journey keeps focus…` | `e2e/DesignCanvasAccessibility.spec.ts` | Own case: [10478](../design-canvas-and-artifacts/10478-design-canvas-keyboard-journey-resize-handle-focus-loss.md) (open). |

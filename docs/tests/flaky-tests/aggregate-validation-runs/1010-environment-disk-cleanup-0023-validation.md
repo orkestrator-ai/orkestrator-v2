@@ -177,8 +177,9 @@ passed every run.
 
 - `preview-interactive.test.ts`: fixed,
   [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
-- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
-  own case
-  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
 
 Closed: nothing in this file is left without an owner.

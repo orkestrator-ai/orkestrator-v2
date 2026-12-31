@@ -194,9 +194,10 @@ Cases linked above that are still open:
 The other 7 unit test files named here that still exist also ran under load; 6
 passed every run.
 
-- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
-  own case
-  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+- `rich-transcript.long-fixture.test.tsx`: over its 120 s limit in both runs on a fifth of
+  a core; own case, reopened,
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md)
+  (open).
 - `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
   command sandbox's tools; own case
   [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).

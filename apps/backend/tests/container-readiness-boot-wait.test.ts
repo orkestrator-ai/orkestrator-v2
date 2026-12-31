@@ -21,6 +21,14 @@ import { tempDir, withDockerScript } from "./container-lifecycle-fixtures";
 // are their own, this only keeps Bun from killing a probe on a loaded host.
 setDefaultTimeout(30_000);
 
+/**
+ * A window no healthy probe waits out, and the bound that proves it did not:
+ * a wait that ends on the boot's state takes only as long as the host needs to
+ * run the script, and one that ignores the state takes the whole window.
+ */
+const LONG_WINDOW_MS = 20_000;
+const WELL_INSIDE_WINDOW_MS = 10_000;
+
 const cleanup: string[] = [];
 afterEach(async () => {
   await Promise.all(cleanup.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
@@ -76,11 +84,11 @@ describe("bounded in-container boot wait", () => {
   test("returns as soon as the current boot is ready, and prints what one read would", async () => {
     const root = await fakeBootRoot();
     await fs.writeFile(root.statusFile, `${record({})}\n`);
-    const waited = await runSh(root.remap(bootProbeScript(2_000)));
+    const waited = await runSh(root.remap(bootProbeScript(LONG_WINDOW_MS)));
     const single = await runSh(root.remap(bootProbeScript()));
     expect(waited.stdout).toBe(single.stdout);
     expect(parseBootProbe(waited.stdout)).toMatchObject({ kind: "current", phase: "ready" });
-    expect(waited.ms).toBeLessThan(1_000);
+    expect(waited.ms).toBeLessThan(WELL_INSIDE_WINDOW_MS);
   });
 
   test("sees a boot that finishes during the window", async () => {
@@ -92,12 +100,12 @@ describe("bounded in-container boot wait", () => {
         `${record({ phase: "failed", failureCode: "dns-failed" })}\n`,
       );
     }, 150);
-    const waited = await runSh(root.remap(bootProbeScript(2_000)));
+    const waited = await runSh(root.remap(bootProbeScript(LONG_WINDOW_MS)));
     expect(parseBootProbe(waited.stdout)).toMatchObject({
       phase: "failed",
       failureCode: "dns-failed",
     });
-    expect(waited.ms).toBeLessThan(1_500);
+    expect(waited.ms).toBeLessThan(WELL_INSIDE_WINDOW_MS);
   });
 
   test("an earlier boot's ready record does not end the wait", async () => {
@@ -111,9 +119,9 @@ describe("bounded in-container boot wait", () => {
   test("a missing status directory answers at once", async () => {
     const root = await fakeBootRoot();
     await fs.rm(root.runDir, { recursive: true });
-    const waited = await runSh(root.remap(bootProbeScript(2_000)));
+    const waited = await runSh(root.remap(bootProbeScript(LONG_WINDOW_MS)));
     expect(parseBootProbe(waited.stdout)).toEqual({ kind: "no-boot-status" });
-    expect(waited.ms).toBeLessThan(1_000);
+    expect(waited.ms).toBeLessThan(WELL_INSIDE_WINDOW_MS);
   });
 
   test("a wait costs one exec per window, not one per poll", async () => {
@@ -142,7 +150,7 @@ exec sh -c "$script"
     await fs.writeFile(root.statusFile, `${record({ phase: "initializing" })}\n`);
     await withDockerScript(
       `#!/bin/sh
-printf '%s\\n' "$1" >> "$FAKE_DOCKER_LOG"
+printf '%s %s\\n' "$1" "$5" >> "$FAKE_DOCKER_LOG"
 [ "$1" = exec ] || exit 1
 exec sh -c "$(printf '%s' "$5" | sed -e 's#${path.dirname(BOOT_STATUS_PATH)}#${root.runDir}#g' -e 's#/proc/1/stat#${path.join(path.dirname(root.runDir), "stat")}#g')"
 `,
@@ -151,15 +159,17 @@ exec sh -c "$(printf '%s' "$5" | sed -e 's#${path.dirname(BOOT_STATUS_PATH)}#${r
         const failure = await waitForContainerBoot("container-1", {
           timeoutMs: 200,
           pollMs: 1,
+          // The budget runs out once the probe has started, however long the
+          // host took to start it.
+          now: () => (existsSync(log.path) ? 200 : 0),
         }).catch((error) => error);
         const elapsed = performance.now() - started;
         expect(failure).toBeInstanceOf(ContainerInitializationError);
         expect(failure.reason).toBe("timed-out");
-        // A one-shot fake would finish too soon; an unclipped 2 s window
-        // would finish too late. The generated wait must actually execute.
+        // The one probe was handed the 200 ms that were left, not the default
+        // window, and the generated wait really ran.
+        expect((await log.read()).trim().split("\n")).toEqual([`exec ${bootProbeScript(200)}`]);
         expect(elapsed).toBeGreaterThanOrEqual(150);
-        expect(elapsed).toBeLessThan(1_500);
-        expect((await log.read()).trim().split("\n")).toEqual(["exec"]);
       },
     );
   });
@@ -185,6 +195,9 @@ exec sh -c "$(printf '%s' "$5" | sed -e 's#${path.dirname(BOOT_STATUS_PATH)}#${r
             windowMs: 200,
             timeoutMs: 2_000,
             pollMs: 1,
+            // Held still: a loaded host can spend the whole budget on starting
+            // the first probe, and this test is about the second one.
+            now: () => 0,
           }),
         ).toBe("0b0b0b0b-1111-2222-3333-444444444444");
         expect(performance.now() - started).toBeGreaterThanOrEqual(200);

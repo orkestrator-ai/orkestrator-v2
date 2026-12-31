@@ -170,9 +170,11 @@ describe("cron across DST", () => {
   test("every-minute search stays fast on a transition day", () => {
     const cron = parseCronExpression("* * * * *");
     let cursor = Date.parse("2026-10-25T00:00:00Z");
-    const started = performance.now();
+    // Processor time, not elapsed time: a busy host only makes the latter longer.
+    const started = process.cpuUsage();
     for (let index = 0; index < 200; index += 1) cursor = nextCronFire(cron, LONDON, cursor)!;
-    expect(performance.now() - started).toBeLessThan(2_000);
+    const used = process.cpuUsage(started);
+    expect((used.user + used.system) / 1_000).toBeLessThan(2_000);
     expect(new Date(cursor).toISOString()).toBe("2026-10-25T03:20:00.000Z");
   });
 });

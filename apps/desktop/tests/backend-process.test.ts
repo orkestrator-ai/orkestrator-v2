@@ -43,6 +43,7 @@ import {
   removeAgentTestHostKeychainLink,
   seedAgentTestDockerConfig,
 } from "../electron/backend-process";
+import { STARTUP_LIMITS } from "../electron/startup-deadline";
 import { createLaunchTimeline, type LaunchTimeline } from "../electron/launch-timeline.js";
 import type { BackendExitDiagnosis } from "../electron/backend-exit-diagnosis";
 import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout";
@@ -169,10 +170,16 @@ afterEach(async () => {
   );
 });
 
-// These tests spawn a real backend child process and wait for it to boot. Their
-// budget is the suite-wide hang watchdog (tests/default-test-timeout.ts), not a
-// tighter one: a slow host must not fail a test that is still making progress.
-const SPAWN_TIMEOUT_MS = DEFAULT_TEST_TIMEOUT_MS;
+// These tests spawn a real backend child process and wait for it to boot, some
+// of them twice. A slow host must not fail a test that is still making progress:
+// on a starved one a single boot has taken more than the usual 60 s.
+const SPAWN_TIMEOUT_MS = 3 * DEFAULT_TEST_TIMEOUT_MS;
+/**
+ * The app gives a starting backend 30 s, which a starved host can spend while
+ * the backend is still loading. These tests are about what it does once it
+ * runs; the limit itself is tested in startup-deadline.test.ts.
+ */
+const BUSY_HOST_STARTUP = { ...STARTUP_LIMITS, readyMs: 2 * DEFAULT_TEST_TIMEOUT_MS };
 /** What the gateway sends first to a client that has no cursor yet. */
 const FRESH_CONNECTED_FRAME = `id: desktop1:0\ndata: ${JSON.stringify({
   event: "gateway.connected",
@@ -1694,6 +1701,7 @@ sleep 5
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayHost: "127.0.0.1",
         gatewayPort: 0,
@@ -1802,6 +1810,7 @@ exec "\${0%/*}/real-bun" "$@"
             isDev: true,
             appRoot,
             resourceRoot: appRoot,
+            startupLimits: BUSY_HOST_STARTUP,
             dataDir: path.join(root, "fixture-data"),
             gatewayHost: "127.0.0.1",
             gatewayPort: 0,
@@ -1839,6 +1848,7 @@ exec "\${0%/*}/real-bun" "$@"
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         toolchainBinDir,
         gatewayHost: "127.0.0.1",
@@ -1885,6 +1895,7 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayPort: 0,
         desktopWebClient: true,
@@ -1950,6 +1961,7 @@ printf 'Available within your tailnet:\\nhttps://slow.example.ts.net\\n'
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayPort: 0,
         desktopWebClient: true,
@@ -1997,6 +2009,7 @@ exit 1
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayPort: 0,
         desktopWebClient: true,
@@ -2026,6 +2039,7 @@ exit 1
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayPort: 0,
         desktopWebClient: true,
@@ -2092,6 +2106,7 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayPort,
         desktopWebClient: true,
@@ -2116,6 +2131,7 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayPort,
         desktopWebClient: true,
@@ -2154,6 +2170,7 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
         gatewayHost: "127.0.0.1",
         gatewayPort: 0,
@@ -2195,20 +2212,26 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
       directories.push(dataDir);
       const backendProcess = new BackendProcess();
       processes.push(backendProcess);
+      // A portable worker refuses to rotate its credential, and an agent's shell
+      // on such a worker passes that flag on (flake 10903).
+      const { ORKESTRATOR_PORTABLE_WORKER: _worker, ...inheritedEnv } = process.env;
       const client = await backendProcess.start({
         isDev: true,
         appRoot: root,
         resourceRoot: root,
+        startupLimits: BUSY_HOST_STARTUP,
         dataDir,
+        inheritedEnv,
         gatewayHost: "127.0.0.1",
         gatewayPort: 0,
         allowNonTailscaleBind: true,
         onEvent: () => undefined,
       });
 
-      await expect(client.setToken("replacement-backend-token-123456")).resolves.toMatchObject({
-        token: "replacement-backend-token-123456",
-      });
+      // Awaited directly, so a rejection fails the test with its reason. The
+      // `resolves` matcher only says that there was one.
+      const settings = await client.setToken("replacement-backend-token-123456");
+      expect(settings).toMatchObject({ token: "replacement-backend-token-123456" });
       await expect(client.invoke("greet", { name: "rotated" })).resolves.toContain(
         "Hello, rotated!",
       );

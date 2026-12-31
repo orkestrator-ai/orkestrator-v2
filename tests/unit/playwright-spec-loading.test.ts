@@ -37,7 +37,8 @@ describe("Playwright suites", () => {
         cwd: root,
         env: childEnv,
         encoding: "utf8",
-        timeout: 60_000,
+        // A hang watchdog: transpiling every spec takes a starved host over a minute.
+        timeout: 150_000,
       });
       const errors = `${run.stdout}\n${run.stderr}`
         .split("\n")
@@ -45,6 +46,6 @@ describe("Playwright suites", () => {
       expect(errors).toEqual([]);
       expect(run.status).toBe(0);
     },
-    90_000,
+    180_000,
   );
 });

@@ -222,11 +222,26 @@ async function watchFocus(page: Page) {
       onBody: 0,
       since: 0,
       from: "",
+      tabbedOut: false,
     };
     (window as unknown as { __focusWatch: typeof state }).__focusWatch = state;
+    // Tab from the last control leaves the page and the next Tab comes back to
+    // its start. That stop on <body> is where the key was sent, not a loss.
+    let tabbing = false;
+    window.addEventListener("keydown", (event) => (tabbing = event.key === "Tab"), true);
+    window.addEventListener("keyup", () => (tabbing = false), true);
+    window.addEventListener("focusin", () => (state.tabbedOut = false), true);
+    window.addEventListener(
+      "focusout",
+      (event) => {
+        const control = event.target as Element;
+        state.tabbedOut = tabbing && event.relatedTarget === null && control.isConnected;
+      },
+      true,
+    );
     const tick = () => {
       const active = document.activeElement;
-      if (state.paused) {
+      if (state.paused || state.tabbedOut) {
         state.last = "<body>";
         state.onBody = 0;
       } else if (!active || active === document.body) {
@@ -364,7 +379,9 @@ test("toolbar tooltips describe focused controls and preserve rename and compact
 test("keyboard-only journey keeps focus through acknowledgement, panels, culling and errors", async ({
   page,
 }) => {
-  test.setTimeout(180_000);
+  // Several hundred steps, each with its own limit. On a busy machine all of
+  // them finished and together they still passed three minutes (10478).
+  test.setTimeout(360_000);
   await withCanvas(page, async ({ service, canvasId, homepageId, pricingId, worktree, frame }) => {
     // Reopen: a reload lands back on the same canvas (view prefs restored).
     await openCanvas(page, canvasId);
@@ -948,7 +965,7 @@ for (const zoom of [
     browser,
   }, testInfo) => {
     test.skip(testInfo.project.name !== "desktop-chromium", "emulates its own viewport");
-    test.setTimeout(120_000);
+    test.setTimeout(240_000); // As above: many steps, each with its own limit.
     const context = await browser.newContext({
       baseURL: testInfo.project.use.baseURL,
       viewport: zoom.viewport,

@@ -28,6 +28,29 @@ export type Mode = "element" | "text" | "region" | "page";
  * soon as the call returns, and asynchronous continuations run on it.
  */
 export function onStoppedClock<T>(run: () => T): T {
+  const restart = stopClock();
+  try {
+    return run();
+  } finally {
+    restart();
+  }
+}
+
+/**
+ * The same for a page-script call that answers with a promise and walks the
+ * page in a continuation. The clock stands still until the promise settles, so
+ * use it only where the call's own waits run on timers and `Date.now()`.
+ */
+export async function onStoppedClockUntilSettled<T>(run: () => Promise<T>): Promise<T> {
+  const restart = stopClock();
+  try {
+    return await run();
+  } finally {
+    restart();
+  }
+}
+
+function stopClock(): () => void {
   const clock = globalThis.performance;
   // Bun defines `now` on the instance, so restore that exact descriptor.
   const real = Object.getOwnPropertyDescriptor(clock, "now");
@@ -37,12 +60,10 @@ export function onStoppedClock<T>(run: () => T): T {
     configurable: true,
     writable: true,
   });
-  try {
-    return run();
-  } finally {
+  return () => {
     if (real) Object.defineProperty(clock, "now", real);
     else delete (clock as { now?: unknown }).now;
-  }
+  };
 }
 
 export function page(html: string, url = "http://localhost:3000/dashboard") {

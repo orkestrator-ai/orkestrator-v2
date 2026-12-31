@@ -230,6 +230,18 @@ async function openLive(
   return { view, session, contents };
 }
 
+/** Resolves when the manager next reports the artifact unresponsive. */
+function nextUnresponsive(harness: ReturnType<typeof createHarness>): Promise<void> {
+  return new Promise((resolve) => {
+    const push = harness.events.push.bind(harness.events);
+    harness.events.push = (...events) => {
+      const length = push(...events);
+      if (events.some((event) => event.type === "unresponsive")) resolve();
+      return length;
+    };
+  });
+}
+
 function loadDocuments(session: FakeSession, contents: FakeWebContents) {
   expect(
     session.request({
@@ -979,8 +991,9 @@ describe("artifact host lifecycle", () => {
     contents.mainFrame.drains.shift()!.resolve({ messages: [readyMessage()], dropped: 0 });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(harness.events.filter((event) => event.type === "unresponsive")).toEqual([]);
+    const reported = nextUnresponsive(harness);
     child.hung = true;
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await reported;
     expect(harness.events.filter((event) => event.type === "unresponsive")).toEqual([
       { hostId: "host-1", type: "unresponsive" },
     ]);
@@ -1000,13 +1013,7 @@ describe("artifact host lifecycle", () => {
       contents.emit("dom-ready");
       await Promise.resolve();
       contents.mainFrame.drains.shift()!.resolve({ messages: [readyMessage()], dropped: 0 });
-      const reported = new Promise<void>((resolve) => {
-        const push = harness.events.push.bind(harness.events);
-        harness.events.push = (...events) => {
-          if (events.some((event) => event.type === "unresponsive")) resolve();
-          return push(...events);
-        };
-      });
+      const reported = nextUnresponsive(harness);
       if (how === "is gone") contents.mainFrame.frames = [];
       else if (how === "never answers") child.hung = true;
       else

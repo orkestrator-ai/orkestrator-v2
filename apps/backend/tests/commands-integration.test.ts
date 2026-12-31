@@ -1985,13 +1985,27 @@ exit 0
         );
 
         await withGitSubcommandLog("status", async (logPath) => {
-          const changes = (await commands.get("get_local_git_status")?.(
-            { worktreePath: worktree, targetBranch: "main" },
-            context,
-          )) as Array<{ path: string }>;
+          const statusCalls = () => (existsSync(logPath) ? readFileSync(logPath, "utf8") : "");
+          for (;;) {
+            // Setting up the log takes real time too, and a hint can land in it
+            // or during the read itself. Such a hint makes a second scan
+            // correct, so only a read with no hint around it says anything.
+            await waitForCondition(
+              () => diffStats.fileListCurrency(environment.id)?.current === true,
+              "the badge's file list to be current when the panel reads",
+            );
+            const epoch = diffStats.fileListCurrency(environment.id)?.dirtyEpoch;
+            const before = statusCalls();
+            const changes = (await commands.get("get_local_git_status")?.(
+              { worktreePath: worktree, targetBranch: "main" },
+              context,
+            )) as Array<{ path: string }>;
 
-          expect(changes.some((change) => change.path === "tracked.txt")).toBe(true);
-          await expect(fs.readFile(logPath, "utf8").catch(() => "")).resolves.toBe("");
+            expect(changes.some((change) => change.path === "tracked.txt")).toBe(true);
+            if (diffStats.fileListCurrency(environment.id)?.dirtyEpoch !== epoch) continue;
+            expect(statusCalls()).toBe(before);
+            break;
+          }
         });
       } finally {
         await deleteEnvironmentQuietly(commands, environment.id, context);

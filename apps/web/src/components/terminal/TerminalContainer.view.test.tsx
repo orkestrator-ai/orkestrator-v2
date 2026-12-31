@@ -7,6 +7,7 @@ import { countTabsTowardLimit } from "@orkestrator/protocol/pane-layout";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { useAsyncUtilHangWatchdog } from "@/test/async-util-hang-watchdog";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 
 import { MAX_TABS, TerminalProvider, useTerminalContext } from "@/contexts";
@@ -451,6 +452,8 @@ mock.module("./InitializationLogs", () => ({
 const { TerminalContainer } = await import("./TerminalContainer");
 
 describe("TerminalContainer", () => {
+  useAsyncUtilHangWatchdog();
+
   afterAll(() => {
     window.orkestrator = originalOrkestrator;
     mock.module("@/lib/setup-commands", () => realSetupCommandsSnapshot);

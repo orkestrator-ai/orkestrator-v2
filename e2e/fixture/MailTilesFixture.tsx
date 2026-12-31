@@ -1,10 +1,11 @@
 import { VirtualizedMessageList } from "../../apps/web/src/components/chat/VirtualizedMessageList";
+import { useRef, useState, type ComponentProps } from "react";
 import type { VirtuosoHandle } from "react-virtuoso";
-import { useRef, useState } from "react";
 import { type AgentMailMessage } from "@orkestrator/protocol/agent-mail";
 import { renderAgentMailCarrier } from "@orkestrator/protocol/agent-mail-carrier";
 import { NativeMessage } from "../../apps/web/src/components/chat/NativeMessage";
 import { MailTile } from "../../apps/web/src/components/chat/MailTile";
+import { useVirtuosoScrollState } from "../../apps/web/src/hooks/useVirtuosoScrollState";
 import { createPeerMailNativeMessagesFromCarrier } from "../../apps/web/src/lib/chat/client-only-messages";
 
 const REPORT = [
@@ -153,9 +154,53 @@ const STATUS_UPDATE = renderAgentMailCarrier(
   }),
 );
 
+type MailRows = ReturnType<typeof createPeerMailNativeMessagesFromCarrier>;
+
+function MailList({
+  messages,
+  ...scroll
+}: { messages: MailRows } & Pick<
+  ComponentProps<typeof VirtualizedMessageList>,
+  "scrollProps" | "virtuosoRef"
+>) {
+  return (
+    <VirtualizedMessageList
+      messages={messages}
+      computeItemKey={(_, row) => row.id}
+      renderMessage={(_, row) => (
+        <NativeMessage message={row} agentExpansionScope="fixture-session" />
+      )}
+      find={{ isActive: true, getSearchText: (row) => row.peerMail?.body ?? "" }}
+      {...scroll}
+    />
+  );
+}
+
+/** Follows nothing, so a tile that grows stays where it is. */
+function StillMailList({ messages }: { messages: MailRows }) {
+  const virtuosoRef = useRef<VirtuosoHandle>(null);
+  return (
+    <MailList
+      messages={messages}
+      virtuosoRef={virtuosoRef}
+      scrollProps={{
+        followOutput: () => false,
+        atBottomStateChange: () => undefined,
+        atBottomThreshold: 50,
+        restoreStateFrom: undefined,
+      }}
+    />
+  );
+}
+
+/** With the scroll controller every real transcript has, which is what find moves. */
+function TranscriptMailList({ messages }: { messages: MailRows }) {
+  const { scrollProps, virtuosoRef } = useVirtuosoScrollState();
+  return <MailList messages={messages} scrollProps={scrollProps} virtuosoRef={virtuosoRef} />;
+}
+
 export function MailTilesFixture() {
   const [mounted, setMounted] = useState(true);
-  const virtuosoRef = useRef<VirtuosoHandle>(null);
   const variant = new URLSearchParams(window.location.search).get("variant");
   if (variant === "delivery-failed") {
     return (
@@ -191,21 +236,11 @@ export function MailTilesFixture() {
       </button>
       {mounted ? (
         <div data-testid="mail-transcript" className="flex flex-col" style={{ height: 600 }}>
-          <VirtualizedMessageList
-            messages={rows}
-            computeItemKey={(_, row) => row.id}
-            renderMessage={(_, row) => (
-              <NativeMessage message={row} agentExpansionScope="fixture-session" />
-            )}
-            virtuosoRef={virtuosoRef}
-            scrollProps={{
-              followOutput: () => false,
-              atBottomStateChange: () => undefined,
-              atBottomThreshold: 50,
-              restoreStateFrom: undefined,
-            }}
-            find={{ isActive: true, getSearchText: (row) => row.peerMail?.body ?? "" }}
-          />
+          {variant === "transcript" ? (
+            <TranscriptMailList messages={rows} />
+          ) : (
+            <StillMailList messages={rows} />
+          )}
         </div>
       ) : null}
     </div>

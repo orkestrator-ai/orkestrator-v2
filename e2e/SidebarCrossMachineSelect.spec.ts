@@ -174,6 +174,11 @@ test("remote row arming expires and child-frame focus revokes it", async ({ page
   await page.screenshot({
     path: `output/visual-previews/delete-arm-before-${testInfo.project.name}.png`,
   });
+  // A row stays armed for 1.5 s, which a loaded host can spend between the
+  // click and the shortcut. Stop the page's clock, so only this test moves it.
+  // The minute is room for the page to get there: it cannot stop in the past.
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
   // Leaving multi-select through a plain click must still arm the remote row.
   await row(page, "p-env-1").click(toggle);
   await remote.click();
@@ -184,10 +189,9 @@ test("remote row arming expires and child-frame focus revokes it", async ({ page
     path: `output/visual-previews/delete-arm-confirmation-${testInfo.project.name}.png`,
   });
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await page.clock.install();
   await remote.click();
   await page.getByRole("textbox", { name: "Editing surface" }).focus();
-  // Advance the browser clock past the short arming window without a wall-clock sleep.
+  // Move the page's clock past the arming window without a wall-clock sleep.
   await page.clock.fastForward(1600);
   await page.keyboard.press("Control+Backspace");
   await expect(page.getByRole("alertdialog")).toHaveCount(0);

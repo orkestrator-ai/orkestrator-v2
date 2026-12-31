@@ -1,18 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { AGENT_MAIL_MAX_STORE_BYTES } from "@orkestrator/protocol/agent-mail";
-import { recurringWorkMetrics } from "../src/core/recurring/work-metrics.js";
 import type {
   AgentMailStore,
   PersistedAgentMailStore,
 } from "../src/core/storage/agent-mail-store.js";
-import { openBackendDatabase } from "../src/core/storage/stores.js";
-import {
-  readStoredValue,
-  seedStore,
-  storageDatabase,
-  storageInternals,
-} from "../src/core/storage/test-support.js";
-import { benchOption as option, createAgentMailBenchFixture } from "./agent-mail-bench-fixture.js";
+import { benchOption as option } from "./bench-option.js";
 
 /**
  * What a mail write, an inject change and the mailbox list cost as the agent
@@ -71,6 +62,16 @@ if (iterations >= mutationTargets) {
     `--iterations must be less than ${mutationTargets} for this mailbox count (includes warm-up); increase --environments or --tabs`,
   );
 }
+
+// Loaded only once the options are valid, so that a usage error is reported
+// without first loading the whole backend.
+const { AGENT_MAIL_MAX_STORE_BYTES } = await import("@orkestrator/protocol/agent-mail");
+const { recurringWorkMetrics } = await import("../src/core/recurring/work-metrics.js");
+const { openBackendDatabase } = await import("../src/core/storage/stores.js");
+const { readStoredValue, seedStore, storageDatabase, storageInternals } =
+  await import("../src/core/storage/test-support.js");
+const { createAgentMailBenchFixture } = await import("./agent-mail-bench-fixture.js");
+
 const BODY = "m".repeat(1_800);
 recurringWorkMetrics.setEnabled(true);
 

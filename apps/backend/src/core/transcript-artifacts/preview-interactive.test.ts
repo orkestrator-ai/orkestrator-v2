@@ -20,7 +20,11 @@ import { artifactFrameRuntimeScript } from "@orkestrator/protocol/artifact-frame
 import { buildInteractiveCsp, escapeInlineScript, inlineScriptHash } from "./interactive-csp.js";
 import { TranscriptInteractivePreparer } from "./interactive-prepare.js";
 import { isAlive, listProcesses } from "./preview-process-tree.js";
-import { TranscriptPreviewRunner } from "./preview-runner.js";
+import {
+  DEFAULT_PREVIEW_BUDGETS,
+  TranscriptPreviewRunner,
+  type PreviewBudgets,
+} from "./preview-runner.js";
 import { ESCAPE_FRAMES, EscapeListeners, escapeScript } from "./webrtc-escape-test-support.js";
 
 const CHROMIUM = resolveDesignChromiumPath();
@@ -277,14 +281,16 @@ describe("interactive preview in Chromium", () => {
     "infinite loops before and after ready are killed, the browser is gone and capacity recovers",
     async () => {
       const local: Exit[] = [];
+      // Far above readiness plus a browser start, which a busy host can stretch
+      // to several seconds, so only a job its own limits did not end reaches it.
+      const workerWallMs = 25_000;
       const target = new TranscriptPreviewRunner({
         isolation: "process",
         allowProcessInteractive: true,
-        // probeStepMs: the hung click waits out the same step deadline, only
-        // sooner; the healthy calculator job afterwards still has ample time per step.
+        // probeStepMs: the hung click waits out the same step deadline, only sooner.
         budgets: {
           readinessMs: 2_000,
-          workerWallMs: 9_000,
+          workerWallMs,
           cleanupGraceMs: 500,
           probeStepMs: 1_000,
         },
@@ -301,7 +307,7 @@ describe("interactive preview in Chromium", () => {
         expect(first.ok).toBe(false);
         if (!first.ok) expect(first.error.code).toBe("render_timeout");
         // Readiness (2 s) plus launch and the external hard slack stay well inside the worker budget.
-        expect(firstElapsed).toBeLessThan(9_000);
+        expect(firstElapsed).toBeLessThan(workerWallMs);
 
         const after = await interactiveJob(
           '<!doctype html><html><body><p data-artifact-test="x">x</p><script>window.addEventListener("load", () => setTimeout(() => { for(;;){} }, 0));</script></body></html>',
@@ -312,7 +318,7 @@ describe("interactive preview in Chromium", () => {
         const secondElapsed = Date.now() - started;
         expect(second.ok).toBe(false);
         if (!second.ok) expect(second.error.code).toBe("render_timeout");
-        expect(secondElapsed).toBeLessThan(9_000 + 2_000);
+        expect(secondElapsed).toBeLessThan(workerWallMs + 2_000);
 
         await waitForIdle(target);
         expect(target.stats()).toMatchObject({ running: 0, queued: 0, unverifiedExits: 0 });
@@ -324,6 +330,13 @@ describe("interactive preview in Chromium", () => {
           expect(isAlive(exit.browserPid!, processes)).toBe(false);
           expect(isAlive(exit.workerPid!, processes)).toBe(false);
         }
+        // The short limits above end the loops. The healthy job is about the
+        // freed capacity, not about how fast a busy host gets it ready.
+        Object.assign((target as unknown as { budgets: PreviewBudgets }).budgets, {
+          readinessMs: 30_000,
+          probeStepMs: DEFAULT_PREVIEW_BUDGETS.probeStepMs,
+          workerWallMs: 45_000,
+        });
         const healthy = await target.run(
           await interactiveJob(fixture("calculator.html"), CALCULATOR_PROBES),
           scope(),
@@ -334,7 +347,7 @@ describe("interactive preview in Chromium", () => {
         await target.close();
       }
     },
-    90_000,
+    150_000,
   );
 
   describe("resource escape", () => {

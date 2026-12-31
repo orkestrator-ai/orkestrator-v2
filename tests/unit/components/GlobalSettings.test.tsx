@@ -25,6 +25,7 @@ import type {
   WebClientStatus,
 } from "@/types";
 import { appCommandStore } from "../../../apps/web/src/test/app-command-store";
+import { useAsyncUtilHangWatchdog } from "../../../apps/web/src/test/async-util-hang-watchdog";
 
 // What a save with nothing to clear sends beside its patch; toHaveBeenCalledWith
 // ignores the undefined `machine`, and any cleared key or machine would fail it.
@@ -258,6 +259,8 @@ async function flushAutoSave() {
 }
 
 describe("GlobalSettings", () => {
+  useAsyncUtilHangWatchdog();
+
   const setSavedCodexMaxConcurrentThreads = (value: number) => {
     appCommandStore(configStore).setState((state) => ({
       ...state,
@@ -911,7 +914,8 @@ describe("GlobalSettings", () => {
     await waitFor(() => {
       expect(mockWriteText).toHaveBeenCalledWith("gateway-token-123456");
     });
-    expect(screen.getByRole("button", { name: "Gateway token copied" })).toBeTruthy();
+    // The label changes only after the clipboard promise settles.
+    expect(await screen.findByRole("button", { name: "Gateway token copied" })).toBeTruthy();
   });
 
   test("reports clipboard failures for the web URL and gateway token", async () => {

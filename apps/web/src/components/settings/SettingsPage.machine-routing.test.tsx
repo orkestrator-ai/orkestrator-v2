@@ -11,8 +11,11 @@ import { configStore } from "@/stores/configStore";
 import { useRemoteWorkspaceStore } from "@/stores/remoteWorkspaceStore";
 import { useAccountMachineStore } from "./account-machine";
 import { SettingsPage } from "./SettingsPage";
+import { useAsyncUtilHangWatchdog } from "@/test/async-util-hang-watchdog";
 import type { AppConfig } from "@/types";
 import { appCommandStore } from "@/test/app-command-store";
+
+useAsyncUtilHangWatchdog();
 
 const workspace = invoke as unknown as ReturnType<typeof mock>;
 const initialConfig = appCommandStore(configStore).getState();

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, mock, test } from "bun:test";
 import {
   COORDINATOR_LAUNCH_OVERRIDES_COMMAND,
   coordinatorLaunchOverrideKey,
@@ -33,6 +33,13 @@ const key = (environmentId: string, tabId: string) =>
 let answer: Array<Record<string, string>>;
 let reads: number;
 let failWith: Error | null;
+
+// The first read loads its command contract from disk, which no number of steps
+// on the fake clock waits for. Load it once, in real time.
+beforeAll(async () => {
+  invokeMock.mockImplementation(async () => ({ overrides: [] }));
+  await appCommandStore(coordinatorLaunchOverrideStore).getState().refresh();
+});
 
 beforeEach(() => {
   jest.useFakeTimers();

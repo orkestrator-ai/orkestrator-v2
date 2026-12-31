@@ -1,7 +1,7 @@
 # Scheduled jobs review validation
 
 - **ID:** 9891
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-25
 - **Change under test:** Scheduled-job catch-up, durable replay, owner checks, retries, timer arming, heartbeat announcements and Settings action preservation, with backend, component, protocol and CLI regression tests.
 
@@ -172,3 +172,33 @@ Open on Linux at `fc552f5`. Schedule-time passed 69/69 over three runs pinned to
 core 8 with six burners. SDK compatibility and lifecycle passed in the two-worker
 Claude batch. Need measured search time under a failing load and the missing
 browser network and worker-exit diagnostics.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `every-minute search stays fast…` (2,000 ms limit) | `packages/protocol/src/schedule-time.test.ts` | Fixed: [10870](../backend-services-and-tooling/10870-schedule-search-wall-clock-limit.md) |
+| Background process cases | `bridges/claude-bridge/src/sdk-compatibility.test.ts` | Passed 4 of 4 under load. |
+| Plan cases | `bridges/claude-bridge/src/services/session-manager-lifecycle.test.ts` | Passed 4 of 4 under load. |
+| Unnamed browser failures | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[1007](../backend-services-and-tooling/1007-cli-local-lifecycle-backend-stop-null.md).
+
+The other 7 unit test files named here that still exist also ran under load; 6
+passed every run.
+
+- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
+  own case
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+- `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
+  command sandbox's tools; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+Closed: nothing in this file is left without an owner.

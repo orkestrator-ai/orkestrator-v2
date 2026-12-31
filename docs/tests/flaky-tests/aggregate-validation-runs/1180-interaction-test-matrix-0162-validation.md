@@ -6,7 +6,7 @@ Current paths for the relocated files:
 - `apps/backend/src/core/native-agent/service-stopped-runtime.test.ts`
 
 - **ID:** 1180
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0162-interaction-test-matrix-gaps-aad7b1f9a6f1` at
   `619dd44e1`, based on `origin/main` `863b57821`. Outside tests and docs the
@@ -243,3 +243,30 @@ Open on Linux at `fc552f5`. useEnvironmentListSync passed twice and
 useManualSessionRefresh passed once at three workers. Need both assertion names
 and timings from the overloaded run. No shared timer was identified from the file
 names.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Unnamed failure | `tests/unit/hooks/useEnvironmentListSync.test.ts` | Passed 4 of 4 under load. |
+| Unnamed failure | `apps/web/src/hooks/useManualSessionRefresh.test.tsx` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 21 unit test files named here that still exist also ran under load; 19
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+- `conformance-execution-policy-live.test.ts`: two of its four cases need the command
+  sandbox's tools, which this host does not have; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+- `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
+  command sandbox's tools; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+Closed: nothing in this file is left without an owner.

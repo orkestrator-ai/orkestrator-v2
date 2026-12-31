@@ -1,7 +1,7 @@
 # Ticket persistence review: component-browser failures under host load
 
 - **ID:** 10326
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-12-14
 
 No existing index entry matched these tests; this records a new case, not a
@@ -143,3 +143,16 @@ complete owner passed with one worker (24 passed, 2.0 min).
 `mise run flaky:recurrence -- 10326 --base
 0fc289553933619d741a145f9b25f690f543647b --registry-ref origin/main` reported
 `open`. No assertion, deadline, retry or skip changed.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `find reveals a match below the mail preview and restores the saved expansion choice` | `e2e/MailTiles.spec.ts` | Fixed: [10836](../web-ui/10836-mail-tiles-find-scroll-undone.md) |
+| `Enter in an annotation comment returns to the draft and the next Enter sends` | `e2e/NativeTranscriptAnnotations.spec.ts` | Passed four repeats per project under load. |
+| `a live authentication failure grows…`; `content updates and another append…` | `e2e/TranscriptArrival.spec.ts` | Own case: [0382](../web-ui/0382-component-browser-parallel-load.md) (open). |
+
+Closed: nothing in this file is left without an owner.

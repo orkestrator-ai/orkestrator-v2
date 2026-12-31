@@ -95,3 +95,28 @@ Open on Linux at `fc552f5`. Compared the one-worker rebuild result to the
 subsequent container-exited reports. The local fake boot probes passed six runs
 but cannot exercise daemon startup or seed creation. Need the disposable Docker
 gateway run with container exit state and the original root failure names.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Docker deletion and the command-only seed file | `e2e/agent-testing/browser-gateway.spec.ts` | **Not run:** needs the isolated gateway browser suite. |
+| Unnamed root failures in firewall and runtime shell fixtures, release tagging and renderer settings | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md),
+[0506](../environments-and-containers/0506-container-settings-rebuild-operation-pending.md).
+
+The other 2 unit test files named here that still exist also ran under load; all
+passed every run.
+
+**Still missing:** the Docker deletion and seed cases of
+`browser-gateway.spec.ts` were not run: they need the isolated gateway browser
+suite with its Docker fixture.

@@ -1,7 +1,7 @@
 # Todo number guard review validation
 
 - **ID:** 1223
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Command:** `mise run test:logged -- --name review-fixes-default-tests -- mise run test`
 - **Snapshot:** `7eabcbab3` plus the todo 0732 review fixes. The measurement-retention fixture repair was made after its file had already failed in this run and requires a separate aggregate rerun.
@@ -86,3 +86,20 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. NativeMessage passed with three workers. Capture the
 metadata row and accessible button name at the missed lookup. The original 308 ms
 failure was inside the test, well before a run deadline.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `renders an icon-only copy button in the assistant metadata row` | `apps/web/src/components/chat/NativeMessage.test.tsx` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 6 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

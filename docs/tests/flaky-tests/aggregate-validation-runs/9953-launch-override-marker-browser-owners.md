@@ -1,7 +1,7 @@
 # Launch-override marker review repair: component browser owners
 
 - **ID:** 9953
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-11
 - **Branch / base:** `launch-override-marker-043a84998c41-r1` at `a600bdd5a`, merge base `498b68766f5c9f357a3a86782406d1e9e0977559`.
 - **Original command:** `mise run test:logged -- --name browser-rerun -- mise run test:browser`, Playwright config defaults, both Chromium viewport projects, host load average about 42.
@@ -164,3 +164,27 @@ on 12 cores). The complete owner then passed in a one-worker run without retries
 (22 passed, 1.8 min, host load about 20). `mise run flaky:recurrence -- 9953
 --base 0fc289553933619d741a145f9b25f690f543647b --registry-ref origin/main`
 reported `open`. No assertion, deadline, retry or skip changed.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `real panels restore width, bound reversal pins and release once` | `e2e/SidebarMotion.spec.ts` | Passed four repeats per project under load. |
+| `root CSS zoom 0.8` and `1.25 keeps pins in layout pixels` | `e2e/SidebarMotion.spec.ts` | Fixed: [10829](../web-ui/10829-sidebar-zoom-pins-read-after-release.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md).
+
+The other 1 unit test file named here that still exists also ran under load; 0
+passed every run.
+
+- `coordinatorLaunchOverrideStore.test.ts`: fixed,
+  [10848](../web-ui/10848-component-tests-one-second-waits.md).
+
+Closed: nothing in this file is left without an owner.

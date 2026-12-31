@@ -283,3 +283,31 @@ Open on Linux at `fc552f5`. Inspected terminal-input-resume-electron. It
 separately polls for writes and for PID output. The three passing desktop probes
 did not exercise Electron window input. Need a macOS window run with write and
 output counts at the missed poll.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| The shell PID poll after a terminal resume | `e2e/agent-testing/terminal-input-resume-electron.spec.ts` | **Not run:** needs an Electron desktop. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[2400](../previews-annotations-and-gateway/2400-annotation-source-hints-add-note-focus.md),
+[0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md),
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[0382](../web-ui/0382-component-browser-parallel-load.md).
+
+The other 9 unit test files named here that still exist also ran under load; 8
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+
+**Still missing:** the shell PID poll in
+`terminal-input-resume-electron.spec.ts` was not run: it needs an Electron
+desktop.

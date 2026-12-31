@@ -1,7 +1,7 @@
 # Dialog default width branch validation
 
 - **ID:** 1251
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Branch:** `dialog-default-width-f9e00713408e`, rebased on `origin/main`
   `68c84506c`.
@@ -158,3 +158,29 @@ Open on Linux at `fc552f5`. Included CodexSubagentCards in the five-worker
 Chromium batch. The cold restart case did not fail. Need the nine-worker failure
 trace to distinguish card count from restore timing. The 17-spec Chromium run used
 five workers and zero retries (223 passed, 32 skipped, one failure in 10326).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `Codex sub-agent cards stay one per child through reload and a cold restart` | `e2e/CodexSubagentCards.spec.ts` | Passed four repeats per project under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[1249](../design-canvas-and-artifacts/1249-design-layer-tree-unrendered-row.md),
+[1131](../design-canvas-and-artifacts/1131-design-electron-graceful-quit-deadline.md),
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md),
+[7432](../previews-annotations-and-gateway/7432-annotation-restart-electron-child-outlives-quit.md).
+
+The other 5 unit test files named here that still exist also ran under load; 4
+passed every run.
+
+- `playwright-spec-loading.test.ts`: fixed,
+  [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
+
+Closed: nothing in this file is left without an owner.

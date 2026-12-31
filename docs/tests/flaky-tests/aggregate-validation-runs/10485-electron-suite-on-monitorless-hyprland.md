@@ -72,3 +72,16 @@ focus failure.
   kind of display with Electron on X11 (`WAYLAND_DISPLAY` and
   `ELECTRON_OZONE_PLATFORM_HINT` removed). The failure follows native Wayland,
   not the desktop.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| The pull request pane screenshot, focus-loss diagnostics and quit signals | `e2e/agent-testing/{pull-request-pane,web-annotations,quit-signals}-electron.spec.ts` | **Not run:** needs an Electron desktop. |
+| `a local window on the gateway transport shows terminal output and recovers` | `e2e/agent-testing/local-gateway-transport-electron.spec.ts` | Fixed on 2026-12-22, as recorded above. |
+
+**Still missing:** the pull request pane, focus-loss and quit-signal Electron
+tests were not run: they need an Electron desktop.

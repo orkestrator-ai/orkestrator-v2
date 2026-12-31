@@ -1,7 +1,7 @@
 # Environment-delete review validation failures
 
 - **ID:** 9915
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-11-10
 - **Branch base:** c6de4733c5beb87a578f82a8548725305e1ff254
 - **Reviewed commit:** b3558110fadc80c63243a6f7c69395261347dc45
@@ -62,3 +62,22 @@ Open on Linux at `fc552f5`. CoordinatorPanel.outcome passed with three workers.
 AgentNativeTab.render-count and FileViewerTab passed in the two-worker web batch.
 Need the React commit and DOM state at each failure. The existing slow-reply fix
 does not cover those assertions.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `passes the outcome-first placeholder…` | `apps/web/src/components/projects/CoordinatorPanel.outcome.test.tsx` | Passed 5 of 5 under load. |
+| `a launch published after mount previews its prompt…` | `apps/web/src/components/native-agent/AgentNativeTab.render-count.test.tsx` | Passed 5 of 5 under load. |
+| `opens a local HTML file on its rendered view…` | `apps/web/src/components/terminal/FileViewerTab.test.tsx` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 3 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

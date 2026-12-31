@@ -1,7 +1,7 @@
 # Frontend-to-backend logic moves branch validation
 
 - **ID:** 1641
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-01
 - **Scope:** branch `frontend-backend-logic-1c26f349dffb-r1`, moving launch, handoff, config, file-save, layout and design-canvas logic from the renderer into the backend and protocol.
 - **Original command:** `mise run test` (default suite, default worker counts), three runs on this branch while other work shared the host.
@@ -228,3 +228,25 @@ picker and layout titles to match owner results. A catalogue pass does not test
 child retention. ACP transcript and policy narrowing passed 72/72 at two workers.
 BackgroundTaskOutcome, StructuredReviewLayout and PipelineFlow ran at three
 workers without retries (127 passed, one skipped).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Background outcome and structured review layout | `e2e/{BackgroundTaskOutcome,StructuredReviewLayout}.spec.ts` | Passed four repeats per project under load. |
+| Unnamed ACP retained-child, Claude model-catalogue and account-picker failures | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[0511](../web-ui/0511-cli-ui-startup-connection-error.md).
+
+The other 7 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

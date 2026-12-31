@@ -72,3 +72,19 @@ as a recurrence.
 - **Reproduced:** yes — under `bun scripts/test-under-contention.ts --burners 12 -- bun test --cwd=apps/backend <HEAD copy of the owner> -t "serves the Files panel from the scan the badge already ran" --rerun-each=10` the unchanged test failed 8 of 10 (the recorded `git status` in the subcommand log). With 6 burners on this run it passed 10 of 10, so the 2026-11-15 6-burner result depends on host load.
 - **Stress:** the changed test passed 10 of 10 under the same 12-burner command (45 s) and 10 of 10 under 6 burners (`mise run test:logged -- --name repro-2404 -- bun scripts/test-under-contention.ts --burners 6 -- bun test --cwd=apps/backend ./tests/commands-integration.test.ts -t "serves the Files panel from the scan the badge already ran" --rerun-each=10`).
 - **Left open (product question, not this flake):** whether a newly established watcher should send its no-path hint when the scan it would invalidate started after watching began. The test no longer depends on the answer. Decided 2026-11-16 by to-do 8112 (retired): the hint is kept, because it reports writes below directories the first plan had not yet watched and its rerun is the first scan under qualified coverage ([git-scan-caches.md](../../../architecture/git-scan-caches.md#the-establishing-hint-and-the-second-scan-of-a-track)).
+
+## Recurrence and resolution (2026-12-31)
+
+- **Base:** `fb076263b`; `mise run flaky:recurrence -- 2404 --base fb076263b`
+  reported a real recurrence.
+- **Command:** `bun scripts/test-under-contention.ts --core <n> --burners 4 -- bun scripts/test-files.ts --parallel=1 apps/backend/tests/commands-integration.test.ts`:
+  one of two runs failed with one `git status` in the log.
+- **Root cause:** the test made sure that the badge's list was current and then
+  set up its Git log, which takes time. A watcher hint that landed in that time
+  made the list stale again, so the panel was right to scan.
+- **Fix:** the test now checks the list right before the read and looks at
+  `dirtyEpoch` on both sides of it. A read with a hint in between proves nothing
+  and is made again; any other read must not have started Git.
+- **Reproduced:** yes — with a file written just before the read, the old test
+  failed 5 of 5 and the new one passed 5 of 5.
+- **Stress:** the complete owner passed 4 of 4 on one core shared with three busy loops.

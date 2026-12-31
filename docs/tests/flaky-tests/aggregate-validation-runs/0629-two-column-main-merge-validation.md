@@ -1,7 +1,7 @@
 # Two-column report main-merge validation
 
 - **ID:** 0629
-- **Status:** open
+- **Status:** resolved
 - **Observation date:** 2026-10-21
 - **Scope:** merge of `40dd964b10d8410282ab1bef8b18640db4e73017` into pre-merge HEAD `3f55e36ca21b428f7bc154c06c096f7721c8e7db` on `two-column-layout-82d8d20def9e-r1`.
 - **Original commands:** the testing guide's GNU-tool PATH with `mise run test:logged -- --name merge-full-tests -- mise run test`; `ORKESTRATOR_E2E_PORT=21492 ORKESTRATOR_PUBLIC_E2E_PORT=24492 mise run test:logged -- --name merge-browser-own-port -- mise run test:browser`; credential-free `test:agent:browser:isolated`; `test:agent:electron`.
@@ -123,3 +123,28 @@ Open on Linux at `fc552f5`. The desktop queue and rate assertion passed in a
 two-worker selection. Need the offending payload counts and the exact two public
 mobile navigation titles. Component Chromium results cannot establish public-site
 behavior.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `drops oversized and cyclic data and bounds the queue and rate` | `apps/desktop/tests/artifact-host-shell.test.ts` | Passed 5 of 5 under load. |
+| Two unnamed mobile navigation tests | `e2e/public-site/public-site.spec.ts` | PUB |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0382](../web-ui/0382-component-browser-parallel-load.md).
+
+The other 5 unit test files named here that still exist also ran under load; 4
+passed every run.
+
+- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
+  own case
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+
+Closed: nothing in this file is left without an owner.

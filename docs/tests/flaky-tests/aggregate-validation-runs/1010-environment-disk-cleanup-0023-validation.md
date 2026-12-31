@@ -1,7 +1,7 @@
 # Environment and disk cleanup (0023) validation: aggregate failures under load
 
 - **ID:** 1010
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26
 - **Change under test:** commit `d0de935d` on
   `todo-0023-environment-disk-cleanup-7f4af662efb4` (parent main `93018933`):
@@ -154,3 +154,31 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. release-desktop passed twice with three workers and
 BuildLaunchDialog passed 186/186 in three one-worker runs. Need Git exit signal
 and worker termination provenance for the empty stderr and SIGKILL observations.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `rejects a mismatching remote annotated tag` | `tests/unit/release/release-desktop.test.ts` | Passed 4 of 4 under load. |
+| Worker killed with SIGKILL | `apps/web/src/components/build/BuildLaunchDialog.radix.test.tsx` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md),
+[9878](../design-canvas-and-artifacts/9878-artifact-shell-policy-aggregate-stall.md).
+
+The other 7 unit test files named here that still exist also ran under load; 5
+passed every run.
+
+- `preview-interactive.test.ts`: fixed,
+  [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
+- `rich-transcript.long-fixture.test.tsx`: 121 s against 120 s on a fifth of a core;
+  own case
+  [0627](../native-agents-and-transcripts/0627-long-transcript-fixture-aggregate-timeout.md).
+
+Closed: nothing in this file is left without an owner.

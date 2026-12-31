@@ -1,7 +1,7 @@
 # Container qualification follow-ups (0061) validation
 
 - **ID:** 0986
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26, node mbp3 (macOS, arm64, Bun 1.4.4)
 - **Scope:** todo 0061 branch (`todo-0061-container-qual-follow-ups-56ae439cf200`) on `main` at `93018933`, while six live Docker suites had just run on the same host (load average 11 to 36).
 
@@ -136,3 +136,23 @@ Open on Linux at `fc552f5`. Repeated the enhanced ACP catalogue check three time
 with one worker, 3/3 passed. Capture the inventory response and readiness revision
 at the stale result. The recorded value mismatch has no identified scheduler
 dependency.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `the enhanced session catalogue still reads as the old command list` | `bridges/acp-bridge/src/acp-http.test.ts` | Own case: [10793](../agent-bridges/10793-acp-command-list-read-before-announcement.md) (resolved). |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0953](../environments-and-containers/0953-container-rebuild-dialog-after-reload.md).
+
+The other 13 unit test files named here that still exist also ran under load;
+all passed every run.
+
+Closed: nothing in this file is left without an owner.

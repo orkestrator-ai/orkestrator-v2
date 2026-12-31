@@ -299,9 +299,12 @@ Updated 2026-12-30: messages a worker marks for the user added one live check
 under Coordinator and Multi Review. It needs real agent logins and a second
 machine.
 
+Updated 2026-12-31: one live check of retired to-do 0133 moved here from the flaky
+test registry, under Cross-cutting. It needs signed-in accounts.
+
 ### Tasks
 
-1. **Manual tests and live checks** (417 items): run each check under
+1. **Manual tests and live checks** (418 items): run each check under
 
    [Manual tests and live checks](#manual-tests-and-live-checks) and record
    its result. Status: open.
@@ -1160,6 +1163,8 @@ profile with `mise run dev:stop --profile perm-rules-<agent>`, then
   - **WebContent footprint (0004, 4006).** Start from a fresh command window in the same development profile for a controlled sample. First record the command-only WebContent footprint in Instruments. In the inspector console, use the same lifecycle object and set a temporary budget with `lifecycle.configure({ memoryBudgetBytes: 256 * 1024 * 1024 })`. Keep the iPad app visible and sample promptly before the two-minute idle suspension. At one, three and six mounted leaves, confirm each counted leaf is warm or live using the tier map. Record the actual tiers, lifecycle estimate, total WebContent footprint and increase from the command-only reading, all within the same WebContent process. If any leaf suspends or the process restarts, repeat that sample from the baseline. Reload or close the test window to discard the override.
   - **Web Inspector and production parse time (1001).** Use a separate isolated command profile started with `mise run dev:test --profile ipad-schema-parse --fixture --production-renderer` ([production renderer setup](../../development/agent-testing.md#a-production-renderer---production-renderer)). Publish that profile's gateway in the same isolated manner. Enable Web Inspector on the iPad. In the app, turn on Settings → Debug → **Renderer debug logging** and let the page reload before attaching from Safari's Develop menu on the connected Mac. Use the same setup for the development captures above. The shell clears inspectability at each navigation commit and the new renderer enables it again at startup ([renderer debug logging](../../architecture/logging.md#the-renderer)). Identify the hashed `index-*.js` and `renderer-entry-*.js` resources served by this build in Network. Record three cold reloads in Timelines with caches disabled and capture script parse and evaluation timings for both resources. Confirm both startup scripts appear in each recording. If the inspector disconnects at each reload, use a disposable Xcode Debug build for this capture. Temporarily omit the `setInspectable(false)` call in `RemoteWebView.swift`'s `navigationDidCommit()`, leaving the original opt-in in place. Enable logging and attach on the isolated fixture origin before reloading that same origin. Record use of this override, undo the local source edit and discard the temporary build afterwards. If a recording still misses startup events, report the capture as unavailable.
   - **Record and clean up.** In a dated entry in [Measured costs](../../architecture/federation.md#measured-costs), record the iPad model, iPadOS version, commit, cold-open range and sample count, stock tiers and budget estimate, switch outcome, controlled footprint readings and parse timings with the resource names. Keep gateway tokens out of all evidence. Turn off renderer debug logging, remove the Serve listeners and stop and reset the profiles.
+
+- [ ] **0133 (retired) live check: the backend's per-instance state on a real backend.** Needs Claude and Codex logins on a throwaway profile, so no agent can do it. Start a production-configured backend with a `dev:test` profile (never your own data folder) and check four things: a Claude terminal (tmux) tab uses the active account's `CLAUDE_CONFIG_DIR`; Claude state changes arrive promptly in a container; the usage view shows out-of-memory counts; and the coordinator's Claude and Codex logins are refreshed without a new sign-in. Record: the profile, the command and what you saw for each, under this item.
 
 #### Design canvas
 

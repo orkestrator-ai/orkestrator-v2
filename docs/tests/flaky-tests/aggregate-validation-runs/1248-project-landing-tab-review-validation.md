@@ -1,7 +1,7 @@
 # Project landing-tab review validation
 
 - **ID:** 1248
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Branch:** `project-landing-tab-by-grouping-2ec2f8d6ed30`
 - **Implementation commit:** `13ef828cb`
@@ -167,3 +167,25 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. GlobalSettings passed twice at three workers. Need
 clipboard completion and the copied-label render order at the failed lookup before
 changing the assertion. A suite timeout cannot explain the 157 ms miss.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `copies the gateway token` | `tests/unit/components/GlobalSettings.test.tsx` | Fixed: [10848](../web-ui/10848-component-tests-one-second-waits.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[9872](../design-canvas-and-artifacts/9872-design-electron-preview-group-shutdown.md),
+[10082](../previews-annotations-and-gateway/10082-annotation-first-click-after-launch-not-selected.md),
+[0382](../web-ui/0382-component-browser-parallel-load.md).
+
+The other 9 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

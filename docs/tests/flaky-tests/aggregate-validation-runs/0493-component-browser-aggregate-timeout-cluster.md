@@ -1,7 +1,7 @@
 # Component browser aggregate timeout cluster
 
 - **ID:** 0493
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-18
 - **Original command:** `ORKESTRATOR_E2E_PORT=57255 ORKESTRATOR_PUBLIC_E2E_PORT=57256 mise run test:logged -- --name merge-browser-isolated-ports -- mise run test:browser`, merging `origin/main` into pre-merge HEAD `f2971d54` on the shared macOS host, alongside the complete non-iOS suite, an isolated browser profile and other worktrees.
 - **Workers:** nine Playwright workers across mobile and desktop Chromium. Free ports were selected after the default port correctly refused another checkout's fixture server.
@@ -930,3 +930,28 @@ Chromium batch. Neither shutdown bound failed. Measure the time from close to
 child exit and parent notification on a recurrence before attributing the
 two-second overrun to the runner. The 17-spec Chromium run used five workers and
 zero retries (223 passed, 32 skipped, one failure in 10326).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `kills a host that replies but never exits` | `e2e/design-service-client.spec.ts` | Passed four repeats per project under load. |
+| Machine settings, pull request check status, review launch, model picker, read coordinator and Codex sub-agent card browser cases | `e2e/{MachinesSettings,PullRequestCheckStatus,ReviewLaunchDialog,AgentModelPicker,ReadCoordinator,CodexSubagentCards}.spec.ts` | Passed four repeats per project under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0494](../previews-annotations-and-gateway/0494-gateway-picker-diff-and-fixture-visibility.md),
+[0382](../web-ui/0382-component-browser-parallel-load.md),
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md),
+[1249](../design-canvas-and-artifacts/1249-design-layer-tree-unrendered-row.md),
+[0228](../web-ui/0228-mobile-title-space-tooltip-dismissal.md).
+
+The other 7 unit test files named here that still exist also ran under load; 6
+passed every run.
+
+Closed: nothing in this file is left without an owner.

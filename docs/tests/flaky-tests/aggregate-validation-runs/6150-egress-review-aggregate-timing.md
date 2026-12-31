@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/native-agent/goal-check.test.ts`.
 
 - **ID:** 6150
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 
 Original command: `mise run test:logged -- --name review-default-tests -- mise run test`.
@@ -245,3 +245,22 @@ listener attribution result on the affected host. The earlier writer scan repair
 does not explain these waits. The complete container-readiness-boot-wait owner
 passed three times each on cores 9 and 7 with three burners and one Bun worker
 (24/24 on core 7). These are real shell probes against fake Docker.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `a pending shell probe is clipped to the remaining overall deadline` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+| `renews an expired shell wait window…` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+| `attributes a real … listener and refuses another environment` | `apps/backend/src/core/previews/listener-ownership.test.ts` | Own case, open: [10892](../previews-annotations-and-gateway/10892-listener-ownership-macos-attribution.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 13 unit test files named here that still exist also ran under load;
+all passed every run.
+
+Closed: nothing in this file is left without an owner.

@@ -1,7 +1,7 @@
 # Five-hour account switching branch validation
 
 - **ID:** 5702
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 - **Branch:** `auto-switching-window-b27fbfabc033-r1` at `e480b72d0`, on merge base `00948752f`.
 - **Original command:** `mise run test`, run by review validation with the package-configured workers. The exact worker grant is not in the review package.
@@ -136,3 +136,21 @@ renewal during a failing run to explain the original long aggregate. The complet
 container-readiness-boot-wait owner passed three times each on cores 9 and 7 with
 three burners and one Bun worker (24/24 on core 7). These are real shell probes
 against fake Docker.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `a pending shell probe is clipped to the remaining overall deadline` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+| `renews an expired shell wait window…` | `apps/backend/tests/container-readiness-boot-wait.test.ts` | Fixed: [10824](../environments-and-containers/10824-boot-wait-shell-start-counted-as-wait.md) |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 19 unit test files named here that still exist also ran under load;
+all passed every run.
+
+Closed: nothing in this file is left without an owner.

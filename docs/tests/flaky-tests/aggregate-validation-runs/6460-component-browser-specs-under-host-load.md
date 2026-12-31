@@ -1,7 +1,7 @@
 # Environment tab semantics: component browser specs failing under host load
 
 - **ID:** 6460
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 - **Change under test:** to-do 5200, which gives the environment tab strip tab
   semantics (`DraggableTab.tsx`, `DraggableTabBar.tsx`, `PaneLeafContainer.tsx`).
@@ -526,3 +526,27 @@ host. `mise run flaky:recurrence -- 6460` reported this case open.
   the reload overtakes saving the closed tab is **not proven**; start there.
 - The branch changes only the Coordinator toolbar. No assertion, deadline,
   retry or skip changed.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| The close and resume cases: held OpenCode prompt, restored Grok answer | `e2e/CloseRetention.spec.ts` | Passed four repeats per project under load. |
+| One `Close` button left after the reload | `e2e/CloseRetention.spec.ts` | Fixed by `a2c24ed51`: the close now waits until the layout without the tab is saved. Before that the reload could overtake the save. Passed four repeats per project under load. |
+| The answer matched twice (`p.sr-only` and the visible one) | `e2e/CloseRetention.spec.ts` | Passed four repeats per project under load. |
+| `root CSS zoom … keeps pins in layout pixels` | `e2e/SidebarMotion.spec.ts` | Fixed: [10829](../web-ui/10829-sidebar-zoom-pins-read-after-release.md) |
+| `remote row arming expires and child-frame focus revokes it` | `e2e/SidebarCrossMachineSelect.spec.ts` | Fixed: [10830](../web-ui/10830-sidebar-remote-row-disarmed-before-shortcut.md) |
+| `keyboard-only journey keeps focus…` | `e2e/DesignCanvasAccessibility.spec.ts` | Own case: [10478](../design-canvas-and-artifacts/10478-design-canvas-keyboard-journey-resize-handle-focus-loss.md) (open). |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md),
+[3600](../web-ui/3600-close-retention-pi-composer-missing-under-load.md),
+[0382](../web-ui/0382-component-browser-parallel-load.md).
+
+Closed: nothing in this file is left without an owner.

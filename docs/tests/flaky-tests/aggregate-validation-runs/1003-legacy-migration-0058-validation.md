@@ -1,7 +1,7 @@
 # Legacy migration root-symlink (0058) branch validation
 
 - **ID:** 1003
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-26, omarchy-hp (Arch Linux x64, 12 cores), Bun 1.4.4, other worktrees active (load average 11–22).
 - **Branch:** `todo-0058-legacy-migration-symlink-977645ad36e4`. It changes
   `docker/orkestrator-migrate.sh`, `tests/unit/migrate-copy.test.ts`, the
@@ -101,3 +101,32 @@ Open on Linux at `fc552f5`. Mermaid rendering passed with two workers and
 GlobalSettings passed twice with three. The CLI launcher and readiness selections
 had no failures. Need the original tmux cleanup errors and boot records from a
 failing fixture, especially for cases that also failed alone.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `strips script, foreignObject and external references…` | `apps/backend/src/core/transcript-artifacts/mermaid-render.test.ts` | Passed 5 of 5 under load. |
+| `copies the gateway token` | `tests/unit/components/GlobalSettings.test.tsx` | Fixed: [10848](../web-ui/10848-component-tests-one-second-waits.md) |
+| `kills live unready children after a bounded grace…` | `packages/cli/tests/launcher.test.ts` | Passed 4 of 4 under load. |
+| `environment teardown kills live sessions…` | `apps/backend/tests/tmux-commands-teardown.test.ts` | This test passed 5 of 5 under load. |
+| `an unlinked live socket retains session attribution…` (the same file; found in these runs) | `apps/backend/tests/tmux-commands-teardown.test.ts` | Fixed: [10872](../backend-services-and-tooling/10872-tmux-poll-drops-session-on-unlinked-socket.md) |
+| First-start cases | `apps/backend/tests/tmux-commands-mcp.test.ts` | Passed 5 of 5 under load. |
+| `a fail-closed boot that exited…` | `apps/backend/tests/container-readiness.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 7 unit test files named here that still exist also ran under load; 6
+passed every run.
+
+- `cli-client.test.ts`: own cases
+  [10092](../backend-services-and-tooling/10092-cli-isolated-backend-unbounded-start-stop.md)
+  and
+  [1007](../backend-services-and-tooling/1007-cli-local-lifecycle-backend-stop-null.md),
+  changed on `main` during these runs.
+
+Closed: nothing in this file is left without an owner.

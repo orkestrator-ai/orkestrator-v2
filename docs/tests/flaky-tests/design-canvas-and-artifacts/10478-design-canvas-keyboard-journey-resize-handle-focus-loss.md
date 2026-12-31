@@ -43,3 +43,26 @@
 - **Note:** the step and the assertion differ from the first observation, so the
   two may not share a cause. A key press that arrives while the expanded rows are
   still being rendered would explain this one; that is not established.
+
+## The lost focus is explained and fixed (2026-12-31)
+
+- **Observed on:** base `fb076263b`, ten workers on seven cores: the desktop case
+  failed once with the recorded `lost after button[Resize frame Homepage]`.
+- **Cause:** the test, not the canvas. The resize handle is the last control on
+  the page. Tab from there leaves the page, focus rests on `<body>`, and the next
+  Tab starts again at the top. The watcher counts a stay on `<body>` of more than
+  100 ms as a loss. On a fast machine the next Tab comes sooner.
+- **Fix:** the watcher ignores a stay that a Tab press caused while the control was
+  still on the page. A control that disappears under the focus is still a loss;
+  this was checked by removing a focused button.
+- **Reproduced:** yes — with 160 ms after each Tab the old test failed with the
+  recorded message and the new one passed.
+- **Time limits:** in the same runs this journey and the ones at 200%, 400% and
+  320 px ran out of their 180 and 120 s. Their traces show several hundred steps,
+  all finished and none stuck; the slowest were page loads and typing a colour (up
+  to 31 s for 14 characters). The limits are now 360 and 240 s.
+- **After:** DCB
+
+**Still open because** of the mobile record of 2026-12-22, where ArrowDown did not
+move focus to the `title (h1)` row. It did not happen in eleven mobile runs under
+load and has no known cause.

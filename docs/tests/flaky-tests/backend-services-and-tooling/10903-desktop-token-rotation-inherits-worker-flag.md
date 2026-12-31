@@ -1,0 +1,31 @@
+# Desktop token rotation test failed on a portable worker
+
+- **ID:** 10903
+- **Status:** resolved
+- **Date observed:** 2026-12-31
+- **Test:** `Electron backend process supervisor > rotates the shared HTTP credential
+  without losing command access`
+- **File:** `apps/desktop/tests/backend-process.test.ts`
+- **Failure:** `Received promise that rejected`; the reason, once printed, was `Restart
+  the worker to rotate its temporary credential.`
+
+## Resolution (2026-12-31)
+
+- **Root cause:** a portable worker refuses to rotate its temporary credential, and
+  `ORKESTRATOR_PORTABLE_WORKER` tells a backend that it is one. An agent's shell on
+  such a worker has that variable, and the backend that the test starts inherited
+  it. The refusal was right. The failure is constant there and not a flake: it
+  looked like one because runs that cleared the environment (173 of this test, all
+  passed) sat beside runs that did not.
+- **Fix:** the test starts its backend without that variable. It also awaits
+  `setToken` directly, because `expect(…).resolves` does not print why a promise was
+  rejected.
+- **Reproduced:** yes — with the variable set the old test failed 3 of 3 and the new
+  one passed 3 of 3. Without it both passed 3 of 3.
+- **Not explained by this:** the record of 2026-10-19 in
+  [0500](../aggregate-validation-runs/0500-agent-mail-main-merge-validation.md). The
+  variable exists only since 2026-12-18. The one other way in which this test
+  failed on the present code was a slow start,
+  [10882](10882-fixed-limits-shorter-than-the-work.md).
+- **Checked beside it:** 84 other files that own a named test passed once with the
+  variables of a portable worker in place (3,439 passed, 7 skipped).

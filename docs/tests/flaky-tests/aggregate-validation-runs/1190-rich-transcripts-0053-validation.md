@@ -1,7 +1,7 @@
 # Rich transcripts preview worker pin (todo 0053) branch validation
 
 - **ID:** 1190
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-27
 - **Branch:** `todo-0053-rich-transcripts-eb2983a9cff6`, based on
   `origin/main` `863b57821`. The branch changes the transcript-artifact
@@ -132,3 +132,29 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. The operator-tools owner passed in the 133-test
 backend selection with two workers. Need elapsed launch and receipt replay times
 when the 29.8 s symptom occurs to tell which step stalled.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `returns the created environment and replays its…` | `apps/backend/src/core/control-mcp/operator-tools.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 15 unit test files named here that still exist also ran under load; 13
+passed every run.
+
+- `commands-integration.test.ts`: own case, recurred and fixed again,
+  [2404](../backend-services-and-tooling/2404-files-panel-scan-under-load.md).
+- `conformance-execution-policy-live.test.ts`: two of its four cases need the command
+  sandbox's tools, which this host does not have; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+- `conformance-coordinator-sandbox-live.test.ts`: not run, because it needs the
+  command sandbox's tools; own case
+  [1165](../agent-bridges/1165-claude-live-cli-qualification-aggregate-timeouts.md).
+
+Closed: nothing in this file is left without an owner.

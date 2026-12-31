@@ -3,7 +3,7 @@
 Current path for the relocated file: `apps/backend/src/core/native-agent/service-reconciliation.test.ts`.
 
 - **ID:** 1254
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-28
 - **Implementation commit:** `92f8a1f92`
 
@@ -316,3 +316,24 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. The planning owner passed in the three-worker backend
 run. Need dispatch and attempt timestamps alongside the failed state transition.
 The 223 ms state mismatch provides no evidence of a group timeout.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `uses dispatch time for reply timeout and resets attempt time on retry` | `apps/backend/src/core/features/planning.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0382](../web-ui/0382-component-browser-parallel-load.md),
+[0351](../web-ui/0351-pane-breakpoint-parallel-startup.md).
+
+The other 9 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

@@ -1,7 +1,7 @@
 # Resume cleanup coverage validation
 
 - **ID:** 0822
-- **Status:** open
+- **Status:** resolved
 - **Observed:** 2026-10-25
 - **Implementation commit:** `126c0961`
 
@@ -159,3 +159,20 @@ Open on Linux at `fc552f5`. Repeated the current native popup owner twice with t
 Chromium workers, 4/4 passed. The incomplete run identifies only two of eleven
 failures. Need the other nine titles and owner results before assigning a shared
 cause.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Nine unnamed failures | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 5 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

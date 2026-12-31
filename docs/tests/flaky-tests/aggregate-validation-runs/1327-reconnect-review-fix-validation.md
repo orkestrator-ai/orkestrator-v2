@@ -148,3 +148,26 @@ browser test names. BackgroundTaskOutcome, StructuredReviewLayout and PipelineFl
 ran at three workers without retries (127 passed, one skipped). The 17-spec
 Chromium run used five workers and zero retries (223 passed, 32 skipped, one
 failure in 10326).
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Recycle-bin retention | `apps/backend/src/core/design/lifecycle.test.ts` | Passed 5 of 5 under load. |
+| Keyboard annotation handoff to the native view | `e2e/agent-testing/web-annotations-electron.spec.ts` | **Not run:** needs an Electron desktop. |
+| 50 browser failures without names | — | No test was named, so there is nothing to follow. A failure that returns gets a case of its own. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 19 unit test files named here that still exist also ran under load; 18
+passed every run.
+
+- `playwright-spec-loading.test.ts`: fixed,
+  [10882](../backend-services-and-tooling/10882-fixed-limits-shorter-than-the-work.md).
+
+**Still missing:** the keyboard annotation handoff in
+`web-annotations-electron.spec.ts` was not run: it needs an Electron desktop.

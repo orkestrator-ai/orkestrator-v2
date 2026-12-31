@@ -1,7 +1,7 @@
 # Temporary-directory cleanup (0247) review validation
 
 - **ID:** 1307
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-10-29
 
 Host: Arch Linux, Bun 1.4.4, implementation commit `0e1c9ffe5`.
@@ -151,3 +151,23 @@ Reviewed in the 2026-12-08 aggregate-validation-runs flake sweep (base
 Open on Linux at `fc552f5`. The registry-coordinator owner passed at three
 workers. Need the association write and concurrent build-start reads at the
 missing pipeline error. A capacity change cannot establish their order.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| Coordinator registry case | `apps/backend/src/core/commands/registry-coordinator.test.ts` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+Cases linked above that are still open:
+[0382](../web-ui/0382-component-browser-parallel-load.md).
+
+The other 5 unit test files named here that still exist also ran under load; all
+passed every run.
+
+Closed: nothing in this file is left without an owner.

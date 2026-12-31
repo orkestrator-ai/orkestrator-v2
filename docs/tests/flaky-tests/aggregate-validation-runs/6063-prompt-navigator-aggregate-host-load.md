@@ -1,7 +1,7 @@
 # Prompt navigator aggregate run: git and timing tests under host load
 
 - **ID:** 6063
-- **Status:** open
+- **Status:** resolved
 - **Date observed:** 2026-11-05
 
 The default suite on the prompt navigator branch (based on `69a3b4ca5`, a change
@@ -436,3 +436,24 @@ narrowing passed 72/72 at two workers.
   temporary directory.
 - **Status:** stays `open`; the branch changed only the pull request header
   menu and its browser test, and no activity-sweep code or test changed.
+
+## Settlement (2026-12-31)
+
+How the tests were run is in the
+[group index](0000-index.md#settlement-of-2026-12-31).
+
+| Test | Owner | Now |
+| --- | --- | --- |
+| `attributes a real … listener and refuses another environment` | `apps/backend/src/core/previews/listener-ownership.test.ts` | Own case, open: [10892](../previews-annotations-and-gateway/10892-listener-ownership-macos-attribution.md) |
+| `readiness timeout reaps the child and removes copied credentials…` | `tests/unit/activity-sweep-bridge.test.ts` | Fixed: [10881](../agent-bridges/10881-activity-sweep-signal-code-before-exit.md) |
+| `concurrent create checks the joining policy` | `bridges/acp-bridge/src/acp-policy-narrowing.test.ts` | Passed 4 of 4 under load. |
+| `reads a real child's start time on this host` | `packages/cli/tests/client-descriptor-process.test.ts` | Own case, open: [10900](../backend-services-and-tooling/10900-cli-child-start-time-macos-60-seconds.md) |
+| `a failed move after a successful one puts the card back where the first left it` | `apps/web/src/components/linear/LinearTicketsView.test.tsx` | Passed 5 of 5 under load. |
+
+Every other test this file names is listed under **Covered** in the sweep note
+above: fixed, removed, not a flake, or in a case of its own.
+
+The other 10 unit test files named here that still exist also ran under load;
+all passed every run.
+
+Closed: nothing in this file is left without an owner.

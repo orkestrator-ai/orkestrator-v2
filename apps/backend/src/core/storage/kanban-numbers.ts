@@ -124,8 +124,9 @@ function reserveShownNumbers(
  *   number the command node gave it. Every other ticket shows a temporary
  *   reference, never a number that may be another ticket's there. When two
  *   command nodes gave one number, the ticket already showing it keeps it.
- * - Otherwise the board numbers its own tickets: those without a number, and,
- *   once no command node syncs the project, those left with a temporary one.
+ * - Otherwise the board numbers its own tickets: those without a number, and
+ *   those left with a temporary one, after the command node detached or went
+ *   back to a version that does not share its numbers.
  */
 export function settleTicketNumbers(input: {
   /** Rows of any project; only `projectId`'s are read. */
@@ -177,10 +178,7 @@ export function settleTicketNumbers(input: {
     reserveShownNumbers(sequences, projectId, rows, projectName);
     return changed;
   }
-  const synced = Object.values(store.replicas).some((link) => link.projectId === projectId);
-  const unnumbered = rows.filter(
-    (task) => !task.ticketNumber || (!synced && !isTicketNumber(task.ticketNumber)),
-  );
+  const unnumbered = rows.filter((task) => !isTicketNumber(task.ticketNumber));
   if (!unnumbered.length) return false;
   reserveShownNumbers(sequences, projectId, rows, projectName);
   for (const task of unnumbered) show(task, nextTicketNumber(sequences, projectId, projectName));

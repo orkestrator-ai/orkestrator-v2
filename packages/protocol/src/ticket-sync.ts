@@ -73,12 +73,13 @@ export const TICKET_SYNC_FEATURES = {
 
 /**
  * Whether `value` is a number a board gave a ticket, such as `ork-1290`. A
- * leaf's temporary reference (`temp-` and letters only) never is.
+ * leaf's temporary reference (`temp-` and letters only) never is. The counter
+ * is any a board can reach (`nextTicketNumber`): a safe integer.
  */
 export function isTicketNumber(value: unknown): value is string {
-  return (
-    typeof value === "string" && value.length <= 64 && /^[a-z][a-z0-9]*-[1-9]\d{0,14}$/.test(value)
-  );
+  if (typeof value !== "string" || value.length > 64) return false;
+  const counter = /^[a-z][a-z0-9]*-([1-9]\d*)$/.exec(value)?.[1];
+  return counter !== undefined && Number.isSafeInteger(Number(counter));
 }
 
 /** Beside a temporary reference in an agent's ticket tools, so it is not quoted as a number. */

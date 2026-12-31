@@ -44,8 +44,22 @@ test("a snapshot carries only a number a board gave", () => {
   expect(parseTicketSyncItem({ ...snapshot, ticketNumber: "ork2-1290" })).toMatchObject({
     ticketNumber: "ork2-1290",
   });
+  // Every counter a board can reach, up to the last safe integer.
+  for (const ticketNumber of ["ork-1000000000000000", `ork-${Number.MAX_SAFE_INTEGER}`]) {
+    expect(parseTicketSyncItem({ ...snapshot, ticketNumber })).toMatchObject({ ticketNumber });
+  }
   // Anything else is dropped, never refused: the ticket itself still syncs.
-  for (const ticketNumber of [undefined, 7, "", "temp-kxqmbz", "ork-0", "ork-1 x", "Ork-1"]) {
+  const unsafe = "ork-9007199254740992";
+  for (const ticketNumber of [
+    undefined,
+    7,
+    "",
+    "temp-kxqmbz",
+    "ork-0",
+    "ork-1 x",
+    "Ork-1",
+    unsafe,
+  ]) {
     expect(parseTicketSyncItem({ ...snapshot, ticketNumber })).not.toHaveProperty("ticketNumber");
   }
 });

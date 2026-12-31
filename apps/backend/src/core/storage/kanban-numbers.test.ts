@@ -128,6 +128,23 @@ describe("settleTicketNumbers", () => {
     expect(shown).toEqual(["temp-zzz", "ork-1"]);
   });
 
+  test("a number of sixteen digits is kept like any other", () => {
+    const sequences: TicketSequence[] = [
+      { projectId: "p", stub: "ork", last: 999_999_999_999_999 },
+    ];
+    const ticketNumber = nextTicketNumber(sequences, "p", () => "Orkestrator");
+    expect(ticketNumber).toBe("ork-1000000000000000");
+    // On the board that gave it, and on a copy.
+    const own = { id: "a", projectId: "p", ticketNumber } as unknown as KanbanTask;
+    const store = emptyKanbanSyncStore();
+    const input = { tasks: [own], projectId: "p", store, sequences, projectName: () => "" };
+    expect(settleTicketNumbers(input)).toBe(false);
+    expect(own.ticketNumber).toBe(ticketNumber);
+    const { shown, sequences: leaf } = settle([copy("a", "one", ticketNumber, "temp-zzz")]);
+    expect(shown).toEqual([ticketNumber]);
+    expect(leaf).toEqual([{ projectId: "p", stub: "ork", last: 1_000_000_000_000_000 }]);
+  });
+
   test("the board's own counter passes the numbers it shows and takes their stub", () => {
     const tasks = () => [copy("a", "one", "ork-41", "temp-zzz")];
     expect(settle(tasks()).sequences).toEqual([{ projectId: "p", stub: "ork", last: 41 }]);

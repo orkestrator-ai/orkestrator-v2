@@ -42,9 +42,10 @@ longer when the board already shows the same one.
   numbers. Every other ticket shows a temporary reference until the user shares
   it, and then gets a new number there. Back at the former command node, the
   tickets that still exist there show its numbers again.
-- **It becomes a command node itself:** as standalone, and its leaves show the
-  numbers it gives. While it is still a leaf for the project, it sends its own
-  leaves no number for a ticket that has a temporary reference.
+- **It becomes a command node itself:** as standalone, and its leaves get every
+  ticket it kept, with the numbers it shows. While it is still a leaf for the
+  project, it sends its own leaves no number for a ticket that has a temporary
+  reference.
 - **Two command nodes sync one project here:** each gives its own tickets their
   numbers. If both gave the same one, the ticket that already shows it keeps it
   and the other shows a temporary reference.
@@ -63,13 +64,15 @@ tickets. It also keeps the board's own counter past every number shown.
 
 **Older versions and upgrading.** A command node declares the `ticket-numbers`
 feature when it collects. While either side is older, sync goes on and the leaf
-numbers its tickets itself, as it did before 2026-12-31. The first time the
-feature is declared, the leaf makes the numbers it gave temporary and reads the
-board again from the start, as for [priority](#sync-across-machines). This is
-the whole migration: it runs per command node, is safe to repeat, and adds only
-fields that the previous release ignores. There is no numbered database
-migration, because after one the previous release would refuse to open the
-database.
+numbers its tickets itself, as it did before 2026-12-31. That includes a
+command node that goes back to an older version: at its next collection,
+tickets with a temporary reference get a number of the leaf's, until it is
+updated again. The first time the feature is declared, and again after such a
+return, the leaf makes the numbers it gave temporary and reads the board again
+from the start, as for [priority](#sync-across-machines). This is the whole
+migration: it runs per command node, is safe to repeat, and adds only fields
+that the previous release ignores. There is no numbered database migration,
+because after one the previous release would refuse to open the database.
 
 ## Content
 
@@ -812,9 +815,12 @@ snapshot and tombstone after the leaf's cursor, in sequence order, 100 at a
 time (`apply_ticket_sync`); the leaf answers with its new cursor
 (`get_ticket_sync_cursor` reads it). A leaf that reconnects after any gap
 catches up from its cursor. A cursor from another store (`epoch`), or older
-than a pruned tombstone (5,000 are kept), gets a full resync that also
-removes copies the board no longer has. A field with a leaf change still
-queued keeps the leaf's value until the command node has decided it.
+than a pruned tombstone (5,000 are kept), gets a full resync that also removes
+copies the board no longer has. The later pages of a full resync go on from its
+first page although their cursor is still older than that tombstone, and the
+last page moves the cursor past it. An interrupted one starts again. A field
+with a leaf change still queued keeps the leaf's value until the command node
+has decided it.
 
 **Up.** A change made on a leaf to a replica (edit, status, comment, criteria
 results, the build or environment linked to it, deletion) is queued in that
@@ -944,7 +950,9 @@ work on its own board as before (see
 
 **Detaching.** When a command node detaches, the leaf's copies of its tickets
 become the leaf's own, keeping what they say, and nothing more is queued for
-it. [Ticket numbers](#ticket-numbers) says what their numbers do.
+it. Each gets a new change sequence (`releaseReplica`), so the leaf's own
+leaves receive it if it becomes a command node.
+[Ticket numbers](#ticket-numbers) says what their numbers do.
 
 **Removing a project.** Removing a project deletes that machine's rows of its
 board: its tickets, the image files attached on that machine, its label

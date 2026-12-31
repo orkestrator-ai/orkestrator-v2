@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { TICKET_SYNC_FEATURES } from "@orkestrator/protocol/ticket-sync";
+import {
+  isTicketNumber,
+  TICKET_SYNC_FEATURES,
+  TICKET_SYNC_LIMITS,
+} from "@orkestrator/protocol/ticket-sync";
 
+import type { KanbanSyncStore } from "../storage/kanban-sync.js";
 import { StorageService } from "../storage/service.js";
+import type { KanbanTask } from "../storage/shared.js";
+import { readStoredValue, seedStore } from "../storage/test-support.js";
 import {
   cleanupFleets,
   COMMAND_ID,
@@ -36,33 +43,67 @@ const create = (f: Fleet, where: "command" | "leaf", title: string) =>
     ? f.command.kanban.addKanbanTask(f.commandProject.id, title, "")
     : f.leaf.kanban.addKanbanTask(f.leafProject.id, title, "");
 
+/** A request without what versions before shared numbers do not know. */
+function withoutNumbers(name: string, args: Record<string, unknown>): Record<string, unknown> {
+  const sent = structuredClone(args) as {
+    features?: string[];
+    items?: Array<{ ticketNumber?: string }>;
+  };
+  if (sent.features) {
+    sent.features = sent.features.filter((one) => one !== TICKET_SYNC_FEATURES.ticketNumbers);
+  }
+  if (name === "apply_ticket_sync") for (const item of sent.items ?? []) delete item.ticketNumber;
+  return sent;
+}
+
 /**
- * Makes the link behave as with a peer from before shared numbers on either
- * side: the feature is not declared and snapshots arrive without a number.
- * Answers how to update that peer.
+ * Makes the command node one from before shared numbers: it does not declare
+ * the feature and sends snapshots without a number. Answers how to update it.
  */
-function olderPeer(f: Fleet): () => void {
+function olderCommandNode(f: Fleet): () => void {
   const current = f.link.invoke;
-  f.link.invoke = ((name, args = {}, options) => {
-    const sent = structuredClone(args) as {
-      features?: string[];
-      items?: Array<{ ticketNumber?: string }>;
-    };
-    if (sent.features) {
-      sent.features = sent.features.filter((one) => one !== TICKET_SYNC_FEATURES.ticketNumbers);
-    }
-    if (name === "apply_ticket_sync") for (const item of sent.items ?? []) delete item.ticketNumber;
-    return current(name, sent, options);
-  }) as typeof current;
+  f.link.invoke = ((name, args = {}, options) =>
+    current(name, withoutNumbers(name, args), options)) as typeof current;
   return () => {
     f.link.invoke = current;
   };
 }
 
+/**
+ * Makes the leaf one from before shared numbers: a current command node
+ * declares the feature and sends the numbers, and the leaf stores neither (it
+ * kept only features it knew, and its snapshot parser only fields it knew).
+ * Answers how to update it.
+ */
+function olderLeaf(f: Fleet): () => void {
+  const current = new Map(f.handlers);
+  for (const name of ["collect_ticket_sync_outbox", "apply_ticket_sync"]) {
+    const handler = current.get(name)!;
+    f.handlers.set(name, (args, ...rest) => handler(withoutNumbers(name, args), ...rest));
+  }
+  return () => {
+    for (const [name, handler] of current) f.handlers.set(name, handler);
+  };
+}
+
+const syncStore = (storage: StorageService) =>
+  readStoredValue<KanbanSyncStore>(storage.getDataDir(), "kanban-sync.json")!;
+
+/** Forgets a board's tombstones, as when it deleted more tickets than are kept. */
+function pruneTombstones(storage: StorageService, projectId: string): number {
+  const store = syncStore(storage);
+  const seqs = Object.values(store.tombstones).map((tombstone) => tombstone.seq);
+  const prunedThrough = Math.max(...seqs);
+  store.tombstones = {};
+  store.prunedThrough[projectId] = prunedThrough;
+  seedStore(storage.getDataDir(), "kanban-sync.json", store);
+  return prunedThrough;
+}
+
 /** Boards numbered apart, as before this change: the same tickets, other numbers. */
 async function differingBoards() {
   const f = await fleet();
-  const update = olderPeer(f);
+  const update = olderCommandNode(f);
   const old = [await create(f, "leaf", "Old 1"), await create(f, "leaf", "Old 2")];
   for (const title of ["C1", "C2", "C3"]) await create(f, "command", title);
   await f.sync.sync(LEAF_ID);
@@ -181,19 +222,115 @@ describe("boards numbered before numbers were shared", () => {
     for (const [id, number] of await onCommand(f)) expect(after.get(id)).toBe(number);
   });
 
-  test("a command node that goes back to an older version loses no ticket", async () => {
+  test("a command node that goes back to an older version loses no ticket and leaves none temporary", async () => {
     const f = await fleet();
-    await create(f, "command", "C1");
+    const old = await create(f, "leaf", "Only here");
+    const c1 = await create(f, "command", "C1");
     await f.sync.sync(LEAF_ID);
-    const update = olderPeer(f);
-    const during = await create(f, "leaf", "Made meanwhile");
+    expect((await onLeaf(f)).get(old.id)).toMatch(TEMPORARY);
+    const update = olderCommandNode(f);
+    const waiting = await create(f, "leaf", "Made before it collects");
+    expect(waiting.ticketNumber).toMatch(TEMPORARY);
     await create(f, "command", "C2");
     await f.sync.sync(LEAF_ID);
-    expect((await onLeaf(f)).size).toBe(3);
-    expect((await onCommand(f)).has(during.id)).toBe(true);
+    const during = await onLeaf(f);
+    expect(during.size).toBe(4);
+    for (const number of during.values()) expect(isTicketNumber(number)).toBe(true);
+    expect(during.get(c1.id)).toBe(c1.ticketNumber!);
+    expect((await onCommand(f)).has(waiting.id)).toBe(true);
+    expect(isTicketNumber((await create(f, "leaf", "Made after it")).ticketNumber)).toBe(true);
+
     update();
     await f.sync.sync(LEAF_ID);
+    const { [old.id]: own, ...shared } = Object.fromEntries(await onLeaf(f));
+    expect(own).toMatch(TEMPORARY);
+    expect(shared).toEqual(Object.fromEntries(await onCommand(f)));
+  });
+
+  test("a leaf updated after its command node takes the numbers it had ignored", async () => {
+    const f = await fleet();
+    const update = olderLeaf(f);
+    const old = await create(f, "leaf", "Old");
+    for (const title of ["C1", "C2"]) await create(f, "command", title);
+    await f.sync.sync(LEAF_ID);
+    const command = await onCommand(f);
+    // The command node is current: it declared the feature and sent the numbers.
+    const sent = (name: string) => f.requests.filter((one) => one.command === name);
+    expect(sent("collect_ticket_sync_outbox")[0]!.args.features).toContain(
+      TICKET_SYNC_FEATURES.ticketNumbers,
+    );
+    const items = sent("apply_ticket_sync")[0]!.args.items as KanbanTask[];
+    expect(new Map(items.map((item) => [item.id, item.ticketNumber!]))).toEqual(command);
+    // The leaf kept neither, and its cursor is past every ticket.
+    expect(syncStore(f.leaf).features[COMMAND_ID]).toEqual(["images", "priority"]);
+    const { cursor } = await f.leaf.ticketSync.getTicketSyncCursor(COMMAND_ID, f.leafProject.id);
+    expect(cursor).toBe(2);
+    const before = await onLeaf(f);
+    expect([...command].some(([id, number]) => before.get(id) !== number)).toBe(true);
+
+    update();
+    await f.sync.sync(LEAF_ID);
+    const { [old.id]: own, ...shared } = Object.fromEntries(await onLeaf(f));
+    expect(own).toMatch(TEMPORARY);
+    expect(shared).toEqual(Object.fromEntries(command));
+  });
+
+  test("a board of several pages with forgotten deletions is read to its end, once", async () => {
+    const f = await fleet();
+    const update = olderCommandNode(f);
+    const tickets: KanbanTask[] = [];
+    for (let n = 0; n <= TICKET_SYNC_LIMITS.maxBatchItems; n += 1) {
+      tickets.push(await create(f, "command", `C${n}`));
+    }
+    const removed = await create(f, "command", "Removed");
+    await f.command.kanban.deleteKanbanTask(removed.id);
+    await f.sync.sync(LEAF_ID);
+    // Every ticket left is older than the deletion the board forgot.
+    const prunedThrough = pruneTombstones(f.command, f.commandProject.id);
+
+    update();
+    expect(await f.sync.sync(LEAF_ID)).toMatchObject({ state: "in-sync", sent: tickets.length });
     expect(await onLeaf(f)).toEqual(await onCommand(f));
+    const { cursor } = await f.leaf.ticketSync.getTicketSyncCursor(COMMAND_ID, f.leafProject.id);
+    expect(cursor).toBe(prunedThrough);
+    // Later syncs send only what changed.
+    expect((await f.sync.sync(LEAF_ID)).sent).toBe(0);
+    await f.command.kanban.updateKanbanTask(tickets[0]!.id, { title: "Edited" });
+    expect((await f.sync.sync(LEAF_ID)).sent).toBe(1);
+    expect((await f.leafTicket(tickets[0]!.id))?.title).toBe("Edited");
+  });
+
+  test("a full read starts again when more deletions are forgotten between its pages", async () => {
+    const f = await fleet();
+    const projectId = f.commandProject.id;
+    const [first, second, third] = [
+      await create(f, "command", "C1"),
+      await create(f, "command", "C2"),
+      await create(f, "command", "C3"),
+    ];
+    const gone = await create(f, "command", "Gone");
+    await f.command.kanban.deleteKanbanTask(gone.id);
+    const page = (cursor: number, epoch?: string, resyncedThrough?: number) =>
+      f.command.ticketSync.ticketSyncChangesSince(
+        projectId,
+        cursor,
+        epoch,
+        1,
+        undefined,
+        resyncedThrough,
+      );
+    const { epoch } = await page(0);
+    pruneTombstones(f.command, projectId);
+    const one = await page(0, epoch);
+    expect(one).toMatchObject({ reset: true, more: true, items: [{ id: first.id }] });
+    const two = await page(one.cursor, epoch, one.prunedThrough);
+    expect(two).toMatchObject({ reset: false, more: true, items: [{ id: second.id }] });
+    // The leaf already has the first ticket, and its deletion is forgotten.
+    await f.command.kanban.deleteKanbanTask(first.id);
+    pruneTombstones(f.command, projectId);
+    const again = await page(two.cursor, epoch, one.prunedThrough);
+    expect(again).toMatchObject({ reset: true, items: [{ id: second.id }] });
+    expect(again.liveIds).toEqual([second.id, third.id]);
   });
 });
 
@@ -264,6 +401,7 @@ describe("a leaf that changes its command node", () => {
   test("as a command node itself, it sends its leaves numbers and never a temporary reference", async () => {
     const f = await fleet();
     const old = await create(f, "leaf", "Old");
+    const inherited = await create(f, "command", "Never edited here");
     await f.sync.sync(LEAF_ID);
     const changes = (cursor: number, epoch?: string) =>
       f.leaf.ticketSync.ticketSyncChangesSince(f.leafProject.id, cursor, epoch);
@@ -272,9 +410,31 @@ describe("a leaf that changes its command node", () => {
     expect(first.items[0]).not.toHaveProperty("ticketNumber");
     await f.leaf.ticketSync.forgetTicketSyncController(COMMAND_ID);
     const { ticketNumber } = (await f.leafTicket(old.id))!;
-    expect((await changes(first.cursor, first.epoch)).items).toEqual([
+    expect(ticketNumber).not.toMatch(TEMPORARY);
+    // Its leaves get the former copy too: one that follows, and a new one.
+    const both = [
+      expect.objectContaining({ id: inherited.id, ticketNumber: inherited.ticketNumber! }),
       expect.objectContaining({ id: old.id, ticketNumber }),
+    ];
+    expect((await changes(first.cursor, first.epoch)).items).toEqual(both);
+    expect((await changes(0)).items).toEqual(both);
+  });
+
+  test("copies a previous version kept without a place in the change order are sent too", async () => {
+    const f = await fleet();
+    const inherited = await create(f, "command", "Kept by an older version");
+    await f.sync.sync(LEAF_ID);
+    await f.leaf.ticketSync.forgetTicketSyncController(COMMAND_ID);
+    const rows = readStoredValue<KanbanTask[]>(f.leaf.getDataDir(), "kanban.json")!;
+    for (const row of rows) row.sync = { seq: 0, revs: {} };
+    seedStore(f.leaf.getDataDir(), "kanban.json", rows);
+    const changes = (cursor: number, epoch?: string) =>
+      f.leaf.ticketSync.ticketSyncChangesSince(f.leafProject.id, cursor, epoch);
+    const sent = await changes(0, syncStore(f.leaf).epoch);
+    expect(sent.items).toEqual([
+      expect.objectContaining({ id: inherited.id, ticketNumber: inherited.ticketNumber! }),
     ]);
+    expect((await changes(sent.cursor, sent.epoch)).items).toEqual([]);
   });
 
   test("a project removed on the command node leaves numbered tickets", async () => {
@@ -286,6 +446,17 @@ describe("a leaf that changes its command node", () => {
     const own = await onLeaf(f);
     expect(own.get(ticket.id)).toBe(ticket.ticketNumber!);
     expect(own.get(waiting.id)).toBe(ticket.ticketNumber!.replace(/1$/, "2"));
+    // As a command node, it sends its leaves both.
+    const { items } = await f.leaf.ticketSync.ticketSyncChangesSince(
+      f.leafProject.id,
+      0,
+      undefined,
+    );
+    expect(items).toEqual(
+      [ticket, waiting].map(({ id }) =>
+        expect.objectContaining({ id, ticketNumber: own.get(id)! }),
+      ),
+    );
   });
 });
 

@@ -103,7 +103,7 @@ import type { Environment } from "../models.js";
 import { buildPipelineStatus } from "./build-pipeline-status.js";
 import { reviewTestNotice } from "./review-test-status.js";
 export { buildPipelineStatus };
-import { hash, MAX_DETAILS, record, stalledSession, text } from "./status-support.js";
+import { hash, MAX_DETAILS, record, stalledSession, text, unreadStop } from "./status-support.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("coordinator");

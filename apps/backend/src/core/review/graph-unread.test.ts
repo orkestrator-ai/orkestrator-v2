@@ -100,6 +100,8 @@ test("Resume goes on with the same test run, up to a finished review", async () 
 
 test("a second limit after Resume pauses it again, and is news again", async () => {
   const { world, id, stopped } = await stoppedReview();
+  // The tests go on: the worker settles them on no read, as one still running would.
+  world.commands.validationReadsToSettle = Number.POSITIVE_INFINITY;
   await world.service.resumeStep(id, "prepare");
   const again = await world.drive(id, ({ phase }) => phase !== "preparing");
   expect(again).toMatchObject({

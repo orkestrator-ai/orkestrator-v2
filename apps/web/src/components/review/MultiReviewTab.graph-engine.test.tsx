@@ -185,7 +185,7 @@ test("a graph-engine review that could not ask about its tests offers Resume, an
     status: "pending",
   }));
   const { resumeStep } = mount(stopped);
-  fireEvent.click(await screen.findByRole("tab", { name: /^Review package ·/ }));
+  fireEvent.click(await screen.findByRole("tab", { name: /^Review package/ }));
   const inspector = within(screen.getByTestId("multi-review-inspector"));
   expectDomAbsent(inspector.queryByRole("button", { name: /Restart/ }));
   expectDomAbsent(inspector.queryByRole("button", { name: /Pause/ }));

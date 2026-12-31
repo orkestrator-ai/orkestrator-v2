@@ -11,6 +11,7 @@ import { parseReviewPreparationValidation } from "../commands/review.js";
 import { runCommand } from "../shell.js";
 import { dockerValidationControlArgs, validationPreparation } from "./validation-service.js";
 import { REVIEW_VALIDATION_WORKER, validationControlRequest } from "./validation-worker.js";
+import { VALIDATION_IDENTITY_CHANGED } from "./validation-status.js";
 import {
   cleanupReviewValidationFixtures,
   command,
@@ -350,8 +351,14 @@ for (const replacement of ["another run's claim", "a newer claim of this run", "
       expect(outcome).toMatchObject({ value: { status: "planned" } });
       expect(await readFile(statePath, "utf8")).toBe(written);
     } else {
+      // Another run's claim is named for what it is, so the caller ends the run
+      // at once; a FIFO is only a failed control, which is asked about again.
+      const failed =
+        "Validation control failed; check that the workspace and runner are available and retry or cancel the review";
       expect("error" in outcome && outcome.error.message).toBe(
-        "Validation control failed; check that the workspace and runner are available and retry or cancel the review",
+        replacement === "another run's claim"
+          ? `${VALIDATION_IDENTITY_CHANGED}. ${failed}`
+          : failed,
       );
       if (written) expect(await readFile(statePath, "utf8")).toBe(written);
       else expect((await lstat(statePath)).isFIFO()).toBe(true);

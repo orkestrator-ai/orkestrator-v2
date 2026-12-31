@@ -13,7 +13,7 @@ import {
 import { ProjectGitService } from "./project-git-service.js";
 import * as shell from "./shell.js";
 import { createProject, StorageService } from "./storage/service.js";
-import { waitForFileScript } from "../../../../tests/helpers/fake-script-wait.js";
+import { shellWord, waitForFileScript } from "../../../../tests/helpers/fake-script-wait.js";
 
 // Real repositories and a fetch held open on purpose: slow tier by name.
 setDefaultTimeout(30_000);
@@ -106,7 +106,7 @@ describe("fast-forwarding to the upstream already fetched", () => {
     const ssh = path.join(root, "slow-ssh.sh");
     await fs.writeFile(
       ssh,
-      `#!/bin/sh\n${waitForFileScript(JSON.stringify(release))}\nif [ "$(cat '${release}')" = success ]; then exec git-upload-pack '${remote}'; fi\nexit 1\n`,
+      `#!/bin/sh\n${waitForFileScript(shellWord(release))}\nif [ "$(cat ${shellWord(release)})" = success ]; then exec git-upload-pack ${shellWord(remote)}; fi\nexit 1\n`,
       { mode: 0o755 },
     );
     await git(["config", "core.sshCommand", ssh]);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Readable } from "node:stream";
 import {
+  shellWord,
   waitForFileCommand,
   waitForFileScript,
   waitForFileSource,
@@ -33,7 +34,7 @@ async function startFake(body: (release: string) => string, beforeStart = ":") {
   const script = path.join(root, "fake");
   writeFileSync(
     script,
-    `#!/bin/sh\n${beforeStart}\n: > ${JSON.stringify(started)}\n${body(JSON.stringify(release))}\n`,
+    `#!/bin/sh\n${beforeStart}\n: > ${shellWord(started)}\n${body(shellWord(release))}\n`,
     { mode: 0o755 },
   );
   return watch(root, spawn(script, [], { stdio: ["ignore", "pipe", "ignore"] }));
@@ -87,7 +88,8 @@ test("ends by itself when its folder is removed before the file is written", asy
 
 test("a wait left in the background by a trap ends with the folder too", async () => {
   const fake = await startFake(
-    (release) => `trap '(${waitForFileScript(release)}; echo released) & exit 0' TERM
+    // Double-quoted, as the trap itself is in single quotes.
+    () => `trap '(${waitForFileScript('"$0.release"')}; echo released) & exit 0' TERM
 kill -TERM $$`,
   );
   await new Promise<void>((resolve) => {
@@ -108,6 +110,27 @@ test("a fake that ends before it starts is reported at once", async () => {
   await expect(startFake(() => "echo started", "exit 3")).rejects.toThrow(
     "The fake ended with status 3 before it started",
   );
+});
+
+test("a path with characters the shell would expand still releases both shell forms", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "fake-script-wait-$HOME `echo x` $(echo y) it's-"));
+  roots.push(root);
+  const script = path.join(root, "fake");
+  const release = path.join(root, "release");
+  writeFileSync(
+    script,
+    `#!/bin/sh
+: > ${shellWord(path.join(root, "started"))}
+${waitForFileScript(shellWord(release))}
+${waitForFileCommand(shellWord(`${release}-2`), shellWord(root))}
+echo released
+`,
+    { mode: 0o755 },
+  );
+  const fake = await watch(root, spawn(script, [], { stdio: ["ignore", "pipe", "ignore"] }));
+  writeFileSync(release, "release");
+  writeFileSync(`${release}-2`, "release");
+  expect(await fake.closed).toEqual({ code: 0, output: "released\n" });
 });
 
 // The other two forms, each with the folder as its working directory.

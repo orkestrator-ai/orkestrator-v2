@@ -747,7 +747,7 @@ describe("dev:test bridge builds", () => {
         const script = vite
           ? collided
             ? `${waitForFileSource(JSON.stringify(collisionObserved))} process.exit(1);`
-            : `Bun.serve({hostname: process.env.VITE_DEV_HOST, port: Number(process.env.VITE_DEV_PORT), fetch: () => new Response("ready", {headers: {"x-orkestrator-renderer-instance": process.env.ORKESTRATOR_RENDERER_INSTANCE}})});`
+            : `setTimeout(() => process.exit(1), 180_000); Bun.serve({hostname: process.env.VITE_DEV_HOST, port: Number(process.env.VITE_DEV_PORT), fetch: () => new Response("ready", {headers: {"x-orkestrator-renderer-instance": process.env.ORKESTRATOR_RENDERER_INSTANCE}})});`
           : `
           console.log(JSON.stringify({
             type: "orkestrator-electron-ready", profile: "bridge-success",

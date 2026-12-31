@@ -9,8 +9,18 @@ const DEFAULT_LOOKS = 18_000;
 const DEFAULT_LIMIT_MS = 180_000;
 
 /**
+ * `text` as one shell word that the shell takes literally, for a path that the
+ * test knows. `JSON.stringify` does not do: between double quotes the shell
+ * still expands a `$` or a backtick in the path.
+ */
+export function shellWord(text: string): string {
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+/**
  * Shell lines that hold a fake executable until its test writes `file`, given
- * as a double-quoted shell word such as `"$AUTH.release"`.
+ * as a shell word: `shellWord(release)`, or `"$AUTH.release"` for a variable of
+ * the script.
  *
  * A test that fails or is killed never writes the file, and the fake may by
  * then have no parent left to stop it: the backend starts its commands in
@@ -19,8 +29,9 @@ const DEFAULT_LIMIT_MS = 180_000;
  * looks for when nothing removes the folder.
  *
  * Use it only in a script file started by its absolute path: `$0` has to name
- * that file. It holds no single quote, so a `trap '…'` can contain it. For a
- * fake that is to run until it is killed, name a file that nothing writes.
+ * that file. It adds no single quote, so a `trap '…'` can contain it when
+ * `file` is double-quoted. For a fake that is to run until it is killed, name a
+ * file that nothing writes.
  */
 export function waitForFileScript(file: string, looks = DEFAULT_LOOKS): string {
   return `looks=0

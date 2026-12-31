@@ -2386,18 +2386,29 @@ Applying them here:
   await writeFile(
     path.join(bin, "docker"),
     `#!/bin/sh
-  : > ${JSON.stringify(started)}
-  ${waitForFileScript(JSON.stringify(release))}
+  : > ${shellWord(started)}
+  ${waitForFileScript(shellWord(release))}
   echo container-1
   `,
     { mode: 0o755 },
   );
   ```
 
+  Give a path to a shell as `shellWord(path)`, never as `JSON.stringify(path)`:
+  between double quotes the shell expands a `$` or a backtick in it.
+
   A fake that is to run until it is killed waits the same way, for a file that
   nothing writes, or counts its rounds. Never write `while :; do sleep 1; done`:
-  the kill that the test is about does not come when the test itself is killed. A
-  wait may do without a limit of its own only when a process that outlives the
+  the kill that the test is about does not come when the test itself is killed.
+  The same goes for a fake that listens or idles: start it with
+  `setTimeout(() => process.exit(1), 180_000)`. Older fakes that only idle on
+  `setInterval(() => {}, 1000)` remain in many tests. They poll nothing, so they
+  were left; do not copy them, and bound one when you change its test. A stopped
+  process (`SIGSTOP`) counts neither time nor rounds, so its end has to come from
+  a process that is not stopped with it, such as `guardFrozen` in
+  `validation-worker.silent.test.ts`.
+
+  A wait may do without a limit of its own only when a process that outlives the
   test ends it, as the validation worker does with `timeoutMs`. A fake that reads
   what the released file holds needs the file written under another name and then
   renamed, or it can read it empty.

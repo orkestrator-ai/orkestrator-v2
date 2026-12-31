@@ -25,7 +25,7 @@ import {
   tempDir,
   withDockerScript,
 } from "./container-lifecycle-fixtures";
-import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
+import { shellWord, waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -114,7 +114,7 @@ case "$1" in
     if [ ! -e '${dir}/ready' ]; then printf 'No such image\\n' >&2; exit 1; fi
     printf 'sha256:${"a".repeat(64)}\\t[]\\tamd64\\n' ;;
   pull)
-    ${waitForFileScript(JSON.stringify(path.join(dir, "release")))}
+    ${waitForFileScript(shellWord(path.join(dir, "release")))}
     ${failure ? `printf '${failure}\\n' >&2; exit 1` : `touch '${dir}/ready'`} ;;
   create) case "$*" in *manifest-probe*) echo probe ;; *) echo runtime-new ;; esac ;;
   cp) cat '${tar}' ;;

@@ -48,6 +48,7 @@ import { createLaunchTimeline, type LaunchTimeline } from "../electron/launch-ti
 import type { BackendExitDiagnosis } from "../electron/backend-exit-diagnosis";
 import { installControlledTimeout } from "../../../tests/helpers/controlled-timeout";
 import { DEFAULT_TEST_TIMEOUT_MS } from "../../../tests/default-test-timeout";
+import { waitForFileScript } from "../../../tests/helpers/fake-script-wait";
 import { startElectronSpecBackend } from "../../../e2e/agent-testing/electron-spec-environment";
 
 const directories: string[] = [];
@@ -1943,7 +1944,7 @@ printf 'Available within your tailnet:\\nhttps://workstation.example.ts.net\\n'
         `#!/bin/sh
 if [ "$*" = "serve status --json" ]; then
   : > ${JSON.stringify(statusStarted)}
-  while [ ! -f ${JSON.stringify(releaseStatus)} ]; do sleep 0.01; done
+  ${waitForFileScript(JSON.stringify(releaseStatus))}
   printf '{}\\n'
   exit 0
 fi
@@ -2414,9 +2415,9 @@ exec sleep 30`,
     try {
       const backend = await fakeBackend(`
 printf '%s' '{"token":"${TOKEN}"}' > "$AUTH"
-trap '(while [ ! -f "$AUTH.release" ]; do sleep 0.01; done; printf "final stdout"; printf "final stderr" >&2) & exit 0' TERM
+trap '(${waitForFileScript('"$AUTH.release"')}; printf "final stdout"; printf "final stderr" >&2) & exit 0' TERM
 ${READY_LINE}
-while :; do sleep 0.05; done`);
+${waitForFileScript('"$AUTH.never-written"')}`);
       releaseOutput = `${backend.auth}.release`;
       await backend.started;
       const child = (backend.backendProcess as unknown as { child: ChildProcess }).child;
@@ -2579,7 +2580,7 @@ while :; do sleep 0.05; done`);
       const backend = await fakeBackend(`
 printf '%s' '{"token":"${TOKEN}"}' > "$AUTH"
 ${READY_LINE}
-while [ ! -f "$AUTH.crash" ]; do sleep 0.01; done
+${waitForFileScript('"$AUTH.crash"')}
 printf 'panic(main thread): Segmentation fault at address 0x0\\n' >&2
 printf 'oh no: Bun has crashed. This indicates a bug in Bun, not your code.\\n' >&2
 exit 133`);
@@ -2604,8 +2605,8 @@ exit 133`);
         const backend = await fakeBackend(`
 printf '%s' '{"token":"${TOKEN}"}' > "$AUTH"
 ${READY_LINE}
-while [ ! -f "$AUTH.exit" ]; do sleep 0.01; done
-(while [ ! -f "$AUTH.release" ]; do sleep 0.01; done; printf 'panic: late crash report\n' >&2) &
+${waitForFileScript('"$AUTH.exit"')}
+(${waitForFileScript('"$AUTH.release"')}; printf 'panic: late crash report\n' >&2) &
 exit 133`);
         owner = backend.backendProcess;
         releaseOutput = `${backend.auth}.release`;
@@ -2650,7 +2651,7 @@ printf '%s' '{"token":"${TOKEN}"}' > "$AUTH"
 ${READY_LINE}
 printf '%s\n' '{"orklog":1,"ts":"2026-11-01T00:00:00.000Z","level":"info","area":"backend","event":"starting","fields":{"message":"oh no: Bun has crashed."}}' >&2
 exec 1>&- 2>&-
-while [ ! -f "$AUTH.exit" ]; do sleep 0.01; done
+${waitForFileScript('"$AUTH.exit"')}
 exit 0`);
         await backend.started;
         const child = (backend.backendProcess as unknown as { child: ChildProcess }).child;
@@ -2680,7 +2681,7 @@ exit 0`);
       const backend = await fakeBackend(`
 printf '%s' '{"token":"${TOKEN}"}' > "$AUTH"
 ${READY_LINE}
-while :; do sleep 0.05; done`);
+${waitForFileScript('"$AUTH.never-written"')}`);
       await backend.started;
       process.kill(await backend.pid(), "SIGKILL");
 

@@ -171,6 +171,8 @@ export async function fleet(count: number) {
       summaryProjects: [],
     });
   const calls: string[] = [];
+  /** The time limit each routed command was given; none is the link's own. */
+  const limits: Array<{ nodeId: string; name: string; timeoutMs?: number }> = [];
   const nodes = {
     mode: () => "command",
     registeredNodeIds: async () =>
@@ -179,8 +181,13 @@ export async function fleet(count: number) {
       const leaf = leaves.find((d) => d.nodeId === id);
       if (!leaf || !leaf.online || leaf.forgotten) return null;
       return {
-        invokeCommand: async ({ name }: { name: string }, args: Record<string, unknown>) => {
+        invokeCommand: async (
+          { name }: { name: string },
+          args: Record<string, unknown>,
+          options: { timeoutMs?: number } = {},
+        ) => {
           calls.push(name);
+          limits.push({ nodeId: id, name, ...options });
           if (name === "execute_ticket_build" && leaf.drop) throw new Error("lost request");
           return invoke(leaf.h, name, args);
         },
@@ -236,6 +243,7 @@ export async function fleet(count: number) {
     home,
     leaves,
     calls,
+    limits,
     /** Restarts the command node and reattaches it to the same fleet. */
     async restartHome() {
       home.h = await restartMachine(home.h);

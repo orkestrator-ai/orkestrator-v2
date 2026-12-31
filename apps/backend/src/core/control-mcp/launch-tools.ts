@@ -35,7 +35,6 @@ import {
   validateSelection,
 } from "../control-shared-actions.js";
 import {
-  assertCoordinatorLaunchBaseOnBranch,
   isRecord,
   nodeIdField,
   nonEmptyString,
@@ -43,6 +42,7 @@ import {
   toolResult,
   type JsonRecord,
 } from "./tool-support.js";
+import { assertCoordinatorLaunchBaseOnBranch } from "../coordinator-launch-base.js";
 import { operatorLaunchEnvironment, operatorLaunchJob, operatorNode } from "./operator-tools.js";
 import { withCoordinatorDelegationPresentation } from "../coordinator/index.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";

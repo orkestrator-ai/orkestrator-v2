@@ -87,7 +87,11 @@ export {
   connectCoordinatorNodeWakes,
   type CoordinatorNodeAttempt,
 } from "./node-reconnect-wakes.js";
-export { prepareRemoteBuildTicket, registerCoordinatorNodeTicketCommands } from "./node-tickets.js";
+export {
+  isBoardTicket,
+  prepareRemoteBuildTicket,
+  registerCoordinatorNodeTicketCommands,
+} from "./node-tickets.js";
 export {
   type CoordinatorPrHealth,
   coordinatorPrFields,

@@ -14,17 +14,14 @@ import {
   type CommandRegistrar,
   type CoordinatorNodeTarget,
 } from "../commands/index.js";
-import {
-  coordinatorNodeTarget,
-  RETRY_SAME_REQUEST,
-  withRetryAdvice,
-} from "../commands/registry-coordinator-nodes.js";
+import { coordinatorNodeTarget, withRetryAdvice } from "../commands/registry-coordinator-nodes.js";
 import {
   coordinatorCaller,
   withCoordinatorReceipt,
   type CoordinatorCaller,
 } from "./action-scope.js";
 import { assertCoordinatorMayControlWorkflow } from "./environment-scope.js";
+import { CHECK_WITH_SAME_REQUEST, RemoteAnswer } from "../remote-answer.js";
 import { optionalText, surfaceRecord as record } from "../worker-surface-runs.js";
 
 /**
@@ -38,7 +35,9 @@ import { optionalText, surfaceRecord as record } from "../worker-surface-runs.js
  * twice. With `nodeId` the pipeline is on a connected node, which restarts it
  * through its node-link-only `restart_controller_build_pipeline_step` under
  * its own receipt, keyed from this one, so a retry after a lost answer
- * replays there too. A node too old to have that command is refused with an
+ * replays there too. That node answers once the restart is saved, before the
+ * step starts, and a call it does not answer in time says so (`RemoteAnswer`).
+ * A node too old to have that command is refused with an
  * "update it" message by the node target.
  */
 
@@ -107,6 +106,8 @@ async function restartHere(
   projectId: string,
   input: RestartInput,
   requestId: string,
+  /** For a command node waiting on its link: do not wait for the step to start. */
+  answerWhenRecorded = false,
 ): Promise<JsonRecord> {
   if (!context.buildPipelines) throw new Error("Build pipeline supervisor is unavailable");
   await requireProjectPipeline(context, projectId, input.pipelineId);
@@ -115,6 +116,7 @@ async function restartHere(
     input.stageId,
     input.selection,
     requestId,
+    answerWhenRecorded,
   );
   return {
     pipelineId: pipeline.id,
@@ -122,8 +124,9 @@ async function restartHere(
     ...(alreadyRestarted ? { alreadyRestarted: true } : {}),
     step,
     ...(input.selection ? { selection: input.selection } : {}),
-    // The supervisor has already run once: a step that fails again at once
+    // Here the supervisor has already run once: a step that fails again at once
     // (the same usage limit, say) shows here rather than only in a later wake.
+    // With `answerWhenRecorded` it has not, and the wake reports it.
     phase: pipeline.phase,
     ...(pipeline.phase === "failed" && pipeline.error
       ? { error: pipeline.error.slice(0, MAX_ERROR_CHARS) }
@@ -169,85 +172,105 @@ async function reopenPipelineFollows(
     );
   }
   if (follows.length > 0) {
-    await context.coordinators?.statusWakes
+    const observed = context.coordinators?.statusWakes
       .observeWorkflow("build-pipeline", pipelineId, nodeId)
       .catch(() => undefined);
+    // For another node this is one more read of it, queued behind other status
+    // reads. The restart is already confirmed, so its answer does not wait: the
+    // reopened follow is saved, and reconciliation repeats a missed observation.
+    if (!nodeId) await observed;
   }
   return follows.length > 0;
 }
 
+/** The restart itself, after its caller and input were checked. */
+async function restartForCaller(
+  context: CommandContext,
+  caller: CoordinatorCaller,
+  requestId: string,
+  restart: RestartInput,
+  onNode?: { remote: CoordinatorNodeTarget; answer: RemoteAnswer },
+): Promise<JsonRecord> {
+  const remote = onNode?.remote;
+  const saved = remote
+    ? await remote.call<{ snapshot?: { projectId?: string; environmentId?: string } }>(
+        "get_build_pipeline",
+        { pipelineId: restart.pipelineId },
+      )
+    : await context.storage.getBuildPipeline(restart.pipelineId);
+  const snapshot = saved?.snapshot as { projectId?: string; environmentId?: string } | undefined;
+  if (snapshot?.projectId !== (remote?.projectId ?? caller.projectId))
+    throw new Error("Build pipeline not found in this project");
+  await assertCoordinatorMayControlWorkflow(
+    context,
+    caller,
+    {
+      kind: "build-pipeline",
+      resourceId: restart.pipelineId,
+      environmentId: snapshot.environmentId,
+    },
+    remote,
+  );
+  return withCoordinatorReceipt(
+    context,
+    caller,
+    {
+      requestId,
+      action: "restart-pipeline-step",
+      payload: { ...restart, ...(remote ? { nodeId: remote.nodeId } : {}) },
+    },
+    async () => {
+      let result: JsonRecord;
+      if (onNode) {
+        const { remote, answer } = onNode;
+        const launch = {
+          projectId: remote.projectId,
+          pipelineId: restart.pipelineId,
+          stepId: restart.stageId,
+          selection: restart.selection,
+          requestId: `coordinator-restart:${requestKey(caller, requestId)}`,
+        };
+        result = {
+          ...(await withRetryAdvice(CHECK_WITH_SAME_REQUEST, () => {
+            answer.send();
+            return remote.call<JsonRecord>(
+              "restart_controller_build_pipeline_step",
+              launch,
+              launch.requestId,
+            );
+          })),
+          nodeId: remote.nodeId,
+        };
+      } else {
+        result = await restartHere(
+          context,
+          caller.projectId,
+          restart,
+          requestKey(caller, requestId),
+        );
+      }
+      const followed = await reopenPipelineFollows(
+        context,
+        caller,
+        restart.pipelineId,
+        remote?.nodeId,
+        requestKey(caller, requestId),
+      );
+      return { ...result, followed };
+    },
+  );
+}
+
 export function registerCoordinatorPipelineStepActions(register: CommandRegistrar): void {
-  register(restartCoordinatorBuildPipelineStepCommand, async (args, context) => {
+  register(restartCoordinatorBuildPipelineStepCommand, async (args, context, invocation) => {
     const caller = await coordinatorCaller(args.scope, context);
     const input = record(args.input, "the restart input");
     const requestId = asNonBlankString(input.requestId, "requestId");
     const restart = restartInput(input);
     const remote = await remoteNode(context, caller, optionalText(input.nodeId, "nodeId", 200));
-    const saved = remote
-      ? await remote.call<{ snapshot?: { projectId?: string; environmentId?: string } }>(
-          "get_build_pipeline",
-          { pipelineId: restart.pipelineId },
-        )
-      : await context.storage.getBuildPipeline(restart.pipelineId);
-    const snapshot = saved?.snapshot as { projectId?: string; environmentId?: string } | undefined;
-    if (snapshot?.projectId !== (remote?.projectId ?? caller.projectId))
-      throw new Error("Build pipeline not found in this project");
-    await assertCoordinatorMayControlWorkflow(
-      context,
-      caller,
-      {
-        kind: "build-pipeline",
-        resourceId: restart.pipelineId,
-        environmentId: snapshot.environmentId,
-      },
-      remote,
-    );
-    return withCoordinatorReceipt(
-      context,
-      caller,
-      {
-        requestId,
-        action: "restart-pipeline-step",
-        payload: { ...restart, ...(remote ? { nodeId: remote.nodeId } : {}) },
-      },
-      async () => {
-        let result: JsonRecord;
-        if (remote) {
-          const launch = {
-            projectId: remote.projectId,
-            pipelineId: restart.pipelineId,
-            stepId: restart.stageId,
-            selection: restart.selection,
-            requestId: `coordinator-restart:${requestKey(caller, requestId)}`,
-          };
-          result = {
-            ...(await withRetryAdvice(RETRY_SAME_REQUEST, () =>
-              remote.call<JsonRecord>(
-                "restart_controller_build_pipeline_step",
-                launch,
-                launch.requestId,
-              ),
-            )),
-            nodeId: remote.nodeId,
-          };
-        } else {
-          result = await restartHere(
-            context,
-            caller.projectId,
-            restart,
-            requestKey(caller, requestId),
-          );
-        }
-        const followed = await reopenPipelineFollows(
-          context,
-          caller,
-          restart.pipelineId,
-          remote?.nodeId,
-          requestKey(caller, requestId),
-        );
-        return { ...result, followed };
-      },
-    );
+    if (!remote) return restartForCaller(context, caller, requestId, restart);
+    const answer = new RemoteAnswer(remote.nodeName, invocation?.signal);
+    return answer.wait(restartForCaller(context, caller, requestId, restart, { remote, answer }));
   });
 
   /**
@@ -269,7 +292,7 @@ export function registerCoordinatorPipelineStepActions(register: CommandRegistra
         conversationId: "controller",
       },
       { requestId, action: "restart-pipeline-step", payload: restart },
-      () => restartHere(context, projectId, restart, requestId),
+      () => restartHere(context, projectId, restart, requestId, true),
     );
   });
 }

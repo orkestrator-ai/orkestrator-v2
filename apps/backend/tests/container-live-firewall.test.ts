@@ -18,6 +18,7 @@ import { networkOwnerContainer } from "../src/core/containers/network-owner";
 import { getHostPort } from "../src/core/commands/container-exec";
 import { OPENCODE2_SERVER_PORT } from "../src/core/constants";
 import { prepareEgressGatewayForStart, stopRuntimeContainer } from "../src/core/egress-gateway";
+import { prepareGateway } from "./container-live-start";
 import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
@@ -223,7 +224,7 @@ async function booted(containerId: string): Promise<void> {
  * the image has one), then the runtime once the gateway's firewall applied.
  */
 async function startRuntime(containerId: string): Promise<void> {
-  await prepareEgressGatewayForStart(containerId);
+  await prepareGateway(containerId);
   await docker(["start", containerId]);
   await booted(containerId);
 }

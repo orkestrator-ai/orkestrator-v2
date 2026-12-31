@@ -90,6 +90,13 @@ const REASONS: readonly (readonly [RegExp, (match: RegExpExecArray) => string])[
     () => "The firewall's own check did not finish. Retry the start.",
   ],
   [
+    // No answer is not a wrong answer. An image from before this line reports
+    // both as a name DNS did not refuse, which stays with the leaks below.
+    new RegExp(`${VERIFICATION}the name checks gave no answer to `),
+    () =>
+      "The gateway's name checks did not answer, so the firewall could not be checked. Retry the start.",
+  ],
+  [
     new RegExp(VERIFICATION),
     () =>
       "The firewall's own check found that it was not blocking as it should. Retry the start; if it fails again, rebuild the environment.",

@@ -313,6 +313,70 @@ function runtimePerl(code: string, prelude = ""): string {
   return result.stdout.toString();
 }
 
+describe("the source port of a forwarded UDP query", () => {
+  /** Binds 40 sockets as dns_send does; whether each has a port, and their bounds. */
+  const ports = (range: string | null) => {
+    const file = join(dir, "client-ports");
+    if (range !== null) writeFileSync(file, range);
+    return runtimePerl(`
+      load_query_ports(${JSON.stringify(range === null ? join(dir, "missing") : file)});
+      my (@held, @ports);
+      for (1 .. 40) {
+        socket(my $fh, PF_INET, SOCK_DGRAM, 0) or die $!;
+        bind_query_port($fh);
+        push @held, $fh;
+        push @ports, (unpack_sockaddr_in(getsockname($fh)))[0];
+      }
+      my %seen = map { $_ => 1 } @ports;
+      @ports = sort { $a <=> $b } @ports;
+      print join(' ', $ports[0], $ports[-1], scalar keys %seen);`)
+      .split(" ")
+      .map(Number) as [number, number, number];
+  };
+
+  test("is random and never one the kernel gives a client", () => {
+    const [low, high, distinct] = ports("32768\t60999\n");
+    expect(low).toBeGreaterThanOrEqual(10_240);
+    expect(high).toBeLessThan(32_768);
+    expect(distinct).toBe(40);
+    // A host that starts the range low leaves only the ports above it.
+    const [above] = ports("10000 60999\n");
+    expect(above).toBeGreaterThan(60_999);
+  });
+
+  test("is left to the kernel when the range is unknown or leaves no room", () => {
+    for (const range of [null, "", "none\n", "1024 65535\n"]) {
+      // Port 0: not bound yet, so the kernel picks when the query is sent.
+      expect(ports(range), String(range)).toEqual([0, 0, 1]);
+    }
+  });
+
+  test("the query leaves from it, and the kernel picks once every port is taken", () => {
+    const sent = (tries: string) =>
+      runtimePerl(`
+        no warnings 'redefine';
+        $opt{mark} = 1;
+        *main::marked_socket = sub { socket(my $fh, PF_INET, SOCK_DGRAM, 0) or die $!; nonblocking($fh); return $fh; };
+        ${tries}
+        $pending{7} = { message => "\\0" x 20, resolvers => ['127.0.0.1'], attempt => 0 };
+        dns_send(7);
+        print((unpack_sockaddr_in(getsockname($pending{7}{socket})))[0]);`);
+    expect(Number(sent("($query_port_first, $query_port_count) = (20000, 5000);"))).toSatisfy(
+      (port: number) => port >= 20_000 && port < 25_000,
+    );
+    const taken = sent(`
+      socket(my $holder, PF_INET, SOCK_DGRAM, 0) or die $!;
+      bind($holder, pack_sockaddr_in(0, INADDR_ANY)) or die $!;
+      our $held = (unpack_sockaddr_in(getsockname($holder)))[0];
+      ($query_port_first, $query_port_count) = ($held, 1);
+      print "$held ";`)
+      .split(" ")
+      .map(Number);
+    expect(taken[1]).toBeGreaterThan(0);
+    expect(taken[1]).not.toBe(taken[0]);
+  });
+});
+
 describe("DNS reply authentication and failover", () => {
   test("requires the response bit, id, opcode and exact original question", () => {
     expect(

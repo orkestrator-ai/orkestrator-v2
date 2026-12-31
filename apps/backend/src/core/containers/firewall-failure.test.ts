@@ -52,9 +52,18 @@ describe("firewall failure reasons", () => {
         "The firewall's own check did not finish. Retry the start.",
       );
     }
+    expect(
+      firewallFailureReason(
+        `${verification}the name checks gave no answer to 3 DNS questions (the last: the question was rejected)\n`,
+      ),
+    ).toBe(
+      "The gateway's name checks did not answer, so the firewall could not be checked. Retry the start.",
+    );
     for (const line of [
       "was able to reach https://example.com",
+      // An image from before the answer was in the line.
       "a name off the allowlist was not refused by DNS",
+      "a name off the allowlist was not refused by DNS (it answered NXDOMAIN)",
       "an allowed address accepted a name off the allowlist",
     ]) {
       const reason = firewallFailureReason(`${verification}${line}\n`);

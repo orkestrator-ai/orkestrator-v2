@@ -49,7 +49,8 @@ ORK_GITHUB_CACHE="$ORK_STATE_DIR/github-ranges"
 ORK_ENTRIES="$ORK_STATE_DIR/allowed-entries"
 
 # Gateway lookups must never consult Docker's workload-writable network files.
-# Legacy in-container enforcement retains its resolver behavior.
+# Legacy in-container enforcement retains its resolver behavior. What dig said
+# about a resolver that gave no answer goes to stderr.
 ORK_RESOLV_CONF=/etc/resolv.conf
 if [ -d "$ORK_POLICY_DIR/trusted-network" ]; then
     ORK_RESOLV_CONF="$ORK_POLICY_DIR/trusted-network/resolv.conf"
@@ -66,6 +67,7 @@ ork_dig() {
             printf '%s\n' "$answer"
             return 0
         fi
+        printf '%s\n' "$answer" >&2
     done < <(awk '$1 == "nameserver" { print $2 }' "$ORK_RESOLV_CONF")
     return 1
 }

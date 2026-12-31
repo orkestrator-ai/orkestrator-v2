@@ -1767,6 +1767,15 @@ Docker's own DNS rules:
 - ACCEPT rules for TCP to the allowed set and for DNS to the resolvers that
   match only the daemon's `SO_MARK` (`0x6f726b`). The workload cannot set a
   mark (no `NET_ADMIN`, `NET_RAW` dropped). UDP entries stay address-only.
+- a REJECT of every unmarked UDP query that still has port 53 after the
+  redirect. The workload shares the namespace's connection tracking with the
+  daemon, and a query sent from the source port of a recent daemon query to
+  the same resolver is tracked as a part of that flow, so it is not
+  redirected. Without this rule the one for established flows would let it out
+  unchecked to an upstream Docker names by address. So that no client meets
+  this by chance, the daemon sends its own UDP queries from ports outside the
+  kernel's range for clients (`ip_local_port_range`), and the script forgets
+  the UDP DNS flows tracked before the redirects.
 - the same pair of rules for the addresses the daemon's own DNS answers
   opened, with a port and a mark of their own
   ([answer addresses](#answer-addresses)).
@@ -1776,7 +1785,11 @@ daemon does not start, and a daemon that dies leaves redirected connections
 refused and queries unanswered. Its supervisor restarts a dead worker within
 a second, and the refresher restarts a dead supervisor. The boot's own
 checks require a name off the list to be REFUSED and an allowed address to
-refuse a foreign SNI before the report says `applied`.
+refuse a foreign SNI before the report says `applied`. A DNS question that
+gets no answer shows no leak and is asked up to three times; an answer other
+than REFUSED fails the boot at once. The gateway's log says which of the two
+it was and what DNS answered, and the start error calls only the second "not
+blocking".
 `update-firewall.sh --set-domains` stages the proposed names for DNS lookups
 while retaining the current connection permissions during resolution. A failed
 rebuild restores the previous names without closing its streams. After a

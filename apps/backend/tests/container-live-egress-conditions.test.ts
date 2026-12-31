@@ -29,6 +29,7 @@ import { dockerOwnerNamespace } from "../src/core/containers/ownership";
 import { waitForContainerBoot } from "../src/core/containers/readiness";
 import { networkOwnerContainer } from "../src/core/containers/network-owner";
 import { prepareEgressGatewayForStart, stopRuntimeContainer } from "../src/core/egress-gateway";
+import { prepareGateway } from "./container-live-start";
 import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
@@ -150,7 +151,7 @@ async function booted(containerId: string): Promise<void> {
 
 /** The backend's start path: the gateway, its firewall, then the runtime. */
 async function startRuntime(containerId: string): Promise<void> {
-  await prepareEgressGatewayForStart(containerId);
+  await prepareGateway(containerId);
   await docker(["start", containerId]);
   await booted(containerId);
 }

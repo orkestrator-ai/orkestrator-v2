@@ -20,11 +20,17 @@ readonly CHECK_UNFINISHED=20
 package="$1"
 log="$(mktemp)"
 problems=0
+# The first thing the check could not look at. A check with a gap never passes.
+gap=""
 
 say() { printf 'arch-package-check: %s\n' "$*"; }
 problem() {
   say "FAILED: $*"
   problems=$((problems + 1))
+}
+incomplete() {
+  say "INCOMPLETE: $*"
+  gap="${gap:-$*}"
 }
 unfinished() {
   tail -n 20 "$log"
@@ -83,29 +89,54 @@ say "installed $name $version with pacman -U"
 # may carry binaries for other machines, which are never loaded here.
 checked=0
 other=0
+static=0
+files="$(pacman -Qlq "$name" 2>&1)" || incomplete "could not list the files of $name"
 while IFS= read -r file; do
   [ -f "$file" ] && [ ! -L "$file" ] || continue
-  header="$(head -c 20 "$file" | od -An -v -tx1 | tr -d ' \n')"
+  if ! header="$(head -c 20 "$file" 2>/dev/null | od -An -v -tx1 | tr -d ' \n')"; then
+    incomplete "could not read $file"
+    continue
+  fi
   [ "${header:0:8}" = 7f454c46 ] || continue
   if [ "${header:36:4}" != 3e00 ]; then
     other=$((other + 1))
     continue
   fi
+  linked="$(ldd "$file" 2>&1)"
+  status=$?
+  if grep -q 'not found' <<<"$linked"; then
+    while IFS= read -r line; do
+      problem "$file: ${line#"${line%%[![:space:]]*}"}"
+    done < <(grep 'not found' <<<"$linked")
+  elif [ "$status" != 0 ]; then
+    # ldd fails on a static program too, and says so; it has no libraries.
+    if grep -q 'not a dynamic executable' <<<"$linked"; then
+      static=$((static + 1))
+    else
+      incomplete "could not look up the libraries of $file: $(tail -n 1 <<<"$linked")"
+    fi
+    continue
+  fi
   checked=$((checked + 1))
-  while IFS= read -r line; do
-    problem "$file: ${line#"${line%%[![:space:]]*}"}"
-  done < <(ldd "$file" 2>&1 | grep 'not found')
-done < <(pacman -Qlq "$name")
-[ "$checked" -gt 0 ] || problem "$name installed no programs or libraries for this machine"
-say "looked up the libraries of $checked files ($other for other machines skipped)"
+done <<<"$files"
+[ "$checked" -gt 0 ] || [ -n "$gap" ] ||
+  problem "$name installed no programs or libraries for this machine"
+say "looked up the libraries of $checked files (skipped: $other for other machines, $static static)"
 
-libraries="$(ldconfig -p)"
-for library in ${ARCH_CHECK_LIBRARIES:-}; do
-  grep -qF "$library " <<<"$libraries" || problem "the library $library is not installed"
-done
+if libraries="$(ldconfig -p)"; then
+  for library in ${ARCH_CHECK_LIBRARIES:-}; do
+    grep -qF "$library " <<<"$libraries" || problem "the library $library is not installed"
+  done
+else
+  incomplete "could not list the libraries of the system"
+fi
 for program in ${ARCH_CHECK_PROGRAMS:-}; do
   command -v "$program" >/dev/null || problem "the program $program is not installed"
 done
 
 [ "$problems" = 0 ] || exit "$PACKAGE_AT_FAULT"
+if [ -n "$gap" ]; then
+  say "$gap"
+  exit "$CHECK_UNFINISHED"
+fi
 say "PASSED: $name $version installs and nothing it needs is missing"

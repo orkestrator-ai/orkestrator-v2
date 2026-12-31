@@ -30,8 +30,12 @@ export type ReleaseWorkflow = {
   runName: string;
   /** What to call it in messages, for example "npm publish workflow". */
   label: string;
-  /** Finishes "The <label> ..." when an earlier run already succeeded. */
-  alreadyDone: string;
+  /**
+   * Finishes "The <label> ..." when an earlier run already succeeded, which then
+   * counts. Leave it out when an earlier success says nothing about today: only
+   * a run still in flight is then joined, and otherwise a new one starts.
+   */
+  alreadyDone?: string;
   inputs: Record<string, string>;
   /** Refuses a dispatch that could not work. */
   beforeDispatch?: () => void;
@@ -107,8 +111,9 @@ function failureDetails(
 /**
  * Runs the workflow and returns once it has succeeded; throws otherwise. A run
  * already in flight is joined rather than duplicated, and one that already
- * succeeded counts, so running `publish` again after a dropped session never
- * repeats the work. A failed or cancelled run is dispatched again.
+ * succeeded counts if the workflow has `alreadyDone`, so running `publish` again
+ * after a dropped session never publishes twice. A failed or cancelled run is
+ * dispatched again.
  */
 export function runReleaseWorkflow(
   workflow: ReleaseWorkflow,
@@ -119,7 +124,7 @@ export function runReleaseWorkflow(
   let current = before.find((run) => run.status !== "completed");
   if (current) {
     console.log(`\nThe ${label} is already running: ${current.url}`);
-  } else if (before.some((run) => run.status === "completed" && run.conclusion === "success")) {
+  } else if (workflow.alreadyDone && before.some((run) => run.conclusion === "success")) {
     console.log(`\nThe ${label} ${workflow.alreadyDone}.`);
     return;
   } else {

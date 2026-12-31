@@ -577,6 +577,7 @@ app starts its program:
 | `mesa` | Linked: `libgbm.so.1` |
 | `nspr` | Linked: `libnspr4.so` |
 | `nss` | Linked: `libnss3.so`, `libnssutil3.so`, `libsmime3.so` |
+| `openssh` | Starts `ssh` and `ssh-keygen` for SSH connections to other machines; Git starts `ssh` for SSH remotes |
 | `pango` | Linked: `libpango-1.0.so.0` |
 | `xdg-utils` | Starts `xdg-open` to open links and folders |
 
@@ -587,6 +588,9 @@ Not on the list:
 - Docker and tmux: only container environments and Claude tmux tabs start them,
   and the app says which one is missing. pacman's optional dependencies would
   suit them, but the `fpm` that electron-builder 26 ships drops those.
+- bubblewrap and socat: only Claude's command sandbox on Linux needs them.
+  Without them Claude still runs, with that sandbox off
+  ([coordinator.md](../architecture/coordinator.md#claudes-sandbox-on-linux)).
 - electron-builder's other defaults. No file in the package is linked to
   `c-ares`, `ffmpeg`, `http-parser`, `libevent`, `libvpx`, `libxslt`, `minizip`,
   `re2` or `snappy` (Electron carries its own copies), and the Electron binary
@@ -607,14 +611,16 @@ It starts a throwaway `archlinux` container, updates it from the package
 repositories, looks up every declared dependency, installs the package with
 `pacman -U`, and then looks for missing libraries: `ldd` on every x86-64 file of
 the package, plus the opened libraries and started programs from the table. It
-names each unknown package and missing library. It takes about a minute, needs
+names each unknown package and missing library. A file it cannot read or look up
+makes the check unfinished, never passed. It takes about a minute, needs
 Docker on x86-64 and network access, and never starts the app. It exits 0 when
 the package is good, 1 when it is not, and 3 when the check could not run, which
 is not a pass.
 
 A release runs it twice:
 
-1. `release:desktop` on Linux runs it on the package it has just built. A bad
+1. `release:desktop` on Linux runs it on the package it has just built; it
+   deletes an earlier package of the same name before packaging. A bad
    package fails the build. By then electron-builder has uploaded it to the
    draft, which stays private; fix the cause and release a new version. Where
    the check cannot run, the build goes on and ends with
@@ -624,12 +630,16 @@ A release runs it twice:
    before it publishes to npm or makes the release public, and waits for the
    result (a few minutes, no approval needed). A failure stops the release and
    the message repeats what the check found. The run is tied to the file's
-   SHA-256: publishing again reuses a run that passed, and a package that was
-   built again gets a new one.
+   SHA-256. Publishing again joins a run that is still going and otherwise
+   starts a new one, even after a pass: Arch may have dropped a package since.
+   Just before the release goes public, the command reads the draft again and
+   stops if its Arch packages are no longer the ones that were checked.
 
-When GitHub Actions is down, run the check by hand on the downloaded package,
-then publish with `mise run release:publish -- --skip-arch-check`. The command
-says that the check has not run. An arm64 package is never checked, because
+When GitHub Actions is down, publish with
+`mise run release:publish -- --arch-check-local` on an x86-64 machine with
+Docker, such as the Linux builder. It downloads the package from the draft and
+runs the same check there. If the check fails or cannot run, nothing is
+published; no option publishes an x86-64 package unchecked. An arm64 package is never checked, because
 Arch Linux is x86-64 only; both commands say so.
 
 A pull request that changes the check, the list or the Linux release config

@@ -1,11 +1,21 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  CHECK_UNFINISHED,
   PACKAGE_AT_FAULT,
   archCheckLines,
   checkArchPackage,
+  checkReleasedArchPackage,
   type CommandResult,
 } from "../../../scripts/arch-package-check";
 import { ARCH_DEPENDENCIES, ARCH_DEPENDS } from "../../../scripts/arch-package-dependencies";
@@ -54,6 +64,7 @@ describe("the Arch package's dependencies", () => {
       "mesa",
       "nspr",
       "nss",
+      "openssh",
       "pango",
       "xdg-utils",
     ]);
@@ -141,7 +152,15 @@ describe("checkArchPackage", () => {
     );
     expect(command).toContain("--rm");
     expect(command).toContain("ARCH_CHECK_LIBRARIES=libnotify.so.4 libsecret-1.so.0");
-    expect(command).toContain("ARCH_CHECK_PROGRAMS=git xdg-open");
+    expect(command).toContain("ARCH_CHECK_PROGRAMS=git ssh ssh-keygen xdg-open");
+  });
+
+  test("a path with a comma or a quote stays one field of the mount", () => {
+    const runtime = docker({ exitCode: 0, output: "" });
+    checkArchPackage('/tmp/a,b "c"/app.pacman', runtime);
+    expect(runtime.exec.mock.calls[1]![0]).toContain(
+      'type=bind,"src=/tmp/a,b ""c""/app.pacman",dst=/check/orkestrator.pacman,readonly',
+    );
   });
 
   test("names every problem of a package at fault", () => {
@@ -165,15 +184,33 @@ describe("checkArchPackage", () => {
   });
 
   test.each([
-    ["a lost network", 20, "arch-package-check: could not update the Arch system", "could not"],
-    ["an image that cannot be pulled", 125, "docker: no such host", "no such host"],
-    ["a check that hangs", null, "", "15 minutes"],
+    [
+      "a lost network",
+      20,
+      "arch-package-check: could not update the Arch system\nlatest: Pulling from library/archlinux\nStatus: Downloaded newer image for archlinux:latest\n",
+      "could not update the Arch system",
+    ],
+    [
+      "an image that cannot be pulled",
+      125,
+      "Unable to find image 'archlinux:latest' locally\ndocker: no such host\n\nRun 'docker run --help' for more information\n",
+      "docker: no such host",
+    ],
+    [
+      "a check that hangs",
+      null,
+      "arch-package-check: checking app 1-1\n",
+      "the check did not finish in 15 minutes",
+    ],
+    [
+      "a container that is killed",
+      137,
+      "arch-package-check: checking app 1-1\n",
+      "the container ended with exit status 137",
+    ],
   ])("%s is neither a pass nor a fault of the package", (_name, exitCode, output, reason) => {
     const runtime = docker({ exitCode, output });
-    expect(checkArchPackage("app.pacman", runtime)).toEqual({
-      status: "not-run",
-      reason: expect.stringContaining(reason),
-    });
+    expect(checkArchPackage("app.pacman", runtime)).toEqual({ status: "not-run", reason });
     // Only the container this check named is removed.
     const started = runtime.exec.mock.calls[1]![0];
     const removed = runtime.exec.mock.calls[2]![0];
@@ -188,9 +225,61 @@ describe("checkArchPackage", () => {
   });
 });
 
+describe("checkReleasedArchPackage", () => {
+  const bytes = "the package";
+  const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+  const released = { repository: "owner/repo", tag: "v1.0.0", name: "app.pacman", sha256 };
+
+  /** A `gh` that downloads `content`, and a Docker that says what file it was given. */
+  function downloads(content: string | null) {
+    const checked: string[] = [];
+    const exec = mock((command: string[], _timeoutMs: number): CommandResult => {
+      if (command[0] === "gh") {
+        if (content !== null) writeFileSync(command.at(-1)!, content);
+        return { exitCode: content === null ? 1 : 0, output: "" };
+      }
+      if (command[1] === "version") return { exitCode: 0, output: "amd64\n" };
+      const source = /src=([^,]+),dst=\/check\/orkestrator\.pacman/.exec(command.join(" "))![1]!;
+      checked.push(readFileSync(source, "utf8"));
+      return { exitCode: 0, output: "" };
+    });
+    return { checked, exec, log: () => {} };
+  }
+
+  test("checks the file it downloaded, and leaves no copy", () => {
+    const runtime = downloads(bytes);
+    expect(checkReleasedArchPackage(released, runtime)).toEqual({ status: "passed" });
+    expect(runtime.checked).toEqual([bytes]);
+    const download = runtime.exec.mock.calls[0]![0];
+    expect(download.slice(0, -1)).toEqual(
+      "gh release download v1.0.0 --repo owner/repo --pattern app.pacman --output".split(" "),
+    );
+    expect(existsSync(path.dirname(download.at(-1)!))).toBe(false);
+  });
+
+  test.each([
+    ["a failed download", null, "could not download"],
+    ["another file", "other bytes", "does not have SHA-256"],
+  ])("%s is not a pass", (_name, content, reason) => {
+    const runtime = downloads(content);
+    expect(checkReleasedArchPackage(released, runtime)).toEqual({
+      status: "not-run",
+      reason: expect.stringContaining(reason),
+    });
+    expect(runtime.checked).toEqual([]);
+  });
+});
+
 describe("the check inside the container", () => {
   /** Runs the real script on stand-ins for the Arch programs it calls. */
-  function check(options: { missing?: string; install?: string; ldd?: string; ldconfig?: string }) {
+  function check(options: {
+    missing?: string;
+    install?: string;
+    listing?: string;
+    ldd?: string;
+    ldconfig?: string;
+    programs?: string;
+  }) {
     const bin = temporaryDirectory();
     const library = path.join(bin, "app.node");
     // An x86-64 ELF header, as far as the script reads it.
@@ -210,7 +299,7 @@ describe("the check inside the container", () => {
   -Syu) exit 0 ;;
   -Sp) [ "\${@: -1}" != "${options.missing ?? ""}" ] ;;
   -U) ${options.install ?? "exit 0"} ;;
-  -Qlq) printf '%s\\n' '${library}' '${foreign}' ;;
+  -Qlq) printf '%s\\n' '${library}' '${foreign}'; ${options.listing ?? ":"} ;;
 esac`,
     );
     stub("ldd", `[ "$1" = '${library}' ] || echo 'foreign => not found'; ${options.ldd ?? ":"}`);
@@ -225,7 +314,7 @@ esac`,
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
           ARCH_CHECK_LIBRARIES: "libnotify.so.4",
-          ARCH_CHECK_PROGRAMS: "bash",
+          ARCH_CHECK_PROGRAMS: options.programs ?? "bash",
         },
         stdout: "pipe",
         stderr: "pipe",
@@ -236,7 +325,9 @@ esac`,
 
   test("passes a package that installs and misses nothing, leaving out other machines' files", () => {
     const { exitCode, lines } = check({});
-    expect(lines).toContain("looked up the libraries of 1 files (1 for other machines skipped)");
+    expect(lines).toContain(
+      "looked up the libraries of 1 files (skipped: 1 for other machines, 0 static)",
+    );
     expect(lines.at(-1)).toStartWith("PASSED: app 1-1");
     expect(exitCode).toBe(0);
   });
@@ -263,17 +354,68 @@ esac`,
     expect(exitCode).toBe(PACKAGE_AT_FAULT);
   });
 
+  test("names a program that is not installed", () => {
+    const { exitCode, lines } = check({ programs: "bash no-such-program" });
+    expect(lines.filter((line) => line.startsWith("FAILED"))).toEqual([
+      "FAILED: the program no-such-program is not installed",
+    ]);
+    expect(exitCode).toBe(PACKAGE_AT_FAULT);
+  });
+
+  test("blames a package whose install script fails, though pacman installs it", () => {
+    const { exitCode, lines } = check({
+      install: "echo 'error: command failed to execute correctly'; exit 0",
+    });
+    expect(lines).toContain("FAILED: the install script of app 1-1 failed");
+    expect(exitCode).toBe(PACKAGE_AT_FAULT);
+  });
+
+  test.each([
+    [
+      "a file whose libraries cannot be read",
+      { ldd: "echo 'ldd: exited with unknown exit code (135)' >&2; exit 1" },
+      /^could not look up the libraries of .*app\.node: ldd: exited with unknown exit code \(135\)$/,
+    ],
+    ["a file list that breaks off", { listing: "exit 1" }, /^could not list the files of app$/],
+    ["a system whose libraries cannot be listed", { ldconfig: "x; exit 1" }, /^could not list/],
+  ])("does not pass, or blame the package for, %s", (_name, options, reason) => {
+    const { exitCode, lines } = check(options);
+    expect(lines.at(-1)).toMatch(reason);
+    expect(lines.join("\n")).not.toMatch(/PASSED|FAILED/);
+    expect(exitCode).toBe(CHECK_UNFINISHED);
+  });
+
+  test("a missing library is still the package's fault when another look-up fails", () => {
+    const { exitCode, lines } = check({ listing: "exit 1", ldconfig: "libnotify.so.40" });
+    expect(lines).toContain("FAILED: the library libnotify.so.4 is not installed");
+    expect(exitCode).toBe(PACKAGE_AT_FAULT);
+  });
+
+  test("a static program has no libraries to miss, but does not count as looked up", () => {
+    const { exitCode, lines } = check({ ldd: "echo '\tnot a dynamic executable' >&2; exit 1" });
+    expect(lines).toContain(
+      "looked up the libraries of 0 files (skipped: 1 for other machines, 1 static)",
+    );
+    expect(lines).toContain("FAILED: app installed no programs or libraries for this machine");
+    expect(exitCode).toBe(PACKAGE_AT_FAULT);
+  });
+
   test("does not blame the package for a failed download", () => {
     const { exitCode, lines } = check({
       install: "echo \"error: failed retrieving file 'gtk3' from mirror\"; exit 1",
     });
     expect(lines.at(-1)).toContain("could not download");
-    expect(exitCode).toBe(20);
+    expect(exitCode).toBe(CHECK_UNFINISHED);
   });
 });
 
 describe("the Check Arch package workflow", () => {
-  type Step = { run?: string; env?: Record<string, string> };
+  type Step = {
+    uses?: string;
+    with?: Record<string, unknown>;
+    run?: string;
+    env?: Record<string, string>;
+  };
   type Job = { if: string; permissions: Record<string, string>; steps: Step[] };
   const source = readFileSync(path.join(root, ".github/workflows", ARCH_WORKFLOW), "utf8");
   const workflow = Bun.YAML.parse(source) as {
@@ -296,19 +438,78 @@ describe("the Check Arch package workflow", () => {
     ]);
   });
 
+  /**
+   * Runs the release job's own shell steps, in order, until one fails. Its `gh`
+   * serves asset 700 only, and its `bun` notes the script and the bytes of the
+   * file it was given.
+   */
+  function runReleaseSteps(inputs: { asset_id: string; sha256: string }) {
+    const dir = temporaryDirectory();
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    const checked = path.join(dir, "checked");
+    executable(
+      path.join(bin, "gh"),
+      `#!/usr/bin/env bash
+[ "\${@: -1}" = repos/owner/repo/releases/assets/700 ] && printf 'the package'
+`,
+    );
+    executable(
+      path.join(bin, "bun"),
+      `#!/usr/bin/env bash\n{ echo "$1"; cat "$2"; } >'${checked}'\n`,
+    );
+    const values: Record<string, string> = {
+      "${{ github.token }}": "test-only",
+      "${{ inputs.asset_id }}": inputs.asset_id,
+      "${{ inputs.sha256 }}": inputs.sha256,
+    };
+    let exitCode = 0;
+    for (const step of workflow.jobs.release.steps) {
+      if (!step.run || exitCode !== 0) continue;
+      const env = Object.entries(step.env ?? {}).map(([name, value]) => [name, values[value]]);
+      exitCode = Bun.spawnSync(["bash", "-e", "-c", step.run], {
+        cwd: dir,
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_REPOSITORY: "owner/repo",
+          ...Object.fromEntries(env),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }).exitCode;
+    }
+    return { exitCode, checked: existsSync(checked) ? readFileSync(checked, "utf8") : null };
+  }
+
+  const sha256 = new Bun.CryptoHasher("sha256").update("the package").digest("hex");
+
   test("checks the very file it was asked to, and puts no input into a shell script", () => {
-    const steps = workflow.jobs.release.steps;
-    const runs = steps.map((step) => step.run ?? "");
-    const download = runs.findIndex((run) => run.includes("sha256sum --check"));
-    const check = runs.findIndex((run) => run.includes("scripts/arch-package-check.ts"));
-    expect(download).toBeGreaterThanOrEqual(0);
-    expect(check).toBeGreaterThan(download);
-    for (const run of runs) expect(run).not.toContain("${{");
+    expect(runReleaseSteps({ asset_id: "700", sha256 })).toEqual({
+      exitCode: 0,
+      checked: "scripts/arch-package-check.ts\nthe package",
+    });
+    for (const step of workflow.jobs.release.steps) expect(step.run ?? "").not.toContain("${{");
   });
 
-  test("gives write access only to the step that reads the draft", () => {
+  test.each([
+    ["another file than the one asked for", { asset_id: "701", sha256 }],
+    ["a file with other bytes", { asset_id: "700", sha256: "d".repeat(64) }],
+    ["an asset id that is not a number", { asset_id: "x/../700", sha256 }],
+  ])("never checks %s", (_name, inputs) => {
+    const { exitCode, checked } = runReleaseSteps(inputs);
+    expect(exitCode).not.toBe(0);
+    expect(checked).toBeNull();
+  });
+
+  test("passes the write token to the download only, and leaves none in a checkout", () => {
     expect(workflow.permissions).toEqual({});
+    expect(workflow.jobs.release.permissions).toEqual({ contents: "write" });
     expect(workflow.jobs["pull-request"].permissions).toEqual({ contents: "read" });
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      const checkouts = job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"));
+      expect(checkouts, name).toHaveLength(1);
+      expect(checkouts[0]!.with?.["persist-credentials"], name).toBe(false);
+    }
     const withToken = workflow.jobs.release.steps.filter((step) => step.env?.GH_TOKEN);
     expect(withToken).toHaveLength(1);
     expect(withToken[0]!.run).toContain("gh api");

@@ -12,7 +12,8 @@
  *   uses. `ldd` cannot see these.
  * - `starts`: the app starts these programs. Docker and tmux are not here: only
  *   container environments and Claude tmux tabs start them, and the app says
- *   which one is missing.
+ *   which one is missing. Nor are bubblewrap and socat, which only Claude's
+ *   command sandbox needs.
  *
  * Libraries in the packages every Arch system has (`base` brings glibc, libgcc,
  * libstdc++, dbus, expat, glib2 and systemd-libs) are left out. The install
@@ -55,6 +56,8 @@ export const ARCH_DEPENDENCIES: readonly ArchDependency[] = [
   { package: "mesa", links: ["libgbm.so.1"] },
   { package: "nspr", links: ["libnspr4.so"] },
   { package: "nss", links: ["libnss3.so", "libnssutil3.so", "libsmime3.so"] },
+  // SSH connections to other machines, and Git remotes over SSH.
+  { package: "openssh", starts: ["ssh", "ssh-keygen"] },
   { package: "pango", links: ["libpango-1.0.so.0"] },
   // `shell.openExternal` and the backend's "open in browser" and "open folder".
   { package: "xdg-utils", starts: ["xdg-open"] },

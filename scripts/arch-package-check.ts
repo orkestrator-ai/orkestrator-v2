@@ -8,22 +8,28 @@
  * Exits 0 when the package is good, 1 when it is not, and 3 when the check
  * could not run (no Docker, another architecture, no network). The third is
  * never a pass. `release:desktop` runs this after packaging on Linux, and the
- * "Check Arch package" workflow runs it for `release:publish`. The work inside
- * the container is `arch-package-check.sh`. The app itself is never started.
+ * "Check Arch package" workflow runs it for `release:publish`, which runs it
+ * itself with `--arch-check-local`. The work inside the container is
+ * `arch-package-check.sh`. The app itself is never started.
  */
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { ARCH_DEPENDENCIES } from "./arch-package-dependencies.js";
 
 export const ARCH_IMAGE = "archlinux:latest";
 /** What `arch-package-check.sh` exits with when the package is at fault. */
 export const PACKAGE_AT_FAULT = 10;
+/** What it exits with when it could not finish; its last line says why. */
+export const CHECK_UNFINISHED = 20;
 /** Starts every line of the check worth repeating to a person. */
 export const ARCH_CHECK_PREFIX = "arch-package-check: ";
 /** The install downloads about 200 packages; a slow mirror gets this long. */
 const CHECK_TIMEOUT_MS = 15 * 60_000;
 const DOCKER_TIMEOUT_MS = 20_000;
+/** The package carries all of Electron; a slow connection gets this long. */
+const DOWNLOAD_TIMEOUT_MS = 15 * 60_000;
 
 export type ArchPackageCheck =
   | { status: "passed" }
@@ -60,6 +66,27 @@ export function archCheckLines(output: string): string[] {
   });
 }
 
+/**
+ * A read-only `--mount` of one file. Docker reads the value as one line of CSV,
+ * so a path with a comma or a quote has to be a quoted field.
+ */
+function mount(source: string, target: string): string[] {
+  const field = `src=${source}`;
+  const quoted = /[",]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field;
+  return ["--mount", `type=bind,${quoted},dst=${target},readonly`];
+}
+
+/**
+ * Why a container that neither passed nor blamed the package ended. The output
+ * is mixed with Docker's own (pull progress, a help hint), which is no reason.
+ */
+function notRunReason({ exitCode, output }: CommandResult): string {
+  if (exitCode === null) return `the check did not finish in ${CHECK_TIMEOUT_MS / 60_000} minutes`;
+  const own = exitCode === CHECK_UNFINISHED ? archCheckLines(output).at(-1) : undefined;
+  const docker = output.split("\n").find((line) => line.startsWith("docker: "));
+  return own ?? docker?.trim() ?? `the container ended with exit status ${exitCode}`;
+}
+
 export function checkArchPackage(
   file: string,
   runtime: ArchCheckRuntime = defaultRuntime,
@@ -92,10 +119,8 @@ export function checkArchPackage(
       "--init",
       "--name",
       container,
-      "--mount",
-      `type=bind,src=${path.resolve(file)},dst=/check/orkestrator.pacman,readonly`,
-      "--mount",
-      `type=bind,src=${script},dst=/check/check.sh,readonly`,
+      ...mount(path.resolve(file), "/check/orkestrator.pacman"),
+      ...mount(script, "/check/check.sh"),
       "--env",
       `ARCH_CHECK_LIBRARIES=${wanted("opens")}`,
       "--env",
@@ -117,11 +142,45 @@ export function checkArchPackage(
   }
   // The Docker client may have been stopped while its container went on.
   runtime.exec(["docker", "rm", "--force", "--volumes", container], DOCKER_TIMEOUT_MS);
-  const last = result.output.trim().split("\n").at(-1)?.replace(ARCH_CHECK_PREFIX, "");
-  return {
-    status: "not-run",
-    reason: last || `the check did not finish in ${CHECK_TIMEOUT_MS / 60_000} minutes`,
-  };
+  return { status: "not-run", reason: notRunReason(result) };
+}
+
+/** One package on a GitHub release, and the SHA-256 GitHub gives for it. */
+export type ReleasedArchPackage = {
+  repository: string;
+  tag: string;
+  name: string;
+  sha256: string;
+};
+
+/** Downloads a package from its release and checks it, if it is the very file named. */
+export function checkReleasedArchPackage(
+  { repository, tag, name, sha256 }: ReleasedArchPackage,
+  runtime: ArchCheckRuntime = defaultRuntime,
+): ArchPackageCheck {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "orkestrator-arch-check-"));
+  try {
+    const file = path.join(directory, "orkestrator.pacman");
+    runtime.log(`Downloading ${name} from ${tag}.`);
+    const download = runtime.exec(
+      ["gh", "release", "download", tag, "--repo", repository, "--pattern", name, "--output", file],
+      DOWNLOAD_TIMEOUT_MS,
+    );
+    if (download.exitCode !== 0 || !existsSync(file)) {
+      runtime.log(download.output.trim());
+      return { status: "not-run", reason: `could not download ${name} from ${tag}` };
+    }
+    const actual = new Bun.CryptoHasher("sha256").update(readFileSync(file)).digest("hex");
+    if (actual !== sha256) {
+      return {
+        status: "not-run",
+        reason: `the downloaded ${name} does not have SHA-256 ${sha256}`,
+      };
+    }
+    return checkArchPackage(file, runtime);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 if (import.meta.main) {

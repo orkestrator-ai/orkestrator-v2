@@ -114,8 +114,10 @@ test.skipIf(!image)(
       ".env.local": "MINE=1",
       "secret.json": "untracked",
     });
+    // The project folder's commit is from before these two were tracked.
+    await write({ "older.md": '{"version":"old"}', "own.md": "my version" });
     // The project folder has no added.md; the container's commit does.
-    const listed = [...tracked, "secret.json", "added.md"];
+    const listed = [...tracked, "secret.json", "added.md", "older.md", "own.md"];
     let id = "";
     try {
       const seeds = await readProjectSeedFiles(project);
@@ -145,16 +147,20 @@ test.skipIf(!image)(
       // Stands in for the clone, which needs a network.
       await inWorkspace(`
         cd /workspace && git init -q -b main && mkdir -p docs
-        for file in 'docs/skill [1].md' mine.json .env .env.local opencode.json added.md; do
-          printf '{"version":"new","model":"m"}' > "$file"
+        for version in old new; do
+          for file in 'docs/skill [1].md' mine.json .env .env.local opencode.json added.md older.md own.md; do
+            if [ "$version" = old ]; then printf '{"version":"old"}' > "$file"
+            else printf '{"version":"new","model":"m"}' > "$file"; fi
+          done
+          git add -f . && git -c user.name=T -c user.email=t@example.invalid commit -qm "$version"
         done
-        git add -f . && git -c user.name=T -c user.email=t@example.invalid commit -qm new
       `);
 
       const decision = await leaveContainerFilesToGit(id, stagedProjectFileTarget);
       expect(decision).toEqual({
-        leftToGit: ["docs/skill [1].md", ".env", "opencode.json", "added.md"],
+        leftToGit: ["docs/skill [1].md", ".env", "opencode.json", "older.md", "added.md"],
         userVersion: ["mine.json", ".env.local"],
+        untracked: ["own.md"],
         unknown: [],
         filtered: [],
         notDropped: [],
@@ -166,6 +172,7 @@ test.skipIf(!image)(
       expect(status.stdout.split("\n").filter(Boolean)).toEqual([
         " M .env.local",
         " M mine.json",
+        " M own.md",
         "?? secret.json",
       ]);
       expect((await inWorkspace("cat /workspace/.env")).stdout).toContain('"version":"new"');

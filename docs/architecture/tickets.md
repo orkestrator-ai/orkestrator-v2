@@ -1,16 +1,77 @@
 # Tickets: kinds, sections and checkable acceptance criteria
 
-Each saved card and its dialog show a board-local number such as `ork-1245`.
-The first ticket fixes the project's lowercase stub. The first word of the
-project name keeps up to six letters or digits, with longer words shortened
-to three characters. A name without Latin letters falls back to `task`.
-Projects with the same stub get a suffix (`ork2`, `ork3`, …). Numbers start
-at one and survive renames, moves and deletion of other tickets.
+## Ticket numbers
 
-Ticket lists and details expose this as `ticketNumber`. Use the original
-ticket id for commands, links and sync. Each machine numbers tickets as
-they arrive on its board, so independent offline creates cannot collide on
-that board and the same ticket can have different numbers across machines.
+A ticket has one number, such as `ork-1245`, on its card, in its dialog and in
+every tool (`ticketNumber`). On a board that several machines share, the
+command node gives it and every machine shows that whole reference, stub
+included. The ticket id stays the key for commands, links and sync.
+
+**Giving a number.** A board that no command node syncs numbers its own
+tickets, and so does the command node's board. The first ticket fixes the
+project's lowercase stub. The first word of the project name keeps up to six
+letters or digits, with longer words shortened to three characters. A name without Latin letters falls back to `task`.
+Projects with the same stub get a suffix (`ork2`, `ork3`, …). Numbers start
+at one and survive renames, moves and deletion of other tickets. A number on
+the command node never changes.
+
+**Temporary references.** On a leaf, a ticket the command node has not numbered
+shows `temp-` and letters, such as `temp-kxqmbz`. A number always ends in
+digits, so the two cannot be mixed up. It is not a number to quote; agents'
+ticket tools say so beside it (`ticketNumberNote`).
+
+- A ticket created on a connected leaf shows it for a moment, until the command
+  node has collected the ticket and sent it back. On an offline leaf it stays
+  until the leaf reconnects. The leaf then changes it by itself.
+- A ticket that exists only on the leaf, such as one from before sync began,
+  keeps it until the user shares it ([New tickets on a leaf](#sync-across-machines)).
+  A number the leaf gave it earlier is replaced, because the command node may
+  have given that number to another ticket.
+
+The reference comes from the ticket's id, so it needs no counter, and is made
+longer when the board already shows the same one.
+
+**When a leaf changes its command node:**
+
+- **It becomes standalone** (the command node detaches, or removed the
+  project): its tickets keep the numbers they have, and those with a temporary
+  reference get a number of this board, after the highest one it shows. The
+  former command node goes on with its own, so from then on one number can mean
+  two tickets on the two separate boards.
+- **It gets another command node:** the tickets that command node has show its
+  numbers. Every other ticket shows a temporary reference until the user shares
+  it, and then gets a new number there. Back at the former command node, the
+  tickets that still exist there show its numbers again.
+- **It becomes a command node itself:** as standalone, and its leaves show the
+  numbers it gives. While it is still a leaf for the project, it sends its own
+  leaves no number for a ticket that has a temporary reference.
+- **Two command nodes sync one project here:** each gives its own tickets their
+  numbers. If both gave the same one, the ticket that already shows it keeps it
+  and the other shows a temporary reference.
+
+**What is not covered.** A project that only one machine has is a board of its
+own, numbered there. Two projects whose names shorten to the same stub on two
+machines can therefore both have an `ork-5`. Numbers already quoted in chats,
+documents and pull requests are not changed.
+
+**How it works.** Snapshots carry `ticketNumber`, and the leaf keeps it on the
+copy (`sync.replica.ticketNumber`). `settleTicketNumbers`
+(`apps/backend/src/core/storage/kanban-numbers.ts`) decides from it what each
+ticket of a project shows, in the commit of the sync, detach or acknowledgement
+that changed it, so a repeated or interrupted sync never leaves a number on two
+tickets. It also keeps the board's own counter past every number shown.
+
+**Older versions and upgrading.** A command node declares the `ticket-numbers`
+feature when it collects. While either side is older, sync goes on and the leaf
+numbers its tickets itself, as it did before 2026-12-31. The first time the
+feature is declared, the leaf makes the numbers it gave temporary and reads the
+board again from the start, as for [priority](#sync-across-machines). This is
+the whole migration: it runs per command node, is safe to repeat, and adds only
+fields that the previous release ignores. There is no numbered database
+migration, because after one the previous release would refuse to open the
+database.
+
+## Content
 
 A Kanban ticket has a **kind**, **typed optional sections** stored as JSON, and
 two plain-text **mirrors** that every older reader keeps using. Acceptance
@@ -854,6 +915,9 @@ the ticket's `seq` without a field revision, so the copy's time follows. A
 peer that predates `updatedAt` sends none: a creation then uses `createdAt`,
 and a leaf refreshes its copy's time only when the snapshot changed it.
 
+**Numbers.** A ticket's number is the command node's
+([Ticket numbers](#ticket-numbers)). A leaf never sends one up.
+
 **Order within a column is per machine.** Status syncs, but the order of
 tickets within a column does not: `order` changes on every drag and status
 move, so syncing it would make most drags conflict. Each machine keeps its
@@ -880,7 +944,7 @@ work on its own board as before (see
 
 **Detaching.** When a command node detaches, the leaf's copies of its tickets
 become the leaf's own, keeping what they say, and nothing more is queued for
-it.
+it. [Ticket numbers](#ticket-numbers) says what their numbers do.
 
 **Removing a project.** Removing a project deletes that machine's rows of its
 board: its tickets, the image files attached on that machine, its label

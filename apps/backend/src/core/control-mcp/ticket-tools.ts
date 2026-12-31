@@ -3,6 +3,7 @@ import { DEFAULT_TICKET_PRIORITY } from "@orkestrator/protocol/ticket-priority";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { Schema } from "effect";
 import { normalizeTicketLabelName, ticketLabelKey } from "@orkestrator/protocol/ticket-labels";
+import { ticketNumberNote } from "@orkestrator/protocol/ticket-sync";
 import { criteriaEnvironmentHead } from "../ticket-criteria-head.js";
 import { describe, refine, str, toolInput, withDefault } from "../tool-schema.js";
 import {
@@ -66,6 +67,7 @@ function ticketSummary(task: JsonRecord): JsonRecord {
     id: task.id,
     projectId: task.projectId,
     ticketNumber: task.ticketNumber,
+    ...ticketNumberNote(task.ticketNumber),
     title: task.title,
     status: task.status,
     priority: task.priority ?? DEFAULT_TICKET_PRIORITY,

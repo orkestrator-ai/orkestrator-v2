@@ -317,6 +317,20 @@ export class WorkHistoryRepository {
     );
   }
 
+  /**
+   * The record with its ticket's number as the board shows it now: a leaf may
+   * have recorded a temporary one, or its own from before numbers were shared.
+   */
+  private withLiveTicketNumber(record: WorkRecord): WorkRecord {
+    const { ticket } = record;
+    if (ticket === UNKNOWN || ticket.id === UNKNOWN) return record;
+    const row = this.context.loadStoreRow(this.context.file("kanban.json"), ticket.id);
+    if (!isRecord(row) || row.projectId !== record.projectId) return record;
+    return typeof row.ticketNumber === "string"
+      ? { ...record, ticket: { ...ticket, number: row.ticketNumber } }
+      : record;
+  }
+
   private cutoff(): string {
     return new Date(this.now().getTime() - RETENTION_MS).toISOString();
   }
@@ -365,7 +379,9 @@ export class WorkHistoryRepository {
         const live = await this.repos.reviews.getMultiReviewWorkflow(stored.id);
         if (live && !reviewHasEnded(live.snapshot)) continue;
       }
-      const record = withMachineWaits(withLivePullRequest(stored, environment));
+      const record = withMachineWaits(
+        withLivePullRequest(this.withLiveTicketNumber(stored), environment),
+      );
       const size = Buffer.byteLength(JSON.stringify(record));
       if (work.length === limit || (work.length && bytes + size > MAX_WORK_HISTORY_PAGE_BYTES)) {
         more = true;

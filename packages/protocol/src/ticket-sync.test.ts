@@ -40,6 +40,16 @@ test("priority is its own field and never invented for an older peer", () => {
   ).not.toHaveProperty("value.priority");
 });
 
+test("a snapshot carries only a number a board gave", () => {
+  expect(parseTicketSyncItem({ ...snapshot, ticketNumber: "ork2-1290" })).toMatchObject({
+    ticketNumber: "ork2-1290",
+  });
+  // Anything else is dropped, never refused: the ticket itself still syncs.
+  for (const ticketNumber of [undefined, 7, "", "temp-kxqmbz", "ork-0", "ork-1 x", "Ork-1"]) {
+    expect(parseTicketSyncItem({ ...snapshot, ticketNumber })).not.toHaveProperty("ticketNumber");
+  }
+});
+
 test("a priority conflict comment names the kept and the lost priority", () => {
   const comment = ticketSyncConflictComment({
     at: "2026-11-07T00:00:00Z",

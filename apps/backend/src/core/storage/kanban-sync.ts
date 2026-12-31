@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   TICKET_SYNC_FEATURES,
   TICKET_SYNC_LIMITS,
+  isTicketNumber,
   parseTicketSyncOp,
   ticketUpdatedAt,
   parseTicketSyncImageRef,
@@ -769,6 +770,7 @@ export function ticketSnapshot(task: KanbanTask, selfId?: string): TicketSnapsho
     id: task.id,
     seq: task.sync?.seq ?? 0,
     revs: task.sync?.revs ?? {},
+    ...(isTicketNumber(task.ticketNumber) ? { ticketNumber: task.ticketNumber } : {}),
     title: task.title,
     status: task.status,
     ...(task.sync?.rejectedStatusRevision !== undefined

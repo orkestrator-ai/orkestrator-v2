@@ -28,6 +28,9 @@
  * feature when it collected, so an older command node never receives an
  * operation it cannot read.
  *
+ * A ticket's number is the command node's (`TICKET_SYNC_FEATURES.ticketNumbers`):
+ * snapshots carry it, and a leaf never sends one up.
+ *
  * Snapshots and creations carry the ticket's `updatedAt`, so a copy shows the
  * same last-updated time as the board's ticket. Nodes that predate it send
  * none; the receiver then keeps or derives its own (`ticketUpdatedAt`).
@@ -60,7 +63,33 @@ export const TICKET_SYNC_FEATURES = {
    * would drop, and refreshes its copies when a command node first declares it.
    */
   priority: "priority",
+  /**
+   * The command node's snapshots carry the ticket's number. The leaf then
+   * shows that number, or a temporary reference while it has none, and reads
+   * its copies again when a command node first declares this.
+   */
+  ticketNumbers: "ticket-numbers",
 } as const;
+
+/**
+ * Whether `value` is a number a board gave a ticket, such as `ork-1290`. A
+ * leaf's temporary reference (`temp-` and letters only) never is.
+ */
+export function isTicketNumber(value: unknown): value is string {
+  return (
+    typeof value === "string" && value.length <= 64 && /^[a-z][a-z0-9]*-[1-9]\d{0,14}$/.test(value)
+  );
+}
+
+/** Beside a temporary reference in an agent's ticket tools, so it is not quoted as a number. */
+export function ticketNumberNote(ticketNumber: unknown): { ticketNumberNote?: string } {
+  return typeof ticketNumber !== "string" || isTicketNumber(ticketNumber)
+    ? {}
+    : {
+        ticketNumberNote:
+          "Temporary reference: the command node has not numbered this ticket. Do not quote it; name the ticket by its title, or read it again later for its number.",
+      };
+}
 
 export const TICKET_SYNC_LIMITS = {
   /** Snapshots or tombstones per `apply_ticket_sync` call. */
@@ -132,6 +161,8 @@ export interface TicketReplicaMeta {
   seq: number;
   /** The command node's field revisions, as of that snapshot. */
   revs: TicketFieldRevisions;
+  /** The number that snapshot gave the ticket; absent when it gave none. */
+  ticketNumber?: string;
   /** Created on this leaf; the command node has not confirmed it yet. */
   pendingCreate?: true;
 }
@@ -169,6 +200,11 @@ export interface TicketSnapshot extends TicketContentValue {
   id: string;
   seq: number;
   revs: TicketFieldRevisions;
+  /**
+   * The ticket's number on the command node, with its stub. Absent from
+   * command nodes that predate shared numbers, and while it has none there.
+   */
+  ticketNumber?: string;
   title: string;
   status: TicketSyncStatus;
   /** Absent from command nodes that predate priority; a receiver then keeps its own. */
@@ -541,6 +577,7 @@ export function parseTicketSyncItem(value: unknown): TicketSyncItem {
     id: value.id,
     seq: value.seq,
     revs: parseRevisions(value.revs ?? {}),
+    ...(isTicketNumber(value.ticketNumber) ? { ticketNumber: value.ticketNumber } : {}),
     title: value.title,
     status: value.status,
     ...(value.commandBuildHolds === true ? { commandBuildHolds: true } : {}),

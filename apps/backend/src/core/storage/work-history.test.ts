@@ -126,6 +126,22 @@ describe("the work history", () => {
     });
   });
 
+  test("a record shows its ticket's number as the board shows it now", async () => {
+    await withProject(async (storage) => {
+      const task = await storage.kanban.addKanbanTask("project-1", "Numbered later", "");
+      await save(storage, finished({ taskId: task.id }));
+      const { context } = storageInternals(storage);
+      const file = context.file("work-history.json");
+      const recorded = context.loadStoreRow(file, "build:pipeline-1") as unknown as WorkRecord;
+      // As a leaf recorded it before the command node had numbered the ticket.
+      context.updateStoreRow(file, "build:pipeline-1", () => ({
+        result: undefined,
+        value: { ...recorded, ticket: { id: task.id, number: "temp-bcdfgh", title: "T" } },
+      }));
+      expect((await list(storage))[0]!.ticket).toMatchObject({ number: task.ticketNumber });
+    });
+  });
+
   test("a record made before the machine wait was measured reads as unknown, not as zero", async () => {
     await withProject(async (storage) => {
       await save(storage, finished());

@@ -409,7 +409,7 @@ describe("environment recovery copies", () => {
     const older = { ...list, copies: [list.copies[0]!] };
     const newer = { ...list, revision: 13, copies: [list.copies[1]!] };
     const NEWER_COPY = "Incomplete rebuild (cannot be restored)";
-    const measurements: Array<PromiseWithResolvers<RecoveryCopyList>> = [];
+    const measurements: Array<ReturnType<typeof Promise.withResolvers<RecoveryCopyList>>> = [];
     let current = older;
     const h = setupReads((args) => {
       if (args.measureSize !== true) return current;

@@ -3326,7 +3326,7 @@
       "read": true,
       "critical": [],
       "argsDigest": "sha256:7512c151b1dbba076be4e1d083d2ace9ff08f917dc3d05476a730da265f3c64f",
-      "resultDigest": "sha256:aead86bb6d1b21de322f2d52d50a6db1402217914e79ceaff2d342c10b1e07bf"
+      "resultDigest": "sha256:04bf63e9c95a435d6067aba9a78423a9aa0a2e274b7a1a9c1438a124134cb561"
     },
     "get_antigravity_server_log": {
       "domain": "agent-servers",

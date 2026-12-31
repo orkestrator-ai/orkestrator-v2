@@ -13,6 +13,11 @@
  * invoked with that conversation's scope. Each step is asserted against what
  * the recipient's node itself reports and against the files on its disk.
  *
+ * The workers are created directly, not launched by a coordinator, because a
+ * launch would start an agent. So the script first checks that the project's
+ * default settings refuse mail to them, then turns on the project's "Let the
+ * coordinator use environments it did not create" for the rest of the run.
+ *
  * Only processes this script started are stopped; their data directories are
  * removed at the end. Backend output is scanned for the gateway tokens.
  *
@@ -23,7 +28,10 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { coordinatorRuntimeId } from "@orkestrator/protocol/coordinator";
+import {
+  COORDINATOR_ENVIRONMENT_ORIGIN_REFUSAL,
+  coordinatorRuntimeId,
+} from "@orkestrator/protocol/coordinator";
 import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 
 import {
@@ -267,8 +275,56 @@ async function main() {
     const deskSide = await sideAgent(desk, deskProject.id);
     log("coordinators, a side agent and a worker on each node are ready");
 
-    // This node: Desk's coordinator mails its own worker's agent tab.
+    // Neither worker was launched by Desk's coordinator, so by default it may mail neither.
     const local = await paste(deskCoordinator, "local.png", PNG);
+    const unasked = { body: "Not yours to mail.", attachments: [path.basename(local)] };
+    const refusedHere = await refusal(desk, "send_coordinator_agent_mail", {
+      ...scope(deskCoordinator),
+      ...unasked,
+      requestId: "image-origin-local",
+      toEnvironmentId: deskWorker.environmentId,
+      toTabId: deskWorker.tabId,
+    });
+    check(
+      "IM-13",
+      "by default, mail to a worker the coordinator did not create is refused",
+      refusedHere.includes(COORDINATOR_ENVIRONMENT_ORIGIN_REFUSAL),
+      refusedHere,
+    );
+    const refusedThere = await refusal(desk, "send_coordinator_node_mail", {
+      scope: scope(deskCoordinator),
+      ...unasked,
+      nodeId: leaf.id,
+      requestId: "image-origin-node",
+      toEnvironmentId: leafWorker.environmentId,
+      toTabId: leafWorker.tabId,
+    });
+    check(
+      "IM-13",
+      "by default, mail to such a worker on another node is refused",
+      refusedThere.includes(COORDINATOR_ENVIRONMENT_ORIGIN_REFUSAL),
+      refusedThere,
+    );
+    const unaskedMail = [
+      ...(await inbox(desk, deskWorker.environmentId, deskWorker.tabId)),
+      ...(await inbox(leaf, leafWorker.environmentId, leafWorker.tabId)),
+    ];
+    check(
+      "IM-13",
+      "neither refusal left a message or an image",
+      unaskedMail.length === 0 &&
+        [deskWorker, leafWorker].every(
+          (item) => !existsSync(path.join(item.worktree, ".orkestrator", "mail-attachments")),
+        ),
+      `${unaskedMail.length} messages`,
+    );
+    // The origin check reads the sender's project, so only Desk's needs the setting.
+    await invoke(desk, "patch_repository_settings", {
+      projectId: deskProject.id,
+      updates: { coordinatorOtherEnvironments: true },
+    });
+
+    // This node: Desk's coordinator mails the worker's agent tab.
     const localArgs = {
       ...scope(deskCoordinator),
       requestId: "image-local",

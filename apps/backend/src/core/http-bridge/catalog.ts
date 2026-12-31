@@ -363,9 +363,9 @@ export class HttpBridgeCatalogAdapter {
   }
 
   /**
-   * Abandon the in-tab sign-in the bridge started. Only Codex can cancel one
-   * (`account/login/cancel`); a bridge without the route answers 404, which
-   * is a no-op here because there is nothing on its side to release.
+   * Abandon the in-tab sign-in the bridge started. Codex and Cursor can cancel
+   * one. A bridge without the route answers 404, reported as `cancelled: false`:
+   * its sign-in, if it has one, may still finish.
    */
   async cancelSignIn(): Promise<{ cancelled: boolean }> {
     const response = await bridgeFetch(

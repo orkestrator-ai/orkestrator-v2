@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 
 import type { AgentAccountPlatform } from "@orkestrator/protocol/agent-accounts";
@@ -125,18 +125,78 @@ export interface AgentAccountLoginCommand {
 }
 
 /**
+ * What a login CLI is told to run as its browser: a no-op in the shim
+ * directory. A bare name, found through PATH, because several CLIs split
+ * `BROWSER` on spaces and the data directory's path contains one on macOS.
+ */
+const NO_BROWSER_COMMAND = "orkestrator-no-browser";
+
+/**
  * A directory holding no-op `open`/`xdg-open` so the CLI does not open a
  * browser on the backend's desktop. The renderer opens the URL itself, which
  * also works when it is a browser client on another machine.
  */
 export async function ensureBrowserShim(directory: string): Promise<string> {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  for (const name of ["open", "xdg-open"]) {
+  for (const name of ["open", "xdg-open", "x-www-browser", "www-browser", NO_BROWSER_COMMAND]) {
     const file = path.join(directory, name);
     await fs.writeFile(file, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     await fs.chmod(file, 0o700);
   }
   return directory;
+}
+
+/** `env` with every command a login CLI opens a page with replaced by the shim. */
+export function envWithoutBrowser(
+  env: NodeJS.ProcessEnv,
+  browserShimDirectory: string,
+): NodeJS.ProcessEnv {
+  return {
+    ...env,
+    PATH: [browserShimDirectory, env.PATH].filter(Boolean).join(path.delimiter),
+    BROWSER: NO_BROWSER_COMMAND,
+    GH_BROWSER: NO_BROWSER_COMMAND,
+  };
+}
+
+const MACOS_SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+/** Everything is allowed except asking macOS to open a page or an app. */
+const MACOS_NO_OPEN_PROFILE = "(version 1)(allow default)(deny lsopen)";
+
+/** What decides how a login CLI is kept from opening a page on this machine. */
+export interface LoginHost {
+  platform: NodeJS.Platform;
+  exists: (file: string) => boolean;
+}
+
+export const THIS_LOGIN_HOST: LoginHost = { platform: process.platform, exists: existsSync };
+
+/** Whether `withoutSystemBrowserLaunch` can keep its promise on this machine. */
+export function canPreventSystemBrowserLaunch(host: LoginHost = THIS_LOGIN_HOST): boolean {
+  return host.platform !== "darwin" || host.exists(MACOS_SANDBOX_EXEC);
+}
+
+/**
+ * The command for a CLI that asks macOS itself to open the page, so no
+ * `open` on PATH and no `BROWSER` can stop it. Grok's `login --device-auth`
+ * does this; it still prints the address and the code. The wrapper replaces
+ * itself with the CLI, so signals reach the CLI directly. Not for a CLI whose
+ * login lives in the Keychain, which this has not been checked with.
+ *
+ * Throws on a Mac without the wrapper: running the CLI bare would open the
+ * page on this machine, which is what the caller asked to prevent.
+ */
+export function withoutSystemBrowserLaunch(
+  command: { executable: string; args: string[] },
+  host: LoginHost = THIS_LOGIN_HOST,
+): { executable: string; args: string[] } {
+  if (host.platform !== "darwin") return command;
+  if (!canPreventSystemBrowserLaunch(host))
+    throw new Error("This Mac cannot stop the sign-in from opening a page.");
+  return {
+    executable: MACOS_SANDBOX_EXEC,
+    args: ["-p", MACOS_NO_OPEN_PROFILE, command.executable, ...command.args],
+  };
 }
 
 /** Credentials inherited from the backend would pre-empt the login being created. */
@@ -163,9 +223,11 @@ export function agentAccountLoginCommand(options: {
   for (const key of INHERITED_CREDENTIAL_ENV) delete env[key];
   if (options.platform === "claude") {
     if (options.accountHome) env.CLAUDE_CONFIG_DIR = options.accountHome;
-    env.PATH = [options.browserShimDirectory, env.PATH].filter(Boolean).join(path.delimiter);
-    env.BROWSER = path.join(options.browserShimDirectory, "open");
-    return { command: options.executable, args: ["auth", "login"], env };
+    return {
+      command: options.executable,
+      args: ["auth", "login"],
+      env: envWithoutBrowser(env, options.browserShimDirectory),
+    };
   }
   if (options.accountHome) env.CODEX_HOME = options.accountHome;
   return { command: options.executable, args: ["login", "--device-auth"], env };
@@ -200,8 +262,14 @@ export async function beginAgentAccountLogin(
     spawnImpl?: SpawnLike;
     startupTimeoutMs?: number;
     totalTimeoutMs?: number;
+    /**
+     * Cancels a login that has not shown its prompt yet, when there is no
+     * handle to cancel. Ignored once the handle is returned.
+     */
+    signal?: AbortSignal;
   } = {},
 ): Promise<AgentAccountLoginHandle> {
+  if (options.signal?.aborted) throw new Error("The sign-in was cancelled");
   const spawnImpl: SpawnLike = options.spawnImpl ?? spawn;
   const child = spawnImpl(command.command, command.args, {
     env: command.env,
@@ -287,7 +355,8 @@ export async function beginAgentAccountLogin(
     settleCompletion(code === 0 && !cancelled ? undefined : error);
   });
 
-  const parsed = await prompt;
+  options.signal?.addEventListener("abort", cancel, { once: true });
+  const parsed = await prompt.finally(() => options.signal?.removeEventListener("abort", cancel));
   return {
     url: parsed.url!,
     ...(parsed.userCode ? { userCode: parsed.userCode } : {}),

@@ -20,7 +20,11 @@ import {
   type SettingSourcesLayers,
 } from "@/lib/portal/command-node-config";
 import type { ResetSettingExpectation } from "@orkestrator/protocol/setting-sources";
-import { getGatewayBaseUrl, resolveGatewayLoopbackBaseUrl } from "@/lib/gateway-url";
+import {
+  backendOnThisDevice,
+  getGatewayBaseUrl,
+  resolveGatewayLoopbackBaseUrl,
+} from "@/lib/gateway-url";
 import { shellOpenExternal } from "@/lib/native/shell";
 import type {
   Environment,
@@ -292,6 +296,32 @@ export interface EnvironmentSetupApproval {
 
 /** Merge method options for PR merging */
 export type MergeMethod = "squash" | "merge" | "rebase";
+
+/**
+ * Opens a page for the person at this client. Rejects when this client
+ * cannot, so a caller that must get them there (a sign-in) shows the address
+ * too: a backend on another machine is never asked, because it would open
+ * the page on a desktop nobody is looking at.
+ *
+ * Not part of `createConfigIntegrationsApi`: a page belongs to this window, so
+ * no node's client may carry it. The fallback asks the window's own backend.
+ */
+export async function openInBrowser(url: string): Promise<void> {
+  // The Electron main process always runs on the client, even when this
+  // renderer's backend commands are routed to a remote Orkestrator server.
+  const openExternal = shellOpenExternal();
+  if (openExternal) return openExternal(resolveGatewayLoopbackBaseUrl(url));
+  // Browser clients open links in their own browser rather than asking the
+  // backend host to launch one.
+  if (window.orkestratorGateway?.enabled && !window.orkestratorGateway.desktop) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  if (!backendOnThisDevice()) {
+    throw new Error("This window cannot open web pages. Copy the address into a browser.");
+  }
+  return nativeSessions(commandBackendClient).open_in_browser({ url });
+}
 
 /** The merge results are the `pull-requests` domain's (plan item 7006). */
 import type {
@@ -770,20 +800,6 @@ export function createConfigIntegrationsApi(client: BackendClient) {
     });
   }
 
-  async function openInBrowser(url: string): Promise<void> {
-    // The Electron main process always runs on the client, even when this
-    // renderer's backend commands are routed to a remote Orkestrator server.
-    const openExternal = shellOpenExternal();
-    if (openExternal) return openExternal(resolveGatewayLoopbackBaseUrl(url));
-    // Browser clients open links in their own browser rather than asking the
-    // backend host to launch one.
-    if (window.orkestratorGateway?.enabled && !window.orkestratorGateway.desktop) {
-      window.open(url, "_blank", "noopener,noreferrer");
-      return;
-    }
-    return native().open_in_browser({ url });
-  }
-
   async function revealInFileManager(path: string): Promise<void> {
     return native().reveal_in_file_manager({ path });
   }
@@ -920,7 +936,6 @@ export function createConfigIntegrationsApi(client: BackendClient) {
     closeGitHubIssue,
     addGitHubIssueComment,
     updateGitHubIssueComment,
-    openInBrowser,
     revealInFileManager,
     getEnvironmentPrUrl,
     clearEnvironmentPr,
@@ -984,7 +999,6 @@ export const {
   closeGitHubIssue,
   addGitHubIssueComment,
   updateGitHubIssueComment,
-  openInBrowser,
   revealInFileManager,
   getEnvironmentPrUrl,
   clearEnvironmentPr,

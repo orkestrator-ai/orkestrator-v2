@@ -42,6 +42,7 @@ export default defineConfig({
     "design-canvas-electron.spec.ts",
     "relayed-events-electron.spec.ts",
     "connection-outage-electron.spec.ts",
+    "github-sign-in-electron.spec.ts",
     "local-gateway-transport-electron.spec.ts",
     "local-gateway-transport-cpu-electron.spec.ts",
     "renderer-log-boundary-electron.spec.ts",

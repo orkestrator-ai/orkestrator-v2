@@ -1152,11 +1152,12 @@ describe("AgentNativeTab", () => {
     // A local backend shares this machine's browser, so its callback is reachable.
     expect(beginNativeAgentSignInMock.mock.calls[0]?.[0]).not.toHaveProperty("deviceCode");
     expect(mockToastInfo).toHaveBeenCalledWith("Finish signing in to Codex in your browser");
-    const link = screen.getByRole("link", { name: "Open sign-in link" });
-    expect(link.getAttribute("href")).toBe("https://auth.example.test/login");
-    // The desktop shell denies target=_blank, so the link must go through the opener.
+    expect(screen.getByTestId("sign-in-address").textContent).toBe(
+      "https://auth.example.test/login",
+    );
+    // The desktop shell denies target=_blank, so the page must go through the opener.
     openInBrowserMock.mockClear();
-    expect(fireEvent.click(link)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Open sign-in page" }));
     expect(openInBrowserMock).toHaveBeenCalledWith("https://auth.example.test/login");
   });
 
@@ -1183,7 +1184,7 @@ describe("AgentNativeTab", () => {
       agent: "codex",
       logicalSessionKey: createSessionKey("env-1", "tab-codex-cancel"),
     });
-    expect(screen.queryByRole("link", { name: "Open sign-in link" }) === null).toBe(true);
+    expect(screen.queryByRole("button", { name: "Open sign-in page" }) === null).toBe(true);
     expect(screen.queryByRole("button", { name: "Cancel sign-in" }) === null).toBe(true);
     // The sign-in can be started again.
     expect(screen.getByRole("button", { name: "Sign in to Codex" })).toBeTruthy();
@@ -1208,7 +1209,7 @@ describe("AgentNativeTab", () => {
       await waitFor(() => expect(cancelNativeAgentSignInMock).toHaveBeenCalledTimes(1));
       expect(await screen.findByText("SAFE-CODE")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Cancel sign-in" })).toBeTruthy();
-      expect(screen.queryByRole("link", { name: "Open sign-in link" }) === null).toBe(true);
+      expect(screen.queryByRole("button", { name: "Open sign-in page" }) === null).toBe(true);
       expect(openInBrowserMock).not.toHaveBeenCalled();
       fireEvent.click(screen.getByRole("button", { name: "Cancel sign-in" }));
       await waitFor(() => expect(cancelNativeAgentSignInMock).toHaveBeenCalledTimes(2));
@@ -1262,7 +1263,10 @@ describe("AgentNativeTab", () => {
       ),
     );
     expect(openInBrowserMock).toHaveBeenCalledWith("https://auth.example.test/login");
-    expect(screen.getByRole("link", { name: "Open sign-in link" })).toBeTruthy();
+    // The address stays in the banner to copy.
+    expect(screen.getByTestId("sign-in-address").textContent).toBe(
+      "https://auth.example.test/login",
+    );
   });
 
   test("keeps a delayed Codex sign-in link available when the popup is blocked", async () => {
@@ -1284,10 +1288,12 @@ describe("AgentNativeTab", () => {
     const button = await screen.findByRole("button", { name: "Sign in to Codex" });
     fireEvent.click(button);
     expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.queryByRole("link", { name: "Open sign-in link" }) === null).toBe(true);
+    expect(screen.queryByRole("button", { name: "Open sign-in page" }) === null).toBe(true);
     resolveSignIn({ url: "https://auth.example.test/login" });
-    const link = await screen.findByRole("link", { name: "Open sign-in link" });
-    expect(link.getAttribute("href")).toBe("https://auth.example.test/login");
+    await screen.findByRole("button", { name: "Open sign-in page" });
+    expect(screen.getByTestId("sign-in-address").textContent).toBe(
+      "https://auth.example.test/login",
+    );
     expect(openInBrowserMock).toHaveBeenCalledWith("https://auth.example.test/login");
     await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
   });
@@ -1325,7 +1331,7 @@ describe("AgentNativeTab", () => {
         "Enter code ABCD-1234 to finish signing in to Codex",
       ),
     );
-    expect(screen.getByRole("link", { name: "Open sign-in link" }).getAttribute("href")).toBe(
+    expect(screen.getByTestId("sign-in-address").textContent).toBe(
       "https://auth.example.test/device",
     );
     // The code stays in the banner for as long as the sign-in takes.
@@ -1338,7 +1344,7 @@ describe("AgentNativeTab", () => {
         "Could not start Codex sign-in: login unavailable",
       ),
     );
-    expect(screen.queryByRole("link", { name: "Open sign-in link" }) === null).toBe(true);
+    expect(screen.queryByRole("button", { name: "Open sign-in page" }) === null).toBe(true);
     expect(screen.queryByText("ABCD-1234") === null).toBe(true);
   });
 
@@ -1399,17 +1405,13 @@ describe("AgentNativeTab", () => {
     away.unmount();
     view = mount();
     await screen.findByText("SAME-CODE");
-    expect(screen.getByRole("link", { name: "Open sign-in link" }).getAttribute("href")).toBe(
-      pendingSignIn!.url,
-    );
+    expect(screen.getByTestId("sign-in-address").textContent).toBe(pendingSignIn!.url);
     view.unmount();
     // Reload loses every renderer projection, leaving only the backend fixture's live login.
     appCommandStore(nativeAgentProjectionStore).getState().reset();
     mount();
     await screen.findByText("SAME-CODE");
-    expect(screen.getByRole("link", { name: "Open sign-in link" }).getAttribute("href")).toBe(
-      pendingSignIn!.url,
-    );
+    expect(screen.getByTestId("sign-in-address").textContent).toBe(pendingSignIn!.url);
     expect(beginNativeAgentSignInMock).toHaveBeenCalledTimes(1);
     expect(openInBrowserMock).toHaveBeenCalledTimes(1);
   });
@@ -1471,11 +1473,58 @@ describe("AgentNativeTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in from a terminal" }));
     expect(createTab).toHaveBeenCalledWith("plain", {
       displayTitle: "Grok Build sign-in",
-      initialCommands: ["grok login"],
+      initialCommands: ["grok login --device-auth"],
     });
     // The readiness named the route, so the account was never read.
     expect(getNativeAgentAuthStatusMock).not.toHaveBeenCalled();
   });
+
+  for (const { where, gateway } of [
+    { where: "another machine", gateway: { enabled: true, desktop: true } },
+    { where: "this computer", gateway: undefined },
+  ]) {
+    test(`a Grok worktree on ${where} signs in where its page opens for the user`, async () => {
+      sessionProjectionMock.mockImplementation(async (input) => ({
+        ...(await defaultProjection(input as never)),
+        readiness: {
+          state: "authentication-required" as const,
+          message: "Grok Build isn't signed in.",
+          signIn: { kind: "terminal" as const, hint: "Open a terminal and run grok login." },
+        },
+      }));
+      const createTab = mock(() => true);
+      const previousGateway = window.orkestratorGateway;
+      window.orkestratorGateway = gateway;
+      try {
+        renderInAppCommandScope(
+          <TerminalProvider>
+            <TerminalTabHarness createTab={createTab}>
+              <AgentNativeTab
+                tabId="tab-grok-worktree"
+                data={{ ...identity("grok"), containerId: undefined, isLocal: true }}
+                isActive
+              />
+            </TerminalTabHarness>
+          </TerminalProvider>,
+        );
+        if (gateway) {
+          // A terminal over there would open the page over there.
+          expect(await screen.findByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
+          expect(screen.queryByRole("button", { name: "Sign in from a terminal" }) === null).toBe(
+            true,
+          );
+        } else {
+          fireEvent.click(await screen.findByRole("button", { name: "Sign in from a terminal" }));
+          expect(createTab).toHaveBeenCalledWith("plain", {
+            displayTitle: "Grok Build sign-in",
+            initialCommands: ["grok login"],
+          });
+        }
+      } finally {
+        window.orkestratorGateway = previousGateway;
+      }
+    });
+  }
 
   test("sends a local OpenCode tab to Settings rather than the CLI on PATH", async () => {
     sessionProjectionMock.mockImplementation(async (input) => ({
@@ -1587,7 +1636,7 @@ describe("AgentNativeTab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in from a terminal" }));
     expect(createTab).toHaveBeenCalledWith("plain", {
       displayTitle: "Grok Build sign-in",
-      initialCommands: ["grok login"],
+      initialCommands: ["grok login --device-auth"],
     });
     original.unmount();
     const other = mount("env-other");

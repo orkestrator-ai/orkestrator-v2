@@ -5,7 +5,7 @@ import type {
   HostProviderLoginProgress,
   HostProviderPlatform,
 } from "@orkestrator/protocol/agent-accounts";
-import { stripAnsi } from "./login.js";
+import { stripAnsi, THIS_LOGIN_HOST, type LoginHost } from "./login.js";
 
 const MAX_INPUT = 8192;
 const MAX_OUTPUT = 64 * 1024;
@@ -156,6 +156,8 @@ export class HostProviderLogins {
   private readonly entries = new Map<HostProviderPlatform, Login>();
   private stopped = false;
   private readonly timings: HostProviderLoginTimings;
+  /** Read by the status and the start of a sign-in, so both decide alike. */
+  loginHost: LoginHost = THIS_LOGIN_HOST;
 
   constructor(timings: Partial<HostProviderLoginTimings> = {}) {
     this.timings = { ...DEFAULT_TIMINGS, ...timings };

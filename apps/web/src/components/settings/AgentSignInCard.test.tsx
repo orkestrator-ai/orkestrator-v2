@@ -206,6 +206,7 @@ describe("AgentSignInCard", () => {
           result: {
             state: signedIn ? "signed-in" : "signed-out",
             signIn: { kind: "device-code" },
+            hostSignIn: { available: true },
             signOut: signedIn,
           },
         };
@@ -310,7 +311,11 @@ describe("AgentSignInCard", () => {
       if (args.command === "get_agent_sign_in_status")
         return {
           outcome: "ok",
-          result: { state: "signed-out", signIn: { kind: "device-code" } },
+          result: {
+            state: "signed-out",
+            signIn: { kind: "device-code" },
+            hostSignIn: { available: true },
+          },
         };
       if (args.command === "start_host_provider_login") {
         starts++;
@@ -354,7 +359,11 @@ describe("AgentSignInCard", () => {
       if (args.command === "get_agent_sign_in_status")
         return {
           outcome: "ok",
-          result: { state: "signed-out", signIn: { kind: "device-code" } },
+          result: {
+            state: "signed-out",
+            signIn: { kind: "device-code" },
+            hostSignIn: { available: true },
+          },
         };
       if (args.command === "start_host_provider_login" && args.nodeId === "bk_first") {
         await reply.promise;
@@ -384,6 +393,54 @@ describe("AgentSignInCard", () => {
       await Bun.sleep(50);
     });
     expect(screen.queryByText("FIRS-TCOD") === null).toBe(true);
+    expect(await screen.findByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
+  });
+
+  const renderOnWorker = (platform: AgentPlatform, result: Record<string, unknown>) => {
+    routed = async (_, args) => ({
+      outcome: "ok",
+      result: args.command === "get_agent_sign_in_status" ? result : { state: "idle" },
+    });
+    renderInAppCommandScope(
+      <AccountMachineProvider value={{ machine: "bk_worker", name: "Portable worker" }}>
+        <AgentSignInCard platform={platform} />
+      </AccountMachineProvider>,
+    );
+  };
+
+  test.each([
+    ["grok", { state: "signed-out", signIn: { kind: "device-code" }, signOut: false }],
+    [
+      "pi",
+      {
+        state: "signed-in",
+        providers: [{ id: "openai", label: "openai", state: "signed-in" }],
+        signIn: { kind: "browser-url" },
+        signOut: false,
+      },
+    ],
+  ] as const)(
+    "%s shows why its machine cannot sign in instead of buttons that fail",
+    async (platform, status) => {
+      const reason = "This machine sets a store of its own. Sign in from a terminal.";
+      renderOnWorker(platform, { ...status, hostSignIn: { available: false, reason } });
+      expect(await screen.findByText(reason)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Sign (in|out)|Use API key/ }) === null).toBe(
+        true,
+      );
+      expect(screen.queryByLabelText("Pi provider") === null).toBe(true);
+    },
+  );
+
+  test("Grok is not started on another machine too old to say who opens the page", async () => {
+    renderOnWorker("grok", { state: "signed-out", signIn: { kind: "device-code" } });
+    expect(await screen.findByText(/run grok login --device-auth/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Sign in to Grok Build" }) === null).toBe(true);
+  });
+
+  test("Grok on this computer signs in even from a backend that does not say", async () => {
+    statuses.grok = { state: "signed-out", signIn: { kind: "device-code" }, signOut: false };
+    renderInAppCommandScope(<AgentSignInCard platform="grok" />);
     expect(await screen.findByRole("button", { name: "Sign in to Grok Build" })).toBeTruthy();
   });
 
@@ -432,7 +489,7 @@ describe("AgentSignInCard", () => {
       </AccountMachineProvider>,
     );
     expect(await screen.findByText(/Google may log and review/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Unpaid Services terms" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Unpaid Services terms" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Cancel/ }));
     expect(await screen.findByText("Cancelling…")).toBeTruthy();
   });

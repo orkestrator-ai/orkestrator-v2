@@ -9,12 +9,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Check, ExternalLink, KeyRound, Loader2, LogIn, RefreshCw } from "lucide-react";
-import { toast } from "sonner";
+import { Check, KeyRound, Loader2, LogIn, RefreshCw } from "lucide-react";
 import { isAgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import { findNativeAgentAdapter } from "@/components/native-agent/adapter";
 import { NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS } from "@orkestrator/protocol/native-agent";
 import { Button } from "@/components/ui/button";
+import { SignInDetails } from "@/components/sign-in/SignInDetails";
+import { SIGN_IN_NOT_CANCELLED } from "@/components/sign-in/sign-in-toast";
 import { ClaudeAuthRecoveryCard } from "@/components/claude/ClaudeAuthRecoveryCard";
 import { OpenCodeAuthRecoveryAction } from "@/components/opencode/OpenCodeAuthRecoveryAction";
 import { useSessionMachineName } from "@/components/layout/AgentInfoAccountSection";
@@ -22,7 +23,7 @@ import { useOptionalTerminalContext } from "@/contexts/TerminalContext";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { openInBrowser } from "@/lib/backend";
 import { isRemoteGatewayConnection } from "@/lib/gateway-url";
-import { agentTerminalSignInCommand } from "@/lib/agent-sign-in";
+import { agentTerminalSignInCommand, signsInThroughMachine } from "@/lib/agent-sign-in";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
 import { requestGlobalSettings } from "@/lib/settings-navigation";
 import type { StepSignInNeed } from "./pipeline-sign-in";
@@ -47,12 +48,15 @@ export interface PipelineSignInCardProps {
  * shown under the failure, on the machine the pipeline runs on, with the
  * step's retry once the login is back.
  *
- * Shared containers use their machine's sign-in. Local and isolated sessions
- * retain bridge and terminal sign-in where supported.
+ * Shared containers use their machine's sign-in, and so does a session on
+ * another machine whose terminal sign-in would open the page over there.
+ * Local and isolated sessions retain bridge and terminal sign-in where
+ * supported.
  */
 export function PipelineSignInCard({ retry, ...props }: PipelineSignInCardProps) {
   const loginScope = useContainerLoginScope(props.containerId, props.platform);
   const backend = useScopeBackend();
+  const { scope } = useScopesWithCommandFallback();
   const mounted = useRef(false);
   const inFlight = useRef(false);
   const [pending, setPending] = useState(false);
@@ -102,10 +106,11 @@ export function PipelineSignInCard({ retry, ...props }: PipelineSignInCardProps)
     run,
   };
   if (
-    props.containerId &&
-    loginScope === "shared" &&
-    props.platform !== "claude" &&
-    !(props.platform === "opencode" && props.need.openCodeProviderId)
+    signsInThroughMachine(props.platform, props.containerId, scope) ||
+    (props.containerId &&
+      loginScope === "shared" &&
+      props.platform !== "claude" &&
+      !(props.platform === "opencode" && props.need.openCodeProviderId))
   )
     return (
       <MachineAuthRecovery
@@ -178,7 +183,10 @@ function AgentSignInRecoveryCard({
   const scope = useScopesWithCommandFallback().scope;
   const createTab = useOptionalTerminalContext()?.createTab;
   const method = signInMethod(platform, need, containerId);
-  const terminalCommand = method === "terminal" ? agentTerminalSignInCommand(platform) : undefined;
+  const terminalCommand =
+    method === "terminal"
+      ? agentTerminalSignInCommand(platform, { awayFromBrowser: Boolean(containerId) })
+      : undefined;
 
   const [openedTerminal, setOpenedTerminal] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -259,12 +267,6 @@ function AgentSignInRecoveryCard({
     };
   }, [details, environmentId, method, nodeBackend, platform, sessionKey]);
 
-  const openLink = (url: string) => {
-    void openInBrowser(url).catch((cause: unknown) => {
-      toast.error(`Could not open the ${label} sign-in link: ${messageOf(cause)}`);
-    });
-  };
-
   const startInCard = async () => {
     if (!isAgentPlatform(platform)) return;
     const version = ++operation.current;
@@ -293,7 +295,11 @@ function AgentSignInRecoveryCard({
         code: result.code,
         expiresAt: Date.now() + NATIVE_AGENT_PENDING_SIGN_IN_TTL_MS,
       });
-      if (url) openLink(url);
+      if (url)
+        void openInBrowser(url).catch(() => {
+          if (operation.current === version)
+            setError("Could not open the page here. Copy the link and open it in a browser.");
+        });
     } catch (cause) {
       if (operation.current === version)
         setError(`Could not start ${label} sign-in: ${messageOf(cause)}`);
@@ -309,11 +315,12 @@ function AgentSignInRecoveryCard({
     setStarting(true);
     setError(null);
     try {
-      await nodeBackend.cancelNativeAgentSignIn({
+      const result = await nodeBackend.cancelNativeAgentSignIn({
         environmentId,
         agent: platform,
         logicalSessionKey: sessionKey,
       });
+      if (operation.current === version && !result?.cancelled) setError(SIGN_IN_NOT_CANCELLED);
     } catch (cause) {
       if (operation.current === version)
         setError(`Could not cancel ${label} sign-in: ${messageOf(cause)}`);
@@ -368,15 +375,12 @@ function AgentSignInRecoveryCard({
   } else if (method === "in-card" && details) {
     body = (
       <div className="mt-3 space-y-2 text-xs text-muted-foreground">
-        {details.code ? (
-          <p>
-            Enter the code{" "}
-            <span className="select-all font-mono font-semibold text-foreground">
-              {details.code}
-            </span>{" "}
-            on the sign-in page.
-          </p>
-        ) : null}
+        <p>
+          {details.code
+            ? "Open the page in any browser, sign in and enter this code:"
+            : "Finish signing in on the page that opened."}
+        </p>
+        <SignInDetails url={details.url} code={details.code} />
         <p className="flex items-center gap-2">
           <Loader2 aria-hidden="true" className="size-3 animate-spin" />
           Waiting for the sign-in to finish…
@@ -398,23 +402,9 @@ function AgentSignInRecoveryCard({
   const signInAction =
     signedIn || method === "opencode-provider" ? null : method === "in-card" ? (
       details ? (
-        <>
-          <Button type="button" size="sm" variant="ghost" onClick={() => void cancelInCard()}>
-            Cancel sign-in
-          </Button>
-          {details.url ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="gap-2"
-              onClick={() => openLink(details.url!)}
-            >
-              <ExternalLink aria-hidden="true" className="size-4" />
-              Open sign-in page
-            </Button>
-          ) : null}
-        </>
+        <Button type="button" size="sm" variant="ghost" onClick={() => void cancelInCard()}>
+          Cancel sign-in
+        </Button>
       ) : (
         <Button
           type="button"

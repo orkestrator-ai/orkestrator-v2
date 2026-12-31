@@ -5,7 +5,8 @@ import {
   gitHubPullRequestUrl,
   isGitHubPullRequestRef,
 } from "@orkestrator/protocol/github-pull-requests";
-import { openPullRequestUrl, usePullRequestOpener } from "@/lib/pull-request-opener";
+import { openPageOrShowAddress } from "@/lib/open-page";
+import { usePullRequestOpener } from "@/lib/pull-request-opener";
 import type { PeerMailPresentation } from "@/lib/chat/native-message-types";
 import { useCoordinatorPullRequestLink } from "@/lib/coordinator-pull-request-watch";
 import { cn } from "@/lib/utils";
@@ -91,7 +92,7 @@ export const PullRequestUpdateNotice = memo(function PullRequestUpdateNotice({
               onClick={(event) => {
                 reportOpened();
                 if (!(event.metaKey || event.ctrlKey) && openPullRequest(ref)) return;
-                void openPullRequestUrl(gitHubPullRequestUrl(ref), { external: true });
+                void openPageOrShowAddress(gitHubPullRequestUrl(ref));
               }}
               className="shrink-0 rounded font-medium text-foreground/75 hover:text-foreground hover:underline focus-hairline focus-hairline-outset"
             >

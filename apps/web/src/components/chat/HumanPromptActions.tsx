@@ -104,12 +104,27 @@ export function HumanPromptActions({
         </Button>
       ) : null}
       {prompt.url ? (
-        <span
-          className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
-          title={prompt.url}
-        >
-          {prompt.url}
-        </span>
+        <>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="h-7 gap-1.5"
+            onClick={() => {
+              void writeText(prompt.url!)
+                .then(() => toast.success("Link copied"))
+                .catch(() => toast.error("Could not copy the link"));
+            }}
+          >
+            <Copy className="h-3.5 w-3.5" />
+            Copy link
+          </Button>
+          <span
+            className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+            title={prompt.url}
+          >
+            {prompt.url}
+          </span>
+        </>
       ) : null}
     </div>
   );

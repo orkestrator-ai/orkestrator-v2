@@ -22,6 +22,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 import { useScopesWithCommandFallback } from "@/lib/node-scope/providers";
+import { openPageOrShowAddress } from "@/lib/open-page";
 import { OutcomeUnknownError } from "@/lib/portal/portal-store";
 import { cn } from "@/lib/utils";
 import type { LinearBoardLink, LinearConnectionStatus, LinearNodeConnection } from "@/types/linear";
@@ -465,7 +466,7 @@ export function LinearConnectDialog({
           <Button
             type="button"
             variant="outline"
-            onClick={() => void nodeBackend.openInBrowser("https://linear.app/settings/api")}
+            onClick={() => void openPageOrShowAddress("https://linear.app/settings/api")}
           >
             <ExternalLink className="h-4 w-4" />
             API settings

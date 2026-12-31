@@ -1,10 +1,9 @@
 import { useState } from "react";
-import { Check, Copy, ExternalLink, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { writeText } from "@/lib/native/clipboard";
+import { SignInDetails } from "@/components/sign-in/SignInDetails";
 import { useAccountMachine } from "@/components/settings/account-machine";
-import { openInBrowser } from "@/lib/backend";
 import type { AgentAccountLoginProgress } from "@orkestrator/protocol/agent-accounts";
 import { useScopeBackend } from "@/hooks/useScopeBackend";
 
@@ -32,7 +31,6 @@ export function AgentAccountLoginPanel({
   const nodeBackend = useScopeBackend();
   const [code, setCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [copied, setCopied] = useState(false);
   const { machine } = useAccountMachine();
   const url = progress.url;
   const renewing = progress.mode === "reauthenticate";
@@ -47,15 +45,6 @@ export function AgentAccountLoginPanel({
       onError(messageOf(cause));
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const copy = async (value: string) => {
-    try {
-      await writeText(value);
-      setCopied(true);
-    } catch (cause) {
-      onError(messageOf(cause));
     }
   };
 
@@ -83,40 +72,7 @@ export function AgentAccountLoginPanel({
       ) : (
         <>
           <p className="text-xs text-muted-foreground">{instruction}</p>
-          {progress.userCode ? (
-            <div className="flex items-center gap-2">
-              <code className="rounded bg-zinc-900 px-2 py-1 font-mono text-sm tracking-widest text-foreground">
-                {progress.userCode}
-              </code>
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                className="h-7 w-7"
-                aria-label="Copy code"
-                onClick={() => void copy(progress.userCode!)}
-              >
-                {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-              </Button>
-            </div>
-          ) : null}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void openInBrowser(url)}
-            >
-              <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
-              Open sign-in page
-            </Button>
-            {progress.needsCode ? (
-              <Button type="button" size="sm" variant="ghost" onClick={() => void copy(url)}>
-                <Copy className="mr-1.5 h-3.5 w-3.5" />
-                {copied ? "Link copied" : "Copy link"}
-              </Button>
-            ) : null}
-          </div>
+          <SignInDetails url={url} code={progress.userCode} />
           {progress.needsCode ? (
             <form
               className="flex items-center gap-2"

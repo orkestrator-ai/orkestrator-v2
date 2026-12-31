@@ -174,6 +174,8 @@ export const AgentSignInStatusSchema = modelRecord<NativeAgentAuthStatus>()({
     ),
   ),
   signIn: Schema.optional(openRecord({ kind: Schema.String })),
+  // Absent from older machines, which a client must not take for `available`.
+  hostSignIn: Schema.optional(openRecord({ available: Schema.Boolean, reason: optionalString })),
   signOut: optionalBoolean,
 }).annotate({ identifier: "AgentSignInStatus" });
 

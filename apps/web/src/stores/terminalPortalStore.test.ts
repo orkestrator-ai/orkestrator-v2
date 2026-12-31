@@ -11,6 +11,7 @@ import type { BackendId } from "@orkestrator/protocol/federation";
 import { createElement, useLayoutEffect } from "react";
 import { WindowScope } from "@/lib/node-scope/window-scope";
 import { cleanupNodeScopes, FakeNodeClient, renderInNodeScope } from "@/test/render-in-node-scope";
+import { mockToastError, resetSonnerMocks } from "../../../../tests/mocks/sonner";
 import {
   bindTerminalPortalsToScope,
   createPortalTargetKey,
@@ -261,6 +262,7 @@ describe.each([
 
   test("logs rejected external open requests", async () => {
     const error = new Error("native open failed");
+    resetSonnerMocks();
     const logs = captureLogs();
     invokeMock.mockRejectedValueOnce(error);
 
@@ -277,6 +279,14 @@ describe.each([
           }),
         }),
       );
+      // One failure, one line; and the person sees the address to copy.
+      expect(logs.records()).toHaveLength(1);
+      expect(mockToastError.mock.calls).toEqual([
+        [
+          "Could not open the page here",
+          expect.objectContaining({ description: "https://example.com/failure" }),
+        ],
+      ]);
     } finally {
       logs.restore();
     }

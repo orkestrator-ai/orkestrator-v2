@@ -25,16 +25,16 @@ test("a device code survives browser-open failure, environment switching and ren
   await page.getByRole("button", { name: "Require sign in" }).click();
   await page.getByRole("button", { name: "Sign in to Codex", exact: true }).click();
   const code = page.getByText("SAME-CODE", { exact: true });
-  const link = page.getByRole("link", { name: "Open sign-in link" });
+  const address = page.getByTestId("sign-in-address");
   await expect(code).toBeVisible();
-  await expect(link).toHaveAttribute("href", "https://auth.example.test/device");
+  await expect(address).toHaveText("https://auth.example.test/device");
   await page.getByRole("button", { name: "Switch environment" }).click();
   await expect(code).toHaveCount(0);
   await page.getByRole("button", { name: "Return to conversation" }).click();
   await expect(code).toBeVisible();
   await page.reload();
   await expect(code).toBeVisible();
-  await expect(link).toHaveAttribute("href", "https://auth.example.test/device");
+  await expect(address).toHaveText("https://auth.example.test/device");
   expect(await page.evaluate(() => sessionStorage.getItem("held-sign-in-count"))).toBe("1");
   // Account status continues to report the refused API key as signed in.
   // Polling must keep the replacement cancellable and the composer locked.

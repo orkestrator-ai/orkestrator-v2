@@ -199,6 +199,8 @@ export class BackendRuntime {
    */
   shutdown(): void {
     this.accounts.hostLogins.shutdown();
+    // Its `gh auth login` child would outlive the backend, waiting for approval.
+    this.localServers.gitHubCliLogin.cancel();
     this.tabLaunchShutdown.abort();
     this.diffStats.shutdown();
     this.changeTracking?.shutdown();

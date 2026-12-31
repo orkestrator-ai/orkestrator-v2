@@ -338,7 +338,7 @@ export class NodeTicketSync {
       const batch = await sync.collectOutbox({
         controllerId,
         after,
-        features: [TICKET_SYNC_FEATURES.images, TICKET_SYNC_FEATURES.priority],
+        features: Object.values(TICKET_SYNC_FEATURES),
       });
       for (const imageId of Array.isArray(batch?.wantedImages) ? batch.wantedImages : []) {
         if (wanted.size < TICKET_SYNC_LIMITS.maxWantedImages) wanted.add(imageId);
@@ -455,6 +455,8 @@ export class NodeTicketSync {
           ? position.cursor
           : 0;
       let epoch = typeof position?.epoch === "string" ? position.epoch : undefined;
+      // Set once this run started a full resync, so its later pages continue it.
+      let resyncedThrough: number | undefined;
       for (let round = 0; round < MAX_ROUNDS; round += 1) {
         const changes = await this.deps.ticketSync.ticketSyncChangesSince(
           pair.projectId,
@@ -462,7 +464,9 @@ export class NodeTicketSync {
           epoch,
           TICKET_SYNC_LIMITS.maxBatchItems,
           controllerId,
+          resyncedThrough,
         );
+        if (changes.reset) resyncedThrough = changes.prunedThrough;
         if (changes.items.length === 0 && !changes.reset) break;
         const answer = await sync.apply({
           controllerId,

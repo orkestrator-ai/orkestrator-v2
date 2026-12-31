@@ -112,10 +112,7 @@ const desk = await makeNode("Desk", true);
 const leaf = await makeNode("Leaf", false);
 try {
   const blind = process.platform === "linux";
-  await Promise.all([
-    start(desk, { isolateHome: true, ...(blind ? { hide: [leaf.dir] } : {}) }),
-    start(leaf, { isolateHome: true }),
-  ]);
+  await Promise.all([start(desk, blind ? { hide: [leaf.dir] } : {}), start(leaf)]);
   const deskProject = await project(desk, { "README.md": "# Site\n" });
   const leafProject = await project(leaf, { "README.md": "# Site\n" });
   await Promise.all([withOrigin(deskProject.dir), withOrigin(leafProject.dir)]);

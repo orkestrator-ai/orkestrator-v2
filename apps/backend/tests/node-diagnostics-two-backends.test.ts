@@ -5,7 +5,7 @@
  *
  * `scripts/qa-node-diagnostics.ts` runs the same read across two processes.
  */
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +23,14 @@ import { requestUrl, startGateway } from "./gateway-test-harness.js";
 import type { CommandContext } from "../src/core/commands/context.js";
 import { registerNodeTools } from "../src/core/control-mcp/nodes.js";
 import { OrkestratorBackend } from "../src/core/index.js";
+import { leavePortableWorker } from "../src/core/portable-worker-test-support.js";
+
+// Both backends are ordinary installs; a portable worker cannot register machines.
+let restorePortableWorker: () => void;
+beforeEach(() => {
+  restorePortableWorker = leavePortableWorker();
+});
+afterEach(() => restorePortableWorker());
 
 const COMMAND = "get_node_diagnostics";
 const STAMP = "2026-12-01T12:00:00.000Z";

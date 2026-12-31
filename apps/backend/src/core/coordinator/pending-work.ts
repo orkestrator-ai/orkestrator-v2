@@ -104,18 +104,14 @@ function buildPlace(
     case "running":
       return "pending";
     case "paused":
-      return pausedBuildPlace(
-        buildPipelineStatus(snapshot, association.resourceId),
-        association,
-        mode,
-      );
+      return pausedPlace(buildPipelineStatus(snapshot, association.resourceId), association, mode);
     default:
       // A phase this build does not know, such as a newer version's.
       return "unsure";
   }
 }
 
-function pausedBuildPlace(
+function pausedPlace(
   status: Pick<CoordinatorStatus, "key" | "mode"> | null | undefined,
   association: CoordinatorWorkflowAssociation,
   mode: CoordinatorStatusWakeMode,
@@ -136,7 +132,7 @@ function remoteBuildPlace(
   const { value, stale } = readings.read(association, now);
   if (value?.state === "ended" || value?.state === "gone") return null;
   if (stale) return "unsure";
-  if (value?.state === "paused") return pausedBuildPlace(value.status, association, mode);
+  if (value?.state === "paused") return pausedPlace(value.status, association, mode);
   if (value) return "pending";
   // Not read yet since this process started: what this node was last told.
   return toldState(association) === "paused" ? "stopped" : "pending";
@@ -161,7 +157,9 @@ function reviewPlace(
   now: number,
 ): Place {
   if (!record(snapshot)) return null;
-  if (snapshot.phase === "paused") return "stopped";
+  if (snapshot.phase === "paused") {
+    return pausedPlace(multiReviewStatus(snapshot, association.resourceId), association, mode);
+  }
   // With status wakes off only a review that ends is reported, and most stop
   // at their report instead.
   const running = sends(mode, "settled") ? "pending" : "quiet";
@@ -200,12 +198,15 @@ function remoteReviewPlace(
   const told = toldState(association);
   const { value, stale } = readings?.read(association, now) ?? { stale: true };
   if (value?.state === "gone") return null;
-  if (value?.state === "paused" && !stale) return "stopped";
+  if (value?.state === "paused" && !stale) return pausedPlace(value.status, association, mode);
+  // Not read yet since this process started: what this node was last told.
+  if (!value && told === "paused") return "stopped";
   const running = stale ? "unsure" : sends(mode, "settled") ? "pending" : "quiet";
   const addressing =
     Date.parse(association.addressingStartedAt ?? "") >
     Date.parse(association.statusNotice?.notifiedAt ?? "");
-  if (!told || addressing || MOVING_REVIEW_STATES.has(told)) return running;
+  // Its machine reads it as no longer paused, so its user resumed it.
+  if (!told || told === "paused" || addressing || MOVING_REVIEW_STATES.has(told)) return running;
   // Any other state waits for a decision, as in `reviewPlace`.
   return told === "pr-started" && !handedOver ? prSessionPlace(association, running, now) : null;
 }

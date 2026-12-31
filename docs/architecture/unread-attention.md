@@ -188,7 +188,9 @@ These never replace a failure:
   or does not know it, proves no success.
   A tab whose turn a workflow sent has no such evidence, so only the workflow's
   success replaces its failure.
-- **A cancelled or paused pipeline, run or review.**
+- **A cancelled or paused pipeline, run or review.** A review that paused by itself
+  because its environment did not answer about the tests is a failure instead: only
+  its user can resume it.
 
 A question or a wait is shown in front of a failure without settling it. The
 failure comes back when the question's turn is stopped, and is gone when it

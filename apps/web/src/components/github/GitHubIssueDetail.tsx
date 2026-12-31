@@ -43,7 +43,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { MessageMarkdown } from "@/components/chat/MessageMarkdown";
 import { useBuildPipeline } from "@/hooks/useBuildPipeline";
 import { useDurableComposeDraft } from "@/hooks/useDurableComposeDraft";
-import { openInBrowser } from "@/lib/backend";
+import { openPageOrShowAddress } from "@/lib/open-page";
 import { githubIssueDetailKey, useGitHubIssuesStore } from "@/stores/githubIssuesStore";
 import { useBuildPipelineStore, type BuildPipeline } from "@/stores/buildPipelineStore";
 import type { EnvironmentType } from "@/types";
@@ -495,7 +495,7 @@ export function GitHubIssueDetailContent({
             variant="outline"
             size="sm"
             className="shrink-0"
-            onClick={() => void openInBrowser(displayedIssue.htmlUrl)}
+            onClick={() => void openPageOrShowAddress(displayedIssue.htmlUrl)}
           >
             <ExternalLink className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Open on GitHub</span>

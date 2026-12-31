@@ -905,8 +905,12 @@ directory is an empty tmpfs (`start(node, { hide })`), so the two share no
 files, as on two machines: an image found on the other node got there over the
 link. The script checks that blindness first. No agent runs: each
 coordinator is created with no session and an image is pasted through
-`write_coordinator_attachment`. It then checks that:
+`write_coordinator_attachment`. The workers are created directly, not launched
+by a coordinator, so the script turns on `coordinatorOtherEnvironments` in the
+command node's temporary project once it has checked the default. It checks that:
 
+- by default, mail to either worker is refused and leaves no message or image,
+  because this coordinator did not create them;
 - a worker's agent tab on the same node, a side agent, a worker on the leaf and
   the leaf's coordinator each receive the image, and the leaf's coordinator's
   image reaches the command node's coordinator through the outbox;

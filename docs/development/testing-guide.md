@@ -2375,6 +2375,11 @@ Applying them here:
   Docker probe and refuses a portable worker's environment. Pass one even with
   nothing to override: `Bun.spawn` without `env` hands over everything the test
   process inherited. `enterPortableWorkerShell()` makes a leak fail in CI too.
+- **A fake script never waits without an end.** A test that fails early never
+  writes the file its fake waits for, and a fake that the backend started leads
+  its own process group, so nothing stops it: one polled for 15 hours. Write the
+  wait with `waitForFileScript()` from `tests/helpers/fake-script-wait.ts`,
+  which ends once the test's folder is gone or after a fixed number of looks.
 - **Bound tree walks to the root you own.** Walk descendants from your own child,
   never upwards and never from a shared parent such as `systemd --user`.
   Orphans are re-parented there, not to PID 1, on this host.

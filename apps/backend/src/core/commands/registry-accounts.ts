@@ -45,7 +45,6 @@ import {
 
 import type { AnyCommandDef } from "@orkestrator/protocol/contract/command";
 import { randomUUID } from "node:crypto";
-import os from "node:os";
 import path from "node:path";
 import { agentAccountsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import { portableWorker } from "../portable-worker.js";
@@ -89,6 +88,8 @@ import {
   antigravityLoginStatus,
   hostPlatform,
   ensureBrowserShim,
+  envWithoutBrowser,
+  withoutSystemBrowserLaunch,
   applySharedUsageReadings,
   collectSharedUsageReadings,
 } from "../agent-accounts/index.js";
@@ -165,6 +166,7 @@ export function registerAgentAccountCommands(
     return readAgentSignInStatus(platform, {
       listAccounts: () => listAgentAccounts(context),
       portable: portableWorker(),
+      loginHost: context.runtime.accounts.hostLogins.loginHost,
       antigravityStatus: async () => {
         const executable = resolveManagedAcpBinary(context, "antigravity");
         if (executable && context.runtimeFlavor !== "agent-test") {
@@ -262,7 +264,14 @@ export function registerAgentAccountCommands(
     }
     if (context.runtimeFlavor === "agent-test")
       throw new Error("This profile cannot change host credentials.");
-    if (platform === "grok" || platform === "pi") await refuseRelocatedStore(platform);
+    // The status already told the client (`hostSignIn`); this holds for any caller.
+    const { loginHost } = context.runtime.accounts.hostLogins;
+    const { pageLaunchReason, relocatedStoreReason, signInHome } =
+      await import("../agent-sign-in-status.js");
+    const refusal =
+      relocatedStoreReason(platform, process.env, signInHome(process.env)) ??
+      (action === "oauth" ? pageLaunchReason(platform, loginHost) : undefined);
+    if (refusal) throw new Error(refusal);
     // Added accounts have their own Remove action. Only the portable host
     // needs a remote way to clear the default login.
     if (isAgentAccountPlatform(platform)) {
@@ -276,7 +285,11 @@ export function registerAgentAccountCommands(
       action,
       async () => {
         const cwd = context.storage.getDataDir();
-        const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: "1" };
+        // The client opens the page; nothing may open one on this machine.
+        const env = envWithoutBrowser(
+          { ...process.env, NO_COLOR: "1" },
+          await ensureBrowserShim(path.join(cwd, "agent-accounts", ".login-shim")),
+        );
         if (platform === "pi") {
           const bridge = await prepareBridgePath(context, "pi-bridge");
           return {
@@ -304,11 +317,6 @@ export function registerAgentAccountCommands(
           };
         }
         if (platform === "grok") {
-          const shim = await ensureBrowserShim(
-            path.join(cwd, "agent-accounts", ".grok-login-shim"),
-          );
-          env.PATH = [shim, env.PATH].filter(Boolean).join(path.delimiter);
-          env.BROWSER = path.join(shim, "open");
           delete env.XAI_API_KEY;
           delete env.GROK_AUTH_PROVIDER_COMMAND;
           delete env.GROK_AUTH_METHOD_ID;
@@ -317,14 +325,20 @@ export function registerAgentAccountCommands(
           if (store.active[platform]) throw new Error("Select the host login first.");
           stripInheritedAgentCredentials(env);
         }
+        const executable = resolveAgentBinary(context, platform);
+        // Only Grok signs in here; Claude and Codex sign in as accounts.
+        if (action === "oauth")
+          return {
+            ...withoutSystemBrowserLaunch(
+              { executable, args: ["login", "--device-auth"] },
+              loginHost,
+            ),
+            env,
+            cwd,
+          };
         return {
-          executable: resolveAgentBinary(context, platform),
-          args:
-            action === "oauth"
-              ? ["login", "--device-auth"]
-              : platform === "claude"
-                ? ["auth", "logout"]
-                : ["logout"],
+          executable,
+          args: platform === "claude" ? ["auth", "logout"] : ["logout"],
           env,
           cwd,
         };
@@ -582,26 +596,6 @@ export function registerOpenCodeProviderLoginCommands(register: CommandRegistrar
         : asNonBlankString(args.operationId, "operationId"),
     );
   });
-}
-
-/**
- * Settings writes Grok's and Pi's default stores, which is also what a new
- * container is staged from (`portable-inputs.ts`). A machine whose
- * `GROK_HOME` or `PI_CODING_AGENT_DIR` points elsewhere would show one login
- * in Settings and hand containers another, so its sign-in stays in a terminal.
- */
-async function refuseRelocatedStore(platform: "grok" | "pi") {
-  const { envPath } = await import("../agent-sign-in-status.js");
-  const home = process.env.HOME?.trim() || os.homedir();
-  const [name, standard] =
-    platform === "grok"
-      ? (["GROK_HOME", path.join(home, ".grok")] as const)
-      : (["PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent")] as const);
-  const override = envPath(process.env[name], home);
-  if (override && override !== path.resolve(standard))
-    throw new Error(
-      `This machine sets ${name}, so containers would not get this login. Sign in from a terminal on the machine.`,
-    );
 }
 
 /**

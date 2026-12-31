@@ -1037,7 +1037,7 @@ restart of the same position reuses the key.
 | Action | Does | Effect key |
 | --- | --- | --- |
 | `prepare-environment` | starts the environment (retrying every 60 s), runs setup when asked; outputs HEAD as `workspace@1` | `prepare-environment:<slot>` |
-| `run-validation` | runs a `validation-plan@2` (plan, workspace and HEAD must agree) and reports `validation-results@1` without sealing | `run-validation:<slot>:validation:<digest>` |
+| `run-validation` | runs a `validation-plan@2` (plan, workspace and HEAD must agree) and reports `validation-results@1` without sealing. A request the environment does not answer is [made again](test-step.md#when-the-environment-does-not-answer) | `run-validation:<slot>:validation:<digest>` |
 | `run-validation-and-seal` | the same, then seals a `review-package@2` reference artifact. A node that declares no plan port runs nothing and seals a package that says so | adds `:seal:<digest>` |
 | `push-branch` | `git push origin <sha>:refs/heads/<branch>`; force with lease only once after a code rewind dropped upstream commits | `push:<branch>:<sha>` |
 | `open-pull-request` | pushes, then adopts or opens the branch's PR with `gh` from a `pr-description@1` (reopens a closed one, a new one after a merge); reports `pr-result@1` and `pull-request-state@1` | the push key, `pr:<branch>` |

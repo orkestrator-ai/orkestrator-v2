@@ -21,7 +21,8 @@ const tasks: KanbanTask[] = examples.map(([status, title, summary], order) => ({
   projectId,
   id: String(order),
   priority: ([undefined, "very-high", "high", "low"] as const)[order],
-  ticketNumber: `ork-${1245 + order}`,
+  // The second is a leaf's ticket its command node has not numbered.
+  ticketNumber: order === 1 ? "temp-kxqmbz" : `ork-${1245 + order}`,
   order,
   status,
   title,

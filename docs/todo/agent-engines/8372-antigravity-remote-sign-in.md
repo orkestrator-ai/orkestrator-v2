@@ -35,7 +35,10 @@ route) cannot reliably sign agy in there, so its Antigravity sessions report
 sign-in required.
 
 **Context.** Settings now uses [the machine’s sign-in card](../../architecture/agent-accounts.md#settings-sign-in-card)
-with `login --no-browser`. Live SSH verification is still separate.
+with `login --no-browser`, and the agent tab and pipeline card show the same
+sign-in for a local session on another machine instead of a terminal over there
+([how](../../architecture/agent-accounts.md#signing-in-from-a-client-on-another-machine)).
+Live SSH verification is still separate.
 The older `openAgentSignInTerminal` in
 `apps/backend/src/core/agent-sign-ins.ts` opens a terminal tab running
 `AGY_CLI_DISABLE_AUTO_UPDATE=1 agy acp --login` in a running local

@@ -117,6 +117,19 @@ export function runAll(
   return run;
 }
 
+/** The report of a command that stopped for a program the reader found to be missing. */
+export const lacksTool = (
+  name: string,
+  overrides: Partial<ReviewValidationTestReport> = {},
+): ReviewValidationTestReport => ({
+  resultId: "",
+  status: "failed",
+  tests: [],
+  omitted: 0,
+  stoppedBy: { missing: [{ kind: "program", name }] },
+  ...overrides,
+});
+
 /** One test of a suite: whether it passed, or what the triage says of its failure. */
 export interface SuiteTest {
   test: string;

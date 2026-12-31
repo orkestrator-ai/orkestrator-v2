@@ -21,6 +21,7 @@ import {
   isMultiReviewTestStep,
   multiReviewFailedAfterReport,
   multiReviewStepSessionAccess,
+  multiReviewStoppedUnread,
   multiReviewTestStepText,
   multiReviewTestsEnded,
   type MultiReviewPhase,
@@ -506,7 +507,8 @@ function StepFacts({
  * A graph-engine review whose run is live (item 301). Its steps are graph
  * activations controlled from the graph run view, so the bespoke step
  * controls are never offered for it; once its run ends the manual Address Findings
- * and the Test step work as on any review.
+ * and the Test step work as on any review, and so does Resume when the run ended
+ * because nobody could ask about its tests.
  */
 function graphRunLive(workflow: MultiReviewWorkflow | undefined): boolean {
   return workflow?.engine === "graph" && workflow.graphRun?.settled !== true;
@@ -544,6 +546,8 @@ function withoutBespokeStepControls(
     : {};
   return {
     ...testStep,
+    // It stopped by itself, and its graph run goes on from there.
+    ...(multiReviewStoppedUnread(workflow) ? { resumeStep: commands.resumeStep } : {}),
     address: commands.address,
     ...(commands.customAddressFindings
       ? { customAddressFindings: commands.customAddressFindings }
@@ -573,7 +577,8 @@ function MultiReviewOverviewTab({
   const workflow = useMultiReviewStore((state) => state.workflows.get(data.workflowId));
   const replaceWorkflow = useMultiReviewStore((state) => state.replaceWorkflow);
   // A graph-engine review refuses bespoke step controls even once its run has
-  // ended (only Address Findings and the Test step are ordinary then), so no others are offered.
+  // ended, so none is offered. Address Findings, the Test step, and Resume after
+  // tests nobody could ask about are ordinary then.
   const commands =
     workflow?.engine === "graph"
       ? withoutBespokeStepControls(providedCommands, workflow)

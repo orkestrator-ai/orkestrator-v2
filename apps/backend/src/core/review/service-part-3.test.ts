@@ -43,6 +43,7 @@ import { StorageService } from "../storage/service.js";
 import { createCommandRegistry } from "../commands/registry.js";
 import type { CommandContext } from "../commands/context.js";
 import { MultiReviewService, workflowCompletion, workflowCompletionOutcome } from "./service.js";
+import { ValidationRunEndedError } from "./validation-status.js";
 import { BackendRuntime } from "../backend-runtime.js";
 import {
   BLOCKED_REASON,
@@ -5247,7 +5248,7 @@ test("MultiReviewService clears a stop request when partial-evidence packaging f
   );
 });
 
-test("MultiReviewService cancels a planned validation when starting it fails", async () => {
+test("MultiReviewService cancels a planned validation when its start is refused", async () => {
   const provider = new Provider();
   provider.statusValue = "running";
   provider.preparationResult = {
@@ -5280,7 +5281,7 @@ test("MultiReviewService cancels a planned validation when starting it fails", a
       });
 
       const failed = (await snapshot(started.id))!;
-      expect(failed.error).toBe("Validation worker start response was lost");
+      expect(failed.error).toBe("Local environment is not ready");
       expect(failed.validationRun?.status).toBe("cancelled");
       expect(failed.validationStopRequested).toBeUndefined();
       expect(commands).toEqual(
@@ -5295,7 +5296,7 @@ test("MultiReviewService cancels a planned validation when starting it fails", a
       invoke: async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
         commands.push(command);
         if (command === "start_review_validation") {
-          throw new Error("Validation worker start response was lost");
+          throw new ValidationRunEndedError("Local environment is not ready");
         }
         if (command === "cancel_review_validation") {
           return {

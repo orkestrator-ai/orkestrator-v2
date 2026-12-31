@@ -1,7 +1,7 @@
 # Capped file-tree browser journey runs at its 120 s test budget
 
 - **ID:** 2930
-- **Status:** resolved
+- **Status:** open
 - **Date observed:** 2026-11-02
 - **Test:** `capped file tree loads subtrees, retries failures and refreshes across inactive views and reload`
 - **File:** `e2e/agent-testing/browser-gateway.spec.ts:751`
@@ -272,3 +272,21 @@ case was not rerun alone on that commit.
   the pause the old steps passed 5 of 5. Dismissing the dialog over an open drawer
   left the drawer open, so that is not the cause.
 - **Stress:** none. The whole case was not run with this fix when it was written.
+
+## Recurrence on 2026-12-31 (reopened)
+
+Linux, base `9459fc71d`, branch `webkit-fold-timeout-f6ec3c6ba436-r1` at `fec8608d4`,
+which changes only a component browser spec, two helpers this spec does not
+import, and documents. The recurrence check says the base contains the fix, so
+this is a real recurrence. The Test step of a build ran
+`mise run test:agent:browser:isolated` once (three shards, one worker each).
+The case failed after 78.9 s, so not on its time budget: `cap-source.ts` was not
+visible within 30 s at `e2e/agent-testing/browser-gateway.spec.ts:1042`, the last
+assertion, in the phone layout after the final reload.
+
+- **Seen in the failure snapshot:** `build` and `.turbo` were expanded with
+  `fresh.o` and `inactive.o` listed. `src` was expanded too, but its list was
+  empty, with no error and no loading text.
+- **Not known:** why the list stayed empty. The causes above concern
+  `build/.turbo` and the projects drawer, not this folder. The trace again
+  exceeded the 64 MiB sanitizer limit. The case was not rerun alone.

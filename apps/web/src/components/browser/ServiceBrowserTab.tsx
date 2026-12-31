@@ -78,6 +78,7 @@ import {
   setBrowserPreviewVisible,
 } from "@/lib/native/browser-preview";
 import { openServiceExternally } from "@/lib/preview-external";
+import { logPageOpenFailure } from "@/lib/open-page";
 import { openLinkExternally } from "@/lib/preview-link-external";
 import {
   diagnoseService,
@@ -1423,7 +1424,7 @@ function PreviewIntentChooser({
                       url: target.url,
                       scope: previewScope,
                       unresolved: "gateway-proxy",
-                    })
+                    }).catch(logPageOpenFailure)
                   }
                 >
                   <ExternalLink className="h-4 w-4" />

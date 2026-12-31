@@ -1233,7 +1233,9 @@ export async function followEarlyComposer(options: {
   const composeBar = panel.getByTestId("shared-native-compose-bar");
   const composer = composeBar.getByRole("textbox");
   const send = composeBar.getByRole("button", { name: "Send", exact: true });
-  const connecting = panel.getByRole("status").filter({ hasText: "Connecting to Claude" });
+  const heldNotice = panel
+    .getByRole("status")
+    .filter({ hasText: "your message sends as soon as the session is ready" });
   const row = panel.locator(submittedUserRow(marker).selector).filter({ hasText: marker });
 
   let release!: () => void;
@@ -1267,7 +1269,7 @@ export async function followEarlyComposer(options: {
     const editableWhileConnecting = heldReads > 0 && (await send.count()) === 0;
     if (act === "send") {
       await composer.press("Enter");
-      await expect(connecting).toBeVisible({ timeout });
+      await expect(heldNotice).toBeVisible({ timeout });
     }
     const keptWhileConnecting =
       ((await composer.textContent()) ?? "").includes(marker) &&

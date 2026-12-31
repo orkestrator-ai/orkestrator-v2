@@ -1323,6 +1323,7 @@ export const ROOT_TEST_PATHS = [
   "./e2e/agent-testing/agent-tab-requests-support.test.ts",
   "./e2e/agent-testing/artifact-sanitizer.test.ts",
   "./e2e/agent-testing/invoke-request.test.ts",
+  "./e2e/agent-testing/turn-diagnosis.test.ts",
   "./e2e/agent-testing/client-outage-support.test.ts",
   "./e2e/agent-testing/transcript-read-bytes-support.test.ts",
   "./e2e/agent-testing/bearer-terminal-stream-support.test.ts",

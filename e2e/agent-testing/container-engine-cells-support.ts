@@ -12,6 +12,13 @@ import { PANE_LAYOUT_VERSION } from "@orkestrator/protocol/pane-layout";
 import { inContainer, invoke, type Environment } from "./container-wiring-support";
 import { hasNewCompletedReply, type RetentionMessage } from "./close-retention-replies";
 import { approvalOption } from "./paused-interactions-live-support";
+import {
+  describeUnansweredTurn,
+  newTurnReads,
+  recordRead,
+  type InteractionAnswer,
+  type TurnReport,
+} from "./turn-diagnosis";
 
 export type Platform = "cursor" | "pi";
 export type CellMessage = RetentionMessage & { parts?: unknown };
@@ -25,6 +32,8 @@ export type Projection = {
 export type PaneLayout = { revision?: number; [key: string]: unknown };
 
 export const TURN_TIMEOUT_MS = 90_000;
+/** Bounds each look at a turn that has already missed its time limit. */
+const EVIDENCE_TIMEOUT_MS = 10_000;
 /** Not on any default allowlist. */
 export const BLOCKED_URL = "https://example.com/";
 /** GitHub's published ranges are always allowed. */
@@ -209,19 +218,122 @@ export async function sendPrompt(
   return previous;
 }
 
-/** Waits for a new, completed assistant reply that `matches`; returns its text. */
+/** What a failed wait may look at besides the session itself. */
+export interface TurnEvidence {
+  /** The page whose approval card was answered. */
+  page?: Page;
+  /** What `watchInteractionAnswers` saw the page send. */
+  answers?: readonly InteractionAnswer[];
+  containerId?: string;
+  /** The file the approved command creates. */
+  marker?: string;
+  /** The bridge's log inside the container. */
+  bridgeLog?: string;
+  /** Only for a fake model: a real conversation's text stays out of reports. */
+  showText?: boolean;
+}
+
+/** Reads one piece of evidence; failing to is itself worth reporting. */
+async function evidence(read: () => string | Promise<string>): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<string>((resolve) => {
+    timer = setTimeout(
+      () => resolve(`unknown (no answer in ${EVIDENCE_TIMEOUT_MS} ms)`),
+      EVIDENCE_TIMEOUT_MS,
+    );
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(read), limit]);
+  } catch (error) {
+    return `unknown (${error instanceof Error ? error.message.split("\n")[0] : String(error)})`;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function reportUnansweredTurn(
+  projection: () => Promise<Projection>,
+  report: Pick<TurnReport, "label" | "waitedMs" | "reads" | "previous">,
+  seen: TurnEvidence,
+): Promise<string> {
+  let turn: TurnReport["turn"] = null;
+  const unreadable = await evidence(async () => {
+    turn = await projection();
+    return "";
+  });
+  const { page, containerId, marker, bridgeLog } = seen;
+  return describeUnansweredTurn({
+    ...report,
+    // Copied: a read still in flight would go on changing it.
+    reads: { ...report.reads },
+    now: Date.now(),
+    turn: unreadable ? { unreadable } : turn,
+    showText: seen.showText === true,
+    ...(seen.answers ? { answers: seen.answers } : {}),
+    ...(containerId && marker
+      ? {
+          command: await evidence(() =>
+            inContainer(containerId, `test -e ${marker} && echo ran || echo not run`, {
+              timeoutMs: EVIDENCE_TIMEOUT_MS,
+            }).trim(),
+          ),
+        }
+      : {}),
+    ...(containerId
+      ? {
+          clock: await evidence(() => {
+            const before = Date.now();
+            const container = Number(
+              inContainer(containerId, "date +%s%3N", { timeoutMs: EVIDENCE_TIMEOUT_MS }),
+            );
+            const after = Date.now();
+            const ahead = Math.round(container - (before + after) / 2);
+            return `${ahead} ms ahead of this machine (within ${Math.ceil((after - before) / 2)} ms)`;
+          }),
+        }
+      : {}),
+    ...(page
+      ? {
+          screen: await evidence(async () => {
+            const cards = await page.locator("[data-interaction-id]").count();
+            const alerts = (await page.getByRole("alert").allTextContents())
+              .map((text) => text.trim())
+              .filter(Boolean);
+            return `${cards} interaction card(s), alerts ${JSON.stringify(alerts)}`;
+          }),
+        }
+      : {}),
+    ...(containerId && bridgeLog
+      ? {
+          bridgeLog: await evidence(() =>
+            inContainer(containerId, `tail -n 20 ${bridgeLog} | cut -c1-400`, {
+              timeoutMs: EVIDENCE_TIMEOUT_MS,
+            }).trim(),
+          ),
+        }
+      : {}),
+  });
+}
+
+/**
+ * Waits for a new, completed assistant reply that `matches`; returns its text.
+ * A wait that fails says in which state it left the turn (`turn-diagnosis.ts`).
+ */
 export async function waitForReply(
   label: string,
   projection: () => Promise<Projection>,
   previous: ReadonlySet<string>,
   matches: (reply: string) => boolean,
   timeout = TURN_TIMEOUT_MS,
+  seen: TurnEvidence = {},
 ): Promise<string> {
   let reply = "";
+  const started = Date.now();
+  const reads = newTurnReads();
   await expect
     .poll(
       async () => {
-        const current = await projection();
+        const current = await recordRead(reads, projection);
         if (current?.turn.phase === "error") {
           throw new Error(`${label} turn failed: ${current.turn.error ?? "no error"}`);
         }
@@ -235,7 +347,16 @@ export async function waitForReply(
       },
       { timeout, message: `${label} never answered` },
     )
-    .toBe(true);
+    .toBe(true)
+    .catch(async (error: unknown) => {
+      const report = await reportUnansweredTurn(
+        projection,
+        { label, waitedMs: Date.now() - started, reads, previous },
+        seen,
+      );
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`${message}\n\n${report}`, { cause: error });
+    });
   return reply;
 }
 

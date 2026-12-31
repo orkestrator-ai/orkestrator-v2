@@ -93,6 +93,8 @@ import {
   enqueueContainerBridgeOperation,
   claudeBridgeAuthHeaders,
   agentToolConnectionFingerprint,
+  type ContainerBridgeStart,
+  reuseOrStartContainerBridge,
   startContainerServer,
   startContainerClaudeServer,
   isFreshClaudeModelCatalog,
@@ -455,29 +457,16 @@ export function registerServerCommands(
         return { ...started, authToken };
       };
 
-      const hostPort = await getHostPort(id, CODEX_BRIDGE_PORT);
-      if (hostPort && (await checkHttpHealth(hostPort))) {
-        const persistedToken = await readPersistedToken();
-        if (persistedToken && (await hasCurrentAgentTools())) {
-          return { hostPort, wasRunning: true, authToken: persistedToken };
-        }
-        // A bridge from before per-process authentication cannot safely serve the
-        // renderer. Replace it once, then persist the new token for later starts.
-        await replaceRunningBridge(hostPort);
-      }
-
-      const started = await startWithFreshToken();
-      if (!started.wasRunning) return started;
-      // A bridge came up between the health check above and startContainerServer's
-      // internal recheck (e.g. a prior start whose health wait timed out but whose
-      // bridge arrived late). The fresh token was never written, so return the
-      // token that bridge actually holds — or replace the bridge if it has none.
-      const persistedToken = await readPersistedToken();
-      if (persistedToken && (await hasCurrentAgentTools())) {
-        return { ...started, authToken: persistedToken };
-      }
-      await replaceRunningBridge(started.hostPort);
-      return startWithFreshToken();
+      return reuseOrStartContainerBridge(id, "codex", CODEX_BRIDGE_PORT, {
+        // A bridge from before per-process authentication has no token and
+        // cannot safely serve the renderer, so it is replaced once.
+        reusableToken: async () => {
+          const persistedToken = await readPersistedToken();
+          return persistedToken && (await hasCurrentAgentTools()) ? persistedToken : null;
+        },
+        replace: replaceRunningBridge,
+        launch: startWithFreshToken,
+      });
     });
   });
   register(stopCodexServerCommand, ({ containerId }, context) => {
@@ -540,8 +529,7 @@ export function registerServerCommands(
             ? await deliverContainerCursorCredentials(context, bridgeConfig.global, id, operationId)
             : undefined;
           if (provider === "grok") await syncContainerLoginUnlocked(context, "grok", id);
-          const hostPort = await getHostPort(id, containerPort);
-          if (hostPort && (await checkHttpHealth(hostPort))) {
+          const reusableToken = async (): Promise<string | null> => {
             const credentialFingerprint =
               provider === "cursor"
                 ? (
@@ -552,8 +540,7 @@ export function registerServerCommands(
                   ).trim()
                 : undefined;
             const existingToken = await readContainerBridgeToken(id, provider);
-            if (
-              existingToken &&
+            return existingToken &&
               (provider !== "cursor" ||
                 credentialFingerprint === expectedCredentialFingerprint ||
                 // A changed key restarts the bridge, which would end a running
@@ -561,23 +548,25 @@ export function registerServerCommands(
                 // Claude or Codex bridge keeps its account; the first start
                 // after it goes idle applies the new one.
                 (await containerAgentHasLiveWork(context, id, "cursor")))
-            ) {
-              return { hostPort, wasRunning: true, authToken: existingToken };
-            }
+              ? existingToken
+              : null;
+          };
+          const replace = async (hostPort: number): Promise<void> => {
             await dockerExec(id, `pkill -f '${bridgePattern}' || true`);
             await stopContainerBridgeProcess(id, provider);
             await waitForUnhealthy(hostPort);
-          }
-          const credential = containerBridgeLaunch(
-            provider,
-            await containerCredentialMode(context, id),
-          );
-          const token = credential.token;
-          const started = await startContainerServer(
-            id,
-            containerPort,
-            provider,
-            `
+          };
+          const launch = async (): Promise<ContainerBridgeStart> => {
+            const credential = containerBridgeLaunch(
+              provider,
+              await containerCredentialMode(context, id),
+            );
+            const token = credential.token;
+            const started = await startContainerServer(
+              id,
+              containerPort,
+              provider,
+              `
           cd /workspace
           ${keepPreviousLogCommand(logFile)}
           umask 077
@@ -612,9 +601,15 @@ export function registerServerCommands(
               : credential.start("/opt/acp-bridge/dist/index.js --provider=grok", logFile)
           }
         `,
-            credential.launch,
-          );
-          return { ...started, authToken: token };
+              credential.launch,
+            );
+            return { ...started, authToken: token };
+          };
+          return reuseOrStartContainerBridge(id, provider, containerPort, {
+            reusableToken,
+            replace,
+            launch,
+          });
         });
       },
     );
@@ -719,23 +714,19 @@ function registerPiServerCommands(register: CommandRegistrar): void {
     return enqueueContainerBridgeOperation(context, "pi", operationId, async () => {
       await syncContainerLoginUnlocked(context, "pi", id);
       const config = await context.storage.loadConfig();
-      const hostPort = await getHostPort(id, PI_BRIDGE_PORT);
-      if (hostPort && (await checkHttpHealth(hostPort))) {
-        const existingToken = await readContainerBridgeToken(id, "pi");
-        if (existingToken) {
-          return { hostPort, wasRunning: true, authToken: existingToken };
-        }
+      const replace = async (hostPort: number): Promise<void> => {
         await dockerExec(id, `pkill -f '${processPattern}' || true`);
         await stopContainerBridgeProcess(id, "pi");
         await waitForUnhealthy(hostPort);
-      }
-      const credential = containerBridgeLaunch("pi", await containerCredentialMode(context, id));
-      const token = credential.token;
-      const started = await startContainerServer(
-        id,
-        PI_BRIDGE_PORT,
-        "pi",
-        `
+      };
+      const launch = async (): Promise<ContainerBridgeStart> => {
+        const credential = containerBridgeLaunch("pi", await containerCredentialMode(context, id));
+        const token = credential.token;
+        const started = await startContainerServer(
+          id,
+          PI_BRIDGE_PORT,
+          "pi",
+          `
           cd /workspace
           ${keepPreviousLogCommand(logFile)}
           umask 077
@@ -752,9 +743,15 @@ function registerPiServerCommands(register: CommandRegistrar): void {
           ${bridgeLogEnvironmentExports()}
           ${credential.start("/opt/pi-bridge/dist/index.js", logFile)}
         `,
-        credential.launch,
-      );
-      return { ...started, authToken: token };
+          credential.launch,
+        );
+        return { ...started, authToken: token };
+      };
+      return reuseOrStartContainerBridge(id, "pi", PI_BRIDGE_PORT, {
+        reusableToken: () => readContainerBridgeToken(id, "pi"),
+        replace,
+        launch,
+      });
     });
   });
 

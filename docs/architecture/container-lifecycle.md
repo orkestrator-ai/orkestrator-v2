@@ -3057,6 +3057,14 @@ read it (`containers/bridge-credential.ts`). The rules for bridges are in
   image ids are resolved by inspecting the running container. An unreadable image
   manifest refuses fresh startup rather than silently selecting weaker storage;
   retry after Docker can read the image. Healthy existing bridges reuse their token.
+- **A start returns the token its bridge accepts.** `containerBridgeAnswers`
+  (`commands/containers.ts`) does not give up on a bridge after one missed health
+  check while its token is still readable: it allows about 13 s more, as the local
+  servers do, because replacing a bridge that is only slow ends its running turn.
+  If the bridge answers just before a launch, nothing is launched and the start
+  returns that bridge's token, not the new one. Returning the new one made the
+  bridge refuse the next request with 401, which lost an approval
+  ([flake 11022](../tests/flaky-tests/environments-and-containers/11022-pi-approval-lost-to-slow-bridge.md)).
 - **A live session's execution policy only narrows.** Every bridge refuses a
   request that would widen a live conversation's policy with 403
   `policy-widening-refused` (`packages/protocol/src/execution-policy-narrowing.ts`).

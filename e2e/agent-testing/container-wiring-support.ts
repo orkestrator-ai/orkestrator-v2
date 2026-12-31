@@ -154,11 +154,12 @@ export async function waitForContainerOperationToSettle(
 /**
  * Runs a shell script in the container's workspace, as the container user
  * unless `user` says otherwise. `input` is written to the script's stdin.
+ * Without `timeoutMs` the call waits for as long as Docker does.
  */
 export function inContainer(
   containerId: string,
   script: string,
-  options: { user?: string; input?: string } = {},
+  options: { user?: string; input?: string; timeoutMs?: number } = {},
 ): string {
   const result = spawnSync(
     "docker",
@@ -174,7 +175,7 @@ export function inContainer(
       "-c",
       script,
     ],
-    { encoding: "utf8", input: options.input },
+    { encoding: "utf8", input: options.input, timeout: options.timeoutMs },
   );
   if (result.status !== 0) throw new Error(result.stderr || `docker exec failed: ${script}`);
   return result.stdout;

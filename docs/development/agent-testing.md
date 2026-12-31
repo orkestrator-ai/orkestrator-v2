@@ -854,7 +854,12 @@ in `--agent-platforms`; otherwise the cases skip.
 
 The steps the cells share (the single-tab layout, the composer send, the
 policy check, the approval card) are in
-`e2e/agent-testing/container-engine-cells-support.ts`.
+`e2e/agent-testing/container-engine-cells-support.ts`. When a wait for a reply
+fails there, the error ends with a report from `turn-diagnosis.ts`: the turn's
+phase and error, its messages, whether an interaction is still pending, how the
+session reads went, and, when the step passes them, what answering the card
+returned, whether the command ran, the container's clock and the bridge's log.
+Message text is included only for a fake model.
 
 #### Real-provider variants (opt-in, billed)
 

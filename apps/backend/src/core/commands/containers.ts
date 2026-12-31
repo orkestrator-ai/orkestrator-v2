@@ -24,6 +24,7 @@ import {
   runtimeInstallsAptPackages,
 } from "../containers/apt-packages.js";
 import {
+  type ContainerBridgeKind,
   containerBridgeLaunch,
   type ContainerCredentialMode,
   type ContainerScriptLaunch,
@@ -130,6 +131,7 @@ import { dockerExec } from "./container-exec.js";
 import { portableWorker } from "../portable-worker.js";
 import {
   checkHttpHealth,
+  confirmRunningServerHealth,
   waitForHealth,
   waitForLocalServerHealth,
   waitForUnhealthy,
@@ -928,6 +930,63 @@ export async function startContainerServer(
   return { hostPort, wasRunning: false };
 }
 
+/**
+ * Whether a bridge this backend started in the container is still there to
+ * reuse. As for local servers (`confirmRunningServerHealth`), one missed probe
+ * on a busy machine is not a dead bridge, and replacing it would end its running
+ * turn. A readable token is what makes the wait worthwhile: on a current image
+ * it is handed out only while the recorded process holds the port.
+ */
+export async function containerBridgeAnswers(
+  containerId: string,
+  kind: ContainerBridgeKind,
+  hostPort: number,
+): Promise<boolean> {
+  if (await checkHttpHealth(hostPort)) return true;
+  if (!(await readContainerBridgeToken(containerId, kind).catch(() => null))) return false;
+  return (await confirmRunningServerHealth(hostPort, undefined, () => true)).healthy;
+}
+
+export interface ContainerBridgeStart {
+  hostPort: number;
+  wasRunning: boolean;
+  authToken: string;
+}
+
+/**
+ * Reuse the container's bridge, or launch one. Whichever way it goes, the token
+ * returned is the one that bridge accepts.
+ */
+export async function reuseOrStartContainerBridge(
+  containerId: string,
+  kind: ContainerBridgeKind,
+  port: number,
+  bridge: {
+    /** The running bridge's token, or null when that bridge must be replaced. */
+    reusableToken: () => Promise<string | null>;
+    replace: (hostPort: number) => Promise<void>;
+    /** {@link startContainerServer} with a freshly minted token. */
+    launch: () => Promise<ContainerBridgeStart>;
+  },
+): Promise<ContainerBridgeStart> {
+  const hostPort = await getHostPort(containerId, port);
+  if (hostPort && (await containerBridgeAnswers(containerId, kind, hostPort))) {
+    const authToken = await bridge.reusableToken();
+    if (authToken) return { hostPort, wasRunning: true, authToken };
+    await bridge.replace(hostPort);
+  }
+  const started = await bridge.launch();
+  if (!started.wasRunning) return started;
+  // A bridge answered between the health check above and startContainerServer's
+  // internal recheck: it was slow, or a prior start's bridge arrived late. The
+  // fresh token was never written, so return the token that bridge actually
+  // holds, or replace the bridge if it has none.
+  const authToken = await bridge.reusableToken();
+  if (authToken) return { ...started, authToken };
+  await bridge.replace(started.hostPort);
+  return bridge.launch();
+}
+
 export function containerServerLogFile(processName: LocalServerKind): string {
   switch (processName) {
     case "opencode":
@@ -1057,7 +1116,7 @@ export async function startContainerClaudeServer(
   };
 
   const hostPort = await getHostPort(containerId, CLAUDE_BRIDGE_PORT);
-  if (hostPort && (await checkHttpHealth(hostPort))) {
+  if (hostPort && (await containerBridgeAnswers(containerId, "claude", hostPort))) {
     const persistedToken = await readPersistedToken();
     if (
       persistedToken &&

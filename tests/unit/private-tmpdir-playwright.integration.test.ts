@@ -203,10 +203,13 @@ describe.skipIf(!CHROMIUM)("Playwright private TMPDIR wiring", () => {
               child.unref();
               writeFileSync(${JSON.stringify(workerFile)}, JSON.stringify({ tmp: tmpdir(), pid }));
               // Chrome writes DevToolsActivePort once it is listening; wait for
-              // that file itself rather than for a number of seconds.
+              // that file itself rather than for a number of seconds. The limit
+              // only ends a nested run whose own test was killed.
               const active = path.join(profile, "DevToolsActivePort");
+              const giveUpAt = performance.now() + 300_000;
               for (;;) {
                 try { if (readFileSync(active, "utf8").length > 0) break; } catch {}
+                if (performance.now() >= giveUpAt) throw new Error("Chrome never listened");
                 await new Promise((resolve) => setTimeout(resolve, 25));
               }
             } else {

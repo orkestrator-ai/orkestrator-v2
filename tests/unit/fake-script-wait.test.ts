@@ -12,8 +12,15 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** Starts `body` as a fake executable would be, and returns once it is running. */
-async function startFake(body: (release: string) => string) {
+/** Below the test's own budget, so a fake that never starts is named as such. */
+const START_LIMIT_MS = 30_000;
+
+/**
+ * Starts `body` as a fake executable would be, and returns once it is running.
+ * Rejects when the fake cannot be started or ends first. `beforeStart` runs
+ * ahead of the line that reports the start.
+ */
+async function startFake(body: (release: string) => string, beforeStart = ":") {
   const root = mkdtempSync(path.join(tmpdir(), "fake-script-wait-"));
   roots.push(root);
   const release = path.join(root, "release");
@@ -21,7 +28,7 @@ async function startFake(body: (release: string) => string) {
   const script = path.join(root, "fake");
   writeFileSync(
     script,
-    `#!/bin/sh\n: > ${JSON.stringify(started)}\n${body(JSON.stringify(release))}\n`,
+    `#!/bin/sh\n${beforeStart}\n: > ${JSON.stringify(started)}\n${body(JSON.stringify(release))}\n`,
     { mode: 0o755 },
   );
   const child = spawn(script, [], { stdio: ["ignore", "pipe", "ignore"] });
@@ -33,7 +40,23 @@ async function startFake(body: (release: string) => string) {
     child.once("error", reject);
     child.once("close", (code) => resolve({ code, output }));
   });
-  while (!existsSync(started)) await Bun.sleep(5);
+  let ended = false;
+  const markEnded = () => {
+    ended = true;
+  };
+  // Also handles a spawn error that comes before the caller has `closed`.
+  closed.then(markEnded, markEnded);
+  const deadline = Date.now() + START_LIMIT_MS;
+  // The file is looked for first: a short fake may have started and ended
+  // between two looks.
+  while (!existsSync(started)) {
+    if (ended) {
+      const { code } = await closed;
+      throw new Error(`The fake ended with status ${code} before it started`);
+    }
+    if (Date.now() >= deadline) throw new Error("The fake did not start in time");
+    await Bun.sleep(5);
+  }
   return { root, release, child, closed };
 }
 
@@ -68,4 +91,10 @@ test("gives up after its number of looks when nothing removes the folder", async
   const fake = await startFake((release) => `${waitForFileScript(release, 3)}\necho released`);
   expect(await fake.closed).toEqual({ code: 1, output: "" });
   expect(existsSync(fake.root)).toBe(true);
+});
+
+test("a fake that ends before it starts is reported at once", async () => {
+  await expect(startFake(() => "echo started", "exit 3")).rejects.toThrow(
+    "The fake ended with status 3 before it started",
+  );
 });

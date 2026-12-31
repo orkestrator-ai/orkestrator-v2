@@ -485,7 +485,7 @@ function executeInstall(argv, env, log) {
   const { fd, progressFd } = files;
   return new Promise(resolve => {
     endIfFenced();
-    const child = spawn("bash", ["-c", "${LOW_PRIORITY_SHELL_PREFIX}" + COMMAND_GUARD + "if __orkestrator_abandoned \"$2\" \"$4\"; then exit 75; fi; unset -f __orkestrator_abandoned; shift 4; \"$@\"", "package-install", "", String(process.pid), "", fencePath(directory), ...argv], { cwd: root, env, detached: true, stdio: ["ignore", "pipe", "pipe", progressFd] });
+    const child = spawn("bash", ["-c", "${LOW_PRIORITY_SHELL_PREFIX}" + COMMAND_GUARD + "if __orkestrator_abandoned \"$2\" \"$4\"; then exit 75; fi; unset -f __orkestrator_abandoned; shift 4; \"$@\"", "package-install", "", String(process.pid), "", fencePath(directory), ...argv], { cwd: root, env, detached: true, stdio: [progressFd, "pipe", "pipe"] });
     children.add(child);
     if (child.pid) {
       groups.set(child.pid, { pid: child.pid, identity: workerIdentity(require, child.pid) });

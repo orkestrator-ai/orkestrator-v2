@@ -137,10 +137,10 @@ function installerFor(
         git: realGit,
         announce: (reason) => reasons.push(reason),
         note: (text) => notes.push(text),
-        // Really runs the script; descriptor 3 goes to a file, as in the worker.
+        // Really runs the script; its standard input is a file, as in the worker.
         execute: async (argv, env) => {
           const steps = path.join(root, ".orkestrator", "steps");
-          const result = spawnSync("bash", ["-c", 'exec 3>"$0"; "$@"', steps, ...argv], {
+          const result = spawnSync("bash", ["-c", ': >"$0"; exec 0<>"$0"; "$@"', steps, ...argv], {
             cwd: root,
             env: { ...env, HOME: path.join(root, ".orkestrator") } as NodeJS.ProcessEnv,
           });
@@ -364,6 +364,36 @@ test("an install that takes too long is ended and named", async () => {
     "setup command 1 of 1 did not finish within 1 second.",
   );
 }, 30_000);
+
+// A login shell may close or keep other descriptors than the next one does.
+for (const shell of ["/bin/bash", "/bin/zsh", "/bin/sh", "/bin/dash", "/bin/ksh"]) {
+  test.skipIf(!existsSync(shell))(
+    `${shell} names the setup command that failed or took too long, whatever the commands print`,
+    async () => {
+      const { root, git, onTarget, install } = await pipelineBranch();
+      await onTarget({ [PATCH]: "patch 2\n" });
+      git("merge", "main", "-m", "take in the target");
+      // Without the start-up files of whoever runs the tests.
+      const home = path.join(root, ".orkestrator/home");
+      await mkdir(home, { recursive: true });
+      const env = { HOME: home, ZDOTDIR: home, ORKESTRATOR_PACKAGE_INSTALL_TIMEOUT_MS: "3000" };
+      // Writes a number to every descriptor it can, itself and from a program it
+      // starts, and leaves its own input changed.
+      const write = "for fd in 0 1 2 3 4 5 6 7 8 9; do echo 1 >&$fd; done";
+      const noisy = `(${write}) 2>&1; /bin/sh -c '${write}' 2>&1; cat; exec </dev/null`;
+      const reason = async (last: string) => {
+        const steps = [noisy, noisy, `${noisy}; ${last}`, "true"];
+        const run = await runTests(root, newRun(root, git), { ...install, shell, steps }, { env });
+        return run.results[0]!.limitation;
+      };
+      expect(await reason("exit 3")).toContain("setup command 3 of 4 ended with exit code 3");
+      expect(await reason("sleep 60")).toContain(
+        "setup command 3 of 4 did not finish within 3 seconds.",
+      );
+    },
+    60_000,
+  );
+}
 
 test("the checkout is left as it was, with what the user had open", async () => {
   const { root, git, onTarget, install } = await pipelineBranch();

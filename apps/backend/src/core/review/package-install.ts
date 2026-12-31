@@ -42,7 +42,7 @@ export interface PackageInstallerDependencies {
   /**
    * Runs one program to its end, with its output in a new file at `log`.
    * `stopped` says what ended it early, `step` the last number it wrote to
-   * file descriptor 3.
+   * its standard input, which is a file opened for reading and writing.
    */
   execute(
     argv: string[],
@@ -465,11 +465,15 @@ export function createPackageInstaller(
     deps.announce(`Installing packages, because ${why}`);
     const log = path.join(directory, "package-install.txt");
     // A local environment's steps share one subshell, as at creation, and the
-    // first failure ends it. Each says its number on descriptor 3 first.
+    // first failure ends it. Each says its number first, on standard input:
+    // an interactive login bash 3.2, the one macOS has, closes descriptors 3 to
+    // 19 before it runs anything. The command itself gets an empty input, so it
+    // cannot write there. `/bin/sh` writes the number, because the printf of an
+    // older ksh does not write to a standard input.
     const script = `( ${steps
       .map(
         (step, index) =>
-          `{ printf '${index + 1}\\n' >&3\neval ${quote(install.container ? inContainerShell(step) : step)} 3>&-\n}`,
+          `{ /bin/sh -c 'echo ${index + 1}' >&0\neval ${quote(install.container ? inContainerShell(step) : step)} </dev/null\n}`,
       )
       .join(" && ")} )`;
     const argv = install.container

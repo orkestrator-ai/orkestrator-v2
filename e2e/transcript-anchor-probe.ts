@@ -29,6 +29,7 @@ export interface AnchorProbeResult {
  * `animationSelector` names the elements whose animations move the layout around
  * the anchor. Samples taken during one are counted apart (`activeCount`), and
  * their clocks decide whether a late sample still reads its frame's layout.
+ * Without it the probe knows of no animation, and drops every late sample.
  */
 export async function startAnchorProbe(
   scroller: Locator,
@@ -61,7 +62,9 @@ export async function startAnchorProbe(
               element.getAnimations(),
             )
           : [];
-      const animationClocks = () => animations().map((animation) => Number(animation.currentTime));
+      const animationClocks = animationSelector
+        ? () => animations().map((animation) => Number(animation.currentTime))
+        : undefined;
       const stopSampling = eachPaintedFrame(() => {
         const anchor = resolve();
         const offset = anchor?.isConnected ? offsetOf(anchor) : Number.NaN;

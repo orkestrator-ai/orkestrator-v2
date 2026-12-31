@@ -524,6 +524,10 @@ describe.skipIf(!realHost)("local preview service discovery on this host", () =>
    * backend gives each 2 s, then says "unchecked" (`target-unverified`) and asks
    * again later. A busy machine exceeds that, and each step below reads a single
    * answer, so here only a hang ends the look.
+   *
+   * The registry's own rechecks are off too. A refresh joins a look that is
+   * already running, and on a busy machine that one can have read the port before
+   * the step changed who listens there.
    */
   const hostRuntime = (
     managedProcessRoots: () => readonly ManagedProcessRoot[],
@@ -532,6 +536,7 @@ describe.skipIf(!realHost)("local preview service discovery on this host", () =>
     harness.newRuntime({
       managedProcessRoots,
       listenerCheckTimeoutMs: POLL_HANG_WATCHDOG_MS,
+      registry: { probeBackoffMs: [] },
       ...options,
     });
 

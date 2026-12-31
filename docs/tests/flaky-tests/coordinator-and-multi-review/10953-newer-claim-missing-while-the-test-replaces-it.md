@@ -20,21 +20,27 @@
 - **The 10.4 s** are not the cause. The failed test left the newer claim behind,
   and the cleanup's cancel waits 10 s for a worker that does not exist.
 - **Fix in the test:** the child process moves a prepared file into place in one
-  step and then exits. The control's clock stands still, so its 10 s wait cannot
-  end before a slow child has started; a child 11 s late failed all three tests
-  of this group before.
+  step and then exits. The control's clock stands still until the child has started,
+  for 15 s at most, so its 10 s wait cannot end before a slow child got that far; a
+  child 11 s late failed all three tests of this group before. The clock then runs,
+  so a child that hangs still ends the wait.
 - **Fault in the app, found while checking:** a control that saw its worker fail
   compared the claim first, then wrote the failure to a temporary file and moved
   it over the claim. A newer claim or a cancellation that arrived during the write
-  was lost. It now compares after the write, right before the move. This did not
-  cause the recorded failure. Compare and move are still two steps, so a very
-  small gap remains.
+  was lost. It now compares after the write, and it compares and moves under a lock
+  (`review/state-lock.ts`) that a cancelling control takes too. That one reads the
+  state again under the lock and keeps a run that is already settled. This did not
+  cause the recorded failure.
 - **Reproduced:** yes. The unchanged test failed 1 of 6 times with the recorded
   message under 12 busy loops on its core. With 200 ms between the delete and the
   write it failed every time after 10.7 s, and a log in the control showed `ENOENT`
   for `state.json`. The app fault: the new test
   `a startup failure never rewrites a newer claim that arrives while it is being written down`
   failed on the old code (`"failed"` for `"planned"`) and passes now.
+- **Also covered:** two tests race a real cancellation against the startup failure,
+  once between its comparison and its move and once before the comparison, and
+  `state-lock.test.ts` covers the lock.
+  The runs named in this record were made before the lock and the clock's restart.
 - **Fault put back:** with the comparison removed, the recorded test and the new one
   failed.
 - **Stress:** after the fix the four tests of the group passed 15 of 15 times,

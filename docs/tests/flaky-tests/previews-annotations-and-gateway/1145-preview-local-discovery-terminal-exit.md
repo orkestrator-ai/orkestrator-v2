@@ -107,7 +107,10 @@ Linux, base `fc552f5ce`, `ORKESTRATOR_HOST_REACHABILITY_CHECK=off`. The owner pa
 
 ## Note (2026-12-31)
 
-Stays `open`. The nightly run's `target-unverified` in this test has another cause
-and its own case, [10944](10944-preview-discovery-listener-check-times-out.md).
+Stays `open`. The nightly run's `target-unverified` in this test is another symptom
+and has its own case, [10944](10944-preview-discovery-listener-check-times-out.md).
+The report of that run also names a `listener: "none"` failure under this case. It
+is not `terminal exited` either: 10944 describes how a background recheck can give
+that answer after the restart, and the real-host tests no longer use rechecks.
 `terminal exited` now carries the last 4 KB of the fixture server's stderr, which
 the sweeps above asked for, so a recurrence says why the server ended.

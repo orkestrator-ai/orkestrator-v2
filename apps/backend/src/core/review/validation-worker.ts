@@ -48,6 +48,7 @@ import {
   PACKAGES_NOT_INSTALLED,
   type PackageInstallInput,
 } from "./package-install.js";
+import { STATE_LOCK_WAIT_MS, withStateLock } from "./state-lock.js";
 import { createWorkerRecords } from "./validation-worker-record.js";
 import { createWorkspaceLock, WORKSPACE_LOCK_LOOKS } from "./workspace-lock.js";
 import {
@@ -1439,6 +1440,10 @@ function refuseRunNow(message) { process.stderr.write(message); process.exitCode
 const UNSETTLED = ["pending", "queued", "running"];
 const UNFINISHED = ["planned", "running"];
 ${WORKER_LIFETIME}
+const withStateLock = (${withStateLock.toString()});
+// Every control that replaces the state looks at it and moves its own into
+// place in here, so none replaces what another one settled in between.
+const settling = settle => withStateLock(require, directory, ${STATE_LOCK_WAIT_MS}, settle);
 const WORKER_LOST = ${JSON.stringify(REVIEW_VALIDATION_WORKER_LOST)};
 const lostWorkerNote = (${lostWorkerNote.toString()});
 // How long a worker gets to obey a stop. One that wrote nothing in all that time
@@ -1473,9 +1478,8 @@ function recordWorkerNotStarted(claim) {
     fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
     // Only the exact claim this control wrote is replaced: anything else (the
     // worker's snapshot, a cancellation, another run) already settled it. The
-    // look comes after the slow write, right before the file moves into place,
-    // so a claim that arrived during the write is seen.
-    if (readStateText() === claim) fs.renameSync(temp, statePath);
+    // look comes after the slow write, so a claim that arrived meanwhile is seen.
+    settling(() => { if (readStateText() === claim) fs.renameSync(temp, statePath); });
   } finally { fs.rmSync(temp, { force: true }); }
 }
 async function launchWorker(body, claim) {
@@ -1551,23 +1555,31 @@ function watchSilence() {
     },
   };
 }
-// Settles the run of a worker that is certainly gone.
-function endRun(record, error, stoppedId) {
-  const run = record.run;
-  run.status = "cancelled";
-  run.completedAt = new Date().toISOString();
-  run.error = error;
-  const stopped = run.results.find(result => result.id === stoppedId);
-  if (stopped) Object.assign(stopped, { status: "incomplete", limitation: "Stopped by the user before it completed; validation is incomplete" });
+// Settles the run of a worker that is certainly gone. Returns the run as it is
+// then, which another control may have settled first.
+function endRun(error, stoppedId) {
   // The old worker can be held between its last look for the mark and the write of
   // its state. That write moves a file into place, which is gone from here on.
   fence(directory);
   for (const name of fs.readdirSync(directory)) {
     if (/^state\.json\.\d+\.\d+$/.test(name)) fs.rmSync(path.join(directory, name), { force: true });
   }
-  const temp = statePath + ".cancel-" + process.pid;
-  fs.writeFileSync(temp, JSON.stringify({ ...record, run }), { flag: "wx", mode: 0o600 });
-  fs.renameSync(temp, statePath);
+  const run = settling(() => {
+    const record = readOwnState(readStateText());
+    const run = record.run;
+    if (!UNFINISHED.includes(run.status)) return run;
+    run.status = "cancelled";
+    run.completedAt = new Date().toISOString();
+    run.error = error;
+    const stopped = run.results.find(result => result.id === stoppedId);
+    if (stopped && UNSETTLED.includes(stopped.status)) Object.assign(stopped, { status: "incomplete", limitation: "Stopped by the user before it completed; validation is incomplete" });
+    const temp = statePath + ".cancel-" + process.pid;
+    try {
+      fs.writeFileSync(temp, JSON.stringify(record), { flag: "wx", mode: 0o600 });
+      fs.renameSync(temp, statePath);
+    } finally { fs.rmSync(temp, { force: true }); }
+    return run;
+  });
   createWorkspaceLock(require, { artifacts: path.dirname(directory), runId: run.id, ...WORKSPACE_LOCK_LOOKS, isGone }).abandon();
   workerRecords.forget(directory);
   return run;
@@ -1593,7 +1605,7 @@ async function main() {
       // A worker that writes nothing gets the longer wait, and is then ended.
       while (!settled(current.run) && (Date.now() < deadline || watch.unbroken())) {
         if (watch.isOver(current)) {
-          current.run = endRun(current, "The validation worker did not answer and was ended", id);
+          current.run = endRun("The validation worker did not answer and was ended", id);
           break;
         }
         await new Promise(resolve => setTimeout(resolve, 100));
@@ -1662,7 +1674,7 @@ async function main() {
       const run = record.run;
       if (!UNFINISHED.includes(run.status)) { process.stdout.write(JSON.stringify(run)); return; }
       watch.look(record);
-      if (watch.isOver(record)) { process.stdout.write(JSON.stringify(endRun(record, "Validation worker stopped; unfinished command results are uncertain"))); return; }
+      if (watch.isOver(record)) { process.stdout.write(JSON.stringify(endRun("Validation worker stopped; unfinished command results are uncertain"))); return; }
       if (Date.now() >= deadline && !watch.unbroken()) break;
       await new Promise(resolve => setTimeout(resolve, 100));
     }

@@ -101,6 +101,9 @@ async function stubbedRelease(worktree: string) {
   for (const file of [
     "electron-builder.release.config.ts",
     "scripts/release-desktop.ts",
+    "scripts/release-workflow.ts",
+    "scripts/arch-package-check.ts",
+    "scripts/arch-package-dependencies.ts",
     "scripts/publish-cli.ts",
     "scripts/mac-update-feed.ts",
     "scripts/release-approval.ts",
@@ -117,6 +120,18 @@ async function stubbedRelease(worktree: string) {
   await writeFile(join(worktree, "package.json"), JSON.stringify({ version, build: {} }));
   await mkdir(join(worktree, "packages", "cli"));
   await writeFile(join(worktree, "packages", "cli", "package.json"), JSON.stringify({ version }));
+  const packageSha256 = "c".repeat(64);
+  const archRun = (status: string, conclusion: string) =>
+    JSON.stringify([
+      {
+        databaseId: 1,
+        displayTitle: `Check the Arch package of v${version} (${packageSha256})`,
+        status,
+        conclusion,
+        url: "https://example.invalid/runs/1",
+      },
+    ]);
+  const archRunListed = join(worktree, "arch-run-listed");
   const stubs = {
     bun: `case "$*" in
       'run --cwd packages/cli smoke:pack') echo smoke-stub ;;
@@ -135,6 +150,11 @@ async function stubbedRelease(worktree: string) {
     esac`,
     gh: `case "$1 $2" in
       'api --paginate') echo '{"id":100,"tag":"v${version}","draft":true,"assets":["app.dmg","app.zip","app.AppImage","app.pacman","toolchain-pins.json","beta-mac.yml","beta-linux.yml"]}' ;;
+      'api repos/orkestrator-ai/orkestrator-v2/releases/100/assets?per_page=100') echo '{"id":700,"name":"app.pacman","digest":"sha256:${packageSha256}"}' ;;
+      # The Arch package check is in flight at the first look and has passed at the next.
+      'run list')
+        if [ -e '${archRunListed}' ]; then echo '${archRun("completed", "success")}'
+        else : >'${archRunListed}'; echo '${archRun("in_progress", "")}'; fi ;;
       'release download') echo 'minimumSystemVersion: "22.0.0"' ;;
       'release edit') echo release-edit-stub ;;
       *) exit 88 ;;

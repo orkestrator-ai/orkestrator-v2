@@ -304,13 +304,14 @@ describe("openLinkExternally", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("resolve_preview_target", expect.anything());
   });
 
-  test("a link that cannot open shows its address and never rejects", async () => {
+  test("a link that cannot open shows its address and rejects, so its caller can log it", async () => {
     openExternal.mockImplementation(async () => {
       throw new Error("No application is set to open this link");
     });
     const open = (url: string, environmentId: string) =>
       openLinkExternally({ environmentId, sourceTabId: "tab-1", url });
-    await open("https://example.com/docs", "env-local");
+    const refused = "No application is set to open this link";
+    await expect(open("https://example.com/docs", "env-local")).rejects.toThrow(refused);
     // Opened as written: this window's backend is this computer.
     window.orkestratorGateway = {
       enabled: true,
@@ -318,7 +319,7 @@ describe("openLinkExternally", () => {
       baseUrl: "https://workstation.tailnet.ts.net",
       backendOnThisDevice: true,
     };
-    await open("http://localhost:3000/", "env-local");
+    await expect(open("http://localhost:3000/", "env-local")).rejects.toThrow(refused);
     expect(error.mock.calls).toEqual(
       ["https://example.com/docs", "http://localhost:3000/"].map((description) => [
         "Could not open the page here",
@@ -536,12 +537,14 @@ describe("openLinkExternally", () => {
       window.orkestrator = { ...window.orkestrator, shell: undefined } as typeof window.orkestrator;
       const leaf = openLeaf(leafClient());
 
-      await openLinkExternally({
-        environmentId: "env-unknown-here",
-        sourceTabId: "tab-1",
-        url: "http://localhost:3000/",
-        scope: leaf,
-      });
+      await expect(
+        openLinkExternally({
+          environmentId: "env-unknown-here",
+          sourceTabId: "tab-1",
+          url: "http://localhost:3000/",
+          scope: leaf,
+        }),
+      ).rejects.toThrow("cannot open web pages");
 
       expect(invokeMock.mock.calls.some(([command]) => command === "open_in_browser")).toBe(false);
       expect(error).toHaveBeenCalledWith(

@@ -217,7 +217,10 @@ button for each. `openInBrowser` rejects when the client cannot open a page,
 and the block then says to copy the address; it asks the backend to open one
 only when that backend is on this computer. Other links use
 `openPageOrShowAddress` (`lib/open-page.ts`), which shows a page's address when
-it cannot be opened.
+it cannot be opened. Every failure is logged without the address: as `web.page`
+`open-failed`, or, for a link in a terminal or a message, under that area's own
+event (`openPageShowingAddress` shows the address and rejects, so the caller
+can log it).
 
 | Sign-in | From a client on another machine |
 | --- | --- |

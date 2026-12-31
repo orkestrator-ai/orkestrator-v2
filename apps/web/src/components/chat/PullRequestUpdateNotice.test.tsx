@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { mockToastError, resetSonnerMocks } from "../../../../../tests/mocks/sonner";
 import { renderInAppCommandScope } from "@/test/render-in-node-scope";
 import { watchCoordinatorPullRequest } from "@/lib/backend/coordinator";
@@ -112,6 +113,7 @@ describe("PullRequestUpdateNotice", () => {
   test("a pull request page that cannot open shows its address", async () => {
     const { orkestrator, orkestratorGateway } = window;
     resetSonnerMocks();
+    const logs = captureLogs();
     // A desktop window on another machine's backend, with no page opener.
     window.orkestratorGateway = { enabled: true, desktop: true };
     window.orkestrator = { ...orkestrator, shell: undefined } as typeof window.orkestrator;
@@ -124,7 +126,11 @@ describe("PullRequestUpdateNotice", () => {
           expect.objectContaining({ description: "https://github.com/acme/app/pull/12" }),
         ),
       );
+      expect(logs.records()).toContainEqual(
+        expect.objectContaining({ level: "error", area: "web.page", event: "open-failed" }),
+      );
     } finally {
+      logs.restore();
       window.orkestrator = orkestrator;
       window.orkestratorGateway = orkestratorGateway;
     }

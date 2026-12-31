@@ -20,6 +20,7 @@ import {
   legacyUrlHostPort,
   legacyUrlServiceMatch,
 } from "@/lib/preview-service-entry";
+import { logPageOpenFailure } from "@/lib/open-page";
 import { openLinkExternally } from "@/lib/preview-link-external";
 import { hasNativeBrowserPreview } from "@/lib/native/browser-preview";
 import { paneLayoutStore, usePaneLayoutStore } from "@/stores/paneLayoutStore";
@@ -237,7 +238,7 @@ function UrlBrowserTab({ tabId, environmentId, data, isActive }: BrowserTabProps
       url: currentUrl,
       scope: previewScope,
       unresolved: "gateway-proxy",
-    });
+    }).catch(logPageOpenFailure);
   }, [currentUrl, environmentId, previewScope, tabId]);
 
   return (

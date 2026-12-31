@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import * as clipboard from "@/lib/native/clipboard";
 import { SignInDetails } from "./SignInDetails";
 
@@ -44,10 +45,20 @@ test("shows the code and the address, copies each and opens the page on this cli
 
 test("a client that cannot open a page keeps the address and says to copy it", async () => {
   window.orkestrator = { ...orkestrator, shell: undefined } as typeof window.orkestrator;
-  render(<SignInDetails url={ADDRESS} />);
-  fireEvent.click(screen.getByRole("button", { name: "Open sign-in page" }));
-  expect((await screen.findByRole("alert")).textContent).toContain("Copy the address");
-  expect(screen.getByText(ADDRESS)).toBeTruthy();
+  const logs = captureLogs();
+  try {
+    render(<SignInDetails url={ADDRESS} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open sign-in page" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Copy the address");
+    expect(screen.getByText(ADDRESS)).toBeTruthy();
+    expect(logs.records()).toEqual([
+      expect.objectContaining({ level: "error", area: "web.page", event: "open-failed" }),
+    ]);
+    // A sign-in address can carry a token: it never reaches a log line.
+    expect(logs.lines.join("\n")).not.toContain("github.com");
+  } finally {
+    logs.restore();
+  }
 });
 
 test("a failure to open one address is not shown for the next", async () => {

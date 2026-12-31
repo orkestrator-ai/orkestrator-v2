@@ -23,6 +23,13 @@ export const WEB_SHELL_LOG_AREAS = defineLogAreas({
       "rejection.unhandled": "A promise rejected with no handler.",
     },
   },
+  "web.page": {
+    description: "Web pages this window opens in the person's own browser.",
+    events: {
+      "open-failed":
+        "A page could not be opened; the person was shown its address. Links in terminals and messages have their own events.",
+    },
+  },
   "web.react": {
     description: "React's root error callbacks and the lazy view boundary.",
     events: {

@@ -3,6 +3,7 @@ import { AlertCircle, Check, Copy, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { openInBrowser } from "@/lib/backend";
 import { writeText } from "@/lib/native/clipboard";
+import { logPageOpenFailure } from "@/lib/open-page";
 import { cn } from "@/lib/utils";
 
 /**
@@ -47,7 +48,8 @@ export function SignInDetails({
     try {
       await openInBrowser(address);
       setError(null);
-    } catch {
+    } catch (cause) {
+      logPageOpenFailure(cause);
       setError("Could not open the page here. Copy the address and open it in a browser.");
     }
   };

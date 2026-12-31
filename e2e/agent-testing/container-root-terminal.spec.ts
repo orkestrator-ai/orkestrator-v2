@@ -14,6 +14,10 @@ import { invokeRequestBody } from "./invoke-request";
  * network mode: a host the restricted allowlist does not name is refused in a
  * restricted container (while GitHub, which it allows, answers) and reachable
  * in a full-network one (`--fixture-network full`).
+ *
+ * A second terminal is opened after the root one and left behind it, because a
+ * tab that is not showing keeps its terminal laid out: Playwright counts it as
+ * visible, but a click on it lands on the terminal in front.
  */
 
 const repositoryRoot = path.resolve(import.meta.dirname, "../..");
@@ -23,6 +27,10 @@ const environmentName =
 
 type Status = { status: string; browserUrl: string };
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+type OpenedTerminal = { tabId: string; sessionId: string };
+
+/** How long a showing terminal gets to take a click, far below the test's limit. */
+const FOCUS_TIMEOUT_MS = 15_000;
 
 function profileCommand<T>(command: string): T {
   const result = spawnSync("mise", ["run", command, "--profile", profile, "--json"], {
@@ -50,6 +58,68 @@ async function login(page: Page, testInfo: TestInfo, status: Status): Promise<In
     expect(response.ok(), `${command} failed`).toBe(true);
     return ((await response.json()) as { result: T }).result;
   };
+}
+
+/** Opens a terminal tab with `open` and returns the tab and session it created. */
+async function openTerminal(
+  page: Page,
+  user: string | undefined,
+  open: () => Promise<void>,
+): Promise<OpenedTerminal> {
+  // Terminals of tabs that were already open may still be attaching.
+  const existing = await page
+    .locator("[data-terminal-tab-id]")
+    .evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("data-terminal-tab-id")),
+    );
+  let tabId: string | undefined;
+  const attached = page.waitForResponse(
+    (response) => {
+      if (!response.url().endsWith("/__orkestrator/invoke")) return false;
+      try {
+        const body = invokeRequestBody(response.request()) as {
+          command?: string;
+          args?: { user?: string | null; terminalKey?: string };
+        };
+        if (body.command !== "create_terminal_session") return false;
+        if ((body.args?.user ?? undefined) !== user) return false;
+        // The renderer keys a tab's session by the tab's own ID.
+        const key = body.args?.terminalKey;
+        if (!key || existing.includes(key)) return false;
+        tabId = key;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    { timeout: 60_000 },
+  );
+  await open();
+  const { result } = (await (await attached).json()) as { result: { sessionId: string } };
+  return { tabId: tabId!, sessionId: result.sessionId };
+}
+
+/**
+ * Clicks the terminal of one tab, found by the tab's ID rather than among all
+ * visible terminals. A terminal behind another tab cannot take the click, so
+ * the click has its own limit and the error says which terminal was meant.
+ */
+async function focusTerminal(page: Page, tabId: string, timeout = FOCUS_TIMEOUT_MS) {
+  const terminal = page.locator(`[data-terminal-tab-id="${tabId}"]`);
+  try {
+    await terminal.locator(".xterm").click({ timeout });
+  } catch (error) {
+    const behind = await terminal
+      .evaluate((element) => getComputedStyle(element).pointerEvents === "none", undefined, {
+        timeout: 1_000,
+      })
+      .catch(() => false);
+    throw new Error(
+      `The terminal of tab ${tabId} took no click within ${timeout} ms` +
+        (behind ? ": it is behind another tab" : ""),
+      { cause: error },
+    );
+  }
 }
 
 test.skip(process.env.ORKESTRATOR_AGENT_TEST_DOCKER !== "1", "Docker fixture profile required");
@@ -81,10 +151,12 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
     type: "network",
     description: fullNetwork ? "full" : "restricted",
   });
-  // The tab this test opens is removed afterwards by restoring the layout.
+  // The tabs this test opens are removed afterwards by restoring the layout.
   const originalLayout = await invoke<unknown>("get_pane_layout", {
     environmentId: environment!.id,
   });
+
+  const ownedSessions: string[] = [];
 
   try {
     const expand = page.getByRole("button", { name: /^Expand project / }).first();
@@ -96,38 +168,46 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
     await item.click();
 
     // The renderer creates the root tab's session as the uid-0 `orkroot` user.
-    const attached = page.waitForResponse(
-      (response) => {
-        if (!response.url().endsWith("/__orkestrator/invoke")) return false;
-        try {
-          const body = invokeRequestBody(response.request()) as {
-            command?: string;
-            args?: { user?: string };
-          };
-          return body.command === "create_terminal_session" && body.args?.user === "orkroot";
-        } catch {
-          return false;
-        }
-      },
-      { timeout: 60_000 },
-    );
     const rootTerminal = page.getByRole("button", { name: "New root terminal", exact: true });
     await expect(rootTerminal).toBeEnabled({ timeout: 60_000 });
-    await rootTerminal.click();
-    const sessionId = ((await (await attached).json()) as { result: { sessionId: string } }).result
-      .sessionId;
+    const root = await openTerminal(page, "orkroot", () => rootTerminal.click());
+    const { sessionId } = root;
+    ownedSessions.push(sessionId);
     expect(sessionId).toContain(":");
-    const output = async () =>
+    const outputOf = async (session: string) =>
       terminalVisibleText(
-        (await invoke<{ output: string }>("get_terminal_output_snapshot", { sessionId })).output,
+        (
+          await invoke<{ output: string }>("get_terminal_output_snapshot", {
+            sessionId: session,
+          })
+        ).output,
       );
+    const output = () => outputOf(sessionId);
+    const waitForPrompt = (session: string) =>
+      expect
+        .poll(async () => /[#$%>\u276f]\s*$/.test((await outputOf(session)).trimEnd()), {
+          timeout: 60_000,
+        })
+        .toBe(true);
     // Wait for the shell's prompt (the image's zsh theme ends it with ❯) before
     // typing, so no input is lost to startup.
-    await expect
-      .poll(async () => /[#$%>\u276f]\s*$/.test((await output()).trimEnd()), { timeout: 60_000 })
-      .toBe(true);
-    // Keystrokes reach a session through `terminal_write`. Several terminals
-    // can be visible (other panes), so focus each until one writes to ours.
+    await waitForPrompt(sessionId);
+
+    // Another terminal, opened later so it comes last in the page.
+    const newTerminal = page.getByRole("button", { name: "New terminal tab", exact: true });
+    const other = await openTerminal(page, undefined, () => newTerminal.click());
+    ownedSessions.push(other.sessionId);
+    await waitForPrompt(other.sessionId);
+    // It is in front of the root terminal now, so focusing that one must fail
+    // quickly and say why, not wait for the test's limit.
+    await expect(focusTerminal(page, root.tabId, 2_000)).rejects.toThrow(
+      "it is behind another tab",
+    );
+    await page
+      .locator(`[role="tab"][id^="pane-tab:"][id$=":${encodeURIComponent(root.tabId)}"]`)
+      .click({ timeout: FOCUS_TIMEOUT_MS });
+
+    // Keystrokes reach a session through `terminal_write`.
     const writtenSessions: string[] = [];
     page.on("request", (request) => {
       if (!request.url().endsWith("/__orkestrator/invoke")) return;
@@ -143,19 +223,12 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
         // Not a JSON command.
       }
     });
-    const terminals = page.locator(".xterm:visible");
-    await expect(terminals.first()).toBeVisible({ timeout: 30_000 });
-    let focused = false;
-    for (let index = (await terminals.count()) - 1; index >= 0 && !focused; index -= 1) {
-      await terminals.nth(index).click();
-      const before = writtenSessions.length;
-      // A space is harmless at a prompt and is erased again below.
-      await page.keyboard.press("Space");
-      await expect.poll(() => writtenSessions.length, { timeout: 10_000 }).toBeGreaterThan(before);
-      focused = writtenSessions.at(-1) === sessionId;
-      await page.keyboard.press("Backspace");
-    }
-    expect(focused, "no visible terminal writes to the root session").toBe(true);
+    await focusTerminal(page, root.tabId);
+    // A space is harmless at a prompt and is erased again below.
+    await page.keyboard.press("Space");
+    await expect.poll(() => writtenSessions.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    await page.keyboard.press("Backspace");
+    expect(writtenSessions.at(-1), "keystrokes do not reach the root session").toBe(sessionId);
 
     const run = async (command: string, marker: RegExp, timeout = 60_000) => {
       await page.keyboard.type(command);
@@ -201,9 +274,12 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
       // The allowlist still works, so the refusal is the policy, not a dead network.
       expect(await probe("https://github.com", "ALLOWED"), "github.com is allowed").toBe(0);
     }
+    expect(await outputOf(other.sessionId), "a command was typed into the other tab").not.toMatch(
+      /ROOT_|WRITE_|BLOCKED_|ALLOWED_/,
+    );
   } finally {
     // Close the page first so the renderer cannot save its layout again, then
-    // restore the original tabs, which drops the root tab this test opened.
+    // restore the original tabs, which drops the tabs this test opened.
     await page.close();
     const current = await invoke<{ revision?: number } | null>("get_pane_layout", {
       environmentId: environment!.id,
@@ -231,5 +307,7 @@ test("Docker fixture root terminal runs as root and follows the network mode", a
             expectedRevision: current.revision ?? 0,
           }));
     }
+    // Removing a tab from the layout leaves its shell running.
+    for (const owned of ownedSessions) await invoke("detach_terminal", { sessionId: owned });
   }
 });

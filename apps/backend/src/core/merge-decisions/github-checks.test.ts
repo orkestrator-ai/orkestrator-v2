@@ -339,6 +339,8 @@ describe("while the tests run", () => {
     expect(harness.check).toMatchObject({ status: "running", aloneId: "item-src/app.test.ts" });
     if (started) {
       harness.repo.holdRuns = true;
+      // One pass stores the run on the record, the next one starts it.
+      await harness.service.pass("env-1");
       await harness.service.pass("env-1");
       expect(starts()).toBe(2);
     }

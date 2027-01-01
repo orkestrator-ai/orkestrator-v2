@@ -37,7 +37,6 @@ const WRITE_MARKER = /\[write:([A-Za-z0-9][A-Za-z0-9._/-]{0,119})\]/;
 export const FIXTURE_FILE_TEXT = "Auto-pipeline fake-model fixture";
 
 const RESULT_KEY = /resultKey "?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"?/g;
-const CAPABILITY = /capability "([^"\s]{1,512})"/g;
 const SUBMIT_TOOL = /call the Orkestrator `(submit_[a-z_]+)` tool/g;
 const CRITERIA_BLOCK = /<acceptance-criteria-json>\s*([\s\S]*?)\s*<\/acceptance-criteria-json>/g;
 
@@ -240,7 +239,6 @@ export function scriptedTurn(request: ScriptedRequest): ScriptedTurn {
       };
     if (toolResults.length > readsHead)
       return { step: { kind: "text", text: FAKE_REPLY }, workflow: wanted };
-    const capability = lastMatch(CAPABILITY, instructions);
     let result: unknown = FAKE_RESULTS[wanted];
     if (wanted === VERIFY_TOOL) result = verificationResult(`${instructions}\n${prompt}`);
     if (wanted === VALIDATION_PLAN_TOOL) {
@@ -255,7 +253,7 @@ export function scriptedTurn(request: ScriptedRequest): ScriptedTurn {
       step: {
         kind: "tool",
         name,
-        input: { resultKey, ...(capability ? { capability } : {}), result },
+        input: { resultKey, result },
       },
       workflow: wanted,
       submits: true,

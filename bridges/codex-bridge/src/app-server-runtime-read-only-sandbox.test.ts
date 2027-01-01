@@ -243,7 +243,9 @@ describe("read-only turn without Codex's command sandbox", () => {
     expect(h.child().stdin.lines.join("")).toContain('"decision":"decline"');
     expect(h.events.some((event) => event.type === "session.approval-requested")).toBe(false);
     expect(h.runtime.listApprovals(sessionId)).toHaveLength(0);
-    expect(JSON.stringify(h.events)).toContain(CODEX_READ_ONLY_APPROVAL_REFUSAL);
+    expect(JSON.stringify(h.events)).toContain(
+      `${CODEX_READ_ONLY_APPROVAL_REFUSAL} It does not run \`rm\``,
+    );
   });
 
   // Under `untrusted` Codex runs without asking only what an exec-policy rule

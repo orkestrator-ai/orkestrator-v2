@@ -33,7 +33,7 @@ projectId, conversationKey }`:
   send throws (rejected or ambiguous dispatch). OpenCode 1.x received it in
   the prompt request's `system` field, never in visible prompt text; an
   OpenCode 2 turn instead connects with a tab-scoped credential, or, on a
-  workflow-result broker turn, gets the grant as an artifact-only server
+  workflow-result turn, gets the grant as an artifact-only server
   (`opencode2/turn-connections.ts`). Because a model passes a grant back as a
   tool argument, `redactArtifactGrantArgs`
   (`@orkestrator/protocol/transcript-artifacts`) replaces `scopeCapability`

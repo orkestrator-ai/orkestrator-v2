@@ -123,7 +123,6 @@ export type StepOutcome = {
 export type ReviewSlot = {
   kind: ReviewKind;
   resultKey: string;
-  capability?: string;
   packagePath?: string;
 };
 
@@ -138,18 +137,16 @@ function partsText(content: string | ContentPart[] | undefined): string {
     .join("\n");
 }
 
-/** Which Multi Review result a prompt asks for, its resultKey, capability and package path. */
+/** Which Multi Review result a prompt asks for, its resultKey and package path. */
 export function reviewSlot(prompt: string): ReviewSlot | null {
   const kinds = Object.keys(SUBMIT_TOOLS) as ReviewKind[];
   const kind = kinds.find((candidate) => prompt.includes(`\`${SUBMIT_TOOLS[candidate]}\``));
   const key = /resultKey "([0-9a-fA-F-]{36})"/.exec(prompt)?.[1];
   if (!kind || !key) return null;
-  const capability = /\band capability "([^"\s]+)"/.exec(prompt)?.[1];
   const packagePath = /Read the review package from `([^`]+)`/.exec(prompt)?.[1];
   return {
     kind,
     resultKey: key,
-    ...(capability ? { capability } : {}),
     ...(packagePath ? { packagePath } : {}),
   };
 }
@@ -406,7 +403,6 @@ export function reviewStep(
     "submit",
     submitCell(SUBMIT_TOOLS[slot.kind], {
       resultKey: slot.resultKey,
-      ...(slot.capability ? { capability: slot.capability } : {}),
       result: report
         ? reviewReport(pkg?.baseRef ?? head ?? "HEAD", readDiff)
         : validationPlan(head!),

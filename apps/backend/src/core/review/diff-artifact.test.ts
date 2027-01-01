@@ -395,6 +395,11 @@ test("a very large diff is sealed in parts the package names and verification ch
   const whole = await fs.readFile(path.join(worktree, written.diffArtifact!.path));
   expect(Buffer.concat(parts).equals(whole)).toBe(true);
   expect(reference.diffChunkCount).toBe(chunks.length);
+  // The exact paths a reviewer's prompt lists.
+  expect(reference.diffPaths).toEqual([
+    written.diffArtifact!.path,
+    ...chunks.map((chunk) => chunk.path),
+  ]);
   expect(chunks.filter((chunk) => chunk.files.includes(name)).length).toBeGreaterThan(1);
   expect(Math.max(...chunks.map((chunk) => chunk.bytes))).toBeLessThanOrEqual(256 * 1024);
   expect(Array.from(new Set(chunks.flatMap((chunk) => chunk.files))).sort()).toEqual(
@@ -404,6 +409,14 @@ test("a very large diff is sealed in parts the package names and verification ch
   expect(await verifyEnvironmentReviewPackage("env-1", reference, context)).toMatchObject({
     valid: true,
   });
+
+  expect(
+    await verifyEnvironmentReviewPackage(
+      "env-1",
+      { ...reference, diffPaths: reference.diffPaths!.toReversed() },
+      context,
+    ),
+  ).toEqual({ valid: false, reason: "Review package diff paths changed" });
 
   const file = path.join(worktree, chunks[1]!.path);
   await fs.chmod(file, 0o644);

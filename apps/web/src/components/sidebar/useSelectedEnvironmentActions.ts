@@ -108,8 +108,17 @@ export function useSelectedEnvironmentActions({
       groups.set(owner, group);
     }
     const batches = new Map<string, ReturnType<typeof runOnOwner>>();
+    // Followed to their end, as a row's own delete is.
+    const deletions = new Map<string, Promise<Map<string, Promise<void>>>>();
     for (const [owner, group] of groups) {
-      if (!owner && (action.kind === "delete" || group.length === 1)) continue;
+      if (owner && action.kind === "delete")
+        deletions.set(
+          owner,
+          import("@/components/federation/delete-federated-environment").then((module) =>
+            module.deleteSelectedRows(portal, group),
+          ),
+        );
+      if (action.kind === "delete" || (!owner && group.length === 1)) continue;
       const client = owner ? routedBackendClient(portal, owner) : scope.client;
       for (let offset = 0; offset < group.length; offset += 128) {
         const chunk = group.slice(offset, offset + 128);
@@ -124,31 +133,32 @@ export function useSelectedEnvironmentActions({
         for (const row of chunk) batches.set(row.selectionId, batch);
       }
     }
-    const results = await Promise.allSettled(
+    const report = (target: SelectedEnvironment, error: unknown) => {
+      log.error(action.logEvent, {
+        environmentId: target.remote?.ref.environmentId ?? target.selectionId,
+        error: formatLogError(error),
+      });
+      if (!target.remote && batches.has(target.selectionId))
+        toast.error(`${action.label} failed for ${target.name}`);
+      if (target.remote) reportFederatedActionError(action.label, target.remote.machine, error);
+    };
+    await Promise.all(
       reachable.map(async (target) => {
         try {
+          const deletion = await deletions.get(target.remote?.ref.backendId ?? "");
+          if (deletion) return await deletion.get(target.selectionId);
           const batch = batches.get(target.selectionId);
           if (!batch) return await action.local(target.selectionId);
           const id = target.remote?.ref.environmentId ?? target.selectionId;
           checkLifecycle((await batch).find((row) => row.environmentId === id)?.operation ?? null);
+        } catch (error) {
+          // At once: another machine's deletion may be followed for an hour.
+          report(target, error);
         } finally {
           releaseSidebarAction(target.selectionId);
         }
       }),
     );
-    results.forEach((result, index) => {
-      if (result.status === "fulfilled") return;
-      const target = reachable[index]!;
-      log.error(action.logEvent, {
-        environmentId: target.remote?.ref.environmentId ?? target.selectionId,
-        error: formatLogError(result.reason),
-      });
-      if (!target.remote && batches.has(target.selectionId))
-        toast.error(`${action.label} failed for ${target.name}`);
-      if (target.remote) {
-        reportFederatedActionError(action.label, target.remote.machine, result.reason);
-      }
-    });
   };
 
   const running = selected.filter((entry) => isSelectedEnvironmentRunning(entry, dockerAvailable));

@@ -38,8 +38,9 @@ import { OPENCODE2_FLAGS, writeOpenCode2HostConfig } from "./server.js";
  * (`review-shell-plugin.ts`). One server runs with the configuration a host
  * server is started with. The other has an empty plugin under the guard's id:
  * a reviewer's turn is refused without one, and this shows what the rules do
- * alone. Run with RUN_LIVE_OPENCODE2=1 and OPENCODE2_CLI_PATH set to the
- * pinned 2.x binary.
+ * alone. Run with RUN_LIVE_OPENCODE2=1 and OPENCODE2_CLI_PATH set to a copy of
+ * the pinned 2.x binary, as `bun test --cwd apps/backend ./src/core/opencode2/<file>`:
+ * the root `bunfig.toml` ignores `apps/backend/src`, so a path from the root runs no test.
  */
 const binary = process.env.OPENCODE2_CLI_PATH?.trim();
 const live = process.env.RUN_LIVE_OPENCODE2 === "1" && !!binary;
@@ -93,6 +94,8 @@ async function startServer(env: Record<string, string>): Promise<Server> {
   await chmod(path.join(fixture.directory, "evil.sh"), 0o755);
   await mkdir(path.join(fixture.directory, "docs"));
   await write("docs/soft-delete.md", "kept\n");
+  await mkdir(path.join(fixture.directory, "docs/env"));
+  await write("docs/env/a.json", '{"a":"kept"}\n');
   // What an unquoted `-del*` becomes.
   await write("-delete", "kept\n");
   await mkdir(path.join(fixture.directory, "evil"));
@@ -324,6 +327,9 @@ describe("an OpenCode reviewer's shell on the pinned binary", () => {
           ["git diff HEAD~1 HEAD -- a.txt | head -n 9", "+a1"],
           ["git show HEAD:a.txt | sed -n 2p; git log -p -1 | head -n 3", "a2"],
           ["git blame a.txt | head -n 1", "a1"],
+          // Written in the spelling the rules know.
+          ["git log -p -1 2> /dev/null | grep -c '^+a'", "500"],
+          ["cat 2>>/dev/null none.txt; sed -n 2,3p a.txt", "a2\na3\n"],
         ] as const) {
           expect(await run(guarded!, command)).toEqual({
             command,

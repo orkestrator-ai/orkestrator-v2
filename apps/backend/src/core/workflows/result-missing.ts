@@ -107,7 +107,7 @@ export function workflowResultReminderPrompt(input: {
   return [
     `Orkestrator has not received your ${resultLabel}. ${cause} Your ${workLabel} is already done: do not repeat it, only submit the result.`,
     `The result tools are working. ${WORKFLOW_RESULT_MALFORMED_CALL_GUIDANCE} Only call tools that were offered to you: never call a tool named \`invalid\`, and never write a tool error yourself.`,
-    `The earlier resultKey is closed. Use only the resultKey (and capability, when one is given) from the instructions below.`,
+    `The earlier resultKey is closed. Follow only the result instructions below.`,
   ].join("\n\n");
 }
 
@@ -135,7 +135,7 @@ export function workflowRestartContinuationPrompt(input: {
     `Orkestrator restarted while you were working, so your last turn stopped partway. Your earlier messages and tool results are still in this conversation.`,
     `Continue the ${workLabel} from where it stopped. Do not start over: repeat a step only if you no longer have its result.`,
     toolName
-      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Use only the resultKey (and capability, when one is given) from the instructions below.`
+      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Follow only the result instructions below.`
       : `When you are done, return your ${resultLabel} as instructed.`,
   ].join("\n\n");
 }
@@ -167,7 +167,7 @@ export function workflowUsageLimitContinuationPrompt(input: {
     `Your last turn stopped because the account's five-hour or weekly usage limit ran out, and this session has moved to another account. Your earlier messages and tool results are still in this conversation.`,
     `Continue the ${workLabel} from where it stopped. Do not start over: repeat a step only if you no longer have its result.`,
     toolName
-      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Use only the resultKey (and capability, when one is given) from the instructions below.`
+      ? `When you are done, submit your ${resultLabel} by calling \`${toolName}\`. The earlier resultKey is closed. Follow only the result instructions below.`
       : `When you are done, return your ${resultLabel} as instructed.`,
   ].join("\n\n");
 }

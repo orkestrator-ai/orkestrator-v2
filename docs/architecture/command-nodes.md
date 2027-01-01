@@ -983,8 +983,11 @@ If refreshing fails, the old snapshot stays visible with a warning. Check the
 capture time. Both machines must run a version that supports this read.
 
 On the command node the main coordinator can call `list_nodes`, then
-`get_node_diagnostics` with the leaf's `nodeId`. This works without a copy of
-the project or an environment. For example, to look for recent setup errors,
+`get_node_diagnostics` with the leaf's `nodeId`. Without a `nodeId` it reads
+its own machine and gets the same answer; that works in every mode, a leaf
+included. Neither needs a copy of the project or an environment. The
+coordinator's context tells it to read this before it asks the user to run a
+command on a machine. For example, to look for recent setup errors,
 call `get_node_diagnostics` with these arguments.
 
 ```json
@@ -1000,6 +1003,17 @@ The command node routes the read through `invoke_on_node`. The internal
 | `since` | Inclusive ISO date and time with a zone, up to 40 characters |
 | `filter` | Case-insensitive substring of the redacted line, up to 128 characters |
 | `regex` | Default false. True allows literals, anchors `^` and `$`, dot, `.*` and alternatives separated by a vertical bar. Groups, character classes and other repetitions are refused. |
+| `setup` | Default false. True adds [how Orkestrator is set up](#how-orkestrator-is-set-up-on-a-machine). The coordinator's tool always asks for it |
+| `omitHeartbeats` | Default false. True leaves bridge heartbeat lines (`[bridge-diagnostics] heartbeat`) out of `logs` and counts them in `heartbeatsOmitted`. The coordinator's tool asks for it unless it is called with `heartbeats: true` |
+
+Settings sends neither of the last two, and a leaf that predates them ignores
+them.
+
+A heartbeat is about 1 KB and one is written per turn and minute while bridge
+diagnostics are on, so they can fill the whole tail. Left out, they do not
+count against the scan limit: the three files are read through for the other
+records. `heartbeatsOmitted` counts those within `since`, and in a full answer
+only those newer than its first line. `filter` does not apply to them.
 
 A read scans at most the newest 256 KiB and 4,096 complete records. It
 returns at most 64 KiB of UTF-8 log lines including separators. `truncated`
@@ -1027,8 +1041,14 @@ answer over them, marks it and keeps the newest lines and failures
 (`clipNodeDiagnostics`), and Settings refuses it. Either stops reading an
 answer over 1 MiB.
 
-When the coordinator's read fails, `readNodeDiagnosticsFrom`
-(`control-mcp/node-diagnostics-read.ts`) names one of these reasons:
+The coordinator's tool also leaves out each failure's output lines, which only
+Settings shows, and replaces e-mail addresses with `[address]` and a home
+folder's path up to the account name with `[home]` (`redactIdentity`) in the
+logs and failures. It does so for its own machine and for every other one,
+whatever its version.
+
+When the coordinator's read fails, or one part of it does,
+`control-mcp/node-diagnostics-read.ts` names one of these reasons:
 
 - the machine's version has no such read;
 - the machine is not connected, or the connection was lost before it answered;
@@ -1046,6 +1066,12 @@ The wording is fixed. The other machine's own error text is never repeated,
 because it can hold paths or secrets. Any other failure says only that the
 reason is unknown.
 
+A refusal of the logs alone does not fail the coordinator's read. The answer
+then holds the setup part, leaves `logs` and `failures` out (an empty list
+would read as a quiet machine), and lists each absent part with its reason in
+`missing`. The read as a whole fails only when the machine cannot be reached,
+does not answer in time, rejects the token or refuses the filters.
+
 `bun scripts/qa-node-diagnostics.ts` reads a leaf across two real backend
 processes, including after a restart whose gateway starts late.
 
@@ -1055,6 +1081,65 @@ state and Serve status. The worker uses its own Docker host and userspace
 Tailscale socket. Each read-only probe has a three-second timeout and a
 64 KiB stdout limit. Unavailable fields stay unknown. No daemon logs, raw
 status dumps, peer lists, keys or command errors are forwarded.
+
+### How Orkestrator is set up on a machine
+
+`setup` in the answer says what Settings shows about a machine, in one read.
+It is read by `readNodeSetup` (`core/node-setup.ts`) and put together by
+`composeNodeSetup` (`nodes/node-setup-facts.ts`). Nothing in it changes the
+machine.
+
+| Field | Meaning |
+| --- | --- |
+| `run` | `kind`: `desktop` (the app), `service`, `portable` or `manual`. `unit`: the systemd unit or launchd label of a service. `startedAt`, and `restart`: how to restart it there |
+| `providers` | Each enabled provider with its `tool` and its `signIn` |
+| `github` | `credential`: `gh` for the GitHub CLI's login, `token` for the saved one. Its `tool` and `signIn` |
+| `tasks` | The running or last tool repair, image update and `gh` update, and the running or last Orkestrator update, newest first. `needsRestart` marks a repair that only a restart puts to use |
+| `image` | The container image: `ready`, `outdated`, `incompatible`, `missing` or `no-docker`, and how many environments run an older one |
+| `restartInterrupts` | What a restart would end: agents at work or waiting, pipelines, shells on the machine (`hostShellsEnded`), host servers. `containerShellsDetached` counts shells in containers: they keep running and only their tab's connection ends |
+| `unknown` | Every part that could not be read |
+
+A `tool` is `managed` (Orkestrator's own copy, with its version), `path` (a
+copy on `PATH`, whose version is not read), `missing`, or `built-in` for
+Cursor, which has no separate program. `pinnedVersion` is what this release
+installs.
+
+A `signIn` is `working` only after the provider accepted it in a real request.
+A stored token alone is `not-checked`.
+
+| Sign-in | How it is checked |
+| --- | --- |
+| Claude, Codex, Cursor | The provider's free usage endpoint, as the plan usage card reads it. A 2xx is `working`, a 401 is `expired`, and anything else settles nothing (`checkSignIn` and `signInVerdict` in `plan-usage/reader.ts`). For Cursor only the exchange of the stored key counts, so each check makes a new one |
+| OpenCode | The same, for the OpenCode Zen key only; the answer says so |
+| Grok, Pi, Antigravity, an API key for Codex, a Claude login from the environment | No free check exists, so a stored one is `not-checked` |
+| GitHub | `gh api rate_limit` with the stored credential (`git/github-sign-in-check.ts`) |
+
+An accepted check is used again for ten minutes and a refusal for 30 seconds.
+The answer belongs to the credential it was given for, named by a digest: a
+replaced login or key is checked itself, also when it was changed outside
+Orkestrator. Reads at the same time share one check.
+`checkedAt` says when it was made. No model request is ever made, and a
+provider that answered 429 is not asked again before its wait is over. An
+isolated test profile does not check GitHub.
+
+A stored Claude or Codex access token that is past its own expiry is never
+sent. It is `expired` when no refresh token is stored with it. With one it is
+`not-checked`, with a note that the next agent run renews it.
+
+Each part has a six-second limit, and the log scan twelve. One that hangs or
+fails is `null` or `unknown` and is named in `unknown`; the rest is answered.
+A task's `error` is one of a few fixed causes, because the stored text can be
+what `docker` or `tar` printed. Account names, e-mail addresses, environment
+names and paths are not in the answer.
+
+**Older machines.** A leaf without this part ignores the argument or refuses
+the read. The command node then asks it what Settings asks,
+`get_host_maintenance`, `get_agent_sign_in_status` and `get_github_cli_status`
+(`control-mcp/node-setup-read.ts`). The service's name and which providers are
+enabled stay unknown, and a stored sign-in is `not-checked`. GitHub is
+`unknown` when that machine reports no login: its version says the same when
+`gh` is missing, its login cannot be read or a saved access token is used. Both
+reads share the 20 seconds, and the second gets at most eight of them.
 
 ### Storage and access
 
@@ -1084,7 +1169,12 @@ output. Pattern matching cannot identify an arbitrary unlabelled string as a
 secret.
 
 A regular gateway client, cookie session, workspace grant or relay cannot
-request the leaf command directly. The node link sends a proof on
+read the logs, failures, free disk space or worker status directly. A client
+with the gateway token that asks for `setup` gets that part, which it could
+read from the Settings commands too, and `withheld` names what it did not get
+and why. Grants and the relay do not reach the command at all. A machine's own
+coordinator needs no proof: the backend marks its in-process call
+(`CommandInvocation.ownDiagnostics`), which no request can set. The node link sends a proof on
 authenticated attachment, this read, [remote shell](remote-access.md)
 exchanges and Remote access settings calls. Shell exchanges and settings
 changes also require a signature by a controller key the leaf's user
@@ -1092,7 +1182,8 @@ changes also require a signature by a controller key the leaf's user
 HMAC of the command node's own
 gateway token for that leaf, so it is the same after a restart of either
 machine. The leaf stores its digest with the controller's attachment on the
-first attach and checks it before and after collecting data. A later attach
+first attach and checks it before collecting data and again when everything,
+the setup part included, has been read. A later attach
 under the same controller ID with a different proof does not replace it, so
 another client holding the leaf's gateway bearer cannot take over or lock out
 the binding. The gateway token is known only once the gateway has bound, which
@@ -1192,7 +1283,9 @@ older leaf. Shells open under a trusted key end.
 
 The command node knows which leaves refuse from `linkAccepted` in the answer to
 an attachment that carried a proof, and from a refused read
-(`connection.linkRefused`). A leaf that predates `linkAccepted` shows the button
+(`connection.linkRefused`). An answer that holds the setup part but withholds
+the logs because of the link (`withheld.reason` is `link`) counts as refused
+too, so a coordinator's read does not take the button away. A leaf that predates `linkAccepted` shows the button
 after the first refused read. An older leaf is repaired with commands it already
 has.
 
@@ -1205,7 +1298,7 @@ already send, and ends the trusted key and its shells as that does.
 | A client with only the leaf's gateway token | Cannot replace a binding. Can detach the controller, and then bind its own proof. | The same, with or without `linkOnly`. Attaching now also says whether its own proof is the bound one, which a diagnostics read already told it. `repair_node_link` on a leaf is refused. |
 | The same client, racing the gap between the two requests | Could do the same after its own detach | Can bind first. The final read then fails and the user is told to change the token. |
 | Another command node of the same leaf | Has its own binding | Its binding is not read or changed. |
-| The coordinator, an agent, a workspace grant or a command relayed from another node | Cannot forget or add a machine | Cannot repair one. The coordinator's error names the button. |
+| The coordinator, an agent, a workspace grant or a command relayed from another node | Cannot forget or add a machine | Cannot repair one. The reason in the coordinator's answer names the button. |
 | An administrator of the command node | Can forget and add the machine | Can repair it. The trusted key is dropped either way, and only the leaf's user trusts a key again. |
 
 ## Usage readings across nodes
@@ -1339,15 +1432,25 @@ when an affected leaf cannot supply enough evidence. The model is in
     all not be verified, is listed apart and can only be rejected. One that
     names an environment already listed points at that row. Cancel rejects
     every listed request, those included.
-  - The window sends one approval at a time for each machine and two in all
+  - The window sends one approval at a time for each machine
     (`apps/web/src/lib/portal/deletion-requests.ts`), and machines take turns.
-    Each approval holds an HTTP request until its deletions finish, so more
-    would use up a plain-HTTP browser's connections
-    ([budget](remote-gateway.md#browser-connection-capacity)). A batch still
-    deletes up to four environments at once on its owner.
+    Approvals and the reads that follow a deletion have at most two HTTP
+    requests open together (`deletion-slots.ts`), because more would use up a
+    plain-HTTP browser's connections
+    ([budget](remote-gateway.md#browser-connection-capacity)). With `detach`,
+    the owner answers a deletion that takes longer than five seconds while the
+    request is still `approved`. The approval's turn ends there, so the next
+    request for the same machine is sent. The window then reads that one request
+    (`list_node_action_requests` with `requestId`) on each
+    `node-action-requests-changed` event, and every ten seconds without one,
+    until it has its outcome. It does the same when the approval's own answer
+    was lost, also while the owner cannot be read at first. An older owner
+    ignores `detach` and answers at the end.
   - Requests that would delete the same environment follow each other: the later
     one finds it gone. One with a preview goes first. If its owner refuses it,
-    the one without a preview is not sent and stays pending. One message reports the whole press and names each
+    the one without a preview is not sent and stays pending. One message follows the whole press. While a
+    machine is still deleting, it says so with the step reported there, beside
+    the results already known, and then it changes to the result and names each
     environment that was not deleted, with the reason.
 - Batch deletions (`delete-environments`) check routes per target, so losing one
   route does not block the rest. This distinct kind keeps clients that cannot
@@ -1357,13 +1460,27 @@ when an affected leaf cannot supply enough evidence. The model is in
   reconnect. On approval it checks the machine, project and worker again and
   calls `delete_environment` directly or through the normal node link. It
   reads the warnings again too, and refuses a target with a warning the
-  stored preview did not show. Lost write replies stay `outcome-unknown` and
-  are never retried automatically. Progress is saved before and after each
-  write: a restart settles an interrupted batch from it on the next start
-  (kept outcomes, the write in flight `outcome-unknown`, the rest
-  `not-attempted`), sends its one mail and never replays a write. An approved
-  single deletion a restart interrupted settles as `outcome-unknown`. One mail
-  lists all outcomes. A single deletion keeps its original route check. The
+  stored preview did not show. A deletion is sent once. When its reply is lost, which
+  includes any that takes longer than the link's 60 seconds, the owner of the
+  request asks the machine by reading until the deletion has ended
+  ([how](environment-deletion.md#following-a-deletion-on-another-machine)).
+  Each machine deletes up to four environments at once, counted over all
+  approved requests (`nodes/deletion-turns.ts`), and waits for no other
+  machine. One that is out of reach gives its turn back. Progress is saved
+  before and after each write and while one
+  is awaited, and the request stays `approved` meanwhile. After a restart the
+  kept outcomes stay (an unknown one that was already given up is marked
+  `ended`), a write in flight is asked about, the rest is
+  `not-attempted`, and nothing is sent again. The request is `executed` only
+  when every environment is gone. A node that is stopping sends no further
+  deletion, saves nothing more and mails nothing; the next start goes on. A
+  single deletion resumes the same way, and a request of that kind that names
+  several environments runs them as a batch does. One mail lists all outcomes,
+  after the last one is known. The end is saved together with the note that its
+  mail is owed (`mailPendingSince`). A mail that could not be delivered is tried
+  again for a day, with the other interrupted requests. An approval counts once
+  it is saved: when the save fails, the request stays pending and nothing is
+  sent. A single deletion keeps its original route check. The
   owner stores the same preview for it, and on approval refuses a project, a name
   or a warning the preview did not show. A single deletion the owner could not
   read, or one stored by an older release, has no preview: its status is shown as
@@ -1694,7 +1811,9 @@ whichever machines the file and its targets are on
 - Leaves still enforce their own approval and execution policies.
 - Closing a connection, hiding a node, detaching or forgetting a node never
   stops remote work. Unknown outcomes after a lost connection are recorded
-  against the owning node and never resubmitted automatically.
+  against the owning node and never resubmitted automatically. A deletion is
+  followed to its end by reading instead
+  ([environment-deletion.md](environment-deletion.md#following-a-deletion-on-another-machine)).
 
 ## What carries over from the current branch
 

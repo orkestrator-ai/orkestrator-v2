@@ -9,6 +9,7 @@ import { AgentToolsServer } from "./agent-tools.js";
 import { ProvisionalFindingInbox } from "./review/provisional-findings.js";
 import { StorageService } from "./storage/service.js";
 import { WorkflowResultService } from "./workflows/result-service.js";
+import { openCodeRpc, type OpenCodeRpcAnswer } from "./workflows/result-session-test-support.js";
 
 type RpcBody = {
   result?: {
@@ -288,44 +289,43 @@ describe("report_finding on the Orkestrator MCP server", () => {
     });
   });
 
-  test("the OpenCode broker checks the signed capability and the attempt's kind", async () => {
+  test("an OpenCode reviewer reports findings without a key; its sub-agent and other attempts cannot", async () => {
     const reviewer = await attempt("review-report", "opencode");
     const other = await attempt("review-report", "opencode");
     const fix = await attempt("address-findings-result", "opencode");
     inbox.track(reviewing(reviewer.resultKey));
-    const { url, token } = reviewer.connection;
-    expect(toolNames(await rpc(url, token, "tools/list"))).toContain(REPORT_FINDING_TOOL_NAME);
-    const call = (resultKey: string, capability: string | undefined) =>
-      rpc(url, token, "tools/call", {
-        name: REPORT_FINDING_TOOL_NAME,
-        arguments: { resultKey, capability, finding },
-      });
+    const report = (
+      connection: { url: string; token: string },
+      args: Record<string, unknown> = {},
+      caller?: string,
+    ) =>
+      openCodeRpc(
+        connection,
+        "tools/call",
+        { name: REPORT_FINDING_TOOL_NAME, arguments: { finding, ...args } },
+        { caller },
+      );
+    const names = (answer: OpenCodeRpcAnswer) => answer.result?.tools?.map((tool) => tool.name);
+    expect(names(await openCodeRpc(reviewer.connection, "tools/list"))).toContain(
+      REPORT_FINDING_TOOL_NAME,
+    );
+    // Neither another kind's attempt nor a reviewer the backend does not follow has the tool.
+    for (const attempted of [fix, other])
+      expect(names(await openCodeRpc(attempted.connection, "tools/list"))).not.toContain(
+        REPORT_FINDING_TOOL_NAME,
+      );
 
     expect(
-      (await call(reviewer.resultKey, reviewer.connection.workflowResultCapability)).result
-        ?.structuredContent,
-    ).toMatchObject({ ok: true });
-    const keyCorrection = await call(reviewer.resultKey, other.connection.workflowResultCapability);
-    expect(keyCorrection.result).toMatchObject({
-      isError: true,
-      structuredContent: {
-        ok: false,
-        error: {
-          code: "invalid_finding",
-          nextAction: "correct",
-          message: expect.stringContaining(other.resultKey),
-        },
-      },
+      (await report(reviewer.connection, {}, "ses_child")).result?.structuredContent,
+    ).toMatchObject({ error: { code: "capability_denied" } });
+    const wrong = await report(reviewer.connection, { resultKey: other.resultKey });
+    expect(wrong.result?.structuredContent).toMatchObject({
+      error: { code: "invalid_finding", nextAction: "correct" },
     });
-    expect(JSON.stringify(keyCorrection.result)).not.toContain(reviewer.resultKey);
-    expect(
-      (await call(fix.resultKey, fix.connection.workflowResultCapability)).result
-        ?.structuredContent,
-    ).toMatchObject({ ok: false, error: { code: "capability_denied" } });
-    // Signed and of the right kind, but not a reviewer the backend follows.
-    expect(
-      (await call(other.resultKey, other.connection.workflowResultCapability)).result
-        ?.structuredContent,
-    ).toMatchObject({ ok: false, error: { code: "not_accepting" } });
+    expect(wrong.text).not.toContain(other.resultKey);
+    expect((await report(reviewer.connection)).result?.structuredContent).toMatchObject({
+      ok: true,
+      provisionalCount: 1,
+    });
   });
 });

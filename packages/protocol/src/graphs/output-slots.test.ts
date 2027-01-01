@@ -7,8 +7,10 @@ import {
 } from "../workflow-results";
 import {
   GRAPH_OUTPUT_RESERVED_PORTS,
+  GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS,
   graphOutputContextProblem,
   graphOutputPortProblem,
+  graphOutputShortPort,
   graphOutputToolNames,
   graphOutputToolPort,
   graphOutputValidationToolName,
@@ -48,6 +50,36 @@ describe("graph output tool names", () => {
     }
     expect(graphOutputToolPort("submit_Brief")).toBeNull();
     expect(graphOutputToolPort("report_finding")).toBeNull();
+  });
+
+  test("a short name keeps a port that fits and shortens one that does not", () => {
+    const fits = `p${"a".repeat(26)}`;
+    expect(fits).toHaveLength(GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS);
+    expect(graphOutputToolNames(fits, { short: true })).toEqual(graphOutputToolNames(fits));
+    for (const length of [28, 48]) {
+      const port = `p${"a".repeat(length - 1)}`;
+      const short = graphOutputShortPort(port);
+      expect(short).toMatch(/^pa{17}_[0-9a-f]{8}$/);
+      expect(short).toHaveLength(GRAPH_OUTPUT_SHORT_PORT_MAX_CHARS);
+      expect(graphOutputPortProblem(short)).toBeNull();
+      const tools = graphOutputToolNames(port, { short: true });
+      expect(tools).toEqual({ submit: `submit_${short}`, validate: `validate_${short}` });
+      expect(graphOutputToolPort(tools.submit)).toBe(short);
+      expect(graphOutputValidationToolName(tools.submit)).toBe(tools.validate);
+    }
+  });
+
+  test("two ports never share a short name", () => {
+    const long = `design_brief_for_the_release_team`;
+    const ports = [
+      long,
+      `${long}_two`,
+      `${long}_three`,
+      // A port spelled like another's short form gets a hash of its own.
+      graphOutputShortPort(long),
+      "design_brief",
+    ];
+    expect(new Set(ports.map(graphOutputShortPort)).size).toBe(ports.length);
   });
 
   test("a port can never shadow a built-in result tool", () => {

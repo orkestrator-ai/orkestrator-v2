@@ -5,7 +5,6 @@ import { join } from "node:path";
 import {
   WORKFLOW_RESULT_KINDS,
   REPORT_FINDING_TOOL_NAME,
-  WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
   workflowResultToolName,
 } from "@orkestrator/protocol/workflow-results";
 import { AgentToolsServer } from "./agent-tools.js";
@@ -19,6 +18,7 @@ import { createTestRenderer } from "./design/test-support.js";
 import { StorageService } from "./storage/service.js";
 import type { WebAnnotationToolHost } from "./web-annotations/contracts.js";
 import { WorkflowResultService } from "./workflows/result-service.js";
+import { openCodeRpc } from "./workflows/result-session-test-support.js";
 
 /**
  * Every tool input schema is sent verbatim to whichever model the agent uses.
@@ -103,43 +103,6 @@ async function listTools(url: string, token: string): Promise<ListedTool[]> {
     cursor = body.result?.nextCursor;
   } while (cursor);
   return tools;
-}
-
-async function callTool(
-  url: string,
-  token: string,
-  name: string,
-  args: Record<string, unknown>,
-): Promise<{ structuredContent?: Record<string, unknown>; isError?: boolean }> {
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/json, text/event-stream",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: crypto.randomUUID(),
-      method: "tools/call",
-      params: { name, arguments: args },
-    }),
-  });
-  expect(response.status).toBe(200);
-  const body = await response.text();
-  const payload = response.headers.get("content-type")?.startsWith("text/event-stream")
-    ? body
-        .split("\n")
-        .find((line) => line.startsWith("data: "))
-        ?.slice("data: ".length)
-    : body;
-  return (
-    (
-      JSON.parse(payload ?? "{}") as {
-        result?: { structuredContent?: Record<string, unknown>; isError?: boolean };
-      }
-    ).result ?? {}
-  );
 }
 
 function expectPortable(surface: string, tools: ListedTool[]): void {
@@ -297,73 +260,30 @@ describe("published MCP tool schemas are provider-portable", () => {
     expectPortable("orkestrator-design", tools);
   });
 
-  test("OpenCode workflow-result broker", async () => {
-    const resultKey = crypto.randomUUID();
-    await workflowResults.prepare({
-      resultKey,
-      kind: "validation-plan",
-      environmentId,
-      projectId,
-      provider: "opencode",
-    });
-    const connection = agentTools.workflowResultConnection(
-      environmentId,
-      projectId,
-      "host",
-      resultKey,
-      "opencode",
-    );
-    const tools = await listTools(connection.url, connection.token);
-    expect(tools.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining([
-        WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-        REPORT_FINDING_TOOL_NAME,
-        ...WORKFLOW_RESULT_KINDS.map(workflowResultToolName),
-      ]),
-    );
-    expectPortable("orkestrator_workflow_result", tools);
-
-    const plan = {
-      headRef: "a".repeat(40),
-      commands: [
-        {
-          id: "format",
-          command: "mise run format:check",
-          scope: "general",
-          cwd: ".",
-          dependsOn: [],
-          resources: ["workspace:repo"],
-          weight: 1,
-          timeoutMs: 60_000,
-        },
-      ],
-      limitations: [],
-    };
-    const args = { resultKey, capability: connection.workflowResultCapability!, result: plan };
-    const invalid = await callTool(
-      connection.url,
-      connection.token,
-      WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-      {
-        ...args,
-        result: { ...plan, commands: [{ ...plan.commands[0], timeoutMs: 100 }] },
-      },
-    );
-    expect(invalid.isError).toBe(true);
-    expect(invalid.structuredContent).toMatchObject({
-      ok: false,
-      error: { code: "invalid_result", nextAction: "correct" },
-    });
-    const valid = await callTool(
-      connection.url,
-      connection.token,
-      WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
-      args,
-    );
-    expect(valid.isError).toBeUndefined();
-    expect(valid.structuredContent).toMatchObject({ ok: true });
-    expect(await workflowResults.projection(resultKey)).toBe("preparing");
-  });
+  test.each([...WORKFLOW_RESULT_KINDS])(
+    "an OpenCode session's workflow result tools: %s",
+    async (kind) => {
+      const resultKey = crypto.randomUUID();
+      await workflowResults.prepare({
+        resultKey,
+        kind,
+        environmentId,
+        projectId,
+        provider: "opencode",
+      });
+      const connection = agentTools.workflowResultConnection(
+        environmentId,
+        projectId,
+        "host",
+        resultKey,
+        "opencode",
+      );
+      const tools = (await openCodeRpc(connection, "tools/list")).result?.tools ?? [];
+      expect(tools.map((tool) => tool.name)).toContain(workflowResultToolName(kind));
+      for (const tool of tools) expect(tool.inputSchema?.required ?? []).not.toContain("resultKey");
+      expectPortable(`orkestrator_wr/${kind}`, tools as never);
+    },
+  );
 
   test.each([...WORKFLOW_RESULT_KINDS])(
     "attempt-scoped workflow result tools: %s",

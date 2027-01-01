@@ -1,4 +1,6 @@
 import type { EnvironmentDeletionPreview } from "@orkestrator/protocol/coordinator";
+import type { DeletionWait } from "@orkestrator/protocol/environment-deletion-follow";
+import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { nodeActionRequestsChangedEvent } from "@orkestrator/protocol/contract/domains/events";
 import type { BackendEmit } from "../backend-emit.js";
 import { randomUUID } from "node:crypto";
@@ -65,8 +67,11 @@ import type { ProjectHomeMessage } from "@orkestrator/protocol/project-home-mess
  * the pull request it opened, and one a backend restart interrupted, or whose
  * merge still waits, is run again (`resumeInterrupted`); its executor is
  * idempotent per request. An
- * approved deletion a restart interrupted is never run again: `load` settles
- * it from the progress its executor saved and mails the outcome once.
+ * approved deletion a restart interrupted is never sent again: its executor
+ * only asks what became of the writes that were in flight, and `load` settles
+ * one that had none from the saved progress. Either way the outcome is saved
+ * and then mailed once: the record says that its mail is owed
+ * (`mailPendingSince`) until the mailbox has it.
  */
 
 export const NODE_ACTION_REQUESTS_CHANGED_EVENT = "node-action-requests-changed";
@@ -76,6 +81,13 @@ export const AGENTS_MD_NOT_MERGED = "pr-not-merged";
 const MAX_REQUESTS = 200;
 const MAX_PROTECTED_REQUESTS = 2_000;
 const SWITCH_WINDOW_MS = 60 * 60_000;
+/** How long the mail about a deletion is tried again, such as to a mailbox that is gone. */
+const MAIL_RETRY_MS = 24 * 60 * 60_000;
+
+/** How long an approval's caller that can follow the request waits for a deletion itself. */
+export const DELETION_DETACH_MS = 5_000;
+
+const log = createLogger("nodes");
 
 export type NodeActionKind =
   | "delete-environment"
@@ -168,6 +180,8 @@ export interface NodeActionRequest {
   /** `update-agents-md`: the pull request whose merge the user approved. */
   pullRequest?: ApprovedPullRequest;
   result?: { code: string; message: string; url?: string; deletions?: DeletionResult[] };
+  /** A deletion that has ended, and whose mail the requester does not have yet: since when. */
+  mailPendingSince?: string;
   /**
    * Listed pending requests only, never stored: why this node cannot carry
    * out an approval now (it cannot reach a target). The user can still
@@ -217,6 +231,29 @@ export interface DeletionResult {
   /** `not-attempted`: a restart stopped the batch before this target's write. */
   status: "deleted" | "failed" | "outcome-unknown" | "not-attempted";
   reason?: string;
+  /**
+   * While the request is still `approved`: the write was sent and its end is
+   * awaited. Beside `outcome-unknown`, which is what an older version that
+   * reads the record, or is started on it, has to take it for.
+   */
+  waiting?: DeletionWait;
+  /**
+   * With `waiting`: the failed deletion it carried before (`failedDeletionMark`).
+   * Null when it carried none, absent when that could not be read.
+   */
+  earlier?: string | null;
+  /** With `waiting`: when asking ends (epoch ms), also after a restart. */
+  followUntil?: number;
+  /** With `outcome-unknown`: asking has ended, so a restart does not ask again. */
+  ended?: true;
+}
+
+/**
+ * A write whose end is still awaited. An older version saved neither `waiting`
+ * nor `ended`, so its unknown rows count as well.
+ */
+export function isDeletionInFlight(row: DeletionResult): boolean {
+  return row.status === "outcome-unknown" && !row.ended;
 }
 
 /** Whether a request removes environments; both kinds wait for the user. */
@@ -248,6 +285,8 @@ export interface NodeActionExecutorHooks {
   progress(deletions: DeletionResult[]): Promise<void>;
   /** Persist the pull request a later step or a restart continues from. */
   pullRequest(pullRequest: ApprovedPullRequest): Promise<void>;
+  /** An earlier run may have written already: a deletion must only ask, never send. */
+  interrupted: boolean;
 }
 
 export type NodeActionExecutor = (
@@ -264,6 +303,8 @@ export type NodeActionExecutor = (
   stale?: boolean;
   /** Not finished: it stays approved and runs again after this long. */
   retryAfterMs?: number;
+  /** The backend is stopping: it stays approved as last saved, and the next start goes on. */
+  stopped?: boolean;
 }>;
 
 /** Bounded, validated approval choices; unknown fields are dropped. */
@@ -301,6 +342,8 @@ export class NodeActionRequests {
   private saveQueue: Promise<void> = Promise.resolve();
   /** Requests whose executor is running in this process. */
   private readonly running = new Set<string>();
+  /** Pending requests whose decision is being saved; it counts once it is. */
+  private readonly deciding = new Set<string>();
   /** When an approved request that waits runs again. A restart asks at once. */
   private readonly retryAt = new Map<string, number>();
 
@@ -344,6 +387,12 @@ export class NodeActionRequests {
       ...resumable
         .filter((request) => request.result?.code === AGENTS_MD_NOT_MERGED)
         .slice(-MAX_REQUESTS),
+      // Its end is still to be reported, however many requests follow it.
+      ...requests
+        .filter((request) => request.state === "approved" && isDeletionKind(request.kind))
+        .slice(-MAX_PROTECTED_REQUESTS),
+      ...requests.filter((request) => request.mailPendingSince).slice(-MAX_REQUESTS),
+      ...requests.filter((request) => this.deciding.has(request.requestId)),
     ]);
     const protectedRecord = (request: NodeActionRequest) =>
       needed.has(request) ||
@@ -372,9 +421,11 @@ export class NodeActionRequests {
     const settled: NodeActionRequest[] = [];
     for (const request of this.requests) {
       if (!request.authorizedBy && request.state === "approved" && isDeletionKind(request.kind)) {
-        // A restart stopped the deletions. Never replay a write: report what
-        // is known and tell the coordinator to check the rest.
+        // A write was in flight: `resumeInterrupted` asks what became of it.
+        if (hasDeletionInFlight(request)) continue;
+        // None was: report what is known, and never send the rest.
         settleInterruptedDeletion(request);
+        this.oweMail(request);
         settled.push(request);
         interrupted = true;
       } else if (request.authorizedBy && request.state === "approved") {
@@ -387,21 +438,61 @@ export class NodeActionRequests {
         interrupted = true;
       }
     }
-    // Mail first: its requestId makes a repeat after a crash a no-op, and the
-    // terminal state saved next keeps later starts from sending it again.
-    for (const request of settled)
-      await this.options.notify?.(structuredClone(request)).catch(() => undefined);
     if (interrupted) await this.persist();
+    for (const request of settled) await this.mailEnd(request);
   }
 
-  private async persist(): Promise<void> {
-    const snapshot = structuredClone(this.requests);
-    const save = this.saveQueue.catch(() => undefined).then(() => this.options.save(snapshot));
+  /**
+   * Save every record, one save at a time. The copy is made when the save
+   * starts, so it holds all changes until then. A `decision` is part of its
+   * own save, and of the records only once that has succeeded: until then
+   * nobody reads, resumes or saves it.
+   */
+  private async persist(decision?: {
+    request: NodeActionRequest;
+    changes: Partial<NodeActionRequest>;
+  }): Promise<void> {
+    const save = this.saveQueue
+      .catch(() => undefined)
+      .then(async () => {
+        await this.options.save(
+          structuredClone(
+            decision
+              ? this.requests.map((entry) =>
+                  entry === decision.request ? { ...entry, ...decision.changes } : entry,
+                )
+              : this.requests,
+          ),
+        );
+        if (decision) Object.assign(decision.request, decision.changes);
+      });
     this.saveQueue = save;
     await save;
     this.options.emit(nodeActionRequestsChangedEvent, {
       pending: this.requests.filter((request) => request.state === "pending").length,
     });
+  }
+
+  /** Save the user's decision on a pending request. When that fails, it stays pending. */
+  private async decide(
+    request: NodeActionRequest,
+    changes: Partial<NodeActionRequest>,
+  ): Promise<void> {
+    this.deciding.add(request.requestId);
+    try {
+      await this.persist({
+        request,
+        changes: { ...changes, resolvedAt: new Date(this.now()).toISOString() },
+      });
+    } finally {
+      this.deciding.delete(request.requestId);
+    }
+  }
+
+  private assertUndecided(request: NodeActionRequest): void {
+    if (request.state !== "pending") throw new Error(`That request is already ${request.state}.`);
+    if (this.deciding.has(request.requestId))
+      throw new Error("That request is already being decided.");
   }
 
   async create(input: {
@@ -671,19 +762,20 @@ export class NodeActionRequests {
   /**
    * The user's decision. Only a pending, unexpired request can be resolved,
    * and only once: an approval executes it, a rejection never does.
+   * `detachAfterMs`: answer a deletion that takes longer as it then stands,
+   * still `approved`, while it goes on here; the caller reads its end.
    */
   async resolve(
     requestId: string,
     decision: "approve" | "reject",
     approval: NodeActionApproval = {},
+    options: { detachAfterMs?: number } = {},
   ): Promise<NodeActionRequest> {
     await this.ensureLoaded();
     this.expire();
     const request = this.requests.find((entry) => entry.requestId === requestId);
     if (!request) throw new Error("That request does not exist.");
-    if (request.state !== "pending") {
-      throw new Error(`That request is already ${request.state}.`);
-    }
+    this.assertUndecided(request);
     if (decision === "approve") {
       // Before the pending state is consumed: a request this node cannot
       // carry out stays pending, so it can still be rejected or retried.
@@ -691,30 +783,62 @@ export class NodeActionRequests {
       if (unavailable) throw Object.assign(new Error(unavailable), { code: "route-unavailable" });
       // Another decision may have landed while the check ran.
       this.expire();
-      if (request.state !== "pending") {
-        throw new Error(`That request is already ${request.state}.`);
-      }
+      this.assertUndecided(request);
     }
-    request.resolvedAt = new Date(this.now()).toISOString();
     if (decision === "reject") {
-      request.state = "rejected";
-      request.result = { code: "rejected", message: "The user rejected this request." };
-      await this.persist();
+      await this.decide(request, {
+        state: "rejected",
+        result: { code: "rejected", message: "The user rejected this request." },
+      });
       await this.options.notify?.(structuredClone(request)).catch(() => undefined);
       return structuredClone(request);
     }
-    request.state = "approved";
-    if (RESUMABLE_KINDS.has(request.kind)) request.approval = structuredClone(approval);
-    await this.persist();
-    return this.execute(request, approval);
+    // Taken before the save: a resume pass just after it must not run it as well.
+    this.running.add(request.requestId);
+    try {
+      await this.decide(request, {
+        state: "approved",
+        ...(RESUMABLE_KINDS.has(request.kind) ? { approval: structuredClone(approval) } : {}),
+      });
+    } catch (error) {
+      this.running.delete(request.requestId);
+      throw error;
+    }
+    const execution = this.execute(request, approval);
+    if (options.detachAfterMs === undefined || !isDeletionKind(request.kind)) return execution;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const first = await Promise.race([
+      execution,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), options.detachAfterMs);
+      }),
+    ]).finally(() => clearTimeout(timer));
+    if (first) return first;
+    this.detached(execution);
+    return structuredClone(request);
+  }
+
+  /** Nobody waits for this run: its end is in the record and in the mail. */
+  private detached(execution: Promise<unknown>): void {
+    void execution.catch((error: unknown) => {
+      log.warn("actions.deletion-unsaved", { error: formatLogError(error, { message: false }) });
+    });
   }
 
   /**
    * Run again every approved request of a resumable kind that a backend
-   * restart interrupted or that waits. Its executor finds what the earlier run left.
+   * restart interrupted or that waits. Its executor finds what the earlier run
+   * left. An interrupted deletion waits for its end beside the others, which
+   * can take an hour and holds up nothing. Mail about a deletion that could not
+   * be delivered is tried again.
    */
   async resumeInterrupted(): Promise<void> {
     await this.ensureLoaded();
+    for (const request of this.requests) {
+      if (!isDeletionKind(request.kind) || this.running.has(request.requestId)) continue;
+      if (request.state === "approved") this.detached(this.execute(request, {}, true));
+      else if (request.mailPendingSince) this.detached(this.mailEnd(request));
+    }
     for (const request of this.requests) {
       if (
         request.state !== "approved" ||
@@ -730,6 +854,7 @@ export class NodeActionRequests {
   private async execute(
     request: NodeActionRequest,
     approval: NodeActionApproval,
+    interrupted = false,
   ): Promise<NodeActionRequest> {
     this.running.add(request.requestId);
     try {
@@ -752,7 +877,9 @@ export class NodeActionRequests {
               request.pullRequest = structuredClone(pullRequest);
               await this.persist();
             },
+            interrupted,
           });
+          if (outcome.stopped) return structuredClone(request);
           if (outcome.retryAfterMs !== undefined) {
             this.retryAt.set(request.requestId, this.now() + outcome.retryAfterMs);
             return await this.stillApproved(request, {
@@ -763,7 +890,7 @@ export class NodeActionRequests {
           }
           request.state = outcome.outcomeUnknown
             ? "outcome-unknown"
-            : outcome.deletions?.some((entry) => entry.status === "failed")
+            : outcome.deletions?.some((entry) => entry.status !== "deleted")
               ? "failed"
               : outcome.stale
                 ? "stale"
@@ -796,15 +923,45 @@ export class NodeActionRequests {
           };
         }
       }
+      // Saved together with its end, so no save and no crash can lose the mail.
+      if (isDeletionKind(request.kind)) this.oweMail(request);
       await this.persist();
+      if (isDeletionKind(request.kind)) await this.mailEnd(request);
     } finally {
       this.running.delete(request.requestId);
     }
     this.retryAt.delete(request.requestId);
     // An unattended run answers the call that started it; mail would repeat it.
-    if (!request.authorizedBy)
-      await this.options.notify?.(structuredClone(request)).catch(() => undefined);
+    if (!request.authorizedBy && !isDeletionKind(request.kind)) await this.notify(request);
     return structuredClone(request);
+  }
+
+  private oweMail(request: NodeActionRequest): void {
+    if (this.options.notify) request.mailPendingSince = new Date(this.now()).toISOString();
+  }
+
+  /**
+   * Mail how a deletion ended, which is saved by now. When the mail fails, it
+   * stays owed and `resumeInterrupted` tries again; its requestId makes a
+   * repeat of one that arrived a no-op.
+   */
+  private async mailEnd(request: NodeActionRequest): Promise<void> {
+    if (!request.mailPendingSince) return;
+    this.running.add(request.requestId);
+    try {
+      await this.options.notify?.(structuredClone(request));
+    } catch {
+      if (this.now() - Date.parse(request.mailPendingSince) < MAIL_RETRY_MS) return;
+    } finally {
+      this.running.delete(request.requestId);
+    }
+    delete request.mailPendingSince;
+    // Not saved, the mail is only sent once more.
+    await this.persist().catch(() => undefined);
+  }
+
+  private async notify(request: NodeActionRequest): Promise<void> {
+    await this.options.notify?.(structuredClone(request)).catch(() => undefined);
   }
 
   /** Not finished: the request stays approved. A repeat of the same answer is not announced. */
@@ -823,7 +980,11 @@ export class NodeActionRequests {
     const now = this.now();
     let changed = false;
     for (const request of this.requests) {
-      if (request.state === "pending" && Date.parse(request.expiresAt) <= now) {
+      if (
+        request.state === "pending" &&
+        !this.deciding.has(request.requestId) &&
+        Date.parse(request.expiresAt) <= now
+      ) {
         request.state = "expired";
         request.result = { code: "expired", message: "Nobody approved this request in time." };
         changed = true;
@@ -834,44 +995,52 @@ export class NodeActionRequests {
 }
 
 /**
- * Settle an approved deletion a restart interrupted. Targets with a saved
- * outcome keep it; a write that was in flight stays outcome-unknown; a target
- * never reached is reported as not attempted.
+ * Whether an approved deletion may have been sent without its end being
+ * known. A single request with no progress is from an older version, which
+ * saved none, or stopped just before it was sent: asking settles both.
  */
-function settleInterruptedDeletion(request: NodeActionRequest): void {
+function hasDeletionInFlight(request: NodeActionRequest): boolean {
   const saved = request.result?.deletions;
-  const deletions: DeletionResult[] | undefined =
-    request.kind === "delete-environments"
-      ? request.targets.map((target, index) => {
-          const entry = saved?.[index];
-          if (
-            entry &&
-            entry.nodeId === target.nodeId &&
-            entry.environmentId === target.environmentId &&
-            entry.status !== "not-attempted"
-          )
-            return entry;
-          return {
-            nodeId: target.nodeId,
-            environmentId: target.environmentId ?? "",
-            status: "not-attempted",
-            reason: "The backend restarted first. Nothing was deleted.",
-          };
-        })
-      : undefined;
-  const deleted = deletions?.filter((entry) => entry.status === "deleted").length ?? 0;
-  const unknown = deletions ? deletions.some((e) => e.status === "outcome-unknown") : true;
-  request.state = unknown
+  if (!saved) return request.kind === "delete-environment";
+  return saved.some(isDeletionInFlight);
+}
+
+/**
+ * What an interrupted deletion had reached, in the order of its targets. One
+ * never reached is not attempted: a write is not sent after a restart.
+ */
+export function savedDeletions(request: NodeActionRequest): DeletionResult[] {
+  return request.targets.map((target, index) => {
+    const entry = request.result?.deletions?.[index];
+    if (
+      entry &&
+      entry.nodeId === target.nodeId &&
+      entry.environmentId === target.environmentId &&
+      entry.status !== "not-attempted"
+    )
+      return entry;
+    return {
+      nodeId: target.nodeId,
+      environmentId: target.environmentId ?? "",
+      status: "not-attempted",
+      reason: "The backend restarted first. Nothing was deleted.",
+    };
+  });
+}
+
+/** Settle an approved deletion a restart interrupted with no write in flight. */
+function settleInterruptedDeletion(request: NodeActionRequest): void {
+  const deletions = savedDeletions(request);
+  const deleted = deletions.filter((entry) => entry.status === "deleted").length;
+  request.state = deletions.some((entry) => entry.status === "outcome-unknown")
     ? "outcome-unknown"
-    : deleted === deletions?.length
+    : deleted === deletions.length
       ? "executed"
       : "failed";
   request.result = {
     code: "interrupted",
-    message: deletions
-      ? `The backend restarted during the deletions. Confirmed ${deleted} of ${deletions.length}.${unknown ? " Check machines with unknown outcomes before retrying." : ""}`
-      : "The backend restarted during the deletion. Check whether the environment still exists before retrying.",
-    ...(deletions ? { deletions } : {}),
+    message: `The backend restarted during the deletions. Confirmed ${deleted} of ${deletions.length}.`,
+    deletions,
   };
 }
 

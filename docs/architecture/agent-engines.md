@@ -1777,6 +1777,45 @@ programs and every approval declined, and reports why on
 `/session/:id/status`; see
 "Codex read-only turns in a container" there.
 
+### Reading commands in read-only shells
+
+A reviewer's or coordinator's shell runs a command only when it is known that
+it cannot write a file, start another program or reach the network, in any form
+its arguments allow. When in doubt it is refused. A refusal names the part it
+objects to and a form that works, and a refused `cd` or `git -C` on Claude names
+the current folder, so the next attempt is not a guess.
+
+| Form | Claude | OpenCode reviewer | Why it only reads, and what stays refused |
+| --- | --- | --- | --- |
+| `cmp`, `cut`, `fold`, `nl`, `paste`, `shasum`, `true`, `uname`, `uptime` | runs | runs | No option writes a file or starts a program. |
+| `df` | runs | runs | Not `--sync`, which flushes every file system. |
+| `rg` | runs | runs | Not `--pre`, `--hostname-bin`, `-z` or `--search-zip`, which start another program. |
+| `diff` | runs | refused | Not `-l` or `--paginate`, which start `pr`. |
+| `file` | runs | refused | Not `-C`, which writes a compiled magic file, nor `-z`, `-Z` or `--uncompress`, which can start a decompressor. |
+| `printf` | text conversions only | refused | Only a format with `%s`, `%b`, `%c` or `%q`. `-v` sets a variable such as `PATH`, and bash runs a command written in its array subscript. zsh does the same for a number (`%d`, a `*` width). |
+| `sort` | runs | runs | Not `-o`, `-T` or `--compress-program` (nor `--files0-from` on OpenCode). A large input spills to the system's temporary folder, never to a path the command names. |
+| `uniq` | runs | one option and one file at most | A second file is written to, also after a lone `-`, which is the input. |
+| `jq` | runs | runs | Not `env`, `$ENV`, `import`, `include`, `-f` or `-L`: they print the environment, which can hold a login, or load a program nobody checked. The field `.env` is fine, and so is a file path with such a part (`packages/env/package.json`). OpenCode refuses an unquoted pattern in or before the program, because a file named `env` would become the program. |
+| `command -v <name>` | runs | runs | Prints where a program is. Without `-v` it runs one. |
+| `git check-ignore`, `git check-attr`, `git for-each-ref`, `git --version` | runs | runs | Not a `signature` field of `for-each-ref`, which runs gpg, nor on OpenCode an unquoted pattern in its format or sort key, which a file name could complete to one. |
+| Any allowed `git <command>` | runs | runs | Not `--help` straight after the command, which starts the manual viewer; `-h` prints the usage. |
+| `sed -n '/a/,/b/p'` | runs | refused | Claude's policy reads the script. OpenCode's rules are text patterns and cannot tell a pattern from a `w` or `e` command, so only line numbers run there. |
+| `awk`, `yq` | field printing and line selection; field selectors | refused | Both are languages that write files and run programs, so only those forms are recognised. |
+| `2>/dev/null`, `>/dev/null`, `2>&1` | runs | runs, one in each command | They name no file. Any other target is refused. |
+| Unquoted file patterns (`*.ts`) | runs | runs | On Claude the hook replaces the pattern with the names it matches before the policy judges them, so a file named `-o` is judged as the option it would be, and a pattern looks only into folders inside the checkout, not through a link that leads out. The names come in byte order, as in the C locale, where a shell in another language may order them differently. OpenCode refuses one that could become an option. |
+| Brace lists (`{a,b}`), a literal `$`, `echo ===` | runs | the last two | Claude's hook writes the words out, up to 64 KiB of text from brace lists and variables in one command. OpenCode's rules match raw text, so a brace list is refused there. |
+
+Codex is different. In a container its fixed rules run a short list of programs,
+and one unquoted pattern or redirection declines the whole command. `diff` is not
+on that list, because its rules cannot refuse `-l` alone; see "Codex
+read-only turns in a container" in [`coordinator.md`](coordinator.md). Codex
+words the refusal its model reads, so Orkestrator can only tell the reviewer
+beforehand, and name the refused part in the transcript.
+
+Every reviewer's prompt lists the exact paths of the review package, its
+prepared diff and the diff's parts (`reviewPackageFileList`,
+`ReviewPackageReference.diffPaths`), so none has to search for them.
+
 ### An OpenCode reviewer's shell
 
 A reviewer's read-only turn on OpenCode (a pipeline or Multi Review reviewer,
@@ -1787,16 +1826,18 @@ shell. Two layers decide, and a command needs both:
   `opencode2/policy-rules.ts`) are the gate. OpenCode 2.6.6 splits a command at
   `|`, `;`, `&`, `&&`, `||` and newlines, matches each part's raw text by itself
   (last match wins), and refuses the whole command when one part is denied. So
-  every part must be on the list: Git's reading subcommands, `cat`, `head`,
-  `tail`, `grep`, `rg`, `ls`, `find`, `wc`, `stat`, `pwd`, `echo`, and
-  `sed -n` printing lines by number.
+  every part must be on the list: Git's reading subcommands, the programs of
+  `OPENCODE_REVIEW_PROGRAMS` (`cat`, `head`, `tail`, `grep`, `rg`, `ls`, `find`,
+  `wc`, `stat`, `pwd`, `echo` and those in the table above), `uniq`,
+  `command -v`, and `sed -n` printing lines by number.
 - **The reviewer shell guard** (`opencode2/review-shell-plugin.ts`), a plugin of
   every ordinary OpenCode server, reads the whole command first. It refuses
   what rules cannot see: OpenCode drops declarations and assignments before
   matching (`export GIT_EXTERNAL_DIFF=prog; git diff` ran `prog`), and a pattern
   does not see through quotes or brace expansion in an option
-  (`--out"put"=file`). Its refusal says why, where a denied rule says only
-  "Permission denied: shell". It acts only while a session's rules carry
+  (`--out"put"=file`). Its refusal names the part and a form that works, where a
+  denied rule says only "Permission denied: shell". It writes an allowed
+  redirection and a `sed` script in the one spelling the rules know. It acts only while a session's rules carry
   `OPENCODE_REVIEW_SHELL_MARKER`, so builders and other sessions are untouched.
   When it cannot read a session's rules, twice in a row, it refuses that command
   in any session.
@@ -1816,18 +1857,20 @@ The rules alone are not a boundary, so a turn gets them only when the server
 lists the guard as active (`OpenCode2TurnGrants.begin`). Otherwise the turn is
 refused before anything is sent, and can be tried again.
 
-Refused on purpose: redirection (`2>/dev/null` too), variables, substitutions
-and loops, because each can turn a reading command into a writing one. `<`, `>`
+Refused on purpose: redirection to anything but `/dev/null` or stdout,
+variables, substitutions and loops, because each can turn a reading command
+into a writing one. `<`, `>`
 and backticks are refused inside quotes as well, because the rules match raw
 text; the refusal says to write `.` in a search pattern instead. `sed`
 can write files and run programs, and a pattern cannot tell its script from a
 file name, so the rules open only `sed -n 10,20p` without a file and
-`sed -n '10,20p;40,50p' file` with the script in quotes.
+`sed -n '10,20p;40,50p' file` with the script in quotes (the guard adds them).
 
 `withOpenCodeReviewerShell` (`core/reviewer-shell-instructions.ts`) tells these
-sessions, and no other provider's, which commands run, and to try the plain
-command once before they take Git as refused. Under a policy that denies the
-shell it adds nothing.
+sessions which commands run, and to try the plain command once before they
+take Git as refused. Under a policy that denies the shell it adds nothing.
+`withCodexReviewerShell` does the same for a Codex reviewer in a container: read
+the prepared diff first, because `git diff` is declined there.
 
 ### Approval modes
 
@@ -2565,10 +2608,6 @@ the first submission the normal path:
   (`limitations`, `outcome`, the commit range) stays with the model. A slot an
   older backend prepared takes the lists when the same attempt is prepared again
   while open. A held validation must be refreshed after that scope change.
-  The OpenCode broker publishes one tool per kind for every slot, so its
-  consolidated-review tool takes the report with or without the lists
-  (`anySlotSchema`); the service still requires them where a slot does not
-  fill them in.
 
 **Legacy mode.** Review and pipeline attempts fall back to
 `structured-output-v1`, the provider-enforced final-output schema. Feature
@@ -2614,7 +2653,8 @@ rules and wording, so its diagnostics are unchanged.
 **Graph output slots.** The `graph-output` kind takes its contract from the
 slot: `schema` is the port type's schema and `toolName` is `submit_<port>`,
 with `validate_<port>` for dry runs (`graphOutputSlotInput` builds the slot from
-a compiled port). The tool description names the port, its type and the port
+a compiled port; OpenCode's names are shorter for a long port, see
+[OpenCode result connections](#opencode-result-connections)). The tool description names the port, its type and the port
 description; `x-orkestrator-sources` annotations are stripped before a provider
 sees the schema. Values go through the type library's full validation (budgets,
 schema, domain validator), the placeholder check of the result kind a built-in
@@ -2630,7 +2670,7 @@ environments). Without a hook, or when the environment cannot be read, the
 result is refused without spending a correction. One activation with several output ports gets one capability
 (`AgentToolsServer.workflowResultActivationConnection`) listing each port's pair
 of tools and one status tool. A slot without a port declaration uses the generic
-`submit_graph_output`, which is also what the OpenCode broker offers.
+`submit_graph_output`.
 
 **Delivery failures that never reach the backend.** A model reaches these tools
 through its client's own wrapper (Cursor's `CallDynamicTool`, for one), and that
@@ -2666,8 +2706,8 @@ names both directions of the brace fault and forbids shortening the report.
 **`result` sent as JSON text.** Some models pass `result` as a string holding
 the JSON instead of the object (issue #2470: Haiku 5.5 on a 24 KB consolidated
 report, with one stray `}` closing the root early). The published schema still
-asks for an object, but every result tool (`submit_*`, `validate_*`, the
-broker's `validate_workflow_result`) lets a string through its input check
+asks for an object, but every result tool (`submit_*`, `validate_*`)
+lets a string through its input check
 (`jsonSchemaField(..., { jsonText: true })`) and decodes it in the handler
 (`workflows/result-json-text.ts`):
 
@@ -2692,9 +2732,6 @@ broker's `validate_workflow_result`) lets a string through its input check
   returns the positioned JSON refusal with the candidate's field errors.
   Graph outputs always retain the positioned refusal because closed custom
   schemas can admit multiple repairs with different values.
-- OpenCode broker validation advertises a generic object schema. After
-  authenticating the capability and checking the key, it applies the same
-  kind-specific repair rules as the corresponding submission tool.
 
 **Refused calls are counted.** A call refused before validation (by the input
 check, or as unparseable text) never reaches `validate`/`submit`, so the slot
@@ -2702,8 +2739,7 @@ used to look as if its tool had never been called.
 `WorkflowResultService.recordRefusedCall` keeps an in-memory count and the
 newest reason (bounded, without the excerpt) for an open slot of the caller's
 scope; the attempt-scoped tools record input-check refusals through
-`toolInput(..., { onRefused })`. (The broker records only refusals after its
-capability check, because its input check runs before authentication.)
+`toolInput(..., { onRefused })`.
 `get_workflow_result_status` reports `delivery.refusedCalls` with a hint that
 quotes the newest reason for the current slot. When an automatic follow-up replaces a
 slot in the same session, its refusal summary carries over in memory. The
@@ -2820,9 +2856,7 @@ confident in it, and says the submitted report must still list every one.
   own result key, and the slot must still be `open`: a finished, superseded or
   cancelled attempt is refused (`attempt_closed`), and so is any attempt the
   inbox does not follow (`not_accepting`), such as a build-pipeline reviewer.
-  The OpenCode broker lists it for every broker session but checks the signed
-  one-attempt capability and the slot kind on every call, and only a reviewer's
-  turn unmasks it.
+  An OpenCode reviewer names no key: its connection is the attempt's.
 - **Validation and bounds.** A finding must pass the structured-review issue
   contract and its budgets (`STRUCTURED_REVIEW_MAX_*`), and stay within 16 KiB
   encoded (`REVIEW_PROVISIONAL_FINDING_MAX_BYTES`). A reviewer keeps at most
@@ -2850,7 +2884,7 @@ the read-only turns of a packaged review:
 | Claude | In `claudeWorkflowResultTools`: added to `allowedTools` and allowed by `canUseTool` before any policy decision; read-only turns already allow `mcp__orkestrator__*` |
 | Codex | The attempt-scoped `orkestrator` server runs with `default_tools_approval_mode = "approve"` whenever a workflow result tool is set |
 | Cursor | Read-only sessions host every tool the Orkestrator server lists in-process; the SDK handler allows the current attempt’s own result tools on the injected server |
-| OpenCode | `openCodeWorkflowResultTurnTools` / `openCodeWorkflowResultPermissionRules` unmask and allow it for a `submit_review_report` turn only |
+| OpenCode | `openCodeWorkflowResultPermissionRules` allows it on the session's own result server, for a `submit_review_report` turn only |
 | Grok (ACP) | Exempt as one of the turn's own attempt tools; see "Attempt tools in read-only turns" below |
 | Pi | Exempt as one of the turn's own attempt tools; see "Attempt tools in read-only turns" below |
 
@@ -2920,11 +2954,16 @@ attempt (an ordinary, coordinator or older backend's turn) gets no exemption,
 so a call naming another key has no read-only approval exemption. If a
 mismatched key reaches an attempt-scoped backend tool, it answers
 `invalid_result` (or `invalid_finding` for `report_finding`) with
-`nextAction: correct` and names only the connection's own key. The OpenCode
-broker gives the same correction after authenticating the capability against
-its own key and checking its environment, project, provider and result kind.
-Invalid capabilities, foreign scopes, provider mismatches and wrong result
-kinds still get `capability_denied` with `nextAction: stop`. Build Pipeline
+`nextAction: correct` and names only the connection's own key. An OpenCode
+agent is told to leave the key out instead
+([OpenCode result connections](#opencode-result-connections)). Wrong keys are
+corrected `WORKFLOW_RESULT_MAX_REJECTIONS` times in a row, then answered with
+`correction_budget_exhausted` and `nextAction: stop` (`report_finding` says
+`continue`, since the report itself may still be submitted). The reason is
+recorded with the slot's other refused calls, so the workflow's error shows
+it. The right key is accepted even after that. Invalid credentials, foreign
+scopes, provider mismatches and wrong result kinds still get
+`capability_denied` with `nextAction: stop`. Build Pipeline
 consolidation runs in plan mode without `readOnly`, so neither bridge gates it
 as read-only; under the default `auto-approve` environment policy its result
 tool passes either way. Its declared key is what lets the result tools through
@@ -2944,10 +2983,8 @@ therefore declares the whole attempt: `workflowResultTool` and
 `workflowResultExtraTools` (a subset of the three names) name the rest
 (`ProviderSendOptions`, `bridgePromptBody`; `parseWorkflowResultTurn` takes all
 four). A slot's tool is the per-port `submit_<port>` (its validation tool
-`validate_<port>`; `graphSubmitToolName` in
-`packages/protocol/src/graphs/system-contract.ts`), or on OpenCode the
-generic `submit_graph_output` and `validate_workflow_result`, each call naming
-the slot's key. One predicate,
+`validate_<port>`; `graphOutputToolNames` in
+`packages/protocol/src/graphs/output-slots.ts`). One predicate,
 `workflowResultTurnAllows(turn, tool, args)`, decides what the turn's own tools
 are: a submission or validation tool with its own slot's key, the status tool
 and `report_progress` with any of the turn's keys, and `read_artifact` and
@@ -2965,12 +3002,11 @@ and `report_progress` with any of the turn's keys, and `read_artifact` and
   configuration and never shows the bridge a call's arguments, so it cannot
   gate by key; it checks that every slot's submission tool is offered (424
   otherwise). The per-activation credential holds the keys on the backend.
-- **OpenCode:** its broker's tool list is fixed per environment, so it always
-  lists `submit_graph_output` and the three extra tools, hidden and denied by
-  default and enabled per turn. Graph outputs go through `submit_graph_output`
-  with each slot's key and one capability: the activation capability covers
-  every slot (`brokerAttempt` accepts it for a key it covers). Per-port names
-  are refused there.
+- **OpenCode:** the session's own result server carries the activation's
+  credential, and the turn's permission rules allow exactly its slots' tools
+  and listed extras. The port is in the tool's name, so no call names a key;
+  `get_workflow_result_status` and `report_progress` take the port's name when
+  there are several.
 
 **Turn mode.** A node whose compiled policy is read-only (file writes denied
 and the shell denied or non-mutating, `nativeAgentDenialsAreReadOnly`: the
@@ -2990,6 +3026,77 @@ turn mode ([graphs.md](graphs.md#guards-and-enforcement)). On OpenCode a
 read-only node that keeps its shell (Reviewer) is marked a reviewer session,
 which admits a constrained read-only shell.
 
+### OpenCode result connections
+
+An OpenCode agent copies no key. Each session's result turn gets an MCP server
+of its own, authenticated as its attempt, and the server refuses any other
+session on it. Until January 2027 one environment-wide server served every
+session, and the agent had to copy a signed key of about 178 characters from
+its prompt into each call; one wrong character was answered with `stop`.
+
+**What OpenCode offers** (its documentation on
+[MCP servers](https://opencode.ai/docs/mcp-servers/),
+[the server API](https://opencode.ai/docs/server/) and
+[permissions](https://opencode.ai/docs/permissions/), read on 2027-01-01, and
+probes with a scripted local model):
+
+- An MCP server belongs to a location (a directory), not to a session. It can
+  be added and removed while OpenCode runs
+  (`PUT /api/experimental/mcp/:server`), with its own headers.
+- A session has its own permission rules. A tool they deny for every resource
+  is not offered to the model and cannot be called.
+- A sub-agent's child session inherits its parent's rules, the allowed ones
+  included, so rules alone do not keep a sub-agent out.
+- Every `tools/call` names the calling session in
+  `params._meta["ai.opencode/sessionID"]`. OpenCode documents that it may be
+  absent and must not authenticate a call alone. Versions 2.2.6, 2.3.1, 2.4.4,
+  2.5.1 and 2.6.6 send it; 2.3.0 was not probed.
+
+**How a call is tied to its session.** All of these must hold:
+
+1. **Credential.** The server is registered with the attempt's (or graph
+   activation's) own bearer credential. It reaches one attempt, and ends with
+   it. When OpenCode's provider dispatches the turn it has the credential
+   signed for the turn's session (`AgentToolConnection.sessionToken`), so the
+   owner is part of the signature and nothing a request sends can change it.
+2. **Permission rules.** The server is named after its session
+   (`orkestrator_wr_<id>`, `OPENCODE2_RESULT_MCP_PREFIX`). Every session denies
+   all such servers; a result turn allows its own tools on its own server, and
+   the rules are restored when the turn settles. A turn without a result
+   removes the server.
+3. **Session check.** The server refuses a call whose `_meta` names another
+   session than the signed one, or none (`workflows/result-session.ts`), and
+   refuses an OpenCode attempt whose credential was signed for no session. A
+   sub-agent's call is therefore answered `capability_denied` and nothing is
+   stored. The Linear file server of a writable turn
+   (`orkestrator_linear_files_<id>`) uses the same credential and the same
+   check, so a sub-agent cannot write files through it either.
+
+The session id in `_meta` is never the credential. It only narrows a connection
+that is already authenticated, which is the use OpenCode documents for it.
+
+**Tool names.** OpenCode puts the server's name in front of a tool's, and some
+model providers take at most 64 characters. `orkestrator_wr_<id>_validate_`
+leaves 27 for a graph output port, so a longer port's tools carry its first 18
+characters and a hash (`graphOutputShortPort`). The slot, the permission rules,
+the prompt and the steers all take the names from `graphOutputToolNames`. Other
+providers keep `submit_<port>` in full.
+
+**The prompt** (`keyless` in `workflowResultInstruction` and
+`graphSystemContract`, set from the connection's `sessionBound`) names the
+tools and says there is no key to copy. `resultKey` stays an optional argument:
+a model that sends one anyway, right, is accepted; wrong, it is told to leave
+it out, within the limit above. On a tool that several outputs share, a wrong
+name counts against each of them. No answer, log or stored reason repeats a key
+the agent sent. The steer for a validated result that was never submitted
+(`commitValidatedResultText`) and the status tool's hint give OpenCode the
+`validatedDigest` alone.
+
+**If a later OpenCode stops sending the session id**, every result call is
+refused and no result can be stored. `opencode2-mcp.live.test.ts` covers this
+with the real result server, and runs on every version bump
+(`mise run verify:opencode2:live`).
+
 ### Provider qualification
 
 | Provider | Tool mode | Notes |
@@ -2999,7 +3106,7 @@ which admits a constrained read-only shell.
 | Cursor | Qualified | Per-turn `agentMcp`; a changed attempt capability re-attaches the SDK session before dispatch |
 | Grok (ACP) | Qualified | Per-turn `agentMcp`; a changed attempt capability re-attaches the ACP session before dispatch |
 | Pi | Qualified | Per-turn `agentMcp`; the bridge-owned MCP client rebuilds its session runtime when the capability changes |
-| OpenCode | Qualified | One directory-scoped workflow-only broker is registered dynamically; every ordinary turn masks all broker tools, a workflow turn exposes only its submit/status pair, and each call still requires the signed one-attempt capability from the trusted prompt |
+| OpenCode | Qualified | One result server per session, registered for the turn with the attempt's credential; the session's rules allow only the turn's tools, and the server checks the calling session ([above](#opencode-result-connections)) |
 
 An unqualified provider is not a degraded path. It runs the legacy transport it
 has always run, with the same validation and the same domain results.

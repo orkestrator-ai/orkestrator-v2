@@ -154,7 +154,6 @@ describe("HTTP bridge provider", () => {
       const agentMcp = {
         url: "http://127.0.0.1:4567/mcp",
         token: "attempt-token",
-        workflowResultCapability: "signed-attempt-capability",
       };
       const sent = httpProvider(() => Response.json({ status: "processing" }), connection);
       await sent.provider.send("session-1", "work", { requestId: "request-1", agentMcp });

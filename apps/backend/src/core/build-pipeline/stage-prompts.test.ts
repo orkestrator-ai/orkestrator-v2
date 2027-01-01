@@ -4,7 +4,10 @@ import { emptyKeyInformation } from "@orkestrator/protocol/build-pipeline-key-in
 import { newChangeTestState } from "@orkestrator/protocol/change-tests";
 import { captureLogs } from "@orkestrator/protocol/testing/log-capture";
 import { resolveNativeAgentExecutionPolicy } from "../native-agent/execution-policy.js";
-import { withOpenCodeReviewerShell } from "../reviewer-shell-instructions.js";
+import {
+  withCodexReviewerShell,
+  withOpenCodeReviewerShell,
+} from "../reviewer-shell-instructions.js";
 import type { BuildPipelineContext } from "./context.js";
 import { BuildPipelineStagePrompts } from "./stage-prompts.js";
 
@@ -201,7 +204,7 @@ test("a single OpenCode reviewer is told about its shell, and no other provider'
     { environmentType: "local", networkAccessMode: "full" },
     "build-pipeline",
   );
-  const review = async (agent: "claude" | "opencode", current = policy) =>
+  const review = async (agent: "claude" | "opencode" | "codex", current = policy) =>
     (
       await new BuildPipelineStagePrompts(
         { ...context, executionPolicy: async () => current } as unknown as BuildPipelineContext,
@@ -216,4 +219,11 @@ test("a single OpenCode reviewer is told about its shell, and no other provider'
   expect(openCode).toContain("Shell commands in this session");
   // A policy without the shell leaves nothing to describe.
   expect(await review("opencode", { ...policy, toolPolicy: { deny: ["bash"] } })).toBe(claude);
+  // Codex reads Git itself on a host, and not in a container.
+  expect(await review("codex")).toBe(claude);
+  const container = { ...policy, sandbox: "container" as const };
+  const codex = await review("codex", container);
+  expect(codex).toBe(withCodexReviewerShell(claude, container));
+  expect(codex).toContain("Read the prepared diff first");
+  expect(await review("claude", container)).toBe(claude);
 });

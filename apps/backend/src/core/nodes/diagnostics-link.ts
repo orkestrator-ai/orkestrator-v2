@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
 
 import type { NodeAttachments } from "@orkestrator/protocol/command-nodes";
-import {
-  assertNodeDiagnosticsBounds,
-  nodeDiagnosticsSchema,
-} from "@orkestrator/protocol/contract/domains/nodes";
+import { nodeDiagnosticsSchema } from "@orkestrator/protocol/contract/domains/nodes";
+import { assertNodeDiagnosticsBounds } from "@orkestrator/protocol/contract/domains/nodes/diagnostics-bounds";
 import { hasErrorCode } from "@orkestrator/protocol/contract/ipc-error";
 import { Schema } from "effect";
 
@@ -55,6 +53,15 @@ export function isLinkRefusal(error: unknown): boolean {
     "node-diagnostics-link",
     "Diagnostics require an attached command node.",
   );
+}
+
+/**
+ * A leaf that was also asked how it is set up answers that part to anyone with
+ * its token, so there the refusal is in the answer: it withholds the logs.
+ */
+export function withholdsForLink(answer: unknown): boolean {
+  const { withheld } = (answer ?? {}) as { withheld?: { reason?: unknown } | null };
+  return withheld?.reason === "link";
 }
 
 /** Whether an answer to `get_node_diagnostics` is one Settings can show. */

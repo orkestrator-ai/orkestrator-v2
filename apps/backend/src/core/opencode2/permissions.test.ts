@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { graphOutputToolNames } from "@orkestrator/protocol/graphs/output-slots";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
+import {
+  WORKFLOW_RESULT_KINDS,
+  workflowResultToolName,
+} from "@orkestrator/protocol/workflow-results";
 import { OPENCODE_REVIEW_SHELL_MARKER } from "./policy-rules.js";
 import {
   REVIEW_SHELL_DENIED_BY_RULES,
@@ -11,6 +16,7 @@ import {
   OPENCODE2_DESIGN_MCP_PREFIX,
   OPENCODE2_LINEAR_FILES_MCP_PREFIX,
   OPENCODE2_READ_ONLY_RULES,
+  OPENCODE2_RESULT_MCP_PREFIX,
   isOrkestratorOpenCode2McpServer,
   openCode2CreateRules,
   openCode2McpNamespace,
@@ -71,16 +77,21 @@ describe("toOpenCode2Rules", () => {
   });
 });
 
+const resultServer = (sessionId: string) =>
+  openCode2SessionMcpServer(OPENCODE2_RESULT_MCP_PREFIX, sessionId);
+
 describe("session isolation", () => {
   const own = openCode2TabMcpServer("ses_a");
   const other = openCode2TabMcpServer("ses_b");
 
-  test("each session reaches only its own tab server, never the broker", () => {
+  test("each session reaches only its own tab server, and no result server between result turns", () => {
     const rules = openCode2SteadyRules(toOpenCode2Rules([]), "ses_a");
     expect(own).not.toBe(other);
     expect(own).toMatch(/^orkestrator_tab_[0-9a-f]{12}$/);
     expect(effect(rules, `${own}_send_message`)).toBe("allow");
     expect(effect(rules, `${other}_send_message`)).toBe("deny");
+    expect(effect(rules, `${resultServer("ses_a")}_submit_review_report`)).toBe("deny");
+    // The environment-wide server of earlier releases.
     expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("deny");
     // Everything else is the agent's own decision.
     expect(effect(rules, "edit")).toBe("ask");
@@ -89,7 +100,7 @@ describe("session isolation", () => {
   test("a new session denies every Orkestrator server until its first turn", () => {
     const rules = openCode2CreateRules([]);
     expect(effect(rules, `${own}_send_message`)).toBe("deny");
-    expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("deny");
+    expect(effect(rules, `${resultServer("ses_a")}_submit_review_report`)).toBe("deny");
     for (const prefix of [OPENCODE2_DESIGN_MCP_PREFIX, OPENCODE2_ARTIFACTS_MCP_PREFIX] as const) {
       expect(effect(rules, `${openCode2SessionMcpServer(prefix, "ses_a")}_x`)).toBe("deny");
     }
@@ -160,11 +171,12 @@ describe("turn rules", () => {
       readOnly: true,
       workflowResultTool: "submit_review_report",
     });
-    expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("allow");
-    expect(effect(rules, "orkestrator_workflow_result_validate_workflow_result")).toBe("allow");
-    expect(effect(rules, "orkestrator_workflow_result_submit_address_findings_result")).toBe(
-      "deny",
-    );
+    const mine = resultServer("ses_a");
+    expect(effect(rules, `${mine}_submit_review_report`)).toBe("allow");
+    expect(effect(rules, `${mine}_validate_workflow_result`)).toBe("allow");
+    expect(effect(rules, `${mine}_submit_address_findings_result`)).toBe("deny");
+    expect(effect(rules, `${resultServer("ses_b")}_submit_review_report`)).toBe("deny");
+    expect(effect(rules, "orkestrator_workflow_result_submit_review_report")).toBe("deny");
     expect(effect(rules, `${openCode2TabMcpServer("ses_a")}_ask_agents`)).toBe("deny");
     expect(effect(rules, "edit")).toBe("deny");
   });
@@ -180,10 +192,11 @@ describe("turn rules", () => {
 
   /**
    * A command's parts as 2.6.6 checks them: split at unquoted `|`, `;`, `&` and
-   * newlines, without declarations and assignments. The live test proves it.
+   * newlines, without declarations and assignments; the `&` of `2>&1` does not
+   * split. The live test proves it.
    */
   function parts(command: string): string[] {
-    return [...command.matchAll(/(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|[^|;&\n'"\\])+/gs)]
+    return [...command.matchAll(/(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|>&|[^|;&\n'"\\])+/gs)]
       .map(([part]) => part.trim())
       .filter((part) => part && !/^(?:export|declare)\s|^\w+=\S*$/.test(part));
   }
@@ -243,12 +256,39 @@ describe("turn rules", () => {
   });
 
   test("an oversized rule set is refused, not truncated", () => {
-    const huge = Array.from({ length: 600 }, (_, n) => ({
+    const huge = Array.from({ length: MAX_OPENCODE2_SESSION_RULES + 1 }, (_, n) => ({
       action: `t${n}`,
       resource: "*",
       effect: "deny" as const,
     }));
     expect(() => openCode2SteadyRules(huge, "ses_a")).toThrow("cannot hold more than");
+  });
+});
+
+describe("the names of a result turn's tools", () => {
+  const LIMIT = 64;
+  const server = resultServer("ses_a");
+
+  test.each([1, 27, 28, 48])("fit every model provider for a %i-character port", (length) => {
+    const tools = graphOutputToolNames("p".repeat(length), { short: true });
+    const rules = openCode2TurnRules([], "ses_a", {
+      workflowResultTool: tools.submit,
+      workflowResultSlots: [{ tool: tools.submit, resultKey: "key-a" }],
+      workflowResultExtraTools: ["report_progress", "ask_human", "read_artifact"],
+    });
+    for (const tool of Object.values(tools))
+      expect(effect(rules, `${server}_${tool}`)).toBe("allow");
+    const allowed = rules.filter(
+      (rule) => rule.effect === "allow" && rule.action.startsWith(`${server}_`),
+    );
+    expect(allowed.length).toBeGreaterThan(0);
+    for (const { action } of allowed) expect(action.length).toBeLessThanOrEqual(LIMIT);
+  });
+
+  test("fit every model provider for every built-in result kind", () => {
+    for (const kind of WORKFLOW_RESULT_KINDS) {
+      expect(`${server}_${workflowResultToolName(kind)}`.length).toBeLessThanOrEqual(LIMIT);
+    }
   });
 });
 

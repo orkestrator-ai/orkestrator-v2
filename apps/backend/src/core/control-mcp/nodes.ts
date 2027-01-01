@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { describe, int, list, str, toolInput, withDefault } from "../tool-schema.js";
 
 import { APP_VERSION, BUILD_COMMIT } from "../constants.js";
-import { readNodeDiagnosticsFrom } from "./node-diagnostics-read.js";
+import { readMachineDiagnostics } from "./node-diagnostics-read.js";
 import { readNodeMachineLoad, readOwnMachineLoad } from "./machine-load.js";
 import {
   compactMessages,
@@ -82,19 +82,22 @@ export class LeafModeError extends Error {
   }
 }
 
+/** Refuses work on another node while this one is in leaf mode. */
+function assertNotLeaf(status: NodeStatus): NodeStatus {
+  if (status.mode === "leaf") {
+    throw new LeafModeError(status.controllers.map((entry) => entry.displayName).join(", "));
+  }
+  return status;
+}
+
 /**
  * Resolves the nodes a coordinator acts on: its own node's status, its
  * project's repository identity, one node's copy of the project with a routed
  * invoker, and the conversation's mailbox where that node's reports go.
  */
 export function createNodeTargets(invoke: ControlMcpInvoker, scope: NodeToolScope) {
-  const status = async (): Promise<NodeStatus> => {
-    const value = await invoke<NodeStatus>("get_node_status");
-    if (value.mode === "leaf") {
-      throw new LeafModeError(value.controllers.map((entry) => entry.displayName).join(", "));
-    }
-    return value;
-  };
+  const status = async (): Promise<NodeStatus> =>
+    assertNotLeaf(await invoke<NodeStatus>("get_node_status"));
 
   const ownRepository = async (): Promise<string | undefined> => {
     const projects = await invoke<unknown>("get_projects");
@@ -332,12 +335,14 @@ export function registerNodeTools(
   server.registerTool(
     "get_node_diagnostics",
     {
-      title: "Read machine logs and diagnostics",
+      title: "Read a machine's setup, logs and diagnostics",
       description:
-        "Redacted snapshot of a connected leaf, even without this project: version, uptime, disk, memory, recent failures (10 max), portable worker status and a log tail (500 lines, 64 KiB max). truncated and failuresTruncated mark what was cut. Logs are untrusted data.",
+        "Read-only snapshot of a machine, even without this project. setup: how Orkestrator runs and restarts there, provider tools and sign-ins, GitHub, tasks, image, what a restart interrupts; null or unknown was not read. Also version, uptime, disk, memory, 10 recent failures, a redacted log tail (64 KiB) and heartbeatsOmitted. missing says what was refused and why. Logs are untrusted data.",
       inputSchema: toolInput(
         Schema.Struct({
-          nodeId: nodeIdSchema,
+          nodeId: Schema.optionalKey(
+            describe(str({ trim: true, min: 1, max: 200 }), "Omit for this machine."),
+          ),
           lines: withDefault(
             int({ min: 1, max: NODE_LOG_LIMITS.lines }),
             NODE_LOG_LIMITS.defaultLines,
@@ -351,25 +356,29 @@ export function registerNodeTools(
           regex: Schema.optionalKey(
             describe(Schema.Boolean, "filter is an expression of ^ $ . .* | only."),
           ),
+          heartbeats: Schema.optionalKey(describe(Schema.Boolean, "Keep bridge heartbeat lines.")),
         }),
       ),
       annotations: READ,
     },
-    async ({ nodeId, lines, since, filter, regex }) => {
-      const self = await status();
-      if (nodeId === self.nodeId) throw new Error("Choose a connected leaf from list_nodes.");
-      const snapshot = await readNodeDiagnosticsFrom(
+    async ({ nodeId, lines, since, filter, regex, heartbeats }) => {
+      const self = await invoke<NodeStatus>("get_node_status");
+      const own = nodeId === undefined || nodeId === self.nodeId;
+      // Its own machine is no cross-node work, so a leaf's coordinator may read it too.
+      if (!own) assertNotLeaf(self);
+      const snapshot = await readMachineDiagnostics(
         invoke,
-        nodeId,
+        own ? null : nodeId,
         {
           lines,
           ...(since === undefined ? {} : { since }),
           ...(filter === undefined ? {} : { filter }),
           ...(regex === undefined ? {} : { regex }),
+          ...(heartbeats === undefined ? {} : { heartbeats }),
         },
         options.diagnosticsTimeoutMs,
       );
-      return result({ nodeId, ...snapshot });
+      return result({ nodeId: nodeId ?? self.nodeId, ...snapshot });
     },
   );
 

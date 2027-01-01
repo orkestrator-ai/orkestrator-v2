@@ -42,6 +42,19 @@ test("the Control MCP invoker forwards a call's signal to the backend's invoke",
       ["get_machine_load", { a: 2 }],
       ["get_machine_load", { a: 3 }],
     ]);
+
+    // This machine's own diagnostics need no link proof. Only this invoker says
+    // so, and it takes the gateway token out of the answer.
+    invoke.mockClear();
+    backend.setSelfAccessSource(async () => ({ token: "gateway-fixture", origins: [] }));
+    await invoker("get_node_diagnostics", { lines: 1 }, { signal: controller.signal });
+    const [command, args, invocation] = invoke.mock.calls[0]!;
+    expect([command, args]).toEqual(["get_node_diagnostics", { lines: 1 }]);
+    expect(invocation).toEqual({
+      signal: controller.signal,
+      ownDiagnostics: { redactGateway: expect.any(Function) },
+    });
+    expect(invocation!.ownDiagnostics!.redactGateway("a gateway-fixture b")).toBe("a [redacted] b");
   } finally {
     invoke.mockRestore();
     await backend.shutdown();

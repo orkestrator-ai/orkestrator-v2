@@ -238,6 +238,12 @@ export interface ReviewPackageReference {
   changedFileCount: number;
   /** Number of verified parts assigned across the reviewer panel. */
   diffChunkCount?: number;
+  /**
+   * Exact paths of the sealed diff and then of its numbered parts, so a
+   * reviewer's prompt names them and no file pattern is needed. Absent on older
+   * references and when the package has no sealed diff.
+   */
+  diffPaths?: string[];
   /** Only present on references generated before the package stopped carrying the diff. */
   diffCharacters?: number;
   limitations: string[];
@@ -559,6 +565,24 @@ export function isLegacyReviewPackage(
   );
 }
 
+/** The sealed diff's path and then each of its `chunks` parts', in order. */
+function isReviewDiffPaths(value: unknown, id: string, chunks: number): value is string[] {
+  return (
+    isStringArray(value) &&
+    value.length === chunks + 1 &&
+    value.every((path, index) => {
+      const sha256 = /-([a-f0-9]{64})\.patch$/.exec(path)?.[1];
+      if (!sha256) return false;
+      return (
+        path ===
+        (index === 0
+          ? reviewDiffArtifactPath(id, sha256)
+          : reviewDiffChunkArtifactPath(id, index, sha256))
+      );
+    })
+  );
+}
+
 export function isReviewPackageReference(
   value: unknown,
   round?: number,
@@ -578,6 +602,7 @@ export function isReviewPackageReference(
       "bytes",
       "changedFileCount",
       "diffChunkCount",
+      "diffPaths",
       "diffCharacters",
       "limitations",
       "failureSummary",
@@ -603,6 +628,8 @@ export function isReviewPackageReference(
     (value.diffChunkCount === undefined ||
       (isPositiveInteger(value.diffChunkCount) &&
         Number(value.diffChunkCount) <= REVIEW_PACKAGE_MAX_DIFF_CHUNKS)) &&
+    (value.diffPaths === undefined ||
+      isReviewDiffPaths(value.diffPaths, value.id, Number(value.diffChunkCount ?? 0))) &&
     isStringArray(value.limitations)
   );
 }

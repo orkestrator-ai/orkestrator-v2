@@ -304,6 +304,11 @@ describe("a reviewer's shell lists", () => {
       "sed -n '10,20p;40,60p' a.ts b.ts",
       "sed 50q a.ts",
       "sed --quiet -s 1,3p -- a.ts",
+      // Two patterns as the range, alone or mixed with line numbers.
+      "sed -n '/^export function a/,/^}/p' a.ts",
+      "sed -n '/a\\/b/,/[a-z]$/p; 10,20p' a.ts",
+      "sed -n '/start/,+20p' a.ts",
+      "sed -n /x/p a.ts",
     ]) {
       expect({ command, allowed: isReadOnlyShellCommand(command, sandboxed).allowed }).toEqual({
         command,
@@ -319,7 +324,19 @@ describe("a reviewer's shell lists", () => {
       "sed e a.ts",
       "sed -e 1p a.ts",
       "sed -f script.sed a.ts",
-      "sed -n /x/p a.ts",
+      // The nearest forms that write a file, run a program or change the input.
+      "sed -n '/a/,/b/w out' a.ts",
+      "sed -n '/a/,/b/p;w out' a.ts",
+      "sed -n '/a/w out' a.ts",
+      "sed -n '/a/e touch x' a.ts",
+      "sed -n '/a/,/b/{p;e}' a.ts",
+      "sed -n '/a/,/b/s/x/y/w out' a.ts",
+      "sed -n '/a/,/b/p' -i a.ts",
+      "sed -n '//p' a.ts",
+      // Where the pattern ends depends on the sed.
+      "sed -n '/[/]/w out/p' a.ts",
+      "sed -n '/[]/,/x]/w p/p' a.ts",
+      "sed -n '/a\\/w p' a.ts",
       "sed --in-place=bak 1p a.ts",
       "sed -n",
     ]) {

@@ -46,7 +46,6 @@ import {
 } from "@orkestrator/protocol/structured-review";
 import type { JsonSchema, StructuredOutputResult } from "@orkestrator/protocol/structured-output";
 import {
-  WORKFLOW_RESULT_VALIDATION_TOOL_NAME,
   workflowResultInstruction,
   workflowResultToolName,
   type WorkflowResultSubmissionState,
@@ -57,7 +56,11 @@ import {
   type ReviewWorktreeSnapshot,
   structuredReportRepairPrompt,
 } from "../build-pipeline/index.js";
-import type { ArtifactTurnDispatch, WorkflowResultRefusals } from "../workflows/index.js";
+import {
+  type ArtifactTurnDispatch,
+  commitValidatedResultText,
+  type WorkflowResultRefusals,
+} from "../workflows/index.js";
 import type { NativeAgentExecutionPolicy } from "@orkestrator/protocol/native-agent";
 import type { BuildPipelineProvider } from "../build-pipeline/provider.js";
 import {
@@ -869,7 +872,7 @@ function reviewBranchHost(host: ReviewFanoutHost): AgentBranchHost<ReviewerRecor
     resultSchema: () => STRUCTURED_REVIEW_REPORT_JSON_SCHEMA as JsonSchema,
     resultInstruction: (_reviewer, requestId, agentMcp) =>
       workflowResultInstruction("review-report", requestId, {
-        capability: agentMcp?.workflowResultCapability,
+        keyless: agentMcp?.sessionBound,
         provisionalFindings: host.takeProvisionalFindings !== undefined,
       }),
     resultTurn: (_reviewer, requestId) => ({
@@ -889,8 +892,15 @@ function reviewBranchHost(host: ReviewFanoutHost): AgentBranchHost<ReviewerRecor
       // reported on the way were progress and are replaced, not merged.
       dropProvisionalFindings(reviewer);
     },
-    commitNudgeText: (_reviewer, requestId, digest) =>
-      `Your structured report already passed \`${WORKFLOW_RESULT_VALIDATION_TOOL_NAME}\`. If it is final, commit it now by calling \`${toolName}\` with resultKey ${JSON.stringify(requestId)} (and the capability from your instructions, if one was given) and \`validatedDigest\` ${JSON.stringify(digest)}; leave \`result\` out so the large object is not sent again. If a call is rejected as unparseable, the brace count is off by one: recount and call again without shortening the report.`,
+    commitNudgeText: (reviewer, requestId, digest) =>
+      commitValidatedResultText({
+        subject: "Your structured report",
+        provider: reviewer.agent,
+        submitTool: toolName,
+        resultKey: requestId,
+        digest,
+        payload: "report",
+      }),
     clearAdmission: (reviewer) => {
       clearReviewerAdmission(reviewer);
     },

@@ -53,7 +53,7 @@ import {
   recordAgentBranchStall,
   recordAgentBranchUnavailable,
 } from "./agent-branch-stall.js";
-import { withOpenCodeReviewerShell } from "./reviewer-shell-instructions.js";
+import { withReviewerShell } from "./reviewer-shell-instructions.js";
 import {
   agentBranchResultTransport,
   prepareAgentBranchContinuation,
@@ -531,23 +531,25 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     // retry into a whole-owner failure over drift the branch's own authorised
     // validation writes caused.
     let prompt = branch.schemaRepairPrompt ?? branch.continuationPrompt;
-    let reviewShellPolicy: NativeAgentExecutionPolicy | undefined;
-    if (host.mode === "plan" && branch.agent === "opencode") {
+    let reviewPolicy: NativeAgentExecutionPolicy | undefined;
+    if (host.mode === "plan" && (branch.agent === "opencode" || branch.agent === "codex")) {
       try {
-        // Before the prompt, which says whether this policy has a shell, and
+        // Before the prompt, which says what this policy's shell runs, and
         // like every fallible argument before the at-most-once window. Once
         // `dispatching` is saved, the next await must be send.
-        reviewShellPolicy = await host.executionPolicy(branch);
+        reviewPolicy = await host.executionPolicy(branch);
       } catch (error) {
         throw new AgentBranchPolicyUnavailableError(error);
       }
     }
+    // Only OpenCode takes its policy with the prompt.
+    const reviewShellPolicy = branch.agent === "opencode" ? reviewPolicy : undefined;
     if (!prompt) {
       prompt = await host.branchPrompt(branch, index, count);
-      // The turns that get OpenCode's reviewer shell: this policy, on a
-      // session created as a reviewer's.
-      if (reviewShellPolicy && host.reviewerSession?.(branch) !== false) {
-        prompt = withOpenCodeReviewerShell(prompt, reviewShellPolicy);
+      // The turns that get a reviewer's shell: this policy, on a session
+      // created as a reviewer's.
+      if (reviewPolicy && host.reviewerSession?.(branch) !== false) {
+        prompt = withReviewerShell(branch.agent, prompt, reviewPolicy);
       }
       this.record({ operation: "reviewer.prompt", bytes: Buffer.byteLength(prompt, "utf8") });
     }
@@ -568,7 +570,7 @@ export class AgentBranchRunner<B extends AgentBranchRecord> {
     const releaseCapabilityTurn = await beginCapabilityTurn(branch.agent);
     try {
       try {
-        // Attach after the connection is resolved so broker registration happens
+        // Attach after the connection is resolved so MCP registration happens
         // outside the at-most-once window.
         await attachAgentBeforeDispatch(
           provider,

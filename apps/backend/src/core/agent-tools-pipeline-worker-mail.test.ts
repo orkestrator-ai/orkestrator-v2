@@ -24,6 +24,7 @@ import {
 } from "./build-pipeline/pipeline-worker-mail-test-support.js";
 import type { StorageService } from "./storage/service.js";
 import { WorkflowResultService } from "./workflows/result-service.js";
+import { openCodeRpc } from "./workflows/result-session-test-support.js";
 
 type RpcBody = {
   result?: {
@@ -161,18 +162,14 @@ describe("a pipeline worker's mail tools on its workflow-result server", () => {
     expect(impersonated.result?.isError).toBe(true);
   });
 
-  test("OpenCode broker authenticates mail per call and refuses impersonation", async () => {
-    const { worker, connection, resultKey } = await attempt(true, "opencode");
-    const auth = { resultKey, capability: connection.workflowResultCapability };
-    const call = (name: string, args: Record<string, unknown>) =>
-      rpc(connection.url, connection.token, "tools/call", {
-        name,
-        arguments: { ...auth, ...args },
-      });
+  test("an OpenCode worker's result connection carries its mail and refuses impersonation", async () => {
+    const { worker, connection } = await attempt(true, "opencode");
+    const call = (name: string, args: Record<string, unknown>, caller?: string) =>
+      openCodeRpc(connection, "tools/call", { name, arguments: args }, { caller });
     const listed = await call("list_mailboxes", {});
     expect(listed.result?.structuredContent?.identity).toMatchObject({ tabId: worker });
     const sent = await call("send_message", {
-      requestId: "broker-send",
+      requestId: "worker-send",
       toEnvironmentId: "e2",
       toTabId: "agent",
       body: "hello",
@@ -187,16 +184,15 @@ describe("a pipeline worker's mail tools on its workflow-result server", () => {
       (
         await call("reply_message", {
           messageId: inbound.id,
-          requestId: "broker-reply",
+          requestId: "worker-reply",
           body: "answer",
         })
       ).result?.isError,
     ).not.toBe(true);
     expect((await call("ack_message", { messageId: inbound.id })).result?.isError).not.toBe(true);
     expect((await call("list_mailboxes", { tabId: "another-worker" })).result?.isError).toBe(true);
-    expect((await call("list_mailboxes", { resultKey: "different-key" })).result?.isError).toBe(
-      true,
-    );
+    // A sub-agent inherits the tools, not the mailbox.
+    expect((await call("list_mailboxes", {}, "ses_child")).result?.isError).toBe(true);
   });
 
   test("an attempt no pipeline worker owns gets no mail tools", async () => {

@@ -1,5 +1,8 @@
+import { standingInstructionEndTold } from "@orkestrator/protocol/coordinator-standing-instruction";
+import { coordinatorStandingContext, withStandingNotice } from "./coordinator-standing-context.js";
 import {
   admittedMergeRequests,
+  readStandingInstructionNotice,
   turnMayRequestMerge,
   turnMergeRequest,
 } from "../coordinator/index.js";
@@ -17,10 +20,8 @@ import {
 } from "@orkestrator/protocol/native-terminal-rows";
 import { nativeTerminalMessages } from "./terminal-messages.js";
 import { asRecord } from "../agent-provider-runtime.js";
-import {
-  interactionModePreventsPlanMode,
-  withEnvironmentInteraction,
-} from "@orkestrator/protocol/environment-interaction";
+import { withEnvironmentInteraction } from "@orkestrator/protocol/environment-interaction";
+import { turnExecutionMode, withPlanModeGuard } from "./plan-mode-guard.js";
 import {
   tabInitialPromptRequestId,
   STARTUP_AGENT_TAB_ID,
@@ -60,7 +61,7 @@ import {
   createHash,
   ProviderUnavailableError,
 } from "./service-shared.js";
-import { promptQueueMessageMatches } from "../storage/index.js";
+import { promptQueueMessageMatches, steerSentByPerson } from "../storage/index.js";
 import {
   ORKESTRATOR_WORKSPACE_ID,
   COORDINATOR_CONTEXT_OPEN_TAG,
@@ -1033,6 +1034,7 @@ export class NativeAgentPromptDispatch {
       return this.deliverHandedOffSteer(resolved, key, input.requestId, pendingSteer.text, {
         missed,
         replacement,
+        byPerson: steerSentByPerson(pendingSteer),
       });
     }
     // Mail and pipeline steers carry no user mark. Proven absent, they are
@@ -1046,6 +1048,7 @@ export class NativeAgentPromptDispatch {
         resolved,
         pendingSteer.text,
         missed,
+        steerSentByPerson(pendingSteer),
         pendingSteer.turnRequestId,
       );
     } catch (error) {
@@ -1120,7 +1123,7 @@ export class NativeAgentPromptDispatch {
     key: string,
     steerRequestId: string,
     text: string,
-    handOff: { missed: "idle" | "mismatch"; replacement: string },
+    handOff: { missed: "idle" | "mismatch"; replacement: string; byPerson: boolean },
   ): Promise<NativeAgentDispatchOutcome> {
     let delivered: NativeAgentSessionActionOutcome;
     try {
@@ -1128,6 +1131,7 @@ export class NativeAgentPromptDispatch {
         resolved,
         text,
         handOff.missed,
+        handOff.byPerson,
         handOff.replacement,
       );
     } catch (error) {
@@ -1447,6 +1451,7 @@ export class NativeAgentPromptDispatch {
       resolved,
       action.text.trim(),
       outcome.outcome,
+      action.automated !== true,
       action.turnRequestId,
     );
   }
@@ -1455,6 +1460,7 @@ export class NativeAgentPromptDispatch {
     resolved: { key: string; session: PersistedNativeAgentSession },
     text: string,
     missed: "idle" | "mismatch",
+    byPerson: boolean,
     requestId: string = randomUUID(),
   ): Promise<NativeAgentSessionActionOutcome> {
     return deliverMissedSteer(
@@ -1464,7 +1470,7 @@ export class NativeAgentPromptDispatch {
           this.dispatchIntentInternal(dispatch, false, prepare),
         notifyPromptQueueChanged: (queueKey) => this.host.notifyPromptQueueChanged(queueKey),
       },
-      { session: resolved.session, key: resolved.key, text, missed, requestId },
+      { session: resolved.session, key: resolved.key, text, missed, byPerson, requestId },
     );
   }
 
@@ -1533,6 +1539,7 @@ export class NativeAgentPromptDispatch {
       ...(action.onMissedTurn ? { onMissedTurn: action.onMissedTurn } : {}),
       ...(action.turnRequestId ? { turnRequestId: action.turnRequestId } : {}),
       ...(origin ? { origin } : {}),
+      ...(action.automated ? { automated: true as const } : {}),
       ...(action.interrupt ? { interrupt: true as const } : {}),
       state: "prepared",
       createdAt: new Date().toISOString(),
@@ -1965,6 +1972,12 @@ export class NativeAgentPromptDispatch {
         );
         return result.session;
       }
+      input = withPlanModeGuard(input, {
+        environment: home,
+        lastTurn: session.lastDispatchedTurn,
+        failureRetry,
+        commandName: commandPlan.allowProviderCommands ? commandPlan.commandName : undefined,
+      });
       /*
        * Attach the provider before the at-most-once window opens.
        *
@@ -2111,6 +2124,12 @@ export class NativeAgentPromptDispatch {
         // What admission wrote to a coordinator conversation, and what it
         // replaced, so a proven pre-send withdrawal can put it back.
         let coordinatorTurnWrite: CoordinatorTurnWrite | undefined;
+        // The user can clear the standing instruction while this prompt is
+        // prepared: admission reads it again, and the send says what it found.
+        const standing = coordinatorStandingContext(input);
+        let standingNotice = standing?.notice ?? null;
+        /** The ended instruction whose end the sent prompt carried. */
+        let toldStandingEnd: string | undefined;
         const result = await this.host.storage.dispatchNativeAgentPromptOnce(
           session.key,
           input.requestId,
@@ -2161,10 +2180,14 @@ export class NativeAgentPromptDispatch {
               }
               // A prompt replaced during preparation (a startup with files)
               // was built from the text without the notes.
-              const preparedText =
+              const preparedText = withStandingNotice(
                 preparation.prompt === undefined
                   ? input.prompt
-                  : (notes.place?.(preparation.prompt) ?? preparation.prompt);
+                  : (notes.place?.(preparation.prompt) ?? preparation.prompt),
+                standing,
+                standing?.notice ?? null,
+                standingNotice,
+              );
               let carrier: ReturnType<typeof prepareGoalCarrier> | undefined;
               if (goalCarrier && goalText !== undefined && preparedText.endsWith(queuedText)) {
                 try {
@@ -2212,7 +2235,11 @@ export class NativeAgentPromptDispatch {
                   : undefined);
               const mode = reviewOptions
                 ? reviewOptions.mode
-                : (input.mode ?? durable.controls?.mode);
+                : turnExecutionMode(
+                    input,
+                    durable.controls?.mode,
+                    goalRequestId.startsWith("goal:"),
+                  );
               const turnAgent = executionAgent ?? input.subAgent;
               const limits = {
                 ...(mode ? { mode } : {}),
@@ -2237,12 +2264,10 @@ export class NativeAgentPromptDispatch {
                 // Resolve inheritance under the session lease: Claude's
                 // permission payload treats an omitted mode as Build.
                 mode,
-                // Every turn in a Task environment, whoever sent it. A turn a
-                // person set to Plan by hand still plans: the provider body
-                // drops the guard when `mode` is `plan`.
-                ...(input.preventPlanMode || interactionModePreventsPlanMode(home?.interactionMode)
-                  ? { preventPlanMode: true }
-                  : {}),
+                // Decided by `withPlanModeGuard`. A person's own turn in a tab
+                // they set to Plan still plans: the provider body drops the
+                // guard when `mode` is `plan`.
+                ...(input.preventPlanMode ? { preventPlanMode: true } : {}),
                 ...(reviewOptions
                   ? {
                       readOnly: true,
@@ -2313,9 +2338,18 @@ export class NativeAgentPromptDispatch {
                 });
               }
               settleChangeTurn("accepted");
-              this.host.signInResends.remember(durable, input, providerPrompt, {
-                literalPrompt: commandPlan.command === undefined && !mailInject && !recovery,
-              });
+              // A provider command may leave the block out, so it tells nothing.
+              if (standingNotice?.kind === "ended" && commandPlan.command === undefined)
+                toldStandingEnd = standingNotice.id;
+              this.host.signInResends.remember(
+                durable,
+                input,
+                // Sent again later behind a fresh block, which has the line of that time.
+                withStandingNotice(providerPrompt, standing, standingNotice, null),
+                {
+                  literalPrompt: commandPlan.command === undefined && !mailInject && !recovery,
+                },
+              );
               return {
                 dispatched: true as const,
                 ...(carrier?.fullDelivery ? { goalCarrier: carrier.fullDelivery } : {}),
@@ -2371,6 +2405,13 @@ export class NativeAgentPromptDispatch {
             ? {
                 ...this.persistedPendingDispatch({
                   ...input,
+                  // A replay puts a fresh block in front, which has the line of that time.
+                  prompt: withStandingNotice(
+                    input.prompt,
+                    standing,
+                    standing?.notice ?? null,
+                    null,
+                  ),
                   command: commandPlan.persistedIntent,
                 }),
                 ...(pendingHandoff ? { agentHandoffId: pendingHandoff.id } : {}),
@@ -2463,6 +2504,8 @@ export class NativeAgentPromptDispatch {
                   if (!workspace || workspace.id !== owner.coordinatorId || !current) {
                     throw new PromptRejectedError("The coordinator conversation is unavailable");
                   }
+                  if (standing)
+                    standingNotice = readStandingInstructionNotice(current, this.host.now());
                   coordinatorTurnWrite = {
                     projectId: owner.projectId,
                     coordinatorId: owner.coordinatorId,
@@ -2574,6 +2617,16 @@ export class NativeAgentPromptDispatch {
                                       conversation.repositoryContextRevisionAcknowledged ?? 0,
                                       coordinatorContextRevision,
                                     ),
+                                  }
+                                : {}),
+                              ...(toldStandingEnd
+                                ? {
+                                    standingInstruction:
+                                      standingInstructionEndTold(
+                                        conversation.standingInstruction,
+                                        toldStandingEnd,
+                                        new Date(this.host.now()).toISOString(),
+                                      ) ?? conversation.standingInstruction,
                                   }
                                 : {}),
                             }

@@ -261,8 +261,8 @@ for this conversation (`stg-…`); never a path or URL. Workflow snapshots use
 
 `{ requestKey, artifactId, revision, profile? }` returns an `operationId`
 immediately. `create_artifact` and `update_artifact` already preview, so this is
-for previewing again: after a capacity error, or under another profile, such as
-light or 390 px wide. `profile` defaults to dark, 768 × 480, scale 1; the capture
+for previewing again: after a capacity error, after a preview that ran out of
+time during its probes, or under another profile, such as light or 390 px wide. `profile` defaults to dark, 768 × 480, scale 1; the capture
 grows to the height of the page. One preview verifies one profile.
 
 ### get_artifact_operation
@@ -292,7 +292,8 @@ running verification; it never deletes or unpublishes anything.
 
 Errors are `{ code, message, retryClass, fieldErrors?, currentRevision? }`.
 `retryClass` tells you what to do: `after-edit` (change the source),
-`after-refresh` (re-read state, e.g. `revision_conflict`, `preview_stale`),
+`after-refresh` (re-read state, e.g. `revision_conflict`, `preview_stale`; for a
+failed preview, preview the same revision again),
 `transient` (retry the same key later), `never`.
 
 ## Chart example (runnable)
@@ -398,10 +399,15 @@ cost) in separate charts.
 
 Probes target unique `data-artifact-test` identifiers only
 (`[A-Za-z][A-Za-z0-9_-]{0,63}`), at most 20 steps, each bounded to two
-seconds. Operations: `click`, `set-number`, `fill`, `expect-text`,
+seconds in which the page could run. Operations: `click`, `set-number`, `fill`, `expect-text`,
 `expect-number` (with optional `tolerance`), `wait-visible`. Every declared
 probe must pass for a receipt; a failing probe returns the exact step and
-observed value plus a diagnostic capture. Use `addEventListener`, not
+observed value plus a diagnostic capture. `probe_out_of_time` is different: the
+preview's whole time limit came before the step could finish, which usually
+means a busy machine. The error's `retryClass` is then `after-refresh`: preview
+the same revision again before changing the page, and look for something that
+blocks the page if it happens again. If the page also raised errors or made
+blocked requests, the diagnostics list them and the class is `after-edit`. Use `addEventListener`, not
 inline `on…=` attributes (the policy forbids inline handlers). Reference
 supplied assets as `artifact-asset:<name>`.
 

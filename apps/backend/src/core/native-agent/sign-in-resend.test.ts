@@ -495,6 +495,24 @@ describe("sending it again after a sign-in", () => {
     });
   });
 
+  test("a person's refused prompt is still theirs when it is sent again", async () => {
+    for (const mark of [{ userInteraction: true }, { queuedByPerson: true }]) {
+      await withResends(async ({ resends, dispatch, session, settle }) => {
+        const { preventPlanMode: _guard, ...typed } = INPUT;
+        resends.remember(await session(), { ...typed, ...mark }, "Fix the build", {
+          literalPrompt: true,
+        });
+        resends.noteTurnEnded(await session());
+        await settle();
+        expect((await session()).signInResend).toMatchObject({ userInteraction: true });
+        await expect(resends.resendHeldPrompts()).resolves.toBe(1);
+        const sent = dispatch.mock.calls[0]![0];
+        expect(sent).toMatchObject({ queuedByPerson: true });
+        expect(sent).not.toHaveProperty("preventPlanMode");
+      });
+    }
+  });
+
   test("an interrupted turn is continued, not repeated", async () => {
     await withResends(async ({ resends, dispatch, session, settle, setRows }) => {
       setRows(interruptedRows);

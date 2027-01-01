@@ -88,6 +88,7 @@ export {
   spliceEncodedJsonBytes,
 } from "./projection-encoding.js";
 export { projectionWithoutMessages, readOmitMessages } from "./projection-without-messages.js";
+export { queuedByPerson, queuedFromClient } from "./queue-sender.js";
 export { continuesRequest, latestRequestOf } from "./request-lineage.js";
 export { withoutRetiredParameterValues } from "./retired-parameters.js";
 export {

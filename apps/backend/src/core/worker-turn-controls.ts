@@ -1,5 +1,8 @@
 import { withWorkerActionReceipt } from "./worker-action-receipts.js";
-import { interactionModePreventsPlanMode } from "@orkestrator/protocol/environment-interaction";
+import {
+  interactionModePreventsPlanMode,
+  turnPreventsPlanMode,
+} from "@orkestrator/protocol/environment-interaction";
 import { encodePublicSessionId } from "@orkestrator/protocol/public-api-resources";
 import type { CommandContext } from "./commands/index.js";
 import {
@@ -225,15 +228,20 @@ export async function runWorkerCommand(
       );
       if (resolved.command.inputPolicy?.busy === "running")
         throw new Error(`${resolved.command.name} ${LIVE_TURN_REFUSAL}`);
-      if (
-        /^\/?plan$/i.test(resolved.command.name) &&
-        interactionModePreventsPlanMode(
-          (await context.storage.getEnvironment(environmentId))?.interactionMode,
-        )
-      )
+      const interactionMode = (await context.storage.getEnvironment(environmentId))
+        ?.interactionMode;
+      const asksForPlan = /^\/?plan$/i.test(resolved.command.name);
+      if (asksForPlan && interactionModePreventsPlanMode(interactionMode))
         throw new Error(TASK_PLAN_COMMAND_REFUSAL);
       const startsTurn = !NO_TURN_KINDS.has(resolved.command.executionKind ?? "provider-prompt");
-      const mode = sessionPromptMode({ command: context }, session, undefined);
+      const sessionMode = sessionPromptMode({ command: context }, session, undefined);
+      // As `send_prompt_to_tab`: Plan saved in the tab is for a person's own prompts.
+      const mode =
+        sessionMode === "plan" &&
+        !asksForPlan &&
+        turnPreventsPlanMode({ interactionMode, byPerson: false })
+          ? "build"
+          : sessionMode;
       const outcome = await run<{ outcome: string; error?: string }>(
         context,
         "dispatch_native_agent_intent",

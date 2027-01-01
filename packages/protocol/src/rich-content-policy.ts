@@ -125,6 +125,7 @@ export const INTERACTIVE_HTML_POLICY = {
   maxPreparedBytes: 16 * MIB,
   maxRuntimeElements: 10_000,
   maxProbeSteps: 20,
+  /** In time the page could use, not wall-clock time: a busy machine is not a failed step. */
   maxProbeStepMs: 2_000,
   defaultWaitVisibleMs: 1_000,
   maxProbeTextCharacters: 1_024,

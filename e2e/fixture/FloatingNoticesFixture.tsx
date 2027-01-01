@@ -383,6 +383,7 @@ function CoordinatorSplitScene() {
               newConversationLabel="New conversation"
               onCreateConversation={() => {}}
               onRetry={() => {}}
+              onClearStandingInstruction={() => {}}
               onRetryConversation={() => {}}
               onCloseConversation={() => {}}
             />

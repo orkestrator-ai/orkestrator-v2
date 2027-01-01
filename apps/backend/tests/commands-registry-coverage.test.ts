@@ -843,7 +843,11 @@ describe("direct backend command registry coverage", () => {
         command: "enqueue_prompt_queue_message",
         args: { queueKey: "queue-1", environmentId: "env-1", message: { id: "m1" } },
         expected: queue,
-        call: { method: "enqueuePromptQueueMessage", args: ["queue-1", "env-1", { id: "m1" }] },
+        // Only the app queues through this command, so the message is a person's.
+        call: {
+          method: "enqueuePromptQueueMessage",
+          args: ["queue-1", "env-1", { id: "m1", fromPerson: true }],
+        },
       },
       {
         command: "remove_prompt_queue_message",

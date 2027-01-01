@@ -97,7 +97,12 @@ export type WorkerLaunch = ProcessWorkerLaunch | ContainerWorkerLaunch;
 
 export type SupervisedOutcome =
   | { type: "result"; result: WorkerResult }
-  | { type: "timeout"; phase: "wall" | "readiness" | "mermaid-render" }
+  | {
+      type: "timeout";
+      phase: "wall" | "readiness" | "mermaid-render";
+      /** The probe step that had started, when the limit came during the probes. */
+      probeIndex?: number;
+    }
   | { type: "memory" }
   | { type: "cancelled" }
   | { type: "crashed"; reason: "exit" | "protocol" | "output-limit" | "spawn" };
@@ -565,8 +570,12 @@ export function superviseWorker(
   });
 
   // Wall time starts before the browser launches.
+  let probeIndex: number | undefined;
   arm(deadlines.workerWallMs, () =>
-    fail({ type: "timeout", phase: "wall" }, deadlines.cleanupGraceMs),
+    fail(
+      { type: "timeout", phase: "wall", ...(probeIndex === undefined ? {} : { probeIndex }) },
+      deadlines.cleanupGraceMs,
+    ),
   );
 
   if (launch.isolation === "process") {
@@ -625,6 +634,11 @@ export function superviseWorker(
           renderTimer = arm(deadlines.mermaidRenderMs, () =>
             fail({ type: "timeout", phase: "mermaid-render" }),
           );
+        } else if (event.phase === "probe") {
+          probeIndex = event.index;
+        } else if (event.phase === "capturing") {
+          // The steps are over, so a later end is not about the last of them.
+          probeIndex = undefined;
         } else if (event.phase === "render-done" && renderTimer) {
           clearTimeout(renderTimer);
           timers.delete(renderTimer);

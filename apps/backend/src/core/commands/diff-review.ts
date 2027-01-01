@@ -333,6 +333,8 @@ async function deliver(
         requestId: messageId,
         text,
         preserveSessionMode: true,
+        // A person wrote these comments and sent them, so the turn is theirs.
+        fromPerson: true,
         requireProviderSessionId: sessionId,
       },
       (row) => {

@@ -278,6 +278,18 @@ describe("asNativeAgentSessionAction", () => {
     ).toEqual({ kind: "steer", text: "focus", onMissedTurn: "refuse", turnRequestId: "op-1" });
   });
 
+  test("carries the mark of a steer no person typed", () => {
+    expect(asNativeAgentSessionAction({ kind: "steer", text: "focus", automated: true })).toEqual({
+      kind: "steer",
+      text: "focus",
+      automated: true,
+    });
+    expect(asNativeAgentSessionAction({ kind: "steer", text: "focus", automated: false })).toEqual({
+      kind: "steer",
+      text: "focus",
+    });
+  });
+
   test("refuses a malformed missed-turn policy or turn id", () => {
     expect(() =>
       asNativeAgentSessionAction({ kind: "steer", text: "focus", onMissedTurn: "steer-anyway" }),

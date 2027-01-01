@@ -3,6 +3,7 @@ import { write, type JsonObject } from "./fake-agent-context.js";
 let pending: number | undefined;
 
 /**
+ * `PLANSWITCH` switches the agent to plan mode by itself and ends the turn.
  * `PLANEXIT` asks for a plan to be approved the way Grok does when it is in
  * plan mode, then ends the turn with the answer it got as its message.
  */
@@ -27,6 +28,18 @@ export function handlePlanExit(message: JsonObject): boolean {
   }
   if (message.method !== "session/prompt" || typeof message.id !== "number") return false;
   const params = message.params as { prompt?: Array<{ text?: string }> };
+  if (params.prompt?.[0]?.text?.startsWith("PLANSWITCH")) {
+    write({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "fake-session",
+        update: { sessionUpdate: "current_mode_update", currentModeId: "plan" },
+      },
+    });
+    write({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+    return true;
+  }
   if (!params.prompt?.[0]?.text?.startsWith("PLANEXIT")) return false;
   pending = message.id;
   write({

@@ -130,7 +130,7 @@ export function buildTerminalAgentLaunchCommand(options: {
   model?: string;
   reasoningEffort?: string;
   fastMode?: boolean;
-  /** A Task environment: Claude's own switch to plan mode is off; Shift+Tab still works. */
+  /** `turnPreventsPlanMode`: Claude's own switch to plan mode is off; Shift+Tab still works. */
   preventPlanMode?: boolean;
 }): string | null {
   const { tabType, initialPrompt, model, reasoningEffort, fastMode } = options;

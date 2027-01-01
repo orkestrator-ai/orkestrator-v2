@@ -3264,32 +3264,47 @@ A prompt environment a coordinator launches has a kind, the same
 
 | Kind | Use it for | Plan mode | Questions |
 | --- | --- | --- | --- |
-| Task (default) | Work the agent can carry out alone | The agent never enters it by itself, on any turn | None to the user. It may still message its coordinator, end its turn and carry on when answered |
+| Task (default) | Work the agent can carry out alone | The agent never enters it by itself, on any turn, a person's included | None to the user. It may still message its coordinator, end its turn and carry on when answered |
 | Interactive | Work that should ask the user, or be planned and agreed first | Allowed; the coordinator can read, accept or return the plan | Allowed |
 
-- **The rule belongs to the environment.** Every prompt sent there carries the
-  `preventPlanMode` guard (`interactionModePreventsPlanMode`, applied in
-  `native-agent/prompt-dispatch.ts`): the opening one, a later prompt, a job, a
-  scheduled prompt and mail. It holds whoever created the environment. How each
-  agent keeps to it is in
-  [agent-engines.md](agent-engines.md#plan-mode-and-task-environments).
+- **Work a coordinator sends never stops on a plan, except in an Interactive
+  environment.** Every Build turn a coordinator, a schedule, a workflow or
+  another agent sends carries the `preventPlanMode` guard: an opening prompt, a
+  later prompt, a job, a worker command, mail, and the resends and queued copies
+  of each. That covers pipeline environments, whose pipeline may have finished,
+  and environments with no kind. In a Task a person's turns carry it too. The
+  rule is `turnPreventsPlanMode`; how it is applied and how each agent keeps to
+  it is in [agent-engines.md](agent-engines.md#plan-mode-and-unattended-turns).
+- **A delegated job is told as well.** Where its turn is guarded, the prompt
+  `launch_job` writes says to work without plan mode, as a Task's opening prompt
+  does.
+- **Terminal tabs.** `launch_terminal` starts Claude without the tool that enters
+  plan mode under the same rule, and a tmux tab keeps that through restarts. Mail
+  into a tmux tab a person opened is guarded for the turn it starts, and waits
+  while that tab is in Plan.
 - **A person still can.** The guard stops only the agent's own switch. A turn
   whose mode a person set to Plan in the tab plans as before.
 - **Task and plan together are refused.** `conversationMode: "plan"` with a Task
   launch, or a plan-mode job or prompt sent to a Task environment, fails before
-  anything starts and says plan mode needs an Interactive environment.
-- **A coordinator's prompt there builds.** `send_prompt_to_tab` with no
-  `conversationMode` asks for Build in a Task environment, so it never takes the
-  Plan a person left selected in that tab. Their choice stays for their own
-  prompts. In other environments it uses the tab's mode.
-- **No kind, no change.** Environments made before this, by the CLI without a
-  kind, or by a pipeline have none and behave as they did.
+  anything starts and says plan mode needs an Interactive environment. In a
+  pipeline environment or one with no kind, `conversationMode: "plan"` still
+  plans.
+- **A coordinator's prompt builds unless it asks to plan.** `send_prompt_to_tab`
+  with no `conversationMode`, and `run_worker_command` for anything but `/plan`,
+  ask for Build outside Interactive environments, so they never take the Plan a
+  person left selected in that tab. Their choice stays for their own prompts. In
+  an Interactive environment both use the tab's mode. OpenCode has profiles
+  instead of a mode, so outside a Task its tab keeps its own. Mail names no mode
+  and builds too outside Interactive environments, except mail the user wrote,
+  which follows the tab.
 - **Other machines.** A node that predates the kinds would ignore them, so a
   launch or fork there is refused, before anything runs, with the advice to
   update it (hello capability `coordinator-worker-plans`). So are `launch_job`
   and `send_prompt_to_tab` into a Task environment there, because that node
   sends no guard with them. Mail is not refused: a worker that waits for a reply
-  would be stranded.
+  would be stranded. In a pipeline environment or one with no kind nothing is
+  refused: a node that predates the rule accepts the work and lets its agent
+  plan, as it did before.
 
 ### The context block
 
@@ -3660,7 +3675,56 @@ While Authorized merge is Autonomous the rule names that as a further sign that
 the user wants progress without being asked. It grants nothing new: Authorized
 merge, deletions, account switches and every other approval stay as they are.
 Nothing in the backend enforces the rule or wakes a coordinator that went idle
-with work left.
+with work left (a later ticket, ork-1323, adds the wake).
+
+#### The stored standing instruction
+
+The user's "keep going" words (for example "build all the tickets") are kept
+outside the conversation, so a compaction or a restart cannot lose them. The
+main coordinator saves them with `standing_instruction` (`action: save`, `text`,
+`summary`, optional `endsAt` or `endsWhen`); the record is
+`CoordinatorConversation.standingInstruction`
+(`packages/protocol/src/coordinator-standing-instruction.ts`). The field is
+optional, so no migration is needed and an older backend ignores it.
+
+- One instruction per main conversation; a new save replaces it and keeps the
+  original `savedAt`. `sourceTurnStartedAt` names the user message it came from.
+  The wake ticket reads whether it is active, since when and from which message.
+- Only a turn the user started may save or widen it. A mail, status or timer
+  turn is refused with the reason, because its text is untrusted
+  (`set_coordinator_standing_instruction` checks `lastTurnOrigin`, the status
+  flag, the scheduler's `turnOrigin` and `userTurnActive`). Any turn may mark it
+  `finish`. A save in the turn during which the user cleared it is refused too:
+  the clear is newer than the message that turn acts on. A later user turn may
+  save again.
+- `endsAt` (a future time within a year) ends it by the clock: after it, the
+  record reads `expired` and is no longer active. A time without an offset is
+  read in the user's zone (`CoordinatorWorkspace.userTimeZone`, else this
+  machine's), as `create_schedule` does, and the answer names it in
+  `timeZoneUsed`. `endsWhen` is a condition in words that the coordinator judges.
+- A record whose end cannot be read (an `endedAt` without a known `endedBy`, an
+  invalid `endsAt`) is no instruction: dropping only that field would set stopped
+  work going again.
+- The context block shows it on every turn, also after a compaction, as one
+  bounded, JSON-quoted line before the pending-work line, also while worker
+  controls are unavailable (agent messaging off). A clear or an expiry is told
+  on every turn until one that carried it reached the provider, which is recorded
+  as `endToldAt` (`standingInstructionEndNotice`); a coordinator's own finish is
+  not told. Side agents and Orkestrator's main conversation do not get the line
+  or the tool.
+- The block is built before the turn is admitted, so admission reads the record
+  again in the write that records the turn, and the send carries what it found
+  (`native-agent/coordinator-standing-context.ts`). A clear after that is told on
+  the next turn.
+- The coordinator's view shows the text with a Clear button
+  (`CoordinatorStandingInstructionStrip`). `clear_coordinator_standing_instruction`
+  takes effect at once; an ended record stays until dismissed or replaced. It
+  names the instruction the user sees by its `id`, which every save renews: when
+  another has replaced it, nothing changes and the view shows that one and says
+  so. Dismissing one whose time passed only hides it (`dismissedAt`), so the
+  coordinator is still told that the time passed, never that the user cleared it.
+- It grants no permission: Authorized merge, deletions, releases and account
+  switches work as before. A new main after Change agent does not inherit it.
 
 The async contract, the `nextStep` of delegation results and the
 [status notices](#status-wakes) agree with it: start what else can run, then

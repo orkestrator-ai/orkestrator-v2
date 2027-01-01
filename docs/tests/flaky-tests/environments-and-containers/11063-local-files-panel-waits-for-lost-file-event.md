@@ -56,7 +56,7 @@ The same suite had passed on the branch at 20:43, before `main` was merged in.
   script above lost 6 of 8 events.
 - **Stress:** `bunx playwright test --config e2e/agent-testing/playwright.browser.config.ts container-files-wiring.spec.ts -g "announcement arrived while hidden" --workers=1 --repeat-each=4`
   with `ORKESTRATOR_AGENT_TEST_DOCKER=1`: 4 of 4. After merging
-  `main` at `f693b8cb70`: the whole file 3 of 3, then the test 4 of 4.
+  `main` at `63b5e2b425`: the whole file 3 of 3, then the test 4 of 4.
 - **Still catches the fault:** with the panel's background read switched off in
   `apps/web/src/hooks/useFilesPanel.ts`, the fixed test fails where the file must
   appear after return. Restart the profile after such an edit: Vite also relies

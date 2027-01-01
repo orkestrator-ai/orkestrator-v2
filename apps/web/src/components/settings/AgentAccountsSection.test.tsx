@@ -24,16 +24,18 @@ const usage: PlanUsageSnapshot = {
   fetchedAt: new Date(0).toISOString(),
 };
 let usageResult: PlanUsageSnapshot = usage;
-let usageRead: (() => Promise<PlanUsageSnapshot>) | undefined;
+let usageRead: ((accountId: unknown) => Promise<PlanUsageSnapshot>) | undefined;
+let listRead: (() => Promise<AgentAccountsSnapshot>) | undefined;
+let switchRefusal: string | undefined;
 
 function answer(command: string, args: Record<string, unknown>): Promise<unknown> {
   calls.push({ command, args });
   {
     switch (command) {
       case "list_agent_accounts":
-        return Promise.resolve(snapshot);
+        return listRead ? listRead() : Promise.resolve(snapshot);
       case "get_agent_account_usage":
-        return usageRead ? usageRead() : Promise.resolve(usageResult);
+        return usageRead ? usageRead(args.accountId) : Promise.resolve(usageResult);
       case "get_agent_account_login":
         return Promise.resolve(login);
       case "start_agent_account_login":
@@ -51,6 +53,7 @@ function answer(command: string, args: Record<string, unknown>): Promise<unknown
         };
         return Promise.resolve(login);
       case "set_active_agent_account":
+        if (switchRefusal) return Promise.reject(new Error(switchRefusal));
         snapshot = {
           active: { ...snapshot.active, codex: String(args.accountId) },
           accounts: snapshot.accounts.map((account) => ({
@@ -128,6 +131,8 @@ beforeEach(() => {
   onAccountsChanged.mockClear();
   usageResult = usage;
   usageRead = undefined;
+  listRead = undefined;
+  switchRefusal = undefined;
   login = { state: "idle" };
   snapshot = {
     active: { claude: "default", codex: "default" },
@@ -434,6 +439,45 @@ describe("AgentAccountsSection", () => {
     // The host login is no longer active, so it can be switched back to.
     const host = screen.getByRole("listitem", { name: "Host login" });
     expect(within(host).getByRole("button", { name: "Use" })).toBeTruthy();
+  });
+
+  test("using an account that is gone says so once and drops its row", async () => {
+    const gone = "Unknown agent account";
+    usageRead = (accountId) =>
+      accountId === ADDED_ID ? Promise.reject(new Error(gone)) : Promise.resolve(usage);
+    switchRefusal = gone;
+    await mount();
+    const added = await screen.findByRole("listitem", { name: "second@example.com" });
+    // The usage line has already read the missing account.
+    await within(added).findByText(gone);
+    expect(screen.queryByRole("alert") === null).toBe(true);
+    snapshot = { ...snapshot, accounts: snapshot.accounts.filter((a) => a.id !== ADDED_ID) };
+
+    fireEvent.click(within(added).getByRole("button", { name: "Use" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("listitem", { name: "second@example.com" }) === null).toBe(true),
+    );
+    expect(screen.getByRole("alert").textContent).toBe(gone);
+    expect(screen.getAllByText(gone)).toHaveLength(1);
+    expect(onAccountsChanged).not.toHaveBeenCalled();
+  });
+
+  test("a refused switch keeps its answer and the list when the list cannot be read again", async () => {
+    switchRefusal = "The switch was refused";
+    await mount();
+    const added = await screen.findByRole("listitem", { name: "second@example.com" });
+    const use = within(added).getByRole<HTMLButtonElement>("button", { name: "Use" });
+    const listReads = () => calls.filter((c) => c.command === "list_agent_accounts").length;
+    const readsBefore = listReads();
+    listRead = () => Promise.reject(new Error("The machine did not answer"));
+
+    fireEvent.click(use);
+
+    await waitFor(() => expect(listReads()).toBe(readsBefore + 1));
+    await waitFor(() => expect(use.disabled).toBe(false));
+    expect(screen.getByRole("alert").textContent).toBe("The switch was refused");
+    expect(accountOrder()).toEqual(["Host login", "second@example.com"]);
   });
 
   test("removing an account needs a second click", async () => {

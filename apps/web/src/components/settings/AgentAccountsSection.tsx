@@ -660,7 +660,13 @@ export function AgentAccountsSection({
       onAccountsChanged?.();
       if (activeChanged) setUsageReloadToken((token) => token + 1);
     } catch (cause) {
-      if (mounted.current) setError(messageOf(cause));
+      if (!mounted.current) return;
+      setError(messageOf(cause));
+      // A refusal often means this list is out of date: the account is gone. Its
+      // row would stay and repeat the refusal as its usage. The answer to the
+      // action stands, so a failed read here does not replace it.
+      const current = await listAgentAccounts(machine).catch(() => null);
+      if (current && mounted.current) setSnapshot(current);
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -747,7 +753,7 @@ export function AgentAccountsSection({
       </div>
 
       {error ? (
-        <p className="mt-3 flex items-start gap-2 text-xs text-failure">
+        <p role="alert" className="mt-3 flex items-start gap-2 text-xs text-failure">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           {error}
         </p>

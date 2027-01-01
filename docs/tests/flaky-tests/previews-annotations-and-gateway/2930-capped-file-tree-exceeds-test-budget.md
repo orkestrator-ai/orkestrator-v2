@@ -291,10 +291,30 @@ assertion, in the phone layout after the final reload.
   `build/.turbo` and the projects drawer, not this folder. The trace again
   exceeded the 64 MiB sanitizer limit. The case was not rerun alone.
 
+## Second recurrence on 2026-12-31, the same empty `src`
+
+Linux, base `f6c3deff8`, branch `webkit-scroll-jump-4208da2ad5c4-r1` at
+`293e8348c`, which changes only the transcript scroll controller and its helpers,
+two component browser specs with a helper, and documents. The Test step of a build
+ran `mise run test:agent:browser:isolated` once (three shards, one worker each):
+50, 36 and 12 cases passed and this one failed, at the same last assertion
+(`e2e/agent-testing/browser-gateway.spec.ts:1042`) with the same message.
+
+- **Seen in the failure snapshot:** the same state as above. `build` and `.turbo`
+  were expanded with `fresh.o` and `inactive.o` listed, and `src` was expanded
+  with an empty list, no error and no loading text. The open tab was a terminal
+  and no transcript was on the page.
+- **Not caused by that branch:** no file panel component, nor `useFilesPanel`,
+  imports the changed scroll modules, and the earlier recurrence shows the same
+  state without them.
+- **Not known at the time:** why the list stayed empty; the next section has the
+  cause. The trace again exceeded the 64 MiB sanitizer limit, which
+  the run also reported as an error outside any test. The case was not rerun alone.
+
 ## Recurrence and resolution (2026-12-31), `src` open but out of view
 
-- **Answers the recurrence above:** same assertion, same layout, and its base
-  `9459fc71d` contains the change named below.
+- **Answers both recurrences above:** same assertion, same layout, and their bases
+  `9459fc71d` and `f6c3deff8` contain the change named below.
 - **Observed:** on `main` at `45a9b88dc` the case failed on every run, also
   alone: after the last reload, at phone width, `cap-source.ts` was not visible
   within 30 s. This was a steady failure, not a flake.

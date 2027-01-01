@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { definePaintedFrames, type EachPaintedFrame } from "./painted-frames";
+import { slowEveryFrame } from "./slow-frames";
 import { scrollQuiet } from "./scroll-quiet";
 import { startAnchorProbe, stopAnchorProbe } from "./transcript-anchor-probe";
 
@@ -186,20 +187,6 @@ async function expectFollowedFolds(page: Page, ...names: string[]) {
       `distance from the end during ${name}`,
     ).toBeLessThanOrEqual(2);
   }
-}
-
-/** Gives every frame from here on 40 ms of work, as a busy host does. */
-async function slowEveryFrame(page: Page) {
-  await page.evaluate(() => {
-    const work = () => {
-      requestAnimationFrame(work);
-      const until = performance.now() + 40;
-      while (performance.now() < until) {
-        // A loaded page: in WebKit every sample is late (flake 10774).
-      }
-    };
-    requestAnimationFrame(work);
-  });
 }
 
 /** Waits for every running fold or open animation to finish. */

@@ -327,7 +327,7 @@ export class NativeAgentSuborkService {
         readOnlyAcceptanceCheck(guard, async (attempt) => this.guardedAttempt(attempt.resultKey)),
       );
     }
-    const gate = new ElapsedPollGate(this.pollIntervalMs);
+    const gate = new ElapsedPollGate(this.pollIntervalMs, options.now ? { now: options.now } : {});
     this.pollGate = {
       count: (scope) => gate.count(scope, "explicit"),
       exhausted: (scope, count, limit) => gate.exhausted(scope, count, limit),

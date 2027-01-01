@@ -706,6 +706,42 @@ describe("what waits on the user on one machine", () => {
     expect(JSON.stringify(answer)).not.toContain("WXYZ");
   });
 
+  test("a coordinator that stopped, or said that everything left needs the user, is one item", async () => {
+    const standingInstruction = {
+      id: "i1",
+      text: "Build everything.",
+      summary: "Everything",
+      savedAt: at(1),
+      sourceTurnStartedAt: at(1),
+    };
+    const told = async (standingWake: Record<string, unknown>, extra = {}) =>
+      (
+        await world({
+          workspaces: [
+            coordinator(
+              {},
+              {
+                lastTurnStartedAt: at(2),
+                standingInstruction,
+                standingWake: { instructionId: "i1", attempts: 3, ...standingWake },
+                ...extra,
+              },
+            ),
+          ],
+        }).read()
+      ).items.map(({ kind, title }) => `${kind}: ${title}`);
+    const stopped = { stopped: { at: at(3), reason: "no-new-work", wakes: 3 } };
+    expect(await told(stopped)).toEqual([
+      "waiting: The coordinator stopped. It was woken 3 times and started no new work.",
+    ]);
+    expect(
+      await told({ needsUser: { turn: at(2), at: at(3), text: "Merge the ready ones." } }),
+    ).toEqual(["waiting: Everything left needs you: Merge the ready ones."]);
+    expect(await told({})).toEqual([]);
+    // The user wrote to it since.
+    expect(await told(stopped, { lastUserTurnStartedAt: at(4) })).toEqual([]);
+  });
+
   test("an unreadable approval store is named under every project", async () => {
     const { read } = world({ actions: new Error("locked") });
     const answer = await read({ projectIds: ["app", "quiet"] });

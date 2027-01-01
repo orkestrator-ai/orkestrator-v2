@@ -4,6 +4,10 @@ import {
   standingInstructionState,
   type CoordinatorStandingInstruction,
 } from "@orkestrator/protocol/coordinator-standing-instruction";
+import {
+  standingWakeStopText,
+  type StandingWakeNotice,
+} from "@orkestrator/protocol/coordinator-standing-wake";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -41,14 +45,18 @@ function useNow(endsAt: string | undefined): number {
  * coordinator's transcript: its text, how long it stands, and one button to
  * clear it. Clearing takes effect at once; the coordinator hears of it on its
  * next turn. An instruction that ended on its own stays, saying so, until the
- * user dismisses it. Nothing here grants a permission.
+ * user dismisses it. While nobody is working on it, it says why and what to do.
+ * Nothing here grants a permission.
  */
 export function CoordinatorStandingInstructionStrip({
   instruction,
+  notice,
   busy,
   onClear,
 }: {
   instruction: CoordinatorStandingInstruction;
+  /** Why nobody is working on it now: it is no longer woken, or waits for the user. */
+  notice?: StandingWakeNotice;
   busy: boolean;
   onClear: () => void;
 }) {
@@ -78,6 +86,17 @@ export function CoordinatorStandingInstructionStrip({
         <p className="max-h-20 overflow-auto break-words whitespace-pre-wrap text-xs text-muted-foreground">
           {instruction.text}
         </p>
+        {active && notice ? (
+          <p
+            role="status"
+            data-coordinator-standing-notice={notice.kind}
+            className="max-h-20 overflow-auto break-words whitespace-pre-wrap text-xs text-amber-400"
+          >
+            {notice.kind === "stopped"
+              ? `Stopped ${when(notice.at)}. ${standingWakeStopText(notice.reason, notice.wakes)} Send it a message to go on.`
+              : `Waiting for you: ${notice.text}`}
+          </p>
+        ) : null}
         <p className="text-xs text-muted-foreground">
           Since {when(instruction.savedAt)}
           {instruction.endsAt ? `. Until ${when(instruction.endsAt)}` : ""}

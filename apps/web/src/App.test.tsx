@@ -442,6 +442,7 @@ mock.module("@/lib/backend", () => ({
   prepareEnvironmentAgentLaunch: mockPrepareEnvironmentAgentLaunch,
   listBuildPipelines: mockListBuildPipelines,
   listUnfinishedDeletions: async () => [],
+  listStoppedCoordinators: async () => [],
   listMultiReviewWorkflows: mockListMultiReviewWorkflows,
   getMultiReviewWorkflowConditional: mockGetMultiReviewWorkflowConditional,
   listPromptQueues: mockListPromptQueues,

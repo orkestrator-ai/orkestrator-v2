@@ -13,7 +13,9 @@ import {
   type PersistedAgentMailStore,
   type PersistedMailbox,
 } from "./agent-mail-store.js";
+import { AGENT_MAIL_SUPERSEDED_REASON } from "./agent-mail-injects.js";
 import { budgetSenderOf, mailPairKey } from "./agent-mail-pairs.js";
+import { expireMessage, isObsoleteStandingWake } from "./agent-mail-standing-wakes.js";
 import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 
 const log = createLogger("agent-mail");
@@ -312,6 +314,7 @@ export class AgentMailBudgets {
    * The hourly limit is a runaway guard, not a request for a person to step
    * in, so it clears itself. Oldest first, and only as many as the window has
    * room for, so a burst is spread across the hour rather than replayed at once.
+   * A standing wake that no longer applies is dropped instead and uses no room.
    */
   async releaseHourlyHeldAgentMail(): Promise<number> {
     const settings = normalizeAgentMessagingSettings(
@@ -342,6 +345,11 @@ export class AgentMailBudgets {
           )
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
         for (const message of held) {
+          if (await isObsoleteStandingWake(this.repos.coordinators, message)) {
+            expireMessage(store, mailbox.mailboxId, message, AGENT_MAIL_SUPERSEDED_REASON);
+            changed.add(mailbox);
+            continue;
+          }
           const senderMailboxId = budgetSenderOf(message);
           if (!senderMailboxId) continue;
           if (

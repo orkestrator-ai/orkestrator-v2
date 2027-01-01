@@ -56,6 +56,18 @@ test("three environments on two machines are three, and one with two questions i
   });
 });
 
+test("a stopped coordinator is a failure of no environment", () => {
+  const stopped = row("error", "project-1", {
+    target: { kind: "coordinator", projectId: "project-1", stoppedAt: "2027-01-01T03:00:00.000Z" },
+  });
+  expect(countAttention([stopped])).toMatchObject({ "needs-you": 1, failures: 1 });
+  expect(rowsForFilter([stopped], "failures")).toEqual([stopped]);
+  expect(environmentsNeedingUser([stopped], self)).toEqual([]);
+  expect(
+    rowsToVisitNext([stopped], { nodeId: self, environmentId: "e", tabId: "t" }, self),
+  ).toEqual([]);
+});
+
 test("a deletion that did not finish is a failure of no environment", () => {
   const unfinished = row("error", "env-gone", {
     target: { kind: "deletion", environmentId: "env-gone", failedAt: "2026-12-01T00:00:00.000Z" },
@@ -119,7 +131,7 @@ describe("rowsToVisitNext", () => {
       at("finished", "env-f2", 3),
     ];
     const order = rowsToVisitNext(rows, origin, self).map(
-      ({ target }) => target.kind !== "account" && target.environmentId,
+      ({ target }) => "environmentId" in target && target.environmentId,
     );
     expect(order).toEqual(["env-q1", "env-q2", "env-e1", "env-e2", "env-f1", "env-f2"]);
   });

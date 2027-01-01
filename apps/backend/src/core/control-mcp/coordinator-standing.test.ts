@@ -62,6 +62,22 @@ describe("the standing instruction tool", () => {
     );
   });
 
+  test("needs_user passes what the user must decide", async () => {
+    harness.overrides.set("set_coordinator_standing_instruction", () => ({ outcome: "waiting" }));
+    const said = await request("main", "tools/call", {
+      name: STANDING_INSTRUCTION_TOOL,
+      arguments: { action: "needs_user", text: "Merge the five ready pull requests." },
+    });
+    expect(said.structuredContent).toEqual({ outcome: "waiting" });
+    expect(
+      harness.invocations.findLast(
+        ({ command }) => command === "set_coordinator_standing_instruction",
+      )!.args,
+    ).toMatchObject({
+      input: { action: "needs_user", text: "Merge the five ready pull requests." },
+    });
+  });
+
   test("an unknown action is refused before anything is sent", async () => {
     const sentCount = () =>
       harness.invocations.filter(

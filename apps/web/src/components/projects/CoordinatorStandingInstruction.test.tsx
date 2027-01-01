@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, jest, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { CoordinatorStandingInstruction } from "@orkestrator/protocol/coordinator-standing-instruction";
+import type { StandingWakeNotice } from "@orkestrator/protocol/coordinator-standing-wake";
 import { CoordinatorStandingInstructionStrip } from "./CoordinatorStandingInstruction";
 
 afterEach(() => {
@@ -76,6 +77,32 @@ describe("CoordinatorStandingInstructionStrip", () => {
         "expired",
       ),
     );
+  });
+
+  test("says why nobody is working on it, only while it is active", () => {
+    const at = "2027-01-01T03:00:00.000Z";
+    const shown = (
+      notice: StandingWakeNotice,
+      fields: Partial<CoordinatorStandingInstruction> = {},
+    ) => (
+      <CoordinatorStandingInstructionStrip
+        instruction={{ ...instruction, ...fields }}
+        notice={notice}
+        busy={false}
+        onClear={() => {}}
+      />
+    );
+    const { rerender } = render(shown({ kind: "stopped", at, reason: "no-new-work", wakes: 3 }));
+    expect(screen.getByRole("status").textContent).toMatch(
+      /^Stopped .*It was woken 3 times and started no new work\. Send it a message to go on\.$/,
+    );
+    const waiting = { kind: "needs-user", at, text: "Merge the five pull requests." } as const;
+    rerender(shown(waiting));
+    expect(screen.getByRole("status").textContent).toBe(
+      "Waiting for you: Merge the five pull requests.",
+    );
+    rerender(shown(waiting, { endedAt: at, endedBy: "coordinator" }));
+    expect(screen.queryByRole("status") === null).toBe(true);
   });
 
   const stateShown = () =>

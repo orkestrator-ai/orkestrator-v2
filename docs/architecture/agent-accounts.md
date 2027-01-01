@@ -177,7 +177,8 @@ deletes its directory and, on macOS, its Keychain entry.
 When the backend refuses a switch, rename, removal or automatic-switching
 change, Settings shows the refusal above the list and reads the list again. An
 account that no longer exists (`Unknown agent account`) therefore loses its
-row, and the refusal is not repeated as that row's usage.
+row. If the list cannot be read, the row stays, but its usage line does not
+repeat the refusal.
 
 ## Login
 

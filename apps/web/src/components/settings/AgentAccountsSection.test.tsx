@@ -480,6 +480,32 @@ describe("AgentAccountsSection", () => {
     expect(accountOrder()).toEqual(["Host login", "second@example.com"]);
   });
 
+  test("a gone account's row does not repeat the refusal when the list cannot be read again", async () => {
+    const gone = "Unknown agent account";
+    // Both rows fail alike, but only one of them is the account acted on.
+    usageRead = () => Promise.reject(new Error(gone));
+    switchRefusal = gone;
+    await mount();
+    const added = await screen.findByRole("listitem", { name: "second@example.com" });
+    const host = screen.getByRole("listitem", { name: "Host login" });
+    await within(added).findByText(gone);
+    await within(host).findByText(gone);
+    const use = within(added).getByRole<HTMLButtonElement>("button", { name: "Use" });
+    const listReads = () => calls.filter((c) => c.command === "list_agent_accounts").length;
+    const readsBefore = listReads();
+    listRead = () => Promise.reject(new Error("The machine did not answer"));
+
+    fireEvent.click(use);
+
+    await waitFor(() => expect(listReads()).toBe(readsBefore + 1));
+    await waitFor(() => expect(use.disabled).toBe(false));
+    expect(screen.getByRole("alert").textContent).toBe(gone);
+    expect(accountOrder()).toEqual(["Host login", "second@example.com"]);
+    expect(within(added).queryByText(gone) === null).toBe(true);
+    // The other login's own failure is still news.
+    expect(within(host).getByText(gone)).toBeTruthy();
+  });
+
   test("removing an account needs a second click", async () => {
     await mount();
     const added = await screen.findByRole("listitem", { name: "second@example.com" });

@@ -28,7 +28,8 @@ not reported and the file was not rerun alone at the time.
   accounts again. The missing account's row goes, its usage line with it, and
   the answer to the switch stays. That answer is now an alert, which screen
   readers announce. If the list cannot be read, the answer and the list stay as
-  they were.
+  they were, and the row's usage line leaves out the text the answer already
+  gives.
 - **The test** makes the usage line read the missing account first, so every run
   starts from the state that failed. It then expects the error in the section's
   alert, the row gone and the text once. No timeout, retry or skip was added.

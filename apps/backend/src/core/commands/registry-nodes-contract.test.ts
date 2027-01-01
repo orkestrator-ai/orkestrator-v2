@@ -157,3 +157,13 @@ test("invoke_on_node routes the call unchanged and never sets the envelope itsel
   );
   expect(calls).toEqual([args]);
 });
+
+test("repair_node_link hands over the machine and what the user agreed to end", async () => {
+  const input = await received(
+    "repair_node_link",
+    { nodeId: "bk_a", accepted: ["remote-access-key"] },
+    (repair) => ({ nodeCoordination: { linkRepair: { repair } } }),
+    { outcome: "repaired", ends: ["remote-access-key"] },
+  );
+  expect(input).toEqual(["bk_a", ["remote-access-key"]]);
+});

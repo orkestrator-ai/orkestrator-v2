@@ -595,3 +595,39 @@ for (const width of [390, 1280]) {
     expect(requested[0]).toMatchObject({ version: "2.26.0" });
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`a refused link is repaired from the row and the log view at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/machines-settings?machine=node&refused=remote-access-key");
+    const row = page.getByTestId("machine-row").nth(1);
+    const button = row.getByRole("button", { name: /^Repair link to/ });
+    await expect(button).toBeVisible();
+    const box = (await button.boundingBox())!;
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+
+    await page.getByRole("button", { name: /^Settings for Desk/ }).click();
+    const settings = page.getByRole("dialog", { name: /^Desk with/ });
+    const repair = settings.getByRole("button", { name: /^Repair link to/ });
+    const notice = (await settings.getByTestId("link-refused").boundingBox())!;
+    expect(notice.x).toBeGreaterThanOrEqual(0);
+    expect(notice.x + notice.width).toBeLessThanOrEqual(width);
+    await repair.click();
+    const confirm = page.getByRole("alertdialog");
+    await expect(confirm).toContainText("forgets the key it trusts");
+    await expect(confirm.getByRole("button", { name: "Cancel" })).toBeInViewport();
+    // Cancelling ends nothing and leaves the settings open.
+    await page.keyboard.press("Escape");
+    await expect(confirm).toBeHidden();
+    await expect(settings).toBeVisible();
+
+    await repair.click();
+    await confirm.getByRole("button", { name: "Repair link" }).click();
+    await expect(confirm).toContainText("choose Trust key");
+    await confirm.getByRole("button", { name: "Done" }).click();
+    await expect(settings.getByLabel("Backend log", { exact: true })).toBeVisible();
+    await expect(settings.getByTestId("link-refused")).toBeHidden();
+  });
+}

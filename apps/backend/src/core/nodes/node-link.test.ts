@@ -530,3 +530,89 @@ test("the relay target says whether the node takes coded invoke bodies", async (
   expect(link.transport()?.codedInvokeBodies).toBe(true);
   link.stop();
 });
+
+test("a repair detaches and attaches over the live route, and counts as a new connection", async () => {
+  const { leaf, link, network, proof, sent } = await proofLink();
+  // Without the proof the attachment would stay open to the next client that offers one.
+  await expect(link.rebind()).rejects.toThrow("still starting");
+  expect(sent).toEqual([]);
+  proof.known = PROOF;
+  const { epoch } = link.view;
+  const hellos = leaf.requests.length;
+  await link.rebind();
+  expect(sent).toEqual([
+    ["detach_controller", null, null],
+    ["attach_controller", PROOF, "1"],
+  ]);
+  expect(leaf.requests.slice(hellos).every((entry) => entry.command)).toBe(true);
+  expect(link.view).toMatchObject({ state: "connected", epoch: epoch + 1 });
+  // The heartbeat goes on.
+  expect(network.timers.pending.size).toBeGreaterThan(0);
+  link.stop();
+});
+
+test("a repair that stops halfway reconnects, and connecting attaches again", async () => {
+  let fail = true;
+  const { link, leaf, proof, sent } = await proofLink(async () => {
+    if (!fail) return;
+    fail = false;
+    throw new TypeError("fetch failed");
+  });
+  proof.known = PROOF;
+  await expect(link.rebind()).rejects.toThrow("stopped halfway");
+  await settle();
+  expect(link.connected).toBe(true);
+  expect(sent.map(([command]) => command)).toEqual([
+    "detach_controller",
+    "attach_controller",
+    "attach_controller",
+  ]);
+  expect(leaf.service.listControllers().map((entry) => entry.controllerId)).toEqual([
+    "bk_cmd",
+  ] as never);
+  link.stop();
+});
+
+test("the view says that the leaf refuses the link, until a read or an attachment succeeds", async () => {
+  const { leaf, link, proof } = await proofLink();
+  proof.known = PROOF;
+  const answer = (error?: Error) =>
+    leaf.commands.set("get_node_diagnostics", () => {
+      if (error) throw error;
+      return {};
+    });
+  const read = () => link.invoke("get_node_diagnostics", {}).catch(() => undefined);
+  const refusals = [
+    Object.assign(new Error("No."), { code: "node-diagnostics-link" }),
+    new Error("Diagnostics require an attached command node."),
+  ];
+  for (const refusal of refusals) {
+    answer(refusal);
+    await read();
+    expect(link.view.linkRefused).toBe(true);
+    // Another failure says nothing about the link.
+    answer(new Error("The node could not provide diagnostics."));
+    await read();
+    expect(link.view.linkRefused).toBe(true);
+    answer();
+    await read();
+    expect(link.view.linkRefused).toBeUndefined();
+  }
+  const attached = (linkAccepted?: boolean) =>
+    leaf.commands.set("attach_controller", () => ({
+      nodeId: "bk_leaf",
+      mode: "leaf",
+      linkAccepted,
+    }));
+  attached(false);
+  await link.reattach();
+  expect(link.view.linkRefused).toBe(true);
+  // A leaf from before the answer leaves what is known.
+  attached();
+  await link.reattach();
+  expect(link.view.linkRefused).toBe(true);
+  attached(true);
+  await link.reattach();
+  expect(link.view.linkRefused).toBeUndefined();
+  link.stop();
+});

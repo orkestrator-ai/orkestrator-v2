@@ -74,6 +74,17 @@ const savedSync = new URLSearchParams(window.location.search).get("savedSync");
 const reconnecting = new URLSearchParams(window.location.search).has("reconnecting");
 const unsavedMode = new URLSearchParams(window.location.search).has("unsaved");
 
+// `?refused` (or `&refused=remote-access-key,ticket-changes`: what a repair
+// ends): the other machine does not recognise this command node's link until
+// it is repaired.
+const refusedMode = new URLSearchParams(window.location.search).get("refused");
+const repairEnds = (refusedMode ?? "").split(",").filter(Boolean);
+let linkRefused = refusedMode !== null;
+const withLink = (node: typeof deskNode) => ({
+  ...node,
+  connection: { ...node.connection, ...(linkRefused ? { linkRefused } : {}) },
+});
+
 const deskNode = {
   nodeId: "bk_desk",
   enabled: true,
@@ -309,7 +320,13 @@ function routed(command: string, nodeId: string, args?: Record<string, unknown>)
   if (command === "request_host_update") return requestUpdate(nodeId, args);
   if (command === "get_host_restart_impact") return restartImpact(nodeId);
   if (machineMode) {
-    if (command === "get_node_diagnostics") return machineDiagnostics;
+    if (command === "get_node_diagnostics") {
+      if (linkRefused)
+        throw Object.assign(new Error("Diagnostics require an attached command node."), {
+          code: "node-diagnostics-link",
+        });
+      return machineDiagnostics;
+    }
     if (command === "list_agent_accounts") return hostAccounts();
     if (command === "read_host_agent_sign_ins") return hostSignIns();
   }
@@ -393,7 +410,7 @@ function installMachinesFixture() {
               revision: 1,
               mode: "command",
               suspended: false,
-              nodes: fleetMode ? fleetNodes : [deskNode],
+              nodes: fleetMode ? fleetNodes : [withLink(deskNode)],
               pendingDetaches: [],
             };
           case "get_node_summaries":
@@ -494,6 +511,13 @@ function installMachinesFixture() {
                 args?.args as Record<string, unknown> | undefined,
               ),
             };
+          case "repair_node_link": {
+            const accepted = (args?.accepted ?? []) as string[];
+            if (repairEnds.some((loss) => !accepted.includes(loss)))
+              return { outcome: "confirm", ends: repairEnds };
+            linkRefused = false;
+            return { outcome: "repaired", ends: repairEnds };
+          }
           case "set_worker_github_access":
             return {
               ...deskNode,

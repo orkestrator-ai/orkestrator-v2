@@ -1037,7 +1037,8 @@ When the coordinator's read fails, `readNodeDiagnosticsFrom`
   (`NodeUnavailableError.reason` carries this one and the one above);
 - it did not answer within 20 seconds;
 - it refused the filters;
-- it does not recognise this command node's link (below);
+- it does not recognise this command node's link, which the user
+  [repairs](#repair-a-machines-link);
 - it could not collect its own diagnostics;
 - its answer was too large or unreadable.
 
@@ -1119,13 +1120,70 @@ the link next connects, within about 30 seconds of the leaf's restart, and the
 key stays trusted.
 
 A leaf without a trusted key for the command node, or one that has not been
-updated, keeps its binding. If that proof is lost, forget the machine and add
-it again. A holder of the leaf's gateway bearer alone cannot replace a binding
-under an attached controller. It can still detach that controller, which also
-clears the trusted key.
+updated, keeps its binding. If that proof is lost, the user
+[repairs the link](#repair-a-machines-link). A holder of the leaf's gateway
+bearer alone cannot replace a binding under an attached controller. It can
+still detach that controller, which also clears the trusted key.
 
 Portable workers keep their separate
 [GitHub trust rules](portable-worker.md#github-access).
+
+### Repair a machine's link
+
+A connected leaf that is bound to a proof this command node no longer has works
+in every other way, but refuses its logs. **Settings → Machines** then shows
+**Repair link** in the machine's row and in its log view. The repair detaches
+from the leaf and attaches again with the current proof, so it does what
+forgetting and adding the machine did, without touching the command node's own
+record of it. The name, routes, token, settings, environments and the work
+followed there stay.
+
+`repair_node_link {nodeId, accepted?}` runs it (`nodes/node-link-repair.ts`):
+
+1. It reads the leaf's diagnostics. If that works, it answers `not-needed` and
+   changes nothing, so a working binding is never detached. Any failure other
+   than a link refusal is an error that also changes nothing. A leaf without the
+   read has to be updated.
+2. It looks up what a detach would end there: `remote-access-key` when the
+   leaf's user trusts a controller key for this command node, and
+   `ticket-changes` when ticket changes made there are still queued after a
+   sync, or cannot be read. A loss that is missing from `accepted` is answered
+   with `confirm`, and nothing has changed. Settings names them, lets the user
+   cancel, and afterwards says what to set up again: **Trust key** on that
+   machine, or a fresh pairing code for a portable worker.
+3. It collects waiting mail, then sends `detach_controller` and
+   `attach_controller` over the live route (`NodeLink.rebind`). The connection
+   and its SSH tunnel stay open. The link's epoch goes up, so inherited
+   settings, a transferred GitHub login and the event streams are sent or
+   opened again.
+4. It reads the diagnostics again. A leaf that still refuses is reported: another
+   client may be using its gateway token.
+
+A repair that stops after the detach drops the connection, and every connect
+attaches. So do the heartbeat, when the leaf says this command node is not
+attached, and the next start of the command node. Queued mail is kept per
+command node and survives the detach. File transfers pause and resume. For the
+one round trip between the two requests the leaf has no command node, so a
+message a worker sends to its coordinator in that moment is handled as on a
+machine without one, and a ticket change made there does not reach the command
+node.
+Shells open under a trusted key end.
+
+The command node knows which leaves refuse from `linkAccepted` in the answer to
+an attachment that carried a proof, and from a refused read
+(`connection.linkRefused`). A leaf that predates `linkAccepted` shows the button
+after the first refused read; the repair uses only commands it already has.
+
+**What an attacker gains.** The leaf's rules for a binding are unchanged, and the
+repair sends it nothing that forget and add did not send.
+
+| Who | Before | With the repair |
+| --- | --- | --- |
+| A client with only the leaf's gateway token | Cannot replace a binding. Can detach the controller, and then bind its own proof. | The same. Attaching now also says whether its own proof is the bound one, which a diagnostics read already told it. `repair_node_link` on a leaf is refused. |
+| The same client, racing the gap between detach and attach | Could do the same after its own detach | Can bind first. The final read then fails and the user is told to change the token. |
+| Another command node of the same leaf | Has its own binding | Its binding is not read or changed. |
+| The coordinator, an agent, a workspace grant or a command relayed from another node | Cannot forget or add a machine | Cannot repair one. The coordinator's error names the button. |
+| An administrator of the command node | Can forget and add the machine | Can repair it. The trusted key is dropped either way, and only the leaf's user trusts a key again. |
 
 ## Usage readings across nodes
 

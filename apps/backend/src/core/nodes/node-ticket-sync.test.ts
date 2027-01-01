@@ -985,3 +985,24 @@ describe("merge closure identity across machines", () => {
     });
   });
 });
+
+test("changes still queued on a leaf after a sync are reported, since a detach there drops them", async () => {
+  const f = await fleet();
+  const ticket = await f.command.kanban.addKanbanTask(f.commandProject.id, "Ship it", "");
+  await f.sync.sync(LEAF_ID);
+  await f.leaf.kanban.updateKanbanTask(ticket.id, { title: "Changed on the leaf" });
+  // This sync collects it, so nothing waits any more.
+  expect(await f.sync.changesWaiting(f.link, LEAF_ID)).toBe(false);
+  expect((await f.commandTicket(ticket.id))?.title).toBe("Changed on the leaf");
+
+  await f.leaf.kanban.updateKanbanTask(ticket.id, { title: "Changed again" });
+  const apply = f.command.ticketSync.applyTicketSyncOps;
+  f.command.ticketSync.applyTicketSyncOps = async () => {
+    throw new Error("disk full");
+  };
+  expect(await f.sync.changesWaiting(f.link, LEAF_ID)).toBe(true);
+  f.command.ticketSync.applyTicketSyncOps = apply;
+
+  const incompatible = await fleet({ domains: { "ticket-sync": { min: 9, max: 9 } } });
+  expect(await incompatible.sync.changesWaiting(incompatible.link, LEAF_ID)).toBe(true);
+});

@@ -174,6 +174,22 @@ export class NodeTicketSync {
     this.pendingProjects.set(projectId, timer);
   }
 
+  /**
+   * Sync, then whether changes made on the node are still queued there: ones
+   * this node could not take, or cannot read. A detach there drops them.
+   */
+  async changesWaiting(link: EnvelopeLink, nodeId: string): Promise<boolean> {
+    await this.sync(nodeId);
+    const api = ticketSyncApi(link);
+    if (!api) return true;
+    const batch = await api.collectOutbox({
+      controllerId: await this.deps.selfId(),
+      after: 0,
+      features: Object.values(TICKET_SYNC_FEATURES),
+    });
+    return !Array.isArray(batch?.items) || batch.items.length > 0;
+  }
+
   /** Every connected node, for a periodic reconcile. */
   async syncAll(): Promise<NodeTicketSyncResult[]> {
     const nodes = await this.deps.nodes();

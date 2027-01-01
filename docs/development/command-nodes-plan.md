@@ -161,7 +161,9 @@ interface NodeRecord {
   - `add_node {routes, token, displayName?}`: verifies, then attaches;
   - `update_node {nodeId, routes?, routeOrder?, enabled?, token?}`;
   - `forget_node {nodeId, withoutDetach?}`;
-  - `reconnect_node {nodeId}`.
+  - `reconnect_node {nodeId}`;
+  - `repair_node_link {nodeId, accepted?}`
+    ([Repair a machine's link](../architecture/command-nodes.md#repair-a-machines-link)).
 - Event `nodes-changed {revision}`. Clients re-read `list_nodes` on it.
 
 ### Route verification and SSH (command node)

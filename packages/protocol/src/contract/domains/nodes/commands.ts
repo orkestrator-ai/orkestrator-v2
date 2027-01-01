@@ -55,6 +55,7 @@ import {
   NodeEventWatchResultSchema,
   NodeEventWatchRenewalsSchema,
   NodesSystemUsageSchema,
+  NodeLinkRepairResultSchema,
   NodeListResultSchema,
   NodeOutcomeRecordSchema,
   NodeSshPromptViewSchema,
@@ -334,6 +335,26 @@ export const reconnectNodeCommand = defineCommand({
     nodeId: optionalUnknown,
   }),
   result: NodeViewSchema,
+  critical: [],
+});
+
+/**
+ * Repairs the link of a machine that does not recognise this command node's
+ * link proof: detaches there and attaches again. Only the user starts it.
+ * `accepted` holds the losses the user agreed to; a loss missing from it is
+ * answered with the outcome `confirm`, before anything changes.
+ */
+export const repairNodeLinkCommand = defineCommand({
+  domain: nodesDomain,
+  name: "repair_node_link",
+  since: 1,
+  access: "admin",
+  read: false,
+  args: Schema.Struct({
+    nodeId: optionalUnknown,
+    accepted: optionalUnknown,
+  }),
+  result: NodeLinkRepairResultSchema,
   critical: [],
 });
 
@@ -967,6 +988,7 @@ export const NODES_COMMANDS = [
   forgetNodeCommand,
   discardNodeDetachCommand,
   reconnectNodeCommand,
+  repairNodeLinkCommand,
   listNodeSshPromptsCommand,
   answerNodeSshPromptCommand,
   probeNodeHostKeyCommand,

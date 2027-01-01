@@ -180,6 +180,8 @@ export const COORDINATOR_DENIED_COMMANDS: ReadonlySet<string> = new Set([
   // and only the command node's own service speaks to a target.
   "manage_remote_access",
   "remote_shell_exchange",
+  // Ends what the other machine's user trusted, so only the user starts it.
+  "repair_node_link",
   // A coordinator saves its project's notes only through
   // `save_coordinator_project_notes`, which checks who asked.
   "commit_project_notes",

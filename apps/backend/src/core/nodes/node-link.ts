@@ -5,7 +5,12 @@ import {
   type BridgeAuthorityKeyPair,
 } from "@orkestrator/protocol/node/bridge-authority";
 import { SHELL_TARGET } from "./remote-access-authority.js";
-import { LINK_HEADER, LINK_STABLE_HEADER, linkProofDigest } from "./diagnostics-link.js";
+import {
+  isLinkRefusal,
+  LINK_HEADER,
+  LINK_STABLE_HEADER,
+  linkProofDigest,
+} from "./diagnostics-link.js";
 import { WorkerGitHubSync } from "./worker-github.js";
 import { assertPortableDispatch, workerSession } from "../portable-worker.js";
 import {
@@ -87,6 +92,8 @@ export async function codedInvokeBody(json: string): Promise<Buffer | null> {
 export const NODE_HELLO_TIMEOUT_MS = 10_000;
 export const NODE_INVOKE_TIMEOUT_MS = 60_000;
 export const NODE_HEARTBEAT_MS = 30_000;
+/** The leaf has no command node until this is answered, so give up sooner than on other commands. */
+const REBIND_TIMEOUT_MS = 20_000;
 const MAX_INVOKE_RESPONSE_BYTES = 64 * 1024 * 1024;
 /** Commands whose answer has a published bound far below the generic ceiling. */
 const RESPONSE_BYTE_LIMITS: Readonly<Record<string, number>> = {
@@ -230,6 +237,8 @@ export class NodeLink {
   private knownLinkProof: string | undefined;
   /** This connection's attachment carried the proof. */
   private proofOffered = false;
+  /** The leaf is bound to another proof. Kept until it says otherwise. */
+  private linkRefused = false;
   private record: NodeRecord;
   private readonly deps: NodeLinkDeps;
   private readonly fetchImpl: typeof fetch;
@@ -282,6 +291,7 @@ export class NodeLink {
     this.record = { ...this.record, nodeId };
     // The proof names the leaf, so one made for the old identity is not its proof.
     this.knownLinkProof = undefined;
+    this.linkRefused = false;
   }
 
   get nodeId(): BackendId {
@@ -296,6 +306,7 @@ export class NodeLink {
     }
     if (this.remoteMode) view.remoteMode = this.remoteMode;
     if (this.lastError) view.lastError = { ...this.lastError };
+    if (this.linkRefused) view.linkRefused = true;
     return view;
   }
 
@@ -369,6 +380,63 @@ export class NodeLink {
   async offerProof(): Promise<void> {
     if (!this.connected || this.proofOffered) return;
     if (await this.linkProof()) await this.reattach();
+  }
+
+  /**
+   * The user's Repair link: detach from the leaf, which clears the proof it is
+   * bound to, and attach again with this command node's own. Both go over the
+   * live route, so the leaf has no command node for one round trip only. The
+   * leaf gives a holder of its token no other way to replace a binding.
+   *
+   * Once the detach may have run, any failure reconnects, and connecting
+   * attaches again. Nothing is sent before the proof is known: an attachment
+   * without one would leave the binding open to the next client that offers one.
+   */
+  async rebind(): Promise<void> {
+    if (!(await this.linkProof()))
+      throw new NodeUnavailableError("This machine is still starting. Try again in a moment.");
+    const { active, token } = this.liveRoute();
+    const { baseUrl } = active.opened;
+    try {
+      const { selfId } = this.deps;
+      await this.request(
+        baseUrl,
+        token,
+        "detach_controller",
+        { controllerId: selfId },
+        { active, timeoutMs: REBIND_TIMEOUT_MS },
+      );
+      const attached = await this.attach(baseUrl, token, REBIND_TIMEOUT_MS);
+      if (attached.state.status !== "attached")
+        throw new NodeUnavailableError(attached.message ?? "The node refused the attachment.");
+      if (this.active !== active)
+        throw new NodeUnavailableError(`The connection to ${this.label()} changed.`);
+      this.remoteMode = attached.mode;
+    } catch (error) {
+      if (this.active === active) {
+        this.lostConnection({
+          code: "link-repair-interrupted",
+          message: "Repairing the link stopped halfway. Attaching again.",
+        });
+      }
+      throw new Error(
+        `Repairing the link of ${this.label()} stopped halfway. It is attached again as soon as it can be reached; then check its logs.`,
+        { cause: error },
+      );
+    }
+    // The leaf dropped what it kept for the old attachment (inherited settings,
+    // a transferred GitHub login), so this counts as a new connection.
+    this.epoch += 1;
+    this.github.invalidate();
+    this.setState("connected");
+    if (this.record.workerGitHub !== undefined) void this.github.sync();
+  }
+
+  /** What the leaf last said about this command node's proof. */
+  private noteLink(refused: boolean): void {
+    if (this.linkRefused === refused) return;
+    this.linkRefused = refused;
+    this.deps.onChange();
   }
 
   /** Routes, credential or enablement changed: reconnect from scratch. */
@@ -697,6 +765,7 @@ export class NodeLink {
   private async attach(
     baseUrl: string,
     token: string,
+    timeoutMs?: number,
   ): Promise<{ state: NodeAttachmentState; mode?: NodeMode; message?: string }> {
     const info = await this.deps.attachInfo();
     const proof = await this.linkProof();
@@ -712,8 +781,9 @@ export class NodeLink {
           // In the signed body, so a trusted key vouches for this proof only.
           ...(proof ? { linkDigest: linkProofDigest(proof) } : {}),
         },
-        { proof },
+        { proof, ...(timeoutMs ? { timeoutMs } : {}) },
       );
+      if (typeof result?.linkAccepted === "boolean") this.noteLink(!result.linkAccepted);
       return {
         state: {
           status: "attached",
@@ -870,6 +940,8 @@ export class NodeLink {
         const error = new Error(message);
         if (typeof payload.code === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(payload.code))
           Object.assign(error, { code: payload.code });
+        if (proof && command === "get_node_diagnostics" && isLinkRefusal(error))
+          this.noteLink(true);
         throw error;
       }
       // A command that returns nothing is serialized as `{}`: it ran and answered.
@@ -882,6 +954,7 @@ export class NodeLink {
         throw new NodeInvalidResponseError("The node returned an incomplete response.");
       }
       if (proof && command === "attach_controller") this.proofOffered = true;
+      if (command === "get_node_diagnostics") this.noteLink(false);
       return payload.result as T;
     } catch (error) {
       if (

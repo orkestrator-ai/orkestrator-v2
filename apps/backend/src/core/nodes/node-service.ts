@@ -82,6 +82,7 @@ import {
 import {
   NodeLink,
   NodeOutcomeUnknownError,
+  NodeUnavailableError,
   NODE_HELLO_TIMEOUT_MS,
   type NodeLinkTimers,
 } from "./node-link.js";
@@ -638,7 +639,14 @@ export class NodeService {
       for (const listener of this.shellPairedListeners) listener(parsed.controllerId);
     if (!wasLeaf) this.applyMode();
     this.emitStatus();
-    return { nodeId: selfId, mode: this.mode() };
+    return {
+      nodeId: selfId,
+      mode: this.mode(),
+      // Only whether the caller's own proof is the bound one, which a refused read says too.
+      ...(link && link.controllerId === parsed.controllerId
+        ? { linkAccepted: this.admitsDiagnostics(link) }
+        : {}),
+    };
   }
 
   /**
@@ -1128,6 +1136,25 @@ export class NodeService {
       await link.start({ interactive: true });
     }
     return this.getNode(link?.nodeId ?? view.nodeId);
+  }
+
+  /** The live link of a registered machine, for the user's Repair link (`NodeLinkRepair`). */
+  async repairableLink(nodeId: unknown): Promise<NodeLink> {
+    if (this.isLeaf()) {
+      throw new NodeRefusalError(
+        NODE_REFUSAL_CODES.nodeIsSubordinate,
+        "This node is in leaf mode; its command activity is suspended.",
+      );
+    }
+    this.assertHandoverEditable(await this.currentRegistry());
+    const view = await this.getNode(nodeId);
+    const link = this.links.get(view.nodeId);
+    if (!link?.connected) {
+      throw new NodeUnavailableError(
+        `${view.displayName} is not connected. Its link can be repaired once it is.`,
+      );
+    }
+    return link;
   }
 
   /**

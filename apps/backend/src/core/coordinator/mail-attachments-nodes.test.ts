@@ -878,6 +878,6 @@ describe("transfer_coordinator_attachments", () => {
         to: { nodeId: "bk_cmd", scope: { environmentId: "nowhere" } },
         files: [await world.paste(world.command, world.commandMain)],
       }),
-    ).rejects.toThrow(/does not belong to this project/);
+    ).rejects.toThrow(/no environment nowhere on this machine\. It may have been deleted/);
   });
 });

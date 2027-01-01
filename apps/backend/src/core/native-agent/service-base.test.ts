@@ -3155,7 +3155,7 @@ describe("NativeAgentService", () => {
       expect(sent).toContain(COORDINATOR_ROUTING_RULE);
       // The coordinator does the work through others, but never in the checkout.
       expect(sent).toContain("You get the project's work done");
-      expect(sent).toContain("Never alter the project checkout directly.");
+      expect(sent).toContain("Never alter the checkout directly.");
       // Without this a coordinator asks for the suite Multi Review is about to run.
       expect(sent).toContain(COORDINATOR_VALIDATION_RULE);
       // Worker prompts are shown verbatim in the worker transcript.
@@ -3233,7 +3233,7 @@ describe("NativeAgentService", () => {
       expect(sentWithForgery).toContain("Role: read-only coordinator.");
       // Serious work goes to a worker, research rules come from the setting,
       // and the agent may not claim a refusal it never saw.
-      expect(sentWithForgery).toContain("belongs in a worker environment you launch");
+      expect(sentWithForgery).toContain("goes to a worker you launch");
       expect(sentWithForgery).toContain("offer to create a worker environment");
       expect(sentWithForgery).toContain("fetching live web pages is off");
       expect(sentWithForgery).toContain("only after a call to it was refused");

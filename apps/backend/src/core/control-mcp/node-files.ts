@@ -8,6 +8,7 @@ import { describe, list, str, toolInput, withDefault, type Infer } from "../tool
 
 import { LeafModeError, type NodeToolScope } from "./nodes.js";
 import type { ControlMcpInvoker } from "../control-shared-actions.js";
+import { missingEnvironmentMessage } from "../missing-environment.js";
 
 /**
  * Coordinator file tools across nodes (docs/architecture/command-nodes.md,
@@ -152,13 +153,16 @@ export function registerNodeFileTools(
           ).nodes
             .find((node) => node.nodeId === input.nodeId)
             ?.environments.find((entry) => entry.ref.environmentId === input.environmentId);
-    if (
-      !isRecord(environment) ||
-      environment.projectId !== project.projectId ||
-      environment.projectHome === true ||
-      environment.isProjectHome === true
-    ) {
-      throw new Error("Coordinator credential cannot access that environment or project home.");
+    if (!isRecord(environment) || environment.projectId !== project.projectId) {
+      throw new Error(
+        missingEnvironmentMessage(
+          input.environmentId,
+          input.nodeId === self.nodeId ? undefined : { nodeId: input.nodeId, name: "that machine" },
+        ),
+      );
+    }
+    if (environment.projectHome === true || environment.isProjectHome === true) {
+      throw new Error("Coordinator credential cannot access the project home.");
     }
     return { nodeId: input.nodeId, scope: { environmentId: input.environmentId } };
   };

@@ -194,6 +194,10 @@ if [ "$FILTER_STATE" = enforced ]; then
         iptables -t nat -I OUTPUT 1 -p "$protocol" --dport 53 -d 127.0.0.11 -m mark ! --mark "$ORK_FILTER_MARK" \
             -j REDIRECT --to-ports "$ORK_FILTER_DNS_PORT"
     done
+    # A flow tracked before these redirects (the gateway's own lookup at its
+    # first boot) keeps its old route, and so would a client given its port.
+    # Finding none is an error to conntrack, and not one here.
+    conntrack -D -p udp --orig-port-dst 53 >/dev/null 2>&1 || true
 fi
 
 # Docker's actual embedded resolver port is discoverable through procfs.
@@ -204,6 +208,14 @@ if [ "$FILTER_STATE" = enforced ]; then
     # 53 in POSTROUTING. A workload can bind the unused .11:53 itself, but
     # must not impersonate that post-NAT endpoint on a connected query socket.
     iptables -A OUTPUT -p udp -s 127.0.0.11 --sport 53 -m mark ! --mark "$ORK_FILTER_MARK" -j REJECT
+    # An unmarked query leaves the redirects above with the daemon's port. One
+    # that still has port 53 was sent from the source port of a daemon query
+    # to the same upstream: connection tracking takes it for a part of that
+    # flow and skips the redirect, and the ESTABLISHED rule below would let it
+    # out unchecked. The daemon's replies are not queries, whatever port the
+    # client asked from.
+    iptables -A OUTPUT -p udp ! -d 127.0.0.0/8 ! --sport "$ORK_FILTER_DNS_PORT" --dport 53 \
+        -m mark ! --mark "$ORK_FILTER_MARK" -j REJECT
 fi
 
 # Allow localhost
@@ -486,14 +498,62 @@ for candidate in example.com example.net example.org; do
     break
 done
 blocked_probe() { curl --connect-timeout 5 "https://$BLOCKED_PROBE" >/dev/null 2>&1; }
+# Without any answer from the name checks nothing is known about them, so that
+# question alone is asked again, this many times in all, whatever the number of
+# resolvers. Anything that came back is final. With a second between them, long
+# enough for the supervisor to restart a worker, the questions take at most 11 s.
+DNS_ATTEMPTS=3
+DNS_RETRY_PAUSE=1
+
+# Asks one resolver once for a name off the allowlist and prints what came
+# back. Returns 0 with the answer's status (REFUSED, NXDOMAIN ...), 1 with why
+# there was no reply, and 2 with why nothing can be said: a reply that could
+# not be read, or a lookup that did not run. +ignore shows a truncated reply as
+# it is; without it dig asks again over TCP and can end as if none had come.
+ask_blocked_name() {
+    local answer code
+    answer=$(dig -r @"$1" +time=3 +tries=1 +ignore orkestrator-dns-probe.invalid A 2>&1) && code=0 || code=$?
+    if [[ "$answer" =~ status:\ ([A-Z0-9]{1,16}), ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    # dig exits 9 when no reply came. It also does after a reply it discarded,
+    # and names that one.
+    case "$code:$answer" in
+        0:* | 9:*mismatch* | 9:*"message received"*) echo "the reply could not be read"; return 2 ;;
+        9:*"connection refused"*) echo "the question was rejected" ;;
+        9:*"timed out"*) echo "no reply within 3 seconds" ;;
+        9:*) echo "the resolver could not be reached" ;;
+        *) echo "dig failed with status $code"; return 2 ;;
+    esac
+    return 1
+}
+
 # 0 passed; 1 DNS answered a name off the allowlist; 2 api.github.com did not
-# resolve; 3 an allowed address accepted a name off the allowlist.
+# resolve; 3 an allowed address accepted a name off the allowlist; 4 DNS gave
+# no answer at all; 5 the DNS question could not be asked or its reply not read.
+# What DNS said is left in "$PROBE_DIR/filter.dns".
 filter_probe() {
-    local answer address
-    # A name off the allowlist gets no answer, and an allowed address asked
+    local dns asked address attempt
+    local -a resolvers
+    mapfile -t resolvers < <(ork_resolvers)
+    if [ "${#resolvers[@]}" = 0 ]; then
+        echo "no resolver is configured" > "$PROBE_DIR/filter.dns"
+        return 5
+    fi
+    # DNS refuses a name off the allowlist, and an allowed address asked
     # for a name off the allowlist refuses the connection.
-    answer=$(ork_dig +time=3 +tries=1 orkestrator-dns-probe.invalid A 2>&1 || true)
-    case "$answer" in *"status: REFUSED"*) ;; *) return 1 ;; esac
+    for ((attempt = 1; ; attempt++)); do
+        # Each question goes to the next resolver in turn.
+        dns=$(ask_blocked_name "${resolvers[(attempt - 1) % ${#resolvers[@]}]}") && asked=0 || asked=$?
+        printf '%s\n' "$dns" > "$PROBE_DIR/filter.dns"
+        if [ "$asked" = 0 ]; then break; fi
+        if [ "$asked" != 1 ]; then return 5; fi
+        if [ "$attempt" -ge "$DNS_ATTEMPTS" ]; then return 4; fi
+        echo "No answer from the name checks yet ($dns); asking again (attempt $((attempt + 1)) of $DNS_ATTEMPTS)"
+        sleep "$DNS_RETRY_PAUSE"
+    done
+    if [ "$dns" != REFUSED ]; then return 1; fi
     address=$( { ork_dig +short A api.github.com || true; } | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !found++')
     [ -n "$address" ] || return 2
     if curl -k -sS -o /dev/null --connect-timeout 5 --max-time 10 \
@@ -555,7 +615,7 @@ if [ "$FILTER_STATE" = enforced ]; then
     case "$(probe_status filter)" in
         0) ;;
         1)
-            echo "ERROR: Firewall verification failed - a name off the allowlist was not refused by DNS"
+            echo "ERROR: Firewall verification failed - a name off the allowlist was not refused by DNS (it answered $(cat "$PROBE_DIR/filter.dns"))"
             exit 1
             ;;
         2)
@@ -564,6 +624,14 @@ if [ "$FILTER_STATE" = enforced ]; then
             ;;
         3)
             echo "ERROR: Firewall verification failed - an allowed address accepted a name off the allowlist"
+            exit 1
+            ;;
+        4)
+            echo "ERROR: Firewall verification failed - the name checks gave no answer to $DNS_ATTEMPTS DNS questions (the last: $(cat "$PROBE_DIR/filter.dns"))"
+            exit 1
+            ;;
+        5)
+            echo "ERROR: Firewall verification failed - the DNS check gave no result ($(cat "$PROBE_DIR/filter.dns"))"
             exit 1
             ;;
         *)
@@ -577,9 +645,10 @@ if [ "$FILTER_STATE" = enforced ]; then
     wait_probes
 fi
 
-# Verify GitHub is reachable. Only this check is repeated, and only once every
-# check above has passed: those look for a leak, where one connection that gets
-# through is the failure, and must be neither repeated nor held up.
+# Verify GitHub is reachable. This check is repeated, and only once every check
+# above has passed: those look for a leak, where one connection that gets
+# through is the failure, and must be neither repeated nor held up. Only a DNS
+# question that got no answer, which shows no leak, is asked again there.
 for ((attempt = 2; attempt <= GITHUB_ATTEMPTS; attempt++)); do
     if [ "$(probe_status github)" = 0 ]; then break; fi
     echo "No answer from https://github.com yet; trying again (attempt $attempt of $GITHUB_ATTEMPTS)"

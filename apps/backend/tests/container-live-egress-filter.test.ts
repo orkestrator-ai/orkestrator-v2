@@ -17,7 +17,7 @@
  * is labelled with this run's private owner namespace and removed by that
  * label afterwards.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -29,6 +29,7 @@ import type { Environment } from "../src/core/models";
 import { lifecycleEnvironment, memoryLifecycleContext } from "./container-lifecycle-fixtures";
 import { removeLabelledResources } from "./container-live-cleanup";
 import { restartRuntime, startRuntime as startRuntimeContainer } from "./container-live-start";
+import { directQueryPorts } from "./conntrack-records";
 
 const IMAGE = process.env.ORKESTRATOR_QUALIFICATION_IMAGE?.trim() ?? "";
 const OLDER_IMAGE = process.env.ORKESTRATOR_QUALIFICATION_OLDER_IMAGE?.trim() ?? "";
@@ -58,11 +59,22 @@ beforeAll(async () => {
   owner = dockerOwnerNamespace(dataDir);
 });
 
-afterAll(async () => {
+/**
+ * Removes what this run created. After every case, because each case has a
+ * network of its own and Docker has address ranges for about thirty in all:
+ * kept until the end, they left none for another suite on the same daemon.
+ */
+async function removeRunResources(): Promise<void> {
   if (!ENABLED) return;
   const leftovers = await removeLabelledResources(docker, [`label=orkestrator-owner=${owner}`]);
-  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
   expect(leftovers).toEqual([]);
+}
+
+afterEach(removeRunResources, 180_000);
+
+afterAll(async () => {
+  if (dataDir) await fs.rm(dataDir, { recursive: true, force: true });
+  await removeRunResources();
 }, 180_000);
 
 function filterContext(environments: Environment[]) {
@@ -265,8 +277,87 @@ async function createRuntime(
   return { environment, context, containerId, gateway: await networkOwnerContainer(containerId) };
 }
 
+// "communications error" says whether an unanswered question was rejected or
+// timed out.
 const dig = (containerId: string, args: string) =>
-  inRuntime(containerId, `dig +time=3 +tries=1 ${args} | grep -E 'status:|EDE|no servers'`);
+  inRuntime(
+    containerId,
+    `dig +time=3 +tries=1 ${args} | grep -E 'status:|EDE|no servers|communications error'`,
+  );
+
+/**
+ * Sends one UDP question to port 53 of `address` from a chosen source port:
+ * as root with the daemon's mark, or as node without one. Returns the answer,
+ * or `nothing`.
+ */
+const askFrom = (
+  port: number,
+  container: string,
+  address: string,
+  question: string,
+  marked: boolean,
+) =>
+  docker([
+    "exec",
+    "-u",
+    marked ? "root" : "node",
+    container,
+    "perl",
+    "-MSocket",
+    "-e",
+    `socket(my $s, PF_INET, SOCK_DGRAM, 0) or die $!;
+     ${marked ? "setsockopt($s, SOL_SOCKET, 36, pack('L', 0x6f726b)) or die $!;" : ""}
+     bind($s, sockaddr_in(${port}, INADDR_ANY)) or die $!;
+     send($s, $ARGV[1], 0, sockaddr_in(53, inet_aton($ARGV[0])));
+     my $ready = ''; vec($ready, fileno($s), 1) = 1;
+     my $got = select($ready, undef, undef, 2) ? recv($s, my $answer, 99, 0) : undef;
+     print defined $got && length $got ? $answer : 'nothing';`,
+    address,
+    question,
+  ]);
+
+/**
+ * Gives the gateway's namespace a range of client ports, whatever the host's
+ * is, and restarts the daemon's worker, which reads it as it starts. The
+ * gateway cannot write the setting itself; a privileged container that joins
+ * its namespace can, and changes it there only. DNS flows from before are
+ * forgotten.
+ */
+async function useClientPorts(gateway: string, range: string): Promise<void> {
+  await docker([
+    "run",
+    "--rm",
+    "--privileged",
+    "--label",
+    `orkestrator-owner=${owner}`,
+    "--network",
+    `container:${gateway}`,
+    "--user",
+    "root",
+    "--entrypoint",
+    "sh",
+    IMAGE,
+    "-c",
+    `echo '${range}' > /proc/sys/net/ipv4/ip_local_port_range`,
+  ]);
+  const setting = await inGateway(gateway, "cat", "/proc/sys/net/ipv4/ip_local_port_range");
+  expect(setting.split(/\s+/).join(" ")).toBe(range);
+  const ready = () =>
+    inGateway(gateway, "cat", "/run/orkestrator-firewall/egress-filter.ready").catch(() => "");
+  const worker = await ready();
+  expect(worker).toMatch(/^\d+$/);
+  await inGateway(gateway, "kill", "-KILL", worker);
+  let restarted = "";
+  for (let i = 0; i < 50; i++) {
+    restarted = await ready();
+    if (/^\d+$/.test(restarted) && restarted !== worker) break;
+    await Bun.sleep(100);
+  }
+  expect(restarted).toMatch(/^\d+$/);
+  expect(restarted).not.toBe(worker);
+  // Finding none is an error to conntrack, and not one here.
+  await inGateway(gateway, "sh", "-c", "conntrack -D -p udp --orig-port-dst 53 || true");
+}
 
 describe("M12 name checks at the egress gateway", () => {
   live(
@@ -1225,6 +1316,157 @@ describe("M12 name checks at the egress gateway", () => {
       // A new boot of the gateway counts from zero again.
       await restart(containerId);
       expect(await refusals()).toEqual({ connections: 0, queries: 0 });
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  // The kernel's own range leaves the daemon ports no client gets. A range
+  // that leaves no room makes it use the kernel's, and only the rule holds.
+  for (const { range, separate } of [
+    { range: "32768 60999", separate: true },
+    { range: "1024 65535", separate: false },
+  ]) {
+    live(
+      `a client on the source port of the daemon's own query is not taken for the daemon (client ports ${range})`,
+      async () => {
+        const { containerId, gateway } = await createRuntime(separate ? "ports" : "ports-wide");
+        await startRuntime(containerId);
+        await useClientPorts(gateway, range);
+        for (let i = 0; i < 5; i++) {
+          expect(await dig(containerId, "registry.npmjs.org A")).toContain("status: NOERROR");
+        }
+        const [low, high] = range.split(" ").map(Number) as [number, number];
+        const ports = directQueryPorts(
+          await inGateway(gateway, "conntrack", "-L", "-p", "udp"),
+          "127.0.0.11",
+        );
+        expect(ports.length).toBeGreaterThanOrEqual(5);
+        // Apart, a client's question is never tracked as a part of the
+        // daemon's flow and rejected.
+        const shared = ports.filter((port) => port >= low && port <= high);
+        expect(shared).toEqual(separate ? [] : ports);
+
+        // A workload that takes the port on purpose, asking an upstream Docker
+        // names by address: the established flow must not carry its question out.
+        const upstream = await startFixture(gateway, separate ? "ports" : "ports-wide");
+        const address = await docker([
+          "inspect",
+          "--format",
+          "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+          upstream,
+        ]);
+        await docker([
+          "exec",
+          "-d",
+          "-u",
+          "root",
+          upstream,
+          "perl",
+          "-MSocket",
+          "-e",
+          `socket(my $s, PF_INET, SOCK_DGRAM, 0) or die $!;
+           bind($s, sockaddr_in(53, INADDR_ANY)) or die $!;
+           open(my $seen, '>', '/tmp/questions') or die $!; $seen->autoflush(1);
+           while (my $from = recv($s, my $question, 4096, 0)) {
+             print {$seen} "$question\\n"; send($s, 'answer', 0, $from);
+           }`,
+        ]);
+        const seen = () => docker(["exec", "-u", "root", upstream, "cat", "/tmp/questions"]);
+        for (let i = 0; i < 30 && (await seen().catch(() => null)) === null; i++) {
+          await Bun.sleep(100);
+        }
+        const accept = `OUTPUT 1 -p udp -d ${address} --dport 53 -m mark --mark 0x6f726b -j ACCEPT`;
+        await inGateway(gateway, "iptables", "-I", ...accept.split(" "));
+        expect(await askFrom(20053, gateway, address, "daemon", true)).toBe("answer");
+        expect(await askFrom(20053, containerId, address, "workload", false)).toBe("nothing");
+        expect(await seen()).toBe("daemon");
+      },
+      LIVE_TIMEOUT_MS,
+    );
+  }
+
+  live(
+    "a DNS flow tracked before the redirects is forgotten once they are in",
+    async () => {
+      const { containerId, gateway } = await createRuntime("old-flow");
+      await startRuntime(containerId);
+      // A marked question passes the redirects, so it is tracked with the
+      // direct route a lookup before them gets. It is kept for ten minutes:
+      // only a deletion can end it here.
+      await askFrom(20054, gateway, "127.0.0.11", "old", true);
+      const port = ["-p", "udp", "--orig-port-src", "20054"];
+      await inGateway(gateway, "conntrack", "-U", ...port, "--timeout", "600");
+      const tracked = async () =>
+        directQueryPorts(
+          await inGateway(gateway, "conntrack", "-L", "-p", "udp"),
+          "127.0.0.11",
+        ).includes(20054);
+      expect(await tracked()).toBe(true);
+      await inGateway(gateway, "/usr/local/bin/init-firewall.sh");
+      expect(await tracked()).toBe(false);
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  live(
+    "a DNS check without an answer is asked again, a wrong answer refuses the start, and both are named",
+    async () => {
+      const { containerId, gateway } = await createRuntime("dns-check");
+      await startRuntime(containerId);
+      const daemon = "/usr/local/bin/orkestrator-egress-filter";
+      const probe = "$name eq 'orkestrator-dns-probe.invalid'";
+      await inGateway(gateway, "cp", "-p", daemon, "/root/daemon");
+      /** Runs `code` before the daemon refuses a name over UDP, from its next boot. */
+      const beforeRefusal = async (code: string) => {
+        await inGateway(
+          gateway,
+          "perl",
+          "-e",
+          `local $/; open(my $in, '<', '/root/daemon') or die $!; my $text = <$in>;
+           my $refusal = 'send($dns_udp, dns_answer($message, $flags, $question_end, $edns, 5)';
+           my $at = index($text, $refusal); die 'no refusal' if $at < 0;
+           substr($text, $at, 0) = $ARGV[1];
+           open(my $out, '>', $ARGV[0]) or die $!; print {$out} $text; close $out or die $!;`,
+          daemon,
+          code,
+        );
+      };
+      const refusedStart = async () => {
+        const error = await restart(containerId).then(
+          () => null,
+          (reason: unknown) => reason as Error,
+        );
+        expect(await docker(["inspect", "--format", "{{.State.Running}}", containerId])).toBe(
+          "false",
+        );
+        return error?.message ?? "the runtime started";
+      };
+
+      // Still starting: the first question is lost, the second is answered.
+      await beforeRefusal(`next if ${probe} && !$main::lost++; `);
+      await restart(containerId);
+      expect(await docker(["logs", "--tail", "40", gateway])).toContain(
+        "No answer from the name checks yet (no reply within 3 seconds); asking again (attempt 2 of 3)",
+      );
+
+      await beforeRefusal(`next if ${probe}; `);
+      const silent = await refusedStart();
+      expect(silent).toContain("The gateway's name checks did not answer");
+      expect(silent).not.toContain("not blocking");
+      expect(silent).toContain("the name checks gave no answer to 3 DNS questions");
+
+      await beforeRefusal(
+        `if (${probe}) { send($dns_udp, dns_answer($message, $flags, $question_end, $edns, 3), 0, $from); next; } `,
+      );
+      const answered = await refusedStart();
+      expect(answered).toContain("not blocking as it should");
+      expect(answered).toContain(
+        "a name off the allowlist was not refused by DNS (it answered NXDOMAIN)",
+      );
+
+      await inGateway(gateway, "cp", "-p", "/root/daemon", daemon);
+      await restart(containerId);
+      expect(await dig(containerId, `${BLOCKED} A`)).toContain("status: REFUSED");
     },
     LIVE_TIMEOUT_MS,
   );

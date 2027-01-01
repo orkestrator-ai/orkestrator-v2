@@ -132,12 +132,18 @@ export interface CoordinatorProviderQualification {
 export interface CoordinatorMergeRequest {
   url: string;
   /**
-   * The `lastTurnStartedAt` of the turn that asked, or when the user sent the
-   * message into a running turn (`turnStartedAt`). No two messages share one.
+   * When the user asked: the `lastTurnStartedAt` of the turn that did, or when
+   * they sent the message, if that was before the turn that carries it or into
+   * a running one (`turnStartedAt`). No two messages share one.
    */
   requestedAt: string;
-  /** The `lastTurnStartedAt` of the running turn it was sent into, which it ends with. */
+  /** The `lastTurnStartedAt` of the turn it ends with, when that is another time. */
   turnStartedAt?: string;
+  /**
+   * Requests of earlier messages that this one's message names before it, which
+   * have to be tried first.
+   */
+  after?: { url: string; requestedAt: string }[];
   /** The commit it covers: the one when asked, or Orkestrator's own update of it. */
   headSha: string;
   baseBranch: string;
@@ -163,10 +169,14 @@ export interface CoordinatorMergeRefusal {
  * delivering the message makes the request (`coordinator/sent-merges.ts`).
  */
 export interface CoordinatorSentMerge {
+  /** Tells this sending from every other, so that no late answer reaches another one. */
+  revision: string;
   /** Every request id the message may be delivered under. */
   requestIds: string[];
   /** SHA-256 of the message's own text, so an edited message is another one. */
   textDigest: string;
+  /** A file was beside it, so it permits nothing. */
+  attachments?: true;
   sentAt: string;
   /** As `CoordinatorMergeRequest.epoch`, when it was sent. */
   epoch?: string;
@@ -182,8 +192,17 @@ export interface CoordinatorSentMerge {
     note: string;
     refused: CoordinatorMergeRefusal[];
   };
-  /** The running turn it was steered into. Delivered there or not, it counts in no other. */
-  turn?: { sessionKey: string; requestId: string; runId: string; startedAt: string };
+  /**
+   * The running turn it was steered into. Delivered there, it counts in no
+   * other. `ended`: Orkestrator restarted since, so it does not count there.
+   */
+  turn?: {
+    sessionKey: string;
+    requestId: string;
+    runId: string;
+    startedAt: string;
+    ended?: true;
+  };
   /** Its requests were made in that turn, which happens once. */
   counted?: true;
   /** Pull requests the user took back before that. */

@@ -12,6 +12,7 @@ const log = createLogger("native-agent");
 const nativeAgentGoalLog = createLogger("native-agent.goal");
 export * from "./service-shared.js";
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
+import type { PromptQueueEditFinishResult } from "../storage/index.js";
 import * as shared from "./service-shared.js";
 import { readNativeAgentLiveUpdate } from "./live-update.js";
 import { leanLiveUpdate } from "./lean-live-update.js";
@@ -2668,9 +2669,18 @@ export class NativeAgentService {
     return this.sessionOperations.signOutProjectionProvider(input);
   }
 
-  /** Call before a client's message enters the queue, or its edit is saved. */
+  /** Call before a client's message enters the queue. */
   noteQueuedMessage(environmentId: string, message: unknown): Promise<void> {
     return this.promptDispatch.noteQueuedMessage(environmentId, message);
+  }
+
+  /** Saves a client's edit of a queued message, which sends the new one. */
+  saveQueuedEdit(
+    environmentId: string,
+    messageId: string,
+    save: () => Promise<PromptQueueEditFinishResult>,
+  ): Promise<PromptQueueEditFinishResult> {
+    return this.promptDispatch.saveQueuedEdit(environmentId, messageId, save);
   }
 
   /** One renderer request transfers a queue item into the backend-owned receipt. */

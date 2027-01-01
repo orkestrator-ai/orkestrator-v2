@@ -1,4 +1,5 @@
 import {
+  COORDINATOR_STATUS_TURN_REFUSAL,
   coordinatorMainConversation,
   coordinatorRuntimeId,
   type CoordinatorMergeRequest,
@@ -33,7 +34,7 @@ import {
   keepMergeRequest,
 } from "./merge-permissions.js";
 import { mergeWordings, projectPullUrl } from "./merge-request.js";
-import { settleSentMerges, type UnsettledSentMerge } from "./sent-merges.js";
+import { settleSentMerges, steeredMergeCounted, type UnsettledSentMerge } from "./sent-merges.js";
 
 const log = createLogger("coordinator");
 
@@ -116,6 +117,37 @@ const UNSETTLED: Record<UnsettledSentMerge, string> = {
   unconfirmed: "the user's message that may ask for it is still being delivered.",
   unread: "a message of the user that may ask for it is waiting for you. Read it first.",
 };
+
+/**
+ * In a turn that answers a status question, only a message of the user that
+ * reached it opens a merge or its cancel, and only for the pull requests that
+ * message permits: anything else that stands was not asked for in this turn.
+ */
+export async function assertSteeredMerge(
+  storage: CommandContext["storage"],
+  caller: CoordinatorCaller,
+  url: string,
+): Promise<void> {
+  const unsettled = await settleSentMerges(storage, caller, url, { always: true });
+  if (await steeredMergeCounted(storage, caller, url)) return;
+  if (unsettled)
+    throw new Error(
+      `Nothing was done yet: ${UNSETTLED[unsettled]} Make the same call again in a moment. The user does not have to ask again.`,
+    );
+  const conversation = (
+    await storage.coordinators.getCoordinatorWorkspaceById(caller.coordinatorId)
+  )?.conversations.find((item) => item.id === caller.conversationId);
+  const refusal = storage.coordinators.mergeActivity.refusal(
+    coordinatorRuntimeId(caller.coordinatorId, caller.conversationId),
+    conversation?.lastTurnStartedAt,
+    url,
+  );
+  throw new Error(
+    refusal
+      ? `Nothing was done, although the user sent a merge instruction. ${refusal} Tell the user this reason.`
+      : COORDINATOR_STATUS_TURN_REFUSAL,
+  );
+}
 
 async function authorizeMerge(
   { storage, nodeCoordination, runtime }: CommandContext,

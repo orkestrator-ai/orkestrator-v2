@@ -12,7 +12,7 @@
  * A steer goes out at once and GitHub is read beside it, because a steer that
  * waits for GitHub can miss its turn. The merge call waits for the answer.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   coordinatorConversationIdFromRuntimeId,
   coordinatorIdFromRuntimeId,
@@ -34,21 +34,29 @@ import type { PersistedNativeAgentPendingSteer, PersistedNativeAgentSession } fr
 import type { StorageService } from "../storage/index.js";
 import type { CoordinatorCaller } from "./action-scope.js";
 import {
+  MERGE_SETTING_CHANGED,
   mergeInstructionScope,
+  namedPullUrls,
   noMergeAnswer,
   nothingPermitted,
   readMergeInstruction,
   readMergePermission,
+  refusalsAbout,
   steeredMergeNote,
+  unusedRequestTime,
+  withoutWithdrawn,
   type MergeRequestStorage,
   type ReadMergeTarget,
+  type SettledMerge,
   type TurnMergeRequest,
 } from "./merge-request.js";
 
 const log = createLogger("coordinator");
 
-/** Instructions kept for one conversation, newest last. */
+/** Settled instructions kept for one conversation. Newest last, as all of them. */
 const MAX_SENT_MERGES = 20;
+/** With those that can still count. Beyond that, a new one permits nothing. */
+const MAX_KEPT_MERGES = 200;
 /** GitHub's time to answer. Without one by then the message permits nothing. */
 const READ_LIMIT_MS = 30_000;
 const POLL_MS = 250;
@@ -56,6 +64,18 @@ const POLL_MS = 250;
 /** A message's own text, so that an edited one is not taken for the one before. */
 export const sentTextDigest = (text: string): string =>
   createHash("sha256").update(text.trim()).digest("hex");
+
+type StoredAnswer = NonNullable<CoordinatorSentMerge["answer"]>;
+
+/** An answer as it is recorded; the entry holds its period and time. */
+const storedAnswer = (
+  { requests, note, refused }: TurnMergeRequest,
+  named: readonly string[],
+): StoredAnswer => ({
+  requests: requests.map(({ url, headSha, baseBranch }) => ({ url, headSha, baseBranch })),
+  note,
+  refused: refusalsAbout(refused, named),
+});
 
 const sentMergesOf = (conversation: CoordinatorConversation | undefined): CoordinatorSentMerge[] =>
   Array.isArray(conversation?.sentMerges) ? conversation.sentMerges : [];
@@ -86,6 +106,10 @@ async function changeConversation(
 export interface SentMessage {
   /** Sent some time ago, so without a record its commits are not known any more. */
   earlier?: true;
+  /** An edit of a queued message that was saved: it takes the place of what was sent before. */
+  edited?: true;
+  /** What it covered when it was sent, if that was read then. It is not read again. */
+  settled?: SettledMerge;
   /** The coordinator conversation's runtime id, or any other environment's. */
   environmentId: string;
   /** Every request id it may be delivered under. */
@@ -95,14 +119,20 @@ export interface SentMessage {
   sentAt: number;
 }
 
+/** Everything that says whether a message can still be delivered. */
+type SentMergeStorage = MergeRequestStorage &
+  Pick<StorageService, "getNativeAgentSession" | "listPromptQueues">;
+
 export class SentMergeInstructions {
   /** GitHub reads under way, by conversation and request id. */
   private readonly reads = new Map<string, Promise<void>>();
+  /** Edits being saved, by conversation. What they cover is not recorded yet. */
+  private readonly saves = new Map<string, Set<Promise<void>>>();
   private readonly stopping = new AbortController();
 
   constructor(
     private readonly deps: {
-      storage: MergeRequestStorage;
+      storage: SentMergeStorage;
       readTarget?: ReadMergeTarget;
       now(): number;
     },
@@ -129,6 +159,27 @@ export class SentMergeInstructions {
     }
   }
 
+  /**
+   * Saves an edit of a queued message and records it, in `save`. The message
+   * can be delivered as soon as it is saved, so a delivery waits for the record.
+   */
+  async whileSaving<T>(environmentId: string, save: () => Promise<T>): Promise<T> {
+    const saved = Promise.withResolvers<void>();
+    const saves = this.saves.get(environmentId) ?? new Set();
+    this.saves.set(environmentId, saves.add(saved.promise));
+    try {
+      return await save();
+    } finally {
+      saved.resolve();
+      saves.delete(saved.promise);
+      if (saves.size === 0) this.saves.delete(environmentId);
+    }
+  }
+
+  private async savesDone(environmentId: string): Promise<void> {
+    await Promise.all(this.saves.get(environmentId) ?? []);
+  }
+
   private async record(message: SentMessage, steer: boolean): Promise<string | undefined> {
     const { storage } = this.deps;
     const coordinatorId = coordinatorIdFromRuntimeId(message.environmentId);
@@ -136,92 +187,164 @@ export class SentMergeInstructions {
     if (!coordinatorId || !conversationId || this.stopping.signal.aborted) return undefined;
     const read = readMergeInstruction(message.text, message.attachments);
     if (!read) return undefined;
+    if (message.earlier) await this.savesDone(message.environmentId);
     const workspace = await storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
     const main = workspace ? coordinatorMainConversation(workspace) : undefined;
     if (!workspace || main?.id !== conversationId) return undefined;
     const { projectId } = workspace;
     if (projectId === ORKESTRATOR_WORKSPACE_ID) return undefined;
     // First, as for a turn: a later change of the setting ends what follows.
-    const epoch = await storage.mergeRequestEpoch(projectId);
+    const current = await storage.mergeRequestEpoch(projectId);
+    const epoch = message.settled ? message.settled.epoch : current;
     if ((await storage.getRepositoryConfig(projectId)).authorizedMerge !== "on-request")
       return undefined;
     const caller = { projectId, coordinatorId, conversationId };
     const textDigest = sentTextDigest(message.text);
-    const isSame = (entry: CoordinatorSentMerge) =>
-      entry.textDigest === textDigest &&
-      message.requestIds.some((id) => entry.requestIds.includes(id));
-
+    const isIts = (entry: CoordinatorSentMerge) =>
+      message.requestIds.some((id) => entry.requestIds.includes(id)) &&
+      (message.edited === true || entry.textDigest === textDigest);
     // A repeated delivery of a message keeps what it covered the first time.
-    const before = sentMergesOf(main).find(isSame);
-    if (before) {
-      if (!steer || before.offered) return before.note;
-      let { note } = before;
-      await changeConversation(storage, caller, (conversation) => ({
-        sentMerges: sentMergesOf(conversation).map((entry) => {
-          if (!isSame(entry)) return entry;
-          ({ note } = entry);
-          return { ...entry, offered: true };
-        }),
-      }));
-      return note;
+    const firstOf = (conversation: CoordinatorConversation | undefined) =>
+      message.edited
+        ? undefined
+        : sentMergesOf(conversation).find(
+            (entry) => isIts(entry) && (entry.attachments === true) === read.attachments,
+          );
+    const keepFirst = (conversation: CoordinatorConversation, first: CoordinatorSentMerge) =>
+      steer && !first.offered
+        ? {
+            sentMerges: sentMergesOf(conversation).map((entry) =>
+              entry === first ? { ...entry, offered: true as const } : entry,
+            ),
+          }
+        : undefined;
+    // Sent from the queue it is another steer, which need not repeat the note.
+    const noteOf = ({ note, answer, withdrawn }: CoordinatorSentMerge) =>
+      message.earlier && answer && withdrawn ? withoutWithdrawn(answer, withdrawn).note : note;
+
+    let kept: CoordinatorSentMerge | undefined;
+    if (firstOf(main)) {
+      await changeConversation(storage, caller, (conversation) => {
+        kept = firstOf(conversation);
+        return kept && keepFirst(conversation, kept);
+      });
+      if (kept) return noteOf(kept);
     }
 
-    const scope = message.earlier
-      ? { refused: NO_RECORD }
-      : await mergeInstructionScope(
-          storage,
-          {
-            projectId,
-            runtimeId: message.environmentId,
-            tabId: main.tabId,
-            incarnationId: main.mailboxIncarnationId,
-            submittedAt: message.sentAt,
-          },
-          read,
-        );
-    const urls = "refused" in scope ? [] : scope.urls;
-    const known =
-      "refused" in scope
+    const named = await namedPullUrls(storage, projectId, read.instruction);
+    const scope =
+      message.settled !== undefined
+        ? { urls: message.settled.answer.requests.map((request) => request.url) }
+        : message.earlier
+          ? { refused: NO_RECORD }
+          : await mergeInstructionScope(
+              storage,
+              {
+                projectId,
+                runtimeId: message.environmentId,
+                tabId: main.tabId,
+                incarnationId: main.mailboxIncarnationId,
+                submittedAt: message.sentAt,
+              },
+              read,
+            );
+    const urls = named.length > 0 || "refused" in scope ? named : scope.urls;
+    const settled = message.settled
+      ? message.settled.answer
+      : "refused" in scope
         ? nothingPermitted(scope.refused)
         : urls.length === 0
           ? await readMergePermission(undefined, read.instruction, urls)
           : undefined;
-    const answering = known
-      ? undefined
-      : this.withinLimit(readMergePermission(this.deps.readTarget, read.instruction, urls));
-    const note = known?.note ?? steeredMergeNote(read.instruction, urls);
-    await changeConversation(storage, caller, (conversation) => ({
-      sentMerges: [
-        ...sentMergesOf(conversation).filter((entry) => !isSame(entry)),
-        {
-          requestIds: message.requestIds,
-          textDigest,
-          sentAt: new Date(message.sentAt).toISOString(),
-          ...(epoch === undefined ? {} : { epoch }),
-          urls,
-          note,
-          ...(steer ? { offered: true as const } : {}),
-          ...(known ? { answer: known } : {}),
-        },
-      ].slice(-MAX_SENT_MERGES),
-    }));
-    if (answering) this.keepAnswer(message, caller, isSame, answering);
-    return note;
+    const answer = settled && storedAnswer(settled, named);
+    const entry: CoordinatorSentMerge = {
+      revision: randomUUID(),
+      requestIds: message.requestIds,
+      textDigest,
+      ...(read.attachments ? { attachments: true as const } : {}),
+      sentAt: new Date(message.sentAt).toISOString(),
+      ...(epoch === undefined ? {} : { epoch }),
+      urls,
+      note: answer?.note ?? steeredMergeNote(read.instruction, urls),
+      ...(steer ? { offered: true as const } : {}),
+      ...(answer ? { answer } : {}),
+    };
+    const isNeeded = await this.neededEntries(message.environmentId, sentMergesOf(main));
+    // One step of the store: of two deliveries at once, the first makes the
+    // record, and only what that one covers is read.
+    await changeConversation(storage, caller, (conversation) => {
+      const first = firstOf(conversation);
+      kept = first ?? entry;
+      if (first) return keepFirst(conversation, first);
+      const entries = [...sentMergesOf(conversation).filter((item) => !isIts(item)), entry];
+      const sentMerges = entries.filter(
+        (item, index) => index >= entries.length - MAX_SENT_MERGES || isNeeded(item, conversation),
+      );
+      if (sentMerges.length > MAX_KEPT_MERGES) {
+        kept = { ...entry, note: nothingPermitted(TOO_MANY_WAIT).note };
+        return undefined;
+      }
+      return { sentMerges };
+    });
+    if (kept === entry && !answer)
+      this.keepAnswer(message, caller, entry.revision, async () =>
+        storedAnswer(
+          await readMergePermission(this.deps.readTarget, read.instruction, urls),
+          named,
+        ),
+      );
+    return kept && noteOf(kept);
+  }
+
+  /**
+   * Which recorded instructions can still count: their message waits in the
+   * queue, its delivery is not settled, or its turn runs and no merge was tried
+   * since. Looked up only once there are more than are kept anyway.
+   */
+  private async neededEntries(
+    environmentId: string,
+    entries: CoordinatorSentMerge[],
+  ): Promise<(entry: CoordinatorSentMerge, conversation: CoordinatorConversation) => boolean> {
+    const { storage } = this.deps;
+    const ids = new Set<unknown>();
+    if (entries.length >= MAX_SENT_MERGES) {
+      for (const { messages, inFlight } of await storage.listPromptQueues(environmentId)) {
+        ids.add(inFlight?.requestId);
+        for (const message of [...messages, inFlight?.message]) {
+          if (typeof message !== "object" || message === null) continue;
+          const { id, requestId } = message as { id?: unknown; requestId?: unknown };
+          ids.add(id).add(requestId);
+        }
+      }
+      for (const key of new Set(entries.flatMap(({ turn }) => turn?.sessionKey ?? []))) {
+        const session = await storage.getNativeAgentSession(key);
+        ids.add(session?.pendingDispatch?.requestId);
+        for (const steer of [session?.pendingSteer, ...(session?.waitingSteers ?? [])])
+          ids.add(steer?.requestId).add(steer?.turnRequestId);
+      }
+    }
+    return ({ requestIds, counted, turn }, { lastTurnStartedAt }) =>
+      requestIds.some((id) => ids.has(id)) ||
+      (!counted &&
+        turn !== undefined &&
+        !turn.ended &&
+        turn.startedAt === lastTurnStartedAt &&
+        storage.coordinators.mergeActivity.runs(environmentId, turn.startedAt));
   }
 
   private keepAnswer(
     { environmentId, requestIds }: SentMessage,
     caller: CoordinatorCaller,
-    isSame: (entry: CoordinatorSentMerge) => boolean,
-    answering: Promise<TurnMergeRequest | null>,
+    revision: string,
+    read: () => Promise<StoredAnswer>,
   ): void {
     const keys = requestIds.map((id) => `${environmentId}\0${id}`);
-    const reading: Promise<void> = answering
+    const reading: Promise<void> = this.withinLimit(read)
       .then(async (answer) => {
         if (!answer) return;
         await changeConversation(this.deps.storage, caller, (conversation) => ({
           sentMerges: sentMergesOf(conversation).map((entry) =>
-            isSame(entry) && !entry.answer
+            entry.revision === revision && !entry.answer
               ? { ...entry, answer, note: entry.offered ? entry.note : answer.note }
               : entry,
           ),
@@ -237,10 +360,9 @@ export class SentMergeInstructions {
   }
 
   /** Null when GitHub takes too long, or Orkestrator stops. */
-  private async withinLimit(
-    answering: Promise<TurnMergeRequest>,
-  ): Promise<TurnMergeRequest | null> {
+  private async withinLimit(read: () => Promise<StoredAnswer>): Promise<StoredAnswer | null> {
     const { signal } = this.stopping;
+    if (signal.aborted) return null;
     let end: () => void = () => undefined;
     const over = new Promise<null>((resolve) => {
       end = () => resolve(null);
@@ -248,7 +370,7 @@ export class SentMergeInstructions {
     const timer = setTimeout(end, READ_LIMIT_MS);
     signal.addEventListener("abort", end);
     try {
-      const answer = await Promise.race([answering, over]);
+      const answer = await Promise.race([read(), over]);
       return signal.aborted ? null : answer;
     } finally {
       clearTimeout(timer);
@@ -266,6 +388,7 @@ export class SentMergeInstructions {
     text: string,
     epoch: string | undefined,
   ): Promise<TurnMergeRequest> {
+    await this.savesDone(environmentId);
     await this.reads.get(`${environmentId}\0${requestId}`);
     const workspace = await this.deps.storage.coordinators.getCoordinatorWorkspaceById(
       coordinatorIdFromRuntimeId(environmentId) ?? "",
@@ -280,10 +403,9 @@ export class SentMergeInstructions {
     if (!entry) return nothingPermitted(NO_RECORD);
     if (entry.counted)
       return nothingPermitted("It already counted in the turn it was first sent into.");
-    if (entry.epoch !== epoch) return nothingPermitted(SETTING_CHANGED);
+    if (entry.epoch !== epoch) return nothingPermitted(MERGE_SETTING_CHANGED);
     if (!entry.answer) return nothingPermitted(noMergeAnswer(entry.urls));
-    const { requests, note, refused } = entry.answer;
-    return { requests, note, refused };
+    return { ...withoutWithdrawn(entry.answer, entry.withdrawn), askedAt: entry.sentAt };
   }
 
   /**
@@ -319,6 +441,7 @@ export class SentMergeInstructions {
     const isIt = (entry: CoordinatorSentMerge) =>
       entry.textDigest === digest && entry.requestIds.includes(steer.requestId) && !entry.counted;
     const rules = await mergeRequestRules(storage, caller, this.deps.now());
+    const { mergeActivity } = storage.coordinators;
     let leave: (() => void) | undefined;
     await changeConversation(storage, caller, (conversation) => {
       const startedAt = conversation.lastTurnStartedAt;
@@ -331,10 +454,19 @@ export class SentMergeInstructions {
       // requests a restart ended.
       const standing = standingMergeRequests(conversation, rules);
       const newest = session.dispatchedRequestIds?.at(-1);
-      leave = storage.coordinators.mergeActivity.joinTurn(session.environmentId, startedAt, [
+      // Nor what was sent into it before the restart and made no request yet.
+      const wasKnown = mergeActivity.runs(session.environmentId, startedAt);
+      const isEnded = (item: CoordinatorSentMerge) =>
+        !wasKnown && item !== entry && !item.counted && item.turn?.startedAt === startedAt;
+      leave = mergeActivity.joinTurn(session.environmentId, startedAt, [
         steer.requestId,
         ...(newest ? [newest] : []),
       ]);
+      for (const { urls } of sentMergesOf(conversation).filter(isEnded))
+        mergeActivity.noteRefused(
+          session.environmentId,
+          ...refusalsAbout([{ reason: RESTARTED }], urls),
+        );
       return {
         requestedMerges: standing.length > 0 ? standing : undefined,
         sentMerges: sentMergesOf(conversation).map((item) =>
@@ -348,7 +480,9 @@ export class SentMergeInstructions {
                   startedAt,
                 },
               }
-            : item,
+            : isEnded(item)
+              ? { ...item, turn: { ...item.turn!, ended: true as const } }
+              : item,
         ),
       };
     });
@@ -368,8 +502,9 @@ export class SentMergeInstructions {
 
 const NO_RECORD =
   "Orkestrator has no record of the commits the pull requests had when the user sent this message, so that needs a new request.";
-const SETTING_CHANGED =
-  "The Authorized merge setting was changed after the user sent this message, so that needs a new request.";
+const RESTARTED =
+  "Orkestrator was restarted after the user sent this message, which ended the request, so that needs a new one.";
+const TOO_MANY_WAIT = `More than ${MAX_KEPT_MERGES} merge instructions wait already, so that needs a new request later.`;
 
 /**
  * Why a message that asks for a merge has not made its request yet: GitHub is
@@ -394,7 +529,7 @@ async function countSentMerges(
   const startedAt = current?.lastTurnStartedAt;
   if (!startedAt || !mergeActivity.runs(runtimeId, startedAt)) return undefined;
   const inTurn = (entry: CoordinatorSentMerge) =>
-    !entry.counted && entry.turn?.startedAt === startedAt;
+    !entry.counted && entry.turn?.startedAt === startedAt && !entry.turn.ended;
   let unsettled: UnsettledSentMerge | undefined;
   const ready = new Set<string>();
   for (const entry of sentMergesOf(current).filter(inTurn)) {
@@ -417,15 +552,19 @@ async function countSentMerges(
     const sentMerges = sentMergesOf(conversation).map((entry) => {
       if (!inTurn(entry) || !ready.has(entry.turn!.requestId)) return entry;
       if (entry.epoch !== rules.epoch)
-        mergeActivity.noteRefused(runtimeId, { reason: SETTING_CHANGED });
+        mergeActivity.noteRefused(
+          runtimeId,
+          ...refusalsAbout([{ reason: MERGE_SETTING_CHANGED }], entry.urls),
+        );
       else if (!entry.answer)
         mergeActivity.noteRefused(
           runtimeId,
           ...entry.urls.map((item) => ({ url: item, reason: noMergeAnswer([item]) })),
         );
       else {
-        mergeActivity.noteRefused(runtimeId, ...entry.answer.refused);
-        requests = withSentRequests(requests, entry, startedAt);
+        const answer = withoutWithdrawn(entry.answer, entry.withdrawn);
+        mergeActivity.noteRefused(runtimeId, ...answer.refused);
+        requests = withSentRequests(requests, entry, answer.requests, startedAt);
       }
       return { ...entry, counted: true as const };
     });
@@ -437,34 +576,42 @@ async function countSentMerges(
 /** The turn's requests with the message's own added. Those of other pull requests stay as they are. */
 function withSentRequests(
   requests: CoordinatorMergeRequest[],
-  { sentAt, epoch, answer, withdrawn = [] }: CoordinatorSentMerge,
+  { sentAt, epoch }: CoordinatorSentMerge,
+  asked: TurnMergeRequest["requests"],
   turnStartedAt: string,
 ): CoordinatorMergeRequest[] {
   // Each message has a time of its own, which is what tells its requests from others.
-  let at = Date.parse(sentAt);
-  const taken = new Set([turnStartedAt, ...requests.map((request) => request.requestedAt)]);
-  while (taken.has(new Date(at).toISOString())) at += 1;
-  const requestedAt = new Date(at).toISOString();
-  const added = (answer?.requests ?? []).filter((asked) => {
-    if (withdrawn.some((url) => sameMergeUrl(url, asked.url))) return false;
-    const before = requests.find((request) => sameMergeUrl(request.url, asked.url));
+  let requestedAt = unusedRequestTime(sentAt, requests);
+  if (requestedAt === turnStartedAt)
+    requestedAt = unusedRequestTime(new Date(Date.parse(requestedAt) + 1).toISOString(), requests);
+  // What the message names first and was asked for before still comes first.
+  const after: NonNullable<CoordinatorMergeRequest["after"]> = [];
+  const added = asked.flatMap(({ url, headSha, baseBranch }): CoordinatorMergeRequest[] => {
+    const before = requests.find((request) => sameMergeUrl(request.url, url));
     // Asked again for the same commit, it is the same request.
-    return !(
+    if (
       before &&
-      ((before.headSha === asked.headSha && before.baseBranch === asked.baseBranch) ||
+      ((before.headSha === headSha && before.baseBranch === baseBranch) ||
         Date.parse(before.requestedAt) > Date.parse(sentAt))
-    );
+    ) {
+      after.push({ url: before.url, requestedAt: before.requestedAt });
+      return [];
+    }
+    return [
+      {
+        url,
+        headSha,
+        baseBranch,
+        requestedAt,
+        turnStartedAt,
+        ...(after.length > 0 ? { after: [...after] } : {}),
+        ...(epoch === undefined ? {} : { epoch }),
+      },
+    ];
   });
   return [
-    ...requests.filter((request) => !added.some((asked) => sameMergeUrl(asked.url, request.url))),
-    ...added.map(({ url, headSha, baseBranch }) => ({
-      url,
-      headSha,
-      baseBranch,
-      requestedAt,
-      turnStartedAt,
-      ...(epoch === undefined ? {} : { epoch }),
-    })),
+    ...requests.filter((request) => !added.some((item) => sameMergeUrl(item.url, request.url))),
+    ...added,
   ];
 }
 
@@ -478,6 +625,8 @@ export async function settleSentMerges(
   storage: MergeRequestStorage & Pick<StorageService, "getNativeAgentSession">,
   caller: CoordinatorCaller,
   url: string,
+  /** Also wait for a message about a pull request that may be merged without it. */
+  { always = false }: { always?: boolean } = {},
 ): Promise<UnsettledSentMerge | undefined> {
   const until = performance.now() + storage.coordinators.mergeActivity.waitLimitMs;
   for (;;) {
@@ -486,7 +635,8 @@ export async function settleSentMerges(
     if (!unsettled || left <= 0) return unsettled;
     // The agent cannot read a message while it waits for this call, so a
     // request that stands already does not wait for another one like it.
-    if (unsettled === "unread" && (await standsNow(storage, caller, url))) return undefined;
+    if (!always && unsettled === "unread" && (await standsNow(storage, caller, url)))
+      return undefined;
     await new Promise((resolve) => setTimeout(resolve, Math.min(POLL_MS, left)));
   }
 }
@@ -504,7 +654,30 @@ async function standsNow(
   );
 }
 
-/** Takes a pull request out of messages that reached the turn and made no request yet. */
+/**
+ * Whether a message that reached the newest turn permitted this pull request
+ * there. Its request may have ended since.
+ */
+export async function steeredMergeCounted(
+  storage: Pick<StorageService, "coordinators">,
+  { coordinatorId, conversationId }: CoordinatorCaller,
+  url: string,
+): Promise<boolean> {
+  const workspace = await storage.coordinators.getCoordinatorWorkspaceById(coordinatorId);
+  const conversation = workspace?.conversations.find((item) => item.id === conversationId);
+  return sentMergesOf(conversation).some(
+    (entry) =>
+      entry.counted === true &&
+      entry.turn !== undefined &&
+      entry.turn.startedAt === conversation?.lastTurnStartedAt &&
+      entry.answer?.requests.some((request) => sameMergeUrl(request.url, url)),
+  );
+}
+
+/**
+ * Takes a pull request out of messages that made no request yet, wherever they
+ * are delivered in the end. True when one of them was sent into this turn.
+ */
 export async function withdrawSentMerge(
   storage: Pick<StorageService, "coordinators">,
   caller: CoordinatorCaller,
@@ -515,10 +688,13 @@ export async function withdrawSentMerge(
     const covers = (entry: CoordinatorSentMerge) =>
       !entry.counted &&
       entry.turn !== undefined &&
-      entry.turn.startedAt === conversation.lastTurnStartedAt &&
-      entry.urls.some((item) => sameMergeUrl(item, url));
-    found = sentMergesOf(conversation).some(covers);
-    return found
+      (entry.answer ? entry.answer.requests.map((request) => request.url) : entry.urls).some(
+        (item) => sameMergeUrl(item, url),
+      ) &&
+      !entry.withdrawn?.some((item) => sameMergeUrl(item, url));
+    const covering = sentMergesOf(conversation).filter(covers);
+    found = covering.some((entry) => entry.turn?.startedAt === conversation.lastTurnStartedAt);
+    return covering.length > 0
       ? {
           sentMerges: sentMergesOf(conversation).map((entry) =>
             covers(entry) ? { ...entry, withdrawn: [...(entry.withdrawn ?? []), url] } : entry,

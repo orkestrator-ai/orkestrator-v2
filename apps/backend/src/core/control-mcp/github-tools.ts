@@ -166,8 +166,17 @@ export function registerGitHubTools(server: McpServer, context: ControlMcpToolCo
         if (kind === "merge" || kind === "cancel-merge") {
           if (kind === "merge" && coordinatorScope.turnOrigin)
             throw new Error("Scheduled actions cannot merge pull requests.");
-          const { coordinatorId, conversationId } = coordinatorScope;
-          args = { scope: { projectId, coordinatorId, conversationId }, number: input.number };
+          const { coordinatorId, conversationId, statusTurn } = coordinatorScope;
+          args = {
+            scope: {
+              projectId,
+              coordinatorId,
+              conversationId,
+              // There, only what the user asked for in this turn is permitted.
+              ...(statusTurn ? { statusTurn } : {}),
+            },
+            number: input.number,
+          };
         } else if (kind === "comment") {
           requireField(kind, input.body?.trim(), "body");
           args = { projectId, number: input.number, body: input.body };

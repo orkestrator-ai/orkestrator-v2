@@ -244,7 +244,11 @@ export type CoordinatorControlScope = {
    * workspace, never a credential or tool argument.
    */
   statusTurn?: true;
-  /** The user sent a merge instruction into that turn, so a merge may be tried. */
+  /**
+   * The user sent a merge instruction into that turn, so a merge may be tried.
+   * The command checks that it arrived and names the pull request
+   * (`assertSteeredMerge`).
+   */
   mergeSteered?: true;
 };
 

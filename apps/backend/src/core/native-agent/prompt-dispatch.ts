@@ -2,11 +2,14 @@ import { standingInstructionEndTold } from "@orkestrator/protocol/coordinator-st
 import { coordinatorStandingContext, withStandingNotice } from "./coordinator-standing-context.js";
 import {
   admittedMergeRequests,
+  MERGE_SETTING_CHANGED,
+  nothingPermitted,
   readStandingInstructionNotice,
   SentMergeInstructions,
   sentTextDigest,
   turnMayRequestMerge,
   turnMergeRequest,
+  type SettledMerge,
 } from "../coordinator/index.js";
 import { mergeRequestRules, sameMergeUrl, standingMergeRequests } from "../merge-requests.js";
 import type { CapabilitySessionPlugin } from "@orkestrator/protocol/capability-resources";
@@ -63,7 +66,11 @@ import {
   createHash,
   ProviderUnavailableError,
 } from "./service-shared.js";
-import { promptQueueMessageMatches, steerSentByPerson } from "../storage/index.js";
+import {
+  promptQueueMessageMatches,
+  steerSentByPerson,
+  type PromptQueueEditFinishResult,
+} from "../storage/index.js";
 import {
   ORKESTRATOR_WORKSPACE_ID,
   COORDINATOR_CONTEXT_CLOSE_TAG,
@@ -316,14 +323,33 @@ export class NativeAgentPromptDispatch {
   /**
    * Records what a queued message covers if it asks for a merge, before it
    * enters the queue. Only the user's own words count (`queue-sender.ts`).
+   * `settled` is what it was found to cover when it was first sent.
    */
   async noteQueuedMessage(
     environmentId: string,
     message: unknown,
     sentAt = this.host.now(),
+    settled?: SettledMerge,
   ): Promise<void> {
     const sent = queuedSentMessage(environmentId, message, sentAt);
-    if (sent) await this.sentMerges.note(sent, false);
+    if (sent) await this.sentMerges.note({ ...sent, ...(settled ? { settled } : {}) }, false);
+  }
+
+  /** Saves an edit of a queued message, and records what the saved one covers. */
+  async saveQueuedEdit(
+    environmentId: string,
+    messageId: string,
+    save: () => Promise<PromptQueueEditFinishResult>,
+  ): Promise<PromptQueueEditFinishResult> {
+    const sentAt = this.host.now();
+    return this.sentMerges.whileSaving(environmentId, async () => {
+      const result = await save();
+      if (result.status !== "committed") return result;
+      const saved = result.queue?.messages.find((item) => asRecord(item)?.id === messageId);
+      const sent = queuedSentMessage(environmentId, saved, sentAt);
+      if (sent) await this.sentMerges.note({ ...sent, edited: true }, false);
+      return result;
+    });
   }
 
   releasePassiveSteerChecks(): void {
@@ -357,6 +383,12 @@ export class NativeAgentPromptDispatch {
   }
 
   private readonly sentMerges: SentMergeInstructions;
+  /**
+   * What the merge instructions of direct sends under way covered when they
+   * were first read, by environment and request id. Null where the setting gave
+   * them no meaning. A send that has to wait in the queue keeps that.
+   */
+  private readonly directMerges = new Map<string, { sent?: SettledMerge | null }>();
 
   constructor(private readonly host: NativeAgentPromptDispatchHost) {
     this.sentMerges = new SentMergeInstructions({
@@ -545,6 +577,9 @@ export class NativeAgentPromptDispatch {
     const original = input;
     const sentAt = this.host.now();
     input = await this.host.trustedSessionInput(input, !preserveExistingPending);
+    const mergeKey = `${input.environmentId}\0${input.requestId}`;
+    const directMerge: { sent?: SettledMerge | null } = {};
+    this.directMerges.set(mergeKey, directMerge);
     // A manual prompt to a session with automatic turn recovery claims it
     // first, so a stale automatic continuation cannot be sent alongside.
     let manualClaimSession: PersistedNativeAgentSession | null = null;
@@ -582,8 +617,13 @@ export class NativeAgentPromptDispatch {
       if (result.outcome !== "busy") return result;
       const queued = busyPromptMessage(original);
       // A missed steer was recorded when it was sent, and keeps that record.
-      if (original.userInteraction && !original.signInResendOf && !original.failureSessionId)
-        await this.noteQueuedMessage(original.environmentId, queued, sentAt);
+      if (
+        original.userInteraction &&
+        !original.signInResendOf &&
+        !original.failureSessionId &&
+        directMerge.sent !== null
+      )
+        await this.noteQueuedMessage(original.environmentId, queued, sentAt, directMerge.sent);
       const { status } = await this.host.storage.enqueuePromptQueueMessageIfAbsent(
         queueKey,
         input.environmentId,
@@ -622,6 +662,7 @@ export class NativeAgentPromptDispatch {
         ...(transient ? { transient: true as const } : {}),
       };
     } finally {
+      if (this.directMerges.get(mergeKey) === directMerge) this.directMerges.delete(mergeKey);
       if (manualClaimSession) {
         this.host.turnRecovery.releaseManualPrompt({
           environmentId: input.environmentId,
@@ -1876,6 +1917,10 @@ export class NativeAgentPromptDispatch {
         signInResend: Boolean(input.signInResendOf),
         failureRetry,
       };
+      const directMerge = input.ownWords
+        ? undefined
+        : this.directMerges.get(`${input.environmentId}\0${input.requestId}`);
+      const firstRead = directMerge?.sent;
       const mergeRequest =
         input.owner?.kind === "coordinator" &&
         input.owner.projectId !== ORKESTRATOR_WORKSPACE_ID &&
@@ -1902,11 +1947,24 @@ export class NativeAgentPromptDispatch {
                           epoch,
                         ),
                     }
-                  : {}),
-                mayGrant: turnMayRequestMerge({
-                  ...mergeTurn,
-                  pendingDispatch: Boolean(session.pendingDispatch),
-                }),
+                  : firstRead
+                    ? {
+                        // A second attempt of one send covers what the first did.
+                        sentAnswer: async (epoch) =>
+                          epoch === firstRead.epoch
+                            ? firstRead.answer
+                            : nothingPermitted(MERGE_SETTING_CHANGED),
+                      }
+                    : {}),
+                onRead: (sent) => {
+                  if (directMerge && directMerge.sent === undefined) directMerge.sent = sent;
+                },
+                mayGrant:
+                  firstRead !== null &&
+                  turnMayRequestMerge({
+                    ...mergeTurn,
+                    pendingDispatch: Boolean(session.pendingDispatch),
+                  }),
               },
             )
           : null;
@@ -2646,6 +2704,7 @@ export class NativeAgentPromptDispatch {
                               ),
                               mergeRequests,
                               startedAt,
+                              asked?.askedAt,
                             ),
                             requestedMergeUrl: undefined,
                             statusTurn: nextStatusTurn(conversation, {

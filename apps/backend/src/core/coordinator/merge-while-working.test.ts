@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   COORDINATOR_EXECUTION_POLICY,
+  COORDINATOR_STATUS_TURN_REFUSAL,
   COORDINATOR_WORKSPACE_VERSION,
   coordinatorRuntimeId,
   stripCoordinatorContext,
@@ -34,9 +35,11 @@ import {
 import type { NativeAgentRuntimeProvider } from "../native-agent/provider.js";
 import { NativeAgentService, nativeAgentSessionStorageKey } from "../native-agent/service.js";
 import { createEnvironment, createProject, type StorageService } from "../storage/service.js";
-import { mergeCoordinatorPr } from "./authorized-merge.js";
+import { mergeRequestRules, standingMergeRequests } from "../merge-requests.js";
+import { assertSteeredMerge, mergeCoordinatorPr } from "./authorized-merge.js";
 import { cancelMergeRequest } from "./merge-permissions.js";
 import { CoordinatorRequestFlights } from "./request-flights.js";
+import type { SentMergeInstructions } from "./sent-merges.js";
 
 type Agent = "codex" | "claude" | "cursor" | "pi" | "opencode";
 type SteerAction = Extract<
@@ -303,6 +306,26 @@ const queue = (text: string, message: Record<string, unknown> = {}) => {
     message: { id, text, mode: "build", ...message },
   }).then(() => id);
 };
+const FILE = { type: "file", path: "notes.txt", filename: "notes.txt" };
+/** The user edits a queued message and saves it. Without the lease it is not saved. */
+async function edit(
+  messageId: string,
+  text: string,
+  { attachments = [], leaseId }: { attachments?: unknown[]; leaseId?: string } = {},
+) {
+  const at = { queueKey: queueKey(), environmentId: RUNTIME, messageId };
+  const begun = (await command("begin_prompt_queue_message_edit", at)) as {
+    leaseId?: string;
+    lease?: { leaseId: string };
+  };
+  const own = begun.leaseId ?? begun.lease?.leaseId;
+  const finish = (args: Record<string, unknown>) =>
+    command("finish_prompt_queue_message_edit", { ...at, ...args });
+  const result = await finish({ leaseId: leaseId ?? own, outcome: "commit", text, attachments });
+  // The message is not delivered while somebody edits it.
+  if (leaseId) await finish({ leaseId: own, outcome: "cancel" });
+  return result;
+}
 const until = async (condition: () => boolean | Promise<boolean>) => {
   const deadline = Date.now() + 5_000;
   while (!(await condition())) {
@@ -403,8 +426,55 @@ describe("a steer", () => {
     // Any merge call makes the requests of the messages that arrived.
     expect(await mergeEach(9)).toEqual([GENERIC]);
     expect(await requests()).toEqual([asked!, expect.objectContaining({ url: url(8) })]);
-    expect(await mergeEach(8, 7)).toEqual(["merged", "merged"]);
+    // The second message names #7 first, also when that was asked for before.
+    expect(await mergeEach(8)).toEqual([expect.stringContaining("asked for PR #7 before")]);
+    decisions.set(7, TESTING);
+    await mergeEach(7);
+    expect(await mergeEach(8)).toEqual(["merged"]);
+    decisions.clear();
+    expect(await mergeEach(7)).toEqual(["merged"]);
     expect(await requests()).toEqual([]);
+  });
+
+  test("delivered twice at once covers what the first delivery did", async () => {
+    await wake();
+    const { sentMerges } = (
+      service as unknown as { promptDispatch: { sentMerges: SentMergeInstructions } }
+    ).promptDispatch;
+    const deliverOnce = () =>
+      sentMerges.note(
+        {
+          environmentId: RUNTIME,
+          requestIds: ["same"],
+          text: "Merge PR #7",
+          attachments: false,
+          sentAt: Date.now(),
+        },
+        true,
+      );
+    const looking = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const getProject = storage.getProject.bind(storage);
+    let calls = 0;
+    const lookup = spyOn(storage, "getProject").mockImplementation(async (id) => {
+      calls += 1;
+      if (calls === 1) {
+        looking.resolve();
+        await held.promise;
+      }
+      return getProject(id);
+    });
+    const slow = deliverOnce();
+    await looking.promise;
+    const note = await deliverOnce();
+    await answered();
+    const recorded = (await conversation()).sentMerges;
+    expect(recorded).toMatchObject([{ answer: { requests: [{ headSha: shaOf(7) }] } }]);
+    pulls.get(7)!.head = shaOf(70);
+    held.resolve();
+    expect(await slow).toBe(note!);
+    lookup.mockRestore();
+    expect((await conversation()).sentMerges).toEqual(recorded);
   });
 
   test("covers the commit of the time it was sent, also when GitHub answers late", async () => {
@@ -462,6 +532,22 @@ describe("a steer", () => {
     expect(await mergeEach(7, 8)).toEqual([GENERIC, "merged"]);
   });
 
+  test("after a restart does not bring back one that was sent before it", async () => {
+    await wake();
+    await steer("Merge PR #7");
+    await answered();
+    await restart();
+    await steer("Merge PR #8");
+    expect(await mergeEach(7, 8)).toEqual([
+      expect.stringContaining("Orkestrator was restarted"),
+      "merged",
+    ]);
+    expect(merged).toEqual([8]);
+    // Asked for again, it is a new request.
+    await steer("Merge PR #7");
+    expect(await mergeEach(7)).toEqual(["merged"]);
+  });
+
   test("that never reached the agent leaves no permission, and as its own turn makes one request", async () => {
     await wake();
     steerOutcome = async () => {
@@ -472,7 +558,11 @@ describe("a steer", () => {
     expect(await steer("Merge PR #7")).toMatchObject({ deliveredAs: "new-turn" });
     expect(prompts.at(-1)).toContain("the user asked to merge PR #7,");
     expect(await requests()).toMatchObject([{ url: url(7), headSha: shaOf(70) }]);
-    expect((await requests())[0]).not.toHaveProperty("turnStartedAt");
+    // The request is that turn's, and counts from when the user sent the message.
+    const { lastTurnStartedAt, sentMerges } = await conversation();
+    expect(await requests()).toMatchObject([{ requestedAt: sentMerges![0]!.sentAt }]);
+    const [own] = await requests();
+    expect(own!.turnStartedAt ?? own!.requestedAt).toBe(lastTurnStartedAt!);
     expect(await mergeEach(7)).toEqual(["merged"]);
     expect(await mergeEach(8)).toEqual([GENERIC]);
   });
@@ -566,6 +656,67 @@ describe("a steer", () => {
     await steer("Merge PR #8");
     expect(await mergeEach(8)).toEqual(["merged"]);
     expect(merged).toEqual([8]);
+  });
+
+  test.each(["the queue", "a turn of its own"])(
+    "taken back before it was read stays taken back in %s",
+    async (how) => {
+      const queued = how === "the queue";
+      // Only Claude says that a steer waits to be read.
+      if (queued) await again("claude");
+      await wake();
+      steerStatus = queued ? "waiting" : "unknown";
+      steerOutcome = async ({ requestId }) =>
+        queued ? { outcome: "applied", reading: "waiting" } : { outcome: "unknown", requestId };
+      const { requestId } = await steer("Merge PR #7 and #8");
+      await answered();
+      expect(await cancelMergeRequest(storage, caller(), url(7))).toBe(true);
+      steerStatus = "absent";
+      if (queued) await deliver();
+      else {
+        await end();
+        expect(
+          await service.retryRecoverableDispatch({ ...identity(), requestId: requestId! }),
+        ).toMatchObject({ outcome: "accepted", deliveredAs: "new-turn" });
+      }
+      expect(prompts.at(-1)).toContain("the user asked to merge PR #8,");
+      expect(prompts.at(-1)).toContain("took back the request for PR #7");
+      expect(await requests()).toMatchObject([{ url: url(8) }]);
+      expect(await mergeEach(7, 8)).toEqual([
+        expect.stringContaining("took this request back"),
+        "merged",
+      ]);
+      expect(merged).toEqual([8]);
+    },
+  );
+
+  test("opens a turn that answers a status question only once it arrived, and only for its own", async () => {
+    storage.coordinators.mergeActivity.waitLimitMs = 20;
+    decisions.set(8, TESTING);
+    await begin("Merge PR #8");
+    await mergeEach(8);
+    await end();
+    await wake();
+    const inStatusTurn = (kind: "merge" | "cancel", number: number) =>
+      command(kind === "merge" ? "merge_coordinator_pr" : "cancel_coordinator_merge", {
+        scope: { ...caller(), statusTurn: true },
+        number,
+      });
+    steerOutcome = async ({ requestId }) => ({ outcome: "unknown", requestId });
+    const { requestId } = await steer("Merge PR #7");
+    await answered();
+    for (const kind of ["merge", "cancel"] as const) {
+      await expect(inStatusTurn(kind, 8)).rejects.toThrow(COORDINATOR_STATUS_TURN_REFUSAL);
+      await expect(inStatusTurn(kind, 7)).rejects.toThrow("still being delivered");
+    }
+    steerOutcome = async () => ({ outcome: "applied" });
+    await service.retryRecoverableDispatch({ ...identity(), requestId: requestId! });
+    for (const kind of ["merge", "cancel"] as const)
+      await expect(inStatusTurn(kind, 8)).rejects.toThrow(COORDINATOR_STATUS_TURN_REFUSAL);
+    expect(await requests()).toMatchObject([{ url: url(8), waiting: true }, { url: url(7) }]);
+    await assertSteeredMerge(storage, caller(), url(7));
+    expect(await inStatusTurn("cancel", 7)).toMatchObject({ ended: true });
+    expect(await requests()).toMatchObject([{ url: url(8), waiting: true }]);
   });
 
   test("ends when the setting changes, also when it is set back", async () => {
@@ -761,23 +912,123 @@ describe("a message from the queue", () => {
     await begin("What is open?");
     const messageId = await queue("Merge PR #7");
     await answered();
-    const at = { queueKey: queueKey(), environmentId: RUNTIME, messageId };
-    const lease = (await command("begin_prompt_queue_message_edit", at)) as {
-      leaseId?: string;
-      lease?: { leaseId: string };
-    };
     pulls.get(8)!.head = shaOf(80);
-    await command("finish_prompt_queue_message_edit", {
-      ...at,
-      leaseId: lease.leaseId ?? lease.lease?.leaseId,
-      outcome: "commit",
-      text: "Merge PR #8",
-      attachments: [],
-    });
+    await edit(messageId, "Merge PR #8");
     await deliver();
     expect(await requests()).toMatchObject([{ url: url(8), headSha: shaOf(80) }]);
     expect(await mergeEach(7, 8)).toEqual([GENERIC, "merged"]);
   });
+
+  test("an edit that only adds a file permits nothing, and one that removes it does", async () => {
+    await begin("What is open?");
+    const messageId = await queue("Merge PR #7");
+    await answered();
+    await edit(messageId, "Merge PR #7", { attachments: [FILE] });
+    expect(await deliver()).toContain("A file was attached");
+    expect(await requests()).toEqual([]);
+    expect(await mergeEach(7)).toEqual([expect.stringContaining("A file was attached")]);
+
+    const second = await queue("Merge PR #7", { attachments: [FILE] });
+    await edit(second, "Merge PR #7");
+    await deliver();
+    expect(await mergeEach(7)).toEqual(["merged"]);
+  });
+
+  test("an edit saved with the same words covers the commits of when it was saved", async () => {
+    await begin("What is open?");
+    const messageId = await queue("Merge PR #7");
+    await answered();
+    pulls.get(7)!.head = shaOf(70);
+    await edit(messageId, "Merge PR #7");
+    await deliver();
+    expect(await requests()).toMatchObject([{ url: url(7), headSha: shaOf(70) }]);
+    expect(await mergeEach(7)).toEqual(["merged"]);
+  });
+
+  test("an edit that was not saved changes nothing about what the message covers", async () => {
+    await begin("What is open?");
+    const messageId = await queue("Merge PR #7");
+    await answered();
+    expect(await edit(messageId, "Merge PR #8", { leaseId: "someone-else" })).toMatchObject({
+      status: "conflict",
+      reason: "lease-lost",
+    });
+    expect((await conversation()).sentMerges).toMatchObject([{ urls: [url(7)] }]);
+    await deliver();
+    expect(await mergeEach(8, 7)).toEqual([GENERIC, "merged"]);
+  });
+
+  test("keeps what it covers however many instructions are sent after it", async () => {
+    await wake();
+    await steer("Merge PR #9");
+    const messageId = await queue("Merge PR #7");
+    const later: string[] = [];
+    for (let count = 0; count < 20; count += 1) later.push(await queue("Merge PR #8"));
+    await answered();
+    pulls.get(7)!.head = shaOf(70);
+    // One that reached the running turn and was not tried yet is kept as well.
+    expect(await mergeEach(9)).toEqual(["merged"]);
+    await deliver();
+    expect(await requests()).toMatchObject([{ url: url(7), headSha: shaOf(7) }]);
+
+    // Those that nothing can deliver any more make room.
+    for (const id of later)
+      await command("remove_prompt_queue_message", {
+        queueKey: queueKey(),
+        environmentId: RUNTIME,
+        messageId: id,
+      });
+    await queue("Merge PR #8");
+    const kept = (await conversation()).sentMerges!;
+    expect(kept).toHaveLength(20);
+    expect(kept.some((entry) => entry.requestIds.includes(messageId))).toBe(false);
+  });
+
+  test.each(["as a turn of its own", "steered into the running turn"])(
+    "waits for tests until a day after the user sent it, %s",
+    async (how) => {
+      decisions.set(7, TESTING);
+      const deliverAged = async (hours: number) => {
+        await wake();
+        const messageId = await queue("Merge PR #7");
+        await answered();
+        const sentAt = new Date(Date.now() - hours * 60 * 60_000).toISOString();
+        await storage.coordinators.mutateCoordinatorWorkspace(projectId, (workspace) => ({
+          ...workspace!,
+          conversations: workspace!.conversations.map((item) =>
+            item.id === "main"
+              ? {
+                  ...item,
+                  sentMerges: item.sentMerges?.map((entry) =>
+                    entry.requestIds.includes(messageId) ? { ...entry, sentAt } : entry,
+                  ),
+                }
+              : item,
+          ),
+        }));
+        if (how === "as a turn of its own") await deliver();
+        else await service.steerQueuedPrompt({ ...identity(), messageId });
+        return { sentAt, answer: (await mergeEach(7))[0] };
+      };
+      const { sentAt } = await deliverAged(23);
+      expect(await requests()).toMatchObject([
+        { url: url(7), requestedAt: sentAt, turnStartedAt: expect.any(String), waiting: true },
+      ]);
+      const standing = async (hours: number) =>
+        standingMergeRequests(
+          await conversation(),
+          await mergeRequestRules(storage, caller(), Date.now() + hours * 60 * 60_000),
+        );
+      expect(await standing(0)).toHaveLength(1);
+      expect(await standing(2)).toEqual([]);
+
+      // Older than that it still counts in its turn, but cannot wait.
+      await cancelMergeRequest(storage, caller(), url(7));
+      await end();
+      expect((await deliverAged(25)).answer).toContain("the user's request ended");
+      expect(await requests()).toEqual([]);
+    },
+  );
 
   test("steered into the running turn counts there, for the commits of when it was sent", async () => {
     await wake();
@@ -816,6 +1067,35 @@ describe("a message from the queue", () => {
     await deliver();
     expect(await mergeEach(8, 9)).toEqual(["merged", expect.stringContaining("changed this pull")]);
   });
+
+  test("that found the agent busy covers what it did before it was sent there", async () => {
+    await begin("What is open?");
+    pulls.get(8)!.state = "closed";
+    sendPrompt = async () => {
+      // Pushed and reopened while the agent was asked.
+      pulls.get(7)!.head = shaOf(70);
+      pulls.get(8)!.state = "open";
+      throw new ProviderUnavailableError("The agent is busy.", { sessionBusy: true });
+    };
+    requestCount += 1;
+    expect(
+      await service.dispatchIntent({
+        ...identity(),
+        requestId: `typed-${requestCount}`,
+        prompt: "Merge PR #7 and #8",
+        userInteraction: true,
+        queueOnBusy: true,
+      } as never),
+    ).toMatchObject({ outcome: "accepted", deliveredAs: "queued" });
+    sendPrompt = async () => undefined;
+    await deliver();
+    expect(await requests()).toMatchObject([{ url: url(7), headSha: shaOf(7) }]);
+    expect(await mergeEach(7, 8)).toEqual([
+      expect.stringContaining("changed this pull"),
+      expect.stringContaining("was not open when"),
+    ]);
+    expect(merged).toEqual([]);
+  });
 });
 
 describe("an instruction that permits nothing says why:", () => {
@@ -846,7 +1126,11 @@ describe("an instruction that permits nothing says why:", () => {
       ]),
     );
     expect(steers[0]!.text).toContain("this message permits no merge");
-    expect(await mergeEach(7)).toEqual([expect.stringContaining("A file was attached")]);
+    // It is no reason for one that the message does not name.
+    expect(await mergeEach(8, 7)).toEqual([
+      GENERIC,
+      expect.stringContaining("A file was attached"),
+    ]);
   });
 
   test("nothing was reported ready, or another number of them", async () => {

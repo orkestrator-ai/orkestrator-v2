@@ -13,6 +13,7 @@ import { createLogger, formatLogError } from "@orkestrator/protocol/logger";
 import { parseRelayedPrPipelineResult } from "@orkestrator/protocol/pr-merge-readiness";
 import type { CommandContext } from "../commands/index.js";
 import {
+  MERGE_REQUEST_MAX_AGE_MS,
   mergeRequestRules,
   sameMergeRequest,
   sameMergeUrl,
@@ -20,6 +21,7 @@ import {
 } from "../merge-requests.js";
 import type { StorageService } from "../storage/index.js";
 import { actionHash, type CoordinatorCaller } from "./action-scope.js";
+import { MERGE_TAKEN_BACK } from "./merge-request.js";
 import { prKeyTag } from "./pr-status.js";
 import { withdrawSentMerge } from "./sent-merges.js";
 
@@ -101,8 +103,8 @@ export async function endMergeRequest(
 
 /**
  * The user takes back whichever request stands for the pull request, and one
- * that a message in this turn is about to make. True when there was one. Refused once the merge is on its way to GitHub: saying that it
- * ended would be wrong.
+ * that a message in this turn is about to make. True when there was one. Refused
+ * once the merge is on its way to GitHub: saying that it ended would be wrong.
  */
 export async function cancelMergeRequest(
   storage: MergeRequestStorage,
@@ -127,7 +129,7 @@ export async function cancelMergeRequest(
   if (result !== "ended" && !withdrawn) return false;
   storage.coordinators.mergeActivity.noteRefused(runtimeIdOf(caller), {
     url,
-    reason: "The user took this request back.",
+    reason: MERGE_TAKEN_BACK,
   });
   log.info("pr.merge-request-ended", { ...caller });
   return true;
@@ -154,7 +156,8 @@ export async function claimMergeRequest(
 }
 
 /**
- * Holds the merges of one message to its order, for the first try of each. A
+ * Holds the merges of one message to its order, for the first try of each. That
+ * includes what it names first and an earlier message had asked for. A
  * refusal or a wait counts as a try, so it never holds up the next one. Call it
  * where the merges of the repository run one after another.
  */
@@ -168,16 +171,23 @@ export async function assertMergeOrder(
   if (!mergeActivity.attempted(runtimeId, request)) {
     const rules = await mergeRequestRules(storage, caller, Date.now());
     const workspace = await storage.coordinators.getCoordinatorWorkspaceById(caller.coordinatorId);
-    const asked = standingMergeRequests(
+    const standing = standingMergeRequests(
       workspace?.conversations.find((item) => item.id === caller.conversationId),
       rules,
-    ).filter((item) => item.requestedAt === request.requestedAt);
-    const before = asked
-      .slice(
+    );
+    const asked = standing.filter((item) => item.requestedAt === request.requestedAt);
+    const before = [
+      ...standing.filter((item) =>
+        request.after?.some(
+          (earlier) =>
+            sameMergeUrl(earlier.url, item.url) && earlier.requestedAt === item.requestedAt,
+        ),
+      ),
+      ...asked.slice(
         0,
         asked.findIndex((item) => sameMergeUrl(item.url, request.url)),
-      )
-      .find((item) => !mergeActivity.attempted(runtimeId, item));
+      ),
+    ].find((item) => !mergeActivity.attempted(runtimeId, item));
     if (before) {
       const number = before.url.split("/").at(-1);
       throw new Error(
@@ -211,6 +221,11 @@ export async function keepMergeRequest(
   { environmentId, nodeId, prUrl }: MergeRequestPlace,
 ): Promise<KeptMergeRequest> {
   const { url, requestedAt } = request;
+  // Asked for a day ago, in a message that waited in the queue since.
+  if (Date.now() - Date.parse(requestedAt) >= MERGE_REQUEST_MAX_AGE_MS) {
+    await endMergeRequest(context.storage, caller, request);
+    return "ended";
+  }
   if (!(await changeMergeRequest(context.storage, caller, request, { ...request, waiting: true })))
     return "ended";
   try {

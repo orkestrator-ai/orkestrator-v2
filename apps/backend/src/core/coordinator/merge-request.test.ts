@@ -14,6 +14,7 @@ import {
   parseMergeInstruction,
   turnMayRequestMerge,
   turnMergeRequest,
+  withoutWithdrawn,
   type MergeRequestStorage,
   type ReadMergeTarget,
 } from "./merge-request.js";
@@ -229,7 +230,10 @@ test("a file beside the instruction permits nothing, and that is the reason", as
   for (const answer of [await w.ask("Merge PR #7", { attachments: true }), await w.ask(inText)]) {
     expect(answer!.requests).toEqual([]);
     expect(answer!.note).toContain("A file was attached to the merge instruction");
-    expect(answer!.refused).toEqual([{ reason: expect.stringContaining("A file was attached") }]);
+    // It names one pull request, so the reason is about no other.
+    expect(answer!.refused).toEqual([
+      { url: pull(7), reason: expect.stringContaining("A file was attached") },
+    ]);
   }
   // Without an instruction there is nothing to explain.
   expect(await w.ask("Look at this", { attachments: true })).toBeNull();
@@ -381,6 +385,37 @@ test("a new turn keeps what waits, ends the rest and never extends a wait by its
   expect(admittedMergeRequests([before], [asked(other)], "later")).toEqual([
     { ...asked(other), requestedAt: "later" },
   ]);
+});
+
+test("a message sent before its turn counts from then, and never replaces a later request", () => {
+  const before = { ...waiting(8), requestedAt: "2026-12-30T10:00:00.000Z" };
+  const asked = (number: number) => ({ url: pull(number), headSha: other, baseBranch: "main" });
+  const startedAt = "2026-12-30T12:00:00.000Z";
+  const admit = (number: number, askedAt: string) =>
+    admittedMergeRequests([before], [asked(number)], startedAt, askedAt);
+  const own = (number: number, requestedAt: string) => ({
+    ...asked(number),
+    requestedAt,
+    turnStartedAt: startedAt,
+  });
+  expect(admit(8, "2026-12-30T11:00:00.000Z")).toEqual([own(8, "2026-12-30T11:00:00.000Z")]);
+  expect(admit(8, "2026-12-30T09:00:00.000Z")).toEqual([before]);
+  // No two messages share a time.
+  expect(admit(7, before.requestedAt)).toEqual([before, own(7, "2026-12-30T10:00:00.001Z")]);
+});
+
+test("taking back some of a message's pull requests leaves the others, and says so", () => {
+  const request = (number: number) => ({ url: pull(number), headSha: sha, baseBranch: "main" });
+  const answer = { requests: [request(7), request(8)], note: "Both.", refused: [] };
+  expect(withoutWithdrawn(answer, [pull(9)])).toBe(answer);
+  const left = withoutWithdrawn(answer, [pull(7).toUpperCase()]);
+  expect(left.requests).toEqual([request(8)]);
+  expect(left.note).toContain("asked to merge PR #8,");
+  expect(left.note).toContain("took back the request for PR #7");
+  expect(left.refused).toEqual([{ url: pull(7), reason: "The user took this request back." }]);
+  const none = withoutWithdrawn(answer, [pull(7), pull(8)]);
+  expect(none.requests).toEqual([]);
+  expect(none.note).toContain("merge nothing");
 });
 
 const rules = (now: number, more: Partial<MergeRequestRules> = {}): MergeRequestRules => ({

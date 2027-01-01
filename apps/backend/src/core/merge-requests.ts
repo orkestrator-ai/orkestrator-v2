@@ -28,6 +28,11 @@ function isMergeRequest(value: unknown): value is CoordinatorMergeRequest {
     /^[a-f0-9]{40}$/.test(request.headSha) &&
     (request.epoch === undefined || typeof request.epoch === "string") &&
     (request.turnStartedAt === undefined || typeof request.turnStartedAt === "string") &&
+    (request.after === undefined ||
+      (Array.isArray(request.after) &&
+        request.after.every(
+          (item) => typeof item?.url === "string" && typeof item.requestedAt === "string",
+        ))) &&
     (request.waiting === undefined || request.waiting === true)
   );
 }
@@ -231,7 +236,8 @@ export function standingMergeRequests(
 
 /**
  * Whether the user sent a merge instruction into the turn that is the newest
- * one. It permits no merge: that is `standingMergeRequests`.
+ * one. It may not have arrived, and permits no merge: that is
+ * `assertSteeredMerge` and `standingMergeRequests`.
  */
 export function mergeSteeredIntoTurn(
   conversation: Partial<Pick<CoordinatorConversation, "sentMerges" | "lastTurnStartedAt">>,
@@ -240,7 +246,7 @@ export function mergeSteeredIntoTurn(
   return (
     typeof lastTurnStartedAt === "string" &&
     Array.isArray(sentMerges) &&
-    sentMerges.some((entry) => entry?.turn?.startedAt === lastTurnStartedAt)
+    sentMerges.some((entry) => entry?.turn?.startedAt === lastTurnStartedAt && !entry.turn.ended)
   );
 }
 

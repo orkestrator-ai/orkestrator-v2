@@ -173,7 +173,15 @@ describe("a status question's turn in a project coordinator", () => {
         expect((await call(name, args)).text).toContain(COORDINATOR_STATUS_TURN_REFUSAL);
       return ran;
     };
+    const before = harness.invocations.length;
     expect(await calls(steered(startedAt))).toEqual(merge);
+    // The command is told, and checks which pull requests that message permits.
+    expect(
+      harness.invocations
+        .slice(before)
+        .filter(({ command }) => merge.includes(command))
+        .map(({ args }) => (args as { scope: { statusTurn?: unknown } }).scope.statusTurn),
+    ).toEqual([true, true]);
     // One sent into an earlier turn, or none, opens nothing.
     expect(await calls(steered("2026-11-30T00:00:00.000Z"))).toEqual([]);
     expect(await calls({ lastTurnStartedAt: startedAt })).toEqual([]);

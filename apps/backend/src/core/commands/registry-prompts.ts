@@ -185,27 +185,25 @@ export function registerPromptCommands(
       { storage, nativeAgents },
     ) => {
       const key = asString(queueKey, "queueKey");
-      if (outcome === "commit") {
-        const edited = (await storage.getPromptQueue(key))?.messages.find(
-          (item) => (item as { id?: unknown } | null)?.id === messageId,
+      const target = {
+        queueKey: key,
+        environmentId: asString(environmentId, "environmentId"),
+        messageId: asString(messageId, "messageId"),
+        leaseId: asString(leaseId, "leaseId"),
+      };
+      const finish = () =>
+        storage.promptQueueEdits.finishPromptQueueMessageEdit(
+          target,
+          outcome === "commit"
+            ? { outcome, text: asString(text, "text"), attachments }
+            : { outcome },
         );
-        // The user sends the new text now, so that is when a merge it asks for counts.
-        if (edited && typeof edited === "object")
-          await nativeAgents?.noteQueuedMessage?.(asString(environmentId, "environmentId"), {
-            ...edited,
-            text,
-            attachments,
-          });
-      }
-      const result = await storage.promptQueueEdits.finishPromptQueueMessageEdit(
-        {
-          queueKey: key,
-          environmentId: asString(environmentId, "environmentId"),
-          messageId: asString(messageId, "messageId"),
-          leaseId: asString(leaseId, "leaseId"),
-        },
-        outcome === "commit" ? { outcome, text: asString(text, "text"), attachments } : { outcome },
-      );
+      // The user sends the new message now, so that is when a merge it asks for
+      // counts. Only what was really saved does.
+      const result =
+        (outcome === "commit"
+          ? await nativeAgents?.saveQueuedEdit?.(target.environmentId, target.messageId, finish)
+          : undefined) ?? (await finish());
       // The held item may be the head: let the queue move on now rather than
       // on the next sweep.
       if (result.status !== "conflict") nativeAgents?.notifyPromptQueueChanged?.(key);

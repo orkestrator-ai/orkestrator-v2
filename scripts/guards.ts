@@ -46,6 +46,7 @@ import { RepositoryIndex } from "../tests/source-guards/repository-index";
 import { checkSourceSearchRules } from "../tests/source-guards/source-search-rules";
 import { SOURCE_GUARDS, listProductionSources, scanRepository } from "../tests/source-guards/scan";
 import { OwnershipModel } from "../tests/source-guards/test-suite-ownership";
+import { checkThemeColorNames } from "../tests/source-guards/theme-color-names";
 import { registerTestInvocations } from "./root-test-sets";
 import { indexedModules } from "../tests/source-guards/web-modules";
 import {
@@ -234,6 +235,16 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
     run: ({ index }) => checkRepositoryInstructionFiles(index),
   },
   {
+    id: "theme-color-names",
+    description: "No class or variable names a theme colour that does not exist",
+    advice:
+      "Tailwind writes no CSS for a name it does not know, so the text keeps its ordinary colour. " +
+      "Use a colour that exists: a token from apps/web/src/index.css, or the convention DESIGN.md " +
+      "gives (warning text is `text-amber-300`). A word that is not a class goes in NOT_CLASSES in " +
+      'tests/source-guards/theme-color-names.ts (docs/development/linting.md, "Theme colour names").',
+    run: ({ root, index }) => checkThemeColorNames(index, root),
+  },
+  {
     id: "source-search-rules",
     description: "Every test that searches source files has a rule that runs it",
     advice:
@@ -245,11 +256,15 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
   },
   {
     id: "patched-dependencies",
-    description: "Every patched dependency is installed with the patch file the checkout holds",
+    description:
+      "Every patched dependency is installed with the patch file the checkout holds, and " +
+      "bun.lock resolves no version of it that no patch covers",
     advice:
       "Run `mise exec -- bun install` in this checkout. A patch file's content is not in " +
       "bun.lock, so merging a branch that changed one leaves the old patched copy in place " +
-      "until the next install (tests/source-guards/patched-dependencies.ts, flake 10202).",
+      "until the next install (tests/source-guards/patched-dependencies.ts, flake 10202). " +
+      "For a version in bun.lock that no patch covers, recreate or remove the patch " +
+      "(docs/development/upgrade-agents.md).",
     run: ({ root }) => checkPatchedDependencies(root),
   },
 ];

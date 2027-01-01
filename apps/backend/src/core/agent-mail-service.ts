@@ -1,6 +1,7 @@
 import {
   AGENT_MAIL_MAX_LIST_LIMIT,
   AGENT_MAIL_MAX_PENDING_INJECTS,
+  AGENT_MAIL_PLAN_MODE_REASON,
   agentMailboxId as agentMailboxIdOf,
   agentMailRouteWakes,
   isHomeStatusQuestion,
@@ -1355,6 +1356,8 @@ export class AgentMailService {
       let outcome:
         | Awaited<ReturnType<PromptQueueDrainer["dispatchMailInject"]>>
         | Awaited<ReturnType<NativeAgentService["dispatchMailInject"]>>;
+      // Mail the user wrote is their turn; any other mail is automated.
+      const byPerson = batched.every((entry) => entry.from.kind === "user");
       try {
         outcome = await this.markDispatch<typeof outcome>(mailbox.mailboxId, () =>
           mailbox.kind === "tmux"
@@ -1362,6 +1365,7 @@ export class AgentMailService {
                 environmentId: mailbox.environmentId,
                 tabId: mailbox.tabId,
                 text: carrier,
+                ...(byPerson ? { queuedByPerson: true } : {}),
                 ...(tmuxPresenceRead ? { presence: tmuxPresenceRead } : {}),
               })
             : this.nativeAgents.dispatchMailInject({
@@ -1372,6 +1376,7 @@ export class AgentMailService {
                 prompt: carrier,
                 requestId,
                 allowProviderCommands: false,
+                ...(byPerson ? { queuedByPerson: true } : {}),
                 ...(statusQuestion ? { statusQuestion } : {}),
               }),
         );
@@ -1382,12 +1387,13 @@ export class AgentMailService {
       if (outcome.outcome === "accepted") {
         await settle({ outcome: "accepted", requestId });
       } else if (outcome.outcome === "held") {
-        // Presence said it would take this and the session said busy: until
-        // presence changes, its idle is no reason to cut the backoff short.
+        // Presence said it would take this and the session said busy, or a
+        // person has the tab in Plan, which presence does not show: until it
+        // changes, its idle is no reason to cut the backoff short.
         // (A `parked` or `queue` hold reads `working` until it clears, so
         // the edge out of it already ends the backoff.)
         if (
-          outcome.reason === "busy" &&
+          (outcome.reason === "busy" || outcome.reason === AGENT_MAIL_PLAN_MODE_REASON) &&
           (attemptPresence === "idle" || attemptPresence === "unknown")
         ) {
           if (this.refusedAtRest.size >= AGENT_MAIL_MAX_PENDING_INJECTS) this.refusedAtRest.clear();

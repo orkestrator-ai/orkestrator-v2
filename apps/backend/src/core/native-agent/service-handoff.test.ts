@@ -192,6 +192,7 @@ describe("handoff delivery at dispatch", () => {
       expect((await storage.getNativeAgentSession(SESSION_KEY))?.lastDispatchedTurn).toEqual({
         requestId: "second",
         mode: "build",
+        preventPlanMode: true,
       });
     });
   });

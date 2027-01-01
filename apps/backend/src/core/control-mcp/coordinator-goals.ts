@@ -22,7 +22,6 @@ export const COORDINATOR_GOAL_TOOL_CAPABILITIES: ReadonlyArray<readonly [string,
   ["set_worker_goal", "jobs"],
   ["get_worker_goal", "environments"],
   ["pause_worker_goal", "jobs"],
-  ["clear_worker_goal", "jobs"],
 ];
 
 const environmentId = str({ trim: true, min: 1, max: 200 });
@@ -114,24 +113,20 @@ export function registerCoordinatorGoalTools(
   server.registerTool(
     "pause_worker_goal",
     {
-      title: "Pause a worker tab's goal",
+      title: "Pause or clear a worker tab's goal",
       description:
-        "Pause the running goal of a tab you launched or prompted. No further turn starts; a turn already running finishes. This ends your wait, so the wake you were owed arrives now. Pausing a goal that already stopped changes nothing and says so.",
-      inputSchema: toolInput(strictObject({ environmentId, tabId })),
-      annotations: WRITE,
-    },
-    async (input) => toolResult(await call("pause_coordinator_worker_goal", input)),
-  );
-
-  server.registerTool(
-    "clear_worker_goal",
-    {
-      title: "Clear a worker tab's goal",
-      description:
-        "Remove the goal of a tab you launched or prompted, in any status. Nothing the worker did is undone, and the goal stays in the tab's goal history. Clearing a running goal ends your wait, so the wake you were owed arrives now. A tab with no goal stays that way.",
-      inputSchema: toolInput(strictObject({ environmentId, tabId })),
+        "Pause the running goal of a tab you launched or prompted: no further turn starts, and a turn already running finishes. clear true removes the goal instead, in any status; it stays in the tab's goal history and nothing the worker did is undone. Either ends your wait, so the wake you were owed arrives now. A goal that already stopped, or a tab without one, says so.",
+      inputSchema: toolInput(
+        strictObject({ environmentId, tabId, clear: Schema.optionalKey(Schema.Boolean) }),
+      ),
       annotations: { ...WRITE, destructiveHint: true },
     },
-    async (input) => toolResult(await call("clear_coordinator_worker_goal", input)),
+    async ({ clear, ...input }) =>
+      toolResult(
+        await call(
+          clear ? "clear_coordinator_worker_goal" : "pause_coordinator_worker_goal",
+          input,
+        ),
+      ),
   );
 }

@@ -13,14 +13,17 @@
  *   until its opening task is finished. The agent completes the prompt without
  *   asking questions, then stops and waits; the user's later messages are an
  *   ordinary interactive conversation. Its agent never switches itself into
- *   plan mode, on the opening turn or any later one; a person still can, with
- *   the tab's own mode control. A coordinator's launch is a Task unless it asks
- *   for Interactive.
+ *   plan mode, on the opening turn or any later one, whoever sent it; a person
+ *   still can, with the tab's own mode control. A coordinator's launch is a
+ *   Task unless it asks for Interactive.
  * - **Interactive** (`"interactive"`) creates a prompt environment that is
  *   interactive from the start: the agent is told it may ask the user
  *   questions and check decisions with them while it works. It may use plan
  *   mode, and a plan it raises can be accepted by the user or by the
  *   coordinator that started the work.
+ *
+ * Outside Interactive, a turn no person sent is kept out of plan mode too, in
+ * an environment of any kind or none: `turnPreventsPlanMode` is the rule.
  *
  * The mode reaches the agent as a system-instructions frame on the
  * environment's first native prompt or a prompt supplied at terminal launch.
@@ -47,10 +50,14 @@ export function isBuildIntent(value: unknown): value is BuildIntent {
   return value === "feature" || isEnvironmentInteractionMode(value);
 }
 
+/** Told to an agent whose turn carries the `preventPlanMode` guard. */
+export const NO_PLAN_MODE_INSTRUCTION =
+  "Do not switch to plan mode or wait for a plan to be approved: plan as you go and carry on with the work.";
+
 export const TASK_INTERACTION_INSTRUCTION =
   "This environment was opened as a task. Complete the request above on your own: do not ask the user questions, ask for confirmation or wait for their input while you work. " +
   "Where something is ambiguous, choose the most reasonable interpretation, state the assumption in your final message and carry on. " +
-  "Do not switch to plan mode or wait for a plan to be approved: plan as you go and carry on with the work. " +
+  `${NO_PLAN_MODE_INSTRUCTION} ` +
   "This is about the user, not about a coordinator: if an Orkestrator coordinator gave you this work and you are blocked, or the brief has a planned hand-over, message the coordinator, end your turn and carry on when it answers. " +
   "When the task is finished, end with a short summary of what you did and anything left open, then stop and wait. " +
   "After that the user may continue the conversation, and from then on you may ask them questions and work with them interactively.";
@@ -65,12 +72,39 @@ export function environmentInteractionInstruction(mode: EnvironmentInteractionMo
 }
 
 /**
- * Whether this environment's agent must stay out of plan mode by itself. The
- * one place that ties the interaction mode to the `preventPlanMode` guard: an
- * environment without a mode (created before it, or by a pipeline) is not bound.
+ * Whether this environment's agent must stay out of plan mode on every turn,
+ * a person's included. Only a Task is bound this way; `turnPreventsPlanMode`
+ * is the rule for one turn, and covers every other kind.
  */
 export function interactionModePreventsPlanMode(mode: unknown): boolean {
   return mode === "task";
+}
+
+/**
+ * Whether one Build turn carries the `preventPlanMode` guard, which refuses an
+ * agent that tries to switch itself into plan mode. The one place that decides
+ * it, from who sent the turn and the environment's interaction mode:
+ *
+ * | Environment                          | A person's turn | Any other turn |
+ * | ------------------------------------ | --------------- | -------------- |
+ * | Task                                 | guarded         | guarded        |
+ * | Interactive                          | may plan        | may plan       |
+ * | No mode (a pipeline's, older, CLI)   | may plan        | guarded        |
+ *
+ * `byPerson` is true only for a turn a person wrote or chose in the app. A
+ * coordinator, a schedule, a workflow, mail from another agent and a turn
+ * Orkestrator resends on its own are not: nobody is waiting to approve a plan.
+ * A turn asked to plan (`mode: "plan"`) is not a Build turn and never carries
+ * the guard.
+ */
+export function turnPreventsPlanMode(turn: {
+  interactionMode: unknown;
+  byPerson: boolean;
+}): boolean {
+  return (
+    interactionModePreventsPlanMode(turn.interactionMode) ||
+    (!turn.byPerson && turn.interactionMode !== "interactive")
+  );
 }
 
 /** Why a launch or prompt may not ask a Task environment to plan. */

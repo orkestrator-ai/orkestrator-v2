@@ -11,12 +11,17 @@ import {
   INTERACTIVE_INTERACTION_INSTRUCTION,
   TASK_INTERACTION_INSTRUCTION,
 } from "@orkestrator/protocol/environment-interaction";
+import {
+  providerFailureRetryRequestId,
+  PROVIDER_FAILURE_RETRY_PROMPT,
+} from "@orkestrator/protocol/provider-failures";
 import { stripSystemInstructions } from "@orkestrator/protocol/review-evidence-frames";
 import { STARTUP_AGENT_TAB_ID } from "@orkestrator/protocol/tab-initial-prompt";
 import { AmbiguousPromptDispatchError, type ProviderStatus } from "../agent-provider-contract.js";
 import { signInResendRequestId } from "./sign-in-resend.js";
 import type { NativeAgentRuntimeProvider } from "./provider.js";
 import { NativeAgentService } from "./service.js";
+import { nativeAgentSessionStorageKey } from "./service-shared.js";
 import { StorageService } from "../storage/service.js";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -338,12 +343,16 @@ describe("startup launch interaction mode", () => {
     },
   );
 
-  test("every turn in a Task environment keeps the agent out of plan mode, whoever sends it", async () => {
-    for (const [interactionMode, guarded] of [
-      ["task", true],
-      ["interactive", undefined],
-      [undefined, undefined],
+  test("who sent a turn and the environment's kind decide whether the agent may plan", async () => {
+    for (const [interactionMode, sender, guarded] of [
+      ["task", "person", true],
+      ["task", "automation", true],
+      ["interactive", "person", undefined],
+      ["interactive", "automation", undefined],
+      [undefined, "person", undefined],
+      [undefined, "automation", true],
     ] as const) {
+      const byPerson = sender === "person";
       const { provider, send } = providerStub({ agent: "claude" });
       await withService({ interactionMode }, { provider }, async ({ service, storage }) => {
         const identity = {
@@ -351,16 +360,198 @@ describe("startup launch interaction mode", () => {
           agent: "claude" as const,
           logicalSessionKey: "env-env-1:manual",
         };
-        await service.dispatchPrompt({ ...identity, requestId: "first", prompt: "Start" });
-        await service.dispatchPrompt({ ...identity, requestId: "follow-up", prompt: "Carry on" });
-        // Queued work, such as a scheduled job's prompt or mail, takes the same path.
+        const mark = byPerson ? { userInteraction: true } : {};
+        await service.dispatchPrompt({ ...identity, ...mark, requestId: "first", prompt: "Start" });
+        await service.dispatchPrompt({
+          ...identity,
+          ...mark,
+          requestId: "follow-up",
+          prompt: "Carry on",
+        });
+        // Queued work, such as a scheduled job's prompt, takes the same path.
         await storage.savePromptQueue(`claude\0${identity.logicalSessionKey}`, "env-1", [
-          { id: "queued", text: "Later", preserveSessionMode: true },
+          {
+            id: "queued",
+            text: "Later",
+            preserveSessionMode: true,
+            ...(byPerson ? { fromPerson: true } : {}),
+          },
         ]);
         await service.drainPromptQueueForSession(identity);
         expect(send).toHaveBeenCalledTimes(3);
         for (const call of send.mock.calls)
           expect((call[2] as { preventPlanMode?: boolean }).preventPlanMode).toBe(guarded);
+        // The record a resend or restart continues from says the same.
+        const session = await storage.getNativeAgentSession(
+          nativeAgentSessionStorageKey("env-1", "claude", identity.logicalSessionKey),
+        );
+        expect(session?.lastDispatchedTurn?.preventPlanMode).toBe(guarded);
+      });
+    }
+  });
+
+  test("automated work asked to plan by name is not guarded", async () => {
+    const { provider, send } = providerStub({ agent: "claude" });
+    await withService({}, { provider }, async ({ service }) => {
+      const identity = {
+        environmentId: "env-1",
+        agent: "claude" as const,
+        logicalSessionKey: "env-env-1:manual",
+      };
+      const sent = async (input: Record<string, unknown>) => {
+        await service.dispatchPrompt({
+          ...identity,
+          prompt: "Work",
+          requestId: crypto.randomUUID(),
+          ...input,
+        });
+        return (send.mock.calls.at(-1)![2] as { preventPlanMode?: boolean }).preventPlanMode;
+      };
+      expect(await sent({ mode: "plan" })).toBeUndefined();
+      expect(await sent({ mode: "build" })).toBe(true);
+    });
+  });
+
+  test("mail nobody typed builds in a tab a person set to Plan, and their choice stays", async () => {
+    for (const [mark, expected] of [
+      [{}, { mode: "build", preventPlanMode: true }],
+      // Mail the user wrote is their own turn, so it follows their choice.
+      [{ queuedByPerson: true }, { mode: "plan", preventPlanMode: undefined }],
+    ] as const) {
+      const { provider, send } = providerStub({ agent: "claude" });
+      await withService({}, { provider }, async ({ service, storage }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "claude" as const,
+          logicalSessionKey: "env-env-1:manual",
+        };
+        const session = await service.ensureSession(identity);
+        await storage.updateNativeAgentSessionControls(session.key, session.providerSessionId, {
+          mode: "plan",
+        });
+        const options = () => {
+          const sent = send.mock.calls.at(-1)![2] as { mode?: string; preventPlanMode?: boolean };
+          return { mode: sent.mode, preventPlanMode: sent.preventPlanMode };
+        };
+
+        expect(
+          await service.dispatchMailInject({
+            ...identity,
+            ...mark,
+            prompt: "New mail",
+            requestId: "mail",
+          }),
+        ).toMatchObject({ outcome: "accepted" });
+        expect(options()).toEqual(expected);
+        const saved = await storage.getNativeAgentSession(session.key);
+        expect(saved?.controls?.mode).toBe("plan");
+        expect(saved?.lastDispatchedTurn?.mode).toBe(expected.mode);
+
+        await service.dispatchPrompt({
+          ...identity,
+          userInteraction: true,
+          requestId: "typed",
+          prompt: "Plan the next step",
+        });
+        expect(options()).toEqual({ mode: "plan", preventPlanMode: undefined });
+      });
+    }
+  });
+
+  test("Retry in a tab set to Plan repeats a coordinator's failed Build as a guarded Build", async () => {
+    let failed = false;
+    const { provider, send } = providerStub({
+      agent: "claude",
+      sessionStateSnapshot: async () =>
+        failed
+          ? {
+              status: "error",
+              phase: "error",
+              error: "It failed.",
+              failedTurn: { id: "failure-1", occurredAt: "2026-11-19T10:00:00.000Z" },
+            }
+          : { status: "idle", phase: "idle" },
+      transcriptSnapshot: async () => ({
+        messages: [
+          {
+            id: "user-1",
+            role: "user",
+            content: "Fix it",
+            parts: [{ type: "text", content: "Fix it" }],
+            createdAt: "2026-11-19T09:00:00.000Z",
+          },
+        ],
+        freshness: "current",
+      }),
+    } as unknown as Partial<NativeAgentRuntimeProvider>);
+    await withService({}, { provider }, async ({ service, storage }) => {
+      const identity = {
+        environmentId: "env-1",
+        agent: "claude" as const,
+        logicalSessionKey: "env-env-1:manual",
+      };
+      const session = await service.ensureSession(identity);
+      await storage.updateNativeAgentSessionControls(session.key, session.providerSessionId, {
+        mode: "plan",
+      });
+      await service.dispatchPrompt({
+        ...identity,
+        requestId: "coordinator",
+        prompt: "Fix it",
+        mode: "build",
+      });
+      failed = true;
+      const state = await service.getSessionStateUpdate({ ...identity, viewVersion: 1 });
+      if (state.status !== "snapshot") throw new Error("expected a snapshot");
+      const row = state.value.terminalMessages?.[0] as { id: string; createdAt: string };
+      // Retry sends the mode the composer shows: the person's Plan.
+      expect(
+        await service.dispatchIntent({
+          ...identity,
+          requestId: providerFailureRetryRequestId(row.id, row.createdAt),
+          failureSessionId: session.providerSessionId,
+          prompt: PROVIDER_FAILURE_RETRY_PROMPT,
+          userInteraction: true,
+          mode: "plan",
+        }),
+      ).toMatchObject({ outcome: "accepted" });
+      expect(send.mock.calls.at(-1)![2]).toMatchObject({ mode: "build", preventPlanMode: true });
+
+      failed = false;
+      await service.dispatchPrompt({
+        ...identity,
+        userInteraction: true,
+        requestId: "typed",
+        prompt: "Plan the next step",
+      });
+      const typed = send.mock.calls.at(-1)![2] as { mode?: string; preventPlanMode?: boolean };
+      expect(typed.mode).toBe("plan");
+      expect(typed.preventPlanMode).toBeUndefined();
+    });
+  });
+
+  test("a queued request a person made through a card or a page note is theirs; any other is not", async () => {
+    for (const [origin, guarded] of [
+      [{ kind: "web-annotation", requestId: "queued", bodyHash: "hash" }, undefined],
+      [{ kind: "rich-interaction", interactionId: "card", receiptId: "receipt" }, undefined],
+      [undefined, true],
+    ] as const) {
+      const { provider, send } = providerStub({ agent: "claude" });
+      await withService({}, { provider }, async ({ service, storage }) => {
+        const identity = {
+          environmentId: "env-1",
+          agent: "claude" as const,
+          logicalSessionKey: "env-env-1:manual",
+        };
+        await service.dispatchPrompt({ ...identity, requestId: "first", prompt: "Start" });
+        await storage.savePromptQueue(`claude\0${identity.logicalSessionKey}`, "env-1", [
+          { id: "queued", requestId: "queued", text: "Later", ...(origin ? { origin } : {}) },
+        ]);
+        await service.drainPromptQueueForSession(identity);
+        expect(send).toHaveBeenCalledTimes(2);
+        expect((send.mock.calls[1]![2] as { preventPlanMode?: boolean }).preventPlanMode).toBe(
+          guarded,
+        );
       });
     }
   });
@@ -577,6 +768,44 @@ describe("startup launch interaction mode", () => {
               : "This environment was opened for interactive work",
           );
           expect((await storage.getEnvironment("env-1"))?.initialPrompt).toBe("Fix the login bug");
+        },
+      );
+    },
+  );
+
+  test.each([
+    ["terminal", "with work to do", "Fix the login bug", true],
+    ["terminal", "waiting for a person", undefined, false],
+    ["tmux", "with work to do", "Fix the login bug", true],
+    ["tmux", "waiting for a person", undefined, false],
+  ] as const)(
+    "a %s launch without a kind, %s, decides plan mode by who it works for",
+    async (surface, _name, initialPrompt, guarded) => {
+      const launches: Array<Record<string, unknown> | undefined> = [];
+      const invoke: Invoke = async <T>(command: string, args?: Record<string, unknown>) => {
+        expect(command).toBe("launch_terminal_job");
+        launches.push(args);
+        return { status: "started" } as T;
+      };
+      const { provider } = providerStub();
+      await withService(
+        {
+          pendingAgentLaunch: true,
+          defaultAgent: "claude",
+          ...(surface === "tmux"
+            ? { claudeMode: "native", claudeNativeBackend: "tmux" }
+            : { claudeMode: "terminal" }),
+          ...(initialPrompt ? { initialPrompt } : {}),
+        },
+        { provider, invoke },
+        async ({ service }) => {
+          await service.reconcileInitialLaunch("env-1");
+          expect(launches).toHaveLength(1);
+          expect(
+            surface === "tmux"
+              ? launches[0]?.preventPlanMode === true
+              : String(launches[0]?.data).includes("--disallowedTools=EnterPlanMode"),
+          ).toBe(guarded);
         },
       );
     },

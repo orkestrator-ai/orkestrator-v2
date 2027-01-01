@@ -124,6 +124,13 @@ function install(params: URLSearchParams): boolean {
     machineName: MACHINE,
     length: 400,
   };
+  const setAside = {
+    ...version,
+    id: "version-2",
+    savedAt: "2026-12-22T11:00:00.000Z",
+    savedBy: "user",
+    conflict: true,
+  };
   const old = params.has("old-machine");
   let unanswered = params.has("fail-save") ? 1 : 0;
   // Another writer gets in before this page's first save.
@@ -168,11 +175,11 @@ function install(params: URLSearchParams): boolean {
               machineName: MACHINE,
               length: state.content.length,
             },
-            versions: [version],
+            versions: state.undecided ? [setAside, version] : [version],
           } as T;
         case "get_project_notes_version":
           return {
-            ...version,
+            ...(args.versionId === setAside.id ? setAside : version),
             content: `An earlier version, with a path: ${LONG_PATH}\n\n${NOTES}`,
           } as T;
         case "get_compose_draft":

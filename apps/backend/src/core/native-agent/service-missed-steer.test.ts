@@ -175,6 +175,76 @@ describe("a steer that misses its turn", () => {
     );
   });
 
+  test("one no person typed becomes a guarded turn, sent now or queued", async () => {
+    for (const missed of ["idle", "mismatch"] as const) {
+      const options: Parameters<typeof steerProvider>[0] = {
+        active: missed === "idle" ? "idle" : "running",
+        steer: async () => ({ outcome: missed }),
+        status: () => (missed === "idle" ? "idle" : "running"),
+      };
+      const stub = steerProvider(options);
+      await withService(
+        { prefix: `ork-missed-automated-${missed}-`, provider: async () => stub.provider },
+        async ({ service, storage }) => {
+          const identity = identityFor(`automated-${missed}`);
+          await service.ensureSession(identity);
+          const outcome = await service.performProjectionAction({
+            ...identity,
+            action: { kind: "steer", text: "From a script", automated: true },
+          });
+          expect(outcome).toMatchObject({
+            outcome: "applied",
+            deliveredAs: missed === "idle" ? "new-turn" : "queued",
+          });
+          if (missed === "mismatch") {
+            const [queued] = (await storage.getPromptQueue(queueKeyFor(identity)))!.messages;
+            expect(queued).toMatchObject({ id: outcome.requestId, text: "From a script" });
+            expect(queued).not.toHaveProperty("fromPerson");
+            options.status = () => "idle";
+            await service.drainPromptQueueForSession(identity);
+          }
+          expect(stub.send).toHaveBeenCalledTimes(1);
+          expect(stub.send.mock.calls[0]![2]).toMatchObject({ preventPlanMode: true });
+          const turn = (await storage.getNativeAgentSession(keyFor(identity)))?.lastDispatchedTurn;
+          expect(turn).toMatchObject({ requestId: outcome.requestId, preventPlanMode: true });
+          expect(turn?.userInteraction).toBeUndefined();
+        },
+      );
+    }
+  });
+
+  test("an automated one keeps a guard its turn had for itself; a person's does not", async () => {
+    for (const automated of [true, false]) {
+      const stub = steerProvider({ active: "idle" });
+      await withService(
+        {
+          prefix: "ork-missed-own-guard-",
+          provider: async () => stub.provider,
+          // Nothing is guarded here unless its sender asks for it, as Resolve does.
+          environment: { interactionMode: "interactive" },
+        },
+        async ({ service }) => {
+          const identity = identityFor("own-guard");
+          await service.dispatchPrompt({
+            ...identity,
+            prompt: "Resolve the conflicts",
+            requestId: "resolve",
+            mode: "build",
+            preventPlanMode: true,
+          });
+          await service.performProjectionAction({
+            ...identity,
+            action: { kind: "steer", text: "Skip the docs", ...(automated ? { automated } : {}) },
+          });
+          expect(stub.send).toHaveBeenCalledTimes(2);
+          expect(
+            (stub.send.mock.calls[1]![2] as { preventPlanMode?: boolean }).preventPlanMode,
+          ).toBe(automated ? true : undefined);
+        },
+      );
+    }
+  });
+
   test("is queued when a turn starts between the miss and the new turn", async () => {
     const stub = steerProvider({ active: "idle", status: () => "running" });
     await withService(

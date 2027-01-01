@@ -8,6 +8,13 @@ import type { CommandContext } from "../commands/context.js";
 import { registerScheduledJobCommands } from "../commands/registry-scheduled-jobs.js";
 import { rpc } from "../control-mcp/test-support.js";
 import { ControlMcpServer, type ControlMcpInvoker } from "../control-mcp/server.js";
+import { asDispatchNativeAgentPromptInput } from "../commands/validation.js";
+import { NativeAgentService } from "../native-agent/service.js";
+import {
+  addEnvironment,
+  createProviderStub,
+  refusingInvoke,
+} from "../native-agent/service-projection-test-support.js";
 import { StorageService } from "../storage/service.js";
 import { ScheduledJobExecutor } from "./executor.js";
 import { SCHEDULED_JOB_LIMITS } from "@orkestrator/protocol/scheduled-jobs";
@@ -348,6 +355,49 @@ for (const outcome of ["rejected", "unknown"] as const) {
     expect(job.lastFire?.error?.message).toContain("Provider did not acknowledge");
   });
 }
+
+test("a fired prompt builds and cannot plan, in a tab a person set to Plan", async () => {
+  await addEnvironment(storage, { id: "env-worker" });
+  const stub = createProviderStub("claude");
+  const native = new NativeAgentService(storage, refusingInvoke, {
+    provider: async () => stub.provider,
+  });
+  try {
+    const session = await native.ensureSession({
+      environmentId: "env-worker",
+      agent: "claude",
+      logicalSessionKey: "env-env-worker:worker-tab",
+    });
+    await storage.updateNativeAgentSessionControls(session.key, session.providerSessionId, {
+      mode: "plan",
+    });
+    overrides.set("dispatch_native_agent_intent", (args) =>
+      native.dispatchIntent(asDispatchNativeAgentPromptInput(args as never)),
+    );
+    await call("main", "create_schedule", {
+      requestId: "prompt-guarded",
+      at: "+1m",
+      action: {
+        type: "send_prompt_to_tab",
+        environmentId: "env-worker",
+        tabId: "worker-tab",
+        prompt: "audit",
+      },
+    });
+    clock.now += 60_000;
+    await fire();
+
+    expect(service.list({ kind: "operator" })[0]!.lastFire).toMatchObject({ state: "succeeded" });
+    expect(stub.send).toHaveBeenCalledTimes(1);
+    expect(stub.send.mock.calls[0]![1]).toContain("audit");
+    expect(stub.send.mock.calls[0]![2]).toMatchObject({ mode: "build", preventPlanMode: true });
+    const saved = await storage.getNativeAgentSession(session.key);
+    expect(saved?.lastDispatchedTurn?.userInteraction).toBeUndefined();
+    expect(saved?.controls?.mode).toBe("plan");
+  } finally {
+    await native.shutdown();
+  }
+});
 
 test("coordinator launch startup errors retain the environment and resolved base without succeeding", async () => {
   overrides.set("launch_coordinator_environment", () => ({

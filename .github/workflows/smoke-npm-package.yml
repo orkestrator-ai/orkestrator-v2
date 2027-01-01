@@ -48,6 +48,8 @@ jobs:
 
       # Keep these two steps the same as publish-npm.yml's; the test in
       # tests/unit/publish-npm-workflow.test.ts checks they match.
+      # That job checks out a release tag, so the package source script comes
+      # from the workflow's own commit, which here is the checked-out one.
       - name: Allow unprivileged user namespaces on the disposable runner
         run: |
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
@@ -56,6 +58,8 @@ jobs:
       - name: Install the pinned Playwright Chromium
         timeout-minutes: 12
         run: |
+          git show "$GITHUB_SHA:scripts/ci-ubuntu-apt-sources.sh" > "$RUNNER_TEMP/ci-ubuntu-apt-sources.sh"
+          bash "$RUNNER_TEMP/ci-ubuntu-apt-sources.sh"
           printf 'Acquire::Retries "5";\nAcquire::http::Timeout "10";\nAcquire::https::Timeout "10";\n' \
             | sudo tee /etc/apt/apt.conf.d/99orkestrator-ci-timeouts >/dev/null
           bunx playwright install --with-deps chromium

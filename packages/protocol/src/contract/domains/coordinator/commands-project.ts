@@ -36,6 +36,7 @@ import { coordinatorDomain } from "./domain.js";
 import {
   ApplyRootChangesOutcomeSchema,
   ApprovedProjectHomeMessageSchema,
+  ControllerMultiReviewResumeSchema,
   CoordinatorActivitySnapshotSchema,
   CoordinatorApprovalRequestSchema,
   CoordinatorBuildPipelineSchema,
@@ -58,6 +59,7 @@ import {
   MultiReviewActionResultSchema,
   NullableCoordinatorEnvironmentSchema,
   NullableCoordinatorSnapshotSchema,
+  MultiReviewResumeSchema,
   StoppedCoordinatorsSchema,
   PipelineStepRestartSchema,
   ProjectBaseBranchTipSchema,
@@ -976,6 +978,39 @@ export const runControllerWorkerCommandCommand = defineCommand({
   critical: ["key", "expectedBindingRevision"],
 });
 
+/** Resumes a Multi Review that paused by itself, or one its user asks to go on. */
+export const resumeCoordinatorMultiReviewCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "resume_coordinator_multi_review",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    scope: optionalUnknown,
+    input: optionalUnknown,
+  }),
+  result: MultiReviewResumeSchema,
+  critical: [],
+});
+
+/** The same resume on the node that owns the review (node link only). */
+export const resumeControllerMultiReviewCommand = defineCommand({
+  domain: coordinatorDomain,
+  name: "resume_controller_multi_review",
+  since: 1,
+  access: "internal",
+  read: false,
+  args: Schema.Struct({
+    projectId: Schema.String,
+    workflowId: Schema.String,
+    kind: Schema.String,
+    /** Refuse a review its user paused, also one paused since the caller read it. */
+    keepUserPause: Schema.Boolean,
+  }),
+  result: ControllerMultiReviewResumeSchema,
+  critical: ["keepUserPause"],
+});
+
 /** Restarts a step of a failed build pipeline. */
 export const restartCoordinatorBuildPipelineStepCommand = defineCommand({
   domain: coordinatorDomain,
@@ -1448,6 +1483,8 @@ export const COORDINATOR_PROJECT_COMMANDS = [
   listControllerWorkerCommandsCommand,
   runControllerWorkerCommandCommand,
   restartCoordinatorBuildPipelineStepCommand,
+  resumeCoordinatorMultiReviewCommand,
+  resumeControllerMultiReviewCommand,
   restartControllerBuildPipelineStepCommand,
   setCoordinatorWorkerGoalCommand,
   getCoordinatorWorkerGoalCommand,

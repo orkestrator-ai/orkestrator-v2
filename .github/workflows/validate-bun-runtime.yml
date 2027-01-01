@@ -115,6 +115,7 @@ jobs:
           test -L "$HOME/.local/bin/orkestrator-v2"
           test "$(readlink "$HOME/.local/bin/orkestrator-v2")" = "$XDG_DATA_HOME/orkestrator-v2/orkestrator-v2"
           if ! command -v desktop-file-validate >/dev/null; then
+            bash scripts/ci-ubuntu-apt-sources.sh
             sudo apt-get update -qq
             sudo apt-get install -y desktop-file-utils
           fi

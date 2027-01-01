@@ -157,6 +157,23 @@ describe("NativeAgentTurnRecovery", () => {
     expect(recovery.appliesTo({ agent: "codex" })).toBe(false);
   });
 
+  test("a continuation belongs to whoever sent the turn that stopped", async () => {
+    for (const [turn, expected] of [
+      [{ preventPlanMode: true }, { preventPlanMode: true }],
+      [{ userInteraction: true }, { queuedByPerson: true }],
+    ] as const) {
+      const { recovery, session, dispatches, settle } = harness();
+      session.lastDispatchedTurn = { requestId: "request-1", ...turn };
+      recovery.noteActivity(session, "idle", "working");
+      await settle();
+      expect(dispatches).toHaveLength(1);
+      expect(dispatches[0]!.input).toMatchObject(expected);
+      expect(
+        "preventPlanMode" in dispatches[0]!.input && "queuedByPerson" in dispatches[0]!.input,
+      ).toBe(false);
+    }
+  });
+
   test("continues an incomplete turn through the durable dispatch with the strategy's prompt", async () => {
     const { recovery, strategy, session, dispatches, settle, now } = harness();
 

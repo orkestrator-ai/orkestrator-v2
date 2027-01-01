@@ -282,7 +282,7 @@ export const BACKEND_CAPABILITIES = {
   /**
    * A command node's coordinator may launch Task and Interactive environments
    * here (`promptLaunch`, `launch.interactionMode`), have a Task agent kept out
-   * of plan mode, and read and answer a waiting plan
+   * of plan mode on every turn, and read and answer a waiting plan
    * (`read_worker_plan`, `answer_controller_worker_plan`). An older
    * leaf would ignore the kind, so the command node refuses the launch there.
    */

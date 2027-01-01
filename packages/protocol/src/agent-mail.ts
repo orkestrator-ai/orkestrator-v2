@@ -43,6 +43,8 @@ export const AGENT_MAIL_MAX_HOURLY_WAKE_LIMIT = 1_000;
 /** Hold reasons for routed mail over its budget. */
 export const AGENT_MAIL_LOOP_BUDGET_REASON = "loop-budget-exhausted";
 export const AGENT_MAIL_HOURLY_LIMIT_REASON = "hourly-limit";
+/** Automated mail waits while a person has the recipient's Claude tmux tab in Plan mode. */
+export const AGENT_MAIL_PLAN_MODE_REASON = "plan-mode";
 
 /** Routed mail held over a budget: Resume releases it (the hourly hold also clears itself). */
 export function isAgentMailBudgetHeld(message: {

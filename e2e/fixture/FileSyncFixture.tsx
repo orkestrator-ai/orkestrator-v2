@@ -61,10 +61,14 @@ declare global {
 /**
  * `?machines=none`: a machine with nothing attached (the menu item is not
  * offered). Otherwise a command node with two attachable machines, one that
- * needs an update and one that is offline.
+ * needs an update and one that is offline. `?source=missing`: the file is gone
+ * on this machine. `?source=changing`: it changes between two comparisons.
  */
 export function installFileSyncFixture() {
-  const none = new URLSearchParams(window.location.search).get("machines") === "none";
+  const params = new URLSearchParams(window.location.search);
+  const none = params.get("machines") === "none";
+  const source = params.get("source");
+  let comparisons = 0;
   appCommandStore(useFilesPanelStore.def).setState({
     changes: [],
     expandedFolders: [],
@@ -95,8 +99,9 @@ export function installFileSyncFixture() {
               nodeName: "Desk",
               path: ".env",
               projectName: "site",
-              exists: true,
+              exists: source !== "missing",
             },
+            ...(source === "missing" ? { unavailableReason: ".env is not a file here." } : {}),
             machines: [
               { nodeId: "bk_build", nodeName: "Build box", projectId: "p-build" },
               { nodeId: "bk_laptop", nodeName: "Laptop", projectId: "p-laptop" },
@@ -117,7 +122,7 @@ export function installFileSyncFixture() {
           };
         case "compare_file_across_machines":
           return {
-            sourceFingerprint: "src",
+            sourceFingerprint: source === "changing" ? `src-${++comparisons}` : "src",
             comparisons: (args.nodeIds as string[]).map((nodeId) =>
               nodeId === "bk_build"
                 ? { nodeId, status: "text", added: 3, removed: 2, fingerprint: "f-build" }

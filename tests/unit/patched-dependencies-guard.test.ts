@@ -175,6 +175,26 @@ describe("patched dependency install guard", () => {
     expect(checkPatchedDependencies(root)).toEqual([]);
   });
 
+  test("fails when another package resolves an unpatched version beside the patched pin", () => {
+    const root = fixture();
+    const lock = (packages: string) =>
+      writeFileSync(path.join(root, "bun.lock"), `{\n  "packages": {\n${packages}  },\n}\n`);
+    const pinned = '    "@scope/lib": ["@scope/lib@1.2.3", "", {}, "sha512-a=="],\n';
+    const other = '    "@scope/library": ["@scope/library@9.0.0", "", {}, "sha512-b=="],\n';
+    lock(pinned + other);
+    expect(checkPatchedDependencies(root)).toEqual([]);
+
+    // The workspace still links the patched 1.2.3; only `@scope/menu` moved.
+    lock(
+      `${pinned}${other}    "@scope/menu/@scope/lib": ["@scope/lib@1.3.0", "", {}, "sha512-c=="],\n`,
+    );
+    const problems = checkPatchedDependencies(root);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("@scope/lib@1.3.0 (entry @scope/menu/@scope/lib)");
+    // A focused run checks only what its suites link.
+    expect(checkPatchedDependencies(root, { directories: ["apps/web"] })).toEqual([]);
+  });
+
   test("fails a patched dependency that is not installed, or whose patch file is gone", () => {
     expect(checkPatchedDependencies(fixture({ installed: null }))[0]).toContain("is not installed");
     const root = fixture();

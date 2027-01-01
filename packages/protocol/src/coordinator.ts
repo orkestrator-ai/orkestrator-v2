@@ -748,7 +748,7 @@ export interface CoordinatorWorkflowAssociation {
   createdAt: string;
   lastNotifiedRevision?: number;
   terminalNotifiedAt?: string;
-  /** Durable restart episode; absent on follows created before the first restart. */
+  /** Durable restart or resume episode; absent until an ended follow is opened again. */
   statusWakeEpisode?: string;
   /** Last status wake sent for this resource; see `coordinator/status-wakes.ts`. */
   statusNotice?: CoordinatorStatusNoticeRecord;
@@ -916,7 +916,6 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "cancel_graph_run",
   "cancel_multi_review",
   "cancel_schedule",
-  "clear_worker_goal",
   "compare_project_files",
   "create_linear_issue",
   "create_pr",
@@ -986,6 +985,7 @@ export const COORDINATOR_CONTROL_TOOL_NAMES = Object.freeze([
   "resolve_conflicts",
   "restart_build_pipeline_step",
   "resume_build_pipeline",
+  "resume_multi_review",
   "resume_schedule",
   "run_worker_command",
   "report_project_work",

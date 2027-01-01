@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createCommandRegistry } from "./registry.js";
+import { tmuxTabPreventsPlanMode } from "../tmux/plan-mode.js";
 import type { CommandContext } from "./context.js";
 import { StorageService } from "../storage/service.js";
 import {
@@ -178,6 +179,80 @@ describe("launch_control_job command", () => {
       const layout = await storage.getPaneLayout("env-1");
       expect(JSON.stringify(layout?.root).match(/"id":"agent-job-/g)).toHaveLength(2);
     } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  // The agent of this fake asks for plan mode as its first step. Its bridge
+  // refuses that only for a turn that carries the guard; any other turn stops
+  // on a plan and waits for an answer.
+  test.each([
+    { kind: "a pipeline environment or one without a kind", interactionMode: undefined },
+    { kind: "a Task environment", interactionMode: "task" as const },
+    { kind: "an Interactive environment", interactionMode: "interactive" as const },
+  ])("a delegated job whose agent asks for plan mode in $kind", async ({ interactionMode }) => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "ork-control-job-plan-"));
+    const storage = new StorageService(dataDir);
+    await storage.init();
+    await storage.addEnvironment({
+      id: "env-1",
+      projectId: "project-1",
+      name: "Delegated",
+      branch: "feature/delegated",
+      containerId: null,
+      status: "running",
+      setupPhase: "ready",
+      prUrl: null,
+      prState: null,
+      hasMergeConflicts: null,
+      createdAt: new Date(0).toISOString(),
+      networkAccessMode: "restricted",
+      order: 0,
+      environmentType: "local",
+      worktreePath: dataDir,
+      setupScriptsComplete: true,
+      ...(interactionMode ? { interactionMode } : {}),
+    });
+    let outcome: "working" | "waiting for a plan approval" | undefined;
+    const provider = {
+      agent: "claude",
+      createSession: async () => "provider-session",
+      registerSession: () => undefined,
+      send: async (_id: string, _prompt: string, options: { preventPlanMode?: boolean }) => {
+        outcome = options.preventPlanMode ? "working" : "waiting for a plan approval";
+      },
+      status: async () => "running",
+      messages: async () => [],
+      structured: async () => null,
+      abort: async () => undefined,
+      dispose: async () => undefined,
+    } as unknown as AgentSessionProvider;
+    const service = new NativeAgentService(
+      storage,
+      async () => {
+        throw new Error("unexpected invoke");
+      },
+      { provider: async () => provider },
+    );
+    try {
+      const launch = createCommandRegistry().get("launch_control_job");
+      if (!launch) throw new Error("launch_control_job was not registered");
+      await expect(
+        launch(
+          {
+            requestId: "delegated-1",
+            environmentId: "env-1",
+            agent: "claude",
+            prompt: "Fix the delegated task",
+          },
+          { storage, nativeAgents: service } as unknown as CommandContext,
+        ),
+      ).resolves.toMatchObject({ status: "accepted" });
+      expect(outcome).toBe(
+        interactionMode === "interactive" ? "waiting for a plan approval" : "working",
+      );
+    } finally {
+      await service.shutdown();
       await rm(dataDir, { recursive: true, force: true });
     }
   });
@@ -1876,6 +1951,73 @@ describe("launch_terminal_job command", () => {
           }),
         ]),
       });
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a Claude tmux tab keeps the plan mode rule it was opened with", async () => {
+    const dataDir = await mkdtemp(path.join(tmpdir(), "ork-terminal-job-tmux-plan-"));
+    const storage = new StorageService(dataDir);
+    await storage.init();
+    await storage.addEnvironment({
+      id: "env-1",
+      projectId: "project-1",
+      name: "Ready environment",
+      branch: "main",
+      containerId: null,
+      status: "running",
+      setupPhase: "ready",
+      prUrl: null,
+      prState: null,
+      hasMergeConflicts: null,
+      createdAt: new Date(0).toISOString(),
+      networkAccessMode: "restricted",
+      order: 0,
+      environmentType: "local",
+      worktreePath: dataDir,
+    });
+    const registry = createCommandRegistry();
+    registry.set(
+      "claude_tmux_status",
+      mock(async () => ({ running: false })),
+    );
+    registry.set(
+      "claude_tmux_start",
+      mock(async () => undefined),
+    );
+    const launch = (tabId: string, preventPlanMode?: boolean) =>
+      registry.get("launch_terminal_job")!(
+        {
+          requestId: tabId,
+          environmentId: "env-1",
+          tabId,
+          tabType: "claude-tmux",
+          initialPrompt: "Fix it",
+          ...(preventPlanMode ? { preventPlanMode } : {}),
+        },
+        { storage } as unknown as CommandContext,
+      );
+    const rule = (tabId: string) => tmuxTabPreventsPlanMode(storage, "env-1", tabId);
+    try {
+      await launch("coordinator", true);
+      await launch("person");
+      expect(await rule("coordinator")).toBe(true);
+      expect(await rule("person")).toBe(false);
+
+      // The app saves the layout without the backend's own field.
+      const layout = (await storage.getPaneLayout("env-1"))!;
+      const root = structuredClone(layout.root) as { tabs: Array<Record<string, unknown>> };
+      for (const tab of root.tabs) delete tab.preventPlanMode;
+      await storage.savePaneLayout("env-1", { ...layout, root }, layout.revision);
+      expect(await rule("coordinator")).toBe(true);
+      expect(await rule("person")).toBe(false);
+
+      // Starting the same tab again keeps it, and a Task binds every tab.
+      await launch("coordinator");
+      expect(await rule("coordinator")).toBe(true);
+      await storage.updateEnvironment("env-1", { interactionMode: "task" });
+      expect(await rule("person")).toBe(true);
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }

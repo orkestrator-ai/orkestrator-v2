@@ -1214,6 +1214,7 @@ export class StorageService {
     initialAgentModel?: string;
     initialReasoningEffort?: string;
     initialFastMode?: boolean;
+    preventPlanMode?: boolean;
   }): Promise<PersistedPaneLayout> {
     return this.repos.sessions.ensureTerminalJobTab(input);
   }

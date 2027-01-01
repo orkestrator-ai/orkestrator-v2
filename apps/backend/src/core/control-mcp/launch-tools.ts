@@ -9,7 +9,9 @@ import type { AgentPlatform } from "@orkestrator/protocol/agent-platforms";
 import {
   ENVIRONMENT_INTERACTION_MODES,
   isEnvironmentInteractionMode,
+  NO_PLAN_MODE_INSTRUCTION,
   taskPlanModeProblem,
+  turnPreventsPlanMode,
 } from "@orkestrator/protocol/environment-interaction";
 import {
   COORDINATOR_MAIL_ADDRESS,
@@ -735,13 +737,20 @@ export function registerLaunchTools(
         true,
         inv,
       );
+      // Said as well as enforced: the backend refuses plan mode on this turn.
+      const planRule =
+        input.conversationMode !== "plan" &&
+        turnPreventsPlanMode({ interactionMode: environment.interactionMode, byPerson: false })
+          ? `\n${NO_PLAN_MODE_INSTRUCTION}`
+          : "";
       const delegation = coordinatorScope
         ? createCoordinatorDelegatedPrompt(
             {
               projectId: coordinatorScope.projectId,
               coordinatorId: coordinatorScope.coordinatorId,
               conversationId: coordinatorScope.conversationId,
-              instruction: `${COORDINATOR_JOB_DELEGATION_INSTRUCTION}\n` + workerAsyncContract(),
+              instruction:
+                `${COORDINATOR_JOB_DELEGATION_INSTRUCTION}\n` + workerAsyncContract() + planRule,
               turnOrigin: await coordinatorScopeTurnOrigin(invoke, coordinatorScope),
             },
             input.prompt,

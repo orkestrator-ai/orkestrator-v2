@@ -18,6 +18,11 @@ import path from "node:path";
  * patch is applied, each hunk matches its resulting lines. It reads only
  * the copies the workspaces actually link, because Bun never prunes store
  * entries a lockfile no longer names.
+ *
+ * Those links miss a copy that only another package depends on: a workspace
+ * can keep its exact pin on the patched version while an upgraded library
+ * brings in a newer, unpatched one. The unscoped check therefore also reads
+ * every version `bun.lock` resolves for a patched package.
  */
 
 export interface PatchedDependency {
@@ -167,7 +172,34 @@ function resolveInstalledPackage(
   }
 }
 
-/** Reports stale patches in linked installs, optionally scoped to selected suites and a package. */
+/**
+ * Versions of patched packages that `bun.lock` resolves and no patch covers.
+ * Each `packages` entry starts with its resolution, `name@version`; a second
+ * version of a package gets its own entry, keyed by the package that needs it.
+ */
+function unpatchedResolutions(root: string, dependencies: PatchedDependency[]): string[] {
+  const lockfile = path.join(root, "bun.lock");
+  if (!existsSync(lockfile)) return [];
+  const { packages = {} } = Bun.JSONC.parse(readFileSync(lockfile, "utf8")) as {
+    packages?: Record<string, [resolution: string, ...rest: unknown[]]>;
+  };
+  const names = new Set(dependencies.map(({ name }) => name));
+  const patched = new Set(dependencies.map(({ key }) => key));
+  return Object.entries(packages).flatMap(([entry, [resolution]]) => {
+    const name = resolution.slice(0, resolution.indexOf("@", 1));
+    if (!names.has(name) || patched.has(resolution)) return [];
+    return [
+      `bun.lock resolves ${resolution} (entry ${entry}), which no patch covers; recreate the ` +
+        "patch for that version, or remove it if the version no longer needs it",
+    ];
+  });
+}
+
+/**
+ * Reports stale patches in linked installs, optionally scoped to selected
+ * suites and a package. Without selected suites it also reports versions in
+ * `bun.lock` that no patch covers.
+ */
 export function checkPatchedDependencies(
   root: string,
   scope: { directories?: readonly string[]; packageName?: string } = {},
@@ -181,9 +213,11 @@ export function checkPatchedDependencies(
     if (!existsSync(path.join(directory, "package.json"))) return [];
     return [{ directory, manifest: readManifest(directory) }];
   });
-  const problems: string[] = [];
-  for (const dependency of parsePatchedDependencies(manifest)) {
-    if (scope.packageName && scope.packageName !== dependency.name) continue;
+  const dependencies = parsePatchedDependencies(manifest).filter(
+    ({ name }) => !scope.packageName || scope.packageName === name,
+  );
+  const problems = scope.directories ? [] : unpatchedResolutions(root, dependencies);
+  for (const dependency of dependencies) {
     const installed = new Set<string>();
     let versionProblem = false;
     for (const workspace of workspaces) {

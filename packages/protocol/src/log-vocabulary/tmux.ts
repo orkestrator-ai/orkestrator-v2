@@ -60,6 +60,8 @@ export const TMUX_LOG_AREAS = defineLogAreas({
         "Fast mode metadata could not be repaired on a reattached session.",
       "pane.observe-failed":
         "A pane observation failed. Error class only: pane contents are sensitive.",
+      "plan-mode.tab-read-failed":
+        "The tab layout could not be read, so a Claude tmux tab started as one nobody is watching: outside an Interactive environment it cannot enter plan mode.",
       "turn.failure-record-failed": "A failed turn could not be recorded.",
       "slash-command.settle-timeout": "Timed out waiting for a Claude slash command to settle.",
       "queue.failing": "A tmux prompt queue keeps failing to dispatch.",

@@ -849,7 +849,15 @@ export async function route(
       if (typeof readOnly === "boolean") await setSessionReadOnly(state, readOnly);
       child = await ensureSessionProcess(state, clientSignal);
       assertPromptContentsDeclared(promptContents, child.promptCapabilities, provider);
-      const promptPatch = parseComposerPatch(body);
+      let promptPatch = parseComposerPatch(body);
+      // A guarded prompt that names no mode is a Build turn. Plan is then a mode
+      // the agent switched itself to earlier, which must not disarm the guard.
+      if (
+        body.preventPlanMode === true &&
+        !promptPatch?.mode &&
+        state.sessionConfig?.composer.selectedModeId === "plan"
+      )
+        promptPatch = { ...promptPatch, mode: "build" };
       if (promptPatch) await applyComposerPatch(state, promptPatch, clientSignal);
       state.preventPlanMode =
         body.preventPlanMode === true && state.sessionConfig?.composer.selectedModeId !== "plan";

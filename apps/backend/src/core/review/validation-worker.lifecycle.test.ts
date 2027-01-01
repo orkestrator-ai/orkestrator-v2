@@ -59,6 +59,20 @@ test("independent commands overlap, output stays in artifacts, and reconnect doe
   expect(result.results[0]!.stdoutSha256).toHaveLength(64);
 });
 
+test("a command that ends in a bare wait finishes once its own background jobs do", async () => {
+  // The shell's watchdog is a background job too, and never ends by itself.
+  const { root, run } = await fixture([
+    command("overlap", "(sleep 0.2; printf background) & printf foreground; wait", {
+      timeoutMs: 8_000,
+    }),
+  ]);
+  const result = await completed(root, run);
+  expect(result.results[0]!.status).toBe("passed");
+  expect(await readFile(path.join(root, result.results[0]!.stdoutPath!), "utf8")).toBe(
+    "foregroundbackground",
+  );
+});
+
 test.if(process.platform !== "win32")(
   "commands run at the workload priority; the supervisor does not",
   async () => {

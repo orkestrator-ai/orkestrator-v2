@@ -1,5 +1,6 @@
 import { defineConfig } from "@playwright/test";
 import path from "node:path";
+import { browserRunOutputDir } from "../../tests/playwright-run-output";
 import { enterPrivateTestTmpdir } from "../../tests/private-tmpdir";
 
 // Workers inherit a private TMPDIR, so the browser profiles of a worker that is
@@ -30,6 +31,12 @@ export default defineConfig({
   workers: 1,
   timeout: 60_000,
   reporter: "line",
-  outputDir: path.join(repositoryRoot, "output/playwright/preview-results"),
+  // A run writes to a folder of its own (tests/playwright-run-output.ts),
+  // which the global setup names.
+  globalSetup: "../../tests/playwright-run-output-setup.ts",
+  outputDir: browserRunOutputDir(
+    path.join(repositoryRoot, "output/playwright/runs/preview"),
+    path.join(repositoryRoot, "output/playwright/preview-results"),
+  ),
   use: { trace: "retain-on-failure" },
 });

@@ -44,5 +44,28 @@ checkout during that run, at 20:31:21 and 20:31:49. The second ran the whole of
 `e2e/TicketView.spec.ts` and passed.
 
 Review validation now gives each command its own output folder
-(`reviewValidationOutputDir` in `tests/playwright-review-validation.ts`). Runs
-a person starts side by side still need a separate `--output`.
+(`reviewValidationOutputDir` in `tests/playwright-review-validation.ts`).
+
+## A folder for every run
+
+A folder per command was not enough. On 2026-12-31 a pipeline's Test step lost
+traces twice with the same error:
+
+- `e2e/public-site/static-html-frame.spec.ts` and
+  `e2e/public-site/public-site.spec.ts` ran side by side from 20:59:25. The
+  public-site config still had one fixed folder, and four tests of the second
+  file failed.
+- One command started two runs of `e2e/AgentAccountStatus.spec.ts`, which
+  shared that command's folder. On the second attempt both runs passed. Neither
+  attempt ended before its time limit, for another reason: the command's bare
+  `wait` also waited for the validation shell's own watchdog, which is now
+  disowned (`COMMAND_GUARD` in
+  `apps/backend/src/core/review/validation-worker.ts`).
+
+Each run of the component, public-site or preview suite now writes to a folder
+of its own, `<start>-<pid>-<random>` (`tests/playwright-run-output.ts`). A
+person's are in `output/playwright/runs/<suite>/`; review validation's are
+inside the folder it used before. So overlapping runs in one checkout no
+longer need a separate `--output`. They still need a free port each where they
+share a network
+([testing-guide.md](../../../development/testing-guide.md#where-a-browser-runs-output-goes)).

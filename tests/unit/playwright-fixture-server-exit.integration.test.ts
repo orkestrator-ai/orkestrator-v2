@@ -189,7 +189,7 @@ describe.skipIf(process.platform === "win32")("the component suite's fixture ser
     // as text: importing the config here would install its runner-only
     // SIGTERM handler and private TMPDIR in this test process.
     expect(readFileSync(componentConfig, "utf8")).toContain(
-      `globalSetup: "./${path.basename(globalSetup)}"`,
+      `globalSetup: ["../tests/playwright-run-output-setup.ts", "./${path.basename(globalSetup)}"]`,
     );
 
     const parent = process.env[PARENT_TMPDIR_ENV] || tmpdir();

@@ -46,6 +46,7 @@ import { RepositoryIndex } from "../tests/source-guards/repository-index";
 import { checkSourceSearchRules } from "../tests/source-guards/source-search-rules";
 import { SOURCE_GUARDS, listProductionSources, scanRepository } from "../tests/source-guards/scan";
 import { OwnershipModel } from "../tests/source-guards/test-suite-ownership";
+import { checkThemeColorNames } from "../tests/source-guards/theme-color-names";
 import { registerTestInvocations } from "./root-test-sets";
 import { indexedModules } from "../tests/source-guards/web-modules";
 import {
@@ -232,6 +233,16 @@ export const REPOSITORY_GUARDS: readonly RepositoryGuard[] = [
       "file's ceiling is in tests/source-guards/instruction-file-limits.json and only goes " +
       'down (docs/development/linting.md, "Instruction file sizes").',
     run: ({ index }) => checkRepositoryInstructionFiles(index),
+  },
+  {
+    id: "theme-color-names",
+    description: "No class or variable names a theme colour that does not exist",
+    advice:
+      "Tailwind writes no CSS for a name it does not know, so the text keeps its ordinary colour. " +
+      "Use a colour that exists: a token from apps/web/src/index.css, or the convention DESIGN.md " +
+      "gives (warning text is `text-amber-300`). A word that is not a class goes in NOT_CLASSES in " +
+      'tests/source-guards/theme-color-names.ts (docs/development/linting.md, "Theme colour names").',
+    run: ({ root, index }) => checkThemeColorNames(index, root),
   },
   {
     id: "source-search-rules",

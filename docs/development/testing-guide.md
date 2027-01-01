@@ -873,6 +873,7 @@ process, in about four seconds: the source-guard ratchet against
 guard still reaches its files, the DOM absence scan, project-class inheritance
 chains, test suite ownership, the raw-console directive scan, the retired to-do
 citation scan, the instruction file size limits, the
+[theme colour names](linting.md#theme-colour-names), the
 [rules for tests that search source files](#change-test-rules), the patched-dependency install check, and the flaky-test, to-do
 and number-claim register tests
 (run alongside the scans in Bun children grouped by preload). The scans

@@ -290,7 +290,7 @@ A cool, blue-cast night with one blue voice and one green/red pair for outcomes.
 - **Kanban column colors** are an exception for category identity. Backlog, In Progress, Review, and Done retain their column dot and card stripe colors.
 
 ### Tertiary
-- **Approval Amber** (`brand-amber`): the site's "approval needed" and fix-stage accent. In the app, waiting-on-you and new-activity states are yellow: the needs-answer shimmer uses Tailwind's `yellow-400`, and every bell uses `amber-400` with a `fill-amber-400/20` body (the unread bell on an environment row and in its toast, the sidebar's waiting-environments counter, the project-home activity icon). A bell is how a glance finds the row that changed, so it keeps its yellow at rest rather than taking Signal Blue.
+- **Approval Amber** (`brand-amber`): the site's "approval needed" and fix-stage accent. In the app, waiting-on-you and new-activity states are yellow: the needs-answer shimmer uses Tailwind's `yellow-400`, and every bell uses `amber-400` with a `fill-amber-400/20` body (the unread bell on an environment row and in its toast, the sidebar's waiting-environments counter, the project-home activity icon). A bell is how a glance finds the row that changed, so it keeps its yellow at rest rather than taking Signal Blue. Warning text (something needs attention but has not failed) is `amber-300`; there is no `warning` token.
 - **Fault Red** (`brand-red`, app `failure`): text-weight red for failures, blocked rows, diff deletions and error status. **Destructive Coral** (`destructive`) is the fill for destructive buttons; it is deliberately not `failure`, which is tuned for text and would put white glyphs on a pale fill at roughly 2.5:1.
 
 ### Neutral

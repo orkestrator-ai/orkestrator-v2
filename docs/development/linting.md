@@ -52,6 +52,7 @@ The repository-wide guards that need no build run in one fast stage,
 guards below, the DOM absence scan, inheritance chains, test suite ownership,
 the raw-console directive scan, the [retired to-do citation](#retired-to-do-citations)
 scan, the [instruction file sizes](#instruction-file-sizes), the
+[theme colour names](#theme-colour-names), the
 [rules for tests that search source files](testing-guide.md#change-test-rules), the patched-dependency
 install check, and the flaky-test index, to-do index and
 number-claim checks (`tests/unit/flaky-tests-index.test.ts`,
@@ -373,6 +374,26 @@ follows: run `bun tests/source-guards/instruction-file-size.ts`, which lowers
 ceilings and never raises one. Raising a ceiling takes a hand edit of the JSON
 file; say why in the pull request. After merging a branch that changed the same
 file, rerun the guard: both sides' rules must fit.
+
+## Theme colour names
+
+Tailwind writes no CSS for a class it does not know and reports nothing, so
+`text-warning` without a `--color-warning` in the theme leaves the text in its
+ordinary colour. The guard stage's `theme-color-names` check
+(`tests/source-guards/theme-color-names.ts`, fixtures in
+`tests/unit/theme-color-names.test.ts`) loads `apps/web/src/index.css` into the
+Tailwind version `apps/web` installs and asks it about every string in the
+production sources of `apps/web` and `apps/web-public` that has the form of a
+colour class (`text-`, `bg-`, `border-`, `ring-`, `fill-` and the like). It also
+refuses `var(--color-x)` and `text-(--color-x)` when nothing declares
+`--color-x`. There is no baseline.
+
+- A word that only looks like a class, such as the state name `text-range`, goes
+  in the module's `NOT_CLASSES`.
+- A name built from parts (`` `text-${tone}` ``) is not checked. Tailwind cannot
+  generate it either, so write class names whole.
+- The check uses `__unstable__loadDesignSystem`, which Tailwind may change in any
+  release. It fails, rather than passing everything, when that stops working.
 
 ## Module boundaries
 
